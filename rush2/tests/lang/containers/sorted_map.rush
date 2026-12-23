@@ -1,0 +1,17 @@
+//! spec: 9.1, 9.3 a SortedMap goes through its keys in their order
+//! expect:
+//! | -3 v-3
+//! | 0 v0
+//! | 5 v5
+//! | 10 v10
+//! | [-3, 1, 5, 10]
+//! | 4 v5 None
+fn main() {
+    mut m = SortedMap<int, str>()
+    for x in [5, -3, 10, 0, 5] { m[x] = f"v{x}" }
+    for (k, v) in m { print(f"{k} {v}") }
+    m.remove(0)
+    m[1] = "one"
+    print(m.keys().collect())
+    print(f"{m.len()} {m[5]} {m.get(7)}")
+}

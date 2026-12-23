@@ -1,0 +1,13 @@
+//! spec: 2.4 Seq<T> as a bound
+//! expect:
+//! | 6
+//! | 10
+fn total<S: Seq<int>>(s: S) -> int {
+    mut t = 0
+    for x in s { t += x }
+    t
+}
+fn main() {
+    print(total([1, 2, 3]))
+    print(total(0..5))
+}

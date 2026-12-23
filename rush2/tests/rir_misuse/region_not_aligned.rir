@@ -1,0 +1,9 @@
+; misuse: the address of the region is not a multiple of 16
+func @main() -> (i64) {
+b0:
+  %1 = slot.i64 64 align 16
+  mfill %1, 0, 64
+  %2 = add.i64 %1, 8
+  callx @rt_region_free(%2)
+  ret 0
+}

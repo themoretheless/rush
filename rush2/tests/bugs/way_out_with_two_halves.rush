@@ -1,0 +1,21 @@
+//! With -m: "the memory analysis cannot read what the lowering tells it". A return out of a loop in which the halves of a run that
+//! changes (split_at) are alive. Found in std/png.rush, unfilter_rows. Without the match with its return it works.
+//! expect:
+//! | true
+fn f<n>(mut rows: [u8], size: int) ! Error {
+    for start in (0..rows.len()).step_by(size) {
+        let kind = rows[start]
+        let (done, rest) = rows.split_at(start)
+        let above = done[(start - size + 1).max(0)..]
+        let line = mut rest[1..size]
+        mut a: [u8; n] = [0; n]
+        match kind {
+            4 => { for i in (0..line.len() - n + 1).step_by(n) { for k in 0..n { } } }
+            _ => return Err(Error("x"))
+        }
+    }
+}
+fn main() {
+    mut x = List.from([u8(0), 2, 0, 4])
+    print(f<1>(mut x, 2).is_err())
+}

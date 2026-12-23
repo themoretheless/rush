@@ -1,0 +1,15 @@
+// With RUSH_MEMORY_MB=600: ends without memory. In a loop, `x + y` and x.matmul(y) of tensors that are views of a list behind an address (std/nn.rush: pair, Tape.get)
+// make a copy of a whole operand for every row: 48 times 9216 bytes for each of the four sums. Without the loop in f nothing is copied.
+// A chain had the same fault for every element (`self.items.map(f).collect()` in std/tensor.rush, now a plain loop)
+// expected: 26.4
+fn f(x: Tensor<f32, [_, _]>) -> f32 {
+    mut y = x
+    for _ in 0..4 { y = y + x }
+    y.sum() * 23.04 / 115.2 + 3.36
+}
+fn main() {
+    let w = Tensor<f32, [_, _]>.full([48, 48], 0.01)
+    mut s: f32 = 0
+    for _ in 0..500 { let (l, _) = nn.value_and_grad(|x| f(x), w); s = l }
+    print(f"{s:.1}")
+}

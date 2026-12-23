@@ -1,0 +1,9 @@
+; misuse: two edges from the same block carry different values
+func @main() -> (i64) {
+b0:
+  %1 = add.i64 1, 1
+  br 1, b1, b1
+b1:
+  %2 = phi.i64 [b0 1] [b0 %1]
+  ret %2
+}

@@ -1,0 +1,125 @@
+//! Clocks and time zones of this machine. Dates and their texts: `civil`; lengths of time: `Duration`.
+
+const SECOND = 1_000_000_000
+
+/// A point in time. `time.now()` gives one that also knows a clock that never goes back, so the difference of two of them is right
+/// even when somebody sets the clock of the machine in between. Its text is RFC 3339 in Greenwich time.
+///
+/// ```
+/// let start = time.now()
+/// assert time.now() - start >= Duration.from_nanos(0)
+/// assert f"{Instant.from_unix(0)}" == "1970-01-01T00:00:00Z"
+/// ```
+pub struct Instant {
+    ns: int                             // since 1970
+    tick: int = 0                       // of the clock that never goes back; 0 = not from this process
+}
+
+impl Instant {
+    /// So many seconds after 1970 began in Greenwich.
+    ///
+    /// ```
+    /// assert f"{Instant.from_unix(1.5)}" == "1970-01-01T00:00:01.5Z"
+    /// ```
+    pub fn from_unix(seconds: f64) -> Instant { Instant(Duration.from_secs(seconds).ns) }
+
+    /// Whole seconds since 1970 began in Greenwich.
+    ///
+    /// ```
+    /// assert time.now().unix() > 1_700_000_000
+    /// ```
+    @alias("timestamp", "epoch")
+    pub fn unix(self) -> int { self.ns.div_floor(SECOND) }
+
+    /// How long ago this was.
+    ///
+    /// ```
+    /// let start = time.now()
+    /// time.sleep(Duration.from_millis(2))
+    /// assert start.elapsed() >= Duration.from_millis(2)
+    /// ```
+    pub fn elapsed(self) -> Duration { time.now() - self }
+
+    /// Date and clock time in Greenwich.
+    ///
+    /// ```
+    /// assert Instant.from_unix(0).to_utc().year == 1970
+    /// ```
+    @alias("utc")
+    pub fn to_utc(self) -> DateTime { DateTime.from_unix(self.unix(), self.ns.mod_floor(SECOND)) }
+
+    /// Date and clock time where this machine is.
+    ///
+    /// ```
+    /// let t = time.now()
+    /// assert t.to_local().unix() == t.unix()
+    /// ```
+    @alias("local")
+    pub fn to_local(self) -> DateTime { local_zone().at(self.unix(), self.ns.mod_floor(SECOND)) }
+}
+
+impl Show for Instant { fn show(self, mut w: String) { w += f"{self.to_utc()}" } }
+
+/// The order of the clock that never goes back when both know it
+impl Ord for Instant {
+    fn cmp(self, o: Instant) -> Ordering { if self.tick != 0 && o.tick != 0 { self.tick.cmp(o.tick) } else { self.ns.cmp(o.ns) } }
+}
+
+impl Sub<Instant, Duration> for Instant {
+    fn sub(self, o: Instant) -> Duration { Duration(if self.tick != 0 && o.tick != 0 { self.tick - o.tick } else { self.ns -| o.ns }) }
+}
+impl Add<Duration, Instant> for Instant {
+    fn add(self, d: Duration) -> Instant { Instant(self.ns +| d.ns, if self.tick != 0 { (self.tick +| d.ns).max(1) } else { 0 }) }
+}
+impl Sub<Duration, Instant> for Instant {
+    fn sub(self, d: Duration) -> Instant { self + Duration(0 -| d.ns) }
+}
+
+/// Now.
+///
+/// ```
+/// assert time.now().to_utc().year >= 2025
+/// ```
+pub fn now() -> Instant { Instant(sys.wall(), sys.now()) }
+
+/// Waits. Ends early when the task is asked to end.
+///
+/// ```
+/// time.sleep(Duration.from_millis(1))
+/// ```
+pub fn sleep(d: Duration) { sys.sleep(d.ns) }
+
+/// The zone with a name such as `Europe/Berlin`, from the files of the system.
+///
+/// ```
+/// assert time.zone("Europe/Berlin")?.at(1_750_000_000).hour == 17
+/// assert time.zone("Mars/Base").is_err()
+/// ```
+pub fn zone(name: str) -> Zone ! Error {
+    mut data = List<u8>()
+    sys.done(sys.zone_read(name, mut data), "read the time zone", name)?
+    Zone.read(name, data)
+}
+
+/// The zone this machine is set to; Greenwich when it says none.
+///
+/// ```
+/// assert time.local_zone().at(0).offset.abs() < 86400
+/// ```
+pub fn local_zone() -> Zone {
+    mut name = ""
+    if sys.zone_local(mut name) <= 0 { return Zone.utc() }
+    zone(name) ?? Zone.utc()
+}
+
+/// The end of a time limit on the clock that the calls of the system use; None = no limit
+fn limit(d: Duration?) -> int {
+    match d { Some(x) => sys.now() +| x.ns.max(0), None => sys.FOREVER }
+}
+
+test "Instant: order and differences" {
+    let (a, b) = (Instant(ns: 5, tick: 100), Instant(ns: 3, tick: 200))      // somebody has set the clock back in between
+    assert a < b && b - a == Duration.from_nanos(100)
+    assert a > Instant.from_unix(0) && Instant.from_unix(2) - Instant.from_unix(1) == Duration.from_secs(1)
+    assert a + Duration.from_nanos(100) >= b && b - Duration.from_nanos(100) <= a
+}

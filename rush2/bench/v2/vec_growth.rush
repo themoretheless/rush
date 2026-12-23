@@ -1,0 +1,35 @@
+// Push into a list that starts empty: capacity check, growth, release.
+// args: seed n reps
+
+/// Upper 31 bits of a 64-bit linear congruential generator, the same in every implementation.
+struct Rng(u64)
+
+impl Rng {
+    fn next(mut self) -> int {
+        self.0 = self.0 *% 6364136223846793005 +% 1442695040888963407
+        int(self.0 >> 33)
+    }
+}
+
+fn collect(mut rng: Rng, n: int) -> List<int> {
+    mut v = []
+    for _ in 0..n {
+        let x = rng.next()
+        if x & 7 != 0 { v.push(x) }
+    }
+    v
+}
+
+fn main() ! Error {
+    let args = env.args()
+    let seed = u64.parse(args[0])?
+    let n = int.parse(args[1])?
+    let reps = int.parse(args[2])?
+    mut rng = Rng(seed)
+    mut h = 0
+    for _ in 0..reps {
+        let v = collect(mut rng, n)
+        h = h *% 31 +% (v.len() + v[v.len() / 2])
+    }
+    print(h)
+}

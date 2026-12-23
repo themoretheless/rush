@@ -1,0 +1,91 @@
+; Every atomic operation whose result does not depend on the order
+; kernel @atomics$gpu 2000 1 1
+; buf a i32 2000 rand 117 -2000000000 2000000000
+; env 0 ptr a 0
+; env 8 i64 2000
+; buf h i32 40 seq 1 0
+; env 16 ptr h 0
+; env 24 i64 40
+func @atomics$gpu(i64, i64, i64, i64) -> () {
+b0:
+  %0 = param.i64 0
+  %1 = param.i64 1
+  %2 = param.i64 2
+  %3 = param.i64 3
+  %4 = load.i64 %3[8]
+  chkidx %0, %4, site 1
+  %5 = load.i64 %3[0]
+  %6 = load.i32 %5[%0*4]
+  %7 = trunc.i32 %6
+  %8 = load.i64 %3[16]
+  %9 = const.i32 252645135
+  %10 = or.i32 %7, %9
+  %11 = const.i32 16711935
+  %12 = and.i32 %7, %11
+  %13 = const.i32 1
+  %14 = const.i64 0
+  %15 = add.i64 %8, %14
+  %16 = aadd.i32 %15, %7
+  %17 = const.i64 4
+  %18 = add.i64 %8, %17
+  %19 = aand.i32 %18, %10
+  %20 = const.i64 8
+  %21 = add.i64 %8, %20
+  %22 = aor.i32 %21, %12
+  %23 = const.i64 12
+  %24 = add.i64 %8, %23
+  %25 = axor.i32 %24, %7
+  %26 = const.i64 16
+  %27 = add.i64 %8, %26
+  %28 = aadd.i32 %27, %13
+  %29 = const.i64 80
+  %30 = add.i64 %8, %29
+  %31 = aload.i32 %30
+  jmp b1
+b1:
+  %32 = phi.i32 [b0 %31] [b3 %38]
+  jmp b2
+b2:
+  %33 = icmp.ge.i32 %32, %7
+  br %33, b5, b6
+b3:
+  %38 = phi.i32 [b11 %35]
+  jmp b1
+b4:
+  %39 = phi.i32 [b5 %32] [b9 %34]
+  %40 = const.i64 1234
+  %41 = icmp.eq.i64 %0, %40
+  br %41, b13, b14
+b5:
+  jmp b4
+b6:
+  jmp b7
+b7:
+  %34 = phi.i32 [b6 %32]
+  %35 = acas.i32 %30, %34, %7
+  %36 = icmp.eq.i32 %35, %34
+  br %36, b9, b10
+b9:
+  jmp b4
+b10:
+  jmp b11
+b11:
+  %37 = phi.i32 [b10 %34]
+  jmp b3
+b13:
+  %42 = const.i64 84
+  %43 = add.i64 %8, %42
+  %44 = const.i32 77
+  astore %43, %44
+  %45 = const.i64 88
+  %46 = add.i64 %8, %45
+  %47 = const.i32 78
+  %48 = aswap.i32 %46, %47
+  fence
+  jmp b15
+b14:
+  jmp b15
+b15:
+  %49 = phi.i32 [b13 %39] [b14 %39]
+  ret
+}

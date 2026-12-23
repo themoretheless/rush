@@ -1,0 +1,12 @@
+//! spec: 3.4 rule C: a mut copy that is read after its change is no error
+//! expect:
+//! | P(x: 10, y: 2)
+//! | P(x: 1, y: 2)
+struct P { x: int, y: int }
+fn main() {
+    let ps = [P(1, 2), P(3, 4)]
+    mut p = ps[0]
+    p.x = 10
+    print(p)
+    print(ps[0])
+}

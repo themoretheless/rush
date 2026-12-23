@@ -1,0 +1,43 @@
+// Totals of integers and loops over elements on several threads: the result of the loop without par, also where it does not fit
+struct Shop { items: List<int>, k: int }
+fn small(xs: List<int>) -> int { mut s = 0; par for x in xs { s += x }; s }
+fn main() {
+    let n = 1000
+    mut a = List<int>()
+    for i in 0..n { a.push(i * 7 % 101) }
+    mut sum = 5
+    par for x in a { sum += x }
+    mut same = 5
+    for x in a { same += x }
+    print(sum == same)
+    mut (odd, even) = (0, 0)
+    par for i in 0..n { if i % 2 == 1 { odd += a[i] } else { even -= a[i] } }
+    print(f"{odd} {even}")
+    par for x in mut a { x = x * 2 + 1 }
+    print(small(a))
+    mut names = List<str>()
+    for i in 0..100 { names.push(f"n{i}") }
+    par for s in mut names { s = f"{s}!" }
+    mut len = 0
+    par for s in names { len += s.len() }
+    print(f"{names[99]} {len}")
+    let shop = Shop([1, 2, 3], 4)
+    mut bytes = u8(0)
+    par for x in shop.items { bytes += u8(x * 40) }
+    print(bytes)
+    // The way there may leave the 64 bits, the total may not
+    let big = [int.MAX, int.MAX, -int.MAX, -int.MAX, 7]
+    mut t = 0
+    par for x in big { t += x }
+    print(t)
+    let r = attempt { mut u = 1; par for x in [int.MAX, 0, 0] { u += x }; u }
+    print(r is Err(_))
+    let q = attempt { mut u = u8(200); par for i in 0..60 { u += 1 }; u }
+    print(q is Err(_))
+    mut nothing = 3
+    par for i in 5..5 { nothing += i }
+    print(nothing)
+    mut grid = 0
+    par for (y, x) in (0..30, 0..40) { grid += y * x }
+    print(grid)
+}

@@ -1,0 +1,16 @@
+//! spec: 1.2 cond: let pattern = expr and ordinary conditions joined by &&
+//! expect:
+//! | 13
+//! | small
+//! | end
+fn main() {
+    let xs = [4, 9]
+    if let Some(x) = xs.first() && x > 3 && let Some(y) = xs.last() {
+        print(x + y)
+    } else {
+        print("no")
+    }
+    if let Some(x) = xs.first() && x > 4 { print(x) } else { print("small") }
+    if let Some(x) = xs.get(7) { print(x) }
+    print("end")
+}

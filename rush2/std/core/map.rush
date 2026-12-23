@@ -1,0 +1,346 @@
+//! Map and Set: tables that keep the order of insertion
+
+/// The entries stand side by side in the order of insertion. An index table with twice as many slots leads from the hash of a key to its
+/// entry: a mark holds the upper half of the hash and the number of the entry + 2. The search begins at the slot that the highest bits of
+/// the hash name and goes from slot to slot; so a table can grow by one walk over its marks, without the keys
+struct Entry<K, V> { key: K, value: V }
+/// Marks of slots that lead to no entry: never used, entry removed
+const FREE: u64 = 0
+const GONE: u64 = 1
+/// `state` of an entry that was removed; that of the others is 0
+const HOLE: u32 = 0xffff_ffff
+@trusted("docs/runtime.md") @writes(to) extern fn rt_random(to: Ptr<u8>, n: int) uses none
+
+/// Values by keys, in the order of insertion. `m[k]` must exist, `m[k] = v` inserts: ```mut m = Map<str, int>(); m["a"] = 1; m["a"] += 1; m["a"] == 2```
+@lang("map") pub struct Map<K, V> {
+    // The order of these fields stands in kv_map of the compiler (consts_data.r)
+    entries: Ptr<Entry<K, V>> = Ptr.empty()      // room for room(size)
+    state: Ptr<u32> = Ptr.empty()                // entry -> 0, or HOLE; written only while there are holes (used > len)
+    marks: Ptr<u64> = Ptr.empty()                // the index table
+    size: int = 0                                // slots: 0, 16, 64, 256, 1024, 4096, 8192 …
+    len: int = 0                                 // entries
+    used: int = 0                                // entries and holes
+    a: u64 = 0
+    b: u64 = 0                                   // the random numbers
+    hard: bool = false
+    own: bool = false                            // the storage came from a region; false in the data of a constant or static. The last field (consts_data.r)
+}
+impl<K, V> Map<K, V> {
+    /// ```Map<str, int>.new().is_empty()```
+    pub fn new() -> Map<K, V> { Map() }
+    /// Of equal keys the last value stays: ```Map.from([("a", 1), ("b", 2)]).len() == 2```
+    pub fn from(pairs: [(K, V)]) -> Map<K, V> { mut m = Map<K, V>(); for (k, v) in pairs { m.insert(k, v) } m }
+    /// ```Map<str, int>().len() == 0```
+    @inline @alias("size", "length") pub fn len(self) -> int { self.len }
+    pub fn is_empty(self) -> bool { self.len == 0 }
+    /// The value of k, if there is one: ```{"a": 1}.get("b") == None```
+    pub fn get(self, k: K) -> V? { let i = self.find(k); if i < 0 { None } else { Some(self.entries.at(i).value) } }
+    /// Is there an entry for k? ```{"a": 1}.contains("a")```
+    @alias("contains_key", "has", "has_key") pub fn contains(self, k: K) -> bool { self.find(k) >= 0 }
+    /// The value of k to read and to change, `or` when there was none: ```mut m = Map<str, int>(); for w in ["a", "b", "a"] { m.entry(w, 0) += 1 }; m["a"] == 2```
+    @alias("get_or_insert", "setdefault") pub fn entry(mut self, k: K, or: V) -> mut V {
+        let h = self.key_hash(k)
+        mut i = self.seek(k, h)
+        if i < 0 { i = self.put(k, or, h, ~i) }
+        return mut self.entries.at(i).value
+    }
+    /// Sets the value of k and gives the old one: ```mut m = {"a": 1}; m.insert("a", 2) == Some(1) && m.insert("b", 3) == None```
+    @alias("put", "set") pub fn insert(mut self, k: K, v: V) -> V? {
+        let h = self.key_hash(k)
+        let i = self.seek(k, h)
+        if i < 0 { self.put(k, v, h, ~i); return None }
+        let p = Ptr.of(mut self.entries.at(i).value)
+        let old = p.take(0)
+        p.store(0, v)
+        mem.touch(mut self)
+        Some(old)
+    }
+    /// Takes the entry of k out: ```mut m = {"a": 1}; m.remove("a") == Some(1) && m.is_empty()```
+    @alias("delete") pub fn remove(mut self, k: K) -> V? {
+        if self.len == 0 { return None }
+        let h = self.hash(k)
+        let i = self.seek(k, h)
+        if i < 0 { return None }
+        let e = self.entries.take(i)
+        self.leave(i, h)
+        self.shrink()
+        if const mem.owned<K>() { mem.drop(e.key, mem.region_of(mut self).0) }
+        mem.touch(mut self)
+        Some(e.value)
+    }
+    /// Removes all entries, the room stays: ```mut m = {"a": 1}; m.clear(); m.len() == 0```
+    pub fn clear(mut self) {
+        if self.used == 0 { return }
+        if const mem.owned<Entry<K, V>>() { let home = mem.region_of(mut self).0; for i in 0..self.used { if !self.hole(i) { mem.drop(self.entries.take(i), home) } } }
+        mem.fill(self.marks.cast<u8>(), 0, self.size *% 8)
+        (self.len, self.used) = (0, 0)
+        mem.touch(mut self)
+    }
+    /// Keeps the entries for which `keep` holds: ```mut m = {"a": 1, "b": 2}; m.retain(|k, v| v > 1); m.contains("b") && m.len() == 1```
+    pub fn retain(mut self, keep: fn(K, V) -> bool) {
+        for i in 0..self.used {
+            if self.hole(i) { continue }
+            let e = self.entries.at(i)
+            if !keep(e.key, e.value) {
+                let h = self.hash(e.key)
+                if const mem.owned<Entry<K, V>>() { let home = mem.region_of(mut self).0; mem.drop(self.entries.take(i), home) }
+                self.leave(i, h)
+            }
+        }
+        self.shrink()
+        mem.touch(mut self)
+    }
+    /// The keys, the values, both in the order of insertion: ```{"a": 1, "b": 2}.keys().collect() == ["a", "b"] && {"a": 1, "b": 2}.values().sum() == 3```
+    pub fn keys(self) -> Keys<K, V> { Keys(self.iter()) }
+    pub fn values(self) -> Values<K, V> { Values(self.iter()) }
+    /// `for (k, v) in m { … }`, and `for (k, v) in mut m { v += 1 }`: ```{"a": 1}.iter().collect() == [("a", 1)]```
+    @alias("items", "entries") pub fn iter(self) -> Entries<K, V> { Entries(self) }
+    pub fn iter_mut(mut self) -> EntriesMut<K, V> { EntriesMut(self.entries, self.state, self.used, self.used != self.len) }
+
+    // ---- the table
+    @inline fn hole(self, i: int) -> bool { self.used != self.len && self.state.load(i) == HOLE }
+    /// Whole numbers: the product with a secret odd number. Only its highest bits are used, and keys at equal distances spread evenly
+    @inline fn hash(self, k: K) -> u64 {
+        if K.one_word() && !self.hard { return k.key_word() *% (self.a | 1) }
+        mut h = Hasher.begin(self.a, self.b, self.hard); k.hash(mut h); h.finish()
+    }
+    /// The slot where the search for a hash begins; size is a power of two, 16 at least
+    @inline fn first(self, h: u64) -> int { int.wrapping(h >> self.size.leading_zeros() +% 1) }
+    /// The hash of a key that may become the first one
+    @inline fn key_hash(mut self, k: K) -> u64 { if self.size == 0 { self.rebuild(16, false) }; self.hash(k) }
+    @inline fn find(self, k: K) -> int { if self.len == 0 { -1 } else { self.seek(k, self.hash(k)) } }
+    /// The number of the entry of k; ~s when there is none and the search ended at the free slot s. Three eighths of the slots or more are always free,
+    /// whatever `hash` and `same` answer
+    fn seek(self, k: K, h: u64) -> int {
+        let (marks, mask) = (self.marks, self.size -% 1)
+        mut s = self.first(h)
+        // Two slots at once: nearly every search ends in them, and how many it takes is what the processor cannot guess
+        let (m0, m1, t) = (marks.load(s), marks.load(s +% 1 & mask), s +% 1 & mask)
+        let (at0, at1) = ((m0 ^ h) >> 32 == 0, (m1 ^ h) >> 32 == 0)
+        if at0 | at1 {
+            let i = int(if at0 { m0 } else { m1 } & 0xffff_ffff) -% 2
+            if i >= 0 && self.entries.at(i).key.same(k) { return i }
+        } else if (m0 == FREE) | (m1 == FREE) { return ~(if m0 == FREE { s } else { t }) }
+        loop {
+            let m = marks.load(s)
+            if m == FREE { return ~s }
+            if (m ^ h) >> 32 == 0 { let i = int(m & 0xffff_ffff) -% 2; if i >= 0 && self.entries.at(i).key.same(k) { return i } }
+            s = s +% 1 & mask
+        }
+    }
+    /// The first free slot for the hash h
+    @inline fn vacant(self, h: u64) -> int { mut s = self.first(h); while self.marks.load(s) != FREE { s = s +% 1 & (self.size -% 1) }; s }
+    /// A new entry behind all others; h is the hash of k, which is not there yet, s the free slot where the search ended. The answer is its number
+    fn put(mut self, k: K, v: V, h: u64, s: int) -> int {
+        mut (h, s) = (h, s)
+        let full = self.used == room(self.size)
+        // By chance a search in the largest table passes 120 slots; 256 mean that somebody chose the keys
+        let slow = !self.hard && s -% self.first(h) & (self.size -% 1) > 256
+        if full || slow {
+            // Many entries are holes: the same size is enough
+            self.rebuild(if !full || self.len < self.size / 4 { self.size } else if self.size <= 65536 { self.size * 4 } else { self.size *% 2 }, self.hard || slow)
+            h = self.hash(k)
+            s = self.vacant(h)
+        }
+        let i = self.used
+        self.marks.store(s, h & 0xffff_ffff_0000_0000 | u64.from_bits(i +% 2))
+        if self.used != self.len || mem.computing() { self.state.store(i, 0) }
+        self.entries.store(i, Entry(k, v))
+        self.used = i +% 1
+        self.len = self.len +% 1
+        i
+    }
+    /// Entry i, whose key has the hash h, has been taken out
+    fn leave(mut self, i: int, h: u64) {
+        let mine = u64.from_bits(i +% 2)
+        mut s = self.first(h)
+        // A `hash` that answers differently each time leads elsewhere; then the whole table is searched
+        while self.marks.load(s) & 0xffff_ffff != mine { if self.marks.load(s) == FREE { s = 0; while self.marks.load(s) & 0xffff_ffff != mine { s = s +% 1 } break }; s = s +% 1 & (self.size -% 1) }
+        self.marks.store(s, GONE)
+        if self.used == self.len && !mem.computing() { mem.fill(self.state.cast<u8>(), 0, self.used *% 4) }
+        self.state.store(i, HOLE)
+        // The map may become data of the program, which copies what it finds
+        if const mem.owned<Entry<K, V>>() { mem.fill(self.entries.add(i).cast<u8>(), 0, size_of<Entry<K, V>>()) }
+        self.len = self.len -% 1
+    }
+    /// More holes than entries would make every loop over the map slow
+    @inline fn shrink(mut self) { if self.used > 32 && self.len < self.used / 2 { self.rebuild(self.size, self.hard) } }
+    /// A new table with `size` slots and without holes. The old one stays whole until the new one is complete, so a `hash` that fails leaves
+    /// a map behind
+    @cold fn rebuild(mut self, size: int, hard: bool) {
+        if size > 1 << 32 { mem.stop(13, "a map has at most 2,147,483,648 entries") }
+        let (home, old) = mem.region_of(mut self)
+        mut m = Map<K, V>(entries: mem.alloc(home, mem.fit<Entry<K, V>>(room(size))), state: mem.alloc(home, room(size)), marks: mem.alloc(home, mem.fit<u64>(size))
+            size: size, a: self.a, b: self.b, hard: hard)
+        if self.size == 0 || hard != self.hard { rt_random(m.marks.cast<u8>(), 16); m.a = m.marks.load(0); m.b = m.marks.load(1) }
+        mem.fill(m.marks.cast<u8>(), 0, size *% 8)
+        if self.used > 0 && self.used == self.len && hard == self.hard {
+            // The marks hold what is needed. In the order of the old slots the new ones are written one behind the other
+            mem.copy(m.entries, self.entries, self.used)
+            if mem.computing() { mem.fill(m.state.cast<u8>(), 0, self.used *% 4) }
+            mut far = 0
+            for t in 0..self.size {
+                let mark = self.marks.load(t)
+                if mark <= GONE { continue }
+                let s = m.vacant(mark)
+                m.marks.store(s, mark)
+                far = far +% (s -% m.first(mark) & (size -% 1))
+            }
+            // Products of numbers at equal distances can crowd: for a secret number in a few. At most 5/16 full, the marks of a good one stand
+            // on the average less than a quarter of a slot from where they belong
+            mut tries = 0
+            while K.one_word() && far > self.used / 3 && size >= 1024 && tries < 3 {
+                rt_random(Ptr.of(mut m.a).cast<u8>(), 8)
+                mem.fill(m.marks.cast<u8>(), 0, size *% 8)
+                (far, tries) = (0, tries +% 1)
+                for i in 0..self.used {
+                    let h = m.hash(m.entries.at(i).key)
+                    let s = m.vacant(h)
+                    m.marks.store(s, h & 0xffff_ffff_0000_0000 | u64.from_bits(i +% 2))
+                    far = far +% (s -% m.first(h) & (size -% 1))
+                }
+            }
+            m.used = self.used
+        } else { for i in 0..self.used {
+            if self.hole(i) { continue }
+            let h = m.hash(self.entries.at(i).key)
+            let s = m.vacant(h)
+            m.marks.store(s, h & 0xffff_ffff_0000_0000 | u64.from_bits(m.used +% 2))
+            if mem.computing() { m.state.store(m.used, 0) }
+            mem.copy(m.entries.add(m.used), self.entries.add(i), 1)
+            m.used = m.used +% 1
+        } }
+        if old && self.own { mem.give(home, self.entries, room(self.size)); mem.give(home, self.state, room(self.size)); mem.give(home, self.marks, self.size) }
+        (self.entries, self.state, self.marks) = (m.entries, m.state, m.marks)
+        (self.size, self.used, self.a, self.b, self.hard, self.own) = (size, m.used, m.a, m.b, hard, true)
+        mem.touch(mut self)
+    }
+}
+
+impl<K, V> Index<K, V> for Map<K, V> {
+    fn index(self, key: K) -> V { let i = self.find(key); if i < 0 { missing(key) }; self.entries.at(i).value }
+}
+impl<K, V> IndexMut<K, V> for Map<K, V> {
+    fn index_mut(mut self, key: K) -> mut V { let i = self.find(key); if i < 0 { missing(key) }; return mut self.entries.at(i).value }
+    fn index_set(mut self, key: K, v: V) { self.insert(key, v) }
+}
+/// The entries that a table with `size` slots takes. A large one does not fit into the caches: there less memory is worth longer searches
+@inline fn room(size: int) -> int { if size < 262144 { size / 2 } else { size / 8 * 5 } }
+@cold fn missing<K: Show>(k: K) -> never { mut w = String(); k.show_source(mut w); mem.stop(16, f"there is no entry for the key {w.slice(0, 200)}") }
+
+/// The random numbers are the same ones, so every entry keeps its slot
+impl<K, V> Copy for Map<K, V> {
+    fn copy(self) -> Map<K, V> {
+        mut m = Map<K, V>()
+        if self.size == 0 { return m }
+        let (home, n) = (mem.region_of(mut m).0, self.size)
+        (m.entries, m.state, m.marks) = (mem.alloc(home, room(n)), mem.alloc(home, room(n)), mem.alloc(home, n))
+        if self.used != self.len || mem.computing() { mem.copy(m.state, self.state, self.used) }
+        mem.copy(m.marks, self.marks, n)
+        for i in 0..self.used { if !self.hole(i) { m.entries.store(i, mem.copy_to(self.entries.load(i), home)) } }
+        (m.size, m.len, m.used, m.a, m.b, m.hard, m.own) = (n, self.len, self.used, self.a, self.b, self.hard, true)
+        m
+    }
+}
+
+/// Equal when the same keys have equal values, in whatever order they came: ```{"a": 1, "b": 2} == {"b": 2, "a": 1}```
+impl<K, V: Eq> Eq for Map<K, V> {
+    fn eq(self, other: Map<K, V>) -> bool {
+        if self.len != other.len { return false }
+        for (k, v) in self { let i = other.find(k); if i < 0 || other.entries.at(i).value != v { return false } }
+        true
+    }
+}
+impl<K: Show, V: Show> Show for Map<K, V> {
+    fn show(self, mut w: String) { write_pairs(self.iter(), mut w) }
+    fn show_with(self, mut w: String, f: Format) { format_pairs(self.iter(), mut w, f) }
+}
+impl<K, V> Gather<(K, V)> for Map<K, V> { fn gather<I: Iter<(K, V)>>(it: I) -> Map<K, V> { mut m = Map<K, V>(); for (k, v) in it { m.insert(k, v) } m } }
+
+/// What `for (k, v) in m` walks through
+struct Entries<K, V> { map: Map<K, V>, i: int = 0 }
+impl<K, V> Iter<(K, V)> for Entries<K, V> {
+    fn next(mut self) -> (K, V)? {
+        while self.i < self.map.used { let e = self.pick(0); self.i = self.i +% 1; if e is Some(_) { return e } }
+        None
+    }
+    fn visit(mut self, f: fn((K, V)) -> bool) -> bool {
+        let m = self.map
+        for i in self.i..m.used { if !m.hole(i) { let e = m.entries.at(i); if !f((e.key, e.value)) { return false } } }
+        true
+    }
+    fn places() -> int { 1 }
+    fn room(self) -> int { self.map.used -% self.i }
+    fn pick(self, i: int) -> (K, V)? { let k = self.i +% i; if self.map.hole(k) { return None }; let e = self.map.entries.at(k); Some((e.key, e.value)) }
+    fn count(self) -> int { if self.i == 0 { return self.map.len }; mut n = 0; for i in self.i..self.map.used { n += int(!self.map.hole(i)) } n }
+}
+struct EntriesMut<K, V> { entries: Ptr<Entry<K, V>>, state: Ptr<u32>, used: int, holes: bool, i: int = 0 }
+impl<K, V> Iter<(K, mut V)> for EntriesMut<K, V> {
+    fn next(mut self) -> (K, mut V)? {
+        while self.i < self.used {
+            let i = self.i
+            self.i = i +% 1
+            if !self.holes || self.state.load(i) != HOLE { return Some((self.entries.at(i).key, mut self.entries.at(i).value)) }
+        }
+        None
+    }
+    fn visit(mut self, f: fn((K, mut V)) -> bool) -> bool {
+        for i in self.i..self.used { if !self.holes || self.state.load(i) != HOLE { if !f((self.entries.at(i).key, mut self.entries.at(i).value)) { return false } } }
+        true
+    }
+}
+pub struct Keys<K, V> { from: Entries<K, V> }
+impl<K, V> Iter<K> for Keys<K, V> {
+    fn next(mut self) -> K? { let Some((k, _)) = self.from.next() else { return None }; Some(k) }
+    fn visit(mut self, f: fn(K) -> bool) -> bool { self.from.visit(|e| f(e.0)) }
+    fn places() -> int { 1 }
+    fn room(self) -> int { self.from.room() }
+    fn pick(self, i: int) -> K? { let Some((k, _)) = self.from.pick(i) else { return None }; Some(k) }
+    fn count(self) -> int { self.from.count() }
+}
+struct Values<K, V> { from: Entries<K, V> }
+impl<K, V> Iter<V> for Values<K, V> {
+    fn next(mut self) -> V? { let Some((_, v)) = self.from.next() else { return None }; Some(v) }
+    fn visit(mut self, f: fn(V) -> bool) -> bool { self.from.visit(|e| f(e.1)) }
+    fn places() -> int { 1 }
+    fn room(self) -> int { self.from.room() }
+    fn pick(self, i: int) -> V? { let Some((_, v)) = self.from.pick(i) else { return None }; Some(v) }
+    fn count(self) -> int { self.from.count() }
+}
+
+/// Different values in the order of insertion: ```mut s = Set<int>(); s.insert(3) && !s.insert(3) && s.len() == 1```
+@lang("set") pub struct Set<T> { map: Map<T, ()> = Map() }
+impl<T> Set<T> {
+    /// ```Set<int>.new().is_empty()```
+    pub fn new() -> Set<T> { Set() }
+    /// Of equal values the first one stays: ```Set.from([2, 1, 2]).len() == 2```
+    pub fn from(xs: [T]) -> Set<T> { mut s = Set<T>(); for x in xs { s.insert(x) } s }
+    /// ```Set.from([1]).len() == 1```
+    @inline @alias("size", "length") pub fn len(self) -> int { self.map.len }
+    pub fn is_empty(self) -> bool { self.map.len == 0 }
+    /// Puts v in; was it new? ```mut s = Set.from([1]); s.insert(2) && !s.insert(1)```
+    @alias("add") pub fn insert(mut self, v: T) -> bool { let h = self.map.key_hash(v); let i = self.map.seek(v, h); if i >= 0 { return false }; self.map.put(v, (), h, ~i); true }
+    /// Takes v out; was it there? ```mut s = Set.from([1]); s.remove(1) && !s.remove(1)```
+    @alias("delete", "discard") pub fn remove(mut self, v: T) -> bool { self.map.remove(v) is Some(_) }
+    /// ```Set.from([1]).contains(1)```
+    @alias("has") pub fn contains(self, v: T) -> bool { self.map.contains(v) }
+    /// Removes everything, the room stays: ```mut s = Set.from([1]); s.clear(); s.is_empty()```
+    pub fn clear(mut self) { self.map.clear() }
+    /// All values of both; those of both; those of self that o does not have: ```Set.from([1, 2]).union(Set.from([2, 3])).len() == 3```
+    pub fn union(self, o: Set<T>) -> Set<T> { mut s = self; for v in o { s.insert(v) } s }
+    pub fn intersection(self, o: Set<T>) -> Set<T> { mut s = Set<T>(); for v in self { if o.contains(v) { s.insert(v) } } s }
+    pub fn difference(self, o: Set<T>) -> Set<T> { mut s = Set<T>(); for v in self { if !o.contains(v) { s.insert(v) } } s }
+    /// Does o have all values of self? ```Set.from([1]).is_subset(Set.from([1, 2]))```
+    pub fn is_subset(self, o: Set<T>) -> bool { if self.len() > o.len() { return false }; for v in self { if !o.contains(v) { return false } } true }
+    /// Its values in a sorted list: ```Set.from([2, 1]).sorted() == [1, 2]```
+    pub fn sorted(self) -> List<T> { self.iter().sorted() }
+    /// Its values in the order of insertion: ```Set.from([2, 1]).iter().collect() == [2, 1]```
+    pub fn iter(self) -> Keys<T, ()> { self.map.keys() }
+}
+/// Equal when both have the same values: ```Set.from([1, 2]) == Set.from([2, 1])```
+impl<T> Eq for Set<T> { fn eq(self, other: Set<T>) -> bool { self.len() == other.len() && self.is_subset(other) } }
+impl<T: Show> Show for Set<T> {
+    fn show(self, mut w: String) { write_all(self.iter(), mut w, "{", "}") }
+    fn show_with(self, mut w: String, f: Format) { format_all(self.iter(), mut w, f, "{", "}") }
+}
+impl<T> Gather<T> for Set<T> { fn gather<I: Iter<T>>(it: I) -> Set<T> { mut s = Set<T>(); for x in it { s.insert(x) } s } }

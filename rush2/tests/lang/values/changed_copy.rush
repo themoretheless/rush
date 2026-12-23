@@ -1,0 +1,15 @@
+//! spec: 3.1 a mut variable is a value of its own: changing it does not change what it was made from
+//! expect:
+//! | [1, 2, 3]
+//! | [1, 20, 3, 4]
+//! | 0 [1, 20, 3, 4]
+fn main() {
+    mut a = [1, 2, 3]
+    mut b = a
+    b[1] = 20
+    b.push(4)
+    print(a)
+    print(b)
+    a.clear()
+    print(f"{a.len()} {b}")
+}

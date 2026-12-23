@@ -1,0 +1,20 @@
+// logsumexp is m + ln(sum(exp(e - m))) with m = the greatest e, also inside of a definition and around another reduction
+fn hidden(x: int) -> int { if x > 0 { x } else { hidden(x + 1) } }
+fn by_hand(xs: [f64]) -> u64 {
+    let m = max[i](xs[i])
+    mut s = 0.0
+    for i in 0..xs.len() { s += (xs[i] - m).exp() }
+    u64.from_bits(m + s.ln())
+}
+fn main() {
+    let one = hidden(-1)
+    for n in [1, 2, 15, 16, 17, 100] {
+        mut xs = List<f64>()
+        for i in 0..n * one { xs.push(f64(i * 37 % 101) / 7.0) }
+        print(u64.from_bits(logsumexp[i](xs[i])) == by_hand(xs))
+    }
+    let a[i in 0..3 * one, j in 0..40] = f64((i * 31 + j * 17) % 53) / 11.0
+    let l[i] = logsumexp[j](a[i, j])
+    print(all[i](u64.from_bits(l[i]) == by_hand(a[i].flatten())))
+    print(max[i](sum[j](a[i, j])) == max[i](l[i] * 0.0 + sum[j](a[i, j])))
+}

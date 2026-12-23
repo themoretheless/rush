@@ -1,0 +1,52 @@
+; Five points inside of a border
+; kernel @stencil$gpu 62 30 1
+; buf a f32 2048 rand 105 -100 100
+; env 0 ptr a 0
+; env 8 i64 2048
+; buf b f32 2048 zero
+; env 16 ptr b 0
+; env 24 i64 2048
+; env 32 i64 64
+func @stencil$gpu(i64, i64, i64, i64) -> () {
+b0:
+  %0 = param.i64 0
+  %1 = param.i64 1
+  %2 = param.i64 2
+  %3 = param.i64 3
+  %4 = load.i64 %3[32]
+  %5 = const.i64 1
+  %6 = add.i64 %1, %5
+  %7 = mul.i64 %6, %4
+  %8 = add.i64 %7, %0
+  %9 = const.i64 1
+  %10 = add.i64 %8, %9
+  %11 = const.i64 1
+  %12 = sub.i64 %10, %11
+  %13 = load.i64 %3[8]
+  chkidx %12, %13, site 1
+  %14 = load.i64 %3[0]
+  %15 = load.f32 %14[%12*4]
+  %16 = const.i64 1
+  %17 = add.i64 %10, %16
+  chkidx %17, %13, site 2
+  %18 = load.f32 %14[%17*4]
+  %19 = fadd.f32 %15, %18
+  %20 = sub.i64 %10, %4
+  chkidx %20, %13, site 3
+  %21 = load.f32 %14[%20*4]
+  %22 = fadd.f32 %19, %21
+  %23 = add.i64 %10, %4
+  chkidx %23, %13, site 4
+  %24 = load.f32 %14[%23*4]
+  %25 = fadd.f32 %22, %24
+  %26 = const.f32 1048576000
+  %27 = fmul.f32 %25, %26
+  chkidx %10, %13, site 5
+  %28 = load.f32 %14[%10*4]
+  %29 = fsub.f32 %27, %28
+  %30 = load.i64 %3[24]
+  chkidx %10, %30, site 6
+  %31 = load.i64 %3[16]
+  store.f32 %29, %31[%10*4]
+  ret
+}

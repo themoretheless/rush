@@ -1,0 +1,182 @@
+; An image scaled up; bytes, fractions, clamped indices
+; kernel @bilinear$gpu 33 25 1
+; buf a u8 300 rand 132 0 255
+; env 0 ptr a 0
+; env 8 i64 300
+; buf o u8 825 zero
+; env 16 ptr o 0
+; env 24 i64 825
+; env 32 i64 20
+; env 40 i64 15
+func @bilinear$gpu(i64, i64, i64, i64) -> () {
+b0:
+  %0 = param.i64 0
+  %1 = param.i64 1
+  %2 = param.i64 2
+  %3 = param.i64 3
+  %4 = load.i64 %3[32]
+  %5 = load.i64 %3[40]
+  %6 = sitof.f32.i64 %0
+  %7 = const.f32 1056964608
+  %8 = fadd.f32 %6, %7
+  %9 = const.f32 1058744010
+  %10 = fmul.f32 %8, %9
+  %11 = const.f32 1056964608
+  %12 = fsub.f32 %10, %11
+  %13 = sitof.f32.i64 %1
+  %14 = const.f32 1056964608
+  %15 = fadd.f32 %13, %14
+  %16 = const.f32 1058642330
+  %17 = fmul.f32 %15, %16
+  %18 = const.f32 1056964608
+  %19 = fsub.f32 %17, %18
+  %20 = ffloor.f32 %12
+  %21 = ffloor.f32 %19
+  %22 = fsub.f32 %12, %20
+  %23 = fsub.f32 %19, %21
+  %24 = ftosi.i64.f32 %20
+  %25 = const.i64 1
+  %26 = add.i64 %24, %25
+  %27 = const.i64 1
+  %28 = sub.i64 %4, %27
+  %29 = smin.i64 %26, %28
+  %30 = const.i64 0
+  %31 = smax.i64 %29, %30
+  %32 = ftosi.i64.f32 %21
+  %33 = const.i64 0
+  %34 = add.i64 %32, %33
+  %35 = const.i64 1
+  %36 = sub.i64 %5, %35
+  %37 = smin.i64 %34, %36
+  %38 = const.i64 0
+  %39 = smax.i64 %37, %38
+  %40 = mul.i64 %39, %4
+  %41 = add.i64 %40, %31
+  %42 = load.i64 %3[8]
+  chkidx %41, %42, site 1
+  %43 = load.i64 %3[0]
+  %44 = load.u8 %43[%41*1]
+  %45 = sitof.f32.i64 %44
+  %46 = ftosi.i64.f32 %20
+  %47 = const.i64 0
+  %48 = add.i64 %46, %47
+  %49 = const.i64 1
+  %50 = sub.i64 %4, %49
+  %51 = smin.i64 %48, %50
+  %52 = const.i64 0
+  %53 = smax.i64 %51, %52
+  %54 = ftosi.i64.f32 %21
+  %55 = const.i64 0
+  %56 = add.i64 %54, %55
+  %57 = const.i64 1
+  %58 = sub.i64 %5, %57
+  %59 = smin.i64 %56, %58
+  %60 = const.i64 0
+  %61 = smax.i64 %59, %60
+  %62 = mul.i64 %61, %4
+  %63 = add.i64 %62, %53
+  chkidx %63, %42, site 2
+  %64 = load.u8 %43[%63*1]
+  %65 = sitof.f32.i64 %64
+  %66 = fsub.f32 %45, %65
+  %67 = ftosi.i64.f32 %20
+  %68 = const.i64 0
+  %69 = add.i64 %67, %68
+  %70 = const.i64 1
+  %71 = sub.i64 %4, %70
+  %72 = smin.i64 %69, %71
+  %73 = const.i64 0
+  %74 = smax.i64 %72, %73
+  %75 = ftosi.i64.f32 %21
+  %76 = const.i64 0
+  %77 = add.i64 %75, %76
+  %78 = const.i64 1
+  %79 = sub.i64 %5, %78
+  %80 = smin.i64 %77, %79
+  %81 = const.i64 0
+  %82 = smax.i64 %80, %81
+  %83 = mul.i64 %82, %4
+  %84 = add.i64 %83, %74
+  chkidx %84, %42, site 3
+  %85 = load.u8 %43[%84*1]
+  %86 = sitof.f32.i64 %85
+  %87 = fma.f32 %66, %22, %86
+  %88 = ftosi.i64.f32 %20
+  %89 = const.i64 1
+  %90 = add.i64 %88, %89
+  %91 = const.i64 1
+  %92 = sub.i64 %4, %91
+  %93 = smin.i64 %90, %92
+  %94 = const.i64 0
+  %95 = smax.i64 %93, %94
+  %96 = ftosi.i64.f32 %21
+  %97 = const.i64 1
+  %98 = add.i64 %96, %97
+  %99 = const.i64 1
+  %100 = sub.i64 %5, %99
+  %101 = smin.i64 %98, %100
+  %102 = const.i64 0
+  %103 = smax.i64 %101, %102
+  %104 = mul.i64 %103, %4
+  %105 = add.i64 %104, %95
+  chkidx %105, %42, site 4
+  %106 = load.u8 %43[%105*1]
+  %107 = sitof.f32.i64 %106
+  %108 = ftosi.i64.f32 %20
+  %109 = const.i64 0
+  %110 = add.i64 %108, %109
+  %111 = const.i64 1
+  %112 = sub.i64 %4, %111
+  %113 = smin.i64 %110, %112
+  %114 = const.i64 0
+  %115 = smax.i64 %113, %114
+  %116 = ftosi.i64.f32 %21
+  %117 = const.i64 1
+  %118 = add.i64 %116, %117
+  %119 = const.i64 1
+  %120 = sub.i64 %5, %119
+  %121 = smin.i64 %118, %120
+  %122 = const.i64 0
+  %123 = smax.i64 %121, %122
+  %124 = mul.i64 %123, %4
+  %125 = add.i64 %124, %115
+  chkidx %125, %42, site 5
+  %126 = load.u8 %43[%125*1]
+  %127 = sitof.f32.i64 %126
+  %128 = fsub.f32 %107, %127
+  %129 = ftosi.i64.f32 %20
+  %130 = const.i64 0
+  %131 = add.i64 %129, %130
+  %132 = const.i64 1
+  %133 = sub.i64 %4, %132
+  %134 = smin.i64 %131, %133
+  %135 = const.i64 0
+  %136 = smax.i64 %134, %135
+  %137 = ftosi.i64.f32 %21
+  %138 = const.i64 1
+  %139 = add.i64 %137, %138
+  %140 = const.i64 1
+  %141 = sub.i64 %5, %140
+  %142 = smin.i64 %139, %141
+  %143 = const.i64 0
+  %144 = smax.i64 %142, %143
+  %145 = mul.i64 %144, %4
+  %146 = add.i64 %145, %136
+  chkidx %146, %42, site 6
+  %147 = load.u8 %43[%146*1]
+  %148 = sitof.f32.i64 %147
+  %149 = fma.f32 %128, %22, %148
+  %150 = fsub.f32 %149, %87
+  %151 = fma.f32 %150, %23, %87
+  %152 = const.f32 1056964608
+  %153 = fadd.f32 %151, %152
+  %154 = ftosi.i32.f32 %153
+  %155 = const.i64 33
+  %156 = mul.i64 %1, %155
+  %157 = add.i64 %156, %0
+  %158 = load.i64 %3[24]
+  chkidx %157, %158, site 7
+  %159 = load.i64 %3[16]
+  store.u8 %154, %159[%157*1]
+  ret
+}

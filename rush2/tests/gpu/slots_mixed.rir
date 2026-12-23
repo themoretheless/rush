@@ -1,0 +1,53 @@
+; Two slots, one address that points into either; fields of several widths
+; kernel @slots_mixed$gpu 40 1 1
+; buf o i64 120 zero
+; env 0 ptr o 0
+; env 8 i64 120
+func @slots_mixed$gpu(i64, i64, i64, i64) -> () {
+b0:
+  %0 = param.i64 0
+  %1 = param.i64 1
+  %2 = param.i64 2
+  %3 = param.i64 3
+  %4 = slot.i64 32 align 8
+  %5 = slot.i64 32 align 8
+  %6 = const.i64 0
+  store.i64 %6, %4[8]
+  %7 = const.i64 5
+  store.i64 %7, %5[8]
+  %8 = const.i64 0
+  store.i64 %8, %5[16]
+  %9 = const.i64 3
+  %10 = srem.i64 %0, %9
+  %11 = const.i64 0
+  %12 = icmp.eq.i64 %10, %11
+  %13 = select.i64 %12, %4, %5
+  %14 = trunc.i32 %0
+  store.i32 %14, %13[8]
+  %15 = const.i32 200
+  store.u8 %15, %13[13]
+  %16 = sitof.f32.i64 %0
+  store.f32 %16, %5[16]
+  %17 = load.i64 %4[8]
+  %18 = const.i64 3
+  %19 = mul.i64 %0, %18
+  %20 = load.i64 %3[8]
+  chkidx %19, %20, site 1
+  %21 = load.i64 %3[0]
+  store.i64 %17, %21[%19*8]
+  %22 = load.i64 %5[8]
+  %23 = const.i64 3
+  %24 = mul.i64 %0, %23
+  %25 = const.i64 1
+  %26 = add.i64 %24, %25
+  chkidx %26, %20, site 2
+  store.i64 %22, %21[%26*8]
+  %27 = load.i64 %5[16]
+  %28 = const.i64 3
+  %29 = mul.i64 %0, %28
+  %30 = const.i64 2
+  %31 = add.i64 %29, %30
+  chkidx %31, %20, site 3
+  store.i64 %27, %21[%31*8]
+  ret
+}

@@ -1,0 +1,51 @@
+struct Args {
+    model: str = "models/assistant.gguf",
+    question: str = "Why is the sky blue?",
+}
+
+struct City {
+    name: str,
+    country: str,
+    population: int,
+    landmarks: List<str>,
+}
+
+/// Returns the delivery status of an order by its number.
+fn order_status(number: int) -> str {
+    match number {
+        1001 => "shipped, arrives tomorrow",
+        1002 => "being packed",
+        _ => f"there is no order {number}",
+    }
+}
+
+fn show(e: llm.Event) {
+    if let Text(t) = e { print(t, end: "") }
+}
+
+fn main() ! Error {
+    let args = cli.parse<Args>()
+    let model = llm.load(gguf.decode(fs.mmap(args.model)?)?)?
+
+    mut chat = llm.chat(model.session(), system: "You are a helpful assistant. Be brief.")
+    print(f"> {args.question}")
+    chat.send(args.question, on: show)?
+    print("")
+
+    let city = chat.ask<City>("Describe the capital of France.")?
+    print(f"{city.name}, {city.country}: {city.population} people")
+    for (i, place) in city.landmarks.enumerate() {
+        print(f"  {i + 1}. {place}")
+    }
+
+    mut support = llm.chat(
+        model.session(),
+        system: "You answer questions about orders. Use the tool to look them up.",
+        tools: [tool(order_status)],
+    )
+    for question in ["Where is order 1001?", "And what about order 7?"] {
+        print(f"> {question}")
+        support.send(question, on: show)?
+        print("")
+    }
+}

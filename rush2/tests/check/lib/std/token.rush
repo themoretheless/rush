@@ -1,0 +1,21 @@
+//! Module token of the library, written by tests/check/mklib.py from spec/api
+pub enum Role { System, User, Assistant, Tool }
+pub struct Message { pub role: Role, pub text: str = "", pub calls: List<Call> = [], pub results: List<CallResult> = [], pub opaque: [u8] = [] }
+pub struct Call { pub id: str, pub name: str, pub input: Json }
+pub struct CallResult { pub id: str, pub text: str, pub failed: bool = false }
+pub struct Tokenizer { hidden: int = 0 }
+pub struct Decoder { hidden: int = 0 }
+impl Tokenizer {
+    @alias("from_weights") pub fn from_gguf(w: Weights) -> Tokenizer ! Error { panic("") }
+    @alias("read_json") pub fn from_json(text: str) -> Tokenizer ! Error { panic("") }
+    @alias("train_bpe") pub fn train(text: str, vocabulary: int = 4096) -> Tokenizer { panic("") }
+    @alias("tokenize") pub fn encode(self, text: str) -> List<int> { panic("") }
+    @alias("detokenize") pub fn decode(self, ids: [int]) -> String { panic("") }
+    @alias("stream_decoder") pub fn decoder(self) -> Decoder { panic("") }
+    @alias("count_tokens") pub fn count(self, text: str) -> int { panic("") }
+    @alias("special_token", "token_id", "special_id", "token_to_id") pub fn special(self, name: str) -> int? { panic("") }
+    @alias("encode_chat") pub fn apply_chat_template(self, messages: [Message], tools: [Tool] = []) -> List<int> ! Error { panic("") }
+}
+impl Decoder {
+    @alias("feed", "next") pub fn push(mut self, id: int) -> str { panic("") }
+}

@@ -1,0 +1,9 @@
+; needs: strict
+; misuse: which was written since the function was called, with `ro`
+func @main() -> (i64) {
+b0:
+  %1 = slot.i64 8 align 8
+  store.i64 5, %1[0]
+  %2 = load.i64 %1[0] ro
+  ret %2
+}

@@ -1,0 +1,30 @@
+//! spec: 2.1 conversions that lose nothing happen by themselves
+//! expect:
+//! | -5000
+//! | 4000000000000
+//! | 7
+//! | 14
+//! | -0.625
+//! | 0.0625
+//! | 65
+//! | true
+fn wide(n: int) -> int { n * 1000 }
+fn real(x: f64) -> f64 { x / 8 }
+fn main() {
+    let a: i8 = -5
+    let b: u32 = 4000000000
+    print(wide(a))
+    print(wide(b))
+    let c: u8 = 7
+    let d: u32 = c
+    let e: u64 = c
+    print(d)
+    print(e + e)
+    print(real(a))
+    let f: f32 = 0.5
+    print(real(f))
+    let g: int = 'A'
+    print(g)
+    let h: f32 = b
+    print(f64(h) == 4000000000.0)
+}

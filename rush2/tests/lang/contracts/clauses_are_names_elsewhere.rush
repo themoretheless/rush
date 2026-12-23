@@ -1,0 +1,10 @@
+//! spec: 4.2 a clause without a name; a name is any word in front of a colon
+//! expect:
+//! | 6
+fn pick(xs: [int], at: int) -> int
+    requires inside: 0 <= at && at < xs.len()
+    ensures member: xs.contains(result)
+{
+    xs[at]
+}
+fn main() { print(pick([5, 6, 7], 1)) }

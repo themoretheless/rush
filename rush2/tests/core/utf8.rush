@@ -1,0 +1,38 @@
+// Which bytes are a text: all pairs of first bytes with chosen others, against the table of the standard
+fn right(b: [u8]) -> bool {
+    mut i = 0
+    while i < b.len() {
+        let x = int(b[i])
+        let n = if x < 0x80 { 1 } else if x < 0xe0 { 2 } else if x < 0xf0 { 3 } else { 4 }
+        if n > 1 {
+            if x < 0xc2 || x > 0xf4 || i + n > b.len() { return false }
+            let y = int(b[i + 1])
+            let (lo, hi) = if x == 0xe0 { (0xa0, 0xbf) } else if x == 0xed { (0x80, 0x9f) } else if x == 0xf0 { (0x90, 0xbf) } else if x == 0xf4 { (0x80, 0x8f) } else { (0x80, 0xbf) }
+            if y < lo || y > hi || !b[i + 1..i + n].all(|c| c & 0xc0 == 0x80) { return false }
+        }
+        i += n
+    }
+    true
+}
+fn main() {
+    let ends: [u8; 6] = [0x7f, 0x80, 0xbf, 0xc0, 0xff, 0x41]
+    mut n = 0
+    for a in 0xc0..0x100 {
+        for b in 0x70..0xd0 {
+            mut t: List<u8> = [u8(a), u8(b)]
+            assert str.from_utf8(t).is_ok() == right(t)
+            for (c, d) in ends.zip([0x80u8, 0xbf, 0x80, 0x80, 0x80, 0x80]) {
+                t = [u8(a), u8(b), c]
+                assert str.from_utf8(t).is_ok() == right(t)
+                t = [u8(a), u8(b), d, c]
+                assert str.from_utf8(t).is_ok() == right(t)
+                // In the middle of a text the same answer
+                let whole = right(t)
+                t = [0x61, u8(a), u8(b), d, c, 0xc3, 0xa9, 0x62, 0x62]
+                assert str.from_utf8(t).is_ok() == right(t)
+                n += int(whole)
+            }
+        }
+    }
+    print(n)
+}

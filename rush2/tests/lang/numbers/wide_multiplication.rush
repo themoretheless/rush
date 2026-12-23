@@ -1,0 +1,21 @@
+//! spec: 9 u64.widening_mul(a, b) -> (low, high), carrying_add -> (sum, carry), borrowing_sub -> (difference, borrow)
+//! expect:
+//! | (1, 18446744073709551614)
+//! | (12, 0)
+//! | 3 0
+//! | (0, 1)
+//! | (12, 0)
+//! | (18446744073709551615, 1)
+//! | (1, 0)
+fn main() {
+    let top: u64 = 18446744073709551615
+    print(u64.widening_mul(top, top))
+    print(u64.widening_mul(3, 4))
+    let half: u64 = 9223372036854775808
+    let (low, high) = u64.widening_mul(half, 6)
+    print(f"{high} {low}")
+    print(u64.carrying_add(top, 1, 0))
+    print(u64.carrying_add(5, 6, 1))
+    print(u64.borrowing_sub(5, 6, 0))
+    print(u64.borrowing_sub(5, 3, 1))
+}

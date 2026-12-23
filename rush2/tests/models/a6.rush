@@ -1,0 +1,67 @@
+struct Graph { ids: Map<str, int>, names: List<str>, edges: List<List<(int, int)>> }
+
+fn node_id(mut g: Graph, name: str) -> int {
+    if let Some(i) = g.ids.get(name) {
+        return i
+    }
+    let i = g.names.len()
+    g.ids.entry(name, i) = i
+    g.names.push(name)
+    g.edges.push(List<(int, int)>())
+    i
+}
+
+fn parse_graph(text: str) -> Graph ! Error {
+    mut g = Graph(ids: Map<str, int>(), names: List<str>(), edges: List<List<(int, int)>>())
+    for line in text.lines() {
+        let parts = line.trim().split(" ")
+        if parts.len() == 3 {
+            let a = node_id(mut g, parts[0])
+            let b = node_id(mut g, parts[1])
+            let w = int.parse(parts[2])?
+            g.edges[a].push((b, w))
+            g.edges[b].push((a, w))
+        }
+    }
+    g
+}
+
+fn shortest(g: Graph, source: str) -> Map<str, int> {
+    let start = g.ids.get(source) ?? panic(f"unknown start {source}")
+    mut best = Map<int, int>()
+    mut heap = Heap<(int, int)>()
+    heap.push((0, start))
+    loop {
+        let Some((nd, u)) = heap.pop() else { break }
+        let d = -nd
+        if best.get(u) == None {
+            best.entry(u, 0) = d
+            for (v, w) in g.edges[u] {
+                if best.get(v) == None {
+                    heap.push((-(d + w), v))
+                }
+            }
+        }
+    }
+    mut out = Map<str, int>()
+    for (i, name) in g.names.enumerate() {
+        if let Some(d) = best.get(i) {
+            out.entry(name, 0) = d
+        }
+    }
+    out
+}
+
+fn main() ! Error {
+    let text = "a b 5\nb c 2\na c 9\nc d 1\n"
+    let g = parse_graph(text)?
+    let dist = shortest(g, "a")
+    mut rows: List<(str, int)> = []
+    for (name, d) in dist {
+        rows.push((name, d))
+    }
+    rows.sort_by_key(|r| r.0)
+    for (name, d) in rows {
+        print(f"{name} {d}")
+    }
+}

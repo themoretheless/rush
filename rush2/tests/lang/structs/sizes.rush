@@ -1,0 +1,18 @@
+//! spec: 2.3 fields are laid out by the compiler, the largest alignment first; @layout(c) keeps the order
+//! expect:
+//! | 16
+//! | 24
+//! | 12
+//! | 8
+//! | 8 1 4 1 4
+struct Mixed { a: u8, b: int, c: u8 }
+@layout(c)
+struct Kept { a: u8, b: int, c: u8 }
+struct Three { x: f32, y: f32, z: f32 }
+fn main() {
+    print(size_of<Mixed>())
+    print(size_of<Kept>())
+    print(size_of<Three>())
+    print(align_of<Mixed>())
+    print(f"{size_of<int>()} {size_of<u8>()} {size_of<char>()} {size_of<bool>()} {size_of<f32>()}")
+}

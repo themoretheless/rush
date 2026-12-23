@@ -1,0 +1,407 @@
+diff --git a/src/compiler/aot.inc b/src/compiler/aot.inc
+index 7fac785..901145a 100644
+--- a/src/compiler/aot.inc
++++ b/src/compiler/aot.inc
+@@ -165,6 +165,7 @@ Laot_ref:  .asciz "adrp x0, Lrush_str%u@PAGE\nadd x0,x0,Lrush_str%u@PAGEOFF\n"
+ Laot_data: .asciz ".section __TEXT,__const\n.p2align 3\nLrush_str%u:\n.quad %llu\n"
+ Laot_byte: .asciz ".byte %u\n"
+ Laot_desc: .asciz ".section __DATA_CONST,__const\n.p2align 3\n.globl _rush_aot_program\n_rush_aot_program:\n.quad Lrush_entry,%u,%u,0,%u,%u,0,0\n"
++Laot_fn: .asciz "; fn %.*s %u %u\n"
+ Laot_unknown: .asciz "rush-asm: unresolved AOT helper or relocation\n"
+ 
+ .text
+@@ -405,6 +406,35 @@ Laot_unknown: .asciz "rush-asm: unresolved AOT helper or relocation\n"
+     orr x12, x12, x13, lsl #12
+     stp x11, x12, [sp, #16]
+     AOT_PRINT Laot_desc
++    // Function ranges in bytes from Lrush_entry, as comments
++    ldr x20, [x19, #COMP_NSPECS]
++    mov x21, #0
++7:
++    cmp x21, x20
++    b.hs 8f
++    mov x2, #COMP_SPECS_OFF
++    add x2, x19, x2
++    add x2, x2, x21, lsl #5
++    ldr w3, [x2, #FNSPEC_FN_OFF]
++    add x21, x21, #1
++    tbnz w3, #31, 7b
++    ldr x4, [x2, #FNSPEC_CODE_OFF]
++    ldr x5, [x2, #FNSPEC_END_OFF]
++    ldr x9, [x19, #COMP_MAIN_LEN]
++    sub x9, x9, #FN_REGION_START_WORD
++    add x4, x4, x9
++    add x5, x5, x9
++    lsl x4, x4, #2
++    lsl x5, x5, #2
++    add x6, x19, #COMP_FNS_OFF
++    add x6, x6, x3, lsl #6
++    ldr x7, [x6, #FNDEF_PTR_OFF]
++    ldr w8, [x6, #FNDEF_LEN_OFF]
++    stp x8, x7, [sp]
++    stp x4, x5, [sp, #16]
++    AOT_PRINT Laot_fn
++    b 7b
++8:
+     mov x0, #0
+     bl _fflush
+     cmp w0, #0
+diff --git a/src/compiler/debugger.S b/src/compiler/debugger.S
+index 2ca5a75..82f8f0a 100644
+--- a/src/compiler/debugger.S
++++ b/src/compiler/debugger.S
+@@ -9,7 +9,7 @@
+ #define MAX_DBG_SITES       16384
+ #define MAX_DBG_LOCALS      65536
+ #define DBG_STRPOOL_SIZE    262144
+-#define MAX_DBG_FNS         8192    // = MAX_SPECS: every specialization gets its own slot
++#define MAX_DBG_FNS         16384   // = MAX_SPECS: every specialization gets its own slot
+ #define MAX_DBG_BPS         256
+ #define MAX_DBG_PROGS       64
+ 
+diff --git a/src/compiler/defs.inc b/src/compiler/defs.inc
+index 7143646..02ae82d 100644
+--- a/src/compiler/defs.inc
++++ b/src/compiler/defs.inc
+@@ -139,7 +139,7 @@
+ #define CH_SLOT_SEQ_OFF         0
+ #define CH_SLOT_VAL_OFF         8
+ 
+-#define MAX_RELOCS              65536
++#define MAX_RELOCS              262144
+ #define MAX_RETURNS             128
+ 
+ // Token layout (32 bytes):
+diff --git a/src/compiler/ir/driver.inc b/src/compiler/ir/driver.inc
+index f352027..691ae4f 100644
+--- a/src/compiler/ir/driver.inc
++++ b/src/compiler/ir/driver.inc
+@@ -19,8 +19,13 @@
+ #define D_TYPES                 80      // u32[64]
+ #define D_CALLSEQ               336     // plain calls and specializations before the loop
+ #define D_NSPECS                344
+-#define D_SIZE                  352
++#define D_BODY                  352     // type of the tail of a function body, -1 = this is a loop
++#define D_SIZE                  368
+ 
++#define BODY_MIN_TOKENS         24      // shorter bodies keep the shapes the folders look for
++// Function body at the cursor -> w0 = type of its tail, as .Lparse_body
++.Lir_body:
++    mov w0, #TOK_LBRACE
+ // Unlabelled loop statement at the cursor; w0 = its keyword token
+ .Lir_loop:
+     stp x29, x30, [sp, #-96]!
+@@ -63,6 +68,24 @@
+     str w9, [x12, x10, lsl #2]
+     b 1b
+ 2:
++    mov x9, #-1
++    str x9, [sp, #D_BODY]
++    cmp w20, #TOK_LBRACE
++    b.ne 21f
++    bl .Lparse_body
++    uxtw x0, w0
++    str x0, [sp, #D_BODY]
++    ldr x9, [x19, #COMP_BODY_EXIT]
++    cbz x9, .Lil_leave          // its tail is a value
++    ldr x9, [x19, #COMP_REG_LOCALS]
++    cbz x9, .Lil_leave
++    ldr x9, [x19, #COMP_POS]
++    ldr x10, [sp, #D_POS]
++    sub x9, x9, x10
++    cmp x9, #BODY_MIN_TOKENS
++    b.lo .Lil_leave
++    b 5f
++21:
+     mov x0, #0                  // no label
+     cmp w20, #TOK_KW_FOR
+     b.eq 3f
+@@ -134,7 +157,13 @@
+     mov w0, #0
+ .Lil_again:
+     bl .Lil_start
++    ldr x9, [sp, #D_BODY]
++    tbnz x9, #63, 81f
++    bl .Lirp_block
++    b 82f
++81:
+     bl .Lirp_stmt
++82:
+     ldr x9, [x19, #COMP_POS]
+     ldr x10, [x28, #IR_POS_END]
+     cmp x9, x10
+@@ -176,6 +205,7 @@
+     add x1, x1, .Ls_loop_spilled@PAGEOFF
+     bl _rush_write_cstr
+ .Lil_leave:
++    ldr x0, [sp, #D_BODY]
+     add sp, sp, #D_SIZE
+     ldp x27, x28, [sp, #80]
+     ldp x25, x26, [sp, #64]
+diff --git a/src/compiler/ir/spill.inc b/src/compiler/ir/spill.inc
+index 15be2b5..7582cf2 100644
+--- a/src/compiler/ir/spill.inc
++++ b/src/compiler/ir/spill.inc
+@@ -245,6 +245,31 @@
+     ldp x29, x30, [sp], #32
+     ret
+ 
++// w0 = compare read by a select or a branch. When it is also computed as a
++// value somewhere, that home gets a reload of its own, which need not reach
++// this reader: give the reader a copy of its own -> w0
++.Lsp_own_compare:
++    IR_NODE x9, x0
++    ldrb w10, [x9, #N_FLAGS]
++    tbz w10, #0, 1f
++    ldrh w10, [x9, #N_A]
++    ldrh w11, [x9, #N_B]
++    cmp w10, w20
++    ccmp w11, w20, #4, ne
++    b.ne 1f
++    ldrb w10, [x9, #N_OP]
++    cmp w10, #IR_ICMP
++    ccmp w10, #IR_FCMP, #4, ne
++    b.ne 1f
++    stp x29, x30, [sp, #-16]!
++    mov x29, sp
++    ldr w0, [x9, #N_OP]
++    ldp x1, x2, [x9, #N_A]
++    bl .Lir_node
++    ldp x29, x30, [sp], #16
++1:
++    ret
++
+ // Value w0 found no register at position w1 -> w0 = 1: some value gave its
+ // own up, start over; 0: none can
+ .Lir_spill:
+@@ -351,6 +376,37 @@
+     str x10, [x28, #IR_SPILL_SLOT]
+     str xzr, [x28, #IR_SPILL_NODE]
+ 
++    mov w22, #1
++.Lsp_split:
++    ldr x9, [x28, #IR_NBLOCKS]
++    cmp x22, x9
++    b.hs .Lsp_split_done
++    IR_BLOCK x23, x22
++    ldrb w9, [x23, #B_DEAD]
++    cbnz w9, 3f
++    ldrh w25, [x23, #B_HEAD]
++1:
++    cbz w25, 2f
++    IR_NODE x21, x25
++    ldrh w25, [x21, #N_NEXT]
++    ldrb w9, [x21, #N_OP]
++    cmp w9, #IR_SELECT
++    b.ne 1b
++    ldrh w0, [x21, #N_A]
++    bl .Lsp_own_compare
++    strh w0, [x21, #N_A]
++    b 1b
++2:
++    ldrb w9, [x23, #B_TERM]
++    cmp w9, #BT_BR
++    b.ne 3f
++    ldrh w0, [x23, #B_COND]
++    bl .Lsp_own_compare
++    strh w0, [x23, #B_COND]
++3:
++    add w22, w22, #1
++    b .Lsp_split
++.Lsp_split_done:
+     mov w22, #1
+ .Lsp_block:
+     ldr x9, [x28, #IR_NBLOCKS]
+diff --git a/src/compiler/jit/blocks.inc b/src/compiler/jit/blocks.inc
+index 80a1d92..83662f6 100644
+--- a/src/compiler/jit/blocks.inc
++++ b/src/compiler/jit/blocks.inc
+@@ -26,6 +26,8 @@
+ 1:
+     bl .Lparse_expr
+ 2:
++    ldr x10, [x19, #COMP_FLOW_EXIT]
++    str x10, [x19, #COMP_BODY_EXIT]
+     ldp x10, x11, [sp, #16]
+     str x10, [x19, #COMP_FLOW_EXIT]
+     str x11, [x19, #COMP_BLOCK_PRE]
+diff --git a/src/compiler/jit/cache.inc b/src/compiler/jit/cache.inc
+index 46f74c0..1017ec0 100644
+--- a/src/compiler/jit/cache.inc
++++ b/src/compiler/jit/cache.inc
+@@ -38,7 +38,7 @@
+     b.hi .Lcr_bzero_fn_idx
+     add x8, x19, #COMP_FNS_OFF
+     add x9, x19, #COMP_FN_INDEX
+-    mov w10, #16383
++    mov w10, #32767
+     mov x11, x20
+ .Lcr_fn_hash_loop:
+     ldr w13, [x8, #FNDEF_RECV_SID_OFF]
+@@ -58,7 +58,7 @@
+     b .Lcr_clear_fns
+ .Lcr_bzero_fn_idx:
+     add x0, x19, #COMP_FN_INDEX
+-    mov x1, #65536
++    mov x1, #131072
+     bl _bzero
+ .Lcr_clear_fns:
+     add x0, x19, #COMP_FNS_OFF
+diff --git a/src/compiler/jit/data.inc b/src/compiler/jit/data.inc
+index 0d58088..0959967 100644
+--- a/src/compiler/jit/data.inc
++++ b/src/compiler/jit/data.inc
+@@ -44,7 +44,7 @@
+ #define COMP_NEEDS_GROUP        216
+ 
+ #define COMP_ALLOW_IO           248
+-#define COMP_FNS_OFF            4096
++#define COMP_FNS_OFF            1048576
+ #define FNDEF_HASH_OFF          0
+ #define FNDEF_PTR_OFF           8
+ #define FNDEF_LEN_OFF           16
+@@ -57,23 +57,23 @@
+ #define FNDEF_NPARAMS_OFF       32
+ #define FNDEF_SIZE              64
+ #define FNDEF_HEAD_OFF          36
+-#define MAX_FNS                 8192
++#define MAX_FNS                 16384
+ #define COMP_STRUCT_INDEX       532480
+-#define COMP_FN_INDEX           983040
++#define COMP_FN_INDEX           65536
+ #define COMP_NFNS               224
+ 
+-#define COMP_SPECS_OFF          589824
++#define COMP_SPECS_OFF          2097152
+ #define FNSPEC_FN_OFF           0
+-#define COMP_MASKS_OFF          851968
++#define COMP_MASKS_OFF          2621440
+ #define FNSPEC_NEXT_OFF         4
+ #define FNSPEC_CODE_OFF         8
+ #define FNSPEC_RET_TY_OFF       16
+ #define FNSPEC_END_OFF          24
+ #define FNSPEC_SIZE             32
+-#define MAX_SPECS               8192
++#define MAX_SPECS               16384
+ #define COMP_NSPECS             232
+ 
+-#define COMP_RELOCS_OFF         1048576
++#define COMP_RELOCS_OFF         6291456
+ #define RELOC_PATCH_OFF         0
+ #define RELOC_SPEC_OFF          8
+ #define RELOC_KIND_OFF          16
+@@ -169,13 +169,14 @@
+ #define COMP_SHADOW_SEQ         3832  // names taken over so far: a loop that did it is not for the loop backend
+ #define COMP_CALL_SEQ           3840  // plain calls of program functions compiled so far (COMP_CALL_HINTS)
+ #define COMP_DISASM             3848  // 1 when compiled with --disasm: the loop backend names what it left alone
++#define COMP_BODY_EXIT          3856  // 1 when no path reached the end of the latest function body
+ // AOT placeholder words: kind in the high half, COMP_AOT_EXTERNALS index in the low half
+ #define AOT_CALL                0x0200
+ #define AOT_LITERAL             0x0201
+ #define ISLAND_PERIOD_WORDS     131072
+ #define ISLAND_SLOTS            128
+ #define COMP_AOT_EXTERNALS      4194304
+-#define COMP_TMASKS_OFF         4718592 // 8192 * 16 = 131072B
++#define COMP_TMASKS_OFF         2883584 // 8192 * 16 = 131072B
+ #define COMP_GSTRUCTS_OFF       4849664 // 256 * 256 = 65536B
+ #define COMP_GSTRUCT_INDEX      4915200 // 512 * 4 = 2048B
+ #define COMP_TRAITS_OFF         4980736 // 0x4C0000: 64 * 1024 = 65536B
+@@ -186,14 +187,14 @@
+ // The specialization each plain call went to, for the loop backend, which
+ // reads the tokens of a loop a second time. Direct mapped by token index.
+ #define COMP_CALL_HINTS         5111808 // 0x4E0000: 512 * 16 = 8192B
+-#define CALL_HINTS              512
++#define CALL_HINTS              4096
+ #define HINT_TOK                0       // u32 token of the function name
+ #define HINT_SPEC               4       // u16 specialization the call went to
+ #define HINT_RET                6       // u16 type of the result as the call saw it
+ #define HINT_SEQ                8       // u32 COMP_CALL_SEQ when written, never 0
+ #define HINT_SCOPE              12      // u32 COMP_SCOPE_PTR: which body was being compiled
+ #define COMP_IR_OFF             5242880 // 1 MiB working area of the loop backend (ir/data.inc)
+-#define COMP_SIZE               6291456
++#define COMP_SIZE               14680064
+ 
+ // FnDef extensions (within existing 64B FNDEF_SIZE)
+ #define FNDEF_NTPARAMS_OFF      40
+diff --git a/src/compiler/jit/declarations.inc b/src/compiler/jit/declarations.inc
+index 8e8665c..d3fd21c 100644
+--- a/src/compiler/jit/declarations.inc
++++ b/src/compiler/jit/declarations.inc
+@@ -805,7 +805,7 @@
+     mov x0, x4
+     add x1, x19, #COMP_FN_INDEX
+     mov w3, w2
+-    mov w2, #16383
++    mov w2, #32767
+     bl .Lindex_name
+ 
+     bl .Ladvance                // name
+diff --git a/src/compiler/jit/emitter.inc b/src/compiler/jit/emitter.inc
+index 0eea251..2fd3f98 100644
+--- a/src/compiler/jit/emitter.inc
++++ b/src/compiler/jit/emitter.inc
+@@ -82,8 +82,8 @@
+ 
+ // Reserve branch islands at statement boundaries, never between the
+ // instructions of a peephole pattern or the two words of an AOT literal.
+-// The normal path executes one unconditional skip per ~512 KiB. The
+-// anonymous mapping starts zeroed. Unused slots remain unreachable.
++// The normal path executes one unconditional skip per ~512 KiB. Unused
++// slots are zero and remain unreachable.
+ .Lreserve_island:
+     ldr x9, [x19, #COMP_IS_FN]
+     cbz x9, 9f
+@@ -109,6 +109,14 @@
+     add w11, w11, #(ISLAND_SLOTS + 1)
+     ldr x9, [x19, #COMP_CODE]
+     str w11, [x9, x10, lsl #2]
++    // A version of a function that was given up may have left words here,
++    // and an AOT marker among them would be resolved a second time.
++    add x11, x10, #1
++1:
++    str wzr, [x9, x11, lsl #2]
++    add x11, x11, #1
++    cmp x11, x12
++    b.lo 1b
+     str x12, [x19, #COMP_FN_LEN]
+     str x12, [x19, #COMP_FN_HIGH]
+ 9:
+diff --git a/src/compiler/jit/specialization.inc b/src/compiler/jit/specialization.inc
+index 597c2eb..824fae6 100644
+--- a/src/compiler/jit/specialization.inc
++++ b/src/compiler/jit/specialization.inc
+@@ -545,7 +545,7 @@
+     stp x9, xzr, [sp, #-16]!
+     ldr x10, [x19, #COMP_DECL_RET]
+     str x10, [x19, #COMP_EXPECTED_TY]
+-    bl .Lparse_body             // w0 = tail expr ty (or TY_INT)
++    bl .Lir_body                // w0 = tail expr ty (or TY_INT)
+     ldp x9, xzr, [sp], #16
+     str x9, [x19, #COMP_EXPECTED_TY]
+     bl .Lvalidate_return
+diff --git a/src/compiler/jit/symbols.inc b/src/compiler/jit/symbols.inc
+index 06aea12..b1e761c 100644
+--- a/src/compiler/jit/symbols.inc
++++ b/src/compiler/jit/symbols.inc
+@@ -841,7 +841,7 @@
+     b .Llookup_name
+ .Lfind_fn:
+     add x1, x19, #COMP_FN_INDEX
+-    mov w2, #16383
++    mov w2, #32767
+     add x3, x19, #COMP_FNS_OFF
+     mov w4, #6
+ .Llookup_name:
+diff --git a/src/compiler/traits.inc b/src/compiler/traits.inc
+index d317ab9..cb02cd7 100644
+--- a/src/compiler/traits.inc
++++ b/src/compiler/traits.inc
+@@ -1162,7 +1162,7 @@
+ 
+ .Lgvt_emit_table:
+     ldr x26, [x19, #COMP_NSPECS]
+-    mov x9, #8192
++    mov x9, #MAX_SPECS
+     cmp x26, x9
+     b.hs .Lgvt_err
+     add x9, x26, #1

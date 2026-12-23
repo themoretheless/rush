@@ -1,0 +1,21 @@
+//! spec: 2.3 struct UserId(int) is a new type; .0 reads the value
+//! expect:
+//! | 6
+//! | true
+//! | true
+//! | 1 x Pair(1, "x")
+//! | Pair(1, "y")
+struct UserId(int)
+struct Pair(int, str)
+fn next(u: UserId) -> UserId { UserId(u.0 + 1) }
+fn main() {
+    let u = UserId(5)
+    print(next(u).0)
+    print(u == UserId(5))
+    print(u < next(u))
+    let p = Pair(1, "x")
+    print(f"{p.0} {p.1} {p}")
+    mut q = p
+    q.1 = "y"
+    print(q)
+}

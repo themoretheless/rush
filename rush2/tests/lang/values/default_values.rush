@@ -1,0 +1,17 @@
+//! spec: 1.2, 3.1 a default is a new value for every structure and every call
+//! expect:
+//! | ["tea"] []
+//! | [1] [2] [0, 3]
+struct Cart { items: List<str> = [] }
+fn collect(x: int, into: List<int> = []) -> List<int> {
+    mut out = into
+    out.push(x)
+    out
+}
+fn main() {
+    mut a = Cart()
+    a.items.push("tea")
+    let b = Cart()
+    print(f"{a.items} {b.items}")
+    print(f"{collect(1)} {collect(2)} {collect(3, [0])}")
+}

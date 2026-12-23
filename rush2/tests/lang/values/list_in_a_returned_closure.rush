@@ -1,0 +1,16 @@
+//! spec: 2.4 dyn fn owns copies of what it uses
+//! expect:
+//! | 1 9
+//! | [100, 2]
+fn maker(xs: List<int>) -> dyn fn(int) -> int {
+    mut own = xs
+    own.push(9)
+    return |i| own[i]
+}
+fn main() {
+    mut xs = [1, 2]
+    let f = maker(xs)
+    xs[0] = 100
+    print(f"{f(0)} {f(2)}")
+    print(xs)
+}

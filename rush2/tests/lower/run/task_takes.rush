@@ -1,0 +1,45 @@
+// A resource moves into a task, which owns it: a task that waits for another task, structures and lists of them, with and without memory besides
+struct Job { t: Task<int>, name: String }
+fn chain(n: int) -> int { let a = spawn n * 2; let b = spawn a.join() + 1; b.join() }
+fn handed_on() -> (Mutex<List<str>>, Channel<String>) {
+    let m: Mutex<List<str>> = Mutex(["a"])
+    let c = Channel<String>(4)
+    let t = spawn { m.lock(|mut v| v.push(f"b{v.len()}")); c.send(f"in {m.lock(|v| v.len())}"); (m, c) }
+    t.join()
+}
+fn mk(n: int) -> Task<int> { spawn n + 1 }
+fn main() {
+    print(chain(20))
+    let j = Job(spawn 5, "five".to_string())
+    let r = spawn { let v = j.t.join(); f"{j.name} {v}" }
+    print(r.join())
+    mut all = List<Task<int>>()
+    for i in 0..5 { all.push(spawn i * i) }
+    let sum = spawn { mut s = 0; for t in all { s += t.join() }; s }
+    print(sum.join())
+    mut last = spawn 1
+    for i in 0..6 { let before = last; last = spawn before.join() * 2 + i }
+    print(last.join())
+    let never = spawn 9
+    let left = spawn { never.is_finished(); 3 }
+    print(left.join())
+    // What tasks share may be handed on by the one that uses it, also out of the function that made it. A second owner would be E0402
+    let (m, c) = handed_on()
+    m.lock(|mut v| v.push(f"c{v.len()}"))
+    c.send("two".to_string()); c.close()
+    print(m.lock(|v| f"{v}"))
+    for x in c { print(x) }
+    // Memory that a task gets, changes and hands on
+    let words = [f"w{1}", f"w{2}"]
+    let changed = spawn { mut w: List<str> = List.from(words); w.push(f"w{w.len() + 1}"); w[0] = f"new"; w }
+    let got = changed.join()
+    print(f"{got} {words}")
+    // Tasks as results of tasks and of attempt, also one that comes from a function which has waited for it
+    let pair = spawn { let a = spawn 5; let b = mk(3); if a.is_finished() { (a, b) } else { (a, b) } }
+    let (x, y) = pair.join()
+    print(x.join() + y.join())
+    let tried = attempt { spawn 7 }
+    match tried { Ok(t) => print(t.join()), Err(e) => print(e.text) }
+    let early = mk(10)
+    print((spawn early.join() * 2).join())
+}

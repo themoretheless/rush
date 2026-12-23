@@ -1,0 +1,17 @@
+//! spec: 3.1 a method that returns a field returns a value
+//! expect:
+//! | [1, 50]
+//! | [1, 2]
+struct Bag { items: List<int> }
+impl Bag {
+    fn all(self) -> List<int> { self.items }
+    fn add(mut self, x: int) { self.items.push(x) }
+}
+fn main() {
+    mut b = Bag(items: [1])
+    mut mine = b.all()
+    mine.push(50)
+    b.add(2)
+    print(mine)
+    print(b.items)
+}

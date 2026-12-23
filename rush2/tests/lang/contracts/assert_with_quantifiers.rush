@@ -1,0 +1,17 @@
+//! spec: 4.2, 4.3 forall and exists in assert run as loops, in every build
+//! expect:
+//! | all hold
+//! trap: assertion at 16: a large number
+fn main() {
+    let xs = [3, 5, 8, 13]
+    let n = xs.len()
+    assert forall i in 0..n: xs[i] > 2
+    assert forall i in 0..n, j in i + 1..n: xs[i] < xs[j]
+    assert exists i in 0..n: xs[i] == 8
+    assert exists i in 0..n, j in 0..n: xs[i] + xs[j] == 18
+    assert forall i in 0..0: xs[i] == 1
+    assert !(exists i in 0..0: true)
+    print("all hold")
+    let limit = int.parse("10") ?? 0
+    assert forall i in 0..n: xs[i] < limit, "a large number"
+}

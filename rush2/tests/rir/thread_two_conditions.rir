@@ -1,0 +1,86 @@
+; two comparisons, each only made when the same condition holds: threading the first join must not decide the condition of the second
+; out: 7
+; out: 99
+; out: 7
+; out: 99
+; out: 7
+; out: 99
+; out: 99
+; out: 99
+; expect: 0
+func @same(i64, i64) -> (i32) noinline {
+b0:
+  %0 = param.i64 0
+  %1 = param.i64 1
+  %2 = load.u8 %0[+0]
+  %3 = load.u8 %1[+0]
+  %4 = icmp.eq.i64 %2, %3
+  ret %4
+}
+func @pick(i64, i64, i64, i64) -> (i64) noinline {
+b1:
+  %10 = param.i64 0
+  %11 = param.i64 1
+  %12 = param.i64 2
+  %13 = param.i64 3
+  %14 = const.i64 1
+  %15 = const.i32 0
+  %16 = const.i64 7
+  %17 = const.i64 99
+  %18 = icmp.eq.i64 %13, %14
+  br %18, b3, b2
+b2:
+  jmp b4
+b3:
+  %19 = call.i32 @same(%10, %11)
+  jmp b4
+b4:
+  %20 = phi.i32 [b2 %15] [b3 %19]
+  br %20, b9, b5
+b5:
+  %21 = icmp.eq.i64 %13, %14
+  br %21, b7, b6
+b6:
+  jmp b8
+b7:
+  %22 = call.i32 @same(%10, %12)
+  jmp b8
+b8:
+  %23 = phi.i32 [b6 %15] [b7 %22]
+  br %23, b9, b10
+b9:
+  ret %16
+b10:
+  ret %17
+}
+func @main() -> (i64) {
+b11:
+  %30 = slot.i64 16 align 16
+  %31 = const.i64 100
+  %32 = const.i64 99
+  store.u8 %31, %30[+0]
+  store.u8 %31, %30[+1]
+  store.u8 %32, %30[+2]
+  %33 = const.i64 1
+  %34 = const.i64 2
+  %35 = add.i64 %30, %33
+  %36 = add.i64 %30, %34
+  %37 = const.i64 0
+  %100 = call.i64 @pick(%30, %35, %35, %33)
+  callx @rt_test_print(%100)
+  %101 = call.i64 @pick(%30, %35, %35, %37)
+  callx @rt_test_print(%101)
+  %102 = call.i64 @pick(%30, %35, %36, %33)
+  callx @rt_test_print(%102)
+  %103 = call.i64 @pick(%30, %35, %36, %37)
+  callx @rt_test_print(%103)
+  %104 = call.i64 @pick(%30, %36, %35, %33)
+  callx @rt_test_print(%104)
+  %105 = call.i64 @pick(%30, %36, %35, %37)
+  callx @rt_test_print(%105)
+  %106 = call.i64 @pick(%30, %36, %36, %33)
+  callx @rt_test_print(%106)
+  %107 = call.i64 @pick(%30, %36, %36, %37)
+  callx @rt_test_print(%107)
+  ret %37
+}

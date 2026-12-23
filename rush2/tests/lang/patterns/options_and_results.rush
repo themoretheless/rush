@@ -1,0 +1,20 @@
+//! spec: 1.2 Some, None, Ok, Err inside of each other
+//! expect:
+//! | zero
+//! | value 5
+//! | nothing
+//! | error x
+fn show(x: int? ! str) -> str {
+    match x {
+        Ok(Some(0)) => "zero"
+        Ok(Some(n)) => f"value {n}"
+        Ok(None) => "nothing"
+        Err(e) => f"error {e}"
+    }
+}
+fn main() {
+    print(show(Ok(Some(0))))
+    print(show(Ok(Some(5))))
+    print(show(Ok(None)))
+    print(show(Err("x")))
+}

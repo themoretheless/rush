@@ -1,0 +1,12 @@
+//! spec: 7.1 if const compiles only the chosen branch: fields_of a number would be an error
+//! expect:
+//! | 2
+//! | 0
+struct P { x: int, y: int }
+fn parts<T>(v: T) -> int {
+    if const T.is_struct { fields_of<T>().len() } else { 0 }
+}
+fn main() {
+    print(parts(P(7, 8)))
+    print(parts(5))
+}

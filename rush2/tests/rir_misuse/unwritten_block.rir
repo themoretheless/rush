@@ -1,0 +1,8 @@
+; needs: strict
+; misuse: of a block with 8 bytes, which were never written
+func @main() -> (i64) {
+b0:
+  %1 = callx.i64 @rt_test_alloc(8)
+  %2 = load.i64 %1[0]
+  ret %2
+}

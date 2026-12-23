@@ -1,0 +1,11 @@
+//! spec: 3.3 a resource closes at the end of the block that holds it, and what was written is in the file then
+//! expect:
+//! | text
+fn main() ! Error {
+    let p = path.join(fs.temp_dir()?, "a.txt")
+    if true {
+        mut f = fs.create(p)?
+        f.write("text")
+    }
+    print(fs.read_text(p)?)
+}

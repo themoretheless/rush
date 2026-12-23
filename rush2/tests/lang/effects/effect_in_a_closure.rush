@@ -1,0 +1,8 @@
+//! spec: 5.1 a function has an effect when its text names a function that has it, in a closure
+//! error: E05 at 6:20
+fn total(paths: [str]) -> int
+    uses none
+{
+    paths.map(|p| (fs.read_text(p) ?? "").len()).sum()
+}
+fn main() { print(total(["a.txt"])) }

@@ -1,0 +1,17 @@
+//! spec: 3.2 arrays of plain values are plain values
+//! expect:
+//! | [0, 5, 0] [0, 0, 0] [0, 6, 0]
+//! | [1, 2] [[100, 2], [3, 4]]
+struct Board { cells: [int; 3] }
+fn main() {
+    mut a = Board(cells: [0, 0, 0])
+    let b = a
+    a.cells[1] = 5
+    mut c = a
+    c.cells[1] += 1
+    print(f"{a.cells} {b.cells} {c.cells}")
+    mut grid: [[int; 2]; 2] = [[1, 2], [3, 4]]
+    let row = grid[0]
+    grid[0][0] = 100
+    print(f"{row} {grid}")
+}

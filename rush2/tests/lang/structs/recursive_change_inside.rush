@@ -1,0 +1,17 @@
+//! spec: 2.3, 1.2 a pattern behind mut place reaches into a recursive value
+//! expect:
+//! | 321
+//! | 2
+struct Node { value: int, next: Node? }
+fn main() {
+    mut list: Node? = None
+    for i in 1..4 { list = Node(value: i, next: list) }
+    mut text = ""
+    mut at = list
+    while let Some(n) = at {
+        text += f"{n.value}"
+        at = n.next
+    }
+    print(text)
+    print(list.unwrap().next.unwrap().value)
+}

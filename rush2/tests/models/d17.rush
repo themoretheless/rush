@@ -1,0 +1,80 @@
+uses net("127.0.0.1"), fs.write("notes.db")
+
+struct Note { id: int, title: str, body: str }
+struct Draft { title: str, body: str = "" }
+struct Problem { error: str }
+
+fn reply<T>(status: int, value: T) -> http.Response {
+    http.Response(status: status, body: json.stringify(value), headers: {"content-type": "application/json"})
+}
+
+fn fail(status: int, why: str) -> http.Response { reply(status, Problem(error: why)) }
+
+fn create(db: sql.Db, body: str) -> http.Response ! Error {
+    let draft = match json.parse<Draft>(body) {
+        Ok(d) => d,
+        Err(e) => return Ok(fail(400, f"bad JSON: {e}")),
+    }
+    if draft.title.trim().is_empty() { return Ok(fail(422, "title must not be empty")) }
+    let rows = db.query<Note>(f"insert into notes (title, body) values ({draft.title}, {draft.body}) returning id, title, body")?
+    reply(201, rows[0])
+}
+
+fn one(db: sql.Db, method: str, id: int) -> http.Response ! Error {
+    let rows = match method {
+        "GET" => db.query<Note>(f"select id, title, body from notes where id = {id}")?,
+        "DELETE" => db.query<Note>(f"delete from notes where id = {id} returning id, title, body")?,
+        _ => return Ok(fail(405, "method not allowed")),
+    }
+    let note = rows.first() ?? return Ok(fail(404, f"no note {id}"))
+    reply(200, note)
+}
+
+fn route(db: sql.Db, req: http.Request) -> http.Response ! Error {
+    let parts = req.path.split('/').filter(|p| !p.is_empty()).collect()
+    if parts.is_empty() || parts[0] != "notes" || parts.len() > 2 { return Ok(fail(404, "no such path")) }
+    if parts.len() == 2 {
+        return match int.parse(parts[1]) {
+            Ok(id) => one(db, req.method, id),
+            Err(_) => Ok(fail(400, "id must be a number")),
+        }
+    }
+    match req.method {
+        "GET" => Ok(reply(200, db.query<Note>(f"select id, title, body from notes order by id")?)),
+        "POST" => create(db, req.body),
+        _ => Ok(fail(405, "method not allowed")),
+    }
+}
+
+fn handle(db: sql.Db, req: http.Request) -> http.Response {
+    match route(db, req) {
+        Ok(response) => response,
+        Err(e) => {
+            print(f"internal error: {e}")
+            fail(500, "internal error")
+        }
+    }
+}
+
+fn show(label: str, r: http.Response) { print(f"{label:<22} {r.status} {r.body}") }
+
+fn main() ! Error {
+    let db = sql.open("notes.db")?
+    db.exec(f"create table if not exists notes (id integer primary key autoincrement, title text not null, body text not null)")?
+
+    let server = http.serve("127.0.0.1:8087", |req| handle(db, req))?
+    let base = "http://127.0.0.1:8087/notes"
+
+    let made = http.post(base, body: json.stringify(Draft(title: "tea", body: "buy green tea")))?
+    show("create", made)
+    let note = made.json<Note>()?
+    show("create without title", http.post(base, body: json.stringify(Draft(title: " ")))?)
+    show("create broken", http.post(base, body: "{oops")?)
+    show("list", http.get(base)?)
+    show("get one", http.get(f"{base}/{note.id}")?)
+    show("delete", http.delete(f"{base}/{note.id}")?)
+    show("get deleted", http.get(f"{base}/{note.id}")?)
+    show("bad id", http.get(f"{base}/abc")?)
+
+    server.stop()
+}

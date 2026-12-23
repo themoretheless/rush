@@ -1,0 +1,18 @@
+//! spec: 1.4 x as u8 is the value of Rust: u8.wrapping(x) from an integer, u8.saturating(x) from a float, T(x) where nothing can be lost
+//! expect:
+//! | [86, 255]
+//! | 9
+//! fixed: 12:     out.push(u8.wrapping(n >> 8))
+//! fixed: 13:     out.push(u8.saturating(x))
+//! fixed: 15:     let w = u16(b)
+fn main() {
+    mut out: List<u8> = []
+    let n = 0x1234_5678
+    let x = 300.7
+    out.push((n >> 8) as u8)
+    out.push(x as u8)
+    let b: u8 = 9
+    let w = b as u16
+    print(out)
+    print(w)
+}

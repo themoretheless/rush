@@ -1,0 +1,35 @@
+// y[i] += a * x[i] on f32. Whole numbers and a in {-1, 1, 2, -2}: no rounding anywhere.
+// args: seed n reps
+
+/// Upper 31 bits of a 64-bit linear congruential generator, the same in every implementation.
+struct Rng(u64)
+
+impl Rng {
+    fn next(mut self) -> int {
+        self.0 = self.0 *% 6364136223846793005 +% 1442695040888963407
+        int(self.0 >> 33)
+    }
+}
+
+fn saxpy(mut y: [f32], x: [f32], a: f32)
+    requires x.len() == y.len()
+{
+    for i in 0..y.len() { y[i] += a * x[i] }
+}
+
+fn main() ! Error {
+    let args = env.args()
+    let seed = int.parse(args[0])?
+    let n = int.parse(args[1])?
+    let reps = int.parse(args[2])?
+    mut rng = Rng(u64(seed))
+    let x = (0..n).map(|_| f32(rng.next() & 15)).collect()
+    mut y = (0..n).map(|_| f32(rng.next() & 15)).collect()
+    mut h = seed
+    for r in 0..reps {
+        let a = [1.0, 2.0, -1.0, -2.0][r & 3]
+        saxpy(mut y, x, a)
+        h = h *% 31 +% int(y[r % n])
+    }
+    print(h)
+}

@@ -1,0 +1,31 @@
+//! spec: 9 every container has from, which takes its elements one after the other
+//! expect:
+//! | [3, 1, 2]
+//! | b 3
+//! | a 2
+//! | 3 true false
+//! | [1, 5]
+//! | 1
+//! | 2
+//! | 3
+//! | Some(1) Some(3) 3
+//! | Some(1)
+//! | Some(3)
+fn main() {
+    let xs = List.from([3, 1, 2])
+    let m = Map.from([("b", 3), ("a", 2)])
+    let s = Set.from([2, 1, 2, 3])
+    let t = SortedMap.from([(5, "five"), (1, "one")])
+    let u = SortedSet.from([3, 1, 2, 1])
+    let d = Deque.from([1, 2, 3])
+    mut h = MinHeap.from([3, 1, 2])
+    mut g = MaxHeap.from([3, 1, 2])
+    print(xs)
+    for (k, v) in m { print(f"{k} {v}") }
+    print(f"{s.len()} {s.contains(3)} {s.contains(4)}")
+    print(t.keys().collect())
+    for x in u { print(x) }
+    print(f"{d.front()} {d.back()} {d.len()}")
+    print(h.pop())
+    print(g.pop())
+}

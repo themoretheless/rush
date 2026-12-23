@@ -1,0 +1,21 @@
+//! spec: 1.4 List<Shape> with a trait, &dyn Shape, Box<dyn Shape>, impl Shape -> dyn Shape
+//! expect:
+//! | 13
+//! | 6
+//! fixed: 12: fn one(s: dyn Shape) -> int { s.area() }
+//! fixed: 13: fn two(s: dyn Shape) -> int { s.area() * 2 }
+//! fixed: 14: fn three(s: dyn Shape) -> int { s.area() * 3 }
+//! fixed: 16:     mut all = List<dyn Shape>()
+trait Shape { fn area(self) -> int }
+struct Sq { a: int }
+impl Shape for Sq { fn area(self) -> int { self.a * self.a } }
+fn one(s: &dyn Shape) -> int { s.area() }
+fn two(s: Box<dyn Shape>) -> int { s.area() * 2 }
+fn three(s: impl Shape) -> int { s.area() * 3 }
+fn main() {
+    mut all = List<Shape>()
+    all.push(Sq(a: 2))
+    all.push(Sq(a: 3))
+    print(all.map(|s| s.area()).sum())
+    print(one(Sq(a: 1)) + two(Sq(a: 1)) + three(Sq(a: 1)))
+}

@@ -1,0 +1,15 @@
+struct A { x: int, y: str }
+struct B { x: int }
+enum E { One(n: int), Two }
+fn main() -> int {
+    mut p = Partial<A>()
+    for f in fields_of<B>() { p.set(f, f.get(B(x: 1))) }
+    for f in fields_of<A>() { p.set(f); p.set("x", 5); out(f.nam.len()); f.attr() }
+    for f in fields_of<int>() { out(f.index) }
+    for f in fields_of<E>() { out(f.index) }
+    for v in variants_of<A>() { out(v.index) }
+    for v in variants_of<E>() { v.make(1) }
+    let q = Partial<A>()
+    for f in fields_of<A>() { q.set(f, f.get(A(x: 1, y: ""))) }
+    0
+}

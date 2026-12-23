@@ -1,0 +1,35 @@
+//! What a function gets that takes an f-string apart: pieces of text and the values between them. Commands of SQL and lines of a log are made so.
+
+/// An f-string where a Template is wanted. `parts` has one piece more than there are values.
+@lang("template") pub struct Template { pub parts: [str], pub names: [str], pub values: [Value] }
+
+/// A value of a template. A value with a format, and one of a type that prints itself, is a Text; other lists, maps and structures are Json.
+@lang("value") pub enum Value { Nothing, Bool(bool), Int(int), Float(f64), Text(str), Bytes([u8]), Json(str), Html(str) }
+
+/// What a type is as a value of a template. A type of your own prints itself or is Json; with an `impl` it decides itself:
+/// ```impl ToValue for UserId { fn to_value(self) -> Value { Int(self.number) } }```
+pub trait ToValue { fn to_value(self) -> Value }
+impl ToValue for Value { fn to_value(self) -> Value { self } }
+impl ToValue for bool { fn to_value(self) -> Value { Value.Bool(self) } }
+impl ToValue for i8 { fn to_value(self) -> Value { Value.Int(self) } }
+impl ToValue for i16 { fn to_value(self) -> Value { Value.Int(self) } }
+impl ToValue for i32 { fn to_value(self) -> Value { Value.Int(self) } }
+impl ToValue for int { fn to_value(self) -> Value { Value.Int(self) } }
+impl ToValue for u8 { fn to_value(self) -> Value { Value.Int(self) } }
+impl ToValue for u16 { fn to_value(self) -> Value { Value.Int(self) } }
+impl ToValue for u32 { fn to_value(self) -> Value { Value.Int(self) } }
+// Above the largest int the digits are kept as a text
+impl ToValue for u64 { fn to_value(self) -> Value { if self <= u64(int.MAX) { Value.Int(int(self)) } else { Value.Text(f"{self}") } } }
+impl ToValue for f16 { fn to_value(self) -> Value { Value.Float(self) } }
+impl ToValue for bf16 { fn to_value(self) -> Value { Value.Float(self) } }
+impl ToValue for f32 { fn to_value(self) -> Value { Value.Float(self) } }
+impl ToValue for f64 { fn to_value(self) -> Value { Value.Float(self) } }
+impl ToValue for str { fn to_value(self) -> Value { Value.Text(self) } }
+impl ToValue for String { fn to_value(self) -> Value { Value.Text(self) } }
+impl ToValue for char { fn to_value(self) -> Value { Value.Text(f"{self}") } }
+impl<T: ToValue> ToValue for T? { fn to_value(self) -> Value { match self { Some(x) => x.to_value(), None => Value.Nothing } } }
+
+// The compiler calls one of these for each value of an f-string that is a Template
+fn value_of<T: ToValue>(x: T) -> Value { x.to_value() }
+fn value_bytes(x: [u8]) -> Value { Value.Bytes(x) }
+fn value_shown<T>(x: T) -> Value { Value.Text(f"{x}") }

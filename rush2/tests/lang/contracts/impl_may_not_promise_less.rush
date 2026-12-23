@@ -1,0 +1,19 @@
+//! spec: 4.3 an impl may not promise less than the function of its trait
+//! error: E06 at 9:5?
+trait Source {
+    fn take(mut self) -> int
+        ensures result >= 0
+}
+struct Numbers { at: int }
+impl Source for Numbers {
+    fn take(mut self) -> int
+        ensures result >= -5
+    {
+        self.at += 1
+        self.at
+    }
+}
+fn main() {
+    mut n = Numbers(0)
+    print(n.take())
+}

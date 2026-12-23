@@ -1,0 +1,11 @@
+//! spec: 2.6 a parameter that contains the type parameter decides it, a constant comes last
+//! expect:
+//! | 2
+//! | 4
+fn count<T: Eq>(x: T, xs: [T]) -> int { xs.filter(|y| y == x).count() }
+fn wide<T: Int>(x: T, xs: [T]) -> T { xs[0] +% x }
+fn main() {
+    let bytes: List<u8> = [250, 3, 3]
+    print(count(3, bytes))
+    print(wide(10, bytes))
+}

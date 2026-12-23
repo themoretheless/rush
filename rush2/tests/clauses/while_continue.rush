@@ -1,0 +1,17 @@
+fn f(n: int) -> int {
+    mut i = 0
+    mut k = 0
+    while i < n
+        invariant k <= i  //! fails
+    {
+        k += 1
+        if i == 4 { k += 1; i += 1; continue }
+        i += 1
+    }
+    k
+}
+fn main() -> int {
+    out(f(4))  //> 4
+    out(f(9))
+    0
+}

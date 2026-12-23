@@ -1,0 +1,92 @@
+; things that could leave the loop: a load that a store in the loop may change, a division by a parameter, a pure call
+; out: 0
+; out: 418
+; out: 1306299
+; out: 20009
+; out: 0
+; out: 418
+; out: 1304604
+; out: 5010
+; expect: 0
+func @g(i64) -> (i64) pure total noinline {
+b0:
+  %0 = param.i64 0
+  %1 = mul.i64 %0, 3
+  %2 = add.i64 %1, 1
+  ret %2
+}
+func @r(i64) -> (i64) reads total noinline {
+b0:
+  %0 = param.i64 0
+  %1 = load.i64 %0[0]
+  %2 = add.i64 %1, 1
+  ret %2
+}
+func @f(i64, i64, i64, i64) -> (i64) noinline {
+b0:
+  %0 = param.i64 0
+  %1 = param.i64 1
+  %2 = param.i64 2
+  %3 = param.i64 3
+  jmp b1
+b1:
+  %4 = phi.i64 [b0 0] [b2 %18]
+  %5 = phi.i64 [b0 0] [b2 %19]
+  %6 = icmp.ge.i64 %5, %2
+  br %6, b3, b2
+b2:
+  %7 = load.i64 %0[0]
+  %8 = sdiv.i64 %3, %2
+  %9 = call.i64 @g(%3)
+  %10 = call.i64 @r(%0)
+  %11 = add.i64 %7, %5
+  store.i64 %11, %1[0]
+  %12 = mul.i64 %4, 5
+  %13 = add.i64 %12, %7
+  %14 = add.i64 %13, %8
+  %15 = add.i64 %14, %9
+  %16 = add.i64 %15, %10
+  %17 = call.i64 @r(%0)
+  %18 = add.i64 %16, %17
+  %19 = add.i64 %5, 1
+  jmp b1
+b3:
+  ret %4
+}
+func @main() -> (i64) {
+b0:
+  %0 = slot.i64 16 align 8
+  store.i64 5, %0[0]
+  store.i64 9, %0[8]
+  %1 = add.i64 %0, 0
+  %2 = call.i64 @f(%0, %1, 0, 100)
+  callx @rt_test_print(%2)
+  %3 = add.i64 %0, 0
+  %4 = call.i64 @f(%0, %3, 1, 100)
+  callx @rt_test_print(%4)
+  %5 = add.i64 %0, 0
+  %6 = call.i64 @f(%0, %5, 6, 100)
+  callx @rt_test_print(%6)
+  %7 = load.i64 %0[0]
+  %8 = mul.i64 %7, 1000
+  %9 = load.i64 %0[8]
+  %10 = add.i64 %8, %9
+  callx @rt_test_print(%10)
+  store.i64 5, %0[0]
+  store.i64 9, %0[8]
+  %11 = add.i64 %0, 8
+  %12 = call.i64 @f(%0, %11, 0, 100)
+  callx @rt_test_print(%12)
+  %13 = add.i64 %0, 8
+  %14 = call.i64 @f(%0, %13, 1, 100)
+  callx @rt_test_print(%14)
+  %15 = add.i64 %0, 8
+  %16 = call.i64 @f(%0, %15, 6, 100)
+  callx @rt_test_print(%16)
+  %17 = load.i64 %0[0]
+  %18 = mul.i64 %17, 1000
+  %19 = load.i64 %0[8]
+  %20 = add.i64 %18, %19
+  callx @rt_test_print(%20)
+  ret 0
+}

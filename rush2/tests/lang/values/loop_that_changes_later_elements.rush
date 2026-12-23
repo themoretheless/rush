@@ -1,0 +1,12 @@
+//! spec: 3.4 rule S: a loop goes over the elements that the list had at its begin
+//! expect:
+//! | [1, 2, 3] [1, 2, 33]
+fn main() {
+    mut xs = [1, 2, 3]
+    mut seen: List<int> = []
+    for x in xs {
+        xs[2] += 10
+        seen.push(x)
+    }
+    print(f"{seen} {xs}")
+}

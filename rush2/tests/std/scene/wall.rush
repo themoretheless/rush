@@ -1,0 +1,18 @@
+// The clock for a million triangles at 1920 x 1080: the best of many rounds, for a machine that has other work too
+fn best(name: str, rounds: int, f: fn() -> int) {
+    mut least = f64.INFINITY
+    for _ in 0..rounds {
+        let start = time.now()
+        f()
+        least = least.min(start.elapsed().as_millis())
+    }
+    print(f"{name}: {least:.1} ms")
+}
+
+fn main() {
+    let s = Scene.from_mesh(geo.sphere(1, segments: 1000))
+    let camera = Camera(Vec3(0, 0.5, 3.2))
+    best("visibility", 200, || render.object_ids(s, 1920, 1080, camera).len())
+    best("picture, 1 sample", 60, || render.raster(s, 1920, 1080, camera, samples: 1).len())
+    best("picture, 4 samples", 40, || render.raster(s, 1920, 1080, camera).len())
+}

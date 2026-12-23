@@ -1,0 +1,189 @@
+//! SortedMap and SortedSet: tables in the order of their keys. The entries stand in blocks of up to 2 * HALF, so an insertion moves few of them
+
+const HALF = 128
+struct Block<K, V> { keys: List<K> = List(), values: List<V> = List() }
+
+/// Values by keys, in the order of the keys: ```mut m = SortedMap.from([(3, "c"), (1, "a")]); m[2] = "b"; m.keys().collect() == [1, 2, 3]```
+pub struct SortedMap<K, V> {
+    blocks: List<Block<K, V>> = List()       // none of them is empty
+    starts: List<K> = List()                 // of each block but the first: not above its keys, above all keys in front of it
+    len: int = 0
+}
+impl<K, V> SortedMap<K, V> {
+    /// ```SortedMap<str, int>.new().is_empty()```
+    pub fn new() -> SortedMap<K, V> { SortedMap() }
+    /// Of equal keys the last value stays: ```SortedMap.from([(2, "b"), (1, "a"), (2, "c")]).last() == Some((2, "c"))```
+    pub fn from(pairs: [(K, V)]) -> SortedMap<K, V> { mut m = SortedMap<K, V>(); for (k, v) in pairs { m.insert(k, v) } m }
+    /// ```SortedMap.from([(1, "a")]).len() == 1```
+    @inline pub fn len(self) -> int { self.len }
+    pub fn is_empty(self) -> bool { self.len == 0 }
+    /// The value of k, if there is one: ```SortedMap.from([(1, "a")]).get(2) == None```
+    pub fn get(self, k: K) -> V? { let (b, i, yes) = self.find(k); if yes { Some(self.blocks[b].values[i]) } else { None } }
+    /// Is there an entry for k? ```SortedMap.from([(1, "a")]).contains(1)```
+    @alias("contains_key", "has", "has_key") pub fn contains(self, k: K) -> bool { self.find(k).2 }
+    /// The value of k to read and to change, `or` when there was none: ```mut m = SortedMap<str, int>(); for w in ["b", "a", "b"] { m.entry(w, 0) += 1 }; m["b"] == 2```
+    @alias("get_or_insert", "setdefault") pub fn entry(mut self, k: K, or: V) -> mut V {
+        mut (b, i, yes) = self.find(k)
+        if !yes { (b, i) = self.put(b, i, k, or) }
+        return mut self.blocks[b].values[i]
+    }
+    /// Sets the value of k and gives the old one: ```mut m = SortedMap.from([(1, "a")]); m.insert(1, "b") == Some("a") && m.insert(0, "c") == None```
+    @alias("put", "set") pub fn insert(mut self, k: K, v: V) -> V? {
+        let (b, i, yes) = self.find(k)
+        if !yes { self.put(b, i, k, v); return None }
+        let old = self.blocks[b].values[i]
+        self.blocks[b].values[i] = v
+        Some(old)
+    }
+    /// Takes the entry of k out: ```mut m = SortedMap.from([(1, "a")]); m.remove(1) == Some("a") && m.is_empty()```
+    @alias("delete") pub fn remove(mut self, k: K) -> V? {
+        let (b, i, yes) = self.find(k)
+        if !yes { return None }
+        self.blocks[b].keys.remove(i)
+        let v = self.blocks[b].values.remove(i)
+        self.len -= 1
+        self.tidy(b)
+        Some(v)
+    }
+    /// Removes all entries: ```mut m = SortedMap.from([(1, "a")]); m.clear(); m.len() == 0```
+    pub fn clear(mut self) { self.blocks.clear(); self.starts.clear(); self.len = 0 }
+    /// Keeps the entries for which `keep` holds: ```mut m = SortedMap.from([(1, "a"), (2, "b")]); m.retain(|k, v| k > 1); m.first() == Some((2, "b"))```
+    pub fn retain(mut self, keep: fn(K, V) -> bool) {
+        for b in (0..self.blocks.len()).rev() {
+            mut stay = List<bool>()
+            for i in 0..self.blocks[b].keys.len() { stay.push(keep(self.blocks[b].keys[i], self.blocks[b].values[i])) }
+            mut i = -1
+            self.blocks[b].keys.retain(|_| { i += 1; stay[i] })
+            i = -1
+            self.blocks[b].values.retain(|_| { i += 1; stay[i] })
+            self.len -= stay.len() - self.blocks[b].keys.len()
+            self.tidy(b)
+        }
+    }
+    /// The entry with the smallest, with the greatest key: ```SortedMap.from([(2, "b"), (1, "a")]).first() == Some((1, "a"))```
+    @alias("first_key_value") pub fn first(self) -> (K, V)? { if self.len == 0 { return None }; let e = self.blocks[0]; Some((e.keys[0], e.values[0])) }
+    @alias("last_key_value") pub fn last(self) -> (K, V)? { if self.len == 0 { return None }; let e = self.blocks[self.blocks.len() - 1]; let i = e.keys.len() - 1; Some((e.keys[i], e.values[i])) }
+    /// The entries with from <= key and key < to: ```SortedMap.from([(1, "a"), (2, "b"), (3, "c")]).range(2, 3).collect() == [(2, "b")]```
+    pub fn range(self, from: K, to: K) -> SortedEntries<K, V> { let (a, i, _) = self.find(from); let (b, end, _) = self.find(to); SortedEntries(self, a, i, b, end) }
+    /// The keys, the values, both in the order of the keys: ```SortedMap.from([(2, "b"), (1, "a")]).values().collect() == ["a", "b"]```
+    pub fn keys(self) -> Mapped<SortedEntries<K, V>, (K, V), K> { self.iter().map(|e| e.0) }
+    pub fn values(self) -> Mapped<SortedEntries<K, V>, (K, V), V> { self.iter().map(|e| e.1) }
+    /// `for (k, v) in m { … }`: ```SortedMap.from([(2, "b"), (1, "a")]).iter().count() == 2```
+    pub fn iter(self) -> SortedEntries<K, V> { SortedEntries(self, 0, 0, self.blocks.len(), 0) }
+
+    /// Where k stands or belongs: block, place, and whether it is there
+    fn find(self, k: K) -> (int, int, bool) {
+        if self.len == 0 { return (0, 0, false) }
+        let b = self.starts.partition_point(|x| !k.below(x))
+        let i = self.blocks[b].keys.partition_point(|x| x.below(k))
+        (b, i, i < self.blocks[b].keys.len() && !k.below(self.blocks[b].keys[i]))
+    }
+    /// A new entry in front of place i of block b, and where it stands then. A full block becomes two
+    fn put(mut self, b: int, i: int, k: K, v: V) -> (int, int) {
+        if self.len == 0 { self.blocks.push(Block()) }
+        self.len += 1
+        self.blocks[b].keys.insert(i, k)
+        self.blocks[b].values.insert(i, v)
+        if self.blocks[b].keys.len() < 2 * HALF { return (b, i) }
+        let back = Block(self.blocks[b].keys.cut(HALF), self.blocks[b].values.cut(HALF))
+        self.starts.insert(b, back.keys[0])
+        self.blocks.insert(b + 1, back)
+        if i < HALF { (b, i) } else { (b + 1, i - HALF) }
+    }
+    /// After entries went: an empty block goes too, a small one is joined with the next
+    fn tidy(mut self, b: int) {
+        let n = self.blocks[b].keys.len()
+        if n == 0 {
+            self.blocks.remove(b)
+            if self.starts.len() > 0 { self.starts.remove((b - 1).max(0)) }
+        } else if n < HALF / 4 && b < self.starts.len() && self.blocks[b + 1].keys.len() < HALF {
+            let next = self.blocks.remove(b + 1)
+            self.starts.remove(b)
+            self.blocks[b].keys.extend(next.keys)
+            self.blocks[b].values.extend(next.values)
+        }
+    }
+}
+impl<K, V> Index<K, V> for SortedMap<K, V> { fn index(self, key: K) -> V { let (b, i, yes) = self.find(key); if !yes { missing(key) }; self.blocks[b].values[i] } }
+impl<K, V> IndexMut<K, V> for SortedMap<K, V> {
+    fn index_mut(mut self, key: K) -> mut V { let (b, i, yes) = self.find(key); if !yes { missing(key) }; return mut self.blocks[b].values[i] }
+    fn index_set(mut self, key: K, v: V) { self.insert(key, v) }
+}
+impl<K, V: Eq> Eq for SortedMap<K, V> { fn eq(self, other: SortedMap<K, V>) -> bool { self.len == other.len && self.iter().zip(other.iter()).all(|p| p.0 == p.1) } }
+impl<K: Show, V: Show> Show for SortedMap<K, V> {
+    fn show(self, mut w: String) { write_pairs(self.iter(), mut w) }
+    fn show_with(self, mut w: String, f: Format) { format_pairs(self.iter(), mut w, f) }
+}
+impl<K, V> Gather<(K, V)> for SortedMap<K, V> { fn gather<I: Iter<(K, V)>>(it: I) -> SortedMap<K, V> { mut m = SortedMap<K, V>(); for (k, v) in it { m.insert(k, v) } m } }
+
+impl<K, V> SortedMap<K, V> {
+    /// `mut m` in the head of a loop, the keys stay: ```mut m = SortedMap.from([(1, 2)]); for (k, v) in mut m { v += k }; m[1] == 3```
+    pub fn iter_mut(mut self) -> SortedPlaces<K, V> { SortedPlaces(mem.ptr(self.blocks), self.blocks.len()) }
+}
+struct SortedPlaces<K, V> { blocks: Ptr<Block<K, V>>, n: int, b: int = 0, i: int = 0 }
+impl<K, V> Iter<(K, mut V)> for SortedPlaces<K, V> {
+    fn next(mut self) -> (K, mut V)? {
+        while self.b < self.n {
+            // Through the address of the block: a loaded block would be a copy
+            mut blocks = self.blocks
+            let i = self.i
+            if i < blocks.at(self.b).keys.len() { self.i = i +% 1; mut p = mem.ptr(blocks.at(self.b).values); return Some((blocks.at(self.b).keys[i], mut p.at(i))) }
+            (self.b, self.i) = (self.b +% 1, 0)
+        }
+        None
+    }
+}
+
+/// What `for (k, v) in m` walks through: from entry i of block b up to entry `end` of block `to`
+struct SortedEntries<K, V> { map: SortedMap<K, V>, b: int, i: int, to: int, end: int }
+impl<K, V> Iter<(K, V)> for SortedEntries<K, V> {
+    fn next(mut self) -> (K, V)? {
+        while self.b < self.to || (self.b == self.to && self.i < self.end) {
+            if self.i < self.map.blocks[self.b].keys.len() { self.i += 1; return Some((self.map.blocks[self.b].keys[self.i - 1], self.map.blocks[self.b].values[self.i - 1])) }
+            (self.b, self.i) = (self.b + 1, 0)
+        }
+        None
+    }
+    fn visit(mut self, f: fn((K, V)) -> bool) -> bool {
+        mut from = self.i
+        for b in self.b..min(self.to + 1, self.map.blocks.len()) {
+            let e = self.map.blocks[b]
+            for i in from..(if b < self.to { e.keys.len() } else { self.end }) { if !f((e.keys[i], e.values[i])) { return false } }
+            from = 0
+        }
+        true
+    }
+}
+
+/// Different values in their order: ```mut s = SortedSet.from([3, 1]); s.insert(2) && !s.insert(3) && s.iter().collect() == [1, 2, 3]```
+pub struct SortedSet<T> { map: SortedMap<T, ()> = SortedMap() }
+impl<T> SortedSet<T> {
+    /// ```SortedSet<int>.new().is_empty()```
+    pub fn new() -> SortedSet<T> { SortedSet() }
+    /// ```SortedSet.from([2, 1, 2]).len() == 2```
+    pub fn from(xs: [T]) -> SortedSet<T> { mut s = SortedSet<T>(); for x in xs { s.insert(x) } s }
+    /// ```SortedSet.from([1]).len() == 1```
+    @inline pub fn len(self) -> int { self.map.len }
+    pub fn is_empty(self) -> bool { self.map.len == 0 }
+    /// Puts v in; was it new? ```mut s = SortedSet.from([1]); s.insert(2) && !s.insert(1)```
+    @alias("add") pub fn insert(mut self, v: T) -> bool { let (b, i, yes) = self.map.find(v); if !yes { self.map.put(b, i, v, ()) }; !yes }
+    /// Takes v out; was it there? ```mut s = SortedSet.from([1]); s.remove(1) && !s.remove(1)```
+    @alias("delete", "discard") pub fn remove(mut self, v: T) -> bool { self.map.remove(v) is Some(_) }
+    /// ```SortedSet.from([1]).contains(1)```
+    @alias("has") pub fn contains(self, v: T) -> bool { self.map.contains(v) }
+    /// Removes everything: ```mut s = SortedSet.from([1]); s.clear(); s.is_empty()```
+    pub fn clear(mut self) { self.map.clear() }
+    /// The smallest, the greatest value: ```SortedSet.from([2, 1]).first() == Some(1) && SortedSet.from([2, 1]).last() == Some(2)```
+    pub fn first(self) -> T? { self.map.first().map(|e| e.0) }
+    pub fn last(self) -> T? { self.map.last().map(|e| e.0) }
+    /// The values with from <= value and value < to: ```SortedSet.from([1, 2, 3]).range(2, 9).collect() == [2, 3]```
+    pub fn range(self, from: T, to: T) -> Mapped<SortedEntries<T, ()>, (T, ()), T> { self.map.range(from, to).map(|e| e.0) }
+    /// ```SortedSet.from([2, 1]).iter().collect() == [1, 2]```
+    pub fn iter(self) -> Mapped<SortedEntries<T, ()>, (T, ()), T> { self.map.keys() }
+}
+impl<T> Eq for SortedSet<T> { fn eq(self, other: SortedSet<T>) -> bool { self.map == other.map } }
+impl<T: Show> Show for SortedSet<T> {
+    fn show(self, mut w: String) { write_all(self.iter(), mut w, "{", "}") }
+    fn show_with(self, mut w: String, f: Format) { format_all(self.iter(), mut w, f, "{", "}") }
+}
+impl<T> Gather<T> for SortedSet<T> { fn gather<I: Iter<T>>(it: I) -> SortedSet<T> { mut s = SortedSet<T>(); for x in it { s.insert(x) } s } }

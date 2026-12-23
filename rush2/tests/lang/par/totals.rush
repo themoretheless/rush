@@ -1,0 +1,14 @@
+//! spec: 5.2, 6.1 rounds add up in outer variables as in a loop without par
+//! expect:
+//! | 499500 334 1023
+fn main() {
+    mut total = 0
+    mut count = 0
+    mut bits = 0
+    par for i in 0..1000 {
+        total += i
+        if i % 3 == 0 { count += 1 }
+        bits |= i
+    }
+    print(f"{total} {count} {bits}")
+}

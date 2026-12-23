@@ -1,0 +1,14 @@
+//! spec: 4.2 invariant at par for speaks about one round and is owed at its end
+//! expect:
+//! | 9801
+fn main() {
+    let n = 100
+    mut out = [0; 100]
+    par for i in 0..n
+        invariant out[i] == i * i
+    {
+        out[i] = i
+        out[i] *= i
+    }
+    print(out[^1])
+}

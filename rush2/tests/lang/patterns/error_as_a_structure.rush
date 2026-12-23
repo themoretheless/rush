@@ -1,0 +1,12 @@
+//! spec: 1.2, 4.1 Error is a structure with text, kind and cause, also in a pattern
+//! expect:
+//! | true
+//! | false
+//! | big
+fn f() -> int ! Error { Err(Error("big", NotFound)) }
+fn main() {
+    let e = f()
+    print(e is Err(Error(kind: NotFound, ..)))
+    print(e is Err(Error(kind: Denied, ..)))
+    if let Err(Error(text: t, ..)) = f() { print(t) }
+}

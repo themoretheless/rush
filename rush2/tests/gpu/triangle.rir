@@ -1,0 +1,150 @@
+; Pixels covered by triangles: edge functions in integers, the nearest one wins
+; kernel @triangle$gpu 96 64 1
+; buf v i32 140 rand 107 0 95
+; env 0 ptr v 0
+; env 8 i64 140
+; buf o i32 6144 zero
+; env 16 ptr o 0
+; env 24 i64 6144
+; env 32 i64 20
+func @triangle$gpu(i64, i64, i64, i64) -> () {
+b0:
+  %0 = param.i64 0
+  %1 = param.i64 1
+  %2 = param.i64 2
+  %3 = param.i64 3
+  %4 = load.i64 %3[32]
+  %5 = const.i64 1000
+  %6 = const.i64 -1
+  %7 = const.i64 0
+  jmp b1
+b1:
+  %8 = phi.i64 [b0 %5] [b3 %94]
+  %9 = phi.i64 [b0 %6] [b3 %95]
+  %10 = phi.i64 [b0 %7] [b3 %98]
+  %11 = icmp.lt.i64 %10, %4
+  br %11, b2, b4
+b2:
+  %12 = const.i64 7
+  %13 = mul.i64 %10, %12
+  %14 = const.i64 0
+  %15 = add.i64 %13, %14
+  %16 = load.i64 %3[8]
+  chkidx %15, %16, site 1
+  %17 = load.i64 %3[0]
+  %18 = load.i32 %17[%15*4]
+  %19 = const.i64 7
+  %20 = mul.i64 %10, %19
+  %21 = const.i64 1
+  %22 = add.i64 %20, %21
+  chkidx %22, %16, site 2
+  %23 = load.i32 %17[%22*4]
+  %24 = const.i64 7
+  %25 = mul.i64 %10, %24
+  %26 = const.i64 2
+  %27 = add.i64 %25, %26
+  chkidx %27, %16, site 3
+  %28 = load.i32 %17[%27*4]
+  %29 = const.i64 7
+  %30 = mul.i64 %10, %29
+  %31 = const.i64 3
+  %32 = add.i64 %30, %31
+  chkidx %32, %16, site 4
+  %33 = load.i32 %17[%32*4]
+  %34 = const.i64 7
+  %35 = mul.i64 %10, %34
+  %36 = const.i64 4
+  %37 = add.i64 %35, %36
+  chkidx %37, %16, site 5
+  %38 = load.i32 %17[%37*4]
+  %39 = const.i64 7
+  %40 = mul.i64 %10, %39
+  %41 = const.i64 5
+  %42 = add.i64 %40, %41
+  chkidx %42, %16, site 6
+  %43 = load.i32 %17[%42*4]
+  %44 = const.i64 7
+  %45 = mul.i64 %10, %44
+  %46 = const.i64 6
+  %47 = add.i64 %45, %46
+  chkidx %47, %16, site 7
+  %48 = load.i32 %17[%47*4]
+  %49 = sub.i64 %28, %18
+  %50 = sub.i64 %1, %23
+  %51 = mul.i64 %49, %50
+  %52 = sub.i64 %33, %23
+  %53 = sub.i64 %0, %18
+  %54 = mul.i64 %52, %53
+  %55 = sub.i64 %51, %54
+  %56 = sub.i64 %38, %28
+  %57 = sub.i64 %1, %33
+  %58 = mul.i64 %56, %57
+  %59 = sub.i64 %43, %33
+  %60 = sub.i64 %0, %28
+  %61 = mul.i64 %59, %60
+  %62 = sub.i64 %58, %61
+  %63 = sub.i64 %18, %38
+  %64 = sub.i64 %1, %43
+  %65 = mul.i64 %63, %64
+  %66 = sub.i64 %23, %43
+  %67 = sub.i64 %0, %38
+  %68 = mul.i64 %66, %67
+  %69 = sub.i64 %65, %68
+  %70 = const.i64 0
+  %71 = icmp.ge.i64 %55, %70
+  %72 = const.i64 0
+  %73 = icmp.ge.i64 %62, %72
+  %74 = and.i32 %71, %73
+  %75 = const.i64 0
+  %76 = icmp.ge.i64 %69, %75
+  %77 = and.i32 %74, %76
+  %78 = const.i64 0
+  %79 = icmp.le.i64 %55, %78
+  %80 = const.i64 0
+  %81 = icmp.le.i64 %62, %80
+  %82 = and.i32 %79, %81
+  %83 = const.i64 0
+  %84 = icmp.le.i64 %69, %83
+  %85 = and.i32 %82, %84
+  %86 = or.i32 %77, %85
+  br %86, b5, b6
+b3:
+  %94 = phi.i64 [b7 %91]
+  %95 = phi.i64 [b7 %92]
+  %96 = phi.i64 [b7 %93]
+  %97 = const.i64 1
+  %98 = add.i64 %96, %97
+  jmp b1
+b4:
+  %99 = phi.i64 [b1 %8]
+  %100 = phi.i64 [b1 %9]
+  %101 = phi.i64 [b1 %10]
+  %102 = const.i64 96
+  %103 = mul.i64 %1, %102
+  %104 = add.i64 %103, %0
+  %105 = load.i64 %3[24]
+  chkidx %104, %105, site 8
+  %106 = trunc.i32 %100
+  %107 = load.i64 %3[16]
+  store.i32 %106, %107[%104*4]
+  ret
+b5:
+  %87 = icmp.lt.i64 %48, %8
+  br %87, b8, b9
+b6:
+  jmp b7
+b7:
+  %91 = phi.i64 [b10 %88] [b6 %8]
+  %92 = phi.i64 [b10 %89] [b6 %9]
+  %93 = phi.i64 [b10 %90] [b6 %10]
+  jmp b3
+b8:
+  jmp b10
+b9:
+  jmp b10
+b10:
+  %88 = phi.i64 [b8 %48] [b9 %8]
+  %89 = phi.i64 [b8 %10] [b9 %9]
+  %90 = phi.i64 [b8 %10] [b9 %10]
+  jmp b7
+}

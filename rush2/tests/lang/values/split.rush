@@ -1,0 +1,14 @@
+//! spec: 3.6 xs.split_at(k) gives two exclusive runs
+//! expect:
+//! | [10, 4] [5, 4, 30]
+//! | [10, 4, 5, 4, 30]
+fn main() {
+    mut xs = [1, 2, 3, 4, 5]
+    let (a, b) = xs.split_at(2)
+    a[0] = 10
+    b[0] = 30
+    a[1] = b[1]
+    b.reverse()
+    print(f"{a} {b}")
+    print(xs)
+}

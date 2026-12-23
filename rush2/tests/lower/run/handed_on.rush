@@ -1,0 +1,29 @@
+// Functions that hand a function on to themselves, in turn, inside of another closure
+fn fold(xs: [int], a: int, f: fn(int, int) -> int) -> int { if xs.is_empty() { a } else { fold(xs[1..], f(a, xs[0]), f) } }
+fn add(a: int, b: int) -> int { a + b }
+enum Tree { Leaf(int), Node(left: Tree, right: Tree) }
+fn walk(t: Tree, mut out: List<int>, keep: fn(int) -> bool) { match t { Leaf(n) => if keep(n) { out.push(n) }, Node(l, r) => { walk(l, mut out, keep); walk(r, mut out, keep) } } }
+fn map_tree(t: Tree, f: fn(int) -> int) -> Tree { match t { Leaf(n) => Leaf(f(n)), Node(l, r) => Node(map_tree(l, f), map_tree(r, f)) } }
+fn even(n: int, f: fn(int) -> str) -> str { if n == 0 { f(0) } else { odd(n - 1, f) } }
+fn odd(n: int, f: fn(int) -> str) -> str { if n == 0 { f(1) } else { even(n - 1, f) } }
+fn grow(n: int, f: fn(int) -> int) -> int { if n == 0 { f(1) } else { grow(n - 1, |x| f(x) + n) } }
+fn texts(n: int, f: fn(int) -> String) -> List<String> { if n == 0 { [] } else { mut l = texts(n - 1, f); l.push(f(n)); l } }
+fn main() {
+    let k = 2
+    print(fold([1, 2, 3], 0, |a, x| a * k + x))
+    print(fold([1, 2, 3], 0, add))
+    let many: List<int> = (0..500).collect()
+    print(fold(many, 0, |a, x| a + x % k))
+    mut t = Leaf(0)
+    for i in 1..9 { t = if i % 2 == 0 { Node(t, Leaf(i)) } else { Node(Leaf(i), t) } }
+    mut out = List<int>()
+    walk(t, mut out, |n| n > k)
+    print(out)
+    mut all = List<int>()
+    walk(map_tree(t, |n| n * n + k), mut all, |_| true)
+    print(all)
+    let words = ["even", "odd"]
+    print(f"{even(7, |i| words[i])} {even(100, |i| words[i])}")
+    print(grow(6, |x| x * 100))
+    print(texts(3, |i| f"{i}{words[i % 2]}"))
+}

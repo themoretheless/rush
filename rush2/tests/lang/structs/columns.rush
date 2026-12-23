@@ -1,0 +1,15 @@
+//! spec: 6.3 a Soa<T> stores each field in its own column, ps.x is the column, ps[i].x a place
+//! expect:
+//! | 9.0
+//! | [1, 11, 21]
+//! | P(x: 7.0, n: 11)
+struct P { x: f32, n: int }
+fn main() {
+    mut ps = Soa<P>()
+    for i in 0..3 { ps.push(P(f32(i), i * 10)) }
+    ps[1].x = 7
+    for p in mut ps { p.n += 1 }
+    print(ps.x.sum())
+    print(ps.n)
+    print(ps[1])
+}

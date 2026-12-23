@@ -1,0 +1,87 @@
+struct Graph<T> { names: List<str>, values: List<T>, ids: Map<str, int>, next: List<List<int>> }
+enum GraphError { Cycle(path: List<str>), Unknown(name: str) }
+
+impl<T> Graph<T> {
+    fn new() -> Graph<T> { Graph(names: [], values: [], ids: Map<str, int>(), next: []) }
+
+    fn add_node(mut self, name: str, value: T) -> int {
+        if let Some(id) = self.ids.get(name) { return id }
+        let id = self.names.len()
+        self.names.push(name)
+        self.values.push(value)
+        self.next.push(List<int>())
+        self.ids[name] = id
+        id
+    }
+
+    fn add_edge(mut self, from: str, to: str) ! GraphError {
+        let a = self.ids.get(from) ?? return Err(Unknown(from))
+        let b = self.ids.get(to) ?? return Err(Unknown(to))
+        self.next[a].push(b)
+    }
+
+    fn distances(self, start: str) -> Map<str, int> ! GraphError {
+        let first = self.ids.get(start) ?? return Err(Unknown(start))
+        mut found = Map<str, int>()
+        found[start] = 0
+        mut queue = Deque<int>()
+        queue.push_back(first)
+        while let Some(u) = queue.pop_front() {
+            for v in self.next[u] {
+                if let Some(_) = found.get(self.names[v]) { continue }
+                found[self.names[v]] = found[self.names[u]] + 1
+                queue.push_back(v)
+            }
+        }
+        found
+    }
+
+    fn topological(self) -> List<str> ! GraphError {
+        mut state = [0; self.names.len()]
+        mut stack = List<int>()
+        mut order = List<str>()
+        for u in 0..self.names.len() {
+            if state[u] == 0 { self.visit(u, mut state, mut stack, mut order)? }
+        }
+        order.rev().collect()
+    }
+
+    fn visit(self, u: int, mut state: List<int>, mut stack: List<int>, mut order: List<str>) ! GraphError {
+        state[u] = 1
+        stack.push(u)
+        for v in self.next[u] {
+            if state[v] == 1 {
+                mut path = List<str>()
+                for w in stack {
+                    if w == v || !path.is_empty() { path.push(self.names[w]) }
+                }
+                path.push(self.names[v])
+                return Err(Cycle(path))
+            }
+            if state[v] == 0 { self.visit(v, mut state, mut stack, mut order)? }
+        }
+        stack.pop()
+        state[u] = 2
+        order.push(self.names[u])
+    }
+}
+
+fn show(g: Graph<int>) {
+    match g.topological() {
+        Ok(order) => print(f"order: {order.join(" -> ")}"),
+        Err(Cycle(path)) => print(f"cycle: {path.join(" -> ")}"),
+        Err(Unknown(name)) => print(f"unknown node {name}"),
+    }
+}
+
+fn main() ! GraphError {
+    mut g = Graph<int>.new()
+    let steps = ["parse", "check", "lower", "emit", "link", "docs"]
+    for (i, name) in steps.enumerate() { g.add_node(name, i) }
+    let edges = [("parse", "check"), ("check", "lower"), ("lower", "emit"), ("emit", "link"), ("check", "docs")]
+    for (a, b) in edges { g.add_edge(a, b)? }
+    for (name, d) in g.distances("parse")? { print(f"{name:<6} {d}") }
+    show(g)
+    g.add_edge("link", "check")?
+    show(g)
+}

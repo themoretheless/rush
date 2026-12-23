@@ -1,0 +1,18 @@
+//! spec: 2.5 chain, dedup, inspect
+//! expect:
+//! | [1, 2, 3]
+//! | [4]
+//! | [1, 2, 1]
+//! | [5]
+//! | see 1
+//! | see 2
+//! | 30
+fn main() {
+    print([1, 2].chain([3]).collect())
+    let none: [int] = []
+    print(none.chain([4]).chain(none).collect())
+    print([1, 1, 2, 2, 2, 1].dedup().collect())
+    print([5].dedup().collect())
+    let n = [1, 2].inspect(|x| print(f"see {x}")).map(|x| x * 10).sum()
+    print(n)
+}

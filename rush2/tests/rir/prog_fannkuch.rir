@@ -1,0 +1,135 @@
+; fannkuch of 6: permutations, reversals and counts in three small arrays, every index is checked
+; out: 49
+; out: 719
+; expect: 10
+func @main() -> (i64) {
+b0:
+  %0 = slot.i64 48 align 8
+  %1 = slot.i64 48 align 8
+  %2 = slot.i64 48 align 8
+  jmp b1
+b1:
+  %3 = phi.i64 [b0 0] [b2 %5]
+  %4 = icmp.ge.i64 %3, 6
+  br %4, b3, b2
+b2:
+  chkidx %3, 6, site 1
+  store.i64 %3, %0[%3*8+0]
+  %5 = add.i64 %3, 1
+  jmp b1
+b3:
+  jmp b4
+b4:
+  %6 = phi.i64 [b3 6] [b25 %36]
+  %7 = phi.i64 [b3 0] [b25 %30]
+  %8 = phi.i64 [b3 0] [b25 %35]
+  %9 = phi.i64 [b3 0] [b25 %51]
+  %10 = phi.i64 [b3 0] [b25 %49]
+  jmp b5
+b5:
+  %11 = phi.i64 [b4 %6] [b6 %14]
+  %12 = icmp.eq.i64 %11, 1
+  br %12, b7, b6
+b6:
+  %13 = sub.i64 %11, 1
+  chkidx %13, 6, site 2
+  store.i64 %11, %2[%13*8+0]
+  %14 = sub.i64 %11, 1
+  jmp b5
+b7:
+  jmp b8
+b8:
+  %15 = phi.i64 [b7 0] [b9 %18]
+  %16 = icmp.ge.i64 %15, 6
+  br %16, b10, b9
+b9:
+  chkidx %15, 6, site 3
+  %17 = load.i64 %0[%15*8+0]
+  chkidx %15, 6, site 4
+  store.i64 %17, %1[%15*8+0]
+  %18 = add.i64 %15, 1
+  jmp b8
+b10:
+  jmp b11
+b11:
+  %19 = phi.i64 [b10 0] [b15 %29]
+  chkidx 0, 6, site 5
+  %20 = load.i64 %1[0]
+  %21 = icmp.eq.i64 %20, 0
+  br %21, b16, b12
+b12:
+  jmp b13
+b13:
+  %22 = phi.i64 [b12 0] [b14 %27]
+  %23 = phi.i64 [b12 %20] [b14 %28]
+  %24 = icmp.ge.i64 %22, %23
+  br %24, b15, b14
+b14:
+  chkidx %22, 6, site 6
+  %25 = load.i64 %1[%22*8+0]
+  chkidx %23, 6, site 7
+  %26 = load.i64 %1[%23*8+0]
+  chkidx %22, 6, site 8
+  store.i64 %26, %1[%22*8+0]
+  chkidx %23, 6, site 9
+  store.i64 %25, %1[%23*8+0]
+  %27 = add.i64 %22, 1
+  %28 = sub.i64 %23, 1
+  jmp b13
+b15:
+  %29 = add.i64 %19, 1
+  jmp b11
+b16:
+  %30 = smax.i64 %7, %19
+  %31 = and.i64 %9, 1
+  %32 = icmp.eq.i64 %31, 0
+  %33 = neg.i64 %19
+  %34 = select.i64 %32, %19, %33
+  %35 = add.i64 %8, %34
+  jmp b17
+b17:
+  %36 = phi.i64 [b16 %11] [b23 %48]
+  %37 = icmp.eq.i64 %36, 6
+  br %37, b18, b19
+b18:
+  jmp b24
+b19:
+  chkidx 0, 6, site 10
+  %38 = load.i64 %0[0]
+  jmp b20
+b20:
+  %39 = phi.i64 [b19 0] [b21 %44]
+  %40 = icmp.ge.i64 %39, %36
+  br %40, b22, b21
+b21:
+  %41 = add.i64 %39, 1
+  %42 = smin.i64 %41, 5
+  %43 = load.i64 %0[%42*8+0]
+  store.i64 %43, %0[%39*8+0]
+  %44 = add.i64 %39, 1
+  jmp b20
+b22:
+  chkidx %36, 6, site 11
+  store.i64 %38, %0[%36*8+0]
+  chkidx %36, 6, site 12
+  %45 = load.i64 %2[%36*8+0]
+  %46 = sub.i64 %45, 1
+  chkidx %36, 6, site 13
+  store.i64 %46, %2[%36*8+0]
+  %47 = icmp.gt.i64 %46, 0
+  br %47, b24, b23
+b23:
+  %48 = add.i64 %36, 1
+  jmp b17
+b24:
+  %49 = phi.i64 [b18 1] [b22 %10]
+  %50 = icmp.ne.i64 %49, 0
+  br %50, b26, b25
+b25:
+  %51 = add.i64 %9, 1
+  jmp b4
+b26:
+  callx @rt_test_print(%35)
+  callx @rt_test_print(%9)
+  ret %30
+}

@@ -1,0 +1,57 @@
+// Prints pictures as numbers; image.py computes the same ones from the definitions, with 64 bits and without shortcuts.
+
+fn show(name: str, img: Image<Rgba8>) {
+    print(f"{name} {img.width()} {img.height()}")
+    for p in img.flatten() { print(f"{p.r} {p.g} {p.b} {p.a}") }
+}
+
+/// Noise with the generator of Park and Miller; `clear` gives random alpha as well
+fn noise(width: int, height: int, seed: int, clear: bool) -> Image<Rgba8> {
+    mut s = seed
+    mut img = Image.new(width, height, Rgba8(0, 0, 0))
+    for y in 0..height {
+        for x in 0..width {
+            mut v = [0, 0, 0, 255]
+            for k in 0..if clear { 4 } else { 3 } {
+                s = s * 16807 % 2147483647
+                v[k] = s >> 8 & 255
+            }
+            img[y, x] = Rgba8(v[0], v[1], v[2], v[3])
+        }
+    }
+    img
+}
+
+fn main() {
+    let a = noise(37, 23, 7, false)
+    let b = noise(37, 23, 8, true)
+    show("a", a)
+    show("b", b)
+    for (w, h) in [(12, 9), (36, 23), (1, 1), (50, 61), (74, 5), (5, 46), (38, 24)] {
+        show(f"a resize {w} {h}", a.resize(w, h))
+        show(f"b resize {w} {h}", b.resize(w, h))
+    }
+    show("c resize 3 5", noise(2, 2, 5, false).resize(3, 5))
+    for r in [f32(0.25), 0.8, 1.5, 4, 9.25, 60] {
+        show(f"a blur {r}", a.blur(r))
+        show(f"b blur {r}", b.blur(r))
+    }
+    show("a sharpen 0.5", a.sharpen())
+    show("b sharpen 2", b.sharpen(2))
+    show("a sharpen -1", a.sharpen(-1))
+    show("a adjust 0.5 1 1", a.adjust(exposure: 0.5))
+    show("b adjust -1 1.5 0.25", b.adjust(-1, 1.5, 0.25))
+    show("a adjust 0 0.5 2", a.adjust(contrast: 0.5, saturation: 2))
+    let light = a.to_linear().map(|c| c * 3)
+    for c in [Curve.Neutral, Curve.Linear, Curve.Agx] { show(f"a tonemap {c:?}", light.tonemap(-0.5, c)) }
+    show("a to_u8", a.grayscale().to_u8(0.1, 0.7))
+    let d = a.diff(b).unwrap()
+    print(f"diff {d.max} {d.mean:.9} {d.psnr:.9} {d.pixels}")
+    mut t = a
+    t.draw_line(3, 2, 30, 17, Color(1, 0.25, 0))
+    t.draw_line(33, 20, 5, 9, Color(0, 0.5, 1, 0.6), width: 4)
+    t.draw_line(20, 30, 22, -9, Color.WHITE, width: 2)
+    t.draw_circle(30, 5, 4, Color(0.2, 1, 0.2, 0.5))
+    t.draw_rect(-3, 15, 9, 20, Color(1, 1, 0, 0.3))
+    show("a draw", t)
+}

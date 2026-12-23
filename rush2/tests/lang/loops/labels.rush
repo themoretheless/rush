@@ -1,0 +1,25 @@
+//! spec: 1.2 NAME: in front of a loop is its label for break and continue
+//! expect:
+//! | 0
+//! | 1
+//! | 10
+//! | 11
+//! | 5
+fn main() {
+    outer: for i in 0..4 {
+        for j in 0..4 {
+            if j == 2 { continue outer }
+            if i == 2 { break outer }
+            print(i * 10 + j)
+        }
+    }
+    mut n = 0
+    rounds: while true {
+        loop {
+            n += 1
+            if n == 5 { break rounds }
+            if n % 2 == 0 { break }
+        }
+    }
+    print(n)
+}

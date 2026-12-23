@@ -1,0 +1,32 @@
+// Longest Collatz chain among `n` starts from a seeded offset: unpredictable branch, shifts, adds.
+// args: seed n
+
+/// Steps from `start` down to 1.
+fn chain(start: int) -> int
+    requires start >= 1
+{
+    mut x = start
+    mut steps = 0
+    while x != 1 {
+        x = if x % 2 == 0 { x / 2 } else { 3 * x + 1 }
+        steps += 1
+    }
+    steps
+}
+
+fn main() ! Error {
+    let args = env.args()
+    let seed = int.parse(args[0])?
+    let n = int.parse(args[1])?
+    let first = seed % 1000 + 1
+    mut best = 0
+    mut start = 0
+    for x in first..first + n {
+        let steps = chain(x)
+        if steps > best {
+            best = steps
+            start = x
+        }
+    }
+    print(best * 1_000_000_000 + start)
+}

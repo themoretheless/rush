@@ -1,0 +1,22 @@
+error[E0501]: `connect` uses net("a.org:8080"), which the signature of `wrong` does not allow
+  --> ../cases/host_and_port.rush:5:40 in wrong
+5 | fn wrong() ! Error uses net("a.org") { net.connect("a.org", 8080)? }
+                                           ^^^^^^^^^^^^^^^^^^^^^^^^^^
+  5:20 the bound is written here
+  std/net.rush:4:38 fn connect(host: str, port: int, tls: bool = false, timeout: Duration = Duration.from_secs(30)) -> Socket ! uses net
+  try F1: fn wrong() ! Error uses net("a.org"), net("a.org:8080") { net.connect("a.org", 8080)? }
+error[E0501]: `connect` uses net("b.org:8080"), which the signature of `other` does not allow
+  --> ../cases/host_and_port.rush:6:46 in other
+6 | fn other() ! Error uses net("a.org", 8080) { net.connect("b.org", 8080)? }
+                                                 ^^^^^^^^^^^^^^^^^^^^^^^^^^
+  6:20 the bound is written here
+  std/net.rush:4:38 fn connect(host: str, port: int, tls: bool = false, timeout: Duration = Duration.from_secs(30)) -> Socket ! uses net
+  try F2: fn other() ! Error uses net("a.org", 8080), net("b.org:8080") { net.connect("b.org", 8080)? }
+error[E0501]: `pass` uses net("a.org:81"), which the signature of `deep` does not allow
+  --> ../cases/host_and_port.rush:8:43 in deep
+8 | fn deep() ! Error uses net("a.org", 80) { pass("a.org", 81)? }
+                                              ^^^^^^^^^^^^^^^^^
+  8:19 the bound is written here
+  7:35 `pass` uses `connect` here
+  std/net.rush:4:38 fn connect(host: str, port: int, tls: bool = false, timeout: Duration = Duration.from_secs(30)) -> Socket ! uses net
+  try F3: fn deep() ! Error uses net("a.org", 80), net("a.org:81") { pass("a.org", 81)? }

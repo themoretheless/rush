@@ -1,0 +1,835 @@
+//! Moving bodies. A step is divided into short ones; in each, all contacts push until nothing sinks in, beginning with what they
+//! needed the time before. The same input gives the same bits, and after the first steps no memory is taken: all lists belong to the
+//! world and are filled anew. All forms meet each other; a hull is the convex shape around its points.
+
+/// The form of a body around its middle; a capsule stands along Y and `height` is its whole height; `Ground` is everything
+/// below the plane through its place, `turn * Y` points out of it: ```Collider.Ball(0.2) is Ball(_)```
+pub enum Collider { Ball(radius: f32), Box(size: Vec3), Capsule(radius: f32, height: f32), Hull(points: List<Vec3>), Ground }
+
+/// A body; with mass 0 it never moves: ```Body(Ball(0.2)).mass == 1```
+pub struct Body {
+    pub shape: Collider
+    pub at: Vec3 = Vec3.ZERO
+    pub turn: Quat = Quat()
+    pub velocity: Vec3 = Vec3.ZERO
+    /// Radians in a second about each axis of the world
+    pub spin: Vec3 = Vec3.ZERO
+    pub mass: f32 = 1
+    pub bounce: f32 = 0
+    pub friction: f32 = 0.5
+    /// What brakes rolling: a ball gets slower by about 0.7 * rolling * 9.81 m/s in each second
+    pub rolling: f32 = 0.05
+}
+
+/// Where two bodies touch; the normal points from a to b, `depth` says how far they are in each other:
+/// ```mut w = World(); w.add_body(Body(Ground, mass: 0)); w.add_body(Body(Ball(1), at: Vec3(0, 1, 0))); w.step(); w.contacts.len() == 1```
+pub struct Contact { pub a: Handle<Body>, pub b: Handle<Body>, pub at: Vec3, pub normal: Vec3, pub depth: f32 }
+
+/// Everything that moves: ```World().gravity.y == -9.81```
+pub struct World {
+    pub gravity: Vec3 = Vec3(0, -9.81, 0)
+    pub bodies: Pool<Body> = Pool()
+    /// What touches after the last step
+    pub contacts: List<Contact> = []
+    movers: List<Mover> = []
+    near: List<Push> = []
+    kept: List<Push> = []
+    forms: List<Form> = []
+    stands: List<Stand> = []
+    outline: List<Spot> = []
+    rest: List<Spot> = []
+}
+
+/// Two bodies that touch or will within the step. `core` are places inside of them, `radius` what lies around both together, so
+/// that a ball that rolls keeps its contact below it. `push`, `rub` and `brake` are the impulses so far
+struct Push {
+    a: int, b: int, spot: int, normal: Vec3, core_a: Vec3, core_b: Vec3, radius: f32, side_a: f32, side_b: f32
+    speed: f32 = 0, bounce: f32 = 0, friction: f32 = 0, rolling: f32 = 0, push: f32 = 0, most: f32 = 0, rub: Vec3 = Vec3.ZERO, brake: Vec3 = Vec3.ZERO
+}
+
+enum Kind { Round, Corners, Flat }
+
+/// A body while a step is computed; `light` and `ease` are 1 / mass and 1 / inertia along its own axes. A round one has its two ends
+/// `half` above and below its middle (0 for a ball); one with corners has a form
+struct Mover { h: Handle<Body>, kind: Kind, at: Vec3, turn: Quat, v: Vec3, w: Vec3, light: f32, ease: Vec3, reach: f32, radius: f32, half: f32, form: int }
+
+impl World {
+    /// Puts a body into the world: ```mut w = World(); w.add_body(Body(Ball(1))); w.bodies.len() == 1```
+    @alias("add", "spawn")
+    pub fn add_body(mut self, b: Body) -> Handle<Body> { self.bodies.insert(b) }
+
+    /// Moves everything on by dt seconds; afterwards `contacts` says what touches:
+    /// ```mut w = World(); let b = w.add_body(Body(Ball(1))); w.step(); w.bodies[b].velocity.y < 0```
+    pub fn step(mut self, dt: f32 = 1.0 / 60) {
+        if !(dt > 0) || !dt.is_finite() { return }
+        self.gather()
+        self.find_contacts(dt)
+        let steps = int((f64(dt) * 480).ceil()).clamp(1, 64)
+        let h = dt / f32(steps)
+        let soft = Soft.of(h)
+        for _ in 0..steps {
+            for m in mut self.movers { if m.light > 0 { m.v += self.gravity * h } }
+            for p in self.near {
+                apply(mut self.movers, p, p.normal * p.push + p.rub)
+                spin(mut self.movers, p, p.brake)
+            }
+            for p in mut self.near { solve(mut self.movers, mut p, h, soft, true) }
+            for m in mut self.movers {
+                m.at += m.v * h
+                m.turn = turned(m.turn, m.w * h)
+            }
+            for p in mut self.near { solve(mut self.movers, mut p, h, soft, false) }
+        }
+        for p in mut self.near {
+            // what came fast goes back as fast as its bounce says
+            if p.bounce == 0 || p.speed > -1 || p.most == 0 { continue }
+            let (ra, rb) = arms(self.movers, p)
+            let v = speed_at(self.movers[p.b], rb) - speed_at(self.movers[p.a], ra)
+            let push = (p.push - (v.dot(p.normal) + p.bounce * p.speed) * mass_along(self.movers, p, ra, rb, p.normal)).max(0)
+            apply(mut self.movers, p, p.normal * (push - p.push))
+            p.push = push
+        }
+        for m in self.movers {
+            if m.light == 0 { continue }
+            self.bodies[m.h].at = m.at
+            self.bodies[m.h].turn = m.turn
+            self.bodies[m.h].velocity = m.v
+            self.bodies[m.h].spin = m.w
+        }
+        self.contacts.clear()
+        for p in self.near {
+            let gap = gap_of(self.movers, p)
+            if p.push > 0 || gap <= 0 {
+                let (ra, _) = arms(self.movers, p)
+                self.contacts.push(Contact(self.movers[p.a].h, self.movers[p.b].h, self.movers[p.a].at + ra, p.normal, -gap))
+            }
+        }
+        self.kept.clear()
+        self.kept.extend(self.near)
+    }
+
+    /// Fills `movers` from the bodies, and moves the forms of those with corners to where they stand
+    fn gather(mut self) {
+        self.movers.clear()
+        // when there are far more forms than bodies, those of bodies that are gone are forgotten
+        if self.forms.len() > 2 * self.bodies.len() + 64 { self.forms.clear() }
+        mut used = 0
+        for (h, b) in self.bodies.iter() {
+            mut m = mover(h, b)
+            if m.kind == Kind.Corners {
+                // mostly the form that stood here the last time fits again
+                if used == self.stands.len() { self.stands.push(Stand()) }
+                let was = self.stands[used].form
+                let form = if was < self.forms.len() && self.forms[was].is_of(b.shape) { was } else { self.form_of(b.shape) }
+                self.stands[used].place(self.forms[form], form, m.at, m.turn)
+                m.form = used
+                m.reach = self.forms[form].reach
+                used += 1
+            }
+            self.movers.push(m)
+        }
+    }
+
+    /// The number of the form of a shape with corners; each is computed once
+    fn form_of(mut self, c: Collider) -> int {
+        for (k, f) in self.forms.enumerate() { if f.is_of(c) { return k } }
+        self.forms.push(match c { Box(z) => Form.of_box(z), Hull(points) => Form.around(points), _ => Form() })
+        self.forms.len() - 1
+    }
+
+    /// All pairs that touch or can within dt, in the order of the bodies, with what they needed the last time
+    fn find_contacts(mut self, dt: f32) {
+        self.near.clear()
+        let n = self.movers.len()
+        for i in 0..n {
+            for j in i + 1..n {
+                let margin = (self.movers[i].v - self.movers[j].v).length() * dt + 0.02
+                if self.movers[i].reach + self.movers[j].reach + margin < self.movers[i].at.distance(self.movers[j].at) { continue }
+                if self.movers[i].light == 0 && self.movers[j].light == 0 { continue }
+                let from = self.near.len()
+                self.meet(i, j, margin)
+                let (a, b) = (self.movers[i].h, self.movers[j].h)
+                let bounce = self.bodies[a].bounce.max(self.bodies[b].bounce).max(0).min(1)
+                let friction = (self.bodies[a].friction.max(0) * self.bodies[b].friction.max(0)).sqrt()
+                let rolling = (self.bodies[a].rolling.max(0) * self.bodies[b].rolling.max(0)).sqrt()
+                for k in from..self.near.len() {
+                    let p = mut self.near[k]
+                    p.bounce = bounce
+                    p.friction = friction
+                    p.rolling = rolling * p.side_a.max(p.side_b)
+                    let (ra, rb) = arms(self.movers, p)
+                    p.speed = (speed_at(self.movers[j], rb) - speed_at(self.movers[i], ra)).dot(p.normal)
+                }
+            }
+        }
+        // both lists have the order of the pairs, so one walk finds what belongs together
+        mut start = 0
+        for p in mut self.near {
+            while start < self.kept.len() && (self.kept[start].a < p.a || self.kept[start].a == p.a && self.kept[start].b < p.b) { start += 1 }
+            mut k = start
+            while k < self.kept.len() && self.kept[k].a == p.a && self.kept[k].b == p.b {
+                let o = self.kept[k]
+                if o.spot == p.spot {
+                    p.push = o.push
+                    p.rub = o.rub - p.normal * o.rub.dot(p.normal)
+                    p.brake = o.brake
+                }
+                k += 1
+            }
+        }
+    }
+
+    /// The first body that a ray meets and how far away: ```mut w = World(); w.add_body(Body(Ball(1))); w.raycast(Ray(Vec3(0, 0, 5), -Vec3.Z)).unwrap().1 == 4```
+    @alias("cast", "cast_ray")
+    pub fn raycast(self, r: Ray) -> (Handle<Body>, f32)? {
+        mut best: (Handle<Body>, f32)? = None
+        mut far = r.far
+        for (h, b) in self.bodies.iter() {
+            let back = b.turn.inverse()
+            let t = ray_meets(b.shape, back * (r.origin - b.at), back * r.dir, r.near)
+            if t < far {
+                far = t
+                best = Some((h, t))
+            }
+        }
+        best
+    }
+}
+
+/// How contacts give way: like a damped spring, stiff enough that nobody sees it
+struct Soft { rate: f32, mass: f32, ease: f32 }
+
+impl Soft {
+    fn of(h: f32) -> Soft {
+        let w = 2 * PI * 0.125 / h                                       // 60 Hz for steps of 1/480 s; stiffer, and towers sway
+        let a = 20 + h * w
+        let b = h * w * a
+        Soft(w / a, b / (1 + b), 1 / (1 + b))
+    }
+}
+
+fn mover(h: Handle<Body>, b: Body) -> Mover noalloc {
+    // inertia along the own axes for mass 1, and how far the body reaches from its middle
+    let of_box = |z: Vec3| Vec3(z.y * z.y + z.z * z.z, z.x * z.x + z.z * z.z, z.x * z.x + z.y * z.y) / 12
+    mut (kind, inertia, reach, radius, half) = (Kind.Corners, Vec3.ONE, f32(0), f32(0), f32(0))
+    match b.shape {
+        Ball(r) => {
+            kind = Round
+            inertia = Vec3.splat(0.4 * r * r)
+            reach = r
+            radius = r
+        }
+        Box(z) => inertia = of_box(z)
+        Capsule(r, height) => {
+            // a cylinder and two half balls, each with its share of the volume
+            let l = (height - 2 * r).max(0)
+            let (tube, ends) = (l, 4 * r / 3)
+            let (p, q) = (tube / (tube + ends), ends / (tube + ends))
+            let side = p * (l * l / 12 + r * r / 4) + q * (0.4 * r * r + l * l / 4 + 0.375 * l * r)
+            kind = Round
+            inertia = Vec3(side, p * r * r / 2 + q * 0.4 * r * r, side)
+            reach = l / 2 + r
+            radius = r
+            half = l / 2
+        }
+        Hull(points) => {
+            mut z = Vec3.ZERO
+            for p in points { z = z.max(p.abs() * 2) }
+            inertia = of_box(z)
+        }
+        Ground => {
+            kind = Flat
+            reach = f32.INFINITY
+        }
+    }
+    let light = if b.mass > 0 { 1 / b.mass } else { 0 }
+    let ease = Vec3(light / inertia.x.max(1e-12), light / inertia.y.max(1e-12), light / inertia.z.max(1e-12))
+    let (v, w) = if light > 0 { (b.velocity, b.spin) } else { (Vec3.ZERO, Vec3.ZERO) }
+    Mover(h, kind, b.at, b.turn.normalize(), v, w, light, ease, reach, radius, half, 0)
+}
+
+/// A direction after a small turn w
+fn turned(q: Quat, w: Vec3) -> Quat noalloc {
+    let d = Quat(w.x, w.y, w.z, 0) * q
+    Quat(q.x + d.x / 2, q.y + d.y / 2, q.z + d.z / 2, q.w + d.w / 2).normalize()
+}
+
+/// What the spin of a body becomes by a push at an arm
+fn spun(m: Mover, moment: Vec3) -> Vec3 noalloc { m.turn * (m.ease * (m.turn.inverse() * moment)) }
+fn speed_at(m: Mover, arm: Vec3) -> Vec3 noalloc { m.v + m.w.cross(arm) }
+
+/// From the middles of the two bodies to where they touch
+fn arms(all: [Mover], p: Push) -> (Vec3, Vec3) noalloc {
+    (all[p.a].turn * p.core_a + p.normal * p.side_a, all[p.b].turn * p.core_b - p.normal * p.side_b)
+}
+
+/// How far they are apart, below 0 when they are in each other
+fn gap_of(all: [Mover], p: Push) -> f32 noalloc {
+    let (a, b) = (all[p.a], all[p.b])
+    (b.at + b.turn * p.core_b - a.at - a.turn * p.core_a).dot(p.normal) - p.radius
+}
+
+/// The mass that a push in a direction has to move
+fn mass_along(all: [Mover], p: Push, ra: Vec3, rb: Vec3, dir: Vec3) -> f32 noalloc {
+    let (a, b) = (all[p.a], all[p.b])
+    let (ca, cb) = (ra.cross(dir), rb.cross(dir))
+    let k = a.light + b.light + ca.dot(spun(a, ca)) + cb.dot(spun(b, cb))
+    if k > 0 { 1 / k } else { 0 }
+}
+
+/// Gives an impulse to b and its opposite to a
+fn apply(mut all: [Mover], p: Push, i: Vec3) noalloc {
+    let (ra, rb) = arms(all, p)
+    if all[p.a].light > 0 {
+        all[p.a].v -= i * all[p.a].light
+        all[p.a].w -= spun(all[p.a], ra.cross(i))
+    }
+    if all[p.b].light > 0 {
+        all[p.b].v += i * all[p.b].light
+        all[p.b].w += spun(all[p.b], rb.cross(i))
+    }
+}
+
+/// Gives a turning impulse to b and its opposite to a
+fn spin(mut all: [Mover], p: Push, i: Vec3) noalloc {
+    if i == Vec3.ZERO { return }
+    if all[p.a].light > 0 { all[p.a].w -= spun(all[p.a], i) }
+    if all[p.b].light > 0 { all[p.b].w += spun(all[p.b], i) }
+}
+
+/// The part of v that is not longer than most
+fn at_most(v: Vec3, most: f32) -> Vec3 noalloc {
+    let long = v.length()
+    if long > most { v * (most / long) } else { v }
+}
+
+/// One contact pushes, rubs and brakes rolling; `bias` also moves apart what is in each other
+fn solve(mut all: [Mover], mut p: Push, h: f32, soft: Soft, bias: bool) noalloc {
+    let (ra, rb) = arms(all, p)
+    let gap = gap_of(all, p)
+    let v = speed_at(all[p.b], rb) - speed_at(all[p.a], ra)
+    mut (want, mass, ease) = (f32(0), f32(1), f32(0))
+    if gap > 0 { want = gap / h } else if bias {
+        // a gap of half a millimetre stays, so that the contact does not come and go
+        want = (soft.rate * (gap + 0.0005).min(0)).max(-4)
+        mass = soft.mass
+        ease = soft.ease
+    }
+    let push = (p.push - mass_along(all, p, ra, rb, p.normal) * mass * (v.dot(p.normal) + want) - ease * p.push).max(0)
+    apply(mut all, p, p.normal * (push - p.push))
+    p.push = push
+    p.most = p.most.max(push)
+
+    let u = speed_at(all[p.b], rb) - speed_at(all[p.a], ra)
+    let slide = u - p.normal * u.dot(p.normal)
+    let fast = slide.length()
+    if fast > 1e-9 {
+        let dir = slide / fast
+        let wish = p.rub - dir * (fast * mass_along(all, p, ra, rb, dir))
+        let rub = at_most(wish, p.friction * p.push)
+        apply(mut all, p, rub - p.rub)
+        p.rub = rub
+    }
+    if p.rolling > 0 {
+        let turn = all[p.b].w - all[p.a].w
+        let fast = turn.length()
+        if fast > 1e-9 {
+            let dir = turn / fast
+            let k = dir.dot(spun(all[p.a], dir)) + dir.dot(spun(all[p.b], dir))
+            let brake = at_most(p.brake - dir * (fast / k), p.rolling * p.push)
+            spin(mut all, p, brake - p.brake)
+            p.brake = brake
+        }
+    }
+}
+
+// ---- where two forms meet ---------------------------------------------------------------------------------------------
+
+impl World {
+    /// The contacts of two bodies whose distance is below margin
+    fn meet(mut self, i: int, j: int, margin: f32) {
+        let (a, b) = (self.movers[i], self.movers[j])
+        match (a.kind, b.kind) {
+            (Flat, Flat) => {}
+            (Flat, _) => self.on_ground(i, j, margin, false)
+            (_, Flat) => self.on_ground(j, i, margin, true)
+            (Round, Round) => {
+                // two rounded edges: the nearest places, and for long parallel ones both ends
+                let (ap, aq, bs, bt) = (a.end(-1), a.end(1), b.end(-1), b.end(1))
+                let (x, y) = nearest(ap, aq, bs, bt)
+                self.beside(i, j, 0, x, y, margin)
+                if a.half > 0 && b.half > 0 && ((aq - ap).normalize().dot((bt - bs).normalize())).abs() > 0.99 {
+                    for (n, e) in [ap, aq].enumerate() {
+                        let near = on_edge(e, bs, bt)
+                        if (e - near).length() < a.radius + b.radius + margin && x.distance(e) > 0.01 * a.radius { self.beside(i, j, n + 1, e, near, margin) }
+                    }
+                }
+            }
+            (Round, Corners) => self.round_and_form(i, j, margin, false)
+            (Corners, Round) => self.round_and_form(j, i, margin, true)
+            (Corners, Corners) => self.corners(i, j, margin)
+        }
+    }
+
+    /// Two places with the radius of their body around each
+    fn beside(mut self, i: int, j: int, spot: int, x: Vec3, y: Vec3, margin: f32) {
+        let (a, b) = (self.movers[i], self.movers[j])
+        let way = y - x
+        let d = way.length()
+        if d - a.radius - b.radius > margin { return }
+        let normal = if d > 1e-9 { way / d } else { Vec3.Y }
+        self.near.push(contact(i, j, spot, normal, a.own(x), b.own(y), a.radius, b.radius))
+    }
+
+    /// g is the ground. `turned`: the order of the two in the contact is b, g
+    fn on_ground(mut self, g: int, b: int, margin: f32, turned: bool) {
+        let (ground, m) = (self.movers[g], self.movers[b])
+        let up = ground.turn * Vec3.Y
+        let count = if m.kind == Kind.Corners { self.stands[m.form].points.len() } else if m.half > 0 { 2 } else { 1 }
+        for k in 0..count {
+            let p = if m.kind == Kind.Corners { self.stands[m.form].points[k] } else { m.end(if k == 0 { -1 } else { 1 }) }
+            let high = (p - ground.at).dot(up)
+            if high - m.radius > margin { continue }
+            let (own, below) = (m.own(p), ground.own(p - up * high))
+            self.near.push(if turned { contact(b, g, k, -up, own, below, m.radius, 0) } else { contact(g, b, k, up, below, own, 0, m.radius) })
+        }
+    }
+
+    /// a is a ball or capsule, b has corners. `turned`: the order of the two in the contact is b, a
+    fn round_and_form(mut self, a: int, b: int, margin: f32, turned: bool) {
+        let (m, o) = (self.movers[a], self.movers[b])
+        let form = self.stands[o.form].form
+        let (e, f, r) = (m.end(-1), m.end(1), m.radius)
+        // both ends, and the place of the axis that is nearest to the form
+        mut mid = (e + f) * 0.5
+        if m.half > 0 { for _ in 0..8 { mid = on_edge(on_form(self.forms[form], self.stands[o.form], mid).0, e, f) } }
+        for (spot, c) in [e, f, mid].enumerate() {
+            if m.half == 0 && spot > 0 || spot == 2 && (mid.distance(e) < 0.01 * r || mid.distance(f) < 0.01 * r) { continue }
+            let (near, normal, d) = on_form(self.forms[form], self.stands[o.form], c)
+            if d - r > margin { continue }
+            let (own, core) = (m.own(c), o.own(near))
+            self.near.push(if turned { contact(b, a, spot, normal, core, own, 0, r) } else { contact(a, b, spot, -normal, own, core, r, 0) })
+        }
+    }
+
+    /// Two forms with corners: along the direction in which they are the farthest apart, or in each other the least
+    fn corners(mut self, i: int, j: int, margin: f32) {
+        let (a, b) = (self.movers[i], self.movers[j])
+        let (kx, ky) = (self.stands[a.form].form, self.stands[b.form].form)
+        if self.forms[kx].sides.is_empty() || self.forms[ky].sides.is_empty() { return }
+        // the sides of both
+        mut (gap, side, of_x) = (-f32.INFINITY, 0, true)
+        for (k, n) in self.stands[a.form].normals.enumerate() {
+            let g = -reach_of(self.stands[b.form].points, -n) - self.stands[a.form].points[self.forms[kx].corner(k, 0)].dot(n)
+            if g > gap { (gap, side, of_x) = (g, k, true) }
+        }
+        for (k, n) in self.stands[b.form].normals.enumerate() {
+            let g = -reach_of(self.stands[a.form].points, -n) - self.stands[b.form].points[self.forms[ky].corner(k, 0)].dot(n)
+            if g > gap + 1e-4 { (gap, side, of_x) = (g, k, false) }
+        }
+        if gap > margin { return }
+        // and one edge across another; only when that is clearly better, because sides give a steadier contact
+        mut (best, normal, u, w) = (gap + 1e-3, Vec3.ZERO, Vec3.ZERO, Vec3.ZERO)
+        for p in self.stands[a.form].ways {
+            for q in self.stands[b.form].ways {
+                let c = p.cross(q)
+                if c.length_squared() < 1e-4 { continue }
+                let d = c.normalize()
+                let n = if d.dot(b.at - a.at) < 0 { -d } else { d }
+                let g = -reach_of(self.stands[b.form].points, -n) - reach_of(self.stands[a.form].points, n)
+                if g > best { (best, normal, u, w) = (g, n, p, q) }
+            }
+        }
+        if normal != Vec3.ZERO {
+            if best > margin { return }
+            let (p, q) = outer_edge(self.forms[kx], self.stands[a.form].points, normal, u)
+            let (r, t) = outer_edge(self.forms[ky], self.stands[b.form].points, -normal, w)
+            let (from, to) = nearest(p, q, r, t)
+            self.near.push(contact(i, j, 900, normal, a.own(from), b.own(to), 0, 0))
+            return
+        }
+        // the side of one is cut out of the side of the other that looks at it
+        let (one, two, k1, k2) = if of_x { (a.form, b.form, kx, ky) } else { (b.form, a.form, ky, kx) }
+        let n = self.stands[one].normals[side]
+        mut (most, other) = (f32.INFINITY, 0)
+        for (k, o) in self.stands[two].normals.enumerate() { if o.dot(n) < most { (most, other) = (o.dot(n), k) } }
+        self.outline.clear()
+        for k in 0..self.forms[k2].count(other) {
+            let c = self.forms[k2].corner(other, k)
+            self.outline.push(Spot(self.stands[two].points[c], c))
+        }
+        let count = self.forms[k1].count(side)
+        for k in 0..count {
+            let (p, q) = (self.stands[one].points[self.forms[k1].corner(side, k)], self.stands[one].points[self.forms[k1].corner(side, (k + 1) % count)])
+            let outwards = (q - p).cross(n)
+            self.rest.clear()
+            for h in 0..self.outline.len() {
+                let (c, d) = (self.outline[h], self.outline[(h + 1) % self.outline.len()])
+                let (gc, gd) = ((c.at - p).dot(outwards), (d.at - p).dot(outwards))
+                if gc <= 0 { self.rest.push(c) }
+                if gc <= 0 && gd > 0 || gc > 0 && gd <= 0 { self.rest.push(Spot(c.at + (d.at - c.at) * (gc / (gc - gd)), 100 + 16 * k + h)) }
+            }
+            self.outline.clear()
+            self.outline.extend(self.rest)
+            if self.outline.is_empty() { return }
+        }
+        let level = self.stands[one].points[self.forms[k1].corner(side, 0)].dot(n)
+        for k in 0..self.outline.len() {
+            let c = self.outline[k]
+            let g = c.at.dot(n) - level
+            if g > margin { continue }
+            let flat = c.at - n * g
+            self.near.push(if of_x { contact(i, j, c.name, n, a.own(flat), b.own(c.at), 0, 0) } else { contact(i, j, 1000 + c.name, -n, a.own(c.at), b.own(flat), 0, 0) })
+        }
+    }
+}
+
+impl Mover {
+    /// One end of a round body: -1 below, 1 above
+    fn end(self, side: f32) -> Vec3 noalloc { self.at + self.turn * Vec3(0, side * self.half, 0) }
+    /// A place of the world in the coordinates of the body
+    fn own(self, p: Vec3) -> Vec3 noalloc { self.turn.inverse() * (p - self.at) }
+}
+
+fn contact(a: int, b: int, spot: int, normal: Vec3, core_a: Vec3, core_b: Vec3, side_a: f32, side_b: f32) -> Push noalloc {
+    Push(a, b, spot, normal, core_a, core_b, side_a + side_b, side_a, side_b)
+}
+
+// ---- forms with corners -------------------------------------------------------------------------------------------------
+
+/// A corner of an outline, with a name by which its contact is found again in the next step
+struct Spot { at: Vec3, name: int }
+
+/// A flat side: which of the `corners` are its own, in order, counter-clockwise as seen from outside, and its direction
+struct Side { from: int, to: int, normal: Vec3 }
+
+/// A convex body with corners around its middle. `edges` are pairs of points, `ways` their directions without those that are parallel
+struct Form { size: Vec3 = Vec3.ZERO, source: List<Vec3> = [], points: List<Vec3> = [], corners: List<int> = [], sides: List<Side> = [], edges: List<(int, int)> = [], ways: List<Vec3> = [], reach: f32 = 0 }
+
+/// The same where a body stands; `form` is its number
+struct Stand { form: int = 0, points: List<Vec3> = [], normals: List<Vec3> = [], ways: List<Vec3> = [] }
+
+impl Stand {
+    fn place(mut self, f: Form, number: int, at: Vec3, turn: Quat) {
+        self.form = number
+        self.points.clear()
+        self.normals.clear()
+        self.ways.clear()
+        for p in f.points { self.points.push(at + turn * p) }
+        for s in f.sides { self.normals.push(turn * s.normal) }
+        for w in f.ways { self.ways.push(turn * w) }
+    }
+}
+
+impl Form {
+    /// Whether this is the form of a shape
+    fn is_of(self, c: Collider) -> bool noalloc {
+        match c { Box(z) => self.source.is_empty() && self.size == z, Hull(points) => self.source == points, _ => false }
+    }
+    fn corner(self, side: int, k: int) -> int noalloc { self.corners[self.sides[side].from + k] }
+    fn count(self, side: int) -> int noalloc { self.sides[side].to - self.sides[side].from }
+
+    fn of_box(z: Vec3) -> Form {
+        mut f = Form(size: z, corners: [1, 3, 7, 5, 0, 4, 6, 2, 2, 6, 7, 3, 0, 1, 5, 4, 4, 5, 7, 6, 0, 2, 3, 1], ways: [Vec3.X, Vec3.Y, Vec3.Z], reach: z.length() / 2)
+        for k in 0..8 { f.points.push(z * 0.5 * Vec3(if k & 1 == 0 { -1 } else { 1 }, if k & 2 == 0 { -1 } else { 1 }, if k & 4 == 0 { -1 } else { 1 })) }
+        for (k, n) in [Vec3.X, -Vec3.X, Vec3.Y, -Vec3.Y, Vec3.Z, -Vec3.Z].enumerate() { f.sides.push(Side(4 * k, 4 * k + 4, n)) }
+        f.find_edges()
+        f
+    }
+
+    /// The convex hull of points; triangles in one plane become one side
+    fn around(source: [Vec3]) -> Form {
+        let m = geo.convex_hull(source)
+        let little = Aabb.from_points(source).size().length() * 1e-4
+        mut f = Form(source: List.from(source), points: m.positions)
+        for t in m.triangles {
+            let (a, b, c) = (m.positions[t[0]], m.positions[t[1]], m.positions[t[2]])
+            let n = (b - a).cross(c - a).normalize()
+            if n == Vec3.ZERO || f.sides.any(|s| s.normal.dot(n) > 0.9999 && (m.positions[f.corners[s.from]] - a).dot(n).abs() < little) { continue }
+            // all corners in this plane, sorted around their middle
+            mut on = List<int>()
+            for (k, p) in m.positions.enumerate() { if (p - a).dot(n).abs() < little && !on.any(|o| m.positions[o].distance(p) < little) { on.push(k) } }
+            mut middle = Vec3.ZERO
+            for k in on { middle += m.positions[k] / f32(on.len()) }
+            let x = n.any_orthogonal()
+            let y = n.cross(x)
+            on.sort_by_key(|k| (m.positions[k] - middle).dot(y).atan2((m.positions[k] - middle).dot(x)))
+            let from = f.corners.len()
+            f.corners.extend(on)
+            f.sides.push(Side(from, f.corners.len(), n))
+        }
+        f.find_edges()
+        for (a, b) in f.edges {
+            let d = (f.points[b] - f.points[a]).normalize()
+            if !f.ways.any(|w| w.dot(d).abs() > 0.9999) { f.ways.push(d) }
+        }
+        for p in f.points { f.reach = f.reach.max(p.length()) }
+        f
+    }
+
+    /// Each edge once, although two sides have it
+    fn find_edges(mut self) {
+        for s in 0..self.sides.len() {
+            let n = self.count(s)
+            for k in 0..n {
+                let (a, b) = (self.corner(s, k), self.corner(s, (k + 1) % n))
+                if !self.edges.any(|e| e == (b, a) || e == (a, b)) { self.edges.push((a, b)) }
+            }
+        }
+    }
+}
+
+/// How far points reach along a direction
+fn reach_of(points: [Vec3], n: Vec3) -> f32 noalloc {
+    mut most = -f32.INFINITY
+    for p in points { most = most.max(p.dot(n)) }
+    most
+}
+
+/// The edge that lies outermost along n, among those in the direction `way`
+fn outer_edge(f: Form, points: [Vec3], n: Vec3, way: Vec3) -> (Vec3, Vec3) noalloc {
+    mut (best, at) = (-f32.INFINITY, 0)
+    for (k, (a, b)) in f.edges.enumerate() {
+        let (p, q) = (points[a], points[b])
+        if (q - p).normalize().dot(way).abs() < 0.999 { continue }
+        let far = (p + q).dot(n)
+        if far > best { (best, at) = (far, k) }
+    }
+    (points[f.edges[at].0], points[f.edges[at].1])
+}
+
+/// The place of the surface that is nearest to p, the direction out of the form there, and the distance, below 0 inside
+fn on_form(f: Form, s: Stand, p: Vec3) -> (Vec3, Vec3, f32) noalloc {
+    if f.sides.is_empty() { return (p, Vec3.Y, f32.INFINITY) }
+    // the side that p is the farthest in front of; when p is inside this is the nearest way out
+    mut (most, at) = (-f32.INFINITY, 0)
+    for (k, n) in s.normals.enumerate() {
+        let g = (p - s.points[f.corner(k, 0)]).dot(n)
+        if g > most { (most, at) = (g, k) }
+    }
+    if most <= 0 { return (p - s.normals[at] * most, s.normals[at], most) }
+    mut best = Vec3.splat(f32.INFINITY)
+    for (k, n) in s.normals.enumerate() {
+        let g = (p - s.points[f.corner(k, 0)]).dot(n)
+        if g < 0 { continue }
+        // straight below p when that lies in the side, otherwise at one of its edges
+        let below = p - n * g
+        mut inside = true
+        for h in 0..f.count(k) {
+            let (a, b) = (s.points[f.corner(k, h)], s.points[f.corner(k, (h + 1) % f.count(k))])
+            if (b - a).cross(n).dot(below - a) > 0 {
+                inside = false
+                let c = on_edge(p, a, b)
+                if !(c.distance(p) >= best.distance(p)) { best = c }
+            }
+        }
+        if inside && !(below.distance(p) >= best.distance(p)) { best = below }
+    }
+    let d = best.distance(p)
+    (best, if d > 1e-9 { (p - best) / d } else { s.normals[at] }, d)
+}
+
+fn on_edge(p: Vec3, a: Vec3, b: Vec3) -> Vec3 noalloc {
+    let e = b - a
+    a + e * ((p - a).dot(e) / e.length_squared().max(f32.MIN_POSITIVE)).max(0).min(1)
+}
+
+/// The two nearest places of the edges a b and c d
+fn nearest(a: Vec3, b: Vec3, c: Vec3, d: Vec3) -> (Vec3, Vec3) noalloc {
+    let (u, v, w) = (b - a, d - c, a - c)
+    let (uu, uv, vv) = (u.length_squared(), u.dot(v), v.length_squared())
+    let area = uu * vv - uv * uv
+    let s = if area > 1e-6 * uu * vv { ((uv * v.dot(w) - vv * u.dot(w)) / area).max(0).min(1) } else { 0.5 }
+    let y = on_edge(a + u * s, c, d)
+    let x = on_edge(y, a, b)
+    (x, on_edge(x, c, d))
+}
+
+/// Where a ray in the coordinates of a body meets it, infinite when it does not
+fn ray_meets(s: Collider, o: Vec3, d: Vec3, near: f32) -> f32 {
+    let ball = |c: Vec3, r: f32| -> f32 {
+        let w = o - c
+        let (a, b) = (d.length_squared(), w.dot(d))
+        let q = b * b - a * (w.length_squared() - r * r)
+        if q < 0 { return f32.INFINITY }
+        let t = (-b - q.sqrt()) / a
+        if t >= near { t } else { f32.INFINITY }
+    }
+    match s {
+        Ball(r) => ball(Vec3.ZERO, r)
+        Box(z) => match Aabb(-z * 0.5, z * 0.5).intersect_ray(Ray(o, d, near: near)) { Some((t, _)) => t, None => f32.INFINITY }
+        Ground => {
+            let t = -o.y / d.y
+            if t >= near && d.y < 0 { t } else { f32.INFINITY }
+        }
+        Capsule(r, height) => {
+            let l = (height / 2 - r).max(0)
+            mut best = ball(Vec3(0, -l, 0), r).min(ball(Vec3(0, l, 0), r))
+            let (a, b, c) = (d.x * d.x + d.z * d.z, o.x * d.x + o.z * d.z, o.x * o.x + o.z * o.z - r * r)
+            let q = b * b - a * c
+            if q >= 0 && a > 0 {
+                let t = (-b - q.sqrt()) / a
+                if t >= near && (o.y + d.y * t).abs() <= l { best = best.min(t) }
+            }
+            best
+        }
+        Hull(points) => match Bvh.build(geo.convex_hull(points)).raycast(Ray(o, d, near: near)) { Some(h) => h.t, None => f32.INFINITY }
+    }
+}
+
+/// A world with a ground, for tests
+fn world_with(bodies: [Body]) -> (World, List<Handle<Body>>) {
+    mut w = World()
+    w.add_body(Body(Ground, mass: 0))
+    mut hs = List<Handle<Body>>()
+    for b in bodies { hs.push(w.add_body(b)) }
+    (w, hs)
+}
+
+test "a free body falls as Galilei says" {
+    mut w = World()
+    let b = w.add_body(Body(Ball(1), velocity: Vec3(2, 5, 0), spin: Vec3(0, 3, 0)))
+    for _ in 0..60 { w.step() }
+    // steps of 1/480 s: at most g * t / 480 / 2 away from the exact 5 - 9.81 / 2
+    assert (w.bodies[b].at - Vec3(2, 5 - 4.905, 0)).length() < 0.03 && (w.bodies[b].velocity.y - 5 + 9.81).abs() < 1e-3
+    let (axis, angle) = w.bodies[b].turn.to_axis_angle()
+    assert (angle - 3).abs() < 1e-2 && axis.distance(Vec3.Y) < 1e-3
+}
+
+test "everything comes to rest on the ground at its height" {
+    let hull = Hull([Vec3(-0.3, -0.1, -0.3), Vec3(0.3, -0.1, -0.3), Vec3(-0.3, -0.1, 0.3), Vec3(0.3, -0.1, 0.3), Vec3(0, 0.3, 0)])
+    for (shape, height) in [(Collider.Ball(0.2), f32(0.2)), (Box(Vec3(0.4, 0.2, 0.6)), 0.1), (Capsule(0.1, 0.6), 0.3), (hull, 0.1)] {
+        mut (w, hs) = world_with([Body(shape, at: Vec3(0, 1, 0))])
+        for _ in 0..600 { w.step() }
+        let b = w.bodies[hs[0]]
+        assert (b.at.y - height).abs() < 0.002 && b.velocity.length() < 1e-3 && w.contacts.len() >= 1, f"{shape:?} {b.at}"
+    }
+}
+
+test "a ball bounces to the square of its bounce" {
+    mut (w, hs) = world_with([Body(Ball(0.1), at: Vec3(0, 1.1, 0), bounce: 0.8)])
+    mut (top, fell) = (f32(0), false)
+    for _ in 0..100 {
+        w.step(1.0 / 120)
+        if w.bodies[hs[0]].velocity.y > 0 { fell = true }
+        if fell { top = top.max(w.bodies[hs[0]].at.y - 0.1) }
+    }
+    assert (top - 0.64).abs() < 0.04, f"{top}"
+}
+
+test "what slides stops, what rolls goes on" {
+    // a box with 2 m/s and friction 0.5 slides v * v / (2 * 0.5 * g) = 0.408 m
+    mut (w, hs) = world_with([Body(Box(Vec3(0.4, 0.1, 0.4)), at: Vec3(0, 0.05, 0), velocity: Vec3(2, 0, 0))])
+    for _ in 0..120 { w.step() }
+    assert (w.bodies[hs[0]].at.x - 0.408).abs() < 0.02 && w.bodies[hs[0]].velocity.length() < 1e-3, f"{w.bodies[hs[0]].at}"
+    // a ball that is pushed without spin rolls at last with 5/7 of its speed
+    mut (r, rs) = world_with([Body(Ball(0.2), at: Vec3(0, 0.2, 0), velocity: Vec3(3, 0, 0), rolling: 0)])
+    for _ in 0..120 { r.step() }
+    let b = r.bodies[rs[0]]
+    assert (b.velocity.x - 3 * 5 / 7).abs() < 0.02 && (b.spin.z + b.velocity.x / 0.2).abs() < 0.05, f"{b.velocity} {b.spin}"
+}
+
+test "rolling comes to an end" {
+    // 1 m/s with the resistance 0.05: 5 / 7 * 0.05 * g = 0.35 m/s in each second, so it rolls for 2.9 s and 1.43 m
+    for shape in [Collider.Ball(0.2), Capsule(0.2, 0.8)] {
+        mut (w, hs) = world_with([Body(shape, at: Vec3(0, 0.2, 0), turn: Quat.from_axis_angle(Vec3.X, PI / 2), velocity: Vec3(1, 0, 0), spin: Vec3(0, 0, -5))])
+        mut seconds = f32(0)
+        while w.bodies[hs[0]].velocity.length() > 1e-3 && seconds < 9 {
+            w.step()
+            seconds += 1.0 / 60
+        }
+        let way = w.bodies[hs[0]].at.x
+        assert if shape is Ball(_) { (seconds - 2.9).abs() < 0.15 && (way - 1.43).abs() < 0.08 } else { seconds > 2 && seconds < 4 }, f"{seconds} s, {way} m"
+    }
+}
+
+test "balls that meet keep their momentum" {
+    mut w = World(gravity: Vec3.ZERO)
+    let a = w.add_body(Body(Ball(0.5), at: Vec3(-2, 0, 0), velocity: Vec3(3, 0, 0), mass: 2, bounce: 1, friction: 0))
+    let b = w.add_body(Body(Ball(0.5), velocity: Vec3.ZERO, bounce: 1, friction: 0))
+    for _ in 0..60 { w.step() }
+    // elastic: (2 - 1) / 3 * 3 = 1 and 2 * 2 / 3 * 3 = 4
+    assert (w.bodies[a].velocity.x - 1).abs() < 0.02 && (w.bodies[b].velocity.x - 4).abs() < 0.02, f"{w.bodies[a].velocity} {w.bodies[b].velocity}"
+}
+
+test "a tower of balls between walls, fast bodies, same bits" {
+    let run = || -> World {
+        mut (w, _) = world_with([Body(Box(Vec3(2, 0.4, 2)), at: Vec3(0, 0.2, 0), mass: 0)])
+        for i in 0..6 { w.add_body(Body(Ball(0.2), at: Vec3(0.003 * i, 0.7 + 0.5 * i, 0.006 * i))) }             // 0.001 stands or falls with the last bit
+        w.add_body(Body(Ball(0.05), at: Vec3(4, 5, 0), velocity: Vec3(0, -300, 0)))
+        for _ in 0..900 { w.step() }
+        w
+    }
+    let (a, b) = (run(), run())
+    for ((_, x), (_, y)) in a.bodies.iter().zip(b.bodies.iter()) { assert x.at == y.at && x.turn == y.turn && x.velocity == y.velocity }
+    for (_, x) in a.bodies.iter() { if x.mass > 0 { assert x.at.y > 0.04 && x.at.y < 1.5 && x.at.is_finite(), f"{x.at}" } }
+}
+
+/// A box as points, to compare both ways
+fn crate_of(z: Vec3) -> Collider { Hull(Form.of_box(z).points) }
+
+test "a hull of eight corners is a box" {
+    let (a, b) = (Form.of_box(Vec3(1, 2, 3)), Form.around(Form.of_box(Vec3(1, 2, 3)).points))
+    assert b.sides.len() == 6 && b.edges.len() == 12 && b.ways.len() == 3 && a.edges.len() == 12 && a.reach == b.reach
+    for f in [a, b] {
+        for (k, s) in f.sides.enumerate() {
+            assert f.count(k) == 4
+            let (p, q, r) = (f.points[f.corner(k, 0)], f.points[f.corner(k, 1)], f.points[f.corner(k, 2)])
+            assert (q - p).cross(r - q).dot(s.normal) > 0
+        }
+    }
+}
+
+test "a tower of boxes stands still, also when they are hulls" {
+    for (hull, growth, least) in [(false, f32(0), f32(0.007)), (true, 0, 0.007), (false, 1, 0.011)] {
+        let z = Vec3(0.4, 0.2, 0.4)
+        mut bodies = List<Body>()
+        for i in 0..6 { bodies.push(Body(if hull { crate_of(z) } else { Box(z) }, at: Vec3(0.01 * f32(i % 2), 0.1 + 0.2 * f32(i), 0), mass: 1 + growth * f32(i))) }
+        mut (w, hs) = world_with(bodies)
+        for _ in 0..600 { w.step() }
+        for (i, h) in hs.enumerate() {
+            let b = w.bodies[h]
+            assert b.at.distance(Vec3(0.01 * f32(i % 2), 0.1 + 0.2 * f32(i), 0)) < least && b.velocity.length() < 1e-3, f"{hull} {i} {b.at}"
+        }
+    }
+}
+
+test "a box on a slope stays up to the angle of its friction" {
+    // friction 0.5 holds up to 26.6 degrees
+    for (angle, stays) in [(f32(0.38), true), (0.55, false)] {
+        let turn = Quat.from_axis_angle(Vec3.Z, angle)
+        mut w = World()
+        w.add_body(Body(Box(Vec3(20, 1, 20)), turn: turn, mass: 0))
+        let b = w.add_body(Body(Box(Vec3(0.4, 0.4, 0.4)), at: turn * Vec3(0, 0.7, 0), turn: turn))
+        for _ in 0..120 { w.step() }
+        let way = w.bodies[b].at.distance(turn * Vec3(0, 0.7, 0))
+        // without holding: (sin - 0.5 * cos) * g / 2 * t * t with t = 2 s
+        let want = (angle.sin() - 0.5 * angle.cos()) * 9.81 * 2
+        assert if stays { way < 0.01 } else { (way - want).abs() < 0.05 * want }, f"{angle} {way} {want}"
+    }
+}
+
+test "an edge across an edge, and round bodies on a hull" {
+    // a beam turned about its long axis lies with its edge on that of another one
+    let (up, long) = (Quat.from_axis_angle(Vec3.X, PI / 4), Vec3(2, 0.2, 0.2))
+    mut w = World()
+    w.add_body(Body(Box(long), turn: up, mass: 0))
+    let b = w.add_body(Body(Box(long), at: Vec3(0, 0.2825, 0), turn: Quat.from_axis_angle(Vec3.Y, PI / 2) * up, friction: 1))
+    w.step()
+    assert w.contacts.len() == 1 && w.contacts[0].normal.distance(Vec3.Y) < 0.01 && w.contacts[0].at.distance(Vec3(0, 0.1414, 0)) < 0.01, f"{w.contacts:?}"
+    assert w.bodies[b].at.y > 0.28
+    for shape in [Collider.Ball(0.1), Capsule(0.1, 0.5)] {
+        mut (v, hs) = world_with([Body(crate_of(Vec3(1, 1, 1)), at: Vec3(0, 0.5, 0), mass: 0), Body(shape, at: Vec3(0.1, 1.6, 0), turn: Quat.from_axis_angle(Vec3.Z, PI / 2))])
+        for _ in 0..240 { v.step() }
+        assert (v.bodies[hs[1]].at.y - 1.1).abs() < 0.002, f"{shape:?} {v.bodies[hs[1]].at}"
+    }
+}
+
+test "rays" {
+    mut (w, hs) = world_with([Body(Ball(0.5), at: Vec3(0, 2, 0)), Body(Box(Vec3(1, 1, 1)), at: Vec3(3, 2, 0)), Body(Capsule(0.5, 3), at: Vec3(6, 2, 0)), Body(Hull(geo.cube(1).positions), at: Vec3(9, 2, 0))])
+    for (i, h) in hs.enumerate() {
+        let (got, d) = w.raycast(Ray(Vec3(f32(3 * i), 2.1, 5), -Vec3.Z)).unwrap()
+        assert got == h && (d - (if i == 0 { 5 - f32(0.24).sqrt() } else { 4.5 })).abs() < 1e-3, f"{i} {d}"
+    }
+    assert (w.raycast(Ray(Vec3(20, 4, 0), -Vec3.Y)).unwrap().1 - 4).abs() < 1e-6 && w.raycast(Ray(Vec3(20, 4, 0), Vec3.Y)) == None
+}

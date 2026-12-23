@@ -1,0 +1,20 @@
+//! spec: 2.4, 3.1 a dyn Trait holds a value of its own
+//! expect:
+//! | 101 11 1 11 1001
+trait Num2 { fn get(self) -> int; fn add(mut self, k: int) }
+struct A { n: int }
+impl Num2 for A {
+    fn get(self) -> int { self.n }
+    fn add(mut self, k: int) { self.n += k }
+}
+fn main() {
+    mut a = A(1)
+    mut xs = List<dyn Num2>()
+    xs.push(a)
+    xs.push(a)
+    a.add(100)
+    xs[0].add(10)
+    mut ys = xs
+    ys[1].add(1000)
+    print(f"{a.get()} {xs[0].get()} {xs[1].get()} {ys[0].get()} {ys[1].get()}")
+}

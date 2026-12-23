@@ -1,0 +1,40 @@
+// Many tasks at once: each takes memory, some fail while others work, lists of results, a channel with little room
+fn text(i: int, bad: int) -> str {
+    if i == bad { panic(f"task {i}") }
+    mut s = f"{i}"
+    for k in 0..i % 30 { s = f"{s}.{k}" }
+    s
+}
+fn many(n: int, bad: int) -> int {
+    mut ts = List<Task<str>>()
+    for i in 0..n { ts.push(spawn text(i, bad)) }
+    mut sum = 0
+    for t in ts { sum += t.join().len() }
+    sum
+}
+fn through(n: int, room: int) -> int {
+    let c = Channel<List<int>>(room)
+    let back = Channel<int>(room)
+    spawn { for i in 0..n { c.send([i, i * 2, i * 3]) }; c.close() }
+    spawn { for xs in c { back.send(xs.sum()) }; back.close() }
+    mut sum = 0
+    for v in back { sum += v }
+    sum
+}
+fn tree(n: int) -> int { if n < 2 { return 1 }; let a = spawn tree(n - 1); let b = tree(n - 2); a.join() + b }
+fn main() {
+    let whole = many(200, -1)
+    mut wrong = 0
+    for turn in 0..60 {
+        let bad = turn * 7 % 200
+        match attempt { many(200, bad) } { Ok(_) => wrong += 1, Err(e) => { if e.text != f"task {bad}" { wrong += 1 } } }
+        if turn % 5 == 0 && many(200, -1) != whole { wrong += 1 }
+    }
+    print(wrong)
+    print(through(3000, 1)); print(through(3000, 0)); print(through(3000, 50))
+    print(tree(16))
+    let m = Mutex(List<int>())
+    let hits = Atomic(0)
+    scope { for i in 0..500 { spawn { hits.fetch_add(i); m.lock(|mut v| v.push(i)) } } }
+    print(f"{hits.load()} {m.lock(|v| v.len())} {m.lock(|v| v.sum())}")
+}

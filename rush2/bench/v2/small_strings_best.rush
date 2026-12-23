@@ -1,0 +1,39 @@
+// One buffer for all the bytes, places instead of texts.
+// args: seed n reps
+
+/// Upper 31 bits of a 64-bit linear congruential generator, the same in every implementation.
+struct Rng(u64)
+
+impl Rng {
+    fn next(mut self) -> int {
+        self.0 = self.0 *% 6364136223846793005 +% 1442695040888963407
+        int(self.0 >> 33)
+    }
+}
+
+fn hash_of(s: [u8]) -> u64 { s.fold(5381, |h, b| h *% 33 ^ b) }
+
+fn main() ! Error {
+    let args = env.args()
+    let seed = u64.parse(args[0])?
+    let n = int.parse(args[1])?
+    let reps = int.parse(args[2])?
+    mut rng = Rng(seed)
+    mut text = String.with_capacity(n * 20)
+    mut ends = List<int>.with_capacity(n + 1)
+    mut h: u64 = 0
+    for _ in 0..reps {
+        text.clear()
+        ends.clear()
+        ends.push(0)
+        for _ in 0..n {
+            text += f"user:{rng.next() & 0xfffff}/name"
+            ends.push(text.len())
+        }
+        let bytes = text.bytes()
+        let equal = ends.windows(3).filter(|e| bytes[e[0]..e[1]] == bytes[e[1]..e[2]]).count()
+        for e in ends.windows(2) { h = h *% 31 +% hash_of(bytes[e[0]..e[1]]) }
+        h ^= u64(equal)
+    }
+    print(int.wrapping(h))
+}

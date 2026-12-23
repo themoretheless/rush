@@ -1,0 +1,10 @@
+//! spec: 1.2 loop is an expression also inside of other loops
+//! expect:
+//! | 8
+fn main() {
+    let r = loop {
+        let inner = loop { break 4 }
+        break inner * 2
+    }
+    print(r)
+}

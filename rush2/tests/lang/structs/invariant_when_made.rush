@@ -1,0 +1,14 @@
+//! spec: 4.2 the invariant of a structure is owed where a value is made
+//! expect:
+//! | Span(low: 4, high: 5)
+//! trap: contract at 13?
+struct Span {
+    low: int
+    high: int
+    invariant low <= high
+}
+fn main() {
+    let k = int.parse("4") ?? 0
+    print(Span(k, 5))
+    print(Span(k + 2, 5))
+}

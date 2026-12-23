@@ -1,0 +1,15 @@
+//! spec: 9.3 where a Json is wanted a number, text, bool, None, list, map or structure becomes one
+//! expect:
+//! | {"model":"m","sizes":[1,2],"s":{"x":null,"y":true},"t":"m!"}
+//! | 5
+//! | 2
+struct P { a: int, b: str? }
+fn main() {
+    let m = "m"
+    let j: Json = {"model": m, "sizes": [1, 2], "s": {"x": None, "y": true}, "t": f"{m}!"}
+    print(j)
+    let k: Json = 5
+    print(k)
+    let l: Json = {"p": P(2, None)}
+    print(l["p"]["a"])
+}

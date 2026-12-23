@@ -1,0 +1,18 @@
+//! spec: 2.1 min, max and clamp give the number when the other operand is NaN; -0.0 is below 0.0
+//! expect:
+//! | 2.0 2.0 2.0 2.0
+//! | true
+//! | true
+//! | -0.0 -0.0 0.0 0.0
+//! | 7.0
+fn main() {
+    let zero = 0.0
+    let none = zero / zero
+    print(f"{none.min(2.0)} {2.0.min(none)} {none.max(2.0)} {2.0.max(none)}")
+    let r = none.clamp(0.0, 255.0)
+    print(0.0 <= r && r <= 255.0)
+    print(none.max(none).is_nan())
+    print(f"{zero.min(-zero)} {(-zero).min(zero)} {zero.max(-zero)} {(-zero).max(zero)}")
+    let a: f32 = 0
+    print((a / a).max(7))
+}

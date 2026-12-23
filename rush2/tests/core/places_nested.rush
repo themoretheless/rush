@@ -1,0 +1,16 @@
+struct P { x: int, name: String }
+fn main() {
+    mut ps = [(1, 2), (3, 4), (5, 6)]
+    for (i, (a, b)) in mut ps.enumerate() { a += i; b = 0 }
+    print(ps)
+    for (a, _) in mut ps.rev().skip(1) { a = -a }
+    print(ps)
+    mut qs = [P(1, "a"), P(2, "b")]
+    for q in mut qs.filter(|q| q.x > 1) { q.name.push('!'); q.x *= 10 }
+    print(qs)
+    mut m = Map<str, List<int>>()
+    m["k"] = [1, 2, 3]
+    for x in mut m.entry("k", []) { x += 1 }
+    for (i, c) in mut m["k"].chunks(2).enumerate() { c[0] = i }
+    print(m)
+}

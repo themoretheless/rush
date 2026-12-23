@@ -1,0 +1,141 @@
+//! Other programs. They are started directly, never through a shell: every argument arrives as it was written.
+
+/// What a program left behind. `status` 0 means success, 128 + n that signal n ended it. Bytes that are no UTF-8 became U+FFFD.
+pub struct Output { pub status: int, pub stdout: String, pub stderr: String }
+
+const MOST = GIB                         // of output in memory; who expects more lets the program write a file
+const KILLED = 9
+const CHUNK = 1 << 16                  // a pipe holds no more
+
+/// Runs a program to its end and gives what it printed. `input` is what it reads, `dir` the folder it begins in. A status other than 0
+/// is an `Err(kind: Status(n))` with the end of its error output, unless `check` is false. After `timeout` it is ended, with everything it
+/// started: `Err(kind: Timeout)`.
+///
+/// ```
+/// assert proc.run("tr", ["a-z", "A-Z"], input: "loud")?.stdout == "LOUD"
+/// assert proc.run("false", check: false)?.status == 1
+/// assert proc.run("ls", ["no such file"]).err().unwrap().kind is Status(_)
+/// ```
+@alias("exec")
+pub fn run(program: str, args: [str] = [], input: str = "", dir: str = ".", timeout: Duration? = None, check: bool = true) -> Output ! Error uses proc(program) {
+    let running = door.start(program, args, dir, true, "run")?
+    mut out = List<u8>()
+    mut errors = List<u8>()
+    let code = talk(running, input.bytes(), time.limit(timeout), false, mut out, mut errors)
+    if code < 0 {
+        sys.proc_signal(running.process.id, KILLED)
+        return Err(match code {
+            -60 => sys.refuse(Timeout, "run", program, f"it did not end within {timeout ?? Duration.from_secs(0)}", "a longer `timeout` gives it more time")
+            -27 => sys.refuse(TooBig, "run", program, "it printed more than 1 GiB", "let it write into a file")
+            _ => sys.fault(code, "run", program)
+        })
+    }
+    let result = Output(status_of(code), str.from_utf8_lossy(out), str.from_utf8_lossy(errors))
+    if check && result.status != 0 {
+        let how = if code >= sys.SIGNALLED { f"signal {code - sys.SIGNALLED} ended it" } else { f"it ended with status {code}" }
+        // Some programs print their mistakes among their results
+        let said = last_words(if result.stderr.trim().is_empty() { result.stdout } else { result.stderr })
+        return Err(sys.refuse(Status(result.status), "run", program, if said.is_empty() { how } else { f"{how}: {said}" }))
+    }
+    Ok(result)
+}
+
+/// A program that runs beside this one, a resource: when it goes away before the program has ended, the program is killed, with everything it
+/// started.
+pub struct Child { running: DoorRunning }
+
+/// Starts a program that runs beside this one. It writes where this program writes, and what it reads is empty.
+///
+/// ```
+/// let server = proc.spawn("sleep", ["60"])?
+/// server.kill()
+/// assert server.wait()? == 137
+/// ```
+@alias("start", "popen")
+pub fn spawn(program: str, args: [str] = [], dir: str = ".") -> Child ! Error uses proc(program) {
+    let running = door.start(program, args, dir, false, "start")?
+    if !running.pipes.is_empty() { running.pipes[0].close() }
+    Ok(Child(running))
+}
+
+impl Child {
+    /// Waits until the program has ended and gives its status, 128 + n when signal n ended it. It can be called again.
+    ///
+    /// ```
+    /// let c = proc.spawn("true")?
+    /// assert c.wait()? == 0 && c.wait()? == 0
+    /// ```
+    pub fn wait(self) -> int ! Error {
+        // The server gives pipes for its output, which goes from here to where this program writes
+        mut out = List<u8>()
+        mut errors = List<u8>()
+        let code = if self.running.pipes.is_empty() { self.running.wait(sys.FOREVER) } else { talk(self.running, [], sys.FOREVER, true, mut out, mut errors) }
+        sys.done(code, "wait for a program")?
+        Ok(status_of(code))
+    }
+
+    /// Ends the program at once, with everything it started.
+    ///
+    /// ```
+    /// let c = proc.spawn("sleep", ["60"])?
+    /// c.kill()
+    /// assert c.wait()? > 128
+    /// ```
+    pub fn kill(self) { sys.proc_signal(self.running.process.id, KILLED) }
+}
+
+fn status_of(code: int) -> int { if code >= sys.SIGNALLED { code - sys.SIGNALLED + 128 } else { code } }
+
+/// The end of what a program said, from the beginning of a line
+fn last_words(text: str) -> str {
+    let t = text.trim()
+    if t.len() <= 2000 { return t }
+    let end = t.slice(t.len() - 2000)
+    match end.split_once("\n") { Some((_, rest)) => rest, None => end }
+}
+
+/// Gives the program its input and collects what it prints, until it has ended: its status as `DoorRunning.wait` gives it, or minus an
+/// error. show: what it prints goes to the output of this program
+fn talk(r: DoorRunning, input: [u8], deadline: int, show: bool, mut out: List<u8>, mut errors: List<u8>) -> int {
+    let n = sys.queue_new()
+    if n < 0 { return n }
+    let queue = SysFd(n)
+    let (to, from, from2) = (r.pipes[0].n, r.pipes[1].n, r.pipes[2].n)
+    mut left = input
+    if left.is_empty() { r.pipes[0].close() } else { sys.queue_watch(n, to, sys.READY_WRITE, 0) }
+    sys.queue_watch(n, from, sys.READY_READ, 1)
+    sys.queue_watch(n, from2, sys.READY_READ, 2)
+    sys.queue_watch(n, r.end.n, sys.READY_READ, 3)
+    mut events = List<SysEvent>()
+    mut over = false
+    while !over {
+        let happened = sys.queue_wait(n, mut events, deadline)
+        if happened < 0 { return happened }
+        for e in events {
+            if e.token == 3 { over = true }
+            else if e.token == 0 {
+                let went = sys.io_put(to, left)
+                if went > 0 { left = left[went..] }
+                // A program that reads no further, like `head`, makes no mistake
+                if left.is_empty() || went < 0 && went != -35 { r.pipes[0].close() }
+            } else {
+                let got = if e.token == 1 { sys.io_read(from, mut out, CHUNK, 0) } else { sys.io_read(from2, mut errors, CHUNK, 0) }
+                if got == 0 || got < 0 && got != -60 { sys.queue_forget(n, if e.token == 1 { from } else { from2 }, sys.READY_READ) }
+            }
+        }
+        if show { pass_on(mut out, mut errors) }
+        if out.len() + errors.len() > MOST { return -27 }
+    }
+    // What it wrote before its end stands in the pipes. What a program that it left running writes from now on is not waited for
+    sys.io_read(from, mut out, CHUNK, 0)
+    sys.io_read(from2, mut errors, CHUNK, 0)
+    if show { pass_on(mut out, mut errors) }
+    r.wait(deadline)
+}
+
+fn pass_on(mut out: List<u8>, mut errors: List<u8>) {
+    sys.out_bytes(out)
+    sys.err_bytes(errors)
+    out.clear()
+    errors.clear()
+}

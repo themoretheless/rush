@@ -1,0 +1,9 @@
+; needs: strict
+; misuse: which were never written
+func @main() -> (i64) {
+b0:
+  %1 = slot.i64 8 align 8
+  store.i32 1, %1[0]
+  %2 = load.i64 %1[0]
+  ret %2
+}

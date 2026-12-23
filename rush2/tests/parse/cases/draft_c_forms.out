@@ -1,0 +1,502 @@
+uses
+  call
+    field read
+      name fs
+    arg: arg
+      str "data/"
+fn total
+  doc "/// Adds in the order of the rounds"
+  param xs
+    type: [T]
+      type
+        name f32
+  result: type
+    name f32
+  body: block
+    let
+      bind s mut
+      value: float 0000000000000000
+    for
+      bind x
+      in: name xs
+      do: block
+        assign +
+          name s
+          value: name x
+      strict
+    for
+      bind i
+      in: range
+        from: int 0
+        to: int 4
+      do: block
+        assign
+          name s
+          value: binary +
+            name s
+            float 3ff0000000000000
+        value: if
+          binary >
+            name s
+            float 4022000000000000
+          then: block
+            break outer
+      label outer
+      strict
+      invariant order
+        binary >=
+          name i
+          int 0
+    let
+      bind strict
+      value: int 3
+    let
+      bind r
+      value: match
+        name strict
+        arm
+          const
+            int 3
+          do: block
+            for
+              bind x
+              in: name xs
+              do: block
+                assign -
+                  name s
+                  value: name x
+              strict
+            value: int 1
+        arm
+          any
+          do: int 0
+    value: name s
+fn wrap
+  flags prove
+  param a mut
+    type: type
+      name u8
+  param b mut
+    type: type
+      name u32
+  result: type
+    name u8
+  requires small
+    binary <
+      name a
+      int 200
+  ensures bigger
+    binary >=
+      name result
+      int 0
+  body: block
+    assign +%
+      name a
+      value: int 3
+    assign -%
+      name a
+      value: int 1
+    assign *%
+      name a
+      value: int 2
+    assign +|
+      name b
+      value: int 3
+    assign -|
+      name b
+      value: int 1
+    assign *|
+      name b
+      value: int 2
+    value: name a
+fn half
+  flags lemma
+  param n
+    type: type
+      name int
+  requires
+    binary >
+      name n
+      int 0
+  ensures
+    binary <
+      binary /
+        name n
+        int 2
+      name n
+  body: block
+fn index
+  param x
+    type: type
+      name Tensor
+      arg: type
+        name f32
+      arg: dims
+        _
+        _
+  param w
+    type: [T]
+      type
+        name f32
+  param n
+    type: type
+      name int
+  param m
+    type: type
+      name int
+  body: block
+    tensor y
+      index: arg i
+        range
+          from: int 0
+          to: binary +
+            binary -
+              name n
+              name m
+            int 1
+      value: reduce sum
+        index: arg s
+        binary *
+          index
+            name x
+            at: binary +
+              name i
+              name s
+            at: int 0
+          index
+            name w
+            at: name s
+    tensor c
+      index: arg i
+      index: arg j
+      value: reduce sum
+        index: arg k
+        binary *
+          index
+            name x
+            at: name i
+            at: name k
+          index
+            name x
+            at: name k
+            at: name j
+      par
+    tensor d
+      index: arg i
+        range
+          from: int 0
+          to: name n
+      index: arg j
+      value: reduce max
+        index: arg k
+          range
+            from: int 0
+            to: name m
+        index: arg l
+        binary +
+          index
+            name x
+            at: name k
+            at: name l
+          index
+            name x
+            at: name i
+            at: name j
+      gpu
+    let
+      bind best
+      value: reduce argmin
+        index: arg k
+        index
+          name w
+          at: name k
+    tensor p
+      index: arg i
+      index: arg j
+      value: binary +
+        binary +
+          binary +
+            reduce softmax
+              index: arg j
+              index
+                name x
+                at: name i
+                at: name j
+            reduce logsumexp
+              index: arg k
+              index
+                name x
+                at: name i
+                at: name k
+          reduce mean
+            index: arg k
+            index
+              name x
+              at: name k
+              at: name i
+        reduce product
+          index: arg k
+          index
+            name x
+            at: name k
+            at: name i
+    let
+      bind many
+      value: binary +
+        reduce count
+          index: arg k
+          binary >
+            index
+              name w
+              at: name k
+            float 0000000000000000
+        reduce argmax
+          index: arg k
+          index
+            name w
+            at: name k
+    let
+      bind all_small
+      value: binary ||
+        reduce all
+          index: arg k
+          binary <
+            index
+              name w
+              at: name k
+            float 3ff0000000000000
+        reduce any
+          index: arg k
+          index: arg l
+          binary >
+            index
+              name x
+              at: name k
+              at: name l
+            float 4008000000000000
+    for
+      bind i
+      in: range
+        from: int 0
+        to: name n
+      do: block
+        assign
+          index
+            name y
+            at: name i
+          value: float 0000000000000000
+      par
+      invariant bound
+        binary <
+          name i
+          name n
+struct Ring
+  invariant sizes
+    binary >
+      call
+        field len
+          name items
+      int 0
+  field items
+    type: type
+      name List
+      arg: type
+        name int
+  field each
+    type: fn(T)
+      type
+        name int
+      result: T!
+        (T)
+        error: type
+          name Error
+  field all
+    type: fn(T) dyn
+      type
+        name int
+      type
+        name str
+      result: T!
+        (T)
+  field other
+    type: fn(T)
+      result: T!
+        type
+          name int
+        error: type
+          name Error
+test clauses
+  body: block
+    assert
+      quant 0 i
+        in: range
+          from: int 0
+          to: int 3
+        that: quant 0 j
+          in: range
+            from: name i
+            to: int 4
+          that: binary <=
+            name i
+            name j
+    assert exhaust
+      quant 0 a
+        in: type
+          name u8
+        that: quant 0 b
+          in: type
+            name u8
+          that: binary ==
+            binary +%
+              binary &
+                name a
+                name b
+              binary >>
+                binary ^
+                  name a
+                  name b
+                int 1
+            binary /
+              binary +
+                name a
+                name b
+              int 2
+    assert exhaust
+      quant 1 x
+        in: type
+          name u8
+        that: binary ==
+          name x
+          int 3
+      text: str "three is there"
+    assert exhaust
+      binary <
+        int 1
+        int 2
+      text: str "order"
+    let
+      bind a mut
+      value: array
+        int 1
+        int 2
+        int 3
+        int 4
+    let
+      bind e
+      value: call
+        name Some
+        arg: arg
+          int 3
+    assert
+      is
+        name e
+        pat: or
+          variant
+            name Some
+            arg
+              const
+                int 3
+          const
+            none
+    assign
+      tuple
+        index
+          name a
+          at: int 0
+        index
+          name a
+          at: int 1
+      value: tuple
+        index
+          name a
+          at: int 1
+        index
+          name a
+          at: int 0
+    assign
+      index
+        name a
+        at: range
+          from: int 0
+          to: int 2
+      value: array
+        int 7
+        int 8
+    assign
+      index
+        name a
+        at: fromend
+          int 1
+      value: int 3
+---- formatted
+uses fs.read("data/")
+
+/// Adds in the order of the rounds
+fn total(xs: [f32]) -> f32 {
+    mut s = 0.0
+    strict for x in xs { s += x }
+    outer: strict for i in 0..4
+        invariant order: i >= 0
+    {
+        s = s + 1.0
+        if s > 9.0 { break outer }
+    }
+    let strict = 3
+    let r = match strict {
+        3 => {
+            strict for x in xs { s -= x }
+            1
+        }
+        _ => 0
+    }
+    s
+}
+prove fn wrap(mut a: u8, mut b: u32) -> u8
+    requires small: a < 200
+    ensures bigger: result >= 0
+{
+    a +%= 3
+    a -%= 1
+    a *%= 2
+    b +|= 3
+    b -|= 1
+    b *|= 2
+    a
+}
+lemma fn half(n: int)
+    requires n > 0
+    ensures n / 2 < n
+{}
+fn index(x: Tensor<f32, [_, _]>, w: [f32], n: int, m: int) {
+    let y[i in 0..n - m + 1] = sum[s](x[i + s, 0] * w[s])
+    par let c[i, j] = sum[k](x[i, k] * x[k, j])
+    par(gpu) let d[i in 0..n, j] = max[k in 0..m, l](x[k, l] + x[i, j])
+    let best = argmin[k](w[k])
+    let p[i, j] = softmax[j](x[i, j]) + logsumexp[k](x[i, k]) + mean[k](x[k, i]) + product[k](x[k, i])
+    let many = count[k](w[k] > 0.0) + argmax[k](w[k])
+    let all_small = all[k](w[k] < 1.0) || any[k, l](x[k, l] > 3.0)
+    par for i in 0..n
+        invariant bound: i < n
+    {
+        y[i] = 0.0
+    }
+}
+struct Ring {
+    items: List<int>
+    invariant sizes: items.len() > 0
+    each: fn(int) ! Error
+    all: dyn fn(int, str) !
+    other: fn() -> int ! Error
+}
+test "clauses" {
+    assert forall i in 0..3, j in i..4: i <= j
+    assert forall a: u8, b: u8: (a & b) +% ((a ^ b) >> 1) == (a + b) / 2 by exhaust
+    assert exists x: u8: x == 3 by exhaust, "three is there"
+    assert 1 < 2 by exhaust, "order"
+    mut a = [1, 2, 3, 4]
+    let e = Some(3)
+    assert e is Some(3) | None
+    (a[0], a[1]) = (a[1], a[0])
+    a[0..2] = [7, 8]
+    a[^1] = 3
+}

@@ -1,0 +1,41 @@
+struct Point { x: f64, y: f64 }
+struct Line { a: Point, b: Point, name: int }
+enum Shape { Circle(center: Point, r: f64), Box(at: Point, w: f64, h: f64), Empty }
+enum Color { Red, Green = 5, Blue }
+fn area(s: Shape) -> f64 {
+    match s {
+        Circle(_, r) => 3.0 * r * r
+        Box(_, w, h) => w * h
+        Empty => 0.0
+    }
+}
+fn move_by(mut p: Point, dx: f64) { p.x += dx }
+fn swap(a: int, b: int) -> (int, int) { (b, a) }
+fn find(n: int) -> int? {
+    if n > 10 { return Some(n * 2) }
+    None
+}
+fn code(c: Color) -> int {
+    match c { Red => 1, Green => 2, Blue => 3 }
+}
+fn main() -> int {
+    mut p = Point(x: 1.5, y: 2.0)
+    move_by(mut p, 0.5)
+    outf(p.x)
+    let l = Line(a: p, b: Point(x: 0.0, y: 7.0), name: 3)
+    outf(l.a.x + l.b.y)
+    outf(area(Circle(center: p, r: 2.0)))
+    outf(area(Box(at: p, w: 2.0, h: 4.0)))
+    outf(area(Empty))
+    let (a, b) = swap(3, 4)
+    out(a * 10 + b)
+    if let Some(v) = find(20) { out(v) }
+    match find(3) { Some(v) => out(v), None => out(-1) }
+    out(code(Green))
+    out(find(11) ?? 7)
+    out(find(1) ?? 7)
+    mut q = l
+    q.b.x = 9.0
+    outf(q.b.x - l.b.x)
+    0
+}

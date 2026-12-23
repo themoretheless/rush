@@ -1,0 +1,8 @@
+//! spec: 2.4 dyn fn owns copies of what it uses; changing an outer variable in it is an error
+//! error: E0 at 5:30
+fn main() {
+    mut n = 0
+    let f: dyn fn(int) = |x| n += x
+    f(1)
+    print(n)
+}

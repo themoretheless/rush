@@ -1,0 +1,204 @@
+# recursion: a parameter sees what another one had before it got another value
+fn f1(mut v0: str, mut v1: List<String>, v2: List<str>) -> String {
+    v0 = v1[?][..]
+    v1 = []
+    f1(mut v0, mut v1, [])
+}
+fn main() {
+}
+
+# recursion: an element that was taken out is seen by a parameter
+fn f3(mut v0: List<str>, mut v1: List<String>, v2: String) -> String {
+    v0.push(v2) // grow R0
+    v1.push(f3(mut v0, mut v1, v1.pop())) // grow R1
+}
+fn main() {
+}
+
+# the callee returns an element of its argument, which ends before the result
+struct S0 { f0: String }
+fn f2(v0: List<S0>, v1: List<str>) -> S0 {
+    mut v3: List<String> = []
+    v3.push("a") // grow F0, new F0
+    return S0 { f0: f3(v3, S0 { f0: "a" }) } // new F0, copy D
+}
+fn f3(v0: List<String>, v1: S0) -> String {
+    return v0[?]
+}
+fn main() {
+    mut v1: S0 = f2([], [])
+    mut v2: String = v1.f0
+    v2 += "abc" // grow F0
+}
+
+# recursion: a parameter keeps a view of an argument
+struct S0 { f0: List<str>, f1: str }
+struct S1 { f0: str, f1: S0 }
+fn f0(v0: String, mut v1: S1, v2: String) -> str {
+    v1.f1.f1 = v2
+    mut v5: S1 = S1 { f0: "a", f1: S0 { f0: [], f1: f0("a", mut v1, "a") } } // new F0, new R1
+    mut v6: S0 = S0 { f0: [], f1: f0(fmt(v1.f1.f1), mut v1, "a") } // new F0, new R1
+}
+fn main() {
+    mut v1: S1 = S1 { f0: "abcd", f1: S0 { f0: [], f1: "a" } }
+    f0("a", mut v1, "a") // new F0 x2
+}
+
+# an address reached through a view belongs to somebody else
+struct S0 { f0: int, f1: List<String> }
+struct S1 { f0: int, f1: List<String>, f2: int }
+fn f0(mut v0: String, v1: [S0], v2: List<str>) -> str {
+    for e3 in v1 by address {
+        mut v4: S1 = S1 { f0: 2, f1: e3.f1, f2: 0 }
+    }
+}
+fn main() {
+    mut v1: List<S0> = []
+    v1.push(v1[?]) // grow F0, copy F0
+    v1[?].f1.push("a") // grow F0, new F0
+    v1[?].f1[?] += f0(mut v1[?].f1[?], v1, []) // grow F0
+}
+
+# an alias of a parameter grows in a callee
+struct S0 { f0: List<String>, f1: String }
+fn f0(mut v0: String) {
+    print(v0)
+    f0(mut v0)
+    mut v1: S0 = S0 { f0: [v0], f1: "a" } // new F0 x2, copy F0
+    for p2 in mut v1.f0 {
+        v0 += p2[..] // grow R0
+        f0(mut p2)
+    }
+}
+fn main() {
+    mut v0: S0 = S0 { f0: [], f1: "abcd" } // new F0
+    f0(mut v0.f1)
+}
+
+# an alias of a parameter grows in a callee that keeps the old buffer
+fn f0(v0: String, v1: List<String>, mut v2: List<List<String>>) -> str {
+    mut v3: List<List<String>> = v2 // copy F0
+    v2.push(["a"]) // new R2 x2, grow R2
+    return f0("a", [], mut v3) // new F0
+}
+fn main() {
+    mut v3: List<List<String>> = []
+    v3.push([]) // grow F0
+    f0("a", [], mut v3) // new F0
+    v3[?][?] = "ab" // new F0
+}
+
+# two elements of a result share a text
+struct S0 { f0: List<String>, f1: String, f2: int }
+struct S1 { f0: List<String> }
+fn f0(v0: str) -> S1 {
+    mut v1: List<S1> = [f0("a")] // new D
+    v1[?].f0 = ["a"] // new D x2, give
+    v1[?].f0.push(v1[?].f0[?]) // grow D, copy D
+    mut v3: S0 = S0 { f0: v1[?].f0, f1: v1[?].f0[?], f2: 5 }
+    return S1 { f0: v3.f0 }
+}
+fn main() {
+    mut v0: S1 = f0("abc")
+}
+
+# the result has a second name of what went into a parameter
+fn f(mut p: List<String>) -> String {
+    let w: String = "abc" // new R0
+    let a: String = w
+    p.push(w) // grow R0
+    return a // copy D
+}
+fn main() {
+    mut xs: List<String> = []
+    while ? {
+        mut s: String = f(mut xs)
+        s += "abcd" // grow F1
+    }
+    print(xs)
+}
+
+# views of one list twice in the result
+struct S { a: String, b: String }
+fn g(run: [String]) -> S {
+    let v: List<String> = ["abc", "abcd"] // new F0 x3
+    let r: [String] = v[..] // copy D
+    let x: String = r[0]
+    let y: String = r[0]
+    return S { a: x, b: y } // copy D
+}
+fn main() {
+    let e: List<String> = []
+    mut s: S = g(e)
+    s.a += "abcd" // grow F0
+    print(s.b)
+}
+
+# a callee puts one argument into two elements of its result
+struct S0 { f0: str, f1: [String] }
+fn f0(v0: String) -> S0 {
+    mut v1: List<String> = f2("a", "a")
+    for p2 in mut v1 {
+        p2 += "abcd" // grow F0
+    }
+}
+fn f1(mut v0: String) -> List<String> {
+    return [v0, v0] // new D
+}
+fn f2(v0: str, v1: str) -> List<String> {
+    mut v3: String = "a" // new F0
+    return f1(mut v3) // copy D
+}
+fn main() {
+    mut v2: S0 = f0("a") // new F0
+}
+
+# a part taken through the address of an element that is still in use
+struct S0 { f0: str }
+struct S1 { f0: List<str>, f1: int }
+struct S2 { f0: S1, f1: S0 }
+fn main() {
+    mut v0: List<str> = []
+    mut v1: List<S1> = [S1 { f0: [], f1: 1 }] // new F0
+    for e3 in v1 { // copy F0, give
+        v1[?].f0.push("a") // grow F0
+        if ? {
+            v1 = [] // give
+        }
+        mut v4: S1 = v1[?] by address
+        v0 = v4.f0
+    }
+    print(v1)
+}
+
+
+# an element that was taken out and the rest go into the result together
+struct R { a: String, b: List<String> }
+fn split() -> R {
+    mut xs: List<String> = ["ab", "abc"] // new D x3
+    let s: String = xs.pop()
+    return R { a: s, b: xs }
+}
+fn main() {
+    mut r: R = split()
+    r.a += "abcd" // grow F0
+    r.b[0] += "abcd" // grow F0
+    r.b.push("a") // grow F0, new F0
+    print(r)
+}
+
+# the same, somebody has taken the list before
+struct R { a: String, b: List<String> }
+fn split() -> R {
+    mut xs: List<String> = ["ab"] // new F0 x2
+    let old: List<String> = xs // copy D
+    let s: String = xs.pop() // copy D, give
+    return R { a: s, b: old }
+}
+fn main() {
+    mut r: R = split()
+    r.a += "abcd" // grow F0
+    r.b[0] += "abc" // grow F0
+    print(r)
+}
+

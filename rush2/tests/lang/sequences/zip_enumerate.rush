@@ -1,0 +1,15 @@
+//! spec: 2.5 zip ends with the shorter one, enumerate counts from 0
+//! expect:
+//! | [(1, "a"), (2, "b")]
+//! | [(1, 5)]
+//! | 0
+//! | [(0, "x"), (1, "y")]
+//! | 0
+fn main() {
+    print([1, 2, 3].zip(["a", "b"]).collect())
+    print([1].zip([5, 6, 7]).collect())
+    let none: [int] = []
+    print(none.zip([1, 2]).count())
+    print(["x", "y"].enumerate().collect())
+    print(none.enumerate().count())
+}

@@ -1,0 +1,43 @@
+//! A text of digits as a number, with every way in which it can fail
+
+fn parse(s: [u8]) -> int? {
+    if s.is_empty() { return None }
+    let minus = s[0] == '-'
+    let from = if minus { 1 } else { 0 }
+    if from == s.len() { return None }
+    mut v = 0
+    for i in from..s.len() {
+        let c = s[i]
+        if c < '0' || c > '9' { return None }
+        let d = int(c - '0')
+        if v > (int.MAX - d) / 10 { return None }
+        v = v * 10 + d
+    }
+    Some(if minus { -v } else { v })
+}
+
+fn hex(s: [u8]) -> u32? {
+    if s.len() > 8 { return None }
+    mut v: u32 = 0
+    for c in s {
+        let d = match c {
+            '0'..='9' => c - '0',
+            'a'..='f' => c - 'a' + 10,
+            'A'..='F' => c - 'A' + 10,
+            _ => return None,
+        }
+        v = v << 4 | u32(d)
+    }
+    Some(v)
+}
+
+fn to_text(x: u32, mut out: [u8; 10]) -> int {
+    mut v = x
+    mut at = 10
+    loop {
+        at -= 1                                                     
+        out[at] = u8('0' + v % 10)
+        v = v / 10
+        if v == 0 || at == 0 { return at }
+    }
+}

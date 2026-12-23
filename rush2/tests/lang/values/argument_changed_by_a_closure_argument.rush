@@ -1,0 +1,14 @@
+//! spec: 3.4 an argument that was read before a closure takes the same variable to change it is a copy
+//! expect:
+//! | 3
+//! | [1, 2, 3, 10, 20, 30]
+fn each(xs: [int], f: fn(int)) -> int {
+    for x in xs { f(x * 10) }
+    xs.len()
+}
+fn main() {
+    mut xs = [1, 2, 3]
+    let n = each(xs, |x| xs.push(x))
+    print(n)
+    print(xs)
+}

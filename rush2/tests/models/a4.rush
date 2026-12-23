@@ -1,0 +1,68 @@
+enum BankError {
+    NoAccount(name: str),
+    Insufficient(name: str, need: int, have: int),
+    BadAmount(amount: int),
+}
+
+struct Bank { accounts: Map<str, int> }
+
+impl Bank {
+    fn new() -> Bank {
+        Bank(accounts: Map<str, int>())
+    }
+
+    fn open(mut self, name: str) {
+        if self.accounts.get(name) == None {
+            self.accounts[name] = 0
+        }
+    }
+
+    fn balance(self, name: str) -> int ! BankError {
+        let b = self.accounts.get(name) ?? return Err(BankError.NoAccount(name: name))
+        Ok(b)
+    }
+
+    fn deposit(mut self, name: str, amount: int) ! BankError {
+        if amount <= 0 { return Err(BankError.BadAmount(amount: amount)) }
+        let b = self.balance(name)?
+        self.accounts[name] = b + amount
+    }
+
+    fn withdraw(mut self, name: str, amount: int) ! BankError {
+        if amount <= 0 { return Err(BankError.BadAmount(amount: amount)) }
+        let b = self.balance(name)?
+        if b < amount {
+            return Err(BankError.Insufficient(name: name, need: amount, have: b))
+        }
+        self.accounts[name] = b - amount
+    }
+
+    fn transfer(mut self, from: str, to: str, amount: int) ! BankError {
+        let saved = self.accounts
+        self.withdraw(from, amount)?
+        if let Err(e) = self.deposit(to, amount) {
+            self.accounts = saved
+            return Err(e)
+        }
+    }
+}
+
+fn main() ! BankError {
+    mut bank = Bank.new()
+    bank.open("alice")
+    bank.open("bob")
+    bank.deposit("alice", 10000)?
+    bank.deposit("bob", 500)?
+    bank.transfer("alice", "bob", 2500)?
+    match bank.transfer("bob", "dave", 1000) {
+        Ok(_) => print("moved"),
+        Err(e) => print(f"transfer failed: {e}"),
+    }
+    mut total = 0
+    for (name, cents) in bank.accounts {
+        print(f"{name:<6} {cents:>8}")
+        total += cents
+    }
+    assert total == 10500, "money was created or lost"
+    print(f"total {total}")
+}

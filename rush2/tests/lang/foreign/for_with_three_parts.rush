@@ -1,0 +1,12 @@
+//! spec: 1.4 for (let i = 0; i < n; i++) { -> for i in 0..n {
+//! expect:
+//! | 906
+//! fixed: 9:     for i in 0..n { s += i }
+//! fixed: 10:     for i in 2..5 { s += 100 * i }
+fn main() {
+    let n = 4
+    mut s = 0
+    for (let i = 0; i < n; i++) { s += i }
+    for (int i = 2; i < 5; ++i) { s += 100 * i }
+    print(s)
+}

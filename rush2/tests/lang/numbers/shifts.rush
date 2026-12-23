@@ -1,0 +1,22 @@
+//! spec: 2.1 rule 3: << and >> stay in the type; >> keeps the sign of signed types
+//! expect:
+//! | 128
+//! | 254 15
+//! | -64 -1
+//! | -5
+//! | 4611686018427387904
+//! | 1
+//! | 9223372036854775808
+fn main() {
+    let a: u8 = 1
+    print(a << 7)
+    let b: u8 = 255
+    print(f"{b << 1} {b >> 4}")
+    let c: i8 = -128
+    print(f"{c >> 1} {c >> 7}")
+    print(-9 >> 1)
+    print(1 << 62)
+    let d: u64 = 18446744073709551615
+    print(d >> 63)
+    print(d << 63)
+}

@@ -1,0 +1,11 @@
+//! spec: 4.1 continue cannot leave an attempt (E0702)
+//! error: E0702 at 6:25
+fn main() {
+    for i in 0..5 {
+        let r = attempt {
+            if i == 3 { continue }
+            i
+        }
+        print(r ?? 0)
+    }
+}

@@ -1,0 +1,4 @@
+struct S { f: File, a: int }
+fn one(s: S) -> int? ! Error { mut l = List<int>(); l.push(s.f.len()); Ok(l.pop()) }
+fn mk() -> S ! Error { let s = S(fs.open("FILE")?, 7); let v = one(s)?; if v is None { return Err("no") }; Ok(s) }
+fn main() ! Error { let s = mk()?; print(s.f.len()) }

@@ -1,0 +1,17 @@
+struct Ring { items: List<int>, head: int
+    invariant 0 <= head && head < items.len()  //! fails
+    fn first(self) -> int { self.items[self.head] }
+    fn odd(mut self) -> int {
+        self.head = 1
+        out(self.first())
+        self.head = 7
+        let k = self.first()
+        self.head = 0
+        k
+    }
+}
+fn main() -> int {
+    mut r = Ring([4, 5], 0)
+    r.odd()  //> 5
+    0
+}

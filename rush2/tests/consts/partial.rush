@@ -1,0 +1,79 @@
+// Descriptions of fields and variants, values that are made of parts
+@tag("kind") struct Config {
+    /// Where it listens
+    /// second line
+    pub port: int
+    /// The name of the host
+    @json("host-name") @skip pub host: str = "localhost"
+    pub tags: List<str>
+    pub next: Config? = None
+    pub limits: (int, f64) = (3, 0.5)
+}
+enum Event {
+    /// Somebody presses a key
+    @short("k") Key(code: int, shift: bool = false),
+    Text(body: str, parts: List<int>),
+    Quit,
+}
+struct Chain { v: int = 5, next: Chain? = None, names: List<str> }
+struct Pair<A, B> { a: A, b: B }
+
+fn describe<T>() -> int {
+    mut n = 0
+    for f in fields_of<T>() {
+        out(f.name.len() * 100 + f.index)
+        out(f.doc.len())
+        out((f.attr("json") ?? "none").len())
+        if f.attr("skip") is Some(_) { n += 1 }
+    }
+    out((T.attr("tag") ?? "").len())
+    out((T.attr("other") ?? "none").len())
+    n
+}
+fn copied<T>(x: T) -> T ! Error {
+    mut p = Partial<T>()
+    for f in fields_of<T>() { if !p.has(f) { p.set(f, f.get(x)) }; if !p.has(f) { panic("lost") } }
+    p.finish()
+}
+fn copied_enum<T>(x: T) -> T ! Error {
+    for v in variants_of<T>() {
+        if v.is(x) {
+            mut p = v.partial()
+            for f in v.fields { p.set(f, f.get(x)); p.set(f, f.get(x)) }
+            return p.finish()
+        }
+    }
+    Err("no variant")
+}
+// Only the fields whose number is below n
+fn some<T>(x: T, n: int) -> T ! Error {
+    mut p = Partial<T>()
+    for f in fields_of<T>() { if f.index < n { p.set(f, f.get(x)) } }
+    p.finish()
+}
+fn score(c: Config) -> int { c.port + c.host.len() * 1000 + c.tags.len() * 10 + c.limits.0 + (match c.next { Some(d) => score(d), None => 0 }) }
+fn event(e: Event) -> int { match e { Key(c, s) => c + if s { 1 } else { 0 }, Text(b, p) => b.len() * 100 + p.sum(), Quit => 7 } }
+
+fn main() -> int {
+    out(describe<Config>())
+    for v in variants_of<Event>() { out(v.name.len() * 100 + v.index); out(v.doc.len()); out((v.attr("short") ?? "").len()) }
+    let c = Config(port: 80, host: "example", tags: ["a", "b"], next: Config(port: 1, tags: []))
+    match copied(c) { Ok(d) => out(score(d)), Err(e) => out(e.text.len()) }
+    out(score(c))
+    match some(c, 3) { Ok(d) => out(score(d)), Err(e) => out(e.text.len()) }
+    match some(c, 2) { Ok(d) => out(score(d)), Err(e) => out(if e.text == "tags is missing" { 1 } else { 0 }) }
+    match some(c, 0) { Ok(d) => out(score(d)), Err(e) => out(if e.text == "port is missing" { 1 } else { 0 }) }
+    for e in [Event.Key(5, true), Event.Text("abc", [4, 5]), Event.Quit] {
+        match copied_enum(e) { Ok(d) => out(event(d)), Err(e) => out(0 - e.text.len()) }
+    }
+    for v in variants_of<Event>() {
+        match v.partial().finish() { Ok(d) => out(event(d)), Err(e) => out(0 - e.text.len()) }
+    }
+    match copied((1, "two", [3])) { Ok(t) => out(t.0 + t.1.len() + t.2[0]), Err(_) => out(0) }
+    match copied(Pair(a: 1.5, b: Pair(a: 'x', b: [1, 2]))) { Ok(t) => out(int(t.a * 2.0) + t.b.b.len()), Err(_) => out(0) }
+    mut d = Chain.default()
+    d.next = Some(Chain.default())
+    d.names.push("x")
+    out(d.v * 100 + d.names.len() * 10 + (match d.next { Some(e) => e.v, None => 0 }))
+    0
+}

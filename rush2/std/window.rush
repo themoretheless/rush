@@ -1,0 +1,82 @@
+//! A window that shows pictures and hears keys and mouse. The whole loop of a game:
+//!
+//! ```
+//! mut win = window.open("Ball", 640, 360)?
+//! while let Some(input) = win.next_frame() {
+//!     win.present(Image.new(640, 360, Rgba8(u8(input.mouse.x.clamp(0, 255)), 0, 80)))
+//! }
+//! ```
+
+/// A key or a button of the mouse. `Letter` holds the character that the key writes without Shift: ```Key.Letter('w')```, also digits
+/// and signs
+pub enum Key { Left, Right, Up, Down, Space, Enter, Escape, Tab, Shift, Control, Alt, MouseLeft, MouseRight, Letter(char) }
+
+/// What happened until this frame. `dt`: seconds since the frame before. `width`, `height`: size of the inside of the window. `down`: keys that are held;
+/// `pressed`: keys that went down since the frame before, also when they are up again. `mouse`: from the top left corner, in the units of
+/// `width` and `height`. `wheel`: lines, up is positive. `text`: what was typed, with Shift, repeated keys and accents
+pub struct Input {
+    pub dt: f32 = 1.0 / 60, pub width: int = 1280, pub height: int = 720, pub down: Set<Key> = Set(), pub pressed: Set<Key> = Set()
+    pub mouse: Vec2 = Vec2(), pub wheel: f32 = 0, pub text: str = ""
+}
+
+/// An open window. It goes away with the variable that holds it.
+pub struct Window { raw: sys.RawWindow }
+
+/// Opens a window with room for width x height inside. Only the task that runs `main` can do it: elsewhere, in a cell and on a computer without
+/// a screen it is an `Err(kind: Denied)`. A picture of another size is scaled and keeps its shape.
+@alias("create")
+pub fn open(title: str, width: int = 1280, height: int = 720) -> Window ! Error uses term
+    requires width >= 1 && width <= 16384 && height >= 1 && height <= 16384
+{
+    if sys.channel_is() {
+        return Err(sys.refuse(Denied, "open the window", title, "a cell has no screen", "give the picture back as the value of the cell"))
+    }
+    let handle = sys.window_open(title, width, height)
+    if handle > 0 { return Ok(Window(sys.RawWindow(handle))) }
+    Err(match handle {
+        -1 => sys.refuse(Denied, "open the window", title, "only the task that runs main may do that")
+        -3 => sys.refuse(TooBig, "open the window", title, "eight windows are open")
+        _ => sys.refuse(Denied, "open the window", title, "this computer has no screen or no GPU that programs can use")
+    })
+}
+
+fn key(number: int) -> Key {
+    match number {
+        1 => Left
+        2 => Right
+        3 => Up
+        4 => Down
+        5 => Space
+        6 => Enter
+        7 => Escape
+        8 => Tab
+        9 => Shift
+        10 => Control
+        11 => Alt
+        12 => MouseLeft
+        13 => MouseRight
+        // One unit of UTF-16: half of a pair is no character
+        n => Letter(if n >= 0xD800 && n < 0xE000 { '?' } else { mem.char_of(u32.wrapping(n)) })
+    }
+}
+
+impl Window {
+    /// Waits until the screen takes the next picture and tells what happened meanwhile. None: the window was closed.
+    pub fn next_frame(mut self) -> Input? uses term {
+        mut w: [int; 256] = [0; 256]
+        if !sys.window_next(self.raw.handle, mut w) { return None }
+        let float = |bits: int| f32(f64.from_bits(u64.wrapping(bits)))
+        mut down = Set<Key>()
+        mut pressed = Set<Key>()
+        for i in 0..w[6].clamp(0, 136) { down.insert(key(w[9 + i])) }
+        for i in 0..w[7].clamp(0, 64) { pressed.insert(key(w[(9 + w[6].clamp(0, 136) + i).min(255)])) }
+        Some(Input(dt: f32(f64(w[0]) / 1e9), width: w[1], height: w[2], down: down, pressed: pressed,
+            mouse: Vec2(float(w[3]), float(w[4])), wheel: float(w[5]), text: if w[8] == 0 { "" } else { sys.window_text(self.raw.handle) }))
+    }
+
+    /// Shows a picture until the next one. Nothing happens when the window is closed. The picture is read where it lies, without a copy.
+    pub fn present(mut self, img: Image<Rgba8>) uses term {
+        if img.width() == 0 || img.height() == 0 { return }
+        sys.window_present(self.raw.handle, img.flatten(), img.width(), img.height())
+    }
+}

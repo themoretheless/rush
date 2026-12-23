@@ -1,0 +1,28 @@
+error[E0308]: expected `List<String>`, found `List<str>`
+  --> ../cases/never_dropped.rush:6:12 in texts
+6 |     return all
+               ^^^
+  wanted `List<String>`, found `List<str>`
+  3:15 the function returns `List<String>`
+  try F1: mut all: List<String> = [""]
+-- after 1 rounds
+//! -f
+const H = 4
+fn texts() -> List<String> {
+    mut all = [""]
+    all.push("b")
+    return all
+}
+fn main() {
+    let xs = [1, 2, -3]
+    print(xs.filter(|x| x > 0).count())
+    print(xs.find(|x| x > 1))
+    print(xs.map(|x| x * 2).sum())
+    print(xs.max_by_key(|x| -x))
+    print(xs.filter(|x| x > 0).last())
+    let ys = [0.0; 2 * H]
+    for i in 0..2 * H { print(i) }
+    print(1 << (H + 1))
+    print(ys.len() + texts().len())
+}
+fn f(xs: [int]) requires forall i in 0..xs.len(), j in 0..xs.len(): xs[i] == xs[j] { print(xs.len()) }

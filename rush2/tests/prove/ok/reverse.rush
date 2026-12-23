@@ -1,0 +1,50 @@
+//! Turning a run around, by two cursors and by one counter
+
+prove fn reverse(mut xs: [int])
+    ensures forall i in 0..xs.len(): xs[i] == old(xs)[xs.len() - 1 - i]
+{
+    mut i = 0
+    mut j = xs.len()
+    while i < j
+        invariant i + j == xs.len()
+        invariant forall k in 0..i: xs[k] == old(xs)[xs.len() - 1 - k]
+        invariant forall k in j..xs.len(): xs[k] == old(xs)[xs.len() - 1 - k]
+        invariant forall k in i..j: xs[k] == old(xs)[k]
+    {
+        j -= 1
+        if i < j { xs.swap(i, j) }
+        i += 1
+    }
+}
+
+fn reverse_plain(mut xs: [int]) {
+    mut i = 0
+    mut j = xs.len() - 1
+    while i < j {
+        let t = xs[i]
+        xs[i] = xs[j]
+        xs[j] = t
+        i += 1
+        j -= 1
+    }
+}
+
+fn reverse_counted(mut xs: [int]) {
+    let n = xs.len()
+    for i in 0..n / 2 {
+        let t = xs[i]
+        xs[i] = xs[n - 1 - i]
+        xs[n - 1 - i] = t
+    }
+}
+
+fn is_palindrome(s: [u8]) -> bool {
+    mut i = 0
+    mut j = s.len()
+    while i < j {
+        j -= 1
+        if s[i] != s[j] { return false }
+        i += 1
+    }
+    true
+}

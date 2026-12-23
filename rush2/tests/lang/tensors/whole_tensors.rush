@@ -1,0 +1,9 @@
+//! spec: 6.4 operators on whole tensors work by element, a number goes with every shape
+//! expect:
+//! | 10.5 21.0 31.5 42.0
+fn main() {
+    let a: Tensor<f32, [2, 2]> = Tensor.from([[1, 2], [3, 4]])
+    let b: Tensor<f32, [2, 2]> = Tensor.from([[10, 20], [30, 40]])
+    let c = a * 0.5 + b
+    print(f"{c[0, 0]} {c[0, 1]} {c[1, 0]} {c[1, 1]}")
+}

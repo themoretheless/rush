@@ -1,0 +1,720 @@
+struct User
+  field name
+    type: type
+      name string
+  field age
+    type: type
+      name number
+trait Named
+  fn name
+    result: type
+      name string
+struct Counter
+  field n
+    type: type
+      name int
+    default: int 0
+fn add
+  param a
+    type: type
+      name int
+  param b
+    type: type
+      name int
+  result: type
+    name int
+  body: block
+    return
+      binary +
+        name a
+        name b
+fn mul
+  param x
+    type: type
+      name int
+  param y
+    type: type
+      name int
+  result: type
+    name int
+  body: block
+    return
+      binary *
+        name x
+        name y
+fn half
+  param x
+    type: type
+      name int
+  result: type
+    name int
+  body: block
+    value: binary /
+      name x
+      int 2
+static int
+fn first
+  param xs
+    type: type
+      name List
+      arg: type
+        name int
+  param d
+    type: type
+      name Dict
+      arg: type
+        name str
+      arg: type
+        name int
+  result: type
+    name Optional
+    arg: type
+      name int
+  body: block
+    return
+      call
+        field first
+          name xs
+fn tail
+  param xs
+    type: [T]
+      type
+        name int
+  param y
+    type: T?
+      type
+        name str
+  result: [T]
+    type
+      name int
+  body: block
+    value: index
+      name xs
+      at: range
+        from: int 1
+struct Empty
+enum Color
+  variant Red
+  variant Green
+fn main
+  body: block
+    let
+      bind total
+      value: int 5
+    let
+      bind i mut
+      type: type
+        name int
+      value: int 3
+    let
+      bind k mut
+      type: type
+        name int
+      value: int 4
+    let
+      bind y
+      type: type
+        name double
+      value: float 4004000000000000
+    let
+      bind zs
+      type: type
+        name List
+        arg: type
+          name int
+      value: array
+        int 1
+        int 2
+    let
+      bind count mut
+      value: int 0
+    let
+      bind name
+      type: type
+        name str
+      value: str "x"
+    let
+      tuple
+        bind a
+        bind b
+      value: tuple
+        int 1
+        int 2
+    assign
+      tuple
+        name a
+        name b
+      value: tuple
+        name b
+        name a
+    let
+      run
+        front: bind p
+        front: bind q
+      value: call
+        name pair
+    do
+      if
+        binary >
+          name total
+          int 3
+        then: block
+          return
+    do
+      if
+        binary &&
+          binary >
+            name i
+            int 2
+          binary <
+            name k
+            int 3
+        then: block
+          assign +
+            name i
+            value: int 1
+        else: if
+          binary ==
+            name k
+            int 2
+          then: block
+            assign -
+              name k
+              value: int 1
+          else: if
+            unary !
+              call
+                field contains
+                  name zs
+                arg: arg
+                  name i
+            then: block
+    let
+      bind r
+      value: if
+        binary >
+          name total
+          int 3
+        then: block
+          value: str "a"
+        else: block
+          value: if
+            binary ==
+              name i
+              int 2
+            then: block
+              value: str "b"
+            else: block
+              value: str "c"
+    let
+      bind t
+      value: if
+        binary &&
+          binary >
+            name i
+            int 2
+          binary <
+            name k
+            int 3
+        then: block
+          value: str "x"
+        else: block
+          value: str "y"
+    let
+      bind u
+      value: binary ??
+        name i
+        int 3
+    let
+      bind sq
+      value: call
+        field collect
+          call
+            field map
+              call
+                field filter
+                  name zs
+                arg: arg
+                  closure
+                    par: cpar
+                      bind x
+                    do: binary >
+                      name x
+                      int 1
+            arg: arg
+              closure
+                par: cpar
+                  bind x
+                do: binary *
+                  name x
+                  name x
+    let
+      bind s
+      value: call
+        name sum
+        arg: arg
+          call
+            field map
+              name zs
+            arg: arg
+              closure
+                par: cpar
+                  bind x
+                do: binary *
+                  name x
+                  name x
+    for
+      bind j
+      in: range
+        from: int 0
+        to: name total
+      do: block
+        assign +
+          name count
+          value: name j
+    for
+      bind j
+      in: call
+        field step_by
+          call
+            field rev
+              range incl
+                from: int 0
+                to: int 10
+        arg: arg
+          int 2
+      do: block
+        assign +
+          name count
+          value: name j
+    do
+      error
+    for
+      bind x
+      in: name zs
+      do: block
+        value: call
+          name print
+          arg: arg
+            ftext
+              value
+                name x
+              str " "
+              value
+                name i
+    for
+      bind x
+      in: name zs
+      do: block
+        value: call
+          name print
+          arg: arg
+            ftext
+              str "a"
+              str ", "
+              value
+                name x
+    for
+      tuple
+        bind i
+        bind x
+      in: name zs
+      do: block
+    for
+      tuple
+        bind i
+        bind x
+      in: name zs
+      do: block
+        assign +
+          name count
+          value: int 1
+    while
+      binary <
+        name count
+        int 3
+      do: block
+        assign +
+          name count
+          value: int 1
+    do
+      loop
+        do: block
+          break
+    let
+      bind f1
+      value: closure
+        par: cpar
+          bind x
+        do: binary +
+          name x
+          int 1
+    let
+      bind f2
+      value: closure
+        par: cpar
+          bind a
+        par: cpar
+          bind b
+        do: block
+          return
+            binary +
+              name a
+              name b
+    let
+      bind f3
+      value: closure
+        par: cpar
+          bind x
+        par: cpar
+          bind y
+          type: type
+            name x
+        do: binary *
+          name x
+          name y
+    let
+      bind f4
+      value: closure
+        par: cpar
+          bind x
+          type: type
+            name int
+        result: type
+          name int
+        do: block
+          return
+            name x
+    let
+      bind f5
+      value: closure
+        do: int 5
+    let
+      bind c
+      value: binary +
+        binary +
+          index
+            name zs
+            at: range
+              from: fromend
+                int 1
+          index
+            name zs
+            at: range
+              to: fromend
+                int 1
+        index
+          name zs
+          at: range
+            from: name a
+            to: name b
+    do
+      call
+        name print
+        arg: arg
+          ftext
+            str "hi"
+            str " "
+            value
+              name name
+    let
+      bind w
+      value: call
+        name Point
+        arg: arg
+          int 1
+        arg: arg
+          int 2
+    let
+      bind d
+      value: binary +
+        binary +
+          call
+            field from_secs
+              name Duration
+            arg: arg
+              int 5
+          call
+            field from_millis
+              name Duration
+            arg: arg
+              int 100
+        call
+          field from_secs
+            name Duration
+          arg: arg
+            binary *
+              int 2
+              int 3600
+    let
+      bind e
+      value: binary +
+        call
+          field pow
+            name x
+          arg: arg
+            int 2
+        unary -
+          call
+            field pow
+              name y
+            arg: arg
+              int 2
+    let
+      bind g
+      value: binary +
+        call
+          field matmul
+            name z
+          arg: arg
+            name v
+        int 1
+    let
+      bind o
+      value: unary !
+        is
+          name x
+          pat: const
+            none
+    assert
+      binary ||
+        unary !
+          binary >
+            name a
+            int 1
+        binary ||
+          binary >
+            name b
+            int 1
+          name c
+    assign
+      call
+        field entry
+          name m
+        arg: arg
+          str "a"
+        arg: arg
+          int 0
+      value: int 3
+    let
+      bind h
+      value: block
+        value: name old
+    let
+      bind l
+      value: range
+        from: int 0
+        to: int 5
+    do
+      match
+        name k
+        arm
+          const
+            int 1
+          do: call
+            name print
+            arg: arg
+              str "one"
+        arm
+          const
+            int 2
+          do: call
+            name print
+            arg: arg
+              str "two"
+        arm
+          const
+            none
+          do: int 3
+        arm
+          any
+          do: int 4
+    do
+      loop
+        do: block
+          assign +
+            name i
+            value: int 1
+          do
+            if
+              unary !
+                binary <
+                  name i
+                  int 10
+              then: block
+                break
+    assign
+      index
+        name arr
+        at: name i
+      value: int 5
+    return
+      call
+        name Err
+        arg: arg
+          str "bad"
+fn cell
+  flags script
+  body: block
+    do
+      match
+        name x
+    do
+      if
+        binary >
+          name x
+          int 1
+        then: block
+          value: error
+    value: error
+---- messages
+error[E0111]: `=` is missing behind the name of the constant, found `three`
+  --> foreign_mixed.rush:11:19
+11 | public static int three() { return 3; }
+                       ^^^^^
+  try F1: public static int = three() { return 3; }
+error[E0138]: a `for` runs through values; a loop that changes its counter or its limit is a `while`
+  --> foreign_mixed.rush:38:5 in main
+38 |     for (let j = 0; j < n; j++) { j += 1 }
+         ^^^^^^^^^^^^^^^^^^^^^^^^^^
+  `for i in 0..n {` counts up, `for i in (0..n).rev() {` down, `for i in (0..n).step_by(2) {` in steps; `mut i = 0`, then `while i < n { … i += 1 }` leaves everything open
+  try F2: while j < n { j += 1 }
+error[E0144]: `...xs` does not exist here: lists are joined with `a + b`, a map takes others with `m.extend(other)`, a changed structure is `S(..old, a: 1)`
+  --> foreign_mixed.rush:59:15 in main
+59 |     let h = { ...old, a: 1 }
+                   ^^^
+  try F3: let h = { old, a: 1 }
+error[E0115]: the statement should end before `,`
+  --> foreign_mixed.rush:59:21 in main
+59 |     let h = { ...old, a: 1 }
+                         ^
+  59:15 it begins here
+  try F4: let h = { ...old }
+error[E0135]: `++` and `--` are statements of their own here: `x += 1` has no value
+  --> foreign_mixed.rush:68:9 in main
+68 |     arr[i++] = 5
+             ^^^
+  try F5:
+       arr[i] = 5
+       i += 1
+error[E0137]: `switch` is `match` here: every case is `value => what to do`, `_` stands for the others, and no case runs into the next one
+  --> foreign_mixed.rush:71:1
+71 | switch (x) { case 1: break; }
+     ^^^^^^
+  a `break` inside of it would leave the loop around
+  try F6: match x { case 1: break; }
+error[E0125]: statements stand inside of `main` when the program has one
+  --> foreign_mixed.rush:71:1
+71 | switch (x) { case 1: break; }
+     ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  18:1 `main` is declared here; values for the whole program are constants: `const NAME = value`
+  try F7:
+           switch (x) { case 1: break; }
+       }
+error[E0133]: a body stands in braces: `if x > 1 {`, and `}` below its last line
+  --> foreign_mixed.rush:72:9
+72 | if x > 1:
+             ^
+  indentation alone does not end a body
+  try F8: if x > 1 {
+error[E0142]: there is no `try`/`catch`: a call that can fail gives a result, and `match` or `??` says what happens then
+  --> foreign_mixed.rush:74:1
+74 | try { f() } catch (e) { g() }
+     ^^^
+  `match f() { Ok(x) => use(x), Err(e) => print(e) }`; `f()?` hands the error to the caller; `attempt { … }` keeps a fault inside of its block
+  try F9: let r = attempt { f() } catch (e) { g() }
+note[N527]: nothing is imported: the library and the other files of the program are known by their names (foreign_mixed.rush:2:1)
+note[N525]: fields stand in a `struct`, functions in a `trait` (foreign_mixed.rush:3:1, 4:1)
+note[N524]: a function begins with `fn` (foreign_mixed.rush:4:19, 8:8, 9:1, 10:1, 12:1)
+note[N524]: the type of the result stands behind `->` (foreign_mixed.rush:4:25, 8:36, 9:24, 10:17)
+note[N525]: there are no classes: a `struct` has fields, `impl` gives it functions (foreign_mixed.rush:5:1)
+note[N524]: only `pub` stands in front of declarations: everything else is private to its file (foreign_mixed.rush:6:5)
+note[N503]: the end of a line ends a statement: `;` is not needed there (foreign_mixed.rush:6:23)
+note[N524]: what other files may use is marked with `pub` (foreign_mixed.rush:8:1, 11:1)
+note[N524]: the type stands behind the name: `x: int` (foreign_mixed.rush:9:10, 9:17)
+note[N524]: the body of a function stands in braces: `fn f(x: int) -> int { x + 1 }` (foreign_mixed.rush:10:23)
+and 77 more notes
+---- repaired
+// typescript, python, go, swift, c++
+
+struct User { name: string; age: number }
+trait Named { fn name() -> string }
+struct Counter {
+    n: int = 0
+}
+pub fn add(a: int, b: int) -> int { return a + b }
+fn mul(x: int, y: int) -> int { return x * y }
+fn half(x: int) -> int { x / 2 }
+pub static int three() { return 3; }
+fn first(xs: List<int>, d: Dict<str, int>) -> int? { return xs.first() }
+fn tail(xs: [int], y: str?) -> [int] { xs[1..] }
+
+struct Empty { }
+enum Color { Red, Green }
+
+fn main() {
+    let total = 5
+    mut i: int = 3
+    mut k: int = 4
+    let y: double = 2.5
+    let zs: List<int> = [1, 2]
+    mut count = 0
+    let name: str = "x"
+    let (a, b) = (1, 2)
+    (a, b) = (b, a)
+    let [p, q] = pair()
+    if total > 3 { return }
+    if i > 2 && k < 3 { i += 1 } else if k == 2 { k -= 1 } else if !zs.contains(i) { }
+    let r = if total > 3 { "a" } else { if i == 2 { "b" } else { "c" } }
+    let t = if i > 2 && k < 3 { "x" } else { "y" }
+    let u = i ?? 3
+    let sq = zs.filter(|x| x > 1).map(|x| x * x).collect()
+    let s = sum(zs.map(|x| x * x))
+    for j in 0..total { count += j }
+    for j in (0..=10).rev().step_by(2) { count += j }
+    for (let j = 0; j < n; j++) { j += 1 }
+    for x in zs { print(f"{x} {i}") }
+    for x in zs { print(f"a, {x}") }
+    for i, x in zs { }
+    for i, x in zs { count += 1 }
+    while count < 3 { count += 1 }
+    loop { break }
+    let f1 = |x| x + 1
+    let f2 = |a, b| { return a + b }
+    let f3 = |x, y| x * y
+    let f4 = |x: int| -> int { return x }
+    let f5 = || 5
+    let c = zs[^1..] + zs[..^1] + zs[a..b]
+    print(f"hi {name}")
+    let w = Point(1, 2)
+    let d = Duration.from_secs(5) + Duration.from_millis(100) + Duration.from_secs(2 * 3600)
+    let e = x.pow(2) + -y.pow(2)
+    let g = z.matmul(v) + 1
+    let o = !(x is None)
+    assert !(a > 1) || b > 1 || c
+    m.entry("a", 0) = 3
+    let h = { ...old, a: 1 }
+    let l = 0..5
+    match k {
+        1 => print("one")
+        2 => print("two")
+        None => 3
+        _ => 4
+    }
+    loop { i += 1; if !(i < 10) { break } }
+    arr[i++] = 5
+    return Err("bad")
+}
+switch (x) { case 1: break; }
+if x > 1:
+    print(x)
+try { f() } catch (e) { g() }
+11:16 E0111 `=` is missing behind the name of the constant, found `three`
+38:5 E0138 a `for` runs through values; a loop that changes its counter or its limit is a `while`
+59:15 E0144 `...xs` does not exist here: lists are joined with `a + b`, a map takes others with `m.extend(other)`, a changed structure is `S(..old, a: 1)`
+59:21 E0115 the statement should end before `,`
+68:9 E0135 `++` and `--` are statements of their own here: `x += 1` has no value
+71:1 E0137 `switch` is `match` here: every case is `value => what to do`, `_` stands for the others, and no case runs into the next one
+72:9 E0133 a body stands in braces: `if x > 1 {`, and `}` below its last line
+74:1 E0142 there is no `try`/`catch`: a call that can fail gives a result, and `match` or `??` says what happens then
+71:1 E0125 statements stand inside of `main` when the program has one

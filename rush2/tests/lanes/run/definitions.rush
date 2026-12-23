@@ -1,0 +1,10 @@
+// Definitions in index notation as plain loops: ranges that are written and from shapes, a transposed source, a product, reductions
+fn main() {
+    let a[i in 0..3, k in 0..4] = i * 10 + k
+    let t[i, j] = a[j, i]
+    let b[k in 0..4, j in 0..2] = k - j
+    let c[i, j] = sum[k](a[i, k] * b[k, j])
+    print(a[2, 3]); print(t[3, 2]); print(c[2, 1]); print(c.shape[1])
+    let s[i] = max[j](a[i, j]) - min[j](a[i, j])
+    print(s[2])
+}

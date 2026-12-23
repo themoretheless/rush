@@ -1,0 +1,9 @@
+//! spec: 2.4 two implementations for the same pair are an error that shows both places
+//! error: E0 at 6:1
+trait Name { fn name(self) -> str }
+struct A {}
+impl Name for A { fn name(self) -> str { "one" } }
+impl Name for A { fn name(self) -> str { "two" } }
+fn main() {
+    print(A().name())
+}

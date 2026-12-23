@@ -1,0 +1,65 @@
+# Sums of the compiler that leave 64 bits on purpose. An ordinary sum of Rush 2 stops the program there, so tools/self.py writes the
+# wrapping one, + becomes +% and so on:   file | fn NAME...                 in the whole function
+#                                         file | in NAME                    between the parentheses of the calls of this function
+#                                         file | text | what it becomes     where the text stands, once;  all text  everywhere
+# Each place was looked at. They are found by a build of the compiler that names them (-DR_TELL in tools/sub2c.py) at work on all tests;
+# a place that is not in this list is a mistake that Rush 1 has hidden.
+
+# unsigned numbers of 64 bits, masks (1 << 63) - 1, halves of products
+base.r | fn pop64 ctz64
+a64enc.r | fn lsr64 log2_of
+a64int.r | fn magic_s magic_u magic_u63 udiv
+opt_fold.r | fn is_pow2 low_mask popcnt64 smulh64 udiv64 umulh64
+interp.r | fn vm_lsr vm_udiv vm_umulh vm_smulh vm_popcnt vm_ctz
+a64enc.r | != (1 << n) - 1 { return | != (1 << n) -% 1 { return
+a64live.r | left & (left - 1) | left & (left -% 1)
+a64frm.r | left = left & (left - 1) | left = left & (left -% 1)
+a64int.r | if (run & (run + 1)) != 0 || low | if (run & (run +% 1)) != 0 || low
+a64int.r | let solid = k != 0 && (run & (run + 1)) == 0 | let solid = k != 0 && (run & (run +% 1)) == 0
+loop_facts.r | (1 << (bits - s)) - 1) | (1 << (bits - s)) -% 1)
+interp.r | ((1 << (64 - n)) - 1) } | ((1 << (64 - n)) -% 1) }
+
+# questions whether a sum wraps
+loop_facts.r | fn lp_add_wraps lp_sub_wraps lp_mul_wraps
+opt_facts.r | fn sum_wraps diff_wraps mul_wraps64
+
+# what a program computes when it asks for wrapping sums, in advance or in the interpreter
+opt_fold.r | fn fold_bin fold_fits fold_un
+interp.r | fn vm_divide vm_int2 vm_fits
+interp.r | r[d] = a * b | r[d] = a *% b
+opt_fold.r | a - udiv64(a, b) * b | a -% udiv64(a, b) *% b
+opt_gvn.r | o.gv.rest + m.ins.x[v] * times | o.gv.rest +% m.ins.x[v] *% times
+opt_simp.r | in mk_const
+loops.r | fn lp_folded
+opt_mem.r | byte * 72340172838076673 | byte *% 72340172838076673
+
+# a constant beside the least or greatest one: the caller has excluded the case, or the bits are those of an unsigned number
+opt_simp.r | if rem && c < 0 && 0 - c > 0 && norm(ty, 0 - c) > 0 | if rem && c < 0 && 0 -% c > 0 && norm(ty, 0 -% c) > 0
+a64sel.r | fn cmp_fits
+a64sel.r | if low { k - 1 } else { k + 1 } | if low { k -% 1 } else { k +% 1 }
+a64int.r | all 0 - k | 0 -% k
+a64sel.r | all 0 - k | 0 -% k
+a64int.r | ((1 << width) - 1) << to | ((1 << width) -% 1) << to
+a64emit.r | fn out_compare
+a64emit.r | let range = high - low | let range = high -% low
+
+# hashes
+a64sel.r | fn const_hash
+opt_gvn.r | fn mix
+opt_gvn.r | h = h + mix(o.gv.term[i], o.gv.times[i]) | h = h +% mix(o.gv.term[i], o.gv.times[i])
+
+# the digits of a number beyond 64 bits: `over` and too_long say so
+lex.r | v = v * base + g | v = v *% base +% g
+a64ra.r | (y ^ (y >> 31)) + c.ra.g.zero.d[i] | (y ^ (y >> 31)) +% c.ra.g.zero.d[i]
+a64int.r | all 0 - imm | 0 -% imm
+a64int.r | all 0 - o | 0 -% o
+a64sel.r | all 0 - x | 0 -% x
+a64sel.r | all 0 - imm | 0 -% imm
+a64fun.r | all 0 - k | 0 -% k
+a64mem.r | all 0 - k | 0 -% k
+a64pre.r | fn lin_leaf lin_add lin_times
+a64pre.r | k * p.gr.coef.d[g] | k *% p.gr.coef.d[g]
+a64pre.r | all 0 - k | 0 -% k
+a64int.r | k == o + 1 | k == o +% 1
+a64int.r | k == (0 - 1) - o | k == (0 - 1) -% o
+a64emit.r | addi_fits(0 - low) | addi_fits(0 -% low)

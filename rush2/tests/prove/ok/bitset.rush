@@ -1,0 +1,54 @@
+//! Sets of small numbers, 64 in a word
+
+struct Bits {
+    words: List<u64>
+    n: int
+    invariant n >= 0 && words.len() == (n + 63) / 64
+}
+
+impl Bits {
+    fn get(self, i: int) -> bool
+        requires 0 <= i < self.n
+    {
+        self.words[i / 64] >> (i % 64) & 1 == 1
+    }
+
+    fn set(mut self, i: int)
+        requires 0 <= i < self.n
+    {
+        self.words[i / 64] |= u64(1) << (i % 64)
+    }
+
+    fn clear(mut self, i: int)
+        requires 0 <= i < self.n
+    {
+        let w = i >> 6
+        self.words[w] &= ~(u64(1) << (i & 63))
+    }
+
+    fn count(self) -> int {
+        mut n = 0
+        for w in self.words { n += w.count_ones() }
+        n
+    }
+}
+
+fn primes(n: int) -> List<bool>
+    requires 2 <= n <= 1_000_000_000
+{
+    mut prime = [true; n]
+    prime[0] = false
+    prime[1] = false
+    mut p = 2
+    while p * p < n {
+        if prime[p] {
+            mut k = p * p
+            while k < n {
+                prime[k] = false
+                k += p
+            }
+        }
+        p += 1
+    }
+    prime
+}

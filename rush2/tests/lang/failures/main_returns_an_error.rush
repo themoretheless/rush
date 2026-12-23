@@ -1,0 +1,10 @@
+//! spec: 4.1 status 1 when main returns an error, which is printed to standard error
+//! expect:
+//! | start
+//! status: 1
+//! stderr: no input
+fn main() ! Error {
+    print("start")
+    if [1].len() == 1 { return Err("no input") }
+    print("not reached")
+}

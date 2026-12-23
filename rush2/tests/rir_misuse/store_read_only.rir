@@ -1,0 +1,8 @@
+; misuse: writing 8 bytes at offset 0 of data @a with 24 bytes, which is read only
+data @a align 8 x"000000000000000000000000000000000000000000000000"
+func @main() -> (i64) {
+b0:
+  %1 = addr.i64 @a
+  store.i64 1, %1[0]
+  ret 0
+}

@@ -1,0 +1,18 @@
+//! spec: 2.5 collect gives a List, or the container the context asks for
+//! expect:
+//! | 2
+//! | 1 2
+//! | xy
+//! | [1, 2]
+fn keys(m: Map<str, int>) -> int { m.len() }
+fn main() {
+    let words = ["b", "a", "b"]
+    let set: Set<str> = words.collect()
+    print(set.len())
+    let m: Map<str, int> = words.map(|w| (w, w.len())).take(2).collect()
+    print(f"{m["a"]} {m.len()}")
+    let s: String = ['x', 'y'].collect()
+    print(s)
+    let sorted: SortedMap<int, str> = [(2, "two"), (1, "one")].collect()
+    print(sorted.keys().collect())
+}

@@ -1,0 +1,12 @@
+//! spec: 1.4 async fn, await x, x.await -> fn, x
+//! expect:
+//! | 2
+//! | 3
+//! fixed: 8: fn work(n: int) -> int { n + 1 }
+//! fixed: 10:     print(work(1))
+//! fixed: 11:     print(work(2))
+async fn work(n: int) -> int { n + 1 }
+fn main() {
+    print(await work(1))
+    print(work(2).await)
+}

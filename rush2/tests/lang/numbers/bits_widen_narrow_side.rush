@@ -1,0 +1,22 @@
+//! spec: 2.1 rule 3: the narrower side is widened first when that loses nothing
+//! expect:
+//! | 65520
+//! | 15
+//! | 0
+//! | 18446744073709551600
+//! | 240 -241
+//! | 255
+fn main() {
+    let a: u8 = 0xf0
+    let b: u16 = 0xff00
+    print(a | b)
+    print(~(a | b))
+    print(a & b)
+    let c: u64 = 0xffff_ffff_ffff_ff00
+    print(c | a)
+    let n: int = -1
+    print(f"{n & a} {a ^ n}")
+    let d: i8 = -1
+    let e: i32 = 255
+    print(d & e)
+}

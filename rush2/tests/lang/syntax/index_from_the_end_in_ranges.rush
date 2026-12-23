@@ -1,0 +1,20 @@
+//! spec: 1.2 bound = '^'? expr: both ends of a range may count from the end
+//! expect:
+//! | [40, 50]
+//! | [10, 20, 30, 40]
+//! | [20, 30, 40]
+//! | [30, 40]
+//! | 40
+//! | def
+//! | bcd
+fn main() {
+    let xs = [10, 20, 30, 40, 50]
+    let k = 2
+    print(xs[^2..])
+    print(xs[..^1])
+    print(xs[1..^1])
+    print(xs[^3..^1])
+    print(xs[^k])
+    print("abcdef"[^3..])
+    print("abcdef"[1..^2])
+}

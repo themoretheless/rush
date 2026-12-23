@@ -1,0 +1,22 @@
+//! spec: 6.1, 2.1 rule 5: only a product written in the added term goes in with one rounding
+//! expect:
+//! | false
+//! | true
+//! | true
+fn main() {
+    let a = 1.0 + 1.0 / 1073741824.0            // a * a is 1 + 2^-29 + 2^-60
+    let c = a * a
+    let xs = [a; 1]
+    mut s = -c
+    for x in xs { s += x * x }
+    print(s == 0.0)
+    mut t = -c
+    for x in xs {
+        let p = x * x
+        t += p
+    }
+    print(t == 0.0)
+    mut u = -c
+    for p in xs.map(|x| x * x) { u += p }
+    print(u == 0.0)
+}

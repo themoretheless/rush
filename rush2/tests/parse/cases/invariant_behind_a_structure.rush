@@ -1,0 +1,18 @@
+//! spec: 1.4 invariant lines behind the closing brace of a structure stand between its braces, fields without self
+//! expect:
+//! | 3
+struct Ring {
+    head: int
+    size: int
+}
+invariant 0 <= self.head
+invariant self.head < self.size
+
+struct Two { a: int, b: int }
+invariant a <= b
+
+fn main() {
+    let r = Ring(head: 1, size: 3)
+    let t = Two(a: 1, b: 2)
+    print(r.head + t.b)
+}

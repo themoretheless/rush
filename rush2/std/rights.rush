@@ -1,0 +1,644 @@
+//! Rights as texts, and the comparison that decides whether one covers what a program wants to open (spec 5.1).
+//! Made from compiler/rights.r by tools/rights_rush.py: change it there. The server uses that one for cells and tests,
+//! the library this one for programs that a person started.
+
+/// The same n bytes?
+@cold fn same_run(a: [u8], p: int, b: [u8], q: int, n: int) -> bool {
+    n >= 0 && n <= a.len() - p && n <= b.len() - q && a[p..p + n] == b[q..q + n]
+}
+
+/// Appends bytes so that a person sees what is there: signs that turn the text around or cannot be seen as \u{...}
+@cold fn put_plain(mut o: List<u8>, d: [u8]) {
+    for c in (str.from_utf8(d) ?? "?").chars() {
+        let u = int(c)
+        if u < 32 && u != 9 && u != 10 || 127 <= u < 160 || 0x200e <= u <= 0x200f || 0x2028 <= u <= 0x202e || 0x2060 <= u <= 0x206f || u == 0xfeff || 0xe0000 <= u < 0xe1000 {
+            o.extend(f"\\u{{{u:x}}}".bytes())
+        } else { o.extend(f"{c}".bytes()) }
+    }
+}
+
+// Normal form: fs.read:/folder/  fs.read:/file  fs.write:...  net:host:port  net:host:port:local  listen:address:port  proc:/program  env:NAME
+// mcp:server.tool  edit  deps. Paths are absolute, without "." "..", double slashes; a folder ends with a slash.
+// A right without the part behind the colon covers everything of its kind; only a person can give it.
+
+// home, root (the project; empty = none), conf (the folder of rights.toml): real paths without a slash at the end
+struct Places { home: List<u8>, root: List<u8>, conf: List<u8> }
+
+@cold fn K_READ() -> int { return 1 }
+@cold fn K_WRITE() -> int { return 2 }
+@cold fn K_NET() -> int { return 3 }
+@cold fn K_LISTEN() -> int { return 4 }
+@cold fn K_PROC() -> int { return 5 }
+@cold fn K_ENV() -> int { return 6 }
+@cold fn K_MCP() -> int { return 7 }
+@cold fn K_EDIT() -> int { return 8 }
+@cold fn K_DEPS() -> int { return 9 }
+
+@cold fn right_word(k: int) -> str {
+    if k == 1 { return "fs.read" }
+    if k == 2 { return "fs.write" }
+    if k == 3 { return "net" }
+    if k == 4 { return "listen" }
+    if k == 5 { return "proc" }
+    if k == 6 { return "env" }
+    if k == 7 { return "mcp" }
+    if k == 8 { return "edit" }
+    if k == 9 { return "deps" }
+    return ""
+}
+
+// The bytes from `at` begin with s
+@cold fn run_is(d: [u8], at: int, last: int, s: str) -> bool {
+    let n = s.len()
+    if at + n > last { return false }
+    for i in 0..n {
+        if d[at + i] != s.byte_at(i) { return false }
+    }
+    return true
+}
+
+// Kind of a right, 0 = none of ours. mcp.NAME is accepted for mcp:NAME, because that is how source writes it
+@cold fn right_kind(d: [u8], at: int, last: int) -> int {
+    for k in 1..10 {
+        let w = right_word(k)
+        if run_is(d, at, last, w) {
+            let e = at + w.len()
+            if e == last { return k }
+            if d[e] == 58 || (k == 7 && d[e] == 46) { return k }
+        }
+    }
+    return 0
+}
+
+@cold fn low(c: int) -> int { if c >= 65 && c <= 90 { return c + 32 } ; return c }
+@cold fn is_num(c: int) -> bool { return c >= 48 && c <= 57 }
+@cold fn word_sign(c: int) -> bool {
+    if c >= 97 && c <= 122 { return true }
+    if c >= 65 && c <= 90 { return true }
+    return is_num(c) || c == 95
+}
+
+// ---- paths --------------------------------------------------------------------------------------------
+// The absolute form of a path as a program writes it: relative to the project, absolute, or ~/...
+@cold fn path_full(p: Places, d: [u8], at: int, last: int, mut o: List<u8>, mut e: List<u8>) -> bool {
+    if at >= last { e.extend("the path is empty".bytes()) ; return false }
+    if last - at > 1000 { e.extend("the path is too long".bytes()) ; return false }
+    for i in at..last {
+        if d[i] < 32 || d[i] == 127 { e.extend("the path contains a control character".bytes()) ; return false }
+    }
+    let base = o.len()
+    mut i = at
+    if d[at] == 126 {
+        if at + 1 < last && d[at + 1] != 47 { e.extend("write ~/ for the home folder; other users are not known".bytes()) ; return false }
+        o.extend(p.home)
+        i = at + 1
+    } else {
+        if d[at] != 47 {
+            if p.root.len() == 0 { e.extend("there is no project folder here: write an absolute path".bytes()) ; return false }
+            o.extend(p.root)
+        }
+    }
+    mut folder = false
+    while i < last {
+        while i < last && d[i] == 47 { i += 1 ; folder = true }
+        if i == last { break }
+        mut k = i
+        while k < last && d[k] != 47 { k += 1 }
+        folder = false
+        if k - i == 1 && d[i] == 46 {
+            folder = true
+        } else {
+            if k - i == 2 && d[i] == 46 && d[i + 1] == 46 { e.extend("`..` is not allowed: write the path from the project folder, or an absolute one".bytes()) ; return false }
+            if k - i > 255 { e.extend("a name in the path is too long".bytes()) ; return false }
+            o.push(47)
+            o.extend(d[i..k])
+        }
+        i = k
+    }
+    if folder || o.len() == base { o.push(47) }
+    path_first_name(mut o, base)
+    return true
+}
+
+// The disk with the data of the user has a second name: /System/Volumes/Data/Users is /Users. Files are reported under the first one
+@cold fn path_first_name(mut o: List<u8>, base: int) {
+    while o.len() - base >= 20 {
+        mut t = List<u8>.with_capacity(20)
+        path_fold(o, base, base + 20, mut t)
+        if t.len() != 20 { return }
+        if !run_is(t, 0, 20, "/system/volumes/data") { return }
+        if o.len() - base == 20 { o.truncate(base) ; o.push(47) ; return }
+        if o[base + 20] != 47 { return }
+        for i in base + 20..o.len() { o[i - 20] = o[i] }
+        o.truncate(o.len() - 20)
+    }
+}
+
+// Is the path below the folder (which ends with a slash) or equal to it?
+@cold fn path_below(folder: [u8], d: [u8], at: int, last: int) -> bool {
+    if last - at < folder.len() {
+        // the folder itself, written without the slash
+        return last - at == folder.len() - 1 && same_run(folder, 0, d, at, folder.len() - 1)
+    }
+    return same_run(folder, 0, d, at, folder.len())
+}
+
+// The sign of three bytes at d[at], 0 when there is none
+@cold fn sign_of_3(d: [u8], at: int, last: int) -> int {
+    if at + 3 > last { return 0 }
+    if d[at] < 224 || d[at] > 239 { return 0 }
+    return three_to_one(d[at], d[at + 1], d[at + 2])
+}
+@cold fn three_to_one(a: int, b: int, c: int) -> int { return ((a & 15) << 12) + ((b & 63) << 6) + (c & 63) }
+
+// A mark without width: some file systems do not see it in a name
+@cold fn no_width(u: int) -> bool { return u == 65279 || (u >= 8204 && u <= 8207) || (u >= 8234 && u <= 8238) || (u >= 8298 && u <= 8303) }
+
+// A path as file systems compare names: small letters, the long s is an s, the Kelvin sign a k, the sign fi two letters.
+// Only for the comparison with forbidden places; the folder of a right counts byte by byte
+@cold fn path_fold(d: [u8], at: int, last: int, mut o: List<u8>) {
+    mut i = at
+    while i < last {
+        let c = d[i]
+        let u = sign_of_3(d, i, last)
+        if no_width(u) { i += 3 } else {
+            if u == 8490 || u == 64257 {
+                if u == 8490 { o.push(107) } else { o.extend("fi".bytes()) }
+                i += 3
+            } else {
+                mut long = false
+                if c == 197 && i + 2 <= last { long = d[i + 1] == 191 }
+                if long { o.push(115) ; i += 2 } else { o.push(u8.wrapping(low(c))) ; i += 1 }
+            }
+        }
+    }
+}
+
+// Does a name behind `from` begin with a dot?
+@cold fn has_dot_name(d: [u8], from: int, last: int) -> bool {
+    mut start = true
+    mut i = from
+    while i < last {
+        if no_width(sign_of_3(d, i, last)) { i += 3 } else {
+            if start && d[i] == 46 { return true }
+            start = d[i] == 47
+            i += 1
+        }
+    }
+    return false
+}
+
+// Is `path` the place `folder` (with `tail` behind it), or below it? As file systems compare names
+@cold fn place_in(path: [u8], at: int, last: int, folder: [u8], tail: str) -> bool {
+    if folder.len() == 0 { return false }
+    mut a = List<u8>.with_capacity(last - at + 1)
+    mut b = List<u8>.with_capacity(folder.len() + 32)
+    path_fold(path, at, last, mut a)
+    path_fold(folder, 0, folder.len(), mut b)
+    b.extend(tail.bytes())
+    if a.len() < b.len() { return false }
+    if !same_run(a, 0, b, 0, b.len()) { return false }
+    if a.len() == b.len() { return true }
+    return a[b.len()] == 47
+}
+
+// Places that no right covers. The path is the one that the system reports. 0 = allowed; otherwise what to say (place_why)
+@cold fn place_never(p: Places, d: [u8], at: int, last: int, write: bool) -> int {
+    if place_in(d, at, last, p.conf, "") { return 1 }
+    if place_in(d, at, last, p.home, "/library") { return 2 }
+    if place_in(d, at, last, p.home, "/.config/rush") { return 1 }
+    if run_is(d, at, last, "/dev/") { return 3 }
+    if run_is(d, at, last, "/.vol/") || run_is(d, at, last, "/.nofollow/") || run_is(d, at, last, "/.resolve/") { return 6 }
+    if !write { return 0 }
+    mut t = List<u8>.with_capacity(last - at + 1)
+    path_fold(d, at, last, mut t)
+    mut k = t.len()
+    while k > 0 && t[k - 1] != 47 { k -= 1 }
+    let n = t.len() - k
+    if n >= 5 { if run_is(t, t.len() - 5, t.len(), ".rush") { return 4 } }
+    if n == 9 { if run_is(t, k, t.len(), "rush.toml") || run_is(t, k, t.len(), "rush.lock") { return 5 } }
+    return 0
+}
+
+@cold fn place_why(code: int) -> str {
+    if code == 1 { return "rights are changed only with `rush allow` in a terminal" }
+    if code == 2 { return "no right covers ~/Library" }
+    if code == 3 { return "devices cannot be opened" }
+    if code == 4 { return "source changes with the tool `edit`, not with fs.write" }
+    if code == 6 { return "this is a second name of a file: write its ordinary path" }
+    return "packages change with dev.deps; rush.toml is written by a person"
+}
+
+// ---- hosts ---------------------------------------------------------------------------------------------
+// Reads an address of four numbers, only in the usual form (no 0x7f.1, no 017.0.0.1). Appends 4 bytes; false: not one
+@cold fn ip4_read(d: [u8], at: int, last: int, mut o: List<u8>) -> bool {
+    mut i = at
+    for part in 0..4 {
+        if part > 0 {
+            if i >= last || d[i] != 46 { return false }
+            i += 1
+        }
+        let from = i
+        mut v = 0
+        while i < last && is_num(d[i]) && i - from < 4 { v = v * 10 + d[i] - 48 ; i += 1 }
+        if i == from || v > 255 || i - from > 3 || (d[from] == 48 && i - from > 1) { return false }
+        o.push(u8.wrapping(v))
+    }
+    return i == last
+}
+
+@cold fn hex_of(c: int) -> int {
+    if is_num(c) { return c - 48 }
+    let k = low(c)
+    if k >= 97 && k <= 102 { return k - 87 }
+    return 0 - 1
+}
+
+// Reads an address with colons; appends 16 bytes
+@cold fn ip6_read(d: [u8], at: int, last: int, mut o: List<u8>) -> bool {
+    mut head = List<u8>.with_capacity(16)
+    mut gap = 0 - 1
+    mut i = at
+    if last - at < 2 { return false }
+    if d[i] == 58 {
+        if d[i + 1] != 58 { return false }
+        gap = 0
+        i += 2
+    }
+    while i < last {
+        if head.len() > 14 { return false }
+        let from = i
+        mut v = 0
+        while i < last && hex_of(d[i]) >= 0 && i - from < 5 { v = v * 16 + hex_of(d[i]) ; i += 1 }
+        if i < last && d[i] == 46 {
+            // the last four bytes may be written as 1.2.3.4
+            if head.len() > 12 { return false }
+            if !ip4_read(d, from, last, mut head) { return false }
+            i = last
+            break
+        }
+        if i == from || i - from > 4 { return false }
+        head.push(u8.wrapping(v >> 8))
+        head.push(u8.wrapping(v))
+        if i == last { break }
+        if d[i] != 58 { return false }
+        i += 1
+        if i == last { return false }
+        if d[i] == 58 {
+            if gap >= 0 { return false }
+            gap = head.len()
+            i += 1
+        }
+    }
+    if gap < 0 && head.len() != 16 { return false }
+    if gap >= 0 && head.len() > 14 { return false }
+    for k in 0..16 {
+        if gap < 0 || k < gap { o.push(u8.wrapping(head[k])) } else {
+            if k < 16 - (head.len() - gap) { o.push(0) } else { o.push(u8.wrapping(head[k - (16 - head.len())])) }
+        }
+    }
+    return true
+}
+
+// Can everybody reach this address (4 or 16 bytes at `at`)? Our own machine, the local network, the services of a cloud and
+// everything that is reserved cannot be reached with the name of a host
+@cold fn ip_public(a: [u8], at: int, n: int) -> bool {
+    if n == 4 { return ip4_public(a[at], a[at + 1], a[at + 2]) }
+    if n != 16 { return false }
+    let w = (int(a[at]) << 8) + a[at + 1]
+    let x = (int(a[at + 2]) << 8) + a[at + 3]
+    mut zeros = 0
+    while zeros < 16 && a[at + zeros] == 0 { zeros += 1 }
+    // ::ffff:1.2.3.4 is an address of the older kind
+    if zeros == 10 && a[at + 10] == 255 && a[at + 11] == 255 { return ip4_public(a[at + 12], a[at + 13], a[at + 14]) }
+    // 64:ff9b::1.2.3.4, a translated one
+    if w == 100 && x == 65435 {
+        mut rest = 0
+        for i in 4..12 { rest += a[at + i] }
+        if rest != 0 { return false }
+        return ip4_public(a[at + 12], a[at + 13], a[at + 14])
+    }
+    if w < 8192 || w > 16383 { return false }
+    if w == 8193 && (x < 512 || x == 3512) { return false }
+    if w == 8194 { return false }
+    if w == 16383 && x < 4096 { return false }
+    return true
+}
+
+@cold fn ip4_public(a: int, b: int, c: int) -> bool {
+    if a == 0 || a == 10 || a == 127 || a >= 224 { return false }
+    if a == 100 && b >= 64 && b < 128 { return false }
+    if a == 169 && b == 254 { return false }
+    if a == 172 && b >= 16 && b < 32 { return false }
+    if a == 192 && b == 168 { return false }
+    if a == 192 && b == 0 && (c == 0 || c == 2) { return false }
+    if a == 192 && b == 88 && c == 99 { return false }
+    if a == 198 && (b == 18 || b == 19) { return false }
+    if a == 198 && b == 51 && c == 100 { return false }
+    if a == 203 && b == 0 && c == 113 { return false }
+    return true
+}
+
+// The normal form of a host: small letters; an address with colons in brackets. star: *.name is allowed too
+@cold fn host_norm(d: [u8], at: int, last: int, star: bool, mut o: List<u8>, mut e: List<u8>) -> bool {
+    mut a = at
+    mut z = last
+    if z - a > 2 && d[a] == 91 && d[z - 1] == 93 { a += 1 ; z -= 1 }
+    if z <= a || z - a > 253 { e.extend("a host has 1 to 253 letters".bytes()) ; return false }
+    mut t = List<u8>.with_capacity(32)
+    if ip4_read(d, a, z, mut t) { o.extend(d[a..z]) ; return true }
+    t.clear()
+    if ip6_read(d, a, z, mut t) {
+        o.push(91)
+        for i in 0..8 {
+            if i > 0 { o.push(58) }
+            o.extend(f"{(int(t[i * 2]) << 8) + t[i * 2 + 1]:04x}".bytes())
+        }
+        o.push(93)
+        return true
+    }
+    mut i = a
+    if z - a > 2 && d[a] == 42 && d[a + 1] == 46 {
+        if !star { e.extend("`*.name` covers hosts that nobody has read: only a person can give it, in a terminal".bytes()) ; return false }
+        o.push(42) ; o.push(46)
+        i = a + 2
+    }
+    mut label = 0
+    mut letters = false
+    mut dots = 0
+    while i < z {
+        let c = low(d[i])
+        if c == 46 {
+            if label == 0 || d[i - 1] == 45 { e.extend("this is not the name of a host".bytes()) ; return false }
+            label = 0
+            dots += 1
+            letters = false
+        } else {
+            if !(is_num(c) || (c >= 97 && c <= 122) || c == 45 || c == 95) || label == 63 || (label == 0 && c == 45) {
+                e.extend("a host is written in ASCII letters, digits, dots and hyphens, without `http://` and without a path".bytes())
+                return false
+            }
+            if c >= 97 || c == 45 { letters = true }
+            label += 1
+        }
+        o.push(u8.wrapping(c))
+        i += 1
+    }
+    // "2130706433" and "0x7f.1" would be read as addresses by the system
+    if label == 0 || !letters || d[z - 1] == 45 { e.extend("write an address as 93.184.215.14 or [2606:2800::1]".bytes()) ; return false }
+    if run_is(d, a, z, "0x") || run_is(d, a, z, "0X") { e.extend("write an address as 93.184.215.14 or [2606:2800::1]".bytes()) ; return false }
+    return true
+}
+
+// host:port in the normal form; want: port when none is written
+@cold fn host_port(d: [u8], at: int, last: int, star: bool, want: int, mut o: List<u8>, mut e: List<u8>) -> bool {
+    mut z = last
+    mut port = want
+    mut colons = 0
+    mut shut = at
+    for i in at..last {
+        if d[i] == 58 { colons += 1 ; z = i }
+        if d[i] == 93 { shut = i }
+    }
+    // More than one colon and no bracket behind them: an address with colons without a port
+    if colons > 1 && shut == at { z = last }
+    if colons > 1 && z < shut { z = last }
+    if z < last {
+        port = 0
+        if last - z < 2 || last - z > 6 { e.extend("the port is missing or too long".bytes()) ; return false }
+        for i in z + 1..last {
+            if !is_num(d[i]) { e.extend("a port is a number from 1 to 65535".bytes()) ; return false }
+            port = port * 10 + d[i] - 48
+        }
+    }
+    // Port 0 of `listen` (want is 0 there): one that the system chooses. It covers only the same question
+    if (port < 1 && !(want == 0 && z < last)) || port > 65535 { e.extend("a port is a number from 1 to 65535".bytes()) ; return false }
+    if !host_norm(d, at, z, star, mut o, mut e) { return false }
+    o.push(58)
+    o.extend(f"{port}".bytes())
+    return true
+}
+
+// Both in normal form host:port; *.name covers every name below
+@cold fn host_covers(r: [u8], ra: int, rz: int, w: [u8], wa: int, wz: int) -> bool {
+    if rz - ra > 2 && r[ra] == 42 {
+        let tail = rz - ra - 1
+        // at least one letter in front of ".name:port"
+        if wz - wa <= tail { return false }
+        return same_run(r, ra + 1, w, wz - tail, tail)
+    }
+    if rz - ra != wz - wa { return false }
+    return same_run(r, ra, w, wa, rz - ra)
+}
+
+// Is the host in host:port (normal form) an address that means no machine? `connect` takes 0.0.0.0 and :: for this one
+@cold fn host_none(d: [u8], at: int, last: int) -> bool {
+    mut z = last
+    while z > at && d[z - 1] != 58 { z -= 1 }
+    z -= 1
+    mut t = List<u8>.with_capacity(32)
+    if ip4_read(d, at, z, mut t) { return t[0] == 0 }
+    t.clear()
+    if z - at < 4 || d[at] != 91 { return false }
+    if !ip6_read(d, at + 1, z - 1, mut t) { return false }
+    mut sum = 0
+    for i in 0..10 { sum += t[i] }
+    if sum != 0 { return false }
+    if t[10] == 255 && t[11] == 255 { return t[12] == 0 }
+    for i in 10..16 { sum += t[i] }
+    return sum == 0
+}
+
+// Is the host in host:port (normal form) `localhost`, or an address that is not public?
+@cold fn host_inner(d: [u8], at: int, last: int) -> bool {
+    mut z = last
+    while z > at && d[z - 1] != 58 { z -= 1 }
+    z -= 1
+    if z - at == 9 { if run_is(d, at, z, "localhost") { return true } }
+    mut t = List<u8>.with_capacity(32)
+    if ip4_read(d, at, z, mut t) { return !ip_public(t, 0, 4) }
+    t.clear()
+    if z - at < 4 || d[at] != 91 { return false }
+    return ip6_read(d, at + 1, z - 1, mut t) && !ip_public(t, 0, 16)
+}
+
+// ---- rights ----------------------------------------------------------------------------------------------
+// Writes the normal form of a right to o. false: it is not one, e holds the advice.
+// broad: a right without its argument is allowed, because a person writes it
+@cold fn right_norm(p: Places, d: [u8], at: int, last: int, broad: bool, mut o: List<u8>, mut e: List<u8>) -> bool {
+    let k = right_kind(d, at, last)
+    if k == 0 {
+        e.extend("rights are fs.read:PATH, fs.write:PATH, net:HOST, listen:PORT, proc:PROGRAM, env:NAME, mcp:SERVER.TOOL".bytes())
+        return false
+    }
+    let word = right_word(k)
+    o.extend(word.bytes())
+    if k >= 8 {
+        if at + word.len() < last { e.extend("this right has no argument".bytes()) ; return false }
+        return true
+    }
+    let a = at + word.len() + 1
+    if a >= last {
+        if broad { return true }
+        e.extend("name the place: a right for everything can only be given by a person in a terminal".bytes())
+        return false
+    }
+    o.push(58)
+    if k == 1 || k == 2 { return right_path(p, d, a, last, k == 2, broad, mut o, mut e) }
+    if k == 3 {
+        for i in a..last { if d[i] == 47 { e.extend("a host is written without `http://` and without a path: net:example.com".bytes()) ; return false } }
+        // A host of the own network says so
+        let near = is_near(d, a, last)
+        mut end = last
+        if near { end = last - 6 }
+        let host = o.len()
+        if !host_port(d, a, end, broad, 443, mut o, mut e) { return false }
+        if host_none(o, host, o.len()) { e.extend("this address names no machine: write 127.0.0.1 or [::1] for this one".bytes()) ; return false }
+        if near { o.extend(":local".bytes()) }
+        return true
+    }
+    if k == 4 {
+        for i in a..last {
+            if d[i] == 58 { return host_port(d, a, last, false, 0, mut o, mut e) }
+        }
+        o.extend("127.0.0.1:".bytes())
+        mut port = 0
+        for i in a..last {
+            if !is_num(d[i]) || last - a > 5 { e.extend("write listen:8080 or listen:0.0.0.0:8080".bytes()) ; return false }
+            port = port * 10 + d[i] - 48
+        }
+        if port > 65535 { e.extend("a port is a number from 1 to 65535".bytes()) ; return false }
+        o.extend(f"{port}".bytes())
+        return true
+    }
+    if k == 5 {
+        for i in a..last {
+            if !(word_sign(d[i]) || d[i] == 45 || d[i] == 46 || d[i] == 43 || d[i] == 47) || (d[a] != 47 && d[i] == 47) {
+                e.extend("a program is a name like `git` or an absolute path".bytes())
+                return false
+            }
+        }
+        o.extend(d[a..last])
+        return true
+    }
+    mut dots = 0
+    for i in a..last {
+        if d[i] == 46 && k == 7 { dots += 1 } else {
+            if !word_sign(d[i]) && !(d[i] == 45 && k == 7) { e.extend("this name contains something that is not a letter, a digit or `_`".bytes()) ; return false }
+        }
+    }
+    if k == 7 && (dots != 1 || d[a] == 46 || d[last - 1] == 46) { e.extend("the right is one tool: mcp:SERVER.TOOL".bytes()) ; return false }
+    o.extend(d[a..last])
+    return true
+}
+
+@cold fn is_near(d: [u8], at: int, last: int) -> bool {
+    if last - at <= 6 { return false }
+    return run_is(d, last - 6, last, ":local")
+}
+
+@cold fn right_path(p: Places, d: [u8], at: int, last: int, write: bool, broad: bool, mut o: List<u8>, mut e: List<u8>) -> bool {
+    let from = o.len()
+    // Whoever writes a star means many files; read as the name of one it would be a question about nothing
+    for i in at..last { if d[i] == 42 { e.extend("`*` has no meaning in a path: `out/` covers everything below it".bytes()) ; return false } }
+    if !path_full(p, d, at, last, mut o, mut e) { return false }
+    let folder = o[o.len() - 1] == 47
+    // The home folder and everything above it is too much, also without the slash (that would allow to list it)
+    mut own = List<u8>.with_capacity(o.len() + 1)
+    own.extend(o[from..from + o.len() - from])
+    if !folder { own.push(47) }
+    if path_below(own, p.home, 0, p.home.len()) { e.extend("no right covers the home folder or a folder above it: name a folder below".bytes()) ; return false }
+    if folder && write {
+        if p.root.len() == 0 || !place_in(o, from, o.len() - 1, p.root, "") || o.len() - 1 - from <= p.root.len() {
+            e.extend("fs.write covers one file, or a folder below the project folder (not the project folder itself)".bytes())
+            return false
+        }
+    }
+    mut z = o.len()
+    if folder { z -= 1 }
+    let never = place_never(p, o, from, z, write)
+    if never != 0 { e.extend(place_why(never).bytes()) ; return false }
+    if write && !broad {
+        // Other programs obey what is written there: hooks, settings, keys. The project itself may be below such a name
+        mut inner = from
+        if p.root.len() > 0 && place_in(o, from, z, p.root, "") { inner = from + p.root.len() }
+        if has_dot_name(o, inner, z) {
+            e.extend("only a person can allow writing to a name that begins with a dot, in a terminal".bytes())
+            return false
+        }
+    }
+    return true
+}
+
+// Does the right r cover the wish w? Both in normal form; paths in w are real paths, a folder without its slash
+@cold fn right_covers(r: [u8], w: [u8]) -> bool {
+    let k = right_kind(r, 0, r.len())
+    if k == 0 || k != right_kind(w, 0, w.len()) { return false }
+    let a = right_word(k).len() + 1
+    if k >= 8 { return true }
+    // This machine and the own network are never meant by a right that does not name them
+    if r.len() < a { return k != 3 || !(is_near(w, a, w.len()) || host_inner(w, a, w.len())) }
+    if w.len() <= a { return false }
+    if k == 3 { return host_covers(r, a, r.len(), w, a, w.len()) }
+    if k > 2 {
+        if r.len() != w.len() { return false }
+        return same_run(r, a, w, a, r.len() - a)
+    }
+    if r[r.len() - 1] != 47 {
+        if r.len() != w.len() { return false }
+        return same_run(r, a, w, a, r.len() - a)
+    }
+    // Below the folder, and no name behind it begins with a dot
+    if w.len() < r.len() {
+        if w.len() != r.len() - 1 { return false }
+        return same_run(r, a, w, a, w.len() - a)
+    }
+    if !same_run(r, a, w, a, r.len() - a) { return false }
+    return !has_dot_name(w, r.len(), w.len())
+}
+
+// Text for people: put_plain shows signs that nobody can see as numbers, here also those that have a use in some scripts
+@cold fn put_seen(mut o: List<u8>, d: [u8], at: int, last: int) {
+    mut from = at
+    mut i = at
+    while i < last {
+        let u = sign_of_3(d, i, last)
+        if no_width(u) {
+            put_plain(mut o, d[from..i])
+            o.push(92) ; o.extend("u{".bytes()) ; o.extend(f"{u:04x}".bytes()) ; o.push(125)
+            i += 3
+            from = i
+        } else { i += 1 }
+    }
+    put_plain(mut o, d[from..last])
+}
+
+// A right as a person reads it: paths of the project from its folder, the home folder as ~
+@cold fn put_right(p: Places, d: [u8], at: int, last: int, mut o: List<u8>) {
+    let k = right_kind(d, at, last)
+    let a = at + right_word(k).len() + 1
+    if (k != 1 && k != 2) || a >= last {
+        mut z = last
+        // The port everybody means is left out
+        if k == 3 && last - a > 4 { if run_is(d, last - 4, last, ":443") { z = last - 4 } }
+        mut from = at
+        if k == 4 && run_is(d, a, last, "127.0.0.1:") { o.extend("listen:".bytes()) ; from = a + 10 }
+        put_seen(mut o, d, from, z)
+        return
+    }
+    o.extend(d[at..a])
+    put_path(p, d, a, last, mut o)
+}
+
+@cold fn put_path(p: Places, d: [u8], at: int, last: int, mut o: List<u8>) {
+    if p.root.len() > 0 && place_in(d, at, last, p.root, "") && same_run(d, at, p.root, 0, p.root.len()) {
+        if last - at <= p.root.len() + 1 { o.extend("./".bytes()) } else { put_seen(mut o, d, at + p.root.len() + 1, last) }
+        return
+    }
+    if p.home.len() > 0 && last - at > p.home.len() && same_run(d, at, p.home, 0, p.home.len()) && d[at + p.home.len()] == 47 {
+        o.push(126)
+        put_seen(mut o, d, at + p.home.len(), last)
+        return
+    }
+    put_seen(mut o, d, at, last)
+}

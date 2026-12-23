@@ -1,0 +1,12 @@
+//! spec: 2.2 mut s: str = name stays a view: it can become another part of the text
+//! expect:
+//! | key = value
+//! | other|  key = value
+fn main() {
+    let line = "  key = value"
+    mut rest: str = line
+    while rest.starts_with(" ") { rest = rest[1..] }
+    print(rest)
+    rest = "other"
+    print(f"{rest}|{line}")
+}

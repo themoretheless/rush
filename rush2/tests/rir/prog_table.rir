@@ -1,0 +1,74 @@
+; a table with open addressing: numbers go in, are counted and found again
+; out: -2141154400229739106
+; out: 150
+; expect: 21
+data @keys align 16 rw zero 2048
+data @counts align 16 rw zero 1024
+func @find(i64) -> (i64) noinline {
+b0:
+  %0 = param.i64 0
+  %1 = addr.i64 @keys
+  %2 = mul.i64 %0, -7046029254386353131
+  %3 = shr.i64 %2, 56
+  jmp b1
+b1:
+  %4 = phi.i64 [b0 %3] [b3 %9]
+  %5 = load.i64 %1[%4*8+0]
+  %6 = icmp.eq.i64 %5, %0
+  br %6, b4, b2
+b2:
+  %7 = icmp.eq.i64 %5, 0
+  br %7, b4, b3
+b3:
+  %8 = add.i64 %4, 1
+  %9 = and.i64 %8, 255
+  jmp b1
+b4:
+  store.i64 %0, %1[%4*8+0]
+  ret %4
+}
+func @main() -> (i64) {
+b0:
+  %0 = addr.i64 @counts
+  jmp b1
+b1:
+  %1 = phi.i64 [b0 1] [b2 %5]
+  %2 = phi.i64 [b0 0] [b2 %12]
+  %3 = icmp.ge.i64 %2, 2000
+  br %3, b3, b2
+b2:
+  %4 = mul.i64 %1, 6364136223846793005
+  %5 = add.i64 %4, 1442695040888963407
+  %6 = shr.i64 %5, 40
+  %7 = srem.i64 %6, 150
+  %8 = add.i64 %7, 1
+  %9 = call.i64 @find(%8)
+  %10 = load.i32 %0[%9*4+0]
+  %11 = add.i64 %10, 1
+  store.i32 %11, %0[%9*4+0]
+  %12 = add.i64 %2, 1
+  jmp b1
+b3:
+  jmp b4
+b4:
+  %13 = phi.i64 [b3 0] [b5 %24]
+  %14 = phi.i64 [b3 0] [b5 %20]
+  %15 = phi.i64 [b3 0] [b5 %23]
+  %16 = phi.i64 [b3 0] [b5 %25]
+  %17 = icmp.ge.i64 %16, 256
+  br %17, b6, b5
+b5:
+  %18 = load.i32 %0[%16*4+0]
+  %19 = mul.i64 %14, 31
+  %20 = add.i64 %19, %18
+  %21 = icmp.gt.i64 %18, 0
+  %22 = zext.i64 %21
+  %23 = add.i64 %15, %22
+  %24 = smax.i64 %13, %18
+  %25 = add.i64 %16, 1
+  jmp b4
+b6:
+  callx @rt_test_print(%14)
+  callx @rt_test_print(%15)
+  ret %13
+}

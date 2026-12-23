@@ -1,0 +1,42 @@
+struct P { x: int, y: str }
+struct Node { v: int, next: Node? }
+@resource struct File { fd: int }
+struct H { f: File }
+struct V { x: f32 }
+impl Mul<V, V> for f32 { fn mul(self, other: V) -> V { other } }
+impl Add<V, V> for V { fn add(self, other: V) -> V { self } }
+fn has_1(a: int, t: dyn Eq) { }
+fn has_2(a: P, t: dyn Hash) { }
+fn has_3(a: Node, t: dyn Eq) { }
+fn has_4(a: File, t: dyn Copy) { }
+fn has_5(a: H, t: dyn Show) { }
+fn has_6<R, O>(a: f32, t: dyn Mul<R, O>) { }
+fn has_7<O>(a: f32, t: dyn Mul<V, O>) { }
+fn has_8<T>(a: [int], t: dyn Seq<T>) { }
+fn has_9<T>(a: Cursor<[str], str>, t: dyn Iter<T>) { }
+fn call_push(a: List<int>) { }
+fn call_first(a: List<int>) { }
+fn call_len(a: List<int>) { }
+fn call_sort(a: List<int>) { }
+fn call_map(a: List<int>) { }
+fn call_trim(a: String) { }
+fn call_abs(a: int) { }
+fn call_is_some(a: int?) { }
+fn alias_append(a: List<int>) { }
+fn near_pus(a: List<int>) { }
+fn near_unwrap_or(a: int?) { }
+fn same_1<T>(a: List<T>, b: List<int>) { }
+fn same_2<T, U>(a: Map<T, U>, b: Map<str, List<T>>) { }
+fn same_3<T>(a: T, b: List<T>) { }
+fn main() { }
+// The first question about bounds comes from a method
+fn static_wrap(a: u8) { }
+// Names of a module, also those of other languages
+fn path_1() { path.parent }
+fn path_2() { path.dirname }
+fn path_3() { std.path }
+fn path_4() { path.Fd }
+// A resource closes by its routine, or as its type says
+fn call_close(a: path.Fd) { }
+fn static_close(a: path.Stream) { }
+fn has_90(a: path.Fd, t: dyn Copy) { }

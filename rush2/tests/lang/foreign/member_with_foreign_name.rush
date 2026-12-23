@@ -1,0 +1,16 @@
+//! spec: 1.4 members are rewritten only when the type has no member of that name
+//! expect:
+//! | 30711
+//! | x11
+struct Box { len: int, count: int, size: int }
+impl Box {
+    fn add(mut self, n: int) { self.count += n }
+    fn append(self, s: str) -> str { f"{s}{self.len}" }
+}
+fn main() {
+    mut b = Box(len: 1, count: 2, size: 3)
+    b.len += 10
+    b.add(5)
+    print(b.len + b.count * 100 + b.size * 10000)
+    print(b.append("x"))
+}

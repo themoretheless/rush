@@ -1,0 +1,97 @@
+; One step of a Fourier transform, order of the bits reversed
+; kernel @butterfly$gpu 128 1 1
+; buf r f32 256 rand 137 -9 9
+; env 0 ptr r 0
+; env 8 i64 256
+; buf i f32 256 rand 138 -9 9
+; env 16 ptr i 0
+; env 24 i64 256
+; buf o f32 512 zero
+; env 32 ptr o 0
+; env 40 i64 512
+; buf w f32 256 rand 139 -1 1
+; env 48 ptr w 0
+; env 56 i64 256
+func @butterfly$gpu(i64, i64, i64, i64) -> () {
+b0:
+  %0 = param.i64 0
+  %1 = param.i64 1
+  %2 = param.i64 2
+  %3 = param.i64 3
+  %4 = trunc.i32 %0
+  %5 = rbit.i32 %4
+  %6 = const.i32 25
+  %7 = shr.i32 %5, %6
+  %8 = sext.i64 %7
+  %9 = const.i64 128
+  %10 = add.i64 %8, %9
+  %11 = const.i64 2
+  %12 = mul.i64 %0, %11
+  %13 = load.i64 %3[56]
+  chkidx %12, %13, site 1
+  %14 = load.i64 %3[48]
+  %15 = load.f32 %14[%12*4]
+  %16 = const.i64 2
+  %17 = mul.i64 %0, %16
+  %18 = const.i64 1
+  %19 = add.i64 %17, %18
+  chkidx %19, %13, site 2
+  %20 = load.f32 %14[%19*4]
+  %21 = load.i64 %3[8]
+  chkidx %10, %21, site 3
+  %22 = load.i64 %3[0]
+  %23 = load.f32 %22[%10*4]
+  %24 = fmul.f32 %23, %15
+  %25 = load.i64 %3[24]
+  chkidx %10, %25, site 4
+  %26 = load.i64 %3[16]
+  %27 = load.f32 %26[%10*4]
+  %28 = fmul.f32 %27, %20
+  %29 = fsub.f32 %24, %28
+  chkidx %10, %21, site 5
+  %30 = load.f32 %22[%10*4]
+  %31 = fmul.f32 %30, %20
+  chkidx %10, %25, site 6
+  %32 = load.f32 %26[%10*4]
+  %33 = fmul.f32 %32, %15
+  %34 = fadd.f32 %31, %33
+  chkidx %8, %21, site 7
+  %35 = load.f32 %22[%8*4]
+  %36 = fadd.f32 %35, %29
+  chkidx %8, %25, site 8
+  %37 = load.f32 %26[%8*4]
+  %38 = fadd.f32 %37, %34
+  chkidx %8, %21, site 9
+  %39 = load.f32 %22[%8*4]
+  %40 = fsub.f32 %39, %29
+  chkidx %8, %25, site 10
+  %41 = load.f32 %26[%8*4]
+  %42 = fsub.f32 %41, %34
+  %43 = const.i64 4
+  %44 = mul.i64 %0, %43
+  %45 = const.i64 0
+  %46 = add.i64 %44, %45
+  %47 = load.i64 %3[40]
+  chkidx %46, %47, site 11
+  %48 = load.i64 %3[32]
+  store.f32 %36, %48[%46*4]
+  %49 = const.i64 4
+  %50 = mul.i64 %0, %49
+  %51 = const.i64 1
+  %52 = add.i64 %50, %51
+  chkidx %52, %47, site 12
+  store.f32 %38, %48[%52*4]
+  %53 = const.i64 4
+  %54 = mul.i64 %0, %53
+  %55 = const.i64 2
+  %56 = add.i64 %54, %55
+  chkidx %56, %47, site 13
+  store.f32 %40, %48[%56*4]
+  %57 = const.i64 4
+  %58 = mul.i64 %0, %57
+  %59 = const.i64 3
+  %60 = add.i64 %58, %59
+  chkidx %60, %47, site 14
+  store.f32 %42, %48[%60*4]
+  ret
+}

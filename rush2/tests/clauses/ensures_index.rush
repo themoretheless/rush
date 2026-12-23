@@ -1,0 +1,10 @@
+// The caller goes without a test of its index as soon as this promise counts as a fact, so the callee has to stop
+fn pick(xs: [int]) -> int
+    ensures 0 <= result && result < xs.len()  //! fails
+{ xs.len() }
+fn main() -> int {
+    let xs = [4, 7, 1]
+    out(1)  //> 1
+    out(xs[pick(xs)])
+    0
+}

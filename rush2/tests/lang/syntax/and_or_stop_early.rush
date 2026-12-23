@@ -1,0 +1,18 @@
+//! spec: 1.2 && and || evaluate the right side only when it decides (a <= b && b < c, 1.2)
+//! expect:
+//! | a
+//! | true
+//! | c
+//! | false
+//! | e
+//! | f
+//! | true
+fn yes(name: str) -> bool {
+    print(name)
+    true
+}
+fn main() {
+    print(yes("a") || yes("b"))
+    print(!yes("c") && yes("d"))
+    print(yes("e") && yes("f"))
+}

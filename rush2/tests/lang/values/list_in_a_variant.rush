@@ -1,0 +1,21 @@
+//! spec: 2.3, 3.1 a variant holds values of its own
+//! expect:
+//! | Run(todo: [9, 2, 3])
+//! | Run(todo: [1, 2])
+//! | [9, 2, 3] Idle
+enum Job { Idle, Run(todo: List<int>) }
+fn main() {
+    mut xs = [1, 2]
+    mut a = Run(xs)
+    xs[0] = 9
+    let b = a
+    xs.push(3)
+    a = Run(xs)
+    xs.clear()
+    print(a)
+    print(b)
+    if let Run(todo) = a {
+        a = Idle
+        print(f"{todo} {a}")
+    }
+}

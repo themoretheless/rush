@@ -1,0 +1,13 @@
+// Bit by bit for all widths, signed and not
+fn slow<T: Int>(x: T) -> T { mut (r, y) = (u64(0), u64.wrapping(x)); for _ in 0..T.BITS { r = r << 1 | y & 1; y = y >> 1 }; T.wrapping(r) }
+fn main() {
+    for i in 0..256 { assert u8(i).reverse_bits() == slow(u8(i)) && i8.wrapping(i).reverse_bits() == slow(i8.wrapping(i)) }
+    mut x: u64 = 1
+    for _ in 0..500 {
+        x = x *% 6364136223846793005 +% 1442695040888963407
+        assert x.reverse_bits() == slow(x) && x.reverse_bits().reverse_bits() == x
+        assert u32.wrapping(x).reverse_bits() == slow(u32.wrapping(x)) && i32.wrapping(x).reverse_bits() == slow(i32.wrapping(x))
+        assert u16.wrapping(x).reverse_bits() == slow(u16.wrapping(x)) && int.wrapping(x).reverse_bits() == slow(int.wrapping(x))
+    }
+    print(u32(1).reverse_bits())
+}

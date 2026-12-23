@@ -1,0 +1,87 @@
+; slots that can live in registers: scalars with several stores, bytes of numbers, floats read as integers, one that escapes
+; out: 283726787244573278
+; out: 56807593905
+; out: -849556629858964152
+; expect: 0
+func @set(i64, i64) -> () noinline {
+b0:
+  %0 = param.i64 0
+  %1 = param.i64 1
+  %2 = mul.i64 %1, 2
+  store.i64 %2, %0[0]
+  ret
+}
+func @f(i64, i64) -> (i64) noinline {
+b0:
+  %0 = param.i64 0
+  %1 = param.i64 1
+  %2 = slot.i64 8 align 8
+  %3 = slot.i64 16 align 16
+  %4 = slot.i64 8 align 8
+  %5 = slot.i64 8 align 8
+  store.i64 %0, %2[0]
+  store.i64 0, %4[0]
+  %6 = icmp.gt.i64 %1, 0
+  br %6, b1, b2
+b1:
+  %7 = load.i64 %2[0]
+  %8 = add.i64 %7, 5
+  store.i64 %8, %2[0]
+  jmp b3
+b2:
+  %9 = const.i32 -1
+  store.i32 %9, %2[4]
+  jmp b3
+b3:
+  jmp b4
+b4:
+  %10 = phi.i64 [b3 0] [b5 %15]
+  %11 = icmp.ge.i64 %10, 5
+  br %11, b6, b5
+b5:
+  %12 = load.i64 %4[0]
+  %13 = mul.i64 %12, 3
+  %14 = add.i64 %13, %10
+  store.i64 %14, %4[0]
+  %15 = add.i64 %10, 1
+  jmp b4
+b6:
+  %16 = load.i64 %2[0]
+  store.i64 %16, %3[8]
+  store.i64 1, %3[0]
+  store.u8 200, %3[8]
+  %17 = sitof.f64.i64 %1
+  store.f64 %17, %5[0]
+  %18 = load.i64 %5[0]
+  call @set(%5, %1)
+  %19 = load.v %3[0]
+  %20 = vext.i64.2d %19, 1
+  %21 = load.i64 %2[0]
+  %22 = load.i64 %4[0]
+  %23 = load.u16 %3[8]
+  %24 = load.i32 %2[4]
+  %25 = load.i64 %5[0]
+  %26 = mul.i64 %21, 31
+  %27 = add.i64 %26, %22
+  %28 = mul.i64 %27, 31
+  %29 = add.i64 %28, %23
+  %30 = mul.i64 %29, 31
+  %31 = add.i64 %30, %24
+  %32 = mul.i64 %31, 31
+  %33 = add.i64 %32, %18
+  %34 = mul.i64 %33, 31
+  %35 = add.i64 %34, %25
+  %36 = mul.i64 %35, 31
+  %37 = add.i64 %36, %20
+  ret %37
+}
+func @main() -> (i64) {
+b0:
+  %0 = call.i64 @f(5, 1)
+  callx @rt_test_print(%0)
+  %1 = call.i64 @f(-6, 0)
+  callx @rt_test_print(%1)
+  %2 = call.i64 @f(1099511627779, -7)
+  callx @rt_test_print(%2)
+  ret 0
+}

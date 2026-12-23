@@ -1,0 +1,7 @@
+fn fill(mut xs: [int], x: int)
+    ensures forall i in 0..xs.len(): xs[i] == x    //~ open ensures
+{
+    for i in 1..xs.len()
+        invariant forall k in 1..i: xs[k] == x
+    { xs[i] = x }
+}

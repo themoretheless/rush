@@ -1,0 +1,28 @@
+// What a parallel loop reads may be a second name for what it writes: it reads the values from before the loop
+struct Two { a: List<int>, b: List<int> }
+fn turned(xs: List<int>) -> List<int> { mut out = xs; let n = xs.len(); par for i in 0..n { out[i] = xs[n - 1 - i] }; out }
+fn same(mut a: List<int>, b: List<int>) { let n = b.len(); par for i in 0..n { a[i] = b[(i + 1) % n] } }
+fn main() {
+    let n = 5000
+    mut out = [0; 5000]
+    par for i in 0..n { out[i] = i }
+    let old = out
+    par for i in 0..n { out[i] = old[n - 1 - i] * 2 }
+    mut bad = 0
+    for i in 0..n { if out[i] != (n - 1 - i) * 2 || old[i] != i { bad += 1 } }
+    print(bad)
+    let t = turned(old)
+    print(f"{t[0]} {t[n - 1]} {old[0]}")
+    mut c = old
+    same(mut c, old)
+    print(f"{c[0]} {c[n - 1]} {old[0]}")
+    mut texts = [f"a{n}", "b", f"c{n}"]
+    let first = texts[0]
+    par for i in 0..3 { texts[i] = f"{first}{i}" }
+    print(texts); print(first)
+    let s = Mutex(0)
+    let hits = Atomic(0)
+    mut seen = [false; 2000]
+    par for i in 0..2000 { s.lock(|mut v| v += i); hits.fetch_add(1); seen[i] = true }
+    print(f"{s.lock(|v| v)} {hits.load()} {seen[1999]}")
+}

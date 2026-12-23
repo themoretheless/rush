@@ -1,0 +1,176 @@
+// The library, part 5: formats of text, compression, cryptography (no effects), then files, network, programs, terminal (one effect each).
+// module json: layer 3. The form of the types: table in 9.3
+struct Json                                                       // a value whose type is not known: j["a"][0].as_int(), as_f64, as_str, as_bool, as_array, get, items, len; {"a": 1, "b": [true]} where a Json is wanted
+impl Json {                                                       // j["a"][0] never fails: what is missing is null
+    fn get(self, key: str) -> Json?  fn is_null(self) -> bool  fn len(self) -> int  fn items(self) -> Chain<(str, Json)>
+    fn as_int(self) -> int?  fn as_f64(self) -> f64?  fn as_str(self) -> str?  fn as_bool(self) -> bool?  fn as_array(self) -> List<Json>?
+    fn from<T>(x: T) -> Json
+}
+fn parse<T = Json>(text: str, strict: bool = false, depth: int = 128) -> T ! Error      // json.parse<Point>(text)?; a name twice is always an Err; an unknown name only with strict
+fn stringify<T>(x: T, indent: int = 0) -> String
+fn write<W: Writer, T>(mut w: W, x: T, indent: int = 0)
+fn schema<T>() -> Json                                            // JSON Schema
+// module csv: layer 3
+fn parse<T>(text: str, sep: char = ',') -> List<T> ! Error        // names of the first row are the fields
+fn rows(text: str, sep: char = ',') -> List<List<str>> ! Error
+fn stringify<T>(rows: [T], sep: char = ',') -> String
+// module toml: layer 3
+fn parse<T = Json>(text: str, strict: bool = false, depth: int = 128) -> T ! Error
+fn stringify<T>(x: T) -> String
+// module yaml: layer 3 [2]
+fn parse<T = Json>(text: str, strict: bool = false, depth: int = 128) -> T ! Error
+fn stringify<T>(x: T) -> String
+// module cbor: layer 3 [2]
+fn decode<T = Json>(data: [u8], depth: int = 128) -> T ! Error
+fn encode<T>(x: T) -> List<u8>
+// module gzip: layer 3
+fn compress(data: [u8]) -> List<u8>
+fn decompress(data: [u8], max: int = 256 * MIB) -> List<u8> ! Error
+// module zlib: layer 3
+fn compress(data: [u8]) -> List<u8>
+fn decompress(data: [u8], max: int = 256 * MIB) -> List<u8> ! Error
+// module zstd: layer 3
+fn compress(data: [u8], level: int = 3) -> List<u8>
+fn decompress(data: [u8], max: int = 256 * MIB) -> List<u8> ! Error
+// module html: layer 3
+struct Html { text: String }
+fn format(t: Template) -> Html                                    // html.format(f"<p>{name}</p>"): values are escaped, except those of type Html
+// module crypto: layer 3. A Secret is a resource: it moves, is never copied or printed, and is overwritten at its end
+struct Secret<T>
+impl Secret<[u8]> { fn from_bytes(data: [u8]) -> Secret<[u8]> }   // a copy; the memory the bytes came from stays as it is
+impl Secret<str> { fn from_text(text: str) -> Secret<str>  fn bytes(self) -> Secret<[u8]> }      // bytes: hmac_sha256(env.secret("KEY")?.bytes(), body)
+impl<T> Secret<T> { fn expose(self) -> T }                        // the value itself, for a header or a file of keys
+fn sha256(data: [u8]) -> [u8; 32]
+fn sha512(data: [u8]) -> [u8; 64]
+fn blake3(data: [u8]) -> [u8; 32]
+fn hmac_sha256(key: Secret<[u8]>, data: [u8]) -> [u8; 32]
+fn hkdf_sha256(key: Secret<[u8]>, salt: [u8], info: [u8], len: int) -> Secret<[u8]>
+fn argon2id(password: Secret<str>, salt: [u8], memory: int = 64 * MIB, rounds: int = 3) -> [u8; 32]
+fn aes_gcm_encrypt(key: Secret<[u8]>, nonce: [u8], data: [u8], with: [u8] = []) -> List<u8>      // with: seen by both sides, not encrypted
+fn aes_gcm_decrypt(key: Secret<[u8]>, nonce: [u8], data: [u8], with: [u8] = []) -> List<u8> ! Error
+fn chacha20_poly1305_encrypt(key: Secret<[u8]>, nonce: [u8], data: [u8], with: [u8] = []) -> List<u8>
+fn chacha20_poly1305_decrypt(key: Secret<[u8]>, nonce: [u8], data: [u8], with: [u8] = []) -> List<u8> ! Error
+fn x25519(secret: Secret<[u8]>, public: [u8]) -> Secret<[u8]> ! Error      // Err(kind: Format): a wrong length, or a point of small order, with which everybody knows the result
+fn x25519_public(secret: Secret<[u8]>) -> [u8; 32]
+fn ed25519_public(seed: Secret<[u8]>) -> [u8; 32]
+fn ed25519_sign(seed: Secret<[u8]>, data: [u8]) -> [u8; 64]
+fn ed25519_verify(public: [u8], data: [u8], signature: [u8]) -> bool
+fn constant_time_eq(a: [u8], b: [u8]) -> bool
+
+// module time: layer 4, effect time
+struct Instant                                                    // b - a is a Duration that never runs backwards
+fn now() -> Instant
+fn sleep(d: Duration)
+fn zone(name: str) -> Zone ! Error                                // "Europe/Berlin"
+fn local_zone() -> Zone
+impl Instant { fn to_utc(self) -> DateTime  fn to_local(self) -> DateTime  fn elapsed(self) -> Duration  fn unix(self) -> int  fn from_unix(seconds: f64) -> Instant }
+// module gpu: layer 4, effect gpu. Kernels are loops of the language
+enum Device { Auto, Cpu, Gpu }
+struct GpuInfo { name: str, memory: int, unified: bool, working_set: int }
+struct GpuStats { launches: int, rounds: int, bytes_copied: int, busy: Duration, memory: int }
+fn devices() -> List<GpuInfo>
+fn is_available() -> bool
+fn stats() -> GpuStats
+fn keep<T>(x: T)                                                  // [2] holds a value that nobody changes any more on a card with memory of its own
+// module fs: layer 4, effects fs.read and fs.write
+struct Entry { path: str, name: str, size: int, is_dir: bool, modified: Instant }
+impl Entry { fn is_file(self) -> bool }                           // where a text is wanted, an Entry is repaired to e.path
+struct File                                                       // a resource; writes are buffered
+fn read_text(path: str) -> String ! Error
+fn read_bytes(path: str) -> List<u8> ! Error
+fn mmap(path: str) -> [u8] ! Error                                // a private clone of the file; it stays as long as the value lives
+fn write_text(path: str, text: str) ! Error                       // whole or not at all: writes beside it and renames. Missing folders on the way are made, here and in the next three and in create
+fn write_bytes(path: str, data: [u8], executable: bool = false) ! Error
+fn append_text(path: str, text: str) ! Error
+fn append_bytes(path: str, data: [u8]) ! Error
+fn read_dir(path: str = ".") -> List<Entry> ! Error               // sorted by name
+fn walk(path: str = ".", skip: [str] = [".git"]) -> List<Entry> ! Error      // all files below, sorted by path
+fn exists(path: str) -> bool  fn is_file(path: str) -> bool  fn is_dir(path: str) -> bool      // false also when it cannot be seen
+fn size(path: str) -> int ! Error
+fn metadata(path: str) -> Entry ! Error
+fn copy(from: str, to: str) ! Error
+fn rename(from: str, to: str) ! Error
+fn remove(path: str, all: bool = false) ! Error                   // all: a folder with its content
+fn create_dir(path: str) ! Error                                  // with its parents; fine when it exists
+fn temp_dir() -> String ! Error                                   // a folder of one's own, removed when the program ends
+fn open(path: str) -> File ! Error
+fn create(path: str) -> File ! Error
+impl File { fn read(mut self, mut into: [u8]) -> int ! Error  fn write_bytes(mut self, data: [u8])  fn seek(mut self, at: int) ! Error  fn len(self) -> int  fn close(self) ! Error }
+impl Writer for File {                                            // write_bytes too: the first error is kept; close()? gives it, and a file that is dropped with one ends the task
+    fn write(mut self, s: str)  fn writeln(mut self, s: str = "")  fn write_spaces(mut self, n: int)
+}
+// module term: layer 4, effect term
+struct Lines
+impl Iter<str> for Lines { fn next(mut self) -> str? }
+fn lines() -> Lines                                               // for line in term.lines()
+fn prompt(question: str = "") -> String?                          // None: the input has ended
+fn read_all() -> String ! Error
+fn width() -> int?
+fn is_tty() -> bool
+// module env: layer 4, effect env(NAME); args and current_dir need no right
+fn get(name: str) -> str?
+fn secret(name: str) -> Secret<str> ! Error
+fn args() -> [str]                                                // without the name of the program
+fn current_dir() -> str
+// module cli: layer 4. Rules in 9.3
+fn parse<T>() -> T                                                // wrong arguments: usage on standard error, status 2; --help: status 0
+fn parse_from<T>(args: [str]) -> T ! Error                        // the same with these arguments, without the name of the program: cli.parse_from<Args>(["add", "x", "--force"])
+// module proc: layer 4, effect proc. No shell
+struct Output { status: int, stdout: String, stderr: String }
+fn run(program: str, args: [str] = [], input: str = "", dir: str = ".", timeout: Duration? = None, check: bool = true) -> Output ! Error      // check: a status other than 0 is an Err with the end of stderr
+fn spawn(program: str, args: [str] = [], dir: str = ".") -> Child ! Error
+struct Child
+impl Child { fn wait(self) -> int ! Error  fn kill(self) }
+// module entropy: layer 4, effect entropy
+fn seed() -> int                                                  // Rng(seed: entropy.seed())
+fn bytes(n: int) -> List<u8>
+fn uuid() -> String                                               // version 7: sorted by time
+fn token(bytes: int = 16) -> String                               // for links and passwords
+// module log: layer 4, effect term. One line of JSON for each call when standard error is no terminal
+fn debug(t: fn() -> Template)                                     // below the level nothing is computed: the call costs one comparison
+fn info(t: fn() -> Template)                                      // log.info(f"started on {port}") keeps port as a field
+fn warn(t: fn() -> Template)
+fn error(t: fn() -> Template)
+// module net: layer 4, effects net(HOST) and listen(PORT). tls: the library of the system, in a cell through the server (5.1)
+struct Socket                                                     // a resource
+struct Listener
+fn connect(host: str, port: int, tls: bool = false, timeout: Duration = Duration.from_secs(30)) -> Socket ! Error
+fn listen(addr: str) -> Listener ! Error                          // "127.0.0.1:8080"; "8080" is the same, "0.0.0.0:8080" lets other machines in
+impl Listener { fn accept(self) -> Socket ! Error  fn port(self) -> int  fn close(self) }      // port: the one the system chose for "127.0.0.1:0"
+impl Socket { fn read(self, mut into: [u8]) -> int ! Error  fn write(self, data: [u8]) ! Error  fn close(self) }      // read gives 0 when the other side has closed
+
+// module http: layer 5, effects net(HOST) and listen(PORT)
+enum Method { Get, Post, Put, Patch, Delete, Head, Options }      // prints as the word of the protocol: GET
+impl Show for Method { fn show(self, mut w: String) }
+struct Request { method: Method = Get, url: str = "/", headers: Map<str, str> = Map(), body: [u8] = [] }      // body: json.stringify(x), "text", bytes
+struct Response { status: int = 200, headers: Map<str, str> = Map(), body: [u8] = [] }
+impl Request {
+    fn path(self) -> str                                          // "/notes/7" of "/notes/7?x=1"
+    fn path_segments(self) -> List<str>                           // "/notes/7?x=1" -> ["notes", "7"], decoded
+    fn query(self, name: str) -> str?
+    fn text(self) -> str ! Error
+    fn json<T = Json>(self) -> T ! Error                          // Err(kind: Status(400)) when it does not fit T
+}
+impl Response { fn text(self) -> str ! Error  fn json<T = Json>(self) -> T ! Error }
+fn get(url: str, headers: Map<str, str> = Map(), timeout: Duration = Duration.from_secs(30), max: int = 64 * MIB, check: bool = true) -> Response ! Error      // check: a status from 400 on is Err(kind: Status(n))
+fn post(url: str, body: [u8], kind: str = "application/json", headers: Map<str, str> = Map(), timeout: Duration = Duration.from_secs(30), max: int = 64 * MIB, check: bool = true) -> Response ! Error
+fn put(url: str, body: [u8], kind: str = "application/json", headers: Map<str, str> = Map(), timeout: Duration = Duration.from_secs(30), max: int = 64 * MIB, check: bool = true) -> Response ! Error
+fn patch(url: str, body: [u8], kind: str = "application/json", headers: Map<str, str> = Map(), timeout: Duration = Duration.from_secs(30), max: int = 64 * MIB, check: bool = true) -> Response ! Error
+fn delete(url: str, headers: Map<str, str> = Map(), timeout: Duration = Duration.from_secs(30), max: int = 64 * MIB, check: bool = true) -> Response ! Error
+fn send(r: Request, timeout: Duration = Duration.from_secs(30), max: int = 64 * MIB, check: bool = true) -> Response ! Error
+fn json<T>(x: T, status: int = 200) -> Response                   // answers
+fn text(s: str, status: int = 200) -> Response
+fn html(h: Html, status: int = 200) -> Response
+fn serve(addr: str, handle: fn(Request) -> Response ! Error, max: int = 8 * MIB, timeout: Duration = Duration.from_secs(30)) ! Error      // each request is a task; Err(Status(n)) answers n, every other Err and a trap answer 500 and are logged; an interrupt lets the running requests end
+struct HttpServer                                                 // a resource: closes with its variable
+fn start(addr: str, handle: dyn fn(Request) -> Response ! Error, max: int = 8 * MIB, timeout: Duration = Duration.from_secs(30)) -> HttpServer ! Error      // serve beside the program: comes back when the address is open
+impl HttpServer { fn url(self) -> str  fn stop(self) }            // url: "http://127.0.0.1:8080", with the port that the system chose for port 0; stop: no new requests, the running ones end
+// module sql: layer 5, effects fs.read(PATH) and fs.write(PATH). The SQLite of the system; a Db may be used by several tasks; in a cell a copy of the file, written back when the cell ends well
+struct Db
+fn open(path: str) -> Db ! Error                                  // ":memory:" for tests; foreign keys on, waits 5 s for a lock
+impl Db {
+    fn execute(self, q: Template) -> int ! Error                  // rows changed
+    fn query<T>(self, q: Template) -> List<T> ! Error
+    fn query_one<T>(self, q: Template) -> T? ! Error
+    fn transaction<T>(self, f: fn() -> T ! Error) -> T ! Error    // all or nothing
+}

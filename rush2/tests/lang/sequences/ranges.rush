@@ -1,0 +1,21 @@
+//! spec: 2.5 for works for ranges; an empty range has no round
+//! expect:
+//! | 2
+//! | 3
+//! | 4
+//! | 20
+//! | 30
+//! | 40
+//! | 10
+//! | 0
+//! | [3, 2, 1]
+fn main() {
+    for i in 2..5 { print(i) }
+    for i in 2..=4 { print(i * 10) }
+    for i in 3..3 { print("never") }
+    let n = -2
+    for i in 0..n { print("never") }
+    print((0..5).sum())
+    print((0..0).count())
+    print((1..4).rev().collect())
+}

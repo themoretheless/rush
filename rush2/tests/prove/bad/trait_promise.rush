@@ -1,0 +1,11 @@
+//! What a trait promises and an impl breaks. The caller may rely on it, because this is an error
+trait Shape { fn sides(self) -> int
+    ensures 0 <= result < 4 }
+struct Dot { }
+impl Shape for Dot { fn sides(self) -> int { 9 } }    //~ refuted word
+struct Line { n: int }
+impl Shape for Line { fn sides(self) -> int { self.n } }    //~ kept word
+struct Cut { n: int }
+impl Shape for Cut { fn sides(self) -> int { self.n.clamp(0, 3) } }
+fn f<T: Shape>(s: T, xs: [int; 4]) -> int { xs[s.sides()] }
+fn g<T: Shape>(s: T, xs: [int; 3]) -> int { xs[s.sides()] }    //~ kept index

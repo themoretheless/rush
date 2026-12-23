@@ -1,0 +1,16 @@
+//! spec: 3.1 a value is a value with everything below it
+//! expect:
+//! | Page(words: [Word(text: "x!", at: [1, 2]), Word(text: "y", at: [5])], title: "t2")
+//! | Page(words: [Word(text: "x", at: [1]), Word(text: "y", at: [])], title: "t")
+struct Word { text: String, at: List<int> }
+struct Page { words: List<Word>, title: String }
+fn main() {
+    mut a = Page(words: [Word(text: "x", at: [1]), Word(text: "y", at: [])], title: "t")
+    let b = a
+    a.words[0].text += "!"
+    a.words[0].at.push(2)
+    a.words[1].at.push(5)
+    a.title += "2"
+    print(a)
+    print(b)
+}

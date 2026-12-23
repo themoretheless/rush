@@ -1,0 +1,12 @@
+//! Module bytes of the library, written by tests/check/mklib.py from spec/api
+pub struct Reader { pub data: [u8], pub at: int = 0 }
+impl Reader {
+    @alias("read_bytes", "read_exact") pub fn take(mut self, n: int) -> [u8] ! Error { panic("") }
+    @alias("le") pub fn read_le<T: Num>(mut self) -> T ! Error { panic("") }
+    @alias("be") pub fn read_be<T: Num>(mut self) -> T ! Error { panic("") }
+    @alias("rest") pub fn remaining(self) -> [u8] { panic("") }
+}
+impl List<u8> {
+    @alias("write_le", "put_le") pub fn push_le<T: Num>(mut self, x: T) { }
+    @alias("write_be", "put_be") pub fn push_be<T: Num>(mut self, x: T) { }
+}

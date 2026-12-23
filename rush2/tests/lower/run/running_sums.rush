@@ -1,0 +1,42 @@
+// Running sums in longer turns: every value in between is seen
+fn sums(a: [int], mut o: [int]) -> int { mut s = 5; for i in 0..a.len() { s = s +% a[i]; o[i] = s } s }
+fn before(a: [int], mut o: [int]) -> int { mut s = 5; for i in 0..a.len() { o[i] = s; s = s +% a[i] } s }
+fn xors(a: [u32], mut o: [u32]) -> u32 { mut s: u32 = 7; for i in 0..a.len() { s = s ^ a[i]; o[i] = s } s }
+fn most(a: [int], mut o: [int]) -> int { mut s = -100; for i in 0..a.len() { s = s.max(a[i]); o[i] = s } s }
+fn two(a: [int], mut o: [int]) -> int { mut s = 0; mut t = 1; for i in 0..a.len() { s = s +% a[i]; t = t ^ a[i] *% 3; o[i] = s -% t } s +% t }
+fn fed(a: [int], mut o: [int]) -> int { mut s = 1; for i in 0..a.len() { s = s +% (a[i] ^ s); o[i] = s } s }
+fn same(mut a: [int]) -> int { mut s = 0; for i in 1..a.len() { s = s +% a[i - 1]; a[i] = s } s }
+fn main() {
+    mut bad = 0
+    for n in 0..70 {
+        let a = (0..n).map(|i| (i *% 6364136223846793005 +% n) >> (i & 31)).collect()
+        let b = a.iter().map(|x| u32.wrapping(x)).collect()
+        mut o = [0; n]
+        mut p = b.copy()
+        mut s = 5
+        if sums(a, mut o) != a.iter().fold(5, |x, y| x +% y) { bad += 1 }
+        for i in 0..n { s = s +% a[i]; if o[i] != s { bad += 1 } }
+        before(a, mut o)
+        s = 5
+        for i in 0..n { if o[i] != s { bad += 1 }; s = s +% a[i] }
+        xors(b, mut p)
+        mut x: u32 = 7
+        for i in 0..n { x = x ^ b[i]; if p[i] != x { bad += 1 } }
+        most(a, mut o)
+        s = -100
+        for i in 0..n { if a[i] > s { s = a[i] }; if o[i] != s { bad += 1 } }
+        two(a, mut o)
+        s = 0
+        mut t = 1
+        for i in 0..n { s = s +% a[i]; t = t ^ a[i] *% 3; if o[i] != s -% t { bad += 1 } }
+        fed(a, mut o)
+        s = 1
+        for i in 0..n { s = s +% (a[i] ^ s); if o[i] != s { bad += 1 } }
+        mut c = a.copy()
+        same(mut c)
+        mut d = a.copy()
+        s = 0
+        for i in 1..n { s = s +% d[i - 1]; d[i] = s; if c[i] != s { bad += 1 } }
+    }
+    print(f"wrong {bad}")
+}

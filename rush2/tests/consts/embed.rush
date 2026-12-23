@@ -1,0 +1,15 @@
+const TEXT = embed_text("data/hello.txt")
+const RAW: [u8] = embed("data/raw.bin")
+const LINES = TEXT.split("\n").collect().len()
+const DIR = "data"
+@comptime fn sum(b: [u8]) -> int { mut s = 0; for x in b { s += int(x) }; s }
+fn main() -> int {
+    out(TEXT.len())
+    out(RAW.len())
+    out(int(RAW[1]))
+    out(LINES)
+    out(sum(embed("data/raw.bin")))
+    out(embed_text(f"{DIR}/hello.txt").len())
+    out(if embed_text("data/hello.txt") == TEXT { 1 } else { 0 })
+    0
+}

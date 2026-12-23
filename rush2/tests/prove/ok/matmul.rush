@@ -1,0 +1,37 @@
+//! Matrices in runs, row by row
+
+fn multiply(a: [f64], b: [f64], mut c: [f64], n: int, m: int, k: int)
+    requires 0 <= n <= 4096 && 0 <= m <= 4096 && 0 <= k <= 4096
+    requires a.len() == n * m
+    requires b.len() == m * k
+    requires c.len() == n * k
+{
+    for i in 0..n {
+        for j in 0..k {
+            mut s = 0.0
+            for t in 0..m { s += a[i * m + t] * b[t * k + j] }
+            c[i * k + j] = s
+        }
+    }
+}
+
+fn transpose(a: [f32], mut b: [f32], w: int, h: int)
+    requires w >= 0 && h >= 0
+    requires a.len() == w * h && b.len() == w * h
+{
+    for y in 0..h { for x in 0..w { b[x * h + y] = a[y * w + x] } }
+}
+
+fn trace(a: [f64], n: int) -> f64
+    requires n >= 0 && a.len() == n * n
+{
+    mut s = 0.0
+    for i in 0..n { s += a[i * n + i] }
+    s
+}
+
+fn fixed(a: [[f64; 4]; 4], b: [[f64; 4]; 4]) -> [[f64; 4]; 4] {
+    mut c = [[0.0; 4]; 4]
+    for i in 0..4 { for j in 0..4 { for k in 0..4 { c[i][j] += a[i][k] * b[k][j] } } }
+    c
+}

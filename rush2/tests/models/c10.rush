@@ -1,0 +1,95 @@
+fn simple_primes(limit: int) -> List<int> {
+    mut out = List<int>()
+    let end = limit + 1
+    for d in 2..end {
+        mut prime = true
+        for p in out {
+            if p * p > d { break }
+            if d % p == 0 {
+                prime = false
+                break
+            }
+        }
+        if prime { out.push(d) }
+    }
+    out
+}
+
+fn count_segment(lo: int, hi: int, base: [int]) -> int {
+    let len = hi - lo
+    mut mark = [true; len]
+    for p in base {
+        mut start = (lo + p - 1) / p * p
+        if start < p * p { start = p * p }
+        mut j = start
+        while j < hi {
+            mark[j - lo] = false
+            j += p
+        }
+    }
+    mut count = 0
+    for k in 0..len {
+        if lo + k >= 2 && mark[k] { count += 1 }
+    }
+    count
+}
+
+fn count_parallel(n: int, segment: int) -> int {
+    let root = int(f64(n).sqrt()) + 1
+    let base = simple_primes(root)
+    let segments = (n + segment - 1) / segment
+    mut counts = [0; segments]
+    par for s in 0..segments {
+        let lo = s * segment
+        let end = lo + segment
+        let hi = if end < n { end } else { n }
+        counts[s] = count_segment(lo, hi, base)
+    }
+    counts.sum()
+}
+
+fn sieve_count(n: int) -> int {
+    mut mark = [true; n]
+    mut count = 0
+    for i in 2..n {
+        if mark[i] {
+            count += 1
+            mut j = i * i
+            while j < n {
+                mark[j] = false
+                j += i
+            }
+        }
+    }
+    count
+}
+
+fn chunk_squares(xs: [int], lo: int, hi: int) -> int {
+    mut s = 0
+    for i in lo..hi { s += xs[i] * xs[i] }
+    s
+}
+
+fn main() ! Error {
+    let n = 5000000
+    let fast = count_parallel(n, 250000)
+    let slow = sieve_count(n)
+    print(f"primes below {n}: segmented parallel {fast}, sequential {slow}")
+    assert fast == slow, "segmented sieve disagrees with the sequential count"
+
+    mut xs = List<int>()
+    for i in 0..2000000 { xs.push(i % 1000) }
+    let chunks = 4
+    let size = xs.len() / chunks
+    mut tasks = List<Task<int>>()
+    for c in 0..chunks {
+        let lo = c * size
+        let t = spawn chunk_squares(xs, lo, lo + size)
+        tasks.push(t)
+    }
+    mut total = 0
+    for t in tasks { total += t.join()? }
+    let direct = xs.map(|x| x * x).sum()
+    print(f"sum of squares: parallel {total}, direct {direct}")
+    assert total == direct, "parallel sum disagrees"
+}

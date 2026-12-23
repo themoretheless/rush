@@ -1,0 +1,39 @@
+// Sixty bodies of all four forms fall on a pile; prints how deep they are in each other and draws them
+
+fn main() ! Error {
+    mut w = World()
+    w.add_body(Body(Ground, mass: 0))
+    mut s = Scene()
+    s.add("floor", geo.plane(Vec2(9, 9)), Material(color: Color(0.5, 0.52, 0.55), roughness: 0.9))
+    mut rng = Rng(seed: 3)
+    let wedge = [Vec3(-0.25, -0.12, -0.2), Vec3(0.25, -0.12, -0.2), Vec3(-0.25, -0.12, 0.2), Vec3(0.25, -0.12, 0.2), Vec3(0, 0.25, -0.2), Vec3(0, 0.25, 0.2)]
+    mut pairs = List<(Handle<Node>, Handle<Body>)>()
+    for i in 0..60 {
+        let at = Vec3(rng.f32() * 1.6 - 0.8, 0.5 + 0.3 * f32(i), rng.f32() * 1.6 - 0.8)
+        let turn = Quat.from_euler(rng.f32() * 6, rng.f32() * 6, rng.f32() * 6)
+        let (shape, mesh, color) = match i % 4 {
+            0 => (Collider.Box(Vec3(0.4, 0.3, 0.5)), geo.box(Vec3(0.4, 0.3, 0.5)), "#d9682b")
+            1 => (Ball(0.2), geo.sphere(0.2), "#3b78c9")
+            2 => (Capsule(0.12, 0.6), geo.capsule(0.12, 0.6), "#3d9a56")
+            _ => (Hull(wedge), geo.convex_hull(wedge), "#c79a1e")
+        }
+        let c = Color.parse(color)?
+        pairs.push((s.add(f"{i}", mesh, Material(color: c, roughness: 0.5)), w.add_body(Body(shape, at: at, turn: turn))))
+    }
+    let t = time.now()
+    for _ in 0..900 { w.step() }
+    let ms = t.elapsed().as_millis() / 900
+    mut (deepest, fastest, lowest) = (f32(0), f32(0), f32(9))
+    for c in w.contacts { deepest = deepest.max(c.depth) }
+    for (n, b) in pairs {
+        s[n].at = w.bodies[b].at
+        s[n].turn = w.bodies[b].turn
+        fastest = fastest.max(w.bodies[b].velocity.length())
+        lowest = lowest.min(w.bodies[b].at.y)
+    }
+    print(f"{ms:.2} ms a step, {w.contacts.len()} contacts, deepest {deepest * 1000:.1} mm, fastest {fastest:.4} m/s, lowest middle {lowest:.3}")
+    s.sky = Some(Sky.Gradient(top: Color(0.3, 0.45, 0.75), horizon: Color(0.75, 0.78, 0.82), ground: Color(0.2, 0.18, 0.15)))
+    s.add_light(Light.sun(Vec3(-0.5, -1, -0.4), power: 1.2))
+    s.camera = Some(Camera(Vec3(2.6, 2.2, 3.6), Vec3(0, 0.35, 0), fov: 0.75))
+    fs.write_bytes("pile.png", png.encode(render.path_trace(s, 960, 540, samples: 48)))?
+}

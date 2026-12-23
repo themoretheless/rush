@@ -1,0 +1,33 @@
+struct Particle { pos: Vec3, vel: Vec3, mass: f64 }
+
+fn step(mut ps: List<Particle>, dt: f64, floor: f64, bounce: f64) {
+    let gravity = Vec3(0.0, -9.81, 0.0)
+    for p in mut ps {
+        p.vel = p.vel + gravity * dt
+        p.pos = p.pos + p.vel * dt
+        if p.pos.y < floor {
+            p.pos.y = floor + (floor - p.pos.y)
+            p.vel.y = -p.vel.y * bounce
+        }
+    }
+}
+
+fn kinetic(ps: [Particle]) -> f64 {
+    ps.map(|p| 0.5 * p.mass * p.vel.dot(p.vel)).sum()
+}
+
+fn main() {
+    mut ps = List<Particle>()
+    for i in 0..5 {
+        let x = f64(i)
+        ps.push(Particle(pos: Vec3(x, 1.0 + x, 0.0), vel: Vec3(1.0, 0.0, 0.5 * x), mass: 1.0 + x))
+    }
+    let steps = 2000
+    let dt = 0.001
+    print(f"start: {kinetic(ps):.4} J")
+    for _ in 0..steps {
+        step(mut ps, dt, 0.0, 0.8)
+    }
+    assert ps.all(|p| p.pos.y >= 0.0), "a particle fell through the floor"
+    print(f"after {steps} steps: {kinetic(ps):.4} J")
+}

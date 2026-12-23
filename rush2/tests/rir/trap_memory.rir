@@ -1,0 +1,19 @@
+; needs: region
+; a region that may not grow any more
+; out: 1000
+; trap: kind 13
+func @main() -> (i64) {
+b0:
+  %0 = slot.i64 48 align 16
+  mfill %0, 0, 48
+  callx @rt_memory_limit(67108864)
+  %1 = callx.i64 @rt_region_more(%0, 1000, 16) cold keeps
+  store.i64 1000, %1[0]
+  %2 = load.i64 %1[0]
+  callx @rt_test_print(%2)
+  %3 = callx.i64 @rt_region_more(%0, 104857600, 16) cold keeps
+  store.i64 104857600, %3[0]
+  %4 = load.i64 %3[0]
+  callx @rt_test_print(%4)
+  ret 0
+}

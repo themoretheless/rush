@@ -1,0 +1,48 @@
+; whole vectors stay alive across a call although the callee keeps only the low half of v8..v15
+; out: 7
+; out: 700
+; out: 408
+; expect: 4035696
+func @busy(v) -> (v) noinline {
+b0:
+  %0 = param.v 0
+  %1 = vadd.v.2d %0, %0
+  %2 = vmul.v.4s %1, %1
+  %3 = vxor.v.16b %2, %0
+  ret %3
+}
+func @main() -> (i64) {
+b0:
+  %1 = vsplat.v.2d 1
+  %2 = vins.v.2d %1, 100, 1
+  %3 = vadd.v.2d %2, %2
+  %4 = vadd.v.2d %3, %2
+  %5 = vadd.v.2d %4, %2
+  %6 = vadd.v.2d %5, %2
+  %7 = vadd.v.2d %6, %2
+  %8 = vadd.v.2d %7, %2
+  %9 = vadd.v.2d %8, %2
+  %10 = vadd.v.2d %9, %2
+  %11 = vadd.v.2d %10, %2
+  %12 = call.v @busy(%2)
+  %13 = call.v @busy(%11)
+  %14 = vsub.v.2d %3, %4
+  %15 = vadd.v.2d %14, %5
+  %16 = vsub.v.2d %15, %6
+  %17 = vadd.v.2d %16, %7
+  %18 = vsub.v.2d %17, %8
+  %19 = vadd.v.2d %18, %9
+  %20 = vsub.v.2d %19, %10
+  %21 = vadd.v.2d %20, %11
+  %22 = vadd.v.2d %21, %2
+  %23 = vxor.v.16b %22, %12
+  %24 = vxor.v.16b %23, %13
+  %25 = vext.i64.2d %22, 0
+  %26 = vext.i64.2d %22, 1
+  callx @rt_test_print(%25)
+  callx @rt_test_print(%26)
+  %27 = vext.i64.2d %24, 0
+  %28 = vext.i64.2d %24, 1
+  callx @rt_test_print(%27)
+  ret %28
+}

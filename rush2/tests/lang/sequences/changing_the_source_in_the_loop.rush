@@ -1,0 +1,15 @@
+//! spec: 3.4 rule S: the loop sees the elements as they were at its begin
+//! expect:
+//! | 1
+//! | 2
+//! | 3
+//! | [99, 2, 3, 10, 20, 30]
+fn main() {
+    mut xs = [1, 2, 3]
+    for x in xs {
+        xs.push(x * 10)
+        xs[0] = 99
+        print(x)
+    }
+    print(xs)
+}

@@ -1,0 +1,17 @@
+//! spec: 1.1 (a) the innermost open bracket counts: in a block inside of ( ) the lines end as usual
+//! expect:
+//! | 19
+//! | 2
+//! | 4
+fn apply(f: fn(int) -> int) -> int { f(10) }
+fn main() {
+    print(apply(|x| {
+        let y = x + 1
+        let z = y * 2
+        z - 3
+    }))
+    [1, 2].for_each(|x| {
+        let twice = x * 2
+        print(twice)
+    })
+}

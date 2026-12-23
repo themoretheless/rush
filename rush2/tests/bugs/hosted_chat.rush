@@ -1,0 +1,7 @@
+// a mistake of the compiler: function llm.strict, value %…: the called function does not exist (its name is empty; status 70). With `c.ask<int>("x")` in place
+// of send the program ends without memory instead
+// expected: Denied
+fn main() {
+    mut c = llm.chat(llm.remote(Messages, "m", crypto.Secret.from_text("k"), url: "http://127.0.0.1:1/"))
+    match c.send("x") { Ok(r) => print(r.text), Err(e) => print(e.kind) }
+}

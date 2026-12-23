@@ -1,0 +1,12 @@
+//! spec: 6.1 a number that the loop also reads is no accumulator: every addition has to fit
+//! expect:
+//! trap: addition at 8
+fn main() {
+    let big = int.parse("9223372036854775807") ?? 0
+    mut a = 0
+    for x in [big, 1, -1] {
+        a += x
+        if a < 0 { print("below") }
+    }
+    print(a)
+}

@@ -1,0 +1,72 @@
+// Every body of geo: closed, faces and normals outwards, volumes by formula, numbers of triangles
+// Not taken from the library: twice the area as a direction
+fn normal_of(a: Vec3, b: Vec3, c: Vec3) -> Vec3 { (b - a).cross(c - a).normalize() }
+// every generator: closed, faces and normals outwards, exact counts, uvs in the picture, nothing unused
+fn look(name: str, m: Mesh, closed: bool, euler: int, count: int, volume: f64) {
+    let bad = m.validate().filter(|f| closed || f.rule != "open").map(|f| f"{f.rule}: {f.text}").collect()
+    assert bad.is_empty(), f"{name}: {bad}"
+    assert m.is_watertight() == closed, f"{name} closed"
+    assert m.euler_characteristic() == euler, f"{name} euler {m.euler_characteristic()}"
+    assert m.triangles.len() == count, f"{name} count {m.triangles.len()}"
+    if closed { assert (m.volume() - volume).abs() <= 1e-6 * volume, f"{name} volume {m.volume()} instead of {volume}" }
+    mut used = [false; m.positions.len()]
+    for t in m.triangles {
+        let n = normal_of(m.positions[t[0]], m.positions[t[1]], m.positions[t[2]])
+        for v in t {
+            used[v] = true
+            assert n.dot(m.normals[v]) > 0.4, f"{name} normal {n} {m.normals[v]}"
+            assert (m.normals[v].length() - 1).abs() < 1e-6
+            if !m.uvs.is_empty() { assert 0 <= m.uvs[v].x <= 1 && 0 <= m.uvs[v].y <= 1, f"{name} uv {m.uvs[v]}" }
+        }
+    }
+    assert used.all(|u| u), f"{name} has positions that nobody uses"
+    assert m.normals.len() == m.positions.len()
+    print(f"{name} ok: {m.positions.len()} positions, {count} triangles")
+}
+// area of the regular polygon with n corners in the unit circle
+fn ngon(n: int) -> f64 { n / 2.0 * (TAU / n).sin() }
+
+look("box", geo.box(Vec3(1, 2, 3)), true, 2, 12, 6.0)
+for n in [3, 4, 5, 7, 8, 12] {
+    look(f"cylinder {n}", geo.cylinder(2, 3, segments: n), true, 2, 4 * n, 4 * 3 * ngon(n))
+    look(f"cone {n}", geo.cone(2, 3, segments: n), true, 2, 2 * n, 4 * ngon(n))
+    look(f"frustum {n}", geo.cone(2, 3, top: 1, segments: n), true, 2, 4 * n, 7.0 * ngon(n))
+    look(f"cone upside down {n}", geo.cone(0, 3, top: 1, segments: n), true, 2, 2 * n, ngon(n))
+    look(f"disk {n}", geo.disk(2, segments: n), false, 1, n, 0.0)
+}
+for n in [4, 6, 9, 16] {
+    let r = n / 2
+    // frusta of a ball: the sum of (a a + a b + b b) h / 3 over the bands
+    mut v = 0.0
+    for i in 0..r {
+        let (a, b) = ((PI * i / r).sin(), (PI * (i + 1) / r).sin())
+        v += (a * a + a * b + b * b) * ((PI * i / r).cos() - (PI * (i + 1) / r).cos()) / 3
+    }
+    look(f"sphere {n}", geo.sphere(1, segments: n), true, 2, 2 * n * (r - 1), v * ngon(n))
+    look(f"capsule as a ball {n}", geo.capsule(1, 2, segments: 4 * n / 4), true, 2, 2 * n * (2 * (n / 4) - 1), {
+        let k = 2 * (n / 4)
+        mut w = 0.0
+        for i in 0..k { let (a, b) = ((PI * i / k).sin(), (PI * (i + 1) / k).sin()); w += (a * a + a * b + b * b) * ((PI * i / k).cos() - (PI * (i + 1) / k).cos()) / 3 }
+        w * ngon(n)
+    })
+}
+look("capsule", geo.capsule(1, 5, segments: 8), true, 2, 2 * 8 * (4 - 1) + 2 * 8, { mut w = 3.0; for i in 0..4 { let (a, b) = ((PI * i / 4).sin(), (PI * (i + 1) / 4).sin()); w += (a * a + a * b + b * b) * ((PI * i / 4).cos() - (PI * (i + 1) / 4).cos()) / 3 }; w * ngon(8) })
+look("torus", geo.torus(3, 1, segments: 8, sides: 6), true, 0, 96, {
+    mut v = 0.0
+    for i in 0..6 { let (p, q) = (TAU * i / 6, TAU * (i + 1) / 6); let (a, b) = (3 + p.cos(), 3 + q.cos()); v += (a * a + a * b + b * b) * (q.sin() - p.sin()) / 3 }
+    v * ngon(8)
+})
+look("torus that touches itself", geo.torus(1, 1, segments: 8, sides: 6), true, 1, 80, {
+    mut v = 0.0
+    for i in 0..6 { let (p, q) = (TAU * i / 6, TAU * (i + 1) / 6); let (a, b) = (1 + p.cos(), 1 + q.cos()); v += (a * a + a * b + b * b) * (q.sin() - p.sin()) / 3 }
+    v * ngon(8)
+})
+look("icosphere", geo.icosphere(2, levels: 2), true, 2, 320, geo.icosphere(2, levels: 2).volume())
+look("plane", geo.plane(Vec2(2, 3), cells: (3, 2)), false, 1, 12, 0.0)
+look("land", geo.heightfield(Vec2(2, 3), (5, 4), |x, z| 0.2 * x * z), false, 1, 40, 0.0)
+look("frame", geo.extrude(geo.rect(Vec2(4, 4)), 2, holes: [geo.rect(Vec2(2, 2))]), true, 0, 8 + 8 + 16, 24.0)
+look("round plate", geo.extrude(geo.rect(Vec2(4, 2), round: 0.5), 1, holes: [geo.circle(0.3, segments: 8)]), true, 0, geo.extrude(geo.rect(Vec2(4, 2), round: 0.5), 1, holes: [geo.circle(0.3, segments: 8)]).triangles.len(),
+    4 * 2 - 1.0 + 0.25 * ngon(48) - 0.09 * ngon(8))
+look("bottle", geo.revolve([Vec2(0, 0), Vec2(1, 0), Vec2(1, 2), Vec2(0.4, 2.5), Vec2(0.4, 3), Vec2(0, 3)], segments: 8), true, 2, geo.revolve([Vec2(0, 0), Vec2(1, 0), Vec2(1, 2), Vec2(0.4, 2.5), Vec2(0.4, 3), Vec2(0, 3)], segments: 8).triangles.len(),
+    ngon(8) * (2 + (1 + 0.4 + 0.16) * 0.5 / 3 + 0.16 * 0.5))
+look("ring", geo.revolve(geo.rect(Vec2(1, 1)).map(|p| p + Vec2(3, 0)).collect(), segments: 6), true, 0, 48, ngon(6) * (3.5 * 3.5 - 2.5 * 2.5))

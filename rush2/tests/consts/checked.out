@@ -1,0 +1,26 @@
+status 1
+error[E0520]: `A` cannot be computed: addition overflows: 9223372036854775807 + 1
+  --> checked.rush:8:11 in A
+8 | const A = add(big(), 1)
+              ^^^^^^^^^^^^^
+  2:33 it fails here: `a + b`, a = 9223372036854775807, b = 1
+error[E0520]: `B` cannot be computed: subtraction overflows: -2 - 9223372036854775807
+  --> checked.rush:9:11 in B
+9 | const B = sub(-2, big())
+              ^^^^^^^^^^^^^^
+  3:33 it fails here: `a - b`, a = -2, b = 9223372036854775807
+error[E0520]: `C` cannot be computed: multiplication overflows: 3037000500 * 3037000500
+  --> checked.rush:10:11 in C
+10 | const C = mul(3037000500, 3037000500)
+               ^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  4:33 it fails here: `a * b`, a = 3037000500, b = 3037000500
+error[E0520]: `D` cannot be computed: multiplication overflows: -9223372036854775808 * -1
+  --> checked.rush:11:11 in D
+11 | const D = mul(LEAST, -1)
+               ^^^^^^^^^^^^^^
+  4:33 it fails here: `a * b`, a = -9223372036854775808, b = -1
+error[E0520]: `E` cannot be computed: addition overflows: -9223372036854775807 + -2
+  --> checked.rush:12:11 in E
+12 | const E = add(-big(), -2)
+               ^^^^^^^^^^^^^^^
+  2:33 it fails here: `a + b`, a = -9223372036854775807, b = -2

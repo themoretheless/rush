@@ -1,0 +1,103 @@
+//! driver CASES RESULTS: runs functions of the packing libraries on cases that check.py made, and writes what comes out.
+//! A case: the number of the function, the number of its parts, and each part with its length in front (4 bytes, the lowest first).
+//! A result: 0 and the bytes, or 1 and the text of the error, or 2 for a failed check; the length stands in front in the same way.
+
+fn number(p: [u8]) -> int { int(u64.from_le_bytes(p)) }
+
+fn run(op: int, p: [[u8]]) -> List<u8> ! Error {
+    match op {
+        1 => checksum.crc32(p[0], u32(number(p[1]))).to_le_bytes(),
+        2 => checksum.crc32c(p[0], u32(number(p[1]))).to_le_bytes(),
+        3 => checksum.adler32(p[0], u32(number(p[1]))).to_le_bytes(),
+        4 => checksum.xxh3(p[0], u64.from_le_bytes(p[1])).to_le_bytes(),
+        10 => crypto.sha256(p[0]),
+        11 => crypto.sha512(p[0]),
+        12 => crypto.hmac_sha256(Secret.from_bytes(p[0]), p[1]),
+        13 => crypto.hkdf_sha256(Secret.from_bytes(p[0]), p[1], p[2], number(p[3])).expose(),
+        14 => [u8(crypto.constant_time_eq(p[0], p[1]))],
+        15 => sha_in_pieces(p[0], number(p[1])),
+        50 => crypto.blake3(p[0]),
+        51 => crypto.argon2id(Secret.from_text(str.from_utf8(p[0])?), p[1], number(p[2]), number(p[3])),
+        52 => crypto.aes_gcm_encrypt(Secret.from_bytes(p[0]), p[1], p[2], p[3]),
+        53 => crypto.aes_gcm_decrypt(Secret.from_bytes(p[0]), p[1], p[2], p[3]),
+        54 => crypto.chacha20_poly1305_encrypt(Secret.from_bytes(p[0]), p[1], p[2], p[3]),
+        55 => crypto.chacha20_poly1305_decrypt(Secret.from_bytes(p[0]), p[1], p[2], p[3]),
+        56 => crypto.x25519(Secret.from_bytes(p[0]), p[1])?.expose(),
+        57 => crypto.x25519_public(Secret.from_bytes(p[0])),
+        58 => crypto.ed25519_public(Secret.from_bytes(p[0])),
+        59 => crypto.ed25519_sign(Secret.from_bytes(p[0]), p[1]),
+        60 => [u8(crypto.ed25519_verify(p[0], p[1], p[2]))],
+        20 => inflate_raw(p[0], number(p[1])),
+        21 => zlib.decompress(p[0], number(p[1])),
+        22 => gzip.decompress(p[0], number(p[1])),
+        23 => zlib.compress(p[0]),
+        24 => gzip.compress(p[0]),
+        30 => pixels(png.decode(p[0], number(p[1]))?),
+        31 => png.encode(image(number(p[0]), number(p[1]), p[2])),
+        32 => pixels(qoi.decode(p[0], number(p[1]))?),
+        33 => qoi.encode(image(number(p[0]), number(p[1]), p[2])),
+        34 => pixels(jpeg.decode(p[0], number(p[1]))?),
+        40 => zstd.decompress(p[0], number(p[1])),
+        41 => zstd.compress(p[0]),
+        _ => Err("no such function"),
+    }
+}
+
+fn sha_in_pieces(data: [u8], n: int) -> List<u8> {
+    mut (a, b) = (Sha256(), Sha512())
+    for part in data.chunks(n) { a.update(part); b.update(part) }
+    mut out: List<u8> = a.finish()
+    out.extend(b.finish())
+    out
+}
+
+/// The position behind the stream, then its content
+fn inflate_raw(data: [u8], max: int) -> List<u8> ! Error {
+    mut out = [u8(0); 8]
+    let end = inflate.inflate(data, 0, mut out, max + 8)?
+    out[0..8] = end.to_le_bytes()
+    out
+}
+
+/// Width, height, then the pixels
+fn pixels(img: Image<Rgba8>) -> List<u8> {
+    mut out = List<u8>.with_capacity(8 + 4 * img.width() * img.height())
+    out.extend(u32(img.width()).to_le_bytes())
+    out.extend(u32(img.height()).to_le_bytes())
+    for y in 0..img.height() { for x in 0..img.width() { let c = img[y, x]; out.extend([c.r, c.g, c.b, c.a]) } }
+    out
+}
+
+fn image(width: int, height: int, data: [u8]) -> Image<Rgba8> {
+    mut img = Image.new(width, height, Rgba8(0, 0, 0))
+    for (i, [r, g, b, a]) in data.array_chunks<4>().enumerate() { img[i / width, i % width] = Rgba8(r, g, b, a) }
+    img
+}
+
+fn main() ! Error {
+    let args = env.args()
+    let input = fs.read_bytes(args[0])?
+    mut out = List<u8>.with_capacity(1 * MIB)
+    mut at = 0
+    while at < input.len() {
+        region {
+            let (op, count) = (int(input[at]), int(input[at + 1]))
+            at += 2
+            mut parts = List<[u8]>.with_capacity(count)
+            for _ in 0..count {
+                let n = int(u32.from_le_bytes(input[at..at + 4]))
+                parts.push(input[at + 4..at + 4 + n])
+                at += 4 + n
+            }
+            let (state, result) = match attempt { run(op, parts)? } {
+                Ok(bytes) => (0, bytes),
+                Err(e) if e.kind == Trap => (2, List<u8>()),
+                Err(e) => (1, List.from(f"{e.kind}: {e.text}".bytes())),
+            }
+            out.push(u8(state))
+            out.extend(u32(result.len()).to_le_bytes())
+            out.extend(result)
+        }
+    }
+    fs.write_bytes(args[1], out)?
+}

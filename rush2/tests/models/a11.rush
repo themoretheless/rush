@@ -1,0 +1,49 @@
+fn iterations(cx: f64, cy: f64, limit: int) -> int {
+    mut x = 0.0
+    mut y = 0.0
+    mut n = 0
+    while n < limit && x * x + y * y <= 4.0 {
+        let xt = x * x - y * y + cx
+        y = 2.0 * x * y + cy
+        x = xt
+        n += 1
+    }
+    n
+}
+
+fn escape_counts(w: int, h: int, limit: int) -> List<int> {
+    mut out = List<int>()
+    for i in 0..w * h {
+        out.push(0)
+    }
+    par for i in 0..w * h {
+        let px = i % w
+        let py = i / w
+        let cx = -2.2 + 3.2 * f64(px) / f64(w)
+        let cy = -1.2 + 2.4 * f64(py) / f64(h)
+        out[i] = iterations(cx, cy, limit)
+    }
+    out
+}
+
+fn main() {
+    let w = 160
+    let h = 80
+    let limit = 500
+    let counts = escape_counts(w, h, limit)
+    let bin = 50
+    mut hist = List<int>()
+    for b in 0..limit / bin + 1 {
+        hist.push(0)
+    }
+    for n in counts {
+        hist[n / bin] += 1
+    }
+    for (b, c) in hist.enumerate() {
+        mut bar = ""
+        for _ in 0..c / 200 {
+            bar += "#"
+        }
+        print(f"{b * bin:>4}-{b * bin + bin - 1:<4} {c:>6} {bar}")
+    }
+}

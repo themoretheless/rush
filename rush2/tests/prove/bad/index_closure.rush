@@ -1,0 +1,9 @@
+//! A closure changes the list between the test and the index
+fn f(mut xs: List<int>, i: int) -> int {
+    if i < 0 || i >= xs.len() { return 0 }
+    mut n = 0
+    let g = || { n += 1 }
+    g()
+    if n > 0 { xs.clear() }
+    xs[i]    //~ refuted index
+}

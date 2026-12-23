@@ -1,0 +1,813 @@
+; products that are added to a sum one after the other in a loop with much other work: their order stays
+; out: 0
+; out: -4944240745362583425
+; out: -4651165301734679893
+; out: 4028305881807959461
+; out: -4683178407390723225
+; expect: 0
+data @data$1 align 16 x"00000000000000000100000000000000020000000000000007000000000000001900000000000000"
+data @text$2 align 1 x"0a"
+data @text$3 align 1 x"6e6f206f626a6563742068617320746869732073697a65"
+data @data$4 align 16 x"00000000000000000100000000000000020000000000000007000000000000001900000000000000"
+data @const$1 align 16 x"01000000000000000a000000000000006400000000000000e8030000000000001027000000000000a08601000000000040420f0000000000809698000000000000e1f5050000000000ca9a3b0000000000e40b540200000000e87648170000000010a5d4e800000000a0724e1809000000407a10f35a00000080c6a47e8d03000000c16ff286230000008a5d78456301000064a7b3b6e00d0000e8890423c78a"
+func @main() -> (i64) {
+b0:
+  %1 = const.i64 0
+  call @ps.main$1()
+  ret %1
+}
+func @ps.main$1() -> () {
+b1:
+  %3 = slot.i64 48 align 16
+  %4 = const.i64 0
+  %11 = const.i64 5
+  %12 = const.i64 200
+  %15 = const.i64 16
+  %19 = const.i64 2
+  %21 = const.i32 1
+  %26 = const.i64 140737488355328
+  %27 = const.i64 8
+  %28 = const.i64 1
+  %30 = const.i32 0
+  %33 = const.i64 17592186044416
+  %51 = const.i64 6364136223846793005
+  %53 = const.i64 1442695040888963407
+  %72 = const.i64 7
+  %73 = const.i64 25
+  %74 = addr.i64 @data$4
+  %75 = slot.i64 48 align 16
+  %88 = const.i64 100
+  %93 = const.i64 800
+  %97 = addr.i64 @text$2
+  %98 = const.i64 64
+  %130 = const.i64 10
+  store.i64 %4, %3[+0]
+  store.i64 %4, %3[+8]
+  store.i64 %4, %3[+16]
+  store.i64 %4, %3[+24]
+  store.i64 %4, %3[+32]
+  store.i64 %4, %3[+40]
+  %16 = add.i64 %15, %4
+  %17 = add.i64 %4, %4
+  %18 = add.i64 %4, %4
+  %36 = sub.i64 %18, %17
+  %37 = icmp.lt.i64 %36, %12
+  br %37, b2, b3
+b2:
+  %39 = call.i64 @core.mem.grow$0(%3, %21, %16, %17, %18, %12) cold noinline
+  %40 = proj.i64 %39, 1
+  jmp b3
+b3:
+  %42 = phi.i64 [b1 %16] [b2 %39]
+  %43 = phi.i64 [b1 %18] [b2 %40]
+  jmp b4
+b4:
+  %46 = phi.i64 [b3 %4] [b5 %61]
+  %47 = phi.i64 [b3 %11] [b5 %54]
+  %48 = icmp.lt.i64 %46, %12
+  br %48, b5, b6
+b5:
+  %52 = mul.i64 %47, %51
+  %54 = add.i64 %52, %53
+  store.i64 %54, %42[%46*8+0]
+  %61 = add.i64 %46, %28
+  jmp b4
+b6:
+  %65 = add.i64 %42, %4
+  %66 = add.i64 %12, %4
+  %67 = add.i64 %43, %4
+  %69 = add.i64 %65, %4
+  %70 = add.i64 %66, %4
+  %71 = add.i64 %67, %4
+  store.i64 %4, %75[+0]
+  store.i64 %4, %75[+8]
+  store.i64 %4, %75[+16]
+  store.i64 %4, %75[+24]
+  store.i64 %4, %75[+32]
+  store.i64 %4, %75[+40]
+  jmp b7
+b7:
+  %83 = phi.i64 [b6 %4] [b17 %149]
+  %85 = icmp.lt.i64 %83, %11
+  br %85, b8, b18
+b8:
+  %87 = load.i64 %74[%83*8+0] ro
+  %89 = icmp.uge.i64 %70, %88
+  chk %89, site 0
+  %91 = icmp.uge.i64 %70, %88
+  chk %91, site 1
+  %94 = add.i64 %69, %93
+  %95 = sub.i64 %70, %88
+  %96 = call.i64 @ps.f(%69, %88, %94, %95, %87)
+  %99 = add.i64 %15, %4
+  %100 = add.i64 %4, %4
+  %101 = add.i64 %4, %4
+  %107 = sub.i64 %101, %100
+  %108 = icmp.lt.i64 %107, %98
+  br %108, b9, b10
+b9:
+  %110 = call.i64 @core.mem.grow$1(%75, %21, %99, %100, %101, %98) cold noinline
+  %111 = proj.i64 %110, 1
+  jmp b10
+b10:
+  %113 = phi.i64 [b8 %99] [b9 %110]
+  %114 = phi.i64 [b8 %101] [b9 %111]
+  %116 = add.i64 %113, %4
+  %117 = add.i64 %100, %4
+  %118 = add.i64 %114, %4
+  %120 = add.i64 %116, %4
+  %121 = add.i64 %117, %4
+  %122 = add.i64 %118, %4
+  %123 = icmp.lt.i64 %96, %4
+  br %123, b11, b12
+b11:
+  %125 = sub.i64 %4, %96
+  jmp b13
+b12:
+  jmp b13
+b13:
+  %128 = phi.i64 [b11 %125] [b12 %96]
+  %129 = icmp.lt.i64 %96, %4
+  %131 = call.i64 @core.fmt.write_whole(%120, %121, %122, %128, %129, %130, %30, %75)
+  %132 = proj.i64 %131, 1
+  %133 = proj.i64 %131, 2
+  %135 = add.i64 %132, %28
+  %136 = icmp.le.i64 %135, %133
+  br %136, b15, b14
+b14:
+  %138 = call.i64 @core.mem.grow$1(%75, %21, %131, %132, %133, %28) cold noinline
+  %139 = proj.i64 %138, 1
+  jmp b15
+b15:
+  %141 = phi.i64 [b13 %131] [b14 %138]
+  %142 = phi.i64 [b13 %133] [b14 %139]
+  %143 = phi.i64 [b13 %131] [b14 %138]
+  %144 = add.i64 %143, %132
+  mcopy %144, %97, %28
+  callx @rt_out(%141, %135)
+  %149 = add.i64 %83, %28
+  %150 = load.i64 %75[+16]
+  %151 = icmp.ne.i64 %150, %4
+  br %151, b16, b17
+b16:
+  callx @rt_region_reset(%75)
+  jmp b17
+b17:
+  jmp b7
+b18:
+  %156 = load.i64 %75[+16]
+  %157 = icmp.ne.i64 %156, %4
+  br %157, b19, b20
+b19:
+  callx @rt_region_free(%75)
+  jmp b20
+b20:
+  %162 = load.i64 %3[+16]
+  %163 = icmp.ne.i64 %162, %4
+  br %163, b21, b22
+b21:
+  callx @rt_region_free(%3)
+  jmp b22
+b22:
+  ret 
+}
+func @core.mem.grow$0(i64, i32, i64, i64, i64, i64) -> (i64, i64) cold noinline {
+b23:
+  %174 = const.i64 8
+  %175 = const.i64 1
+  %176 = const.i32 0
+  %178 = const.i32 1
+  %181 = const.i64 140737488355328
+  %185 = const.i64 17592186044416
+  %188 = const.i64 13
+  %189 = const.i64 16
+  %190 = const.i64 23
+  %191 = addr.i64 @text$3
+  %195 = const.i64 2
+  %214 = const.i64 3
+  %216 = const.i64 15
+  %218 = const.i64 -16
+  %231 = const.i64 0
+  %168 = param.i64 0
+  %169 = param.i32 1
+  %170 = param.i64 2
+  %171 = param.i64 3
+  %172 = param.i64 4
+  %173 = param.i64 5
+  %186 = icmp.ugt.i64 %173, %185
+  br %186, b24, b25
+b24:
+  trap site 2
+b25:
+  %194 = add.i64 %171, %173
+  %196 = shl.i64 %172, %175
+  %197 = icmp.lt.i64 %194, %196
+  br %197, b26, b27
+b26:
+  jmp b28
+b27:
+  jmp b28
+b28:
+  %201 = phi.i64 [b26 %196] [b27 %194]
+  %202 = icmp.lt.i64 %201, %174
+  br %202, b29, b30
+b29:
+  jmp b31
+b30:
+  jmp b31
+b31:
+  %206 = phi.i64 [b29 %174] [b30 %201]
+  %210 = icmp.ugt.i64 %206, %185
+  br %210, b32, b33
+b32:
+  trap site 3
+b33:
+  %215 = shl.i64 %206, %214
+  %217 = add.i64 %215, %216
+  %219 = and.i64 %217, %218
+  %220 = load.i64 %168[+0]
+  %221 = load.i64 %168[+8]
+  %222 = add.i64 %220, %219
+  %223 = icmp.ult.i64 %222, %221
+  br %223, b34, b35
+b34:
+  store.i64 %222, %168[+0]
+  jmp b36
+b35:
+  %227 = callx.i64 @rt_region_more(%168, %219, %189)
+  jmp b36
+b36:
+  %229 = phi.i64 [b34 %220] [b35 %227]
+  %230 = shl.i64 %171, %214
+  mcopy %229, %170, %230
+  br %169, b37, b38
+b37:
+  %234 = shl.i64 %172, %214
+  %235 = add.i64 %234, %216
+  %236 = and.i64 %235, %218
+  callx @rt_region_give(%168, %170, %236)
+  jmp b38
+b38:
+  ret %229, %206
+}
+func @ps.f(i64, i64, i64, i64, i64) -> (i64) {
+b39:
+  %245 = const.i64 0
+  %252 = const.i64 4
+  %260 = const.i64 1
+  %269 = const.i64 2
+  %278 = const.i64 3
+  %296 = const.i64 7
+  %324 = const.i64 31
+  %240 = param.i64 0
+  %241 = param.i64 1
+  %242 = param.i64 2
+  %243 = param.i64 3
+  %244 = param.i64 4
+  jmp b40
+b40:
+  %247 = phi.i64 [b39 %245] [b41 %321]
+  %248 = phi.i64 [b39 %245] [b41 %286]
+  %249 = phi.i64 [b39 %245] [b41 %319]
+  %250 = icmp.lt.i64 %247, %244
+  br %250, b41, b42
+b41:
+  %253 = smult.i64 %247, %252, site 4
+  chkidx %253, %241, site 5
+  %256 = load.i64 %240[%253*8+0] ro
+  chkidx %253, %243, site 6
+  %257 = load.i64 %242[%253*8+0] ro
+  %258 = mul.i64 %256, %257
+  %259 = add.i64 %248, %258
+  %261 = saddt.i64 %253, %260, site 7
+  chkidx %261, %241, site 8
+  %265 = load.i64 %240[%261*8+0] ro
+  %263 = saddt.i64 %253, %260, site 9
+  chkidx %263, %243, site 10
+  %266 = load.i64 %242[%263*8+0] ro
+  %267 = mul.i64 %265, %266
+  %268 = add.i64 %259, %267
+  %270 = saddt.i64 %253, %269, site 11
+  chkidx %270, %241, site 12
+  %274 = load.i64 %240[%270*8+0] ro
+  %272 = saddt.i64 %253, %269, site 13
+  chkidx %272, %243, site 14
+  %275 = load.i64 %242[%272*8+0] ro
+  %276 = mul.i64 %274, %275
+  %277 = add.i64 %268, %276
+  %279 = saddt.i64 %253, %278, site 15
+  chkidx %279, %241, site 16
+  %283 = load.i64 %240[%279*8+0] ro
+  %281 = saddt.i64 %253, %278, site 17
+  chkidx %281, %243, site 18
+  %284 = load.i64 %242[%281*8+0] ro
+  %285 = mul.i64 %283, %284
+  %286 = add.i64 %277, %285
+  chkidx %253, %241, site 19
+  %290 = load.i64 %240[%253*8+0] ro
+  %288 = saddt.i64 %253, %278, site 20
+  chkidx %288, %243, site 21
+  %291 = load.i64 %242[%288*8+0] ro
+  %292 = add.i64 %290, %291
+  %293 = xor.i64 %249, %292
+  %294 = saddt.i64 %253, %260, site 22
+  chkidx %294, %241, site 23
+  %297 = load.i64 %240[%294*8+0] ro
+  %298 = mul.i64 %297, %296
+  %299 = xor.i64 %293, %298
+  %300 = saddt.i64 %253, %269, site 24
+  chkidx %300, %243, site 25
+  %302 = load.i64 %242[%300*8+0] ro
+  %303 = sar.i64 %302, %278
+  %304 = xor.i64 %299, %303
+  %305 = saddt.i64 %253, %269, site 26
+  chkidx %305, %241, site 27
+  %308 = load.i64 %240[%305*8+0] ro
+  chkidx %253, %243, site 28
+  %309 = load.i64 %242[%253*8+0] ro
+  %310 = and.i64 %308, %309
+  %311 = xor.i64 %304, %310
+  %312 = saddt.i64 %253, %278, site 29
+  chkidx %312, %241, site 30
+  %316 = load.i64 %240[%312*8+0] ro
+  %314 = saddt.i64 %253, %260, site 31
+  chkidx %314, %243, site 32
+  %317 = load.i64 %242[%314*8+0] ro
+  %318 = or.i64 %316, %317
+  %319 = xor.i64 %311, %318
+  %321 = add.i64 %247, %260
+  jmp b40
+b42:
+  %325 = mul.i64 %248, %324
+  %326 = add.i64 %325, %249
+  ret %326
+}
+func @core.mem.grow$1(i64, i32, i64, i64, i64, i64) -> (i64, i64) cold noinline {
+b43:
+  %334 = const.i64 1
+  %335 = const.i32 1
+  %337 = const.i64 32
+  %339 = const.i64 140737488355328
+  %341 = const.i32 0
+  %346 = const.i64 13
+  %347 = const.i64 16
+  %348 = const.i64 23
+  %349 = addr.i64 @text$3
+  %353 = const.i64 2
+  %372 = const.i64 15
+  %374 = const.i64 -16
+  %386 = const.i64 0
+  %328 = param.i64 0
+  %329 = param.i32 1
+  %330 = param.i64 2
+  %331 = param.i64 3
+  %332 = param.i64 4
+  %333 = param.i64 5
+  %344 = icmp.ugt.i64 %333, %339
+  br %344, b44, b45
+b44:
+  trap site 2
+b45:
+  %352 = add.i64 %331, %333
+  %354 = shl.i64 %332, %334
+  %355 = icmp.lt.i64 %352, %354
+  br %355, b46, b47
+b46:
+  jmp b48
+b47:
+  jmp b48
+b48:
+  %359 = phi.i64 [b46 %354] [b47 %352]
+  %360 = icmp.lt.i64 %359, %337
+  br %360, b49, b50
+b49:
+  jmp b51
+b50:
+  jmp b51
+b51:
+  %364 = phi.i64 [b49 %337] [b50 %359]
+  %368 = icmp.ugt.i64 %364, %339
+  br %368, b52, b53
+b52:
+  trap site 3
+b53:
+  %373 = add.i64 %364, %372
+  %375 = and.i64 %373, %374
+  %376 = load.i64 %328[+0]
+  %377 = load.i64 %328[+8]
+  %378 = add.i64 %376, %375
+  %379 = icmp.ult.i64 %378, %377
+  br %379, b54, b55
+b54:
+  store.i64 %378, %328[+0]
+  jmp b56
+b55:
+  %383 = callx.i64 @rt_region_more(%328, %375, %347)
+  jmp b56
+b56:
+  %385 = phi.i64 [b54 %376] [b55 %383]
+  mcopy %385, %330, %331
+  br %329, b57, b58
+b57:
+  %389 = add.i64 %332, %372
+  %390 = and.i64 %389, %374
+  callx @rt_region_give(%328, %330, %390)
+  jmp b58
+b58:
+  ret %385, %364
+}
+func @core.fmt.write_whole(i64, i64, i64, i64, i32, i64, i32, i64) -> (i64, i64, i64) {
+b59:
+  %402 = slot.i64 48 align 16
+  %403 = const.i64 0
+  %410 = const.i64 10
+  %413 = const.i64 29
+  %415 = const.i64 65
+  %418 = const.i64 140737488355328
+  %419 = const.i64 1
+  %420 = const.i32 1
+  %422 = const.i32 0
+  %427 = const.i64 13
+  %428 = const.i64 16
+  %429 = const.i64 23
+  %430 = addr.i64 @text$3
+  %444 = const.i64 45
+  %394 = param.i64 0
+  %395 = param.i64 1
+  %396 = param.i64 2
+  %397 = param.i64 3
+  %398 = param.i32 4
+  %399 = param.i64 5
+  %400 = param.i32 6
+  %401 = param.i64 7
+  store.i64 %403, %402[+0]
+  store.i64 %403, %402[+8]
+  store.i64 %403, %402[+16]
+  store.i64 %403, %402[+24]
+  store.i64 %403, %402[+32]
+  store.i64 %403, %402[+40]
+  %411 = icmp.eq.i64 %399, %410
+  br %411, b60, b61
+b60:
+  jmp b62
+b61:
+  jmp b62
+b62:
+  %417 = phi.i64 [b60 %413] [b61 %415]
+  %425 = icmp.ugt.i64 %417, %418
+  br %425, b63, b64
+b63:
+  trap site 33
+b64:
+  %433 = sub.i64 %396, %395
+  %434 = icmp.gt.i64 %417, %433
+  br %434, b65, b66
+b65:
+  %436 = call.i64 @core.mem.grow$1(%401, %420, %394, %395, %396, %417) cold noinline
+  %437 = proj.i64 %436, 1
+  jmp b66
+b66:
+  %439 = phi.i64 [b64 %394] [b65 %436]
+  %440 = phi.i64 [b64 %396] [b65 %437]
+  %442 = add.i64 %439, %395
+  chkidx %403, %417, site 34
+  store.u8 %444, %442[+0]
+  %447 = zext.i64 %398
+  %448 = add.i64 %395, %447
+  %449 = zext.i64 %398
+  %450 = icmp.ule.i64 %449, %417
+  chk %450, site 35
+  %452 = add.i64 %442, %449
+  %453 = sub.i64 %417, %449
+  %454 = call.i64 @core.decimal.write_u64(%397, %452, %453, %399, %400)
+  %455 = add.i64 %448, %454
+  %456 = load.i64 %402[+16]
+  %457 = icmp.ne.i64 %456, %403
+  br %457, b67, b68
+b67:
+  callx @rt_region_free(%402)
+  jmp b68
+b68:
+  ret %439, %455, %440
+}
+func @core.decimal.write_u64(i64, i64, i64, i64, i32) -> (i64) {
+b69:
+  %467 = const.i64 2
+  %469 = const.i64 36
+  %473 = const.i64 10
+  %476 = const.i64 28
+  %478 = const.i64 64
+  %483 = const.i32 1
+  %485 = const.i32 0
+  %493 = const.i64 0
+  %462 = param.i64 0
+  %463 = param.i64 1
+  %464 = param.i64 2
+  %465 = param.i64 3
+  %466 = param.i32 4
+  %468 = icmp.ge.i64 %465, %467
+  %470 = icmp.le.i64 %465, %469
+  %471 = and.i32 %468, %470
+  br %471, b70, b75
+b70:
+  %474 = icmp.eq.i64 %465, %473
+  br %474, b71, b72
+b71:
+  jmp b73
+b72:
+  jmp b73
+b73:
+  %480 = phi.i64 [b71 %476] [b72 %478]
+  %481 = icmp.ge.i64 %464, %480
+  br %481, b74, b75
+b74:
+  jmp b76
+b75:
+  jmp b76
+b76:
+  %487 = phi.i32 [b74 %483] [b75 %485]
+  chk %487, site 36
+  %489 = icmp.eq.i64 %465, %473
+  br %489, b77, b78
+b77:
+  %491 = call.i64 @core.decimal.write_decimal(%462, %463, %464)
+  ret %491
+b78:
+  %494 = icmp.ge.i64 %465, %493
+  chk %494, site 37
+  %496 = call.i64 @core.decimal.write_radix(%462, %463, %464, %465, %466)
+  ret %496
+}
+func @core.decimal.write_decimal(i64, i64, i64) -> (i64) {
+b79:
+  %501 = const.i64 28
+  %504 = addr.i64 @const$1
+  %505 = const.i64 0
+  %506 = const.i64 20
+  %507 = const.i64 8
+  %508 = const.i64 100000000
+  %513 = const.i64 4294967296
+  %514 = const.i64 10000
+  %515 = const.i64 4294957296
+  %516 = const.i64 109951163
+  %518 = const.i64 40
+  %522 = const.i64 65536
+  %523 = const.i64 100
+  %524 = const.i64 65436
+  %525 = const.i64 5243
+  %527 = const.i64 19
+  %529 = const.i64 545460846719
+  %533 = const.i64 256
+  %534 = const.i64 10
+  %535 = const.i64 246
+  %536 = const.i64 103
+  %539 = const.i64 4222189076152335
+  %545 = const.i64 -9223372036854775808
+  %548 = const.i64 3
+  %550 = const.i64 3472328296227680304
+  %553 = const.i64 64
+  %557 = const.i32 1
+  %563 = const.i32 0
+  %567 = const.i64 1
+  %498 = param.i64 0
+  %499 = param.i64 1
+  %500 = param.i64 2
+  %502 = icmp.ge.i64 %500, %501
+  chk %502, site 38
+  %509 = icmp.ult.i64 %498, %508
+  br %509, b80, b84
+b80:
+  %511 = icmp.ge.i64 %500, %507
+  chk %511, site 39
+  %517 = mul.i64 %498, %516
+  %519 = shr.i64 %517, %518
+  %520 = mul.i64 %519, %515
+  %521 = add.i64 %498, %520
+  %526 = mul.i64 %521, %525
+  %528 = shr.i64 %526, %527
+  %530 = and.i64 %528, %529
+  %531 = mul.i64 %530, %524
+  %532 = add.i64 %521, %531
+  %537 = mul.i64 %532, %536
+  %538 = shr.i64 %537, %534
+  %540 = and.i64 %538, %539
+  %541 = mul.i64 %540, %535
+  %542 = add.i64 %532, %541
+  %543 = bswap.i64 %542
+  %546 = or.i64 %543, %545
+  %547 = ctz.i64 %546
+  %549 = sar.i64 %547, %548
+  %551 = or.i64 %543, %550
+  %552 = shl.i64 %549, %548
+  %554 = icmp.ult.i64 %552, %553
+  chk %554, site 40
+  %556 = shr.i64 %551, %552
+  %559 = ssubt.i64 %500, %507, site 41
+  %560 = icmp.ge.i64 %559, %505
+  br %560, b81, b82
+b81:
+  jmp b83
+b82:
+  jmp b83
+b83:
+  %565 = phi.i32 [b81 %557] [b82 %563]
+  chk %565, site 39
+  store.i64 %556, %499[+0]
+  %570 = sub.i64 %507, %549
+  ret %570
+b84:
+  %572 = udiv.i64 %498, %508
+  %573 = call.i64 @core.decimal.write_decimal(%572, %499, %500)
+  %574 = urem.i64 %498, %508
+  %575 = mul.i64 %574, %516
+  %576 = shr.i64 %575, %518
+  %577 = mul.i64 %576, %515
+  %578 = add.i64 %574, %577
+  %579 = mul.i64 %578, %525
+  %580 = shr.i64 %579, %527
+  %581 = and.i64 %580, %529
+  %582 = mul.i64 %581, %524
+  %583 = add.i64 %578, %582
+  %584 = mul.i64 %583, %536
+  %585 = shr.i64 %584, %534
+  %586 = and.i64 %585, %539
+  %587 = mul.i64 %586, %535
+  %588 = add.i64 %583, %587
+  %589 = bswap.i64 %588
+  %591 = or.i64 %589, %550
+  %592 = icmp.ge.i64 %573, %505
+  br %592, b85, b87
+b85:
+  %594 = ssubt.i64 %500, %507, site 42
+  %595 = icmp.le.i64 %573, %594
+  br %595, b86, b87
+b86:
+  jmp b88
+b87:
+  jmp b88
+b88:
+  %599 = phi.i32 [b86 %557] [b87 %563]
+  chk %599, site 43
+  %601 = add.i64 %499, %573
+  store.i64 %591, %601[+0]
+  %604 = saddt.i64 %573, %507, site 44
+  ret %604
+}
+func @core.decimal.write_radix(i64, i64, i64, i64, i32) -> (i64) {
+b89:
+  %611 = const.i64 64
+  %615 = const.i64 65
+  %617 = const.i64 97
+  %620 = const.i64 1
+  %621 = const.i64 0
+  %625 = const.i64 63
+  %666 = const.i64 10
+  %669 = const.i32 48
+  %670 = const.i64 48
+  %689 = const.i32 1
+  %606 = param.i64 0
+  %607 = param.i64 1
+  %608 = param.i64 2
+  %609 = param.i64 3
+  %610 = param.i32 4
+  %612 = icmp.ge.i64 %608, %611
+  chk %612, site 45
+  br %610, b90, b91
+b90:
+  jmp b92
+b91:
+  jmp b92
+b92:
+  %619 = phi.i64 [b90 %615] [b91 %617]
+  %622 = icmp.ne.i64 %609, %621
+  chk %622, site 46
+  %624 = udiv.i64 %606, %609
+  jmp b93
+b93:
+  %628 = phi.i64 [b92 %624] [b94 %636]
+  %629 = phi.i64 [b92 %621] [b94 %637]
+  %632 = icmp.ugt.i64 %628, %621
+  br %632, b94, b95
+b94:
+  %634 = icmp.ne.i64 %609, %621
+  chk %634, site 47
+  %636 = udiv.i64 %628, %609
+  %637 = saddt.i64 %629, %620, site 48
+  jmp b93
+b95:
+  %640 = saddt.i64 %620, %629, site 48
+  %643 = icmp.gt.i64 %640, %621
+  br %643, b96, b97
+b96:
+  jmp b98
+b97:
+  jmp b98
+b98:
+  %647 = phi.i64 [b96 %640] [b97 %621]
+  jmp b99
+b99:
+  %649 = phi.i64 [b98 %621] [b106 %692]
+  %650 = phi.i64 [b98 %606] [b106 %687]
+  %651 = icmp.lt.i64 %649, %647
+  br %651, b100, b107
+b100:
+  %653 = icmp.gt.i64 %640, %621
+  br %653, b101, b102
+b101:
+  jmp b103
+b102:
+  jmp b103
+b103:
+  %657 = phi.i64 [b101 %640] [b102 %621]
+  %658 = sub.i64 %657, %620
+  %659 = sub.i64 %658, %649
+  %661 = icmp.ne.i64 %609, %621
+  chk %661, site 49
+  %663 = urem.i64 %650, %609
+  %664 = icmp.ge.i64 %663, %621
+  chk %664, site 50
+  %667 = icmp.lt.i64 %663, %666
+  br %667, b104, b105
+b104:
+  %671 = saddt.i64 %670, %663, site 51
+  %672 = zext8.i64 %671
+  %673 = icmp.eq.i64 %672, %671
+  chk %673, site 52
+  jmp b106
+b105:
+  %676 = saddt.i64 %619, %663, site 53
+  %677 = ssubt.i64 %676, %666, site 54
+  %678 = zext8.i64 %677
+  %679 = icmp.eq.i64 %678, %677
+  chk %679, site 55
+  jmp b106
+b106:
+  %682 = phi.i64 [b104 %672] [b105 %678]
+  chkidx %659, %608, site 56
+  store.u8 %682, %607[%659*1+0]
+  %685 = icmp.ne.i64 %609, %621
+  chk %685, site 57
+  %687 = udiv.i64 %650, %609
+  %692 = add.i64 %649, %620
+  jmp b99
+b107:
+  ret %640
+}
+; site 0 10 product_sum.rush:13:41 v[..100]
+; site 1 10 product_sum.rush:13:51 v[100..]
+; site 2 13 std/core/mem.rush:114:32 no object has this size
+; site 3 13 std/core/mem.rush:114:16 no object has this size
+; site 4 4 product_sum.rush:4:17 k * 4
+; site 5 1 product_sum.rush:5:18 a[i]
+; site 6 1 product_sum.rush:5:26 b[i]
+; site 7 2 product_sum.rush:5:36 i + 1
+; site 8 1 product_sum.rush:5:34 a[i + 1]
+; site 9 2 product_sum.rush:5:48 i + 1
+; site 10 1 product_sum.rush:5:46 b[i + 1]
+; site 11 2 product_sum.rush:5:60 i + 2
+; site 12 1 product_sum.rush:5:58 a[i + 2]
+; site 13 2 product_sum.rush:5:72 i + 2
+; site 14 1 product_sum.rush:5:70 b[i + 2]
+; site 15 2 product_sum.rush:5:84 i + 3
+; site 16 1 product_sum.rush:5:82 a[i + 3]
+; site 17 2 product_sum.rush:5:96 i + 3
+; site 18 1 product_sum.rush:5:94 b[i + 3]
+; site 19 1 product_sum.rush:6:18 a[i]
+; site 20 2 product_sum.rush:6:28 i + 3
+; site 21 1 product_sum.rush:6:26 b[i + 3]
+; site 22 2 product_sum.rush:6:41 i + 1
+; site 23 1 product_sum.rush:6:39 a[i + 1]
+; site 24 2 product_sum.rush:6:59 i + 2
+; site 25 1 product_sum.rush:6:57 b[i + 2]
+; site 26 2 product_sum.rush:6:77 i + 2
+; site 27 1 product_sum.rush:6:75 a[i + 2]
+; site 28 1 product_sum.rush:6:86 b[i]
+; site 29 2 product_sum.rush:6:97 i + 3
+; site 30 1 product_sum.rush:6:95 a[i + 3]
+; site 31 2 product_sum.rush:6:108 i + 1
+; site 32 1 product_sum.rush:6:106 b[i + 1]
+; site 33 13 std/core/fmt.rush:108:5 no object has this size
+; site 34 1 std/core/fmt.rush:110:5 out[0]
+; site 35 10 std/core/fmt.rush:111:61 out[int(minus)..]
+; site 36 8 std/core/decimal.rush:72:5 requires 2 <= radix <= 36 && out.len() >= (if radix == 10 { 28 } else { 64 })
+; site 37 6 std/core/decimal.rush:74:81 u64(radix)
+; site 38 8 std/core/decimal.rush:79:5 requires out.len() >= 28
+; site 39 8 std/core/decimal.rush:81:29 write_first(x, mut out)
+; site 40 12 std/core/decimal.rush:81:29 write_first(x, mut out)
+; site 41 3 std/core/decimal.rush:81:29 write_first(x, mut out)
+; site 42 3 std/core/decimal.rush:83:5 set_word(mut out, n, spread(x % TENS[8]) | ZEROS)
+; site 43 8 std/core/decimal.rush:83:5 set_word(mut out, n, spread(x % TENS[8]) | ZEROS)
+; site 44 2 std/core/decimal.rush:84:5 n + 8
+; site 45 8 std/core/decimal.rush:104:5 requires out.len() >= 64
+; site 46 5 std/core/decimal.rush:108:16 x / radix
+; site 47 5 std/core/decimal.rush:109:29 rest / radix
+; site 48 2 std/core/decimal.rush:109:43 n += 1
+; site 49 5 std/core/decimal.rush:112:21 rest % radix
+; site 50 6 std/core/decimal.rush:112:17 int(rest % radix)
+; site 51 2 std/core/decimal.rush:113:30 '0' + d
+; site 52 6 std/core/decimal.rush:113:30 '0' + d
+; site 53 2 std/core/decimal.rush:113:47 ten + d
+; site 54 3 std/core/decimal.rush:113:47 ten + d - 10
+; site 55 6 std/core/decimal.rush:113:47 ten + d - 10
+; site 56 1 std/core/decimal.rush:113:9 out[i]
+; site 57 5 std/core/decimal.rush:114:16 rest / radix

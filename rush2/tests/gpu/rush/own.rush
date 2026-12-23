@@ -1,0 +1,41 @@
+// What a round makes for itself belongs to it alone: arrays in its frame, structures copied out of lists, a sum over a row
+struct Part { a: [int; 6], name: int }
+
+fn digits(x: int) -> int {
+    mut d: [int; 20] = [0; 20]
+    mut n = x
+    mut k = 0
+    while n > 0 { d[k] = n % 10; n = n / 10; k += 1 }
+    mut s = 0
+    for i in 0..k { s = s * 10 + d[i] }
+    s
+}
+
+fn main() {
+    let n = 20000
+    mut parts = List<Part>()
+    for i in 0..50 { parts.push(Part([i, i * 2, i * 3, 4, 5, i], i)) }
+    mut a = [0; 20000]
+    mut b = [0; 20000]
+    par(gpu: always) for i in 0..n {
+        mut t: [int; 16] = [0; 16]
+        for k in 0..200 { t[(i * k + k) % 16] += i + k }
+        let p = parts[i % 50]
+        mut s = digits(i * 7919)
+        for k in 0..16 { s = s * 3 % 1000003 + t[k] }
+        for k in 0..6 { s += p.a[k] * p.name }
+        a[i] = s
+    }
+    for i in 0..n {
+        mut t: [int; 16] = [0; 16]
+        for k in 0..200 { t[(i * k + k) % 16] += i + k }
+        let p = parts[i % 50]
+        mut s = digits(i * 7919)
+        for k in 0..16 { s = s * 3 % 1000003 + t[k] }
+        for k in 0..6 { s += p.a[k] * p.name }
+        b[i] = s
+    }
+    mut wrong = 0
+    for i in 0..n { if a[i] != b[i] { wrong += 1 } }
+    print(f"{wrong} wrong, {gpu.stats().launches} launches")
+}

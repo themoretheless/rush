@@ -1,0 +1,22 @@
+//! spec: 1.4 -> () ! E, -> (), -> void, a last Ok(()) -> ! E, nothing, nothing, dropped
+//! expect:
+//! | 1
+//! | 2
+//! | true
+//! | false
+//! fixed: 11: fn check(n: int) ! Error {
+//! fixed: 13:
+//! fixed: 15: fn one() { print(1) }
+//! fixed: 16: fn two() { print(2) }
+fn check(n: int) -> () ! Error {
+    if n < 0 { return Err("negative") }
+    Ok(())
+}
+fn one() -> () { print(1) }
+fn two() -> void { print(2) }
+fn main() {
+    one()
+    two()
+    print(check(1).is_ok())
+    print(check(-1).is_ok())
+}

@@ -1,0 +1,10 @@
+// A function inside of a body is visible in this body only, in methods too, also in front of its declaration
+fn twice(x: int) -> int { x * 100 }
+struct S { v: int }
+impl S {
+    fn go(self) -> int { fn twice(x: int) -> int { fn add(a: int, b: int) -> int { a + b } add(x, x) } twice(self.v) }
+    fn other(self) -> int { twice(self.v) }
+}
+fn a() -> int { let y = fact(5); fn fact(n: int) -> int { if n < 2 { 1 } else { n * fact(n - 1) } } y }
+fn b() -> int { fn fact(n: int) -> int { n } fact(5) }
+fn main() { print(S(3).go()); print(S(3).other()); print(a() + b()) }

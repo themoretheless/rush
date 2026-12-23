@@ -1,0 +1,90 @@
+struct Item { name: str, category: str, count: int, price: f64 }
+
+enum StockError { UnknownItem(name: str), NotEnough(name: str, wanted: int, have: int), BadCount(count: int) }
+
+struct Inventory { items: Map<str, Item> }
+
+fn value(item: Item) -> f64 { item.price * item.count }
+
+impl Inventory {
+    fn add(mut self, item: Item) ! StockError {
+        if item.count <= 0 {
+            return Err(BadCount(item.count))
+        }
+        mut stored = item
+        if let Some(old) = self.items.get(item.name) {
+            stored.count += old.count
+        }
+        self.items[item.name] = stored
+    }
+
+    fn remove(mut self, name: str, count: int) ! StockError {
+        if count <= 0 {
+            return Err(BadCount(count))
+        }
+        let Some(item) = self.items.get(name) else { return Err(UnknownItem(name)) }
+        if count > item.count {
+            return Err(NotEnough(name, count, item.count))
+        }
+        self.items[name].count -= count
+    }
+
+    fn by_value(self) -> List<Item> {
+        mut list = List<Item>()
+        for (_, item) in self.items {
+            list.push(item)
+        }
+        list.sort_by(|a, b| value(a) > value(b))
+        list
+    }
+
+    fn running_low(self, limit: int) -> List<Item> {
+        self.by_value().filter(|i| i.count < limit).collect()
+    }
+
+    fn category_totals(self) -> Map<str, f64> {
+        mut totals = Map<str, f64>()
+        for (_, item) in self.items {
+            totals.entry(item.category, 0.0) += value(item)
+        }
+        totals
+    }
+}
+
+fn report(result: () ! StockError) {
+    match result {
+        Ok(_) => print("ok"),
+        Err(UnknownItem(name)) => print(f"unknown item: {name}"),
+        Err(NotEnough(name, wanted, have)) => print(f"not enough {name}: wanted {wanted}, have {have}"),
+        Err(BadCount(count)) => print(f"count must be positive, got {count}"),
+    }
+}
+
+fn main() {
+    mut stock = Inventory(items: Map<str, Item>())
+    for item in [
+        Item(name: "tea", category: "drinks", count: 40, price: 2.5),
+        Item(name: "coffee", category: "drinks", count: 6, price: 8.0),
+        Item(name: "flour", category: "baking", count: 3, price: 1.2),
+        Item(name: "sugar", category: "baking", count: 25, price: 0.9),
+    ] {
+        report(stock.add(item))
+    }
+    report(stock.remove("tea", 5))
+    report(stock.remove("flour", 10))
+    report(stock.remove("salt", 1))
+    report(stock.remove("sugar", 0))
+
+    print("by value")
+    for item in stock.by_value() {
+        print(f"  {item.name:<8} {item.count:>4} {value(item):>8.2}")
+    }
+    print("running low")
+    for item in stock.running_low(10) {
+        print(f"  {item.name:<8} {item.count:>4}")
+    }
+    print("by category")
+    for (category, total) in stock.category_totals() {
+        print(f"  {category:<8} {total:>8.2}")
+    }
+}

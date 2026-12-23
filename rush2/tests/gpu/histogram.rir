@@ -1,0 +1,30 @@
+; Atomic counters
+; kernel @histogram$gpu 5000 1 1
+; buf a u8 5000 rand 116 0 255
+; env 0 ptr a 0
+; env 8 i64 5000
+; buf h i32 64 zero
+; env 16 ptr h 0
+; env 24 i64 64
+func @histogram$gpu(i64, i64, i64, i64) -> () {
+b0:
+  %0 = param.i64 0
+  %1 = param.i64 1
+  %2 = param.i64 2
+  %3 = param.i64 3
+  %4 = load.i64 %3[8]
+  chkidx %0, %4, site 1
+  %5 = load.i64 %3[0]
+  %6 = load.u8 %5[%0*1]
+  %7 = const.i64 4
+  %8 = sdiv.i64 %6, %7
+  %9 = const.i64 64
+  chkidx %8, %9, site 2
+  %10 = const.i64 4
+  %11 = mul.i64 %8, %10
+  %12 = load.i64 %3[16]
+  %13 = add.i64 %11, %12
+  %14 = const.i32 1
+  %15 = aadd.i32 %13, %14
+  ret
+}

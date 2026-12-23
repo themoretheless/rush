@@ -1,0 +1,23 @@
+//! spec: 4.3 open: a call of a function with a loop is a loop
+//! expect:
+//! | [4321]
+//! | [123]
+fn digits(n: int) -> int {
+    mut k = 1
+    mut x = n
+    while x > 9 {
+        x /= 10
+        k += 1
+    }
+    k
+}
+fn code(n: int) -> str
+    requires digits(n) == 4
+{
+    f"[{n}]"
+}
+fn main() {
+    let n = int.parse("123") ?? 0
+    print(code(4321))
+    print(code(n))                              // tested by rush test only
+}

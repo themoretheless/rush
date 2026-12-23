@@ -1,0 +1,10 @@
+//! spec: 2.4 a second impl of a trait for the same type with the same arguments is an error
+//! error: E02 at 9:1?
+trait Two {
+    fn a(self) -> int { 1 }
+    fn b(self) -> int { 2 }
+}
+struct S { n: int }
+impl Two for S { fn a(self) -> int { 10 } }
+impl Two for S { fn b(self) -> int { 20 } }
+fn main() { print(S(1).a()) }

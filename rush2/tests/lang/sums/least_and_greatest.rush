@@ -1,0 +1,23 @@
+//! spec: 6.1 v = v.min(e), v = v.max(e), &= |= ^= are accumulators that do not depend on the order
+//! expect:
+//! | -2.0 7.25
+//! | 8 14 8
+fn main() {
+    let xs = [3.5, -2.0, 7.25, 0.0]
+    mut low = xs[0]
+    mut high = xs[0]
+    for x in xs {
+        low = low.min(x)
+        high = max(high, x)
+    }
+    print(f"{low} {high}")
+    mut a = -1
+    mut o = 0
+    mut e = 0
+    par for n in [12, 10, 14] {
+        a &= n
+        o |= n
+        e ^= n
+    }
+    print(f"{a} {o} {e}")
+}

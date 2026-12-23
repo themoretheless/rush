@@ -1,0 +1,26 @@
+; saddt.i64: results that just fit, then one that does not
+; out: 9223372036854775807
+; out: -9223372036854775808
+; out: -1
+; out: 11
+; trap: 4
+func @f(i64, i64) -> (i64) noinline {
+b0:
+  %0 = param.i64 0
+  %1 = param.i64 1
+  %9 = saddt.i64 %0, %1, site 4
+  ret %9
+}
+func @main() -> (i64) {
+b0:
+  %1 = call.i64 @f(9223372036854775806, 1)
+  callx @rt_test_print(%1)
+  %2 = call.i64 @f(-9223372036854775807, -1)
+  callx @rt_test_print(%2)
+  %3 = call.i64 @f(9223372036854775807, -9223372036854775808)
+  callx @rt_test_print(%3)
+  %4 = call.i64 @f(5, 6)
+  callx @rt_test_print(%4)
+  %900 = call.i64 @f(-9223372036854775808, -1)
+  ret 0
+}

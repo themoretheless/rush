@@ -1,0 +1,19 @@
+//! spec: 9.3 structures, enums, lists in each other, options and defaults are read from JSON and written
+//! expect:
+//! | 2 orders, 17.5, None, Some("gift")
+//! | [Item(name: "nail", price: 0.05, count: 1), Item(name: "saw", price: 17.45, count: 1)]
+//! | true
+//! | true
+//! | 3
+struct Item { name: str, price: f64, count: int = 1 }
+enum State { Open, Sent(day: int), Lost }
+struct Order { id: int, items: List<Item>, note: str?, state: State = State.Open, tags: Map<str, List<int>> = {}, parts: List<Order> = [] }
+fn main() ! Error {
+    let t = "[{\"id\": 1, \"items\": [{\"name\": \"nail\", \"price\": 0.05}, {\"price\": 17.45, \"name\": \"saw\", \"x\": [{}]}], \"state\": {\"Sent\": {\"day\": 4}}}, {\"items\": [], \"id\": 2, \"note\": \"gift\", \"tags\": {\"a\": [1, 2]}, \"parts\": [{\"id\": 3, \"items\": []}]}]"
+    let orders = json.parse<List<Order>>(t)?
+    print(f"{orders.len()} orders, {orders[0].items.map(|i| i.price).sum()}, {orders[0].note:?}, {orders[1].note:?}")
+    print(orders[0].items)
+    print(json.parse<List<Order>>(json.stringify(orders))? == orders)
+    match json.parse<List<Order>>("[{\"id\": 1, \"items\": []}, {\"id\": 2, \"items\": [{\"name\": \"a\", \"price\": \"x\"}]}]") { Ok(_) => print("read"), Err(e) => print(e.text.starts_with("[1].items[0].price: expected a number, got \"x\"")) }
+    print(orders[1].parts[0].id)
+}

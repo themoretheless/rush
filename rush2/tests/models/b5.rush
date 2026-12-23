@@ -1,0 +1,49 @@
+struct Particle {
+    pos: Vec3,
+    vel: Vec3,
+    mass: f32 = 1.0,
+}
+
+struct World {
+    gravity: Vec3 = Vec3(0, -9.81, 0),
+    floor: f32 = 0.0,
+}
+
+fn step(world: World, mut particles: List<Particle>, dt: f32)
+    requires dt > 0.0
+{
+    for p in mut particles {
+        p.vel += world.gravity * dt
+        p.pos += p.vel * dt
+        if p.pos.y < world.floor {
+            // Perfectly elastic: mirror the overshoot and reverse the vertical speed.
+            p.pos.y = 2.0 * world.floor - p.pos.y
+            p.vel.y = -p.vel.y
+        }
+    }
+}
+
+fn simulate(world: World, mut particles: List<Particle>, dt: f32, steps: int) {
+    for _ in 0..steps {
+        step(world, mut particles, dt)
+    }
+}
+
+fn kinetic_energy(particles: [Particle]) -> f32 {
+    particles.map(|p| 0.5 * p.mass * p.vel.dot(p.vel)).sum()
+}
+
+fn main() {
+    let world = World()
+    mut particles = [
+        Particle(pos: Vec3(0, 10, 0), vel: Vec3(1, 0, 0)),
+        Particle(pos: Vec3(2, 5, -1), vel: Vec3(0, 3, 0.5), mass: 2.0),
+        Particle(pos: Vec3(-3, 1, 4), vel: Vec3(0, -2, 0), mass: 0.5),
+    ]
+    print(f"start energy {kinetic_energy(particles):.3}")
+    simulate(world, mut particles, 0.001, 5000)
+    for p in particles {
+        print(f"height {p.pos.y:.3}, speed {p.vel.y:.3}")
+    }
+    print(f"total kinetic energy {kinetic_energy(particles):.3}")
+}

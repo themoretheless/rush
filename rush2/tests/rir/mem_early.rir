@@ -1,0 +1,55 @@
+; `nt` that is true: the address is valid as soon as its operands are known, even where the access itself never runs
+; out: 3978709625988597712
+; expect: 100
+data @table align 8 x"0102030405060708090a0b0c0d0e0f10"
+
+func @pick(i64, i64, i32) -> (i64) noinline {
+b0:
+  %0 = param.i64 0
+  %1 = param.i64 1
+  %2 = param.i32 2
+  %3 = and.i64 %1, 7
+  br %2, b1, b2
+b1:
+  %4 = load.i64 %0[%3*8] nt                       ; known since %3
+  %5 = load.u8 %0[63] nt                          ; known since the start
+  %6 = add.i64 %4, %5
+  jmp b3
+b2:
+  store.i64 %1, %0[%3*8] nt
+  jmp b3
+b3:
+  %7 = phi.i64 [b1 %6] [b2 0]
+  ret %7
+}
+
+func @main() -> (i64) {
+b0:
+  %0 = slot.i64 64 align 8
+  mfill %0, 1, 64
+  %1 = addr.i64 @table
+  jmp b1
+b1:
+  %2 = phi.i64 [b0 0] [b3 %12]
+  %3 = phi.i64 [b0 0] [b3 %11]
+  %4 = and.i64 %2, 15
+  %5 = icmp.lt.i64 %2, 16
+  br %5, b2, b3
+b2:
+  %6 = load.u8 %1[%4] ro nt                       ; behind the test, but masked before it
+  jmp b3
+b3:
+  %7 = phi.i64 [b1 100] [b2 %6]
+  %8 = and.i64 %2, 1
+  %9 = trunc.i32 %8
+  %10 = call.i64 @pick(%0, %2, %9)
+  %13 = mul.i64 %3, 3
+  %14 = xor.i64 %10, %7
+  %11 = add.i64 %13, %14
+  %12 = add.i64 %2, 1
+  %15 = icmp.lt.i64 %12, 24
+  br %15, b1, b4
+b4:
+  callx @rt_test_print(%11)
+  ret %7
+}

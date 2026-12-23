@@ -1,0 +1,62 @@
+; saturating sums of lanes of which some were never written: masked in front of the sum they do not set the sticky flag
+; out: 1600
+; out: -4800
+; trap: 1
+func @sum(i64, i64, i64) -> (i64) noinline {
+b0:
+  %0 = param.i64 0
+  %1 = param.i64 1
+  %2 = param.i64 2
+  %3 = vsplat.v.4s 0
+  %4 = vsplat.v.4s 1
+  qcclr
+  jmp b1
+b1:
+  %5 = phi.v [b0 %3] [b2 %16]
+  %6 = phi.i64 [b0 0] [b2 %17]
+  %7 = icmp.ge.i64 %6, %1
+  br %7, b3, b2
+b2:
+  %8 = load.v %0[%6*8+0] any
+  %9 = load.v %0[%6*8+16] any
+  %10 = vuzp2.v.4s %8, %9
+  %11 = vuzp1.v.4s %8, %9
+  %12 = vcmeq.v.4s %11, %4
+  %13 = vand.v.16b %10, %12
+  %14 = vsplat.v.4s %2
+  %15 = vmul.v.4s %13, %14
+  %16 = vsqadd.v.4s %5, %15
+  %17 = add.i64 %6, 4
+  jmp b1
+b3:
+  chkqc site 1
+  %18 = vaddv.i32.4s %5
+  %19 = sext.i64 %18
+  ret %19
+}
+func @main() -> (i64) {
+b0:
+  %0 = callx.i64 @rt_test_alloc(64)
+  store.u32 0, %0[0]
+  store.u32 1, %0[8]
+  %1 = const.i32 100
+  store.i32 %1, %0[12]
+  store.u32 0, %0[16]
+  store.u32 1, %0[24]
+  %2 = const.i32 300
+  store.i32 %2, %0[28]
+  store.u32 0, %0[32]
+  store.u32 1, %0[40]
+  %3 = const.i32 500
+  store.i32 %3, %0[44]
+  store.u32 0, %0[48]
+  store.u32 1, %0[56]
+  %4 = const.i32 700
+  store.i32 %4, %0[60]
+  %5 = call.i64 @sum(%0, 8, 1)
+  callx @rt_test_print(%5)
+  %6 = call.i64 @sum(%0, 8, -3)
+  callx @rt_test_print(%6)
+  %7 = call.i64 @sum(%0, 8, 3000000)
+  ret %7
+}

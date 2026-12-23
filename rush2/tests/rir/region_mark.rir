@@ -1,0 +1,81 @@
+; bit 0 of the total marks the region of a shared value: it stays there through memory, reset and join
+; needs: region
+; out: 1
+; out: 1
+; out: 1
+; out: 0
+; out: 42
+; out: 0
+; out: 1
+; out: 87
+; expect: 0
+func @take(i64, i64) -> (i64) noinline {
+b0:
+  %0 = param.i64 0
+  %1 = param.i64 1
+  %2 = load.i64 %0[0]
+  %3 = load.i64 %0[8]
+  %4 = add.i64 %2, %1
+  %5 = icmp.ule.i64 %4, %3
+  br %5, b1, b2
+b1:
+  %6 = add.i64 %2, %1
+  store.i64 %6, %0[0]
+  jmp b3
+b2:
+  %7 = callx.i64 @rt_region_more(%0, %1, 16) keeps
+  jmp b3
+b3:
+  %8 = phi.i64 [b1 %2] [b2 %7]
+  ret %8
+}
+func @main() -> (i64) {
+b0:
+  %0 = slot.i64 48 align 16
+  mfill %0, 0, 48
+  store.i64 1, %0[32]
+  %1 = slot.i64 48 align 16
+  mfill %1, 0, 48
+  %2 = call.i64 @take(%0, 100000)
+  store.i64 1, %2[0]
+  %3 = load.i64 %0[32]
+  %4 = and.i64 %3, 1
+  callx @rt_test_print(%4)
+  callx @rt_region_reset(%0)
+  %5 = load.i64 %0[32]
+  %6 = and.i64 %5, 1
+  callx @rt_test_print(%6)
+  %7 = call.i64 @take(%1, 64)
+  store.i64 42, %7[0]
+  callx @rt_region_join(%0, %1)
+  %8 = load.i64 %0[32]
+  %9 = and.i64 %8, 1
+  callx @rt_test_print(%9)
+  %10 = load.i64 %1[32]
+  %11 = and.i64 %10, 1
+  callx @rt_test_print(%11)
+  %12 = load.i64 %7[0]
+  callx @rt_test_print(%12)
+  %13 = call.i64 @take(%1, 64)
+  store.i64 43, %13[8]
+  %14 = slot.i64 48 align 16
+  mfill %14, 0, 48
+  store.i64 1, %14[32]
+  %15 = call.i64 @take(%14, 32)
+  store.i64 44, %15[8]
+  callx @rt_region_join(%1, %14)
+  %16 = load.i64 %1[32]
+  %17 = and.i64 %16, 1
+  callx @rt_test_print(%17)
+  %18 = load.i64 %14[32]
+  %19 = and.i64 %18, 1
+  callx @rt_test_print(%19)
+  %20 = load.i64 %15[8]
+  %21 = load.i64 %13[8]
+  %22 = add.i64 %20, %21
+  callx @rt_test_print(%22)
+  callx @rt_region_free(%0)
+  callx @rt_region_free(%1)
+  callx @rt_region_free(%14)
+  ret 0
+}

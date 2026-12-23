@@ -1,0 +1,381 @@
+//! Scenes: nodes with places, meshes, materials, lights and a camera. Metres, +Y up, a camera looks along its -Z. The place of a
+//! node in the world is computed from the places of its parents whenever it is asked for, so nothing can be out of date.
+
+/// What a surface does with light. `alpha` below 1 lets the background through; `transmission` is the share of the light that
+/// goes through, bent by `ior` and coloured by `color`; `map` is a picture for the colour:
+/// ```Material(metallic: 1).roughness == 0.5```
+pub struct Material {
+    @alias("base", "base_color", "albedo", "diffuse") pub color: Color = Color.GRAY
+    pub metallic: f32 = 0
+    pub roughness: f32 = 0.5
+    pub emissive: Color = Color.BLACK
+    pub ior: f32 = 1.5
+    pub alpha: f32 = 1
+    pub transmission: f32 = 0
+    pub map: Handle<Image<Rgba8>>? = None
+}
+
+/// A named place, seen from its parent: first scaled, then turned, then moved. A node that is not visible hides its children too:
+/// ```Node("wheel").at == Vec3.ZERO```
+pub struct Node {
+    pub name: str
+    pub at: Vec3 = Vec3.ZERO
+    pub turn: Quat = Quat()
+    pub scale: Vec3 = Vec3.ONE
+    pub mesh: Handle<Mesh>? = None
+    pub material: Handle<Material>? = None
+    pub parent: Handle<Node>? = None
+    pub visible: bool = true
+}
+
+/// Far away with parallel rays, or at a place: ```Light.sun(Vec3(0, -1, 0)).kind == Lamp.Sun```
+pub enum Lamp { Sun, Point }
+
+/// Light that falls on everything it reaches. With power 1 a white matte surface that faces it is just white, for a point light
+/// at a distance of one metre: ```Light.point(Vec3.Y, power: 4).power == 4```
+pub struct Light { pub kind: Lamp, pub at: Vec3, pub dir: Vec3, pub power: f32, pub color: Color, pub radius: f32 }
+
+impl Light {
+    /// Parallel light that flies along dir: ```Light.sun(Vec3(0, -2, 0)).dir == -Vec3.Y```
+    @alias("directional")
+    pub fn sun(@alias("direction") dir: Vec3, power: f32 = 1, color: Color = Color.WHITE) -> Light {
+        Light(Sun, Vec3.ZERO, dir.normalize(), power, color, 0)
+    }
+
+    /// Light from one place, weaker with the square of the distance: ```Light.point(Vec3.Y).at == Vec3.Y```
+    pub fn point(at: Vec3, power: f32 = 1, color: Color = Color.WHITE, radius: f32 = 0) -> Light {
+        Light(Point, at, Vec3.ZERO, power, color, radius)
+    }
+}
+
+/// What stands behind everything and lights from all sides: ```Sky.Solid(Color.BLACK) is Solid(_)```
+pub enum Sky {
+    Solid(Color)
+    Gradient(top: Color, horizon: Color, ground: Color)
+    /// The whole surroundings: the middle of the picture lies in the direction -Z, its top at +Y
+    Hdri(Image<Color>)
+}
+
+/// An eye at `at` that looks at `target`; `fov` is the angle from the top of the picture to its bottom, between 0 and PI:
+/// ```Camera(Vec3(0, 0, 5)).target == Vec3.ZERO```
+pub struct Camera { pub at: Vec3, pub target: Vec3 = Vec3.ZERO, pub up: Vec3 = Vec3.Y, pub fov: f32 = radians(40) }
+
+impl Camera {
+    /// A camera that shows the whole box with a small margin in every picture that is not higher than wide, seen from the front (+Z), azimuth to the right and elevation upwards:
+    /// ```Camera.fit(Aabb(Vec3.ZERO, Vec3.ONE)).target == Vec3.splat(0.5)```
+    @alias("frame", "fit_bounds")
+    pub fn fit(b: Aabb, azimuth: f32 = radians(35), elevation: f32 = radians(20), fov: f32 = radians(40)) -> Camera {
+        Camera.fit_picture(b, azimuth, elevation, fov, 1)
+    }
+
+    /// The same for a picture that is `wide` times as wide as high
+    fn fit_picture(b: Aabb, azimuth: f32, elevation: f32, fov: f32, wide: f32) -> Camera {
+        let (flat, high) = (elevation.cos(), elevation.sin())
+        let back = Vec3(azimuth.sin() * flat, high, azimuth.cos() * flat)
+        let up = if flat.abs() > 1e-3 { Vec3.Y } else { Vec3(-azimuth.sin(), 0, -azimuth.cos()) * high }
+        let half = b.size() * 0.5
+        let view = Camera(back, up: up, fov: fov).axes()
+        // the camera stands so far away that each corner is inside of the picture, with a tenth of it left free
+        let slope = (fov / 2).tan() * 0.9
+        let least = half.length() * 0.01                                      // a needle seen from its end still needs some distance
+        mut away = f32(0)
+        for i in 0..8 {
+            let p = half * Vec3(if i & 1 == 0 { 1 } else { -1 }, if i & 2 == 0 { 1 } else { -1 }, if i & 4 == 0 { 1 } else { -1 })
+            away = away.max(p.dot(view.z) + (p.dot(view.x).abs() / wide).max(p.dot(view.y).abs()).max(least) / slope)
+        }
+        if !(away > 0) || !away.is_finite() { away = 1 }                       // a point, nothing, or numbers that are none
+        let middle = if b.center().is_finite() { b.center() } else { Vec3.ZERO }
+        Camera(middle + back * away, middle, up, fov)
+    }
+
+    /// The way of the light through a place of a picture, in pixels; the middle of the first pixel is (0.5, 0.5):
+    /// ```Camera(Vec3(0, 0, 5)).ray(50, 50, 100, 100).dir == -Vec3.Z```
+    @alias("generate_ray")
+    pub fn ray(self, x: f32, y: f32, width: int, height: int) -> Ray noalloc requires self.fov > 0 && self.fov < PI {
+        let view = self.axes()
+        let step = 2 * (self.fov / 2).tan() / f32(height)
+        let right = (x - f32(width) / 2) * step
+        let up = (f32(height) / 2 - y) * step
+        Ray(self.at, (view.x * right + view.y * up - view.z).normalize())
+    }
+
+    /// To the right, up and back to the viewer, at the place of the camera; also when `up` is of no use
+    fn axes(self) -> Affine3 noalloc {
+        let away = (self.at - self.target).normalize()
+        let back = if away == Vec3.ZERO { Vec3.Z } else { away }
+        let side = self.up.normalize().cross(back)
+        let right = if side.length_squared() > 1e-8 { side.normalize() } else { back.any_orthogonal() }
+        Affine3(right, back.cross(right), back, self.at)
+    }
+}
+
+/// Everything that belongs to a picture. `s[node]` is a node: ```Scene().nodes.len() == 0```
+pub struct Scene {
+    pub nodes: Pool<Node> = Pool()
+    pub meshes: Pool<Mesh> = Pool()
+    pub materials: Pool<Material> = Pool()
+    pub images: Pool<Image<Rgba8>> = Pool()
+    pub lights: List<Light> = []
+    pub sky: Sky? = None
+    pub camera: Camera? = None
+}
+
+/// A scene as a kernel reads it: one mesh in the coordinates of the world and lists of plain elements. `materials[owner[t]]` belongs
+/// to triangle t: ```Scene.from_mesh(geo.cube(1)).flatten().owner.len() == 12```
+pub struct Flat { pub mesh: Mesh, pub bvh: Bvh, pub owner: List<u32>, pub materials: List<Material>, pub lights: List<Light> }
+
+/// A mesh where it stands in the world
+struct Placed { node: Handle<Node>, mesh: Handle<Mesh>, to_world: Affine3 }
+
+impl Scene {
+    /// A scene with one node, "mesh": ```Scene.from_mesh(geo.cube(1)).nodes.len() == 1```
+    @alias("of")
+    pub fn from_mesh(m: Mesh, material: Material = Material()) -> Scene {
+        mut s = Scene()
+        s.add("mesh", m, material)
+        s
+    }
+
+    /// Puts a mesh into the scene:
+    /// ```mut s = Scene(); let a = s.add("a", geo.cube(1), at: Vec3.Y); s.bounds().max.y == 1.5 && s[a].name == "a"```
+    @alias("add_mesh", "add_object", "add_node")
+    pub fn add(mut self, name: str, mesh: Mesh, material: Material = Material(), at: Vec3 = Vec3.ZERO, turn: Quat = Quat(),
+        scale: Vec3 = Vec3.ONE, parent: Handle<Node>? = None) -> Handle<Node> {
+        let m = self.meshes.insert(mesh)
+        let look = self.materials.insert(material)
+        self.nodes.insert(Node(name, at, turn, scale, m, look, parent))
+    }
+
+    /// The mesh and material of a node once more at another place, without storing them twice:
+    /// ```mut s = Scene.from_mesh(geo.cube(1)); s.instance(s.find("mesh").unwrap(), "two", at: Vec3.X); s.meshes.len() == 1```
+    @alias("again", "add_instance")
+    pub fn instance(mut self, node: Handle<Node>, name: str, at: Vec3 = Vec3.ZERO, turn: Quat = Quat(), scale: Vec3 = Vec3.ONE,
+        parent: Handle<Node>? = None) -> Handle<Node> {
+        let (m, look) = (self.nodes[node].mesh, self.nodes[node].material)
+        self.nodes.insert(Node(name, at, turn, scale, m, look, parent))
+    }
+
+    /// A node without a mesh, to move others together:
+    /// ```mut s = Scene(); let g = s.add_group("g", at: Vec3.X); s.add("a", geo.cube(1), parent: g); s.bounds().center() == Vec3.X```
+    @alias("group", "add_empty")
+    pub fn add_group(mut self, name: str, at: Vec3 = Vec3.ZERO, turn: Quat = Quat(), parent: Handle<Node>? = None) -> Handle<Node> {
+        self.nodes.insert(Node(name, at, turn, parent: parent))
+    }
+
+    /// One more light; a scene without any gets a neutral studio: ```mut s = Scene(); s.add_light(Light.sun(-Vec3.Y)); s.lights.len() == 1```
+    @alias("light")
+    pub fn add_light(mut self, light: Light) { self.lights.push(light) }
+
+    /// The first node with this name: ```Scene.from_mesh(geo.cube(1)).find("wheel") == None```
+    pub fn find(self, name: str) -> Handle<Node>? {
+        for (h, n) in self.nodes.iter() { if n.name == name { return Some(h) } }
+        None
+    }
+
+    /// From the coordinates of a node to those of the world:
+    /// ```mut s = Scene(); let g = s.add_group("g", at: Vec3.Y); let h = s.add_group("h", at: Vec3.X, parent: g); s.world_transform(h).t == Vec3(1, 1, 0)```
+    @alias("world", "global_transform")
+    pub fn world_transform(self, node: Handle<Node>) -> Affine3 {
+        mut out = self.nodes[node].place()
+        mut up = self.nodes[node].parent
+        mut steps = 0
+        while let Some(p) = up {
+            steps += 1
+            if steps > self.nodes.len() { panic(f"the node {self.nodes[node].name:?} is among its own parents") }
+            out = self.nodes[p].place() * out
+            up = self.nodes[p].parent
+        }
+        out
+    }
+
+    /// The box around everything visible: ```Scene.from_mesh(geo.cube(2)).bounds().size() == Vec3.splat(2)```
+    @alias("aabb", "bounding_box")
+    pub fn bounds(self) -> Aabb {
+        mut box = Aabb()
+        for p in self.placed() {
+            for v in self.meshes[p.mesh].positions { box = box.expand(p.to_world.transform_point(v)) }
+        }
+        box
+    }
+
+    /// All visible meshes as one, with a search tree. Normals and uvs of meshes that have none are filled in, so that every
+    /// position has both; each visible node with a mesh gets its own entry of `materials`:
+    /// ```let f = Scene.from_mesh(geo.cube(1)).flatten(); f.mesh.triangles.len() == 12 && f.materials.len() == 1```
+    @alias("flat", "flatten_gpu")
+    pub fn flatten(self) -> Flat {
+        mut (all, owner, materials) = (Mesh([], []), List<u32>(), List<Material>())
+        for p in self.placed() {
+            let own = self.meshes[p.mesh]
+            let whole = if own.normals.len() == own.positions.len() { own } else { own.compute_normals() }
+            let m = whole.transform(p.to_world)
+            let first = all.positions.len()
+            all.positions.extend(m.positions)
+            all.normals.extend(m.normals)
+            for i in 0..m.positions.len() { all.uvs.push(if m.uvs.len() == m.positions.len() { m.uvs[i] } else { Vec2() }) }
+            for [a, b, c] in m.triangles {
+                all.triangles.push([first + a, first + b, first + c])
+                owner.push(u32(materials.len()))
+            }
+            materials.push(match self.nodes[p.node].material { Some(h) => self.materials[h], None => Material() })
+        }
+        Flat(all, Bvh.build(all), owner, materials, self.lights)
+    }
+
+    /// The nodes with places and sizes in the world as short text: ```Scene.from_mesh(geo.cube(0.05)).tree().contains("50 x 50 x 50 mm")```
+    @alias("describe", "text", "dump", "tree_string")
+    pub fn tree(self) -> String {
+        let (world, _) = self.worlds()
+        mut below = [List<Handle<Node>>(); world.len()]
+        mut waiting = List<(Handle<Node>, int)>()
+        for (h, n) in self.nodes.iter() {
+            match n.parent { Some(p) => below[p.index()].push(h), None => waiting.push((h, 0)) }
+        }
+        waiting.reverse()
+        mut out = String()
+        out += f"{self.nodes.len()} nodes, {self.meshes.len()} meshes, {self.materials.len()} materials, {self.lights.len()} lights\n"
+        while let Some((h, depth)) = waiting.pop() {
+            let n = self.nodes[h]
+            let w = world[h.index()]
+            for _ in 0..depth.min(20) { out += "  " }
+            out += f"{n.name:?} at ({metres(w.t.x)}, {metres(w.t.y)}, {metres(w.t.z)})"
+            if let Some(m) = n.mesh {
+                mut box = Aabb()
+                for v in self.meshes[m].positions { box = box.expand(w.transform_point(v)) }
+                out += f", {lengths(box.size())}, {self.meshes[m].triangles.len()} triangles"
+            }
+            if !n.visible { out += ", hidden" }
+            out += "\n"
+            for c in below[h.index()].rev() { waiting.push((c, depth + 1)) }
+        }
+        out
+    }
+
+    /// All visible meshes where they stand, in the order of the nodes
+    fn placed(self) -> List<Placed> {
+        let (world, seen) = self.worlds()
+        mut out = List<Placed>()
+        for (h, n) in self.nodes.iter() {
+            if let Some(m) = n.mesh { if seen[h.index()] { out.push(Placed(h, m, world[h.index()])) } }
+        }
+        out
+    }
+
+    /// For each number of a node its place in the world and whether it can be seen. Parents mostly have smaller numbers than their
+    /// children; where that is not so, the way up is gone first
+    fn worlds(self) -> (List<Affine3>, List<bool>) {
+        mut slots = 0
+        for (h, _) in self.nodes.iter() { slots = slots.max(h.index() + 1) }
+        mut world = [Affine3(); slots]
+        mut seen = [false; slots]
+        mut done = [false; slots]
+        mut way = List<Handle<Node>>()
+        for (start, _) in self.nodes.iter() {
+            mut h = start
+            while !done[h.index()] {
+                way.push(h)
+                if way.len() > slots { panic(f"the node {self.nodes[h].name:?} is among its own parents") }
+                h = self.nodes[h].parent ?? break
+            }
+            while let Some(h) = way.pop() {
+                let n = self.nodes[h]
+                (world[h.index()], seen[h.index()]) = match n.parent {
+                    Some(p) => (world[p.index()] * n.place(), seen[p.index()] && n.visible)
+                    None => (n.place(), n.visible)
+                }
+                done[h.index()] = true
+            }
+        }
+        (world, seen)
+    }
+}
+
+impl Index<Handle<Node>, Node> for Scene { fn index(self, node: Handle<Node>) -> Node { self.nodes[node] } }
+impl IndexMut<Handle<Node>, Node> for Scene { fn index_mut(mut self, node: Handle<Node>) -> mut Node { self.nodes[node] } }
+
+impl Node {
+    /// From the coordinates of this node to those of its parent
+    fn place(self) -> Affine3 noalloc { Affine3.from_trs(self.at, self.turn, self.scale) }
+}
+
+/// A number with at most so many parts of 1 as `parts` says, and without ".0"
+fn short(v: f64, parts: f64) -> String {
+    let r = (v * parts).round() / parts
+    if r == r.round() && r.abs() < 1e15 { f"{int(r)}" } else { f"{r}" }
+}
+
+/// A place with three digits behind the point
+fn metres(v: f32) -> String { short(v, 1000) }
+
+/// Three lengths in the unit that fits the greatest
+fn lengths(v: Vec3) -> String {
+    let most = v.x.max(v.y).max(v.z)
+    let (k, unit) = if most < 1 { (1000.0, "mm") } else { (1.0, "m") }
+    let parts = if most < 0.1 { 100.0 } else if most < 1 { 10.0 } else { 1000.0 }
+    let say = |x: f32| short(f64(x) * k, parts)
+    f"{say(v.x)} x {say(v.y)} x {say(v.z)} {unit}"
+}
+
+/// One length in the unit that fits it
+fn length(v: f32) -> String { if v.abs() < 1 { f"{short(f64(v) * 1000, 100)} mm" } else { f"{short(v, 1000)} m" } }
+
+/// Whether two places are the same but for rounding
+fn close(a: Vec3, b: Vec3) -> bool { a.distance(b) < 1e-5 }
+
+test "places follow the parents, whatever the order" {
+    mut s = Scene()
+    let child = s.add_group("child", at: Vec3(1, 0, 0))
+    let parent = s.add_group("parent", at: Vec3(0, 2, 0), turn: Quat.from_axis_angle(Vec3.Y, radians(90)))
+    let mesh = s.add("mesh", geo.cube(1), at: Vec3(0, 0, 1), scale: Vec3(2, 2, 2), parent: child)
+    s[child].parent = Some(parent)
+    // child: x turns to -z; mesh: z turns to x
+    assert close(s.world_transform(child).t, Vec3(0, 2, -1)) && close(s.world_transform(mesh).t, Vec3(1, 2, -1))
+    for h in [child, parent, mesh] { assert s.worlds().0[h.index()] == s.world_transform(h) }
+    assert close(s.bounds().min, Vec3(0, 1, -2)) && close(s.bounds().max, Vec3(2, 3, 0))
+    s[parent].at.y = 5
+    assert close(s.world_transform(mesh).t, Vec3(1, 5, -1))
+    s[parent].visible = false
+    assert s.placed().is_empty() && s.tree().lines().count() == 4 && s.tree().contains("\"parent\" at (0, 5, 0), hidden")
+}
+
+test "a flat scene keeps what belongs to a triangle" {
+    mut s = Scene()
+    let a = s.add("a", geo.cube(1), Material(color: Color.RED))
+    s.add("b", Mesh([Vec3(0, 0, 3), Vec3(1, 0, 3), Vec3(0, 1, 3)], [[0, 1, 2]]), Material(color: Color.BLUE), scale: Vec3(-1, 1, 1))
+    s.add_group("none")
+    s[a].at.x = 5
+    let f = s.flatten()
+    assert f.mesh.positions.len() == f.mesh.normals.len() && f.mesh.positions.len() == f.mesh.uvs.len()
+    let hit = f.bvh.raycast(Ray(Vec3(-0.2, 0.2, 9), -Vec3.Z)).unwrap()
+    assert hit.t == 6 && f.materials[f.owner[hit.triangle]].color == Color.BLUE && f.bvh.normal(hit) == Vec3.Z
+    assert f.materials[f.owner[f.bvh.raycast(Ray(Vec3(5, 0, 9), -Vec3.Z)).unwrap().triangle]].color == Color.RED
+}
+
+test "a camera that fits shows all corners, whatever the shape" {
+    for size in [Vec3(1, 1, 1), Vec3(100, 0.1, 3), Vec3(0.001, 5, 0.001), Vec3(0, 0, 2)] {
+        for (a, e) in [(f32(35), f32(20)), (0, 0), (0, 90), (90, 0), (200, -90), (-35, 89.99), (0, -20)] {
+            let b = Aabb(Vec3(3, 4, 5), Vec3(3, 4, 5) + size)
+            let c = Camera.fit(b, radians(a), radians(e))
+            let view = c.axes()
+            mut most = f32(0)
+            for i in 0..8 {
+                let p = Vec3(if i & 1 == 0 { b.min.x } else { b.max.x }, if i & 2 == 0 { b.min.y } else { b.max.y }, if i & 4 == 0 { b.min.z } else { b.max.z }) - c.at
+                let far = -p.dot(view.z)
+                assert far > 0
+                most = most.max(p.dot(view.x).abs().max(p.dot(view.y).abs()) / far / (c.fov / 2).tan())
+            }
+            assert most < 0.91 && (most > 0.89 || size.x.min(size.y) < 0.01), f"{size} {a} {e}: {most}"
+        }
+    }
+    for b in [Aabb(), Aabb(Vec3.ONE, Vec3.ONE), Aabb(Vec3.ZERO, Vec3.splat(f32.INFINITY)), Aabb(Vec3.splat(f32.NAN), Vec3.ONE)] {
+        assert Camera.fit(b).axes().x.is_finite()
+    }
+}
+
+test "rays" {
+    let c = Camera(Vec3(0, 0, 5), fov: radians(90))
+    assert close(c.ray(0, 100, 400, 200).dir, Vec3(-2, 0, -1).normalize()) && close(c.ray(200, 0, 400, 200).dir, Vec3(0, 1, -1).normalize())
+    for c in [Camera(Vec3.Y), Camera(Vec3.Y, up: Vec3.ZERO), Camera(Vec3.ZERO)] {
+        let d = c.ray(10, 20, 64, 64).dir
+        assert (d.length() - 1).abs() < 1e-5
+    }
+}

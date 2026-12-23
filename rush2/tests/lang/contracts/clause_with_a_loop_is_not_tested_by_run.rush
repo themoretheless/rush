@@ -1,0 +1,14 @@
+//! spec: 4.3 open: a clause with a loop inside that is not proved is tested by rush test only
+//! expect:
+//! | 3
+//! | -2
+fn total(xs: [int]) -> int
+    requires forall i in 0..xs.len(): xs[i] >= 0
+{
+    xs.sum()
+}
+fn main() {
+    let n = int.parse("-5") ?? 0
+    print(total([1, 2]))
+    print(total([1, n, 2]))
+}

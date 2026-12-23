@@ -1,0 +1,13 @@
+//! spec: 3.1 a variable that is stored in a list may change afterwards
+//! expect:
+//! | [[0], [0, 1], [0, 1, 2], [0, 1, 2, 3]]
+fn main() {
+    mut row = [0]
+    mut rows = [row]
+    for i in 1..4 {
+        row.push(i)
+        rows.push(row)
+    }
+    row[0] = 99
+    print(rows)
+}

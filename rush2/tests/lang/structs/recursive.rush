@@ -1,0 +1,20 @@
+//! spec: 2.3 a type may contain itself; the author sees only values
+//! expect:
+//! | 6
+//! | 4
+//! | 5
+//! | Node(value: 3, next: None)
+struct Node { value: int, next: Node? }
+fn sum(n: Node) -> int {
+    n.value + match n.next { Some(m) => sum(m), None => 0 }
+}
+fn main() {
+    let a = Node(value: 3, next: None)
+    let b = Node(value: 2, next: a)
+    mut c = Node(value: 1, next: b)
+    print(sum(c))
+    c.next = Some(a)
+    print(sum(c))
+    print(sum(b))
+    print(a)
+}

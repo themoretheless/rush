@@ -1,0 +1,11 @@
+//! spec: 3.4 rule S: names, fields and arguments that are only read cost no copy
+//! expect:
+//! | 4
+//! nonote: N1
+struct Doc { words: List<str> }
+fn count(ws: [str]) -> int { ws.len() }
+fn main() {
+    let ws = ["a", "b"].map(|w| w).collect()
+    let d = Doc(ws)
+    print(count(d.words) + count(ws))
+}

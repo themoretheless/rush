@@ -1,0 +1,15 @@
+//! spec: 4.2 a clause contains expressions that change nothing
+//! error: E06 at 8:13
+fn next(mut n: int) -> int {
+    n += 1
+    n
+}
+fn half(mut x: int) -> int
+    ensures next(mut x) > 0
+{
+    x / 2
+}
+fn main() {
+    mut n = 4
+    print(half(mut n))
+}

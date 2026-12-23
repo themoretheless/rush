@@ -1,0 +1,192 @@
+; five bodies that attract each other, 100 steps of f64 arithmetic; every rounding counts
+; out: bfc5ab4aa3468a99
+; out: bfc5aa87968cfa26
+; expect: 0
+data @bodies align 16 rw x"000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000de45bec93cbd43402cd93c34a05d13407cdb1fc0ab90f2bff0eb256cf986babfbccc939b0667e33f9b947df5f27e064015075a9ad7d299bfd833abd9954ca33f67ca32c3cdaf2040b001de31cb7f10407c46ebe153d3d9bf429487b8212cf0bf138f1fbfe935fd3fb423115f483c813f37c6070d491d873fcfd9a7ceeac929407e6626d6e8382ec0a07d25be5795ccbfef1b91a91c53f13fc5bb543e7fcceb3f7c3ef2fa6b2f86bfb31ef49cd23d5c3f2a5705a967c22e4020a2c83358eb39c040e5ab93f3f1c63f4abc5916b654ef3fa3fbc431c607e33ff665765888cba1bfac991753f3a8603f"
+func @energy(i64) -> (f64) noinline {
+b0:
+  %0 = param.i64 0
+  %1 = const.f64 0x0
+  jmp b1
+b1:
+  %2 = phi.f64 [b0 %1] [b5 %20]
+  %3 = phi.i64 [b0 0] [b5 %45]
+  %4 = icmp.ge.i64 %3, 5
+  br %4, b6, b2
+b2:
+  %5 = mul.i64 %3, 7
+  %6 = load.f64 %0[%5*8+24]
+  %7 = load.f64 %0[%5*8+32]
+  %8 = load.f64 %0[%5*8+40]
+  %9 = load.f64 %0[%5*8+48]
+  %10 = const.f64 0x3fe0000000000000
+  %11 = fmul.f64 %9, %10
+  %12 = fmul.f64 %6, %6
+  %13 = fmul.f64 %7, %7
+  %14 = fadd.f64 %12, %13
+  %15 = fmul.f64 %8, %8
+  %16 = fadd.f64 %14, %15
+  %17 = fmul.f64 %11, %16
+  %18 = fadd.f64 %2, %17
+  %19 = add.i64 %3, 1
+  jmp b3
+b3:
+  %20 = phi.f64 [b2 %18] [b4 %43]
+  %21 = phi.i64 [b2 %19] [b4 %44]
+  %22 = icmp.ge.i64 %21, 5
+  br %22, b5, b4
+b4:
+  %23 = mul.i64 %21, 7
+  %24 = load.f64 %0[%5*8+0]
+  %25 = load.f64 %0[%23*8+0]
+  %26 = fsub.f64 %24, %25
+  %27 = load.f64 %0[%5*8+8]
+  %28 = load.f64 %0[%23*8+8]
+  %29 = fsub.f64 %27, %28
+  %30 = load.f64 %0[%5*8+16]
+  %31 = load.f64 %0[%23*8+16]
+  %32 = fsub.f64 %30, %31
+  %33 = load.f64 %0[%5*8+48]
+  %34 = load.f64 %0[%23*8+48]
+  %35 = fmul.f64 %33, %34
+  %36 = fmul.f64 %26, %26
+  %37 = fmul.f64 %29, %29
+  %38 = fadd.f64 %36, %37
+  %39 = fmul.f64 %32, %32
+  %40 = fadd.f64 %38, %39
+  %41 = fsqrt.f64 %40
+  %42 = fdiv.f64 %35, %41
+  %43 = fsub.f64 %20, %42
+  %44 = add.i64 %21, 1
+  jmp b3
+b5:
+  %45 = add.i64 %3, 1
+  jmp b1
+b6:
+  ret %2
+}
+func @advance(i64, f64) -> () noinline {
+b0:
+  %0 = param.i64 0
+  %1 = param.f64 1
+  jmp b1
+b1:
+  %2 = phi.i64 [b0 0] [b5 %49]
+  %3 = icmp.ge.i64 %2, 5
+  br %3, b6, b2
+b2:
+  %4 = mul.i64 %2, 7
+  %5 = add.i64 %2, 1
+  jmp b3
+b3:
+  %6 = phi.i64 [b2 %5] [b4 %48]
+  %7 = icmp.ge.i64 %6, 5
+  br %7, b5, b4
+b4:
+  %8 = mul.i64 %6, 7
+  %9 = load.f64 %0[%4*8+0]
+  %10 = load.f64 %0[%8*8+0]
+  %11 = fsub.f64 %9, %10
+  %12 = load.f64 %0[%4*8+8]
+  %13 = load.f64 %0[%8*8+8]
+  %14 = fsub.f64 %12, %13
+  %15 = load.f64 %0[%4*8+16]
+  %16 = load.f64 %0[%8*8+16]
+  %17 = fsub.f64 %15, %16
+  %18 = fmul.f64 %11, %11
+  %19 = fmul.f64 %14, %14
+  %20 = fadd.f64 %18, %19
+  %21 = fmul.f64 %17, %17
+  %22 = fadd.f64 %20, %21
+  %23 = fsqrt.f64 %22
+  %24 = fmul.f64 %22, %23
+  %25 = fdiv.f64 %1, %24
+  %26 = load.f64 %0[%4*8+48]
+  %27 = fmul.f64 %26, %25
+  %28 = load.f64 %0[%8*8+48]
+  %29 = fmul.f64 %28, %25
+  %30 = load.f64 %0[%4*8+24]
+  %31 = fmul.f64 %11, %29
+  %32 = fsub.f64 %30, %31
+  store.f64 %32, %0[%4*8+24]
+  %33 = load.f64 %0[%8*8+24]
+  %34 = fmul.f64 %11, %27
+  %35 = fadd.f64 %33, %34
+  store.f64 %35, %0[%8*8+24]
+  %36 = load.f64 %0[%4*8+32]
+  %37 = fmul.f64 %14, %29
+  %38 = fsub.f64 %36, %37
+  store.f64 %38, %0[%4*8+32]
+  %39 = load.f64 %0[%8*8+32]
+  %40 = fmul.f64 %14, %27
+  %41 = fadd.f64 %39, %40
+  store.f64 %41, %0[%8*8+32]
+  %42 = load.f64 %0[%4*8+40]
+  %43 = fmul.f64 %17, %29
+  %44 = fsub.f64 %42, %43
+  store.f64 %44, %0[%4*8+40]
+  %45 = load.f64 %0[%8*8+40]
+  %46 = fmul.f64 %17, %27
+  %47 = fadd.f64 %45, %46
+  store.f64 %47, %0[%8*8+40]
+  %48 = add.i64 %6, 1
+  jmp b3
+b5:
+  %49 = add.i64 %2, 1
+  jmp b1
+b6:
+  jmp b7
+b7:
+  %50 = phi.i64 [b6 0] [b8 %73]
+  %51 = icmp.ge.i64 %50, 5
+  br %51, b9, b8
+b8:
+  %52 = mul.i64 %50, 7
+  %53 = load.f64 %0[%52*8+0]
+  %54 = mul.i64 %50, 7
+  %55 = load.f64 %0[%54*8+24]
+  %56 = fmul.f64 %1, %55
+  %57 = fadd.f64 %53, %56
+  %58 = mul.i64 %50, 7
+  store.f64 %57, %0[%58*8+0]
+  %59 = mul.i64 %50, 7
+  %60 = load.f64 %0[%59*8+8]
+  %61 = mul.i64 %50, 7
+  %62 = load.f64 %0[%61*8+32]
+  %63 = fmul.f64 %1, %62
+  %64 = fadd.f64 %60, %63
+  %65 = mul.i64 %50, 7
+  store.f64 %64, %0[%65*8+8]
+  %66 = mul.i64 %50, 7
+  %67 = load.f64 %0[%66*8+16]
+  %68 = mul.i64 %50, 7
+  %69 = load.f64 %0[%68*8+40]
+  %70 = fmul.f64 %1, %69
+  %71 = fadd.f64 %67, %70
+  %72 = mul.i64 %50, 7
+  store.f64 %71, %0[%72*8+16]
+  %73 = add.i64 %50, 1
+  jmp b7
+b9:
+  ret
+}
+func @main() -> (i64) {
+b0:
+  %0 = addr.i64 @bodies
+  %1 = call.f64 @energy(%0)
+  callx @rt_test_print_f64(%1)
+  jmp b1
+b1:
+  %2 = phi.i64 [b0 0] [b2 %5]
+  %3 = icmp.ge.i64 %2, 100
+  br %3, b3, b2
+b2:
+  %4 = const.f64 0x3f847ae147ae147b
+  call @advance(%0, %4)
+  %5 = add.i64 %2, 1
+  jmp b1
+b3:
+  %6 = call.f64 @energy(%0)
+  callx @rt_test_print_f64(%6)
+  ret 0
+}

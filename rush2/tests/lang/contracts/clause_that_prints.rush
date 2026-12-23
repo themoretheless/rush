@@ -1,0 +1,12 @@
+//! spec: 4.2 a clause contains expressions without effects: a call of any other function is an error
+//! error: E06 at 8:14
+fn loud(x: int) -> bool {
+    print(x)
+    x > 0
+}
+fn half(x: int) -> int
+    requires loud(x)
+{
+    x / 2
+}
+fn main() { print(half(4)) }

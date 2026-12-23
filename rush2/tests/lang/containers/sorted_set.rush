@@ -1,0 +1,15 @@
+//! spec: 9.1 a SortedSet goes through its elements in their order
+//! expect:
+//! | (1, "z")
+//! | (2, "a")
+//! | (2, "b")
+//! | 3
+fn main() {
+    mut s = SortedSet<(int, str)>()
+    s.insert((2, "b"))
+    s.insert((1, "z"))
+    s.insert((2, "a"))
+    s.insert((1, "z"))
+    for x in s { print(x) }
+    print(s.len())
+}

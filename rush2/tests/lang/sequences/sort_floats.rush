@@ -1,0 +1,12 @@
+//! spec: 2.5 floats sort in total order, NaN last
+//! expect:
+//! | [-1.0, -0.0, 0.0, 1.0, 2.0]
+//! | true
+fn main() {
+    let zero = 0.0
+    let nan = zero / zero
+    mut xs = [2.0, nan, 0.0, -1.0, -0.0, 1.0]
+    xs.sort()
+    print(xs[..5])
+    print(xs[5].is_nan())
+}

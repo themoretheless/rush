@@ -1,0 +1,15 @@
+//! spec: 1.3 alternatives stand anywhere in a pattern
+//! expect:
+//! | small number line rest rest
+enum Tok { Num(int), Op(char), End }
+fn show(t: Tok) -> str {
+    match t {
+        Num(1 | 2 | 3) => "small"
+        Num(_) => "number"
+        Op('+' | '-') => "line"
+        Op(_) | End => "rest"
+    }
+}
+fn main() {
+    print([Num(2), Num(9), Op('-'), Op('*'), End].map(show).join(" "))
+}

@@ -1,0 +1,1847 @@
+//! Language models: files on this machine and models of a service, used in the same way
+//!
+//! A model is a list of blocks that is read from the metadata of the file; a new family is a line in `family`. Every block is attention
+//! with a cache of what it has seen, then layers or a mixture of experts. The numbers of a session depend on its tokens alone, not on how
+//! many of them came at once: each product is the one of 6.4, and everything else is computed for one position after the other
+
+// ---- the model -------------------------------------------------------------------------------------------------------
+
+/// What a model needs: bytes that stay in the file, bytes of own memory. `print` shows it with units
+pub struct Plan { pub context: int, pub sessions: int, pub device: Device, pub mapped: int, pub copied: int, pub cache: int, pub scratch: int, pub total: int }
+
+impl Show for Plan {
+    fn show(self, mut w: String) {
+        w += f"context {self.context} tokens, {self.sessions} sessions\n"
+        for (name, n) in [("mapped", self.mapped), ("copied", self.copied), ("cache", self.cache), ("scratch", self.scratch), ("total", self.total)] {
+            w += f"{name:<8} {f64(n) / f64(MIB):>10.1} MiB\n"
+        }
+    }
+}
+
+/// What differs from family to family and is not in the metadata.
+/// neighbours: rotary positions turn pairs that lie side by side, otherwise the two halves; root: embeddings are multiplied by the root of
+/// their width; wide: every nth layer sees all, the others a window (0: all layers see the same); scores: how experts are weighted
+struct Family { name: str, neighbours: bool = false, root: bool = false, wide: int = 0, act: Act = Silu, scores: Scores = Share }
+enum Act { Silu, GeluTanh }
+/// Share: the numbers of the chosen experts are divided by their sum; Plain: taken as they are
+enum Scores { Share, Plain }
+
+fn family(name: str) -> Family ! Error {
+    let known = [Family(name: "llama", neighbours: true), Family(name: "qwen2"), Family(name: "qwen3"), Family(name: "qwen2moe", scores: Plain), Family(name: "qwen3moe"),
+                 Family(name: "gemma3", root: true, wide: 6, act: GeluTanh)]
+    known.find(|f| f.name == name).ok_or(Error(f"models of the family `{name}` are not known", Unsupported))
+}
+
+/// Attention of one block. The matrices are numbers of tensors in the file, -1 where there is none
+struct Heads {
+    q: int, k: int, v: int, out: int
+    q_bias: int, k_bias: int, v_bias: int, q_norm: int, k_norm: int
+    count: int, groups: int, width: int              // heads; heads of k and v; numbers of a head
+    turn: int                                        // which of the tables of angles
+    window: int                                      // positions that are seen, 0 = all
+}
+/// The second half of a block. gate -1: only up, act, down
+struct Layers { up: int, gate: int, down: int, hidden: int }
+struct Experts { router: int, up: int, gate: int, down: int, hidden: int, count: int, used: int, shared: Layers?, shared_gate: int }
+enum Mlp { One(Layers), Many(Experts) }
+struct Block { norm: int, heads: Heads, after: int, mlp_norm: int, mlp: Mlp, mlp_after: int }
+
+/// Angles of rotary positions: how fast each pair turns, for one position
+struct Turn { speed: List<f64> }
+
+/// A model that can be used; it keeps what it was made from, and sessions only read it
+pub struct Model {
+    pub tokenizer: token.Tokenizer
+    pub context: int
+    w: weights.Weights
+    kind: Family
+    blocks: List<Block>
+    turns: List<Turn>
+    table: int, last: int, out: int                  // embeddings, last norm, the matrix that gives the numbers for the next token
+    dim: int, eps: f32, vocabulary: int
+    stops: List<int>                                 // tokens that end an answer
+    advice: Sampler                                  // what the file recommends
+}
+
+const TOGETHER: int = 64                                 // tokens that go through the model at once
+
+/// The metadata of one family, `llama.block_count`
+struct Settings { w: weights.Weights, name: str }
+
+impl Settings {
+    fn int(self, key: str) -> int? {
+        let j = self.w.metadata(f"{self.name}.{key}")?
+        j.as_int().filter(|n| 0 <= n && n <= 1 << 40)
+    }
+    fn must(self, key: str) -> int ! Error {
+        match self.int(key) { Some(n) if n > 0 => Ok(n), _ => Err(Error(f"the file has no usable value `{self.name}.{key}`", Format)) }
+    }
+    fn float(self, key: str) -> f64? { self.w.metadata(f"{self.name}.{key}")?.as_f64().filter(|x| x.is_finite()) }
+    /// A value that may be a list with one entry for each layer
+    fn layer(self, key: str, i: int) -> int? {
+        if let Some(n) = self.int(key) { return Some(n) }
+        self.w.metadata(f"{self.name}.{key}")?.as_array()?.get(i)?.as_int().filter(|n| 0 <= n && n <= 1 << 40)
+    }
+}
+
+/// Finds the tensors of a model and compares every shape with what the kernels will read, so that nothing in a file can break them
+struct Builder { w: weights.Weights, wrong: Error? = None }
+
+impl Builder {
+    /// The number of a tensor with this shape; the first one that is wrong is remembered
+    fn need(mut self, name: str, shape: [int]) -> int {
+        let i = self.maybe(name, shape)
+        if i < 0 && self.wrong is None { self.wrong = Some(Error(f"the file has no tensor `{name}`", NotFound)) }
+        i
+    }
+    fn maybe(mut self, name: str, shape: [int]) -> int {
+        let Some(i) = self.w.places.get(name) else { return -1 }
+        let e = self.w.entries[i]
+        let text = if e.shape != shape { f"`{name}` has the shape {e.shape}, not {shape}" }
+            else if e.kind.block().0 == 0 || e.kind == I32 { f"`{name}` is of the kind {e.kind.gguf()}, which cannot be read" } else { "" }
+        if text != "" && self.wrong is None { self.wrong = Some(Error(text, Unsupported)) }
+        i
+    }
+}
+
+fn describe(w: weights.Weights, context: int) -> Model ! Error {
+    let name = w.metadata("general.architecture").and_then(|j| j.as_str()).ok_or(Error("the file does not say what it is: `general.architecture` is missing", Format))?
+    let kind = family(name)?
+    let set = Settings(w: w, name: name)
+    if (w.metadata("split.count").and_then(|j| j.as_int()) ?? 1) > 1 { return Err(Error("a model in several files is not known", Unsupported)) }
+    let (dim, count, layers) = (set.must("embedding_length")?, set.must("attention.head_count")?, set.must("block_count")?)
+    let tokenizer = token.Tokenizer.from_gguf(w)?
+    let vocabulary = tokenizer.len()
+    if dim > 1 << 20 || layers > 4096 || count > 4096 { return Err(Error(f"{layers} blocks of width {dim} with {count} heads", Unsupported)) }
+    let width = set.int("attention.key_length") ?? dim / count
+    if width == 0 || width % 2 != 0 || width > 1 << 16 { return Err(Error(f"heads of {width} numbers", Unsupported)) }
+    if let Some(v) = set.int("attention.value_length") { if v != width { return Err(Error("heads whose values have another width are not known", Unsupported)) } }
+    let hidden = set.must("feed_forward_length")?
+    mut b = Builder(w: w)
+    let factors = b.maybe("rope_freqs.weight", [width / 2])
+    let base = set.float("rope.freq_base") ?? 10000
+    let scaling = w.metadata(f"{name}.rope.scaling.type").and_then(|j| j.as_str()) ?? "none"
+    if scaling != "none" && scaling != "linear" { return Err(Error(f"positions that are stretched by `{scaling}` are not known", Unsupported)) }
+    let stretch = if scaling == "linear" { set.float("rope.scaling.factor") ?? 1 } else { 1 }
+    if !(base > 0) || !(stretch > 0) { return Err(Error("the settings of the positions are not positive", Format)) }
+    mut turns = [turn_of(w, width, base, stretch, factors)]
+    if kind.wide > 0 { turns.push(turn_of(w, width, set.float("rope.freq_base_swa") ?? 10000, 1, -1)) }
+    let window = set.int("attention.sliding_window") ?? 0
+    mut blocks: List<Block> = []
+    for i in 0..layers {
+        let p = f"blk.{i}"
+        let groups = set.layer("attention.head_count_kv", i) ?? count
+        if groups == 0 || count % groups != 0 { return Err(Error(f"{count} heads cannot share {groups} heads of keys", Format)) }
+        let narrow = window > 0 && (kind.wide == 0 || i % kind.wide != kind.wide - 1)
+        let heads = Heads(
+            q: b.need(f"{p}.attn_q.weight", [count * width, dim]), k: b.need(f"{p}.attn_k.weight", [groups * width, dim]), v: b.need(f"{p}.attn_v.weight", [groups * width, dim]),
+            out: b.need(f"{p}.attn_output.weight", [dim, count * width]),
+            q_bias: b.maybe(f"{p}.attn_q.bias", [count * width]), k_bias: b.maybe(f"{p}.attn_k.bias", [groups * width]), v_bias: b.maybe(f"{p}.attn_v.bias", [groups * width]),
+            q_norm: b.maybe(f"{p}.attn_q_norm.weight", [width]), k_norm: b.maybe(f"{p}.attn_k_norm.weight", [width]),
+            count: count, groups: groups, width: width, turn: if narrow && kind.wide > 0 { 1 } else { 0 }, window: if narrow { window } else { 0 })
+        let experts = set.int("expert_count") ?? 0
+        let mlp = if experts > 0 && w.places.contains(f"{p}.ffn_gate_inp.weight") {
+            let size = set.int("expert_feed_forward_length") ?? hidden
+            let used = set.must("expert_used_count")?
+            if used > experts { return Err(Error(f"{used} of {experts} experts", Format)) }
+            let own = set.int("expert_shared_feed_forward_length") ?? 0
+            Many(Experts(router: b.need(f"{p}.ffn_gate_inp.weight", [experts, dim]), up: b.need(f"{p}.ffn_up_exps.weight", [experts, size, dim]),
+                gate: b.maybe(f"{p}.ffn_gate_exps.weight", [experts, size, dim]), down: b.need(f"{p}.ffn_down_exps.weight", [experts, dim, size]), hidden: size, count: experts, used: used,
+                shared: if own > 0 { Some(layers_of(mut b, p, "_shexp", dim, own)) } else { None }, shared_gate: b.maybe(f"{p}.ffn_gate_inp_shexp.weight", [1, dim])))
+        } else { One(layers_of(mut b, p, "", dim, set.layer("feed_forward_length", i) ?? hidden)) }
+        blocks.push(Block(norm: b.need(f"{p}.attn_norm.weight", [dim]), heads: heads, after: b.maybe(f"{p}.post_attention_norm.weight", [dim]),
+            mlp_norm: b.need(f"{p}.ffn_norm.weight", [dim]), mlp: mlp, mlp_after: b.maybe(f"{p}.post_ffw_norm.weight", [dim])))
+    }
+    let table = b.need("token_embd.weight", [vocabulary, dim])
+    let last = b.need("output_norm.weight", [dim])
+    let own_out = b.maybe("output.weight", [vocabulary, dim])
+    if let Some(e) = b.wrong { return Err(e) }
+    mut stops = [w.metadata("tokenizer.ggml.eos_token_id"), w.metadata("tokenizer.ggml.eot_token_id"), w.metadata("tokenizer.ggml.eom_token_id")].filter_map(|j| j.and_then(|x| x.as_int())).collect<List<int>>()
+    for s in ["<|im_end|>", "<|eot_id|>", "<|end|>", "<|endoftext|>", "<end_of_turn>", "<|return|>"] { if let Some(id) = tokenizer.special(s) { stops.push(id) } }
+    let advice = Settings(w: w, name: "general.sampling")
+    Ok(Model(tokenizer: tokenizer, context: context, w: w, kind: kind, blocks: blocks, turns: turns, table: table, last: last, out: if own_out >= 0 { own_out } else { table },
+        dim: dim, eps: f32(set.float("attention.layer_norm_rms_epsilon") ?? 1e-5), vocabulary: vocabulary, stops: stops,
+        advice: Sampler(temperature: advice.float("temp").map(|x| f32(x)), top_k: advice.int("top_k"), top_p: advice.float("top_p").map(|x| f32(x)), min_p: advice.float("min_p").map(|x| f32(x)))))
+}
+
+fn layers_of(mut b: Builder, p: str, mark: str, dim: int, hidden: int) -> Layers {
+    Layers(up: b.need(f"{p}.ffn_up{mark}.weight", [hidden, dim]), gate: b.maybe(f"{p}.ffn_gate{mark}.weight", [hidden, dim]), down: b.need(f"{p}.ffn_down{mark}.weight", [dim, hidden]), hidden: hidden)
+}
+
+fn turn_of(w: weights.Weights, width: int, base: f64, stretch: f64, factors: int) -> Turn {
+    mut row = List<f32>()
+    row.resize(width / 2, 1)
+    if factors >= 0 { w.weight(w.entries[factors]).row(0, mut row) }
+    Turn(speed: (0..width / 2).map(|i| base.pow(-2.0 * f64(i) / f64(width)) / stretch / f64(row[i])).collect())
+}
+
+/// What a session needs of own memory: the cache, and room for the tokens that go through at once
+fn sizes(m: Model) -> (int, int) {
+    mut (cache, room) = (0, 0)
+    for b in m.blocks {
+        cache += 2 * 2 * m.context * b.heads.groups * b.heads.width
+        room = room.max(b.heads.count * b.heads.width * 4 + match b.mlp { One(l) => 2 * l.hidden, Many(e) => 2 * e.hidden + e.count + 2 * m.dim })
+    }
+    (cache, 4 * (TOGETHER * (3 * m.dim + room) + m.vocabulary))
+}
+
+/// What the model will need, before anything is loaded. Err when a tensor is missing, when it has another shape than the metadata say, or
+/// when more than `memory` bytes are needed; then the text says which context fits:
+/// ```llm.plan(weights.Weights()).is_err()```
+pub fn plan(w: weights.Weights, context: int = 8192, sessions: int = 1, memory: int? = None, device: Device = Auto, repack: bool = false) -> Plan ! Error {
+    assert context > 0 && sessions > 0, "a plan for no tokens or no session"
+    if repack { return Err(Error("repack is not built yet", Unsupported)) }
+    let trained = w.metadata("general.architecture").and_then(|j| j.as_str()).and_then(|a| w.metadata(f"{a}.context_length")).and_then(|j| j.as_int()) ?? context
+    let most = context.min(trained.max(1))
+    let m = describe(w, most)?
+    let (cache, scratch) = sizes(m)
+    let mapped = w.entries.map(|e| e.len).sum()
+    let total = mapped + sessions * (cache + scratch)
+    if let Some(limit) = memory {
+        if total > limit {
+            let left = limit - mapped - sessions * scratch
+            let fits = if left > 0 { left / sessions / (cache / most) } else { 0 }
+            return Err(Error(f"{total / MIB} MiB are needed, {limit / MIB} allowed; " + (if fits > 0 { f"a context of {fits} tokens fits" } else { "no context fits" }), TooBig))
+        }
+    }
+    Ok(Plan(context: most, sessions: sessions, device: device, mapped: mapped, copied: 0, cache: sessions * cache, scratch: sessions * scratch, total: total))
+}
+
+/// A model from the tensors of a file, which stay where they lie. Without a plan the usual one: ```llm.load(weights.Weights()).is_err()```
+pub fn load(w: weights.Weights, plan: Plan? = None) -> Model ! Error {
+    let p = match plan { Some(p) => p, None => llm.plan(w)? }
+    describe(w, p.context)
+}
+
+// ---- a session -------------------------------------------------------------------------------------------------------
+
+/// One conversation with a model: the tokens it has seen and what the blocks remember of them. Nothing is allocated while tokens go through
+pub struct Session {
+    model: Model
+    fed: List<int> = []
+    keys: List<List<f16>>, values: List<List<f16>>          // for each block: head, position, numbers
+    x: List<f32>, n: List<f32>, y: List<f32>                 // the sum that goes through, what a part gets and gives; TOGETHER rows
+    q: List<f32>, k: List<f32>, v: List<f32>, o: List<f32>
+    up: List<f32>, gate: List<f32>, some: List<f32>, some_y: List<f32>
+    router: List<f32>, score: List<f32>
+    cos: List<List<f32>>, sin: List<List<f32>>
+    who: List<int>, picked: List<int>, share: List<f32>     // experts: rows of one expert; for each token its experts and their weights
+    numbers: List<f32>                                      // for the next token
+    writing: Writing? = None                                // the place in the grammar of the answer
+}
+
+/// A place in a session to which it can go back
+pub struct Checkpoint { fed: List<int>, numbers: List<f32> }
+
+fn room<T: Num>(n: int) -> List<T> { mut xs = List<T>(); xs.resize(n, T.default()); xs }
+
+impl Model {
+    /// A new conversation. It owns its cache and shares the numbers of the model
+    pub fn session(self) -> Session {
+        mut (heads, hidden, experts) = (0, 0, 0)
+        for b in self.blocks {
+            heads = heads.max(b.heads.count * b.heads.width)
+            match b.mlp {
+                One(l) => hidden = hidden.max(l.hidden)
+                Many(e) => { hidden = hidden.max(e.hidden).max(e.shared.map(|l| l.hidden) ?? 0); experts = experts.max(e.count) }
+            }
+        }
+        let half = self.turns[0].speed.len()
+        Session(model: self,
+            keys: self.blocks.map(|b| room<f16>(self.context * b.heads.groups * b.heads.width)).collect(), values: self.blocks.map(|b| room<f16>(self.context * b.heads.groups * b.heads.width)).collect(),
+            x: room(TOGETHER * self.dim), n: room(TOGETHER * self.dim), y: room(TOGETHER * self.dim),
+            q: room(TOGETHER * heads), k: room(TOGETHER * heads), v: room(TOGETHER * heads), o: room(TOGETHER * heads),
+            up: room(TOGETHER * hidden), gate: room(TOGETHER * hidden), some: room(TOGETHER * self.dim), some_y: room(TOGETHER * self.dim),
+            router: room(TOGETHER * experts.max(1)), score: room(self.context.max(experts)),
+            cos: self.turns.map(|_| room<f32>(TOGETHER * half)).collect(), sin: self.turns.map(|_| room<f32>(TOGETHER * half)).collect(),
+            who: room(TOGETHER), picked: room(TOGETHER * experts), share: room(TOGETHER * experts), numbers: room(self.vocabulary))
+    }
+
+    fn at(self, i: int) -> weights.Weight noalloc { self.w.weight(self.w.entries[i]) }
+
+    /// What a text means as a vector of length 1: the mean over its tokens when the file asks for that (`pooling_type` 1), otherwise the last
+    /// one. The cosine of two texts is the dot product of their vectors
+    @alias("embedding", "encode_text") pub fn embed(self, text: str) -> Tensor<f32, [_]> ! Error {
+        let ids = self.tokenizer.encode(text)
+        if ids.is_empty() || ids.len() > self.context { return Err(Error(f"a text of {ids.len()} tokens for a context of {self.context}", TooBig)) }
+        let mean = Settings(w: self.w, name: self.kind.name).int("pooling_type") == Some(1)
+        mut s = self.session()
+        mut (sum, row) = (room<f32>(self.dim), room<f32>(self.dim))
+        mut from = 0
+        while from < ids.len() {
+            let to = (from + TOGETHER).min(ids.len())
+            s.pass(ids[from..to], false)
+            for i in 0..to - from {
+                if !mean && from + i + 1 < ids.len() { continue }
+                norm(s.x[i * self.dim..i * self.dim + self.dim], self.at(self.last), self.eps, mut row)
+                for k in 0..self.dim { sum[k] += row[k] }
+            }
+            from = to
+        }
+        let size = sum.dot(sum).sqrt()
+        Ok(Tensor<f32, [_]>.from(sum.map(|x| x / size).collect<List<f32>>(), [self.dim]))
+    }
+
+    /// Which of the options continues the text best, and the probability of each, together 1. Nothing is written: the model only reads
+    @alias("classify", "decide") pub fn choose(self, text: str, options: [str]) -> Choice ! Error {
+        if options.is_empty() { return Err(Error("a choice of nothing")) }
+        mut s = self.session()
+        s.feed(self.tokenizer.encode(text))?
+        let start = s.checkpoint()
+        mut logs: List<f64> = []
+        for o in options {
+            s.rollback(start)
+            mut sum = 0.0
+            for id in self.tokenizer.encode(o) {
+                sum += log_share(s.numbers, id)
+                s.feed([id])?
+            }
+            logs.push(sum)
+        }
+        let best = logs.max().unwrap()
+        let all = logs.map(|x| (x - best).exp()).sum()
+        Ok(Choice(index: logs.position(|x| x == best) ?? 0, probabilities: logs.map(|x| f32((x - best).exp() / all)).collect()))
+    }
+}
+
+/// The answer of `Model.choose`
+pub struct Choice { pub index: int, pub probabilities: List<f32> }
+
+/// The logarithm of the probability that these numbers give to a token
+fn log_share(numbers: [f32], id: int) -> f64 {
+    let m = numbers.max() ?? 0
+    mut sum = 0.0
+    for x in numbers { sum += f64(x - m).exp() }
+    f64(numbers[id] - m) - sum.ln()
+}
+
+/// Each row divided by the root of its mean square, times a vector: the norm in front of every part of a block
+fn norm(x: [f32], w: weights.Weight, eps: f32, mut out: [f32]) noalloc {
+    let d = w.shape[0]
+    for r in 0..x.len() / d {
+        let row = x[r * d..r * d + d]
+        let s = (row.dot(row) / f32(d) + eps).rsqrt()
+        w.row_times(row, s, mut out[r * d..r * d + d])
+    }
+}
+
+fn add_bias(mut x: [f32], w: weights.Weight, mut room: [f32]) noalloc {
+    let d = w.shape[0]
+    w.row(0, mut room[0..d])
+    for r in 0..x.len() / d { for i in 0..d { x[r * d + i] += room[i] } }
+}
+
+/// The numbers of the experts or positions as shares of 1: exp(x - m) times 1 / their sum, m the greatest
+fn shares(mut x: [f32]) noalloc {
+    mut m = -f32.INFINITY
+    for v in x { m = m.max(v) }
+    mut s: f32 = 0
+    for v in mut x { v = (v - m).exp(); s += v }
+    let one = 1 / s
+    for v in mut x { v *= one }
+}
+
+fn act(a: Act, mut x: [f32]) noalloc {
+    match a {
+        Silu => { for v in mut x { v = v.silu() } }
+        GeluTanh => { for v in mut x { v = 0.5 * v * (1 + (0.7978845608028654 * (v + 0.044715 * v * v * v)).tanh()) } }
+    }
+}
+
+impl Session {
+    /// Lets tokens go through the model and gives the numbers for the token after them, valid until the next call. Err when the context
+    /// is full or a number is no token; then nothing has changed
+    @alias("eval", "forward", "append") pub fn feed(mut self, ids: [int]) -> [f32] ! Error {
+        if ids.is_empty() && self.fed.is_empty() { return Err(Error("there is no token to begin with")) }
+        if ids.len() > self.model.context - self.fed.len() { return Err(Error(f"{self.fed.len()} tokens and {ids.len()} more do not fit into a context of {self.model.context}", TooBig)) }
+        if let Some(i) = ids.find(|i| i < 0 || i >= self.model.vocabulary) { return Err(Error(f"{i} is no token, there are {self.model.vocabulary}")) }
+        self.writing = None
+        self.through(ids)
+        Ok(self.numbers)
+    }
+
+    fn through(mut self, ids: [int]) {
+        mut from = 0
+        while from < ids.len() {
+            let to = (from + TOGETHER).min(ids.len())
+            self.pass(ids[from..to], to == ids.len())
+            from = to
+        }
+    }
+
+    /// The number of tokens so far
+    @alias("len") pub fn position(self) -> int { self.fed.len() }
+
+    /// This place, to come back to
+    pub fn checkpoint(self) -> Checkpoint { Checkpoint(fed: self.fed, numbers: self.numbers) }
+
+    /// Back to a place of this session that it has gone through; what came after it is forgotten
+    @alias("rewind", "truncate") pub fn rollback(mut self, to: Checkpoint) {
+        assert self.fed.starts_with(to.fed), "a checkpoint of another conversation"
+        self.fed.truncate(to.fed.len())
+        self.numbers = to.numbers
+        self.writing = None
+    }
+
+    /// A second conversation that begins with everything this one has seen
+    @alias("clone", "branch") pub fn fork(self) -> Session { self }
+
+    /// The state as bytes, a small GGUF file with the tokens and what the blocks remember. It contains the text of the conversation
+    pub fn save(self) -> List<u8> {
+        mut w = weights.Weights()
+        let n = self.fed.len()
+        w.set_metadata("session.family", self.model.kind.name)
+        w.add("fed", Tensor<i32, [_]>.from(self.fed.map(|i| i32(i)).collect<List<i32>>(), [n]))
+        w.add("numbers", Tensor<f32, [_]>.from(self.numbers, [self.numbers.len()]))
+        for (l, b) in self.model.blocks.enumerate() {
+            let (g, d) = (b.heads.groups, b.heads.width)
+            for (name, all) in [("keys", self.keys[l]), ("values", self.values[l])] {
+                mut some: List<f16> = []
+                for k in 0..g { some.extend(all[k * self.model.context * d..(k * self.model.context + n) * d]) }
+                w.add(f"{name}.{l}", Tensor<f16, [_, _, _]>.from(some, [g, n, d]))
+            }
+        }
+        gguf.encode(w)
+    }
+
+    /// The way back, for the same model. Err when the bytes are damaged or belong to a model of another form or a longer conversation
+    pub fn load(m: Model, data: [u8]) -> Session ! Error {
+        let w = gguf.decode(data)?
+        let fed = w.get("fed").ok_or(Error("this is no state of a session", Format))?.to_tensor<[_]>()?
+        let numbers = w.get("numbers").ok_or(Error("this is no state of a session", Format))?.to_tensor<[_]>()?
+        let n = fed.len()
+        if w.metadata("session.family").and_then(|j| j.as_str()) != Some(m.kind.name) || n > m.context || numbers.len() != m.vocabulary { return Err(Error("the state belongs to another model", Format)) }
+        mut s = m.session()
+        for x in fed.flatten() {
+            let id = int.saturating(x)
+            if id < 0 || id >= m.vocabulary { return Err(Error(f"{id} is no token", Format)) }
+            s.fed.push(id)
+        }
+        s.numbers = List.from(numbers.flatten())
+        for (l, b) in m.blocks.enumerate() {
+            let (g, d) = (b.heads.groups, b.heads.width)
+            for name in ["keys", "values"] {
+                let t = w.get(f"{name}.{l}").ok_or(Error(f"`{name}.{l}` is missing", Format))?
+                if t.shape != [g, n, d] || t.kind != F16 { return Err(Error("the state belongs to another model", Format)) }
+                let from = t.view<f16, [_, _, _]>()?.flatten()
+                for k in 0..g { for i in 0..n * d {
+                    let to = k * m.context * d + i
+                    if name == "keys" { s.keys[l][to] = from[k * n * d + i] } else { s.values[l][to] = from[k * n * d + i] }
+                } }
+            }
+        }
+        Ok(s)
+    }
+
+    /// Up to TOGETHER tokens through all blocks; last: also the numbers for the next one
+    fn pass(mut self, ids: [int], last: bool) noalloc {
+        let (m, t, at) = (self.model, ids.len(), self.fed.len())
+        let d = m.dim
+        let table = m.at(m.table)
+        let root = f32(d).sqrt()
+        for i in 0..t {
+            table.row(ids[i], mut self.x[i * d..i * d + d])
+            if m.kind.root { for v in mut self.x[i * d..i * d + d] { v *= root } }
+        }
+        for (k, turn) in m.turns.enumerate() {
+            let half = turn.speed.len()
+            for i in 0..t {
+                for c in 0..half {
+                    let a = f64(at + i) * turn.speed[c]
+                    self.cos[k][i * half + c] = f32(a.cos())
+                    self.sin[k][i * half + c] = f32(a.sin())
+                }
+            }
+        }
+        for (l, b) in m.blocks.enumerate() {
+            norm(self.x[0..t * d], m.at(b.norm), m.eps, mut self.n[0..t * d])
+            self.attend(l, b.heads, t, at)
+            self.add(b.after, t)
+            norm(self.x[0..t * d], m.at(b.mlp_norm), m.eps, mut self.n[0..t * d])
+            match b.mlp {
+                One(h) => layers(m, h, self.n[0..t * d], mut self.up, mut self.gate, mut self.y[0..t * d])
+                Many(e) => self.experts(e, t)
+            }
+            self.add(b.mlp_after, t)
+        }
+        for i in ids { self.fed.push(i) }
+        if last {
+            norm(self.x[(t - 1) * d..t * d], m.at(m.last), m.eps, mut self.n[0..d])
+            m.at(m.out).products(self.n[0..d], mut self.numbers)
+        }
+    }
+
+    /// x += y, behind a norm where the family has one
+    fn add(mut self, after: int, t: int) noalloc {
+        let n = t * self.model.dim
+        if after >= 0 {
+            norm(self.y[0..n], self.model.at(after), self.model.eps, mut self.n[0..n])
+            for i in 0..n { self.x[i] += self.n[i] }
+        } else { for i in 0..n { self.x[i] += self.y[i] } }
+    }
+
+    /// Attention of block l for t tokens, whose rows stand in n; the result goes to y
+    fn attend(mut self, l: int, h: Heads, t: int, at: int) noalloc {
+        let m = self.model
+        let (d, w, all, few) = (m.dim, h.width, h.count * h.width, h.groups * h.width)
+        m.at(h.q).products(self.n[0..t * d], mut self.q[0..t * all])
+        m.at(h.k).products(self.n[0..t * d], mut self.k[0..t * few])
+        m.at(h.v).products(self.n[0..t * d], mut self.v[0..t * few])
+        if h.q_bias >= 0 { add_bias(mut self.q[0..t * all], m.at(h.q_bias), mut self.o) }
+        if h.k_bias >= 0 { add_bias(mut self.k[0..t * few], m.at(h.k_bias), mut self.o) }
+        if h.v_bias >= 0 { add_bias(mut self.v[0..t * few], m.at(h.v_bias), mut self.o) }
+        if h.q_norm >= 0 { norm(self.q[0..t * all], m.at(h.q_norm), m.eps, mut self.o[0..t * all]); for i in 0..t * all { self.q[i] = self.o[i] } }
+        if h.k_norm >= 0 { norm(self.k[0..t * few], m.at(h.k_norm), m.eps, mut self.o[0..t * few]); for i in 0..t * few { self.k[i] = self.o[i] } }
+        let half = w / 2
+        for i in 0..t {
+            let (c, s) = (self.cos[h.turn][i * half..i * half + half], self.sin[h.turn][i * half..i * half + half])
+            for a in 0..h.count { turn_head(mut self.q[i * all + a * w..i * all + a * w + w], c, s, m.kind.neighbours) }
+            for g in 0..h.groups {
+                turn_head(mut self.k[i * few + g * w..i * few + g * w + w], c, s, m.kind.neighbours)
+                let place = (g * m.context + at + i) * w
+                for j in 0..w {
+                    self.keys[l][place + j] = f16(self.k[i * few + g * w + j])
+                    self.values[l][place + j] = f16(self.v[i * few + g * w + j])
+                }
+            }
+        }
+        let scale = f32(w).rsqrt()
+        for i in 0..t {
+            let end = at + i + 1
+            let start = if h.window > 0 { (end - h.window).max(0) } else { 0 }
+            for a in 0..h.count {
+                let first = (a * h.groups / h.count * m.context + start) * w
+                attention(self.q[i * all + a * w..i * all + a * w + w], self.keys[l][first..first + (end - start) * w], self.values[l][first..first + (end - start) * w], scale,
+                    mut self.score[0..end - start], mut self.o[i * all + a * w..i * all + a * w + w])
+            }
+        }
+        m.at(h.out).products(self.o[0..t * all], mut self.y[0..t * d])
+    }
+
+    /// A mixture of experts for t tokens. Each expert takes the rows of all tokens that chose it in one pass, so its matrices are read once;
+    /// the parts of a token are added in the order of the experts, whoever else is in the pass
+    fn experts(mut self, e: Experts, t: int) noalloc {
+        let m = self.model
+        let d = m.dim
+        m.at(e.router).products(self.n[0..t * d], mut self.router[0..t * e.count])
+        for i in 0..t {
+            mut row = mut self.router[i * e.count..i * e.count + e.count]
+            shares(mut row)
+            mut sum: f32 = 0
+            for u in 0..e.used {
+                // the greatest that is left, of equal ones the first
+                mut best = -1
+                for k in 0..e.count { if row[k] >= 0 && (best < 0 || row[k] > row[best]) { best = k } }
+                if best < 0 { best = u }                                                     // only when the numbers are no numbers
+                self.picked[i * e.used + u] = best
+                self.share[i * e.used + u] = row[best]
+                sum += row[best]
+                row[best] = -1
+            }
+            if m.kind.scores == Share { for u in 0..e.used { self.share[i * e.used + u] /= sum } }
+        }
+        for v in mut self.y[0..t * d] { v = 0 }
+        for k in 0..e.count {
+            mut n = 0
+            for i in 0..t * e.used {
+                if self.picked[i] == k {
+                    let from = i / e.used * d
+                    for j in 0..d { self.some[n * d + j] = self.n[from + j] }
+                    self.who[n] = i
+                    n += 1
+                }
+            }
+            if n == 0 { continue }
+            expert(m, e, k, self.some[0..n * d], mut self.up, mut self.gate, mut self.some_y[0..n * d])
+            for r in 0..n {
+                let (to, part) = (self.who[r] / e.used * d, self.share[self.who[r]])
+                for j in 0..d { self.y[to + j] += part * self.some_y[r * d + j] }
+            }
+        }
+        if let Some(s) = e.shared {
+            layers(m, s, self.n[0..t * d], mut self.up, mut self.gate, mut self.some_y[0..t * d])
+            if e.shared_gate >= 0 { m.at(e.shared_gate).products(self.n[0..t * d], mut self.router[0..t]) }
+            for i in 0..t {
+                let part = if e.shared_gate >= 0 { self.router[i].sigmoid() } else { 1 }
+                for j in 0..d { self.y[i * d + j] += part * self.some_y[i * d + j] }
+            }
+        }
+    }
+}
+
+/// down(act(gate(x)) * up(x)), or down(act(up(x))) without a gate
+fn layers(m: Model, h: Layers, x: [f32], mut up: [f32], mut gate: [f32], mut out: [f32]) noalloc {
+    gated(m.kind.act, m.at(h.up), if h.gate >= 0 { Some(m.at(h.gate)) } else { None }, m.at(h.down), h.hidden, x, mut up, mut gate, mut out)
+}
+fn expert(m: Model, e: Experts, k: int, x: [f32], mut up: [f32], mut gate: [f32], mut out: [f32]) noalloc {
+    gated(m.kind.act, m.at(e.up).part(k), if e.gate >= 0 { Some(m.at(e.gate).part(k)) } else { None }, m.at(e.down).part(k), e.hidden, x, mut up, mut gate, mut out)
+}
+fn gated(a: Act, w_up: weights.Weight, w_gate: weights.Weight?, w_down: weights.Weight, hidden: int, x: [f32], mut up: [f32], mut gate: [f32], mut out: [f32]) noalloc {
+    let n = x.len() / w_up.shape[1] * hidden
+    w_up.products(x, mut up[0..n])
+    if let Some(g) = w_gate {
+        g.products(x, mut gate[0..n])
+        act(a, mut gate[0..n])
+        for i in 0..n { up[i] *= gate[i] }
+    } else { act(a, mut up[0..n]) }
+    w_down.products(up[0..n], mut out)
+}
+
+/// Turns the pairs of a head by the angles of its position
+fn turn_head(mut x: [f32], c: [f32], s: [f32], neighbours: bool) noalloc {
+    let half = c.len()
+    for i in 0..half {
+        let (p, q) = if neighbours { (2 * i, 2 * i + 1) } else { (i, i + half) }
+        let (a, b) = (x[p], x[q])
+        x[p] = a * c[i] - b * s[i]
+        x[q] = a * s[i] + b * c[i]
+    }
+}
+
+/// One head at one position: out[c] = sum[j](share of q · k[j] * v[j, c]) over the positions it sees
+fn attention(q: [f32], keys: [f16], values: [f16], scale: f32, mut score: [f32], mut out: [f32]) noalloc {
+    let w = q.len()
+    for j in 0..score.len() { score[j] = sum[c in 0..w](q[c] * f32(keys[j * w + c])) * scale }
+    shares(mut score)
+    for v in mut out { v = 0 }
+    for j in 0..score.len() {
+        let s = score[j]
+        for c in 0..w { out[c] += s * f32(values[j * w + c]) }
+    }
+}
+
+// ---- choosing a token ------------------------------------------------------------------------------------------------
+
+/// How the next token is chosen. None: what the file of the model recommends, otherwise the most probable one; for a hosted model None
+/// means that the field is not sent. The same seed and the same tokens give the same answer.
+/// top_k: only the k greatest; top_p: only as many as needed for this share; min_p: only those with this share of the greatest;
+/// repeat_penalty: numbers of the last 64 tokens are divided by it (multiplied when below 0); bias is added to the numbers of tokens
+pub struct Sampler {
+    pub temperature: f32? = None, pub top_k: int? = None, pub top_p: f32? = None, pub min_p: f32? = None, pub repeat_penalty: f32 = 1
+    pub seed: int = 0, pub bias: Map<int, f32> = Map(), pub grammar: Grammar? = None
+}
+
+impl Session {
+    /// Chooses a token and lets it go through; None when the answer is complete. A grammar begins after the last `feed`
+    @alias("sample", "next_token") pub fn next(mut self, how: Sampler = Sampler()) -> int? ! Error {
+        if self.fed.is_empty() { return Err(Error("there is no token to begin with")) }
+        if self.fed.len() >= self.model.context { return Err(Error(f"the context of {self.model.context} tokens is full", TooBig)) }
+        for (id, b) in how.bias { if 0 <= id && id < self.numbers.len() { self.numbers[id] += b } }
+        if how.repeat_penalty != 1 {
+            let last = self.fed[(self.fed.len() - 64).max(0)..]
+            for (i, id) in last.enumerate() {
+                if !last[0..i].contains(id) { let x = self.numbers[id]; self.numbers[id] = if x > 0 { x / how.repeat_penalty } else { x * how.repeat_penalty } }
+            }
+        }
+        if let Some(g) = how.grammar { if self.writing is None { self.writing = Some(Writing.new(g)) } }
+        let id = self.choose(how)
+        // most tokens fit; only when one does not, all are looked at
+        let id = if self.allowed(id) { id } else {
+            mut any = false
+            for i in 0..self.numbers.len() { if self.allowed(i) { any = true } else { self.numbers[i] = -f32.INFINITY } }
+            if !any { return Err(Error("no token of the model continues the grammar")) }
+            self.choose(how)
+        }
+        if self.model.stops.contains(id) { return Ok(None) }
+        if let Some(w) = mut self.writing { w.take(self.model.tokenizer.bytes(id)) }
+        self.through([id])
+        Ok(Some(id))
+    }
+
+    fn allowed(self, id: int) -> bool {
+        let Some(w) = self.writing else { return true }
+        if self.model.stops.contains(id) { return w.complete() }
+        let b = self.model.tokenizer.bytes(id)
+        !b.is_empty() && self.model.tokenizer.kinds[id] != token.CONTROL && w.fits(b)
+    }
+
+    fn choose(self, how: Sampler) -> int {
+        let x = self.numbers
+        let advice = self.model.advice
+        let t = how.temperature ?? advice.temperature ?? 0
+        mut best = 0
+        for i in 1..x.len() { if x[i] > x[best] || x[best].is_nan() { best = i } }
+        if !(t > 0) { return best }
+        // what is less probable than e^-30 of the best one is left out, so that few have to be sorted
+        mut some: List<(f32, int)> = []
+        for i in 0..x.len() { if x[i] > x[best] - 30 * t { some.push((-x[i], i)) } }
+        if some.is_empty() { return best }
+        some.sort()
+        if let Some(k) = how.top_k ?? advice.top_k { if k > 0 { some.truncate(k) } }
+        mut p = some.map(|s| f64((-s.0 - x[best]) / t).exp()).collect<List<f64>>()
+        let all = p.sum()
+        if let Some(least) = how.min_p ?? advice.min_p { p.truncate(p.position(|v| v < f64(least)) ?? p.len()) }
+        if let Some(share) = how.top_p ?? advice.top_p {
+            mut (n, sum) = (0, 0.0)
+            while n < p.len() && (n == 0 || sum < f64(share) * all) { sum += p[n]; n += 1 }
+            p.truncate(n)
+        }
+        mut rng = Rng(seed: how.seed).at(self.fed.len())
+        some[rng.weighted(p) ?? 0].1
+    }
+}
+
+/// An answer as a value: its text can only be what json.parse<T> reads. Err when it is not complete after max_tokens
+pub fn generate<T>(mut s: Session, prompt: str, max_tokens: int = 2000) -> T ! Error {
+    s.feed(s.model.tokenizer.encode(prompt))?
+    json.parse<T>(write(mut s, Sampler(grammar: Some(Grammar.of<T>())), max_tokens)?)
+}
+
+/// Text up to the end of the answer; Err when it does not come
+fn write(mut s: Session, how: Sampler, max_tokens: int) -> String ! Error {
+    mut (d, out) = (s.model.tokenizer.decoder(), "")
+    for _ in 0..max_tokens {
+        let Some(id) = s.next(how)? else { return Ok(out) }
+        out += d.push(id)
+        if let Some(w) = s.writing { if w.finished() { return Ok(out) } }
+    }
+    Err(Error(f"the answer is not complete after {max_tokens} tokens", TooBig))
+}
+
+// ---- grammars --------------------------------------------------------------------------------------------------------
+
+/// What an answer may be, as rules over bytes: `Grammar.of<T>()`, `Grammar.from_schema(json)`, `Grammar.one_of([…])`
+/// The schema stays with it, for a hosted model
+pub struct Grammar { items: List<Item> = [], rules: List<List<int>> = [], schema: Json = Json() }         // rules: where the ways of a rule begin in items
+
+/// One of a set of bytes; a rule; the end of a way
+enum Item { Set(u64, u64, u64, u64), Rule(int), Done }
+
+fn set_of(test: fn(int) -> bool) -> Item {
+    mut m = [u64(0); 4]
+    for b in 0..256 { if test(b) { m[b / 64] |= 1 << b % 64 } }
+    Set(m[0], m[1], m[2], m[3])
+}
+fn has(s: Item, b: u8) -> bool {
+    let Set(a, c, d, e) = s else { return false }
+    let m = if b < 64 { a } else if b < 128 { c } else if b < 192 { d } else { e }
+    m >> u64(b % 64) & 1 == 1
+}
+
+impl Grammar {
+    /// What json.parse<T> reads, members in the order of the fields: ```llm.Grammar.of<bool>().accepts("true") && !llm.Grammar.of<bool>().accepts("1")```
+    pub fn of<T>() -> Grammar { Grammar.from_schema(json.schema<T>()).unwrap() }
+
+    /// What a JSON Schema allows. Known are type, properties, required, items, prefixItems, minItems, maxItems, enum, const, anyOf, minimum and
+    /// maximum of whole numbers, $ref into $defs; members that are not named are never written. Err names what is not known:
+    /// ```llm.Grammar.from_schema({"enum": [1, "a"]})?.accepts("\"a\"")```
+    pub fn from_schema(j: Json) -> Grammar ! Error {
+        mut b = Maker(root: j)
+        let start = b.rule()
+        let r = b.schema(j, 0)?
+        b.way(start, [Rule(r)])
+        b.g.schema = j
+        Ok(b.g)
+    }
+
+    /// One of these texts: ```llm.Grammar.one_of(["yes", "no"]).accepts("no")```
+    @alias("choice", "options") pub fn one_of(options: [str]) -> Grammar {
+        assert !options.is_empty(), "a choice of nothing"
+        mut b = Maker()
+        let start = b.rule()
+        for o in options { let t = b.text(o); b.way(start, t) }
+        b.g
+    }
+
+    /// Whether a text is all that the grammar wants: ```!llm.Grammar.of<List<int>>().accepts("[1, 2")```
+    pub fn accepts(self, text: str) -> bool {
+        mut w = Writing.new(self)
+        w.fits(text.bytes()) && { w.take(text.bytes()); w.complete() }
+    }
+}
+
+/// Builds the rules of a grammar
+struct Maker { g: Grammar = Grammar(), root: Json = Json(), refs: Map<String, int> = Map() }
+
+const MOST_ITEMS: int = 1_000_000
+
+impl Maker {
+    fn rule(mut self) -> int { self.g.rules.push([]); self.g.rules.len() - 1 }
+    fn way(mut self, rule: int, items: [Item]) {
+        self.g.rules[rule].push(self.g.items.len())
+        self.g.items.extend(items)
+        self.g.items.push(Done)
+    }
+    fn one(mut self, ways: [List<Item>]) -> int {
+        let r = self.rule()
+        for w in ways { self.way(r, w) }
+        r
+    }
+    fn text(self, s: str) -> List<Item> { s.bytes().map(|b| set_of(|x| x == int(b))).collect() }
+    /// x, any number of times
+    fn many(mut self, x: [Item]) -> int {
+        let r = self.rule()
+        self.way(r, [])
+        mut more = List.from(x)
+        more.push(Rule(r))
+        self.way(r, more)
+        r
+    }
+
+    fn schema(mut self, j: Json, depth: int) -> int ! Error {
+        if depth > 64 || self.g.items.len() > MOST_ITEMS { return Err(Error("the schema is too large", TooBig)) }
+        for (key, _) in j.items() {
+            if !["type", "properties", "required", "items", "prefixItems", "minItems", "maxItems", "enum", "const", "anyOf", "minimum", "maximum", "$ref", "$defs", "additionalProperties", "default",
+                 "description", "title", "$schema", "format", "contentEncoding"].contains(key) { return Err(Error(f"`{key}` in a schema is not known", Unsupported)) }
+        }
+        if let Some(name) = j["$ref"].as_str() {
+            if let Some(r) = self.refs.get(name) { return Ok(r) }
+            let Some(short) = name.strip_prefix("#/$defs/") else { return Err(Error(f"the reference `{name}` is not known", Unsupported)) }
+            let Some(def) = self.root["$defs"].get(short) else { return Err(Error(f"`{name}` does not exist", Format)) }
+            let r = self.rule()
+            self.refs.insert(name, r)
+            let inner = self.schema(def, depth + 1)?
+            self.way(r, [Rule(inner)])
+            return Ok(r)
+        }
+        if let Some(c) = j.get("const") { let t = self.text(json.stringify(c)); return Ok(self.one([t])) }
+        let some = j["enum"].as_array() ?? j["anyOf"].as_array()
+        if let Some(xs) = some {
+            if xs.is_empty() { return Err(Error("a choice of nothing in the schema", Format)) }
+            let r = self.rule()
+            for x in xs { let w = if j.get("enum") is Some(_) { self.text(json.stringify(x)) } else { [Rule(self.schema(x, depth + 1)?)] }; self.way(r, w) }
+            return Ok(r)
+        }
+        if let Some(types) = j["type"].as_array() {
+            let r = self.rule()
+            for t in types { let x = self.typed(t.as_str() ?? "", j, depth)?; self.way(r, [Rule(x)]) }
+            return Ok(r)
+        }
+        self.typed(j["type"].as_str() ?? "any", j, depth)
+    }
+
+    fn typed(mut self, name: str, j: Json, depth: int) -> int ! Error {
+        match name {
+            "string" => Ok(self.string())
+            "integer" => Ok(self.whole(j["minimum"].as_int() ?? -999_999_999_999_999_999, j["maximum"].as_int() ?? 999_999_999_999_999_999))
+            "number" => {
+                let digits = self.digits()
+                let more = self.many([set_of(|b| 48 <= b && b < 58)])
+                let digit = set_of(|b| 48 <= b && b < 58)
+                let minus = self.one([[], self.text("-")])
+                let fraction = self.one([[], [set_of(|b| b == 46), digit, Rule(more)]])
+                let sign = self.one([[], [set_of(|b| b == 43 || b == 45)]])
+                let exponent = self.one([[], [set_of(|b| b == 101 || b == 69), Rule(sign), digit], [set_of(|b| b == 101 || b == 69), Rule(sign), digit, digit]])
+                Ok(self.one([[Rule(minus), Rule(digits), Rule(fraction), Rule(exponent)]]))
+            }
+            "boolean" => { let (yes, no) = (self.text("true"), self.text("false")); Ok(self.one([yes, no])) }
+            "null" => { let t = self.text("null"); Ok(self.one([t])) }
+            "array" => self.array(j, depth)
+            "object" => self.object(j, depth)
+            "any" => self.any()
+            _ => Err(Error(f"the type `{name}` in a schema is not known", Unsupported))
+        }
+    }
+
+    /// 0, or digits that do not begin with 0
+    fn digits(mut self) -> int {
+        let more = self.many([set_of(|b| 48 <= b && b < 58)])
+        self.one([self.text("0"), [set_of(|b| 49 <= b && b < 58), Rule(more)]])
+    }
+
+    /// The whole numbers lo..=hi without zeros in front
+    fn whole(mut self, lo: int, hi: int) -> int {
+        let r = self.rule()
+        if hi >= 0 { self.span(r, "", lo.max(0).to_string(), hi.to_string()) }
+        if lo < 0 { self.span(r, "-", (0 -| hi.min(-1)).to_string(), (0 -| lo).to_string()) }
+        r
+    }
+    /// The numbers from lo to hi, both written in digits, for each length
+    fn span(mut self, r: int, sign: str, lo: str, hi: str) {
+        for n in lo.len()..=hi.len() {
+            let from = if n == lo.len() { lo.to_string() } else { "1" + "0".repeat(n - 1) }
+            let to = if n == hi.len() { hi.to_string() } else { "9".repeat(n) }
+            if from <= to { self.equal(r, sign, from, to) }
+        }
+    }
+    /// The same for numbers of one length: digits that both have, then the first digit in which they differ
+    fn equal(mut self, r: int, head: str, lo: str, hi: str) {
+        let (a, b) = (lo.bytes(), hi.bytes())
+        let digit = set_of(|x| 48 <= x && x < 58)
+        mut n = 0
+        while n < a.len() && a[n] == b[n] { n += 1 }
+        if n == a.len() { let t = self.text(f"{head}{lo}"); self.way(r, t); return }
+        let start = f"{head}{lo[0..n]}"
+        let rest = a.len() - n - 1
+        let lowest = lo[n + 1..].bytes().all(|x| x == '0')
+        let highest = hi[n + 1..].bytes().all(|x| x == '9')
+        let (x, y) = (int(a[n]) + (if lowest { 0 } else { 1 }), int(b[n]) - (if highest { 0 } else { 1 }))
+        if x <= y {
+            mut w = self.text(start)
+            w.push(set_of(|c| x <= c && c <= y))
+            for _ in 0..rest { w.push(digit) }
+            self.way(r, w)
+        }
+        if !lowest { self.equal(r, f"{start}{lo[n..n + 1]}", lo[n + 1..], "9".repeat(rest)) }
+        if !highest { self.equal(r, f"{start}{hi[n..n + 1]}", "0".repeat(rest), hi[n + 1..]) }
+    }
+
+    fn string(mut self) -> int {
+        if let Some(r) = self.refs.get("string") { return r }
+        let next = set_of(|b| 128 <= b && b < 192)
+        let hex = set_of(|b| 48 <= b && b < 58 || 97 <= b && b < 103 || 65 <= b && b < 71)
+        let low = set_of(|b| 48 <= b && b < 56)
+        // surrogates are written as one character of UTF-8, not as two escapes
+        let code = self.one([[set_of(|b| 48 <= b && b < 58 || 97 <= b && b < 100 || 101 <= b && b < 103 || 65 <= b && b < 68 || 69 <= b && b < 71), hex, hex, hex],
+            [set_of(|b| b == 68 || b == 100), low, hex, hex]])
+        let c = self.one([[set_of(|b| 32 <= b && b < 128 && b != 34 && b != 92)], [set_of(|b| 194 <= b && b < 224), next],
+            [set_of(|b| b == 224), set_of(|b| 160 <= b && b < 192), next], [set_of(|b| 225 <= b && b < 237 || b == 238 || b == 239), next, next], [set_of(|b| b == 237), set_of(|b| 128 <= b && b < 160), next],
+            [set_of(|b| b == 240), set_of(|b| 144 <= b && b < 192), next, next], [set_of(|b| 241 <= b && b < 244), next, next, next], [set_of(|b| b == 244), set_of(|b| 128 <= b && b < 144), next, next],
+            [set_of(|b| b == 92), set_of(|b| b == 34 || b == 92 || b == 47 || b == 98 || b == 102 || b == 110 || b == 114 || b == 116)], [set_of(|b| b == 92), set_of(|b| b == 117), Rule(code)]])
+        let all = self.many([Rule(c)])
+        let quote = set_of(|b| b == 34)
+        let r = self.one([[quote, Rule(all), quote]])
+        self.refs.insert("string", r)
+        r
+    }
+
+    /// A comma, and a blank when the model likes one
+    fn sign(mut self, s: str) -> int { let (a, b) = (self.text(s), self.text(f"{s} ")); self.one([a, b]) }
+
+    fn array(mut self, j: Json, depth: int) -> int ! Error {
+        let comma = self.sign(",")
+        mut fixed: List<int> = []
+        for x in j["prefixItems"].as_array() ?? [] { fixed.push(self.schema(x, depth + 1)?) }
+        let open = j["items"].as_bool() != Some(false)
+        let least = (j["minItems"].as_int() ?? 0).max(0)
+        let most = j["maxItems"].as_int() ?? (if open { int.MAX } else { fixed.len() })
+        let item = if !open { -1 } else if j.get("items") is Some(_) { self.schema(j["items"], depth + 1)? } else { self.any()? }
+        if least > 10_000 || most < least || most != int.MAX && most > 10_000 || !open && least > fixed.len() { return Err(Error(f"arrays of {least} to {most} elements", Unsupported)) }
+        // tail i: what may follow after i elements
+        let end = self.one([self.text("]")])
+        let last = fixed.len().max(if most == int.MAX { least } else { most })
+        mut tail = if most == int.MAX {
+            let r = self.rule()
+            self.way(r, [Rule(end)])
+            if item >= 0 { self.way(r, [Rule(comma), Rule(item), Rule(r)]) }
+            r
+        } else { end }
+        for i in 0..last {
+            let n = last - 1 - i                                         // element n and what follows it
+            let r = self.rule()
+            if n >= least { self.way(r, [Rule(end)]) }
+            if n < most { mut w = if n > 0 { [Rule(comma)] } else { List<Item>() }; w.push(Rule(if n < fixed.len() { fixed[n] } else { item })); w.push(Rule(tail)); self.way(r, w) }
+            tail = r
+        }
+        if last == 0 && item >= 0 && most > 0 { let r = self.one([[Rule(end)], [Rule(item), Rule(tail)]]); tail = r }
+        let bracket = self.text("[")[0]
+        Ok(self.one([[bracket, Rule(tail)]]))
+    }
+
+    fn object(mut self, j: Json, depth: int) -> int ! Error {
+        let (comma, colon) = (self.sign(","), self.sign(":"))
+        let brace = self.text("{")[0]
+        let end = self.one([self.text("}")])
+        let fields = j["properties"].items()
+        if fields.is_empty() && j["additionalProperties"].as_bool() != Some(false) && j.get("additionalProperties") is Some(_) {
+            // an object with free names, all of one form
+            let (name, value) = (self.string(), if j["additionalProperties"].as_bool() == Some(true) { self.any()? } else { self.schema(j["additionalProperties"], depth + 1)? })
+            let member = self.one([[Rule(name), Rule(colon), Rule(value)]])
+            let more = self.many([Rule(comma), Rule(member)])
+            return Ok(self.one([[brace, Rule(end)], [brace, Rule(member), Rule(more), Rule(end)]]))
+        }
+        let must = (j["required"].as_array() ?? []).filter_map(|x| x.as_str()).collect<List<str>>()
+        for m in must { if !fields.any(|f| f.0 == m) { return Err(Error(f"`{m}` is required and has no form", Format)) } }
+        // from the last one to the first: what may follow when nothing, or something, stands in front
+        mut (first, later) = (end, end)
+        for i in 0..fields.len() {
+            let (name, form) = fields[fields.len() - 1 - i]
+            let value = self.schema(form, depth + 1)?
+            let label = self.text(json.stringify(name))
+            let (f, l) = (self.rule(), self.rule())
+            mut w = label
+            w.extend([Rule(colon), Rule(value), Rule(later)])
+            self.way(f, w)
+            mut w2: List<Item> = [Rule(comma)]
+            w2.extend(w)
+            self.way(l, w2)
+            if !must.contains(name) { self.way(f, [Rule(first)]); self.way(l, [Rule(later)]) }
+            first = f
+            later = l
+        }
+        Ok(self.one([[brace, Rule(first)]]))
+    }
+
+    /// Any JSON
+    fn any(mut self) -> int ! Error {
+        if let Some(r) = self.refs.get("any") { return Ok(r) }
+        let r = self.rule()
+        self.refs.insert("any", r)
+        let empty = json.parse<Json>("{}")?
+        for t in ["string", "number", "boolean", "null"] { let x = self.typed(t, empty, 0)?; self.way(r, [Rule(x)]) }
+        let (comma, colon, name) = (self.sign(","), self.sign(":"), self.string())
+        for (a, b, member) in [("[", "]", List.from([Rule(r)])), ("{", "}", List.from([Rule(name), Rule(colon), Rule(r)]))] {
+            let (open, close, one) = (self.text(a)[0], self.text(b)[0], self.one([member]))
+            let more = self.many([Rule(comma), Rule(one)])
+            self.way(r, [open, close])
+            self.way(r, [open, Rule(one), Rule(more), close])
+        }
+        Ok(r)
+    }
+}
+
+/// A text on its way through a grammar: all places where it can be. A place is a stack of positions in the items; stacks that share
+/// their lower part share memory: a node is a position and the node below it, and equal nodes are one
+struct Writing { g: Grammar, nodes: List<(int, int)> = [], known: Map<(int, int), int> = Map(), tops: List<int> = [], done: bool = false }
+
+impl Writing {
+    fn new(g: Grammar) -> Writing {
+        mut w = Writing(g: g)
+        for start in g.rules[0] { w.enter(start, -1) }
+        w
+    }
+
+    fn node(mut self, at: int, below: int) -> int {
+        if let Some(n) = self.known.get((at, below)) { return n }
+        self.nodes.push((at, below))
+        self.known.insert((at, below), self.nodes.len() - 1)
+        self.nodes.len() - 1
+    }
+
+    /// Goes from a position to all sets of bytes that can come next; below: where to go on after its way
+    fn enter(mut self, at: int, below: int) {
+        match self.g.items[at] {
+            Set(_, _, _, _) => { let n = self.node(at, below); if !self.tops.contains(n) { self.tops.push(n) } }
+            Done => { if below < 0 { self.done = true } else { let (a, b) = self.nodes[below]; self.enter(a, b) } }
+            Rule(r) => {
+                // a rule at the end of a way leaves nothing on the stack
+                let under = if let Done = self.g.items[at + 1] { below } else { self.node(at + 1, below) }
+                for start in self.g.rules[r] { self.enter(start, under) }
+            }
+        }
+    }
+
+    /// One byte further; the places it does not fit are gone
+    fn step(mut self, b: u8) {
+        let old = self.tops
+        self.tops = []
+        self.done = false
+        for n in old {
+            let (at, below) = self.nodes[n]
+            if has(self.g.items[at], b) { self.enter(at + 1, below) }
+        }
+    }
+    fn take(mut self, b: [u8]) { for x in b { self.step(x) } }
+
+    /// Whether these bytes can come next
+    fn fits(self, b: [u8]) -> bool {
+        if b.is_empty() { return true }
+        if !self.tops.any(|n| has(self.g.items[self.nodes[n].0], b[0])) { return false }
+        mut w = self
+        for x in b { w.step(x); if w.tops.is_empty() && !w.done { return false } }
+        true
+    }
+    /// The text may end here
+    fn complete(self) -> bool { self.done }
+    /// The text has to end here
+    fn finished(self) -> bool { self.done && self.tops.is_empty() }
+}
+
+// ---- conversations ---------------------------------------------------------------------------------------------------
+
+/// What happens while an answer is made. The texts are pieces, valid until the function returns
+pub enum Event { Text(str), Thinking(str), Called(token.Call), Answered(token.CallResult), Stopped(StopReason) }
+/// Why a model stopped: at its own end, at a limit, because it refuses, or for a reason that has no name here
+pub enum StopReason { End, MaxTokens, Refused, MaxRounds, Timeout, Other(str) }
+/// The limits of one `send`: tokens of an answer, times the model is asked, time in all
+pub struct Limits { pub max_tokens: int = 4096, pub max_rounds: int = 32, pub timeout: Duration = Duration.from_mins(10) }
+/// The last answer; the tokens are those of all rounds
+pub struct Reply { pub text: str, pub stop_reason: StopReason, pub input_tokens: int, pub output_tokens: int }
+
+/// Somebody who answers a conversation: a session of a model, a hosted model, or a structure of a test. One turn: the message that comes
+/// next, and why it ended. A message has calls only when the model has stopped to have them run
+pub trait Speaker {
+    fn turn(mut self, messages: [token.Message], tools: [tools.Tool], how: Sampler, limits: Limits, on: fn(Event)) -> (token.Message, Reply) ! Error
+}
+
+/// A conversation. Its messages are only appended
+pub struct Chat<S> { pub speaker: S, pub messages: List<token.Message> = [], pub tools: List<tools.Tool> = [], pub sampler: Sampler = Sampler(), pub limits: Limits = Limits() }
+
+/// Begins a conversation: ```llm.chat(llm.remote(Messages, "m", crypto.Secret.from_text("k")), system: "Be brief.").messages.len() == 1```
+pub fn chat<S: Speaker>(speaker: S, system: str = "", tools: List<tools.Tool> = [], sampler: Sampler = Sampler(), limits: Limits = Limits()) -> Chat<S> {
+    let first: List<token.Message> = if system == "" { [] } else { [token.Message(role: System, text: system)] }
+    Chat(speaker: speaker, messages: first, tools: tools, sampler: sampler, limits: limits)
+}
+
+impl<S: Speaker> Chat<S> {
+    /// Asks, runs the tools that the model wants, gives it all their results, and asks again until it ends or a limit is reached. A tool
+    /// that fails tells the model why. After an Err the messages are those from before the call
+    @alias("ask_text", "say") pub fn send(mut self, text: str, on: fn(Event) = |e| {}) -> Reply ! Error { self.talk(text, self.tools, self.sampler, on) }
+
+    /// The answer as a value: the model can write nothing but the JSON of T. Tools are not offered:
+    /// for a file a grammar holds the model to it, for a hosted model the schema that goes along
+    @alias("extract", "structured") pub fn ask<T>(mut self, text: str) -> T ! Error {
+        mut how = self.sampler
+        how.grammar = Some(Grammar.of<T>())
+        let r = self.talk(text, [], how, |_| {})?
+        match r.stop_reason {
+            End => json.parse<T>(json.stringify(without_nulls(json.parse<Json>(r.text)?))).context("the answer")
+            MaxTokens => Err(Error(f"the answer is not complete after {self.limits.max_tokens} tokens", TooBig))
+            _ => Err(Error("the model gives no answer"))
+        }
+    }
+
+    fn talk(mut self, text: str, offered: [tools.Tool], how: Sampler, on: fn(Event)) -> Reply ! Error {
+        let before = self.messages.len()
+        let start = time.now()
+        self.messages.push(token.Message(role: User, text: text))
+        mut (input, output) = (0, 0)
+        for round in 1..=self.limits.max_rounds {
+            let left = Limits(max_tokens: self.limits.max_tokens, max_rounds: 1, timeout: self.limits.timeout - start.elapsed())
+            let (m, r) = match self.speaker.turn(self.messages, offered, how, left, on) {
+                Ok(x) => x
+                Err(e) => { self.messages.truncate(before); return Err(e) }
+            }
+            input += r.input_tokens
+            output += r.output_tokens
+            self.messages.push(m)
+            let late = start.elapsed() >= self.limits.timeout
+            if m.calls.is_empty() || late || round == self.limits.max_rounds {
+                if !m.calls.is_empty() {
+                    // every call has to be answered, otherwise the next question would not be understood
+                    self.messages.push(token.Message(role: Tool, results: m.calls.map(|c| token.CallResult(id: c.id, text: "not run: the limit of this conversation is reached", failed: true)).collect()))
+                }
+                let why = if m.calls.is_empty() { r.stop_reason } else if late { Timeout } else { MaxRounds }
+                on(Stopped(why))
+                return Ok(Reply(text: r.text, stop_reason: why, input_tokens: input, output_tokens: output))
+            }
+            mut results: List<token.CallResult> = []
+            for c in m.calls {
+                on(Called(c))
+                let a = run_tool(offered, c)
+                on(Answered(a))
+                results.push(a)
+            }
+            self.messages.push(token.Message(role: Tool, results: results))
+        }
+        self.messages.truncate(before)
+        Err(Error("a conversation needs at least one round"))
+    }
+}
+
+/// Runs a tool; whatever goes wrong becomes the text of a failed result
+fn run_tool(all: [tools.Tool], c: token.Call) -> token.CallResult {
+    let Some(t) = all.find(|t| t.name == c.name) else { return token.CallResult(id: c.id, text: f"there is no tool `{c.name}`", failed: true) }
+    match attempt { (t.call)(c.input)? } {
+        Ok(j) => token.CallResult(id: c.id, text: match j.as_str() { Some(s) => s, None => json.stringify(j) })
+        Err(e) => token.CallResult(id: c.id, text: e.to_string(), failed: true)
+    }
+}
+
+/// Without the members that are null: a hosted model writes null for what is missing
+fn without_nulls(j: Json) -> Json {
+    if j.as_array() != None { return Json.from(j.as_array().unwrap().map(|x| without_nulls(x)).collect<List<Json>>()) }
+    if j.items().is_empty() { return j }
+    mut out: Map<str, Json> = Map()
+    for (k, v) in j.items() { if !v.is_null() { out.insert(k, without_nulls(v)) } }
+    Json.from(out)
+}
+
+// ---- a model of this machine -----------------------------------------------------------------------------------------
+
+/// Goes back to the last token that the conversation has in common with what the session has seen, so only what is new goes through the model
+impl Speaker for Session {
+    fn turn(mut self, messages: [token.Message], tools: [tools.Tool], how: Sampler, limits: Limits, on: fn(Event)) -> (token.Message, Reply) ! Error {
+        let start = time.now()
+        let ids = self.model.tokenizer.apply_chat_template(messages, tools)?
+        if ids.is_empty() { return Err(Error("the template of the model writes nothing for this conversation")) }
+        mut same = 0
+        while same < ids.len() - 1 && same < self.fed.len() && ids[same] == self.fed[same] { same += 1 }
+        self.fed.truncate(same)
+        self.feed(ids[same..])?
+        mut (d, s) = (self.model.tokenizer.decoder(), Sorter())
+        mut (n, why) = (0, StopReason.MaxTokens)
+        while n < limits.max_tokens && self.fed.len() < self.model.context {
+            if start.elapsed() >= limits.timeout { why = Timeout; break }
+            let Some(id) = self.next(how)? else { why = End; break }
+            n += 1
+            s.push(d.push(id), on)
+            if let Some(w) = self.writing { if w.finished() { why = End; break } }
+        }
+        s.end(on)
+        let calls = if why == End && how.grammar is None { s.calls() } else { [] }
+        let text = if calls.is_empty() { s.text } else { s.spoken }
+        Ok((token.Message(role: Assistant, text: text, calls: calls), Reply(text: text, stop_reason: why, input_tokens: ids.len(), output_tokens: n)))
+    }
+}
+
+/// Takes the text of a local model apart: what it says, what it thinks (`<think>`), and its calls, which models write as
+/// `<tool_call>{…}</tool_call>`, as `[TOOL_CALLS][{…}]`, or as an answer that is nothing but one object with a name and arguments
+struct Sorter { rest: String = "", place: int = 0, text: String = "", spoken: String = "", raw: List<String> = [] }
+
+const MARKS: [(str, int)] = [("<think>", 1), ("<tool_call>", 2), ("[TOOL_CALLS]", 3)]            // place 0: said; then the ends of the others
+const ENDS: [str] = ["", "</think>", "</tool_call>", ""]
+
+impl Sorter {
+    fn push(mut self, piece: str, on: fn(Event)) {
+        self.rest += piece
+        loop {
+            // the first mark that stands in the rest
+            mut found: (int, int, int)? = None                                                       // where, its length, the place behind it
+            if self.place == 0 {
+                for (m, to) in MARKS { if let Some(i) = self.rest.find(m) { if match found { None => true, Some(f) => i < f.0 } { found = Some((i, m.len(), to)) } } }
+            } else if ENDS[self.place] != "" { if let Some(i) = self.rest.find(ENDS[self.place]) { found = Some((i, ENDS[self.place].len(), 0)) } }
+            let Some((i, n, to)) = found else { break }
+            self.say(self.rest[0..i].to_string(), on)
+            if to >= 2 { self.raw.push("") }
+            self.rest = self.rest[i + n..].to_string()
+            self.place = to
+        }
+        // the rest may end with the beginning of a mark
+        mut keep = 0
+        for k in 1..=self.rest.len().min(12) {
+            let tail = self.rest.bytes()[self.rest.len() - k..]
+            if (if self.place == 0 { MARKS.any(|m| m.0.bytes().starts_with(tail)) } else { ENDS[self.place].bytes().starts_with(tail) }) { keep = k }
+        }
+        let to = self.rest.len() - keep
+        self.say(self.rest[0..to].to_string(), on)
+        self.rest = self.rest[to..].to_string()
+    }
+    fn say(mut self, s: str, on: fn(Event)) {
+        if s == "" { return }
+        if self.place == 0 {
+            self.text += s
+            self.spoken += s
+            on(Event.Text(s))
+        } else if self.place == 1 { on(Thinking(s)) } else { self.raw[self.raw.len() - 1] += s }
+    }
+    fn end(mut self, on: fn(Event)) { let s = self.rest; self.rest = ""; self.say(s, on) }
+
+    /// The calls in the order in which they stand, with numbers as names
+    fn calls(mut self) -> List<token.Call> {
+        mut out: List<token.Call> = []
+        mut all = self.raw
+        if all.is_empty() && self.text.trim().starts_with("{") && self.text.trim().ends_with("}") {
+            // a whole answer in JSON is a call only when it looks like one
+            if let Ok(j) = json.parse<Json>(self.text.trim()) { if j["name"].as_str() != None && (j.get("arguments") is Some(_) || j.get("parameters") is Some(_)) { all = [self.text]; self.spoken = "" } }
+        }
+        for s in all {
+            let Ok(j) = json.parse<Json>(s.trim()) else { out.push(token.Call(id: f"call_{out.len()}", name: "", input: Json.from(s))); continue }
+            for c in j.as_array() ?? [j] {
+                let given = c.get("arguments") ?? c["parameters"]
+                // some models write the arguments as a text that contains JSON
+                let input = match given.as_str() { Some(t) => json.parse<Json>(t).ok() ?? given, None => given }
+                out.push(token.Call(id: f"call_{out.len()}", name: c["name"].as_str() ?? "", input: input))
+            }
+        }
+        out
+    }
+}
+
+// ---- a model of a service --------------------------------------------------------------------------------------------
+
+/// The ways in which services talk
+pub enum Api { Messages, Responses, Completions }
+
+/// A model of a service. The key goes only into the header of a request and cannot be printed
+pub struct Remote { api: Api, model: String, key: crypto.Secret<str>, url: String, extra: Json }
+
+/// url "": the usual address of the service, otherwise the whole address that takes the requests; extra: members that are added to every
+/// request, for settings that have no name here: ```let r = llm.remote(Messages, "a-model", crypto.Secret.from_text("key")); true```
+pub fn remote(api: Api, model: str, key: crypto.Secret<str>, url: str = "", extra: Json? = None) -> Remote {
+    let usual = match api { Messages => "https://api.anthropic.com/v1/messages", Responses => "https://api.openai.com/v1/responses", Completions => "https://api.openai.com/v1/chat/completions" }
+    Remote(api: api, model: model, key: key, url: if url == "" { usual } else { url }, extra: extra ?? Json())
+}
+
+/// The longest pause inside of an answer; services send a ping every 30 seconds
+const SILENCE: Duration = Duration.from_secs(120)
+
+impl Speaker for Remote {
+    fn turn(mut self, messages: [token.Message], tools: [tools.Tool], how: Sampler, limits: Limits, on: fn(Event)) -> (token.Message, Reply) ! Error {
+        let start = time.now()
+        let body = request(self.api, self.model, messages, tools, how, limits, self.extra)
+        mut headers: Map<str, str> = Map()
+        if self.api == Messages { headers = {"content-type": "application/json", "x-api-key": self.key.expose(), "anthropic-version": "2026-10-21"} } else { headers = {"content-type": "application/json", "authorization": f"Bearer {self.key.expose()}"} }
+        mut tries = 0
+        loop {
+            let left = limits.timeout - start.elapsed()
+            if left <= Duration.from_secs(0) { return Err(Error("the time for this answer is over", Timeout)) }
+            mut (s, wrong) = (Stream(api: self.api), List<Error>())
+            let r = http.stream(Request(method: Post, url: self.url, headers: headers, body: body), left, if left < SILENCE { left } else { SILENCE }, |b| {
+                if let Err(e) = s.push(b, on) { wrong.push(e) }
+                wrong.is_empty() && !s.ended && start.elapsed() < limits.timeout
+            })?
+            if r.status < 400 {
+                if let Some(e) = wrong.pop() { return Err(e) }
+                if !s.ended && start.elapsed() >= limits.timeout { return Err(Error("the time for this answer is over", Timeout)) }
+                return s.finish()
+            }
+            // nothing of the answer has been seen yet, so asking again is safe
+            tries += 1
+            let wait = Duration.from_secs(match r.headers.get("retry-after").and_then(|x| int.parse(x).ok()) { Some(n) => n.clamp(0, 3600), None => 1 << tries.min(5) - 1 })
+            if tries >= 5 || ![429, 500, 502, 503, 529].contains(r.status) || wait >= limits.timeout - start.elapsed() {
+                let said = str.from_utf8_lossy(r.body)
+                let j = json.parse<Json>(said).ok() ?? Json()
+                return Err(Error(f"the service answers {r.status}: {j["error"]["message"].as_str() ?? said[0..said.len().min(400)]}", Status(r.status)))
+            }
+            time.sleep(wait)
+        }
+    }
+}
+
+/// The body of a request
+fn request(api: Api, model: str, messages: [token.Message], tools: [tools.Tool], how: Sampler, limits: Limits, extra: Json) -> String {
+    mut w = json.JsonWriter(out: String())
+    w.open('{')
+    w.name("model")
+    w.text(model)
+    w.name("stream")
+    w.out += "true"
+    w.name(match api { Messages => "max_tokens", Responses => "max_output_tokens", Completions => "max_completion_tokens" })
+    w.out += limits.max_tokens.to_string()
+    if let Some(t) = how.temperature { w.name("temperature"); w.out += f"{t}" }
+    if let Some(p) = how.top_p { w.name("top_p"); w.out += f"{p}" }
+    if api == Messages { if let Some(k) = how.top_k { w.name("top_k"); w.out += f"{k}" } }
+    match api {
+        Messages => messages_in(mut w, messages)
+        Completions => { w.name("stream_options"); w.out += "{\"include_usage\":true}"; completions_in(mut w, messages) }
+        Responses => { w.name("store"); w.out += "false"; responses_in(mut w, messages) }
+    }
+    if !tools.is_empty() {
+        w.name("tools")
+        w.open('[')
+        for t in tools {
+            w.item()
+            w.open('{')
+            if api != Messages { w.name("type"); w.text("function") }
+            if api == Completions { w.name("function"); w.open('{') }
+            w.name("name")
+            w.text(t.name)
+            w.name("description")
+            w.text(t.doc)
+            w.name(if api == Messages { "input_schema" } else { "parameters" })
+            w.out += json.stringify(t.input)
+            if api == Completions { w.close('}') }
+            w.close('}')
+        }
+        w.close(']')
+    }
+    if let Some(g) = how.grammar {
+        if !g.schema.is_null() {
+            let s = json.stringify(strict(g.schema))
+            match api {
+                Messages => { w.name("output_config"); w.out += f"{{\"format\":{{\"type\":\"json_schema\",\"schema\":{s}}}}}" }
+                Responses => { w.name("text"); w.out += f"{{\"format\":{{\"type\":\"json_schema\",\"name\":\"answer\",\"strict\":true,\"schema\":{s}}}}}" }
+                Completions => { w.name("response_format"); w.out += f"{{\"type\":\"json_schema\",\"json_schema\":{{\"name\":\"answer\",\"strict\":true,\"schema\":{s}}}}}" }
+            }
+        }
+    }
+    for (k, v) in extra.items() { w.name(k); w.out += json.stringify(v) }
+    w.close('}')
+    w.out
+}
+
+fn system_of(messages: [token.Message]) -> String { messages.filter(|m| m.role == System).map(|m| m.text).join("\n\n") }
+
+fn member(mut w: json.JsonWriter, name: str, s: str) { w.name(name); w.text(s) }
+
+fn messages_in(mut w: json.JsonWriter, messages: [token.Message]) {
+    let system = system_of(messages)
+    if system != "" { member(mut w, "system", system) }
+    w.name("messages")
+    w.open('[')
+    for m in messages {
+        if m.role == System { continue }
+        w.item()
+        w.open('{')
+        member(mut w, "role", if m.role == Assistant { "assistant" } else { "user" })
+        w.name("content")
+        if !m.opaque.is_empty() { w.out += str.from_utf8_lossy(m.opaque); w.close('}'); continue }
+        w.open('[')
+        for r in m.results {
+            w.item()
+            w.open('{')
+            member(mut w, "type", "tool_result")
+            member(mut w, "tool_use_id", r.id)
+            member(mut w, "content", r.text)
+            if r.failed { w.name("is_error"); w.out += "true" }
+            w.close('}')
+        }
+        if m.text != "" { w.item(); w.open('{'); member(mut w, "type", "text"); member(mut w, "text", m.text); w.close('}') }
+        for c in m.calls { w.item(); w.out += use_block(c) }
+        w.close(']')
+        w.close('}')
+    }
+    w.close(']')
+}
+fn use_block(c: token.Call) -> String {
+    f"{{\"type\":\"tool_use\",\"id\":{json.stringify(c.id)},\"name\":{json.stringify(c.name)},\"input\":{if c.input.as_str() != None || c.input.is_null() { "{}" } else { json.stringify(c.input) }}}}"
+}
+
+fn completions_in(mut w: json.JsonWriter, messages: [token.Message]) {
+    w.name("messages")
+    w.open('[')
+    for m in messages {
+        for r in m.results {
+            w.item()
+            w.open('{')
+            member(mut w, "role", "tool")
+            member(mut w, "tool_call_id", r.id)
+            member(mut w, "content", if r.failed { f"error: {r.text}" } else { r.text })
+            w.close('}')
+        }
+        if !m.results.is_empty() { continue }
+        w.item()
+        w.open('{')
+        member(mut w, "role", match m.role { System => "system", Assistant => "assistant", _ => "user" })
+        member(mut w, "content", m.text)
+        if !m.calls.is_empty() {
+            w.name("tool_calls")
+            w.open('[')
+            for c in m.calls { w.item(); w.out += f"{{\"id\":{json.stringify(c.id)},\"type\":\"function\",\"function\":{{\"name\":{json.stringify(c.name)},\"arguments\":{json.stringify(json.stringify(c.input))}}}}}" }
+            w.close(']')
+        }
+        w.close('}')
+    }
+    w.close(']')
+}
+
+fn responses_in(mut w: json.JsonWriter, messages: [token.Message]) {
+    let system = system_of(messages)
+    if system != "" { member(mut w, "instructions", system) }
+    // without a memory at the service the parts that hold its thoughts have to come along
+    w.name("include")
+    w.out += "[\"reasoning.encrypted_content\"]"
+    w.name("input")
+    w.open('[')
+    for m in messages {
+        if m.role == System { continue }
+        for r in m.results {
+            w.item()
+            w.open('{')
+            member(mut w, "type", "function_call_output")
+            member(mut w, "call_id", r.id)
+            member(mut w, "output", if r.failed { f"error: {r.text}" } else { r.text })
+            w.close('}')
+        }
+        if !m.results.is_empty() { continue }
+        if !m.opaque.is_empty() {
+            for x in (json.parse<Json>(str.from_utf8_lossy(m.opaque)).ok() ?? Json()).as_array() ?? [] { w.item(); w.out += json.stringify(x) }
+            continue
+        }
+        if m.text != "" || m.calls.is_empty() {
+            w.item()
+            w.open('{')
+            member(mut w, "role", if m.role == Assistant { "assistant" } else { "user" })
+            member(mut w, "content", m.text)
+            w.close('}')
+        }
+        for c in m.calls { w.item(); w.out += f"{{\"type\":\"function_call\",\"call_id\":{json.stringify(c.id)},\"name\":{json.stringify(c.name)},\"arguments\":{json.stringify(json.stringify(c.input))}}}" }
+    }
+    w.close(']')
+}
+
+/// A schema in the form that all services take: objects are closed and all their members required, what may be missing may be null instead,
+/// and limits of numbers and lists are left to the reader
+fn strict(j: Json) -> Json {
+    if let Some(xs) = j.as_array() { return Json.from(xs.map(|x| strict(x)).collect<List<Json>>()) }
+    if j.items().is_empty() { return j }
+    mut out: Map<str, Json> = Map()
+    for (k, v) in j.items() {
+        if ["minimum", "maximum", "minItems", "maxItems", "default", "required", "additionalProperties"].contains(k) { continue }
+        if k == "enum" || k == "const" { out.insert(k, v); continue }
+        if k != "properties" && k != "$defs" { out.insert(k, strict(v)); continue }
+        let must = (j["required"].as_array() ?? []).filter_map(|x| x.as_str()).collect<List<str>>()
+        mut all: Map<str, Json> = Map()
+        for (name, form) in v.items() {
+            let s = strict(form)
+            all.insert(name, if k == "$defs" || must.contains(name) || nullable(form) { s } else { Json.from(Map.from([("anyOf", Json.from([s, Json.from(Map.from([("type", "null")]))]))])) })
+        }
+        out.insert(k, Json.from(all))
+        if k == "properties" { out.insert("required", Json.from(v.items().map(|x| x.0).collect<List<str>>())) }
+    }
+    if j["type"].as_str() == Some("object") { out.insert("additionalProperties", Json.from(false)) }
+    Json.from(out)
+}
+fn nullable(j: Json) -> bool { (j["anyOf"].as_array() ?? []).any(|x| x["type"].as_str() == Some("null")) }
+
+/// An answer that comes in pieces, cut anywhere: lines, events, and what they mean in each way of talking
+struct Stream { api: Api, line: List<u8> = [], data: String = "", parts: List<Piece> = [], why: String = "", ended: bool = false, input: int = 0, output: int = 0 }
+
+/// One part of an answer. kind: text, thinking, tool, or other, which is only kept; index: the number that the service gave it
+struct Piece { kind: str, index: int, text: String = "", mark: String = "", id: String = "", name: String = "", whole: String = "" }
+
+impl Stream {
+    /// More bytes. An Err when the service reports one, or sends something that is no stream
+    fn push(mut self, b: [u8], on: fn(Event)) -> () ! Error {
+        for x in b {
+            if x != 10 { self.line.push(x); continue }
+            if self.line.last() == Some(13) { self.line.pop() }
+            let line = self.line
+            self.line = []
+            if line.is_empty() {
+                let data = self.data
+                self.data = ""
+                if data != "" && !self.ended { self.event(data, on)? }
+            } else if line.starts_with(b"data:") {
+                let s = str.from_utf8(line[5..]).context("the stream of the service")?
+                if self.data != "" { self.data += "\n" }
+                self.data += s.strip_prefix(" ") ?? s
+                if self.data.len() > 64 * MIB { return Err(Error("an event of the service is too large", TooBig)) }
+            }
+        }
+        Ok(())
+    }
+
+    fn event(mut self, data: str, on: fn(Event)) -> () ! Error {
+        if data == "[DONE]" { self.ended = true; return Ok(()) }
+        let j = json.parse<Json>(data).context("an event of the service")?
+        if let Some(e) = j.get("error") { if !e.is_null() { return Err(refusal(e)) } }
+        match self.api { Messages => self.messages(j, on), Completions => self.completions(j, on), Responses => self.responses(j, on) }
+    }
+
+    fn piece(mut self, kind: str, index: int) -> int {
+        if let Some(i) = self.parts.position(|p| p.kind == kind && p.index == index) { return i }
+        self.parts.push(Piece(kind: kind, index: index))
+        self.parts.len() - 1
+    }
+    fn say(mut self, kind: str, index: int, s: str, on: fn(Event)) {
+        let i = self.piece(kind, index)
+        if s == "" { return }
+        self.parts[i].text += s
+        if kind == "text" { on(Event.Text(s)) } else if kind == "thinking" { on(Thinking(s)) }
+    }
+
+    fn messages(mut self, j: Json, on: fn(Event)) -> () ! Error {
+        let n = j["index"].as_int() ?? 0
+        match j["type"].as_str() ?? "" {
+            "message_start" => {
+                let u = j["message"]["usage"]
+                self.input = (u["input_tokens"].as_int() ?? 0) + (u["cache_read_input_tokens"].as_int() ?? 0) + (u["cache_creation_input_tokens"].as_int() ?? 0)
+            }
+            "content_block_start" => {
+                let b = j["content_block"]
+                match b["type"].as_str() ?? "" {
+                    "text" => self.say("text", n, b["text"].as_str() ?? "", on)
+                    "thinking" => { self.say("thinking", n, b["thinking"].as_str() ?? "", on); let i = self.piece("thinking", n); self.parts[i].mark = b["signature"].as_str() ?? "" }
+                    "tool_use" => { let i = self.piece("tool", n); self.parts[i].id = b["id"].as_str() ?? ""; self.parts[i].name = b["name"].as_str() ?? ""; self.parts[i].whole = json.stringify(b["input"]) }
+                    _ => { let i = self.piece("other", n); self.parts[i].whole = json.stringify(b) }
+                }
+            }
+            "content_block_delta" => {
+                let d = j["delta"]
+                match d["type"].as_str() ?? "" {
+                    "text_delta" => self.say("text", n, d["text"].as_str() ?? "", on)
+                    "thinking_delta" => self.say("thinking", n, d["thinking"].as_str() ?? "", on)
+                    "signature_delta" => { let i = self.piece("thinking", n); self.parts[i].mark += d["signature"].as_str() ?? "" }
+                    // the input of a tool that runs at the service goes back with its block
+                    "input_json_delta" => { let k = if self.parts.any(|p| p.index == n && p.kind == "other") { "other" } else { "tool" }; self.say(k, n, d["partial_json"].as_str() ?? "", on) }
+                    _ => {}
+                }
+            }
+            "message_delta" => {
+                if let Some(r) = j["delta"]["stop_reason"].as_str() { self.why = r }
+                if let Some(o) = j["usage"]["output_tokens"].as_int() { self.output = o }
+            }
+            "message_stop" => self.ended = true
+            _ => {}
+        }
+        Ok(())
+    }
+
+    fn completions(mut self, j: Json, on: fn(Event)) -> () ! Error {
+        let c = j["choices"][0]
+        let d = c["delta"]
+        self.say_if("thinking", d["reasoning_content"], on)
+        self.say_if("text", d["content"], on)
+        self.say_if("text", d["refusal"], on)
+        for t in d["tool_calls"].as_array() ?? [] {
+            let i = self.piece("tool", t["index"].as_int() ?? 0)
+            if let Some(s) = t["id"].as_str() { if s != "" { self.parts[i].id = s } }
+            if let Some(s) = t["function"]["name"].as_str() { self.parts[i].name += s }
+            self.parts[i].text += t["function"]["arguments"].as_str() ?? ""
+        }
+        if let Some(r) = c["finish_reason"].as_str() { self.why = r }
+        if let Some(n) = j["usage"]["prompt_tokens"].as_int() { self.input = n }
+        if let Some(n) = j["usage"]["completion_tokens"].as_int() { self.output = n }
+        Ok(())
+    }
+    fn say_if(mut self, kind: str, j: Json, on: fn(Event)) { if let Some(s) = j.as_str() { if s != "" { self.say(kind, 0, s, on) } } }
+
+    fn responses(mut self, j: Json, on: fn(Event)) -> () ! Error {
+        let n = j["output_index"].as_int() ?? 0
+        match j["type"].as_str() ?? "" {
+            "response.output_text.delta" | "response.refusal.delta" => self.say("text", n, j["delta"].as_str() ?? "", on)
+            "response.reasoning_summary_text.delta" | "response.reasoning_text.delta" => self.say("thinking", n, j["delta"].as_str() ?? "", on)
+            "response.function_call_arguments.delta" => self.say("tool", n, j["delta"].as_str() ?? "", on)
+            "response.output_item.added" | "response.output_item.done" => {
+                let x = j["item"]
+                if x["type"].as_str() == Some("function_call") {
+                    let i = self.piece("tool", n)
+                    self.parts[i].id = x["call_id"].as_str() ?? ""
+                    self.parts[i].name = x["name"].as_str() ?? ""
+                    if let Some(a) = x["arguments"].as_str() { if a != "" { self.parts[i].text = a } }
+                }
+                if j["type"].as_str() == Some("response.output_item.done") { let i = self.piece("item", n); self.parts[i].whole = json.stringify(x) }
+            }
+            "response.completed" | "response.incomplete" => {
+                let r = j["response"]
+                self.input = r["usage"]["input_tokens"].as_int() ?? 0
+                self.output = r["usage"]["output_tokens"].as_int() ?? 0
+                self.why = r["incomplete_details"]["reason"].as_str() ?? "completed"
+                self.ended = true
+            }
+            "response.failed" => return Err(refusal(j["response"]["error"]))
+            "error" => return Err(refusal(j))
+            _ => {}
+        }
+        Ok(())
+    }
+
+    /// The whole message. An Err when the stream ended in the middle
+    fn finish(self) -> (token.Message, Reply) ! Error {
+        if !self.ended && !(self.api == Completions && self.why != "") { return Err(Error("the service ended the answer in the middle", Closed)) }
+        let text = self.parts.filter(|p| p.kind == "text").map(|p| p.text).join("")
+        let tools = self.parts.filter(|p| p.kind == "tool").collect<List<Piece>>()
+        let for_tools = match self.api { Messages => self.why == "tool_use", Completions => self.why == "tool_calls" || self.why == "function_call", Responses => self.why == "completed" && !tools.is_empty() }
+        let why = if for_tools { End } else {
+            match self.why {
+                "end_turn" | "stop_sequence" | "stop" | "completed" => End
+                "max_tokens" | "length" | "max_output_tokens" | "model_context_window_exceeded" => MaxTokens
+                "refusal" | "content_filter" => Refused
+                other => StopReason.Other(other)
+            }
+        }
+        // a call whose arguments are no JSON runs into the typed reader of the tool, and the model hears about it
+        let calls: List<token.Call> = if for_tools { tools.map(|p| token.Call(id: p.id, name: p.name, input: input_of(p))).collect() } else { [] }
+        let opaque: List<u8> = match self.api {
+            Completions => []
+            Responses => List.from(("[" + self.parts.filter(|p| p.kind == "item").map(|p| p.whole).join(",") + "]").bytes())
+            Messages => List.from(("[" + self.parts.filter(|p| for_tools || p.kind != "tool").filter(|p| p.kind != "text" || p.text != "").map(|p| block_of(p)).join(",") + "]").bytes())
+        }
+        // a block of a tool that was not finished must not go back; the service would wait for its result
+        let keep = opaque.len() > 2 && !(self.api == Responses && !tools.is_empty() && !for_tools)
+        Ok((token.Message(role: Assistant, text: text, calls: calls, opaque: if keep { opaque } else { [] }), Reply(text: text, stop_reason: why, input_tokens: self.input, output_tokens: self.output)))
+    }
+}
+
+fn input_of(p: Piece) -> Json {
+    let s = if p.text.trim() != "" { p.text } else if p.whole != "" { p.whole } else { "{}" }
+    json.parse<Json>(s).ok() ?? Json.from(s)
+}
+
+fn block_of(p: Piece) -> String {
+    match p.kind {
+        "text" => f"{{\"type\":\"text\",\"text\":{json.stringify(p.text)}}}"
+        "thinking" => f"{{\"type\":\"thinking\",\"thinking\":{json.stringify(p.text)},\"signature\":{json.stringify(p.mark)}}}"
+        "tool" => use_block(token.Call(id: p.id, name: p.name, input: input_of(p)))
+        _ => {
+            if p.text == "" { return p.whole }
+            let j = json.parse<Json>(p.whole).ok() ?? Json()
+            mut out: Map<str, Json> = Map()
+            for (k, v) in j.items() { out.insert(k, if k == "input" { input_of(Piece(kind: "tool", index: 0, text: p.text)) } else { v }) }
+            json.stringify(out)
+        }
+    }
+}
+
+fn refusal(e: Json) -> Error {
+    let kind = e["type"].as_str() ?? e["code"].as_str() ?? "error"
+    Error(f"the service reports {kind}: {e["message"].as_str() ?? json.stringify(e)}", if kind.contains("overloaded") { Status(529) } else if kind.contains("rate_limit") { Status(429) } else { ErrorKind.Other })
+}
+
+// Recorded answers. The first is the example of the documentation of the service, with a thought, a ping, an event nobody knows and a part that is
+// only kept; the others say the same in the other two ways
+const RECORDED: [(Api, str)] = [
+(Messages, """event: message_start
+data: {"type":"message_start","message":{"usage":{"input_tokens":470,"cache_read_input_tokens":2,"output_tokens":2},"content":[]}}
+
+event: content_block_start
+data: {"type":"content_block_start","index":0,"content_block":{"type":"thinking","thinking":"","signature":""}}
+
+event: content_block_delta
+data: {"type":"content_block_delta","index":0,"delta":{"type":"thinking_delta","thinking":"hm"}}
+
+event: content_block_delta
+data: {"type":"content_block_delta","index":0,"delta":{"type":"signature_delta","signature":"EqQ="}}
+
+event: ping
+data: {"type": "ping"}
+
+event: content_block_start
+data: {"type":"content_block_start","index":1,"content_block":{"type":"redacted_thinking","data":"xyz"}}
+
+event: content_block_start
+data: {"type":"content_block_start","index":2,"content_block":{"type":"text","text":""}}
+
+event: content_block_delta
+data: {"type":"content_block_delta","index":2,"delta":{"type":"text_delta","text":"Oké"}}
+
+event: something_new
+data: {"type":"something_new","x":[1]}
+
+event: content_block_delta
+data: {"type":"content_block_delta","index":2,"delta":{"type":"text_delta","text":", let's\\n"}}
+
+event: content_block_start
+data: {"type":"content_block_start","index":3,"content_block":{"type":"tool_use","id":"t1","name":"weather","input":{}}}
+
+event: content_block_delta
+data: {"type":"content_block_delta","index":3,"delta":{"type":"input_json_delta","partial_json":""}}
+
+event: content_block_delta
+data: {"type":"content_block_delta","index":3,"delta":{"type":"input_json_delta","partial_json":"{\\"city\\": \\"San"}}
+
+event: content_block_delta
+data: {"type":"content_block_delta","index":3,"delta":{"type":"input_json_delta","partial_json":" F\\"}"}}
+
+event: message_delta
+data: {"type":"message_delta","delta":{"stop_reason":"tool_use","stop_sequence":null},"usage":{"output_tokens":89}}
+
+event: message_stop
+data: {"type":"message_stop"}
+
+"""), (Completions, """data: {"choices":[{"index":0,"delta":{"role":"assistant","content":null,"reasoning_content":"hm"},"finish_reason":null}]}
+
+data: {"choices":[{"index":0,"delta":{"content":"Oké"}}]}
+
+: a comment
+data: {"choices":[{"index":0,"delta":{"content":", let's\\n"}}]}
+
+data: {"choices":[{"index":0,"delta":{"tool_calls":[{"index":0,"id":"t1","type":"function","function":{"name":"weather","arguments":""}}]}}]}
+
+data: {"choices":[{"index":0,"delta":{"tool_calls":[{"index":0,"function":{"arguments":"{\\"city\\": \\"San"}}]}}]}
+
+data: {"choices":[{"index":0,"delta":{"tool_calls":[{"index":0,"function":{"arguments":" F\\"}"}}]}}]}
+
+data: {"choices":[{"index":0,"delta":{},"finish_reason":"tool_calls"}]}
+
+data: {"choices":[],"usage":{"prompt_tokens":472,"completion_tokens":89}}
+
+data: [DONE]
+
+"""), (Responses, """event: response.created
+data: {"type":"response.created","sequence_number":0,"response":{"status":"in_progress"}}
+
+event: response.output_item.added
+data: {"type":"response.output_item.added","output_index":0,"item":{"type":"reasoning","summary":[]}}
+
+event: response.reasoning_summary_text.delta
+data: {"type":"response.reasoning_summary_text.delta","output_index":0,"delta":"hm"}
+
+event: response.output_item.done
+data: {"type":"response.output_item.done","output_index":0,"item":{"type":"reasoning","encrypted_content":"xyz"}}
+
+event: response.output_text.delta
+data: {"type":"response.output_text.delta","output_index":1,"delta":"Oké"}
+
+event: response.output_text.delta
+data: {"type":"response.output_text.delta","output_index":1,"delta":", let's\\n"}
+
+event: response.output_item.done
+data: {"type":"response.output_item.done","output_index":1,"item":{"type":"message","role":"assistant"}}
+
+event: response.output_item.added
+data: {"type":"response.output_item.added","output_index":2,"item":{"type":"function_call","call_id":"t1","name":"weather","arguments":""}}
+
+event: response.function_call_arguments.delta
+data: {"type":"response.function_call_arguments.delta","output_index":2,"delta":"{\\"city\\": \\"San"}
+
+event: response.output_item.done
+data: {"type":"response.output_item.done","output_index":2,"item":{"type":"function_call","call_id":"t1","name":"weather","arguments":"{\\"city\\": \\"San F\\"}"}}
+
+event: response.completed
+data: {"type":"response.completed","response":{"status":"completed","usage":{"input_tokens":472,"output_tokens":89}}}
+
+""")]
+
+/// What a stream says, as one text
+fn told(api: Api, pieces: [[u8]]) -> String ! Error {
+    mut (s, text, thought) = (Stream(api: api), "", "")
+    for p in pieces { s.push(p, |e| match e { Event.Text(t) => text += t, Thinking(t) => thought += t, _ => {} })? }
+    let (m, r) = s.finish()?
+    Ok(f"{thought}|{text}|{if m.text == text && r.text == text { "" } else { "not the text of the events" }}{m.calls.map(|c| f"{c.id} {c.name} {c.input}").join(",")}|{r.input_tokens} {r.output_tokens} {r.stop_reason}")
+}
+
+test "recorded streams, cut at every byte" {
+    for (api, all) in RECORDED {
+        let b = all.bytes()
+        for i in 0..=b.len() {
+            let got = told(api, [b[0..i], b[i..]]).unwrap()
+            assert got == "hm|Oké, let's\n|t1 weather {\"city\":\"San F\"}|472 89 End", f"cut at {i}: {got}"
+        }
+        let one = told(api, b.map(|x| List.from([x])).collect<List<List<u8>>>().map(|x| x[..]).collect())
+        assert one.is_ok(), f"one by one: {one}"
+        // an answer that ends early is no answer; the last line may be missing where the reason was already there
+        for i in 0..b.len() * 3 / 4 { assert told(api, [b[0..i]]).is_err(), f"ended at {i}" }
+        let windows = all.replace("\n", "\r\n")
+        let w = told(api, [windows.bytes()]).unwrap()
+        assert w.starts_with("hm|"), f"ends of lines with two bytes: {w}"
+        // changed bytes: an answer or an Err, never a trap
+        mut c = List.from(b)
+        for i in 0..c.len() { let old = c[i]; for new in [old ^ 1, 0, 34] { c[i] = new; told(api, [c]).ignore() }; c[i] = old }
+    }
+}
+
+test "what goes back is what came" {
+    let content = |api: Api| { mut s = Stream(api: api); for r in RECORDED { if r.0 == api { s.push(r.1.bytes(), |_| {}).unwrap() } }; s.finish().unwrap().0 }
+    let m = content(Messages)
+    assert str.from_utf8(m.opaque).unwrap() == "[{\"type\":\"thinking\",\"thinking\":\"hm\",\"signature\":\"EqQ=\"},{\"type\":\"redacted_thinking\",\"data\":\"xyz\"},{\"type\":\"text\",\"text\":\"Oké, let's\\n\"},{\"type\":\"tool_use\",\"id\":\"t1\",\"name\":\"weather\",\"input\":{\"city\":\"San F\"}}]"
+    let all = [token.Message(role: System, text: "S"), token.Message(role: User, text: "q"), m, token.Message(role: Tool, results: [token.CallResult(id: "t1", text: "rain", failed: true)])]
+    let j = json.parse<Json>(request(Messages, "m", all, [], Sampler(temperature: 0.5), Limits(max_tokens: 7), json.parse<Json>("{\"thinking\":{\"type\":\"adaptive\"}}").unwrap())).unwrap()
+    assert j["system"].as_str() == Some("S") && j["max_tokens"].as_int() == Some(7) && j["temperature"].as_f64() == Some(0.5) && j["thinking"]["type"].as_str() == Some("adaptive")
+    assert j["messages"].len() == 3 && j["messages"][1]["content"][0]["signature"].as_str() == Some("EqQ=") && j["messages"][2]["content"][0]["is_error"].as_bool() == Some(true)
+    let c = json.parse<Json>(request(Completions, "m", [all[0], all[1], content(Completions), all[3]], [], Sampler(), Limits(), Json())).unwrap()
+    assert c["messages"].len() == 4 && c["messages"][2]["tool_calls"][0]["function"]["arguments"].as_str() == Some("{\"city\":\"San F\"}") && c["messages"][3]["tool_call_id"].as_str() == Some("t1") && c.get("temperature") is None
+    let r = json.parse<Json>(request(Responses, "m", [all[0], all[1], content(Responses), all[3]], [], Sampler(), Limits(), Json())).unwrap()
+    assert r["instructions"].as_str() == Some("S") && r["input"].len() == 5 && r["input"][1]["encrypted_content"].as_str() == Some("xyz") && r["input"][4]["call_id"].as_str() == Some("t1")
+}
+
+test "errors inside of a stream, and calls that were cut off" {
+    let e = told(Messages, [b"event: error\ndata: {\"type\":\"error\",\"error\":{\"type\":\"overloaded_error\",\"message\":\"Overloaded\"}}\n\n"]).err().unwrap()
+    assert e.kind == Status(529) && e.text.contains("Overloaded")
+    let cut = RECORDED[0].1.replace("\"tool_use\",\"stop_sequence\"", "\"max_tokens\",\"stop_sequence\"")
+    mut s = Stream(api: Messages)
+    s.push(cut.bytes(), |_| {}).unwrap()
+    let (m, r) = s.finish().unwrap()
+    assert m.calls.is_empty() && r.stop_reason == MaxTokens && !str.from_utf8(m.opaque).unwrap().contains("tool_use")
+}
+
+test "schemas in the form of the services" {
+    let s = strict(json.parse<Json>("{\"type\":\"object\",\"properties\":{\"a\":{\"type\":\"integer\",\"minimum\":0},\"b\":{\"default\":1,\"type\":\"number\"}},\"required\":[\"a\"]}").unwrap())
+    assert f"{s}" == "{\"type\":\"object\",\"properties\":{\"a\":{\"type\":\"integer\"},\"b\":{\"anyOf\":[{\"type\":\"number\"},{\"type\":\"null\"}]}},\"required\":[\"a\",\"b\"],\"additionalProperties\":false}", f"{s}"
+    assert f"{without_nulls(json.parse<Json>("{\"a\":null,\"b\":[{\"c\":null}],\"d\":0}").unwrap())}" == "{\"b\":[{}],\"d\":0}"
+}
+
+test "the text of a local model is taken apart" {
+    for (text, want) in [("a<think>b<c</think>d <x", "ad <x|b<c|"), ("ok<tool_call>\n{\"name\": \"f\", \"arguments\": {\"x\": 1}}\n</tool_call>\n<tool_call>{\"name\":\"g\",\"arguments\":\"{}\"}</tool_call>", "ok\n||f {\"x\":1},g {}"),
+        ("[TOOL_CALLS][{\"name\":\"f\",\"arguments\":{}}]", "||f {}"), ("{\"name\": \"f\", \"parameters\": {\"x\": 2}}", "||f {\"x\":2}"), ("{\"name\": \"f\"}", "{\"name\": \"f\"}||"), ("<tool_call>{broken", "|| \"{broken\"")] {
+        for i in 0..=text.len() {
+            mut (s, thought) = (Sorter(), "")
+            for p in [text[0..i], text[i..]] { s.push(p, |e| if let Thinking(t) = e { thought += t }) }
+            s.end(|e| if let Thinking(t) = e { thought += t })
+            let calls = s.calls().map(|c| f"{c.name} {c.input}").join(",")
+            assert f"{s.spoken}|{thought}|{calls}" == want, f"cut at {i}: {s.spoken}|{thought}|{calls}"
+        }
+    }
+}
+
+/// A speaker of a test: says what it was told to say
+struct TestSpeaker { turns: List<(token.Message, StopReason)>, asked: List<int> = [] }
+impl Speaker for TestSpeaker {
+    fn turn(mut self, messages: [token.Message], tools: [tools.Tool], how: Sampler, limits: Limits, on: fn(Event)) -> (token.Message, Reply) ! Error {
+        self.asked.push(messages.len())
+        if self.turns.is_empty() { return Err(Error("nothing more to say")) }
+        let (m, why) = self.turns.remove(0)
+        on(Event.Text(m.text))
+        Ok((m, Reply(text: m.text, stop_reason: why, input_tokens: 10, output_tokens: 1)))
+    }
+}
+
+test "a conversation with tools" {
+    let double = tools.Tool(name: "double", doc: "", input: Json(), call: |j| match j["x"].as_int() { Some(x) => Ok(Json.from(2 * x)), None => Err(Error("no number")) })
+    let trap = tools.Tool(name: "trap", doc: "", input: Json(), call: |j| { let xs: List<int> = []; Ok(Json.from(xs[j["x"].as_int() ?? 0])) })
+    let call = |id: str, name: str, x: str| token.Call(id: id, name: name, input: json.parse<Json>(x).unwrap())
+    let turns = [(token.Message(role: Assistant, text: "a", calls: [call("1", "double", "{\"x\": 4}"), call("2", "double", "{}"), call("3", "trap", "{}"), call("4", "none", "{}")]), StopReason.End), (token.Message(role: Assistant, text: "b"), StopReason.End)]
+    mut c = chat(TestSpeaker(turns: turns), system: "s", tools: [double, trap])
+    mut seen: List<String> = []
+    let r = c.send("q", on: |e| match e { Event.Text(t) => seen.push(t), Called(x) => seen.push(x.name), Answered(x) => seen.push(f"{x.failed}"), Stopped(w) => seen.push(f"{w}"), _ => {} }).unwrap()
+    assert r.text == "b" && r.input_tokens == 20 && c.messages.len() == 5 && seen == ["a", "double", "false", "double", "true", "trap", "true", "none", "true", "b", "End"], f"{seen}"
+    let results = c.messages[3].results
+    assert results.len() == 4 && results[0].text == "8" && results[1].text.contains("no number") && results[2].failed && results[3].text.contains("no tool `none`")
+    assert c.send("more").is_err() && c.messages.len() == 5
+    // the limit of rounds: the last calls are answered without running
+    mut d = chat(TestSpeaker(turns: [turns[0], turns[0], turns[1]]), tools: [double], limits: Limits(max_rounds: 2))
+    let e = d.send("q").unwrap()
+    assert e.stop_reason == MaxRounds && d.messages.len() == 5 && d.messages[4].results.all(|r| r.failed)
+}

@@ -1,0 +1,18 @@
+//! spec: 2.6 the common type of a u8 and an int is int in every order: two arguments of max, elements of a literal, both sides of ??
+//! expect:
+//! | 300
+//! | 300
+//! | [7, 300]
+//! | 257
+//! | 300
+fn main() {
+    let byte: u8 = 7
+    let n = "abc".len() * 100
+    print(max(byte, n))
+    print(max(n, byte))
+    let xs = [byte, n]
+    print(xs)
+    print(xs[0] +% 250)
+    let none: List<u8> = []
+    print(none.first() ?? n)
+}

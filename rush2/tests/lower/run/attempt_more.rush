@@ -1,0 +1,25 @@
+// attempt: errors of the block stay what they are, cells and resources in a result, stack overflow
+fn parse(s: str) -> int ! { let n = int.parse(s)?; if n < 0 { return Err(Error("negative")) }; n }
+struct R { a: List<int>, m: Mutex<int> }
+fn make(k: int) -> R ! Error { attempt { R([k, k + 1], Mutex(k)) } }
+fn deep(n: int) -> int { if n == 0 { panic("bottom") }; deep(n - 1) + 1 }
+fn main() {
+    for s in ["5", "x", "-3"] {
+        let r = attempt { parse(s)? * 2 }
+        match r { Ok(v) => print(v), Err(e) => print(e.text) }
+    }
+    let r = make(4)
+    match r { Ok(x) => { x.m.lock(|mut v| v += 1); print(f"{x.a} {x.m.lock(|v| v)}") }, Err(e) => print(e.text) }
+    let q = attempt { deep(50) }
+    match q { Ok(v) => print(v), Err(e) => print(e.kind == ErrorKind.Trap) }
+    let o = attempt { deep(1 << 40) }
+    match o { Ok(v) => print(v), Err(e) => print(e.text) }
+    if let Ok(v) = (attempt { 3 }) { print(v) }
+    let u = attempt { print("inside") }
+    print(u is Ok(_))
+    let big = attempt { List<int>.with_capacity(3) }
+    print((big ?? []).len())
+    mut total = 0
+    for i in 0..10 { total += (attempt { if i == 5 { panic("five") }; i }) ?? 100 }
+    print(total)
+}

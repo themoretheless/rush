@@ -1,0 +1,61 @@
+; Matrix product, the inner loop over the common index
+; kernel @matmul$gpu 23 17 1
+; buf a f32 323 rand 101 -8 8
+; env 0 ptr a 0
+; env 8 i64 323
+; buf b f32 437 rand 102 -8 8
+; env 16 ptr b 0
+; env 24 i64 437
+; buf c f32 391 zero
+; env 32 ptr c 0
+; env 40 i64 391
+; env 48 i64 19
+; env 56 i64 23
+func @matmul$gpu(i64, i64, i64, i64) -> () {
+b0:
+  %0 = param.i64 0
+  %1 = param.i64 1
+  %2 = param.i64 2
+  %3 = param.i64 3
+  %4 = load.i64 %3[48]
+  %5 = load.i64 %3[56]
+  %6 = const.f32 0
+  %7 = const.i64 0
+  jmp b1
+b1:
+  %8 = phi.f32 [b0 %6] [b3 %22]
+  %9 = phi.i64 [b0 %7] [b3 %25]
+  %10 = icmp.lt.i64 %9, %4
+  br %10, b2, b4
+b2:
+  %11 = mul.i64 %1, %4
+  %12 = add.i64 %11, %9
+  %13 = load.i64 %3[8]
+  chkidx %12, %13, site 1
+  %14 = load.i64 %3[0]
+  %15 = load.f32 %14[%12*4]
+  %16 = mul.i64 %9, %5
+  %17 = add.i64 %16, %0
+  %18 = load.i64 %3[24]
+  chkidx %17, %18, site 2
+  %19 = load.i64 %3[16]
+  %20 = load.f32 %19[%17*4]
+  %21 = fma.f32 %15, %20, %8
+  jmp b3
+b3:
+  %22 = phi.f32 [b2 %21]
+  %23 = phi.i64 [b2 %9]
+  %24 = const.i64 1
+  %25 = add.i64 %23, %24
+  jmp b1
+b4:
+  %26 = phi.f32 [b1 %8]
+  %27 = phi.i64 [b1 %9]
+  %28 = mul.i64 %1, %5
+  %29 = add.i64 %28, %0
+  %30 = load.i64 %3[40]
+  chkidx %29, %30, site 3
+  %31 = load.i64 %3[32]
+  store.f32 %26, %31[%29*4]
+  ret
+}

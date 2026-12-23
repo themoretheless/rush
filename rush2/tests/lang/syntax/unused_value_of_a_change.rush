@@ -1,0 +1,14 @@
+//! spec: 1.3 the value of a call that changes something may be dropped
+//! expect:
+//! | [2]
+//! | 0
+fn main() {
+    mut xs = [1, 2, 3]
+    xs.pop()
+    mut m = Map<str, int>()
+    m["a"] = 1
+    m.remove("a")
+    xs.remove(0)
+    print(xs)
+    print(m.len())
+}

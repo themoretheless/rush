@@ -1,0 +1,13 @@
+//! spec: 5.2, 6.1 the sum of floats has the same bits with and without par
+//! expect:
+//! | true
+//! | true
+fn main() {
+    let xs: List<f32> = (0..1000).map(|i| 1.0 / (f32(i) + 1.0)).collect()
+    mut a: f32 = 0.0
+    mut b: f32 = 0.0
+    for x in xs { a += x }
+    par for x in xs { b += x }
+    print(a == b)
+    print(a == xs.sum())
+}

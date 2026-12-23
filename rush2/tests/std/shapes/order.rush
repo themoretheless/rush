@@ -1,0 +1,16 @@
+// Meshes and trees do not depend on the order in which parallel rounds run: tests/geo.sh compares this text with the loops run backwards
+fn main() ! Error {
+    let part = sdf.box(Vec3(80, 8, 40), round: 1).union(sdf.cylinder(12, 20).translate(Vec3(0, 14, 0)), fillet: 3).subtract(sdf.cylinder(6, 60))
+    mut sum = 7
+    for b in stl.encode(part.to_mesh(1)?) { sum = (sum * 31 + int(b)) % 1000000007 }
+    print(sum)
+    let tree = Bvh.build(geo.icosphere(1, levels: 5))
+    mut r = Rng(2)
+    sum = 7
+    for _ in 0..2000 {
+        // Rays through corners hit several triangles at once: the first one in the tree counts
+        let d = geo.icosphere(1, levels: 1).positions[r.range(0..42)]
+        if let Some(h) = tree.raycast(Ray(d * 2, -d)) { sum = (sum * 31 + h.triangle) % 1000000007 }
+    }
+    print(sum)
+}

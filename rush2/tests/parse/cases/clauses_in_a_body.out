@@ -1,0 +1,167 @@
+fn half
+  param n
+    type: type
+      name int
+  result: type
+    name int
+  requires
+    binary >
+      name n
+      int 0
+  ensures
+    binary <
+      name result
+      name n
+  body: block
+    value: binary /
+      name n
+      int 2
+fn one
+  param n
+    type: type
+      name int
+  result: type
+    name int
+  requires
+    binary >
+      name n
+      int 0
+  ensures
+    binary ==
+      name result
+      name n
+  body: block
+    value: name n
+fn both
+  param n
+    type: type
+      name int
+  result: type
+    name int
+  requires
+    binary >
+      name n
+      int 0
+  ensures small
+    binary <
+      name result
+      name n
+  decreases
+    name n
+  body: block
+    for
+      bind i
+      in: range
+        from: int 0
+        to: name n
+      do: block
+      invariant
+        binary <=
+          name i
+          name n
+    let
+      bind k mut
+      value: name n
+    do
+      loop
+        do: block
+          do
+            if
+              binary ==
+                name k
+                int 0
+              then: block
+                break
+          assign -
+            name k
+            value: int 1
+        invariant
+          binary >=
+            name k
+            int 0
+    value: binary -
+      name n
+      int 1
+fn late
+  param n
+    type: type
+      name int
+  result: type
+    name int
+  body: block
+    let
+      bind m
+      value: binary +
+        name n
+        int 1
+    do
+      error
+    do
+      error
+    do
+      error
+    value: name m
+fn names
+  param requires
+    type: type
+      name int
+  result: type
+    name int
+  body: block
+    value: binary -
+      name requires
+      int 1
+---- messages
+error[E0115]: a contract stands between the signature and the `{` of the function, `invariant` between the head of the loop and its `{`
+  --> clauses_in_a_body.rush:23:5 in late
+23 |     requires n > 0
+         ^^^^^^^^
+  `assert` tests a condition at this place
+  try F1: assert n > 0
+error[E0115]: a contract stands between the signature and the `{` of the function, `invariant` between the head of the loop and its `{`
+  --> clauses_in_a_body.rush:24:5 in late
+24 |     invariant m > n
+         ^^^^^^^^^
+  `assert` tests a condition at this place
+  try F2: assert m > n
+error[E0115]: a contract stands between the signature and the `{` of the function, `invariant` between the head of the loop and its `{`
+  --> clauses_in_a_body.rush:25:5 in late
+25 |     decreases n
+         ^^^^^^^^^
+  `assert` tests a condition at this place
+  try F3: remove this line
+note[N560]: a contract stands in front of the `{`: behind the signature of a function, behind the head of a loop (clauses_in_a_body.rush:2:5, 6:25, 10:5, 12:21, 15:9)
+---- repaired
+fn half(n: int) -> int
+    requires n > 0          // kept
+    ensures result < n {
+    n / 2
+}
+fn one(n: int) -> int requires (n > 0) ensures(result == n) { n }
+fn both(n: int) -> int
+    requires n > 0
+
+    ensures small: result < n
+    decreases n {
+    for i in 0..n invariant i <= n { }
+    mut k = n
+    loop
+        invariant k >= 0 {
+        if k == 0 { break }
+        k -= 1
+    }
+    n - 1
+}
+fn late(n: int) -> int {
+    let m = n + 1
+    requires n > 0
+    invariant m > n
+    decreases n
+    m
+}
+fn names(requires: int) -> int {
+    requires - 1
+}
+23:5 E0115 a contract stands between the signature and the `{` of the function, `invariant` between the head of the loop and its `{`
+24:5 E0115 a contract stands between the signature and the `{` of the function, `invariant` between the head of the loop and its `{`
+25:5 E0115 a contract stands between the signature and the `{` of the function, `invariant` between the head of the loop and its `{`

@@ -1,0 +1,21 @@
+//! spec: 1.2 patterns of structures: with names, with .. for the rest
+//! expect:
+//! | origin
+//! | on y
+//! | b on x
+//! | 1,2
+struct P { x: int, y: int, name: str }
+fn place(p: P) -> str {
+    match p {
+        P(x: 0, y: 0, ..) => "origin"
+        P(x: 0, ..) => "on y"
+        P(y: 0, name: n, ..) => f"{n} on x"
+        P(a, b, _) => f"{a},{b}"
+    }
+}
+fn main() {
+    print(place(P(0, 0, "a")))
+    print(place(P(0, 1, "a")))
+    print(place(P(1, 0, "b")))
+    print(place(P(1, 2, "c")))
+}

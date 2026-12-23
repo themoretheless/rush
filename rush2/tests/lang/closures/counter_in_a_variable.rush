@@ -1,0 +1,15 @@
+//! spec: 2.4 a closure changes the variable itself, not a copy of it
+//! expect:
+//! | 1
+//! | 13
+//! | 3
+fn main() {
+    mut n = 0
+    let next = || {
+        n += 1
+        n * n
+    }
+    print(next())
+    print(next() + next())
+    print(n)
+}

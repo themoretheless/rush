@@ -1,0 +1,15 @@
+; Half of the number was written, the other half counts
+; needs: strict
+; misuse: this depends on bytes that were never written
+func @main() -> (i64) {
+b0:
+  %1 = slot.i64 8 align 8
+  store.u32 7, %1[0]
+  %2 = load.i64 %1[0] any
+  %3 = icmp.lt.i64 %2, 100
+  br %3, b1, b2
+b1:
+  ret 1
+b2:
+  ret 2
+}

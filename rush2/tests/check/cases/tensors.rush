@@ -1,0 +1,18 @@
+//! -t
+fn known<n, m>(t: Tensor<f64, [n, m]>) -> Tensor<f64, [_, _]> { t }
+fn square<n>(t: Tensor<f64, [n, n]>) -> f64 { t[0, 0] }
+fn named<n>(m: Tensor<f64, [n, n]>) -> Tensor<f64, [n, n]> {
+    let k = known(m)
+    print(square(k))
+    k
+}
+fn whole<s>(a: Tensor<f32, s>, b: Tensor<f32, s>) -> Tensor<f32, s> { (a + b) * 2 - 0.5 / a }
+fn seen(xs: List<f32>, t: Tensor<f32, [_]>) { print(line(xs) + total(t)) }
+fn line(t: Tensor<f32, [_]>) -> f32 { t[0] }
+fn total(xs: [f32]) -> f32 { xs[0] }
+fn lists(n: int) {
+    mut (a, b) = ([0.0; n], "")
+    a.push(4.0)
+    b += "x"
+    print(f"{a} {b}")
+}

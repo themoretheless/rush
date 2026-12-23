@@ -1,0 +1,50 @@
+; needs: region
+; a region that is reset in every round, starts with memory of the frame, and takes objects larger than a chunk
+; expect: 910
+func @main() -> (i64) {
+b0:
+  %0 = slot.i64 48 align 16
+  %1 = slot.i64 256 align 16
+  mfill %0, 0, 48
+  store.i64 %1, %0[0]
+  %2 = add.i64 %1, 256
+  store.i64 %2, %0[8]
+  store.i64 %1, %0[40]
+  jmp b1
+b1:
+  %3 = phi.i64 [b0 0] [b4 %20]
+  %4 = phi.i64 [b0 0] [b4 %19]
+  jmp b2
+b2:
+  %5 = phi.i64 [b1 0] [b5 %16]
+  %6 = phi.i64 [b1 %4] [b5 %15]
+  %7 = shl.i64 64, %5
+  %8 = load.i64 %0[0]
+  %9 = load.i64 %0[8]
+  %10 = add.i64 %8, %7
+  %11 = icmp.ule.i64 %10, %9
+  br %11, b3, b6
+b3:
+  store.i64 %10, %0[0]
+  jmp b5
+b6:
+  %12 = callx.i64 @rt_region_more(%0, %7, 16) cold keeps
+  jmp b5
+b5:
+  %13 = phi.i64 [b3 %8] [b6 %12]
+  mfill %13, %5, %7
+  %14 = load.u8 %13[%7*1-1]
+  %15 = add.i64 %6, %14
+  %16 = add.i64 %5, 1
+  %17 = icmp.lt.i64 %16, 9
+  br %17, b2, b4
+b4:
+  callx @rt_region_reset(%0)
+  %19 = add.i64 %15, %3
+  %20 = add.i64 %3, 1
+  %21 = icmp.lt.i64 %20, 20
+  br %21, b1, b7
+b7:
+  callx @rt_region_free(%0)
+  ret %19
+}

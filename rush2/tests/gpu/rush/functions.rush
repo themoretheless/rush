@@ -1,0 +1,11 @@
+fn main() {
+    let n = 50000
+    let xs[i in 0..n] = f32(i) * 0.01 - 250
+    mut a: List<f32> = [0.0; 50000]
+    mut b: List<f32> = [0.0; 50000]
+    par(gpu: always) for i in 0..n { let x = xs[i]; a[i] = x.sin() + (x * 0.1).exp() * x.cos() + (x.abs() + 1).ln() + x.tanh() + x.abs().pow(1.3) + x.atan() + x.abs().sqrt() }
+    for i in 0..n { let x = xs[i]; b[i] = x.sin() + (x * 0.1).exp() * x.cos() + (x.abs() + 1).ln() + x.tanh() + x.abs().pow(1.3) + x.atan() + x.abs().sqrt() }
+    mut wrong = 0
+    for i in 0..n { if a[i] != b[i] { if wrong < 3 { print(f"{xs[i]} {a[i]} {b[i]}") }; wrong += 1 } }
+    print(f"{wrong} wrong, {gpu.stats().launches} launches")
+}

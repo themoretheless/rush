@@ -1,0 +1,13 @@
+//! Module bvh of the library, written by tests/check/mklib.py from spec/api
+pub struct Bvh { hidden: int = 0 }
+pub struct Hit { pub t: f32, pub triangle: int, pub u: f32, pub v: f32 }
+impl Bvh {
+    @alias("new", "from_mesh") pub fn build(m: Mesh) -> Bvh { panic("") }
+    @alias("intersect", "hit", "cast_ray", "ray_closest") pub fn raycast(self, r: Ray) -> Hit? noalloc { panic("") }
+    @alias("blocked", "any_hit") pub fn occluded(self, r: Ray) -> bool noalloc { panic("") }
+    @alias("nearest", "closest") pub fn closest_point(self, p: Vec3, within: f32 = f32.INFINITY) -> Hit? noalloc { panic("") }
+    pub fn point(self, h: Hit) -> Vec3 noalloc { panic("") }
+    pub fn normal(self, h: Hit) -> Vec3 noalloc { panic("") }
+    @alias("query_aabb", "overlaps", "query_box") pub fn query(self, box: Aabb, mut out: List<int>) { }
+    @alias("update") pub fn refit(mut self, m: Mesh) { }
+}

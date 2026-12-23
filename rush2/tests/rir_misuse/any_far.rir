@@ -1,0 +1,39 @@
+; The value goes through calls and a loop before somebody looks at it; the message names the load
+; needs: strict
+; misuse: function part, value %2: here they were read
+func @part(i64) -> (i64, i64) {
+b0:
+  %0 = param.i64 0
+  %1 = load.i64 %0[0]
+  %2 = load.i64 %0[8] any
+  ret %1, %2
+}
+func @later(i64, i64) -> (i64) {
+b0:
+  %0 = param.i64 0
+  %1 = param.i64 1
+  jmp b1
+b1:
+  %2 = phi.i64 [b0 0] [b1 %5]
+  %3 = phi.i64 [b0 %0] [b1 %4]
+  %4 = phi.i64 [b0 %1] [b1 %3]
+  %5 = add.i64 %2, 1
+  %6 = icmp.lt.i64 %5, 4
+  br %6, b1, b2
+b2:
+  %7 = icmp.gt.i64 %3, 9
+  br %7, b3, b4
+b3:
+  ret 1
+b4:
+  ret 2
+}
+func @main() -> (i64) {
+b0:
+  %1 = slot.i64 16 align 8
+  store.i64 0, %1[0]
+  %2 = call.i64 @part(%1)
+  %3 = proj.i64 %2, 1
+  %4 = call.i64 @later(%2, %3)
+  ret %4
+}

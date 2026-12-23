@@ -1,0 +1,11 @@
+// 6.4: t[a..b] is a range of rows, t[i] the row i, both without a copy. The lowering takes them for runs, and the program ends with
+// "a mistake of the compiler: ... an operand has the wrong type"
+// expected: 32 then 7.0 then 7.0
+fn sizes<m, k>(x: Tensor<f64, [m, k]>) -> int { m * 10 + k }
+fn main() {
+    mut x = Tensor<f64, [_, _]>.zeros([4, 2])
+    x[1, 1] = 7.0
+    print(sizes(x[1..]))
+    print(x[1..3][0, 1])
+    print(x[1][1])
+}

@@ -1,0 +1,10 @@
+//! spec: 4.1 kind tells what a program can react to
+//! expect:
+//! | missing
+fn main() {
+    match fs.read_text("no_such_file.txt") {
+        Ok(_) => print("found")
+        Err(e) if e.kind == NotFound => print("missing")
+        Err(_) => print("other")
+    }
+}

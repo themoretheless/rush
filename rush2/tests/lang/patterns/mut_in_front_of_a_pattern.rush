@@ -1,0 +1,14 @@
+//! spec: 1.2 mut in front of a pattern: its names are variables that change; what they were taken from does not
+//! expect:
+//! | 3 2 0 -10 20
+//! | [1, 2, 3]
+fn main() {
+    let state = [1, 2, 3]
+    mut [a, b, c] = state
+    mut (x, y) = (10, 20)
+    a += b
+    x -= y
+    c = 0
+    print(f"{a} {b} {c} {x} {y}")
+    print(state)
+}

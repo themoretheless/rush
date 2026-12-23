@@ -1,0 +1,75 @@
+; Colours over colours in bytes, division by 255 without a division
+; kernel @blend$gpu 300 1 1
+; buf a u8 1200 rand 133 0 255
+; env 0 ptr a 0
+; env 8 i64 1200
+; buf b u8 1200 rand 134 0 255
+; env 16 ptr b 0
+; env 24 i64 1200
+; buf o u8 1200 zero
+; env 32 ptr o 0
+; env 40 i64 1200
+func @blend$gpu(i64, i64, i64, i64) -> () {
+b0:
+  %0 = param.i64 0
+  %1 = param.i64 1
+  %2 = param.i64 2
+  %3 = param.i64 3
+  %4 = const.i64 4
+  %5 = mul.i64 %0, %4
+  %6 = const.i64 3
+  %7 = add.i64 %5, %6
+  %8 = load.i64 %3[8]
+  chkidx %7, %8, site 1
+  %9 = load.i64 %3[0]
+  %10 = load.u8 %9[%7*1]
+  %11 = const.i64 0
+  %12 = const.i64 4
+  jmp b1
+b1:
+  %13 = phi.i64 [b0 %11] [b3 %45]
+  %14 = icmp.lt.i64 %13, %12
+  br %14, b2, b4
+b2:
+  %15 = const.i64 4
+  %16 = mul.i64 %0, %15
+  %17 = add.i64 %16, %13
+  chkidx %17, %8, site 2
+  %18 = load.u8 %9[%17*1]
+  %19 = mul.i64 %18, %10
+  %20 = const.i64 4
+  %21 = mul.i64 %0, %20
+  %22 = add.i64 %21, %13
+  %23 = load.i64 %3[24]
+  chkidx %22, %23, site 3
+  %24 = load.i64 %3[16]
+  %25 = load.u8 %24[%22*1]
+  %26 = const.i64 255
+  %27 = sub.i64 %26, %10
+  %28 = mul.i64 %25, %27
+  %29 = add.i64 %19, %28
+  %30 = const.i64 128
+  %31 = add.i64 %29, %30
+  %32 = const.i64 8
+  %33 = shr.i64 %31, %32
+  %34 = add.i64 %31, %33
+  %35 = const.i64 8
+  %36 = shr.i64 %34, %35
+  %37 = const.i64 4
+  %38 = mul.i64 %0, %37
+  %39 = add.i64 %38, %13
+  %40 = load.i64 %3[40]
+  chkidx %39, %40, site 4
+  %41 = trunc.i32 %36
+  %42 = load.i64 %3[32]
+  store.u8 %41, %42[%39*1]
+  jmp b3
+b3:
+  %43 = phi.i64 [b2 %13]
+  %44 = const.i64 1
+  %45 = add.i64 %43, %44
+  jmp b1
+b4:
+  %46 = phi.i64 [b1 %13]
+  ret
+}

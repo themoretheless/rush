@@ -1,0 +1,18 @@
+//! spec: 1.4 println!("{} {x}", a), println(x), console.log(x) -> print
+//! expect:
+//! | 1 2
+//! | 1
+//! | 2
+//! | plain
+//! fixed: 14:     print(f"{a} {b}")
+//! fixed: 15:     print(a)
+//! fixed: 16:     print(b)
+//! fixed: 17:     print("plain")
+fn main() {
+    let a = 1
+    let b = 2
+    println!("{} {b}", a)
+    println(a)
+    console.log(b)
+    println!("plain")
+}

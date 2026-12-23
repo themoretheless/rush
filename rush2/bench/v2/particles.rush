@@ -1,0 +1,65 @@
+// Array of structures: move every particle and reflect it from the walls of a cube.
+// args: seed n steps
+
+/// Upper 31 bits of a 64-bit linear congruential generator, the same in every implementation.
+struct Rng(u64)
+
+impl Rng {
+    fn next(mut self) -> int {
+        self.0 = self.0 *% 6364136223846793005 +% 1442695040888963407
+        int(self.0 >> 33)
+    }
+}
+
+struct Particle {
+    x: f64
+    y: f64
+    z: f64
+    vx: f64
+    vy: f64
+    vz: f64
+    mass: f64
+    hits: int = 0
+}
+
+fn step(mut ps: [Particle], dt: f64) {
+    for p in mut ps {
+        p.x += p.vx * dt
+        p.y += p.vy * dt
+        p.z += p.vz * dt
+        if p.x < 0.0 || p.x > 1.0 {
+            p.vx = -p.vx
+            p.hits += 1
+        }
+        if p.y < 0.0 || p.y > 1.0 {
+            p.vy = -p.vy
+            p.hits += 1
+        }
+        if p.z < 0.0 || p.z > 1.0 {
+            p.vz = -p.vz
+            p.hits += 1
+        }
+    }
+}
+
+fn main() ! Error {
+    let args = env.args()
+    let seed = u64.parse(args[0])?
+    let n = int.parse(args[1])?
+    let steps = int.parse(args[2])?
+    mut rng = Rng(seed)
+    let unit = || (rng.next() & 0xffff) / 65536.0
+    mut ps = (0..n).map(|i| Particle(
+        x: unit(),
+        y: unit(),
+        z: unit(),
+        vx: unit() - 0.5,
+        vy: unit() - 0.5,
+        vz: unit() - 0.5,
+        mass: 1.0 + (i & 7),
+    )).collect()
+    for _ in 0..steps { step(mut ps, 0.0078125) }
+    let energy = ps.map(|p| p.mass * (p.x + p.y + p.z)).sum()
+    let hits = ps.map(|p| p.hits).sum()
+    print(int(energy * 1e6) ^ hits)
+}

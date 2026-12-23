@@ -1,0 +1,58 @@
+; the example of docs/ir.md, called with two parts of one array
+; out: 4086f80000000000
+; out: hello
+; expect: -735
+data @msg align 1 "hello\0a"
+data @tab align 16 x"0001ff"
+data @state align 64 rw zero 4096
+data @table align 8 x"00000000000000000000000000000000" ptr 0 @f ptr 8 @g
+func @dot(i64, i64, i64) -> (f64) reads {
+b0:
+  %0 = param.i64 0
+  %1 = param.i64 1
+  %2 = param.i64 2
+  %4 = const.f64 0
+  jmp b1
+b1: independent
+  %5 = phi.i64 [b0 0] [b2 %12]
+  %6 = phi.f64 [b0 %4] [b2 %11]
+  %7 = icmp.lt.i64 %5, %2
+  br %7, b2, b3
+b2:
+  %8 = load.f64 %0[%5*8+0] ro
+  %9 = load.f64 %1[%5*8] ro tag 3
+  %11 = fma.f64 %8, %9, %6
+  %12 = add.i64 %5, 1
+  jmp b1
+b3:
+  ret %6
+}
+func @f(i64) -> (i64) { b0: %0 = param.i64 0
+  ret %0 }
+func @g(i64) -> (i64) { b0: %0 = param.i64 0
+  %1 = neg.i64 %0
+  ret %1 }
+func @main() -> (i64) {
+b0:
+  %1 = slot.i64 160 align 16
+  jmp b1
+b1:
+  %2 = phi.i64 [b0 0] [b1 %5]
+  %3 = sitof.f64.i64 %2
+  store.f64 %3, %1[%2*8]
+  %5 = add.i64 %2, 1
+  %6 = icmp.lt.i64 %5, 20
+  br %6, b1, b2
+b2:
+  %7 = add.i64 %1, 80
+  %8 = call.f64 @dot(%1, %7, 10) reads
+  callx @rt_test_print_f64(%8)
+  %9 = ftosi.i64.f64 %8
+  %10 = addr.i64 @msg
+  callx @rt_out(%10, 6)
+  callx @rt_flush()
+  %11 = addr.i64 @table
+  %12 = load.i64 %11[8] ro
+  %13 = callp.i64(%12, %9)
+  ret %13
+}

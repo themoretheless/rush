@@ -1,0 +1,84 @@
+; the factorial of 60 with numbers of nine digits each, printed as text
+; out: 8
+; out: 320987112
+; out: 741390144
+; out: 276341183
+; out: 223364380
+; out: 754172606
+; out: 361245952
+; out: 449277696
+; out: 409600000
+; out: 000000000
+; expect: 10
+func @main() -> (i64) {
+b0:
+  %0 = slot.i64 160 align 8
+  %1 = slot.i64 16 align 8
+  store.i64 1, %0[0]
+  jmp b1
+b1:
+  %2 = phi.i64 [b0 1] [b7 %16]
+  %3 = phi.i64 [b0 2] [b7 %17]
+  %4 = icmp.ge.i64 %3, 61
+  br %4, b8, b2
+b2:
+  jmp b3
+b3:
+  %5 = phi.i64 [b2 0] [b4 %12]
+  %6 = phi.i64 [b2 0] [b4 %13]
+  %7 = icmp.ge.i64 %6, %2
+  br %7, b5, b4
+b4:
+  %8 = load.i64 %0[%6*8+0]
+  %9 = smult.i64 %8, %3, site 1
+  %10 = saddt.i64 %9, %5, site 2
+  %11 = urem.i64 %10, 1000000000
+  store.i64 %11, %0[%6*8+0]
+  %12 = udiv.i64 %10, 1000000000
+  %13 = add.i64 %6, 1
+  jmp b3
+b5:
+  %14 = icmp.gt.i64 %5, 0
+  br %14, b6, b7
+b6:
+  chkidx %2, 20, site 3
+  store.i64 %5, %0[%2*8+0]
+  %15 = add.i64 %2, 1
+  jmp b7
+b7:
+  %16 = phi.i64 [b5 %2] [b6 %15]
+  %17 = add.i64 %3, 1
+  jmp b1
+b8:
+  %18 = sub.i64 %2, 1
+  %19 = load.i64 %0[%18*8+0]
+  callx @rt_test_print(%19)
+  jmp b9
+b9:
+  %20 = phi.i64 [b8 %18] [b13 %22]
+  %21 = icmp.eq.i64 %20, 0
+  br %21, b14, b10
+b10:
+  %22 = sub.i64 %20, 1
+  %23 = load.i64 %0[%22*8+0]
+  jmp b11
+b11:
+  %24 = phi.i64 [b10 %23] [b12 %29]
+  %25 = phi.i64 [b10 8] [b12 %30]
+  %26 = icmp.le.i64 %25, -1
+  br %26, b13, b12
+b12:
+  %27 = srem.i64 %24, 10
+  %28 = add.i64 %27, 48
+  store.u8 %28, %1[%25*1+0]
+  %29 = sdiv.i64 %24, 10
+  %30 = add.i64 %25, -1
+  jmp b11
+b13:
+  store.u8 10, %1[9]
+  callx @rt_out(%1, 10)
+  jmp b9
+b14:
+  callx @rt_flush()
+  ret %2
+}

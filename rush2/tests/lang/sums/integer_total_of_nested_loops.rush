@@ -1,0 +1,18 @@
+//! spec: 6.1 an inner loop counts as one term: only the total of the outer loop has to fit
+//! expect:
+//! | 3
+//! | -3
+fn main() {
+    let big = int.MAX
+    let rows = [[big, big], [-big, -big], [1, 2]]
+    mut a = 0
+    for r in rows { for x in r { a += x } }
+    print(a)
+    mut b = 0
+    for i in 0..3 {
+        b += big
+        for x in rows[i] { b -= x }
+        b -= big
+    }
+    print(b)
+}

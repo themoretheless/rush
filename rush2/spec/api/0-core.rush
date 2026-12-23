@@ -1,0 +1,276 @@
+// The library, part 1: what is known everywhere without a module. A declaration is a promise: names, order of parameters, defaults
+// and results are exactly these. Other names that people try stand in aliases.txt; they are accepted and rewritten.
+// `T` in `impl<T: Int> T` stands for every type of the class. A function without `self` belongs to the type: u8.wrapping(300).
+// module core: layer 0
+const PI = 3.141592653589793
+const TAU = 6.283185307179586
+const E = 2.718281828459045
+const KIB = 1024
+const MIB = 1048576
+const GIB = 1073741824
+
+fn print<T>(x: T, end: str = "\n")                                // `end` needs its name: every argument without a name is a value to print, f"{a} {b}"
+fn eprint<T>(x: T, end: str = "\n")
+fn exit(status: int) -> never                                     // closes what is open first
+fn panic(text: str) -> never
+fn todo(text: str = "not written yet") -> never
+fn unreachable(text: str = "this place cannot be reached") -> never
+fn min<T>(a: T, b: T) -> T
+fn max<T>(a: T, b: T) -> T
+fn swap<T>(mut a: T, mut b: T)
+fn size_of<T>() -> int
+fn align_of<T>() -> int
+fn fma<T>(a: T, b: T, c: T) -> T                                  // a * b + c, rounded once; floats, and simd lane by lane. The compiler writes it by itself for x * y + z (2.1)
+fn embed(file: str) -> [u8]                                       // a file of the package, read while compiling (7.1)
+fn embed_text(file: str) -> str
+// Questions about types, only while compiling (7.1): for f in fields_of<T>() { w.push(f.name); f.get(x) }
+fn fields_of<T>() -> [Field]
+fn variants_of<T>() -> [Variant]
+struct Field { name: str, index: int, doc: str, has_default: bool }      // also f.Type, f.get(x), f.at(mut x), f.default()
+impl Field { fn attr(self, name: str) -> str? }                   // @name("…") in front of the field
+struct Variant { name: str, index: int, doc: str, fields: [Field] }      // also v.is(x), v.partial() -> Partial<T>
+impl Variant { fn attr(self, name: str) -> str? }
+struct Partial<T>                                                 // a T that is filled field by field
+impl<T> Partial<T> { fn set<V>(mut self, f: Field, v: V)  fn has(self, f: Field) -> bool  fn finish(self) -> T ! Error }      // Err names the field that is missing
+
+// Traits behind the syntax. A type has Eq Ord Hash Show Copy Default without an `impl` when its parts have them (2.3); an `impl` replaces one
+trait Eq { fn eq(self, other: Self) -> bool }
+trait Ord { fn cmp(self, other: Self) -> Ordering }
+trait Hash { fn hash(self, mut h: Hasher) }
+trait Show { fn show(self, mut w: String) }                       // what print, f"{x}" and x.to_string() write
+trait Copy { fn copy(self) -> Self }
+trait Default { fn default() -> Self }
+trait From<T> { fn from(x: T) -> Self }                           // `?` converts errors with it
+trait Add<B, R> { fn add(self, other: B) -> R }                   // the same: Sub Mul Div Rem; `impl Mul<f32> for Vec3 { fn mul(self, k: f32) -> Vec3 { … } }`
+trait Neg<R> { fn neg(self) -> R }
+trait Index<K, V> { fn index(self, key: K) -> V }                 // x[k]
+trait IndexMut<K, V>: Index<K, V> { fn index_mut(mut self, key: K) -> mut V  fn index_set(mut self, key: K, v: V) }      // x[k] op= v, x[k].f = v; x[k] = v (has a body: index_mut(key) = v)
+trait Seq<T> { fn len(self) -> int  fn at(self, i: int) -> T requires 0 <= i && i < self.len() }      // elements with positions: loops over it become vector code
+struct Range { from: int, to: int }                               // a..b, and a..=b as a..b + 1: a Seq<int> with the functions of a chain: (0..n).rev(), (1..4).map(f)
+impl Range { fn contains(self, i: int) -> bool }
+trait Iter<T> { fn next(mut self) -> T? }                         // one after the other
+// Total<T>: the type of x + x: `int` for integers below 64 bits, `f32` for f16 and bf16, otherwise T. Mean<T>: `f64` for integers, otherwise Total<T>
+trait Order { fn less(self) -> bool }                             // the answers of a comparison: bool, Ordering, a number below zero
+enum Ordering { Less, Equal, Greater }
+impl Ordering { fn then(self, other: Ordering) -> Ordering  fn then_with(self, other: fn() -> Ordering) -> Ordering  fn reverse(self) -> Ordering }
+struct Reverse<T>(T)                                              // sorts the other way round: xs.sorted_by_key(|x| Reverse(x.age))
+struct Hasher
+impl Hasher { fn write<T>(mut self, x: T) }
+
+// Numbers. Constants of a type: MIN MAX, floats also EPSILON INFINITY NAN MIN_POSITIVE, integers BITS
+impl<T: Num> T {
+    fn parse(text: str) -> T ! Error                              // "42", "-7", "+7", "0xff", "0b1010", "1_000", "1.5e-3": a constant with one sign in front; nothing else before or behind it
+    fn from_bits<U: Num>(x: U) -> T                               // the same bits, the same size: u32.from_bits(1.0)
+    fn abs(self) -> T
+    fn min(self, o: T) -> T                                       // a number wins over NaN
+    fn max(self, o: T) -> T
+    fn clamp(self, least: T, most: T) -> T
+    fn sign(self) -> T                                            // -1, 0 or 1
+}
+impl<T: Int> T {
+    fn wrapping<U: Int>(x: U) -> T                                // the low bits: u8.wrapping(300) is 44
+    fn saturating<U: Num>(x: U) -> T                              // the nearest value: u8.saturating(300) is 255
+    fn pow(self, n: int) -> T
+    fn div_floor(self, o: T) -> T  fn div_ceil(self, o: T) -> T
+    fn mod_floor(self, o: T) -> T                                 // has the sign of o: (-7).mod_floor(3) is 2
+    fn rem_euclid(self, o: T) -> T                                // never below 0
+    fn gcd(self, o: T) -> T  fn abs_diff(self, o: T) -> T
+    fn ilog2(self) -> int  fn count_ones(self) -> int  fn leading_zeros(self) -> int  fn trailing_zeros(self) -> int
+    fn rotate_left(self, n: int) -> T  fn rotate_right(self, n: int) -> T  fn swap_bytes(self) -> T  fn reverse_bits(self) -> T
+    fn is_power_of_two(self) -> bool  fn next_power_of_two(self) -> T
+    fn to_le_bytes(self) -> [u8]  fn to_be_bytes(self) -> [u8]    // [u8; N] with N = size of T
+    fn from_le_bytes(b: [u8]) -> T  fn from_be_bytes(b: [u8]) -> T
+}
+impl u64 {
+    fn widening_mul(a: u64, b: u64) -> (u64, u64)                 // (low, high)
+    fn carrying_add(a: u64, b: u64, carry: u64) -> (u64, u64)     // (sum, carry)
+    fn borrowing_sub(a: u64, b: u64, borrow: u64) -> (u64, u64)   // (difference, borrow)
+}
+impl<T: Float> T {                                                // x.sin() and math.sin(x) are the same
+    fn sqrt(self) -> T  fn rsqrt(self) -> T  fn cbrt(self) -> T  fn pow(self, y: T) -> T  fn hypot(self, o: T) -> T
+    fn exp(self) -> T  fn exp2(self) -> T  fn exp_m1(self) -> T  fn ln(self) -> T  fn ln_1p(self) -> T  fn log2(self) -> T  fn log10(self) -> T
+    fn sin(self) -> T  fn cos(self) -> T  fn sin_cos(self) -> (T, T)  fn tan(self) -> T  fn asin(self) -> T  fn acos(self) -> T  fn atan(self) -> T  fn atan2(self, x: T) -> T
+    fn sinh(self) -> T  fn cosh(self) -> T  fn tanh(self) -> T
+    fn erf(self) -> T  fn gamma(self) -> T
+    fn sigmoid(self) -> T  fn silu(self) -> T  fn gelu(self) -> T  fn softplus(self) -> T      // gelu with the exact normal distribution
+    fn floor(self) -> T  fn ceil(self) -> T  fn trunc(self) -> T  fn fract(self) -> T          // fract: x - x.trunc(), so NaN for an infinity
+    fn round(self) -> T                                           // halves away from zero
+    fn round_ties_even(self) -> T
+    fn signum(self) -> T                                          // 1 for 0.0 and -1 for -0.0, unlike sign
+    fn copysign(self, sign: T) -> T
+    fn lerp(self, o: T, t: T) -> T
+    fn is_nan(self) -> bool  fn is_finite(self) -> bool  fn is_infinite(self) -> bool
+    fn to_radians(self) -> T  fn to_degrees(self) -> T
+}
+impl u8 {                                                         // the same for char; for a u8 they look at ASCII
+    fn is_digit(self) -> bool  fn is_alphabetic(self) -> bool  fn is_alphanumeric(self) -> bool  fn is_whitespace(self) -> bool  fn is_punctuation(self) -> bool
+    fn is_uppercase(self) -> bool  fn is_lowercase(self) -> bool  fn to_uppercase(self) -> u8  fn to_lowercase(self) -> u8
+    fn to_digit(self, radix: int = 10) -> int?
+}
+impl char {
+    fn is_digit(self) -> bool  fn is_alphabetic(self) -> bool  fn is_alphanumeric(self) -> bool  fn is_whitespace(self) -> bool  fn is_punctuation(self) -> bool
+    fn is_uppercase(self) -> bool  fn is_lowercase(self) -> bool  fn to_uppercase(self) -> char  fn to_lowercase(self) -> char
+    fn to_digit(self, radix: int = 10) -> int?
+    fn len_utf8(self) -> int
+}
+
+// Text. Positions and lengths are bytes. A char is accepted where a str is wanted
+impl str {
+    fn from_utf8(bytes: [u8]) -> str ! Error
+    fn from_utf8_lossy(bytes: [u8]) -> str                        // what is wrong becomes U+FFFD
+    fn len(self) -> int  fn is_empty(self) -> bool
+    fn byte_at(self, i: int) -> u8  fn bytes(self) -> [u8]  fn chars(self) -> Chain<char>
+    fn slice(self, from: int, to: int = int.MAX) -> str           // like s[from..to], but never fails: positions move to the next smaller valid one
+    fn lines(self) -> Chain<str>  fn split(self, sep: str) -> Chain<str>  fn split_whitespace(self) -> Chain<str>
+    fn split_once(self, sep: str) -> (str, str)?  fn rsplit_once(self, sep: str) -> (str, str)?
+    fn trim(self) -> str  fn trim_start(self) -> str  fn trim_end(self) -> str
+    fn strip_prefix(self, s: str) -> str?  fn strip_suffix(self, s: str) -> str?
+    fn contains(self, s: str) -> bool  fn starts_with(self, s: str) -> bool  fn ends_with(self, s: str) -> bool
+    fn find(self, s: str) -> int?  fn rfind(self, s: str) -> int?
+    fn replace(self, old: str, new: str) -> String  fn repeat(self, n: int) -> String
+    fn to_uppercase(self) -> String  fn to_lowercase(self) -> String
+}
+trait Writer {                                                    // a String, a File, standard output
+    fn write(mut self, s: str)
+    fn writeln(mut self, s: str = "")
+    fn write_spaces(mut self, n: int)
+}
+impl Writer for String {
+    fn write(mut self, s: str)  fn writeln(mut self, s: str = "")  fn write_spaces(mut self, n: int)
+}
+impl String {                                                     // s += "text" and s += 'c' append too
+    fn with_capacity(n: int) -> String
+    fn push(mut self, c: char)  fn pop(mut self) -> char?  fn insert(mut self, i: int, s: str)
+    fn truncate(mut self, n: int)  fn clear(mut self)  fn reserve(mut self, extra: int)
+}
+
+// Options and results. x ?? y, x? and patterns do most of the work
+impl<T> Option<T> {
+    fn is_some(self) -> bool  fn is_none(self) -> bool  fn unwrap(self) -> T  fn expect(self, text: str) -> T
+    fn map<U>(self, f: fn(T) -> U) -> U?  fn and_then<U>(self, f: fn(T) -> U?) -> U?  fn filter(self, keep: fn(T) -> bool) -> T?
+    fn ok_or(self, e: Error) -> T ! Error  fn take(mut self) -> T?
+}
+impl<T> Result<T> {                                               // the methods of `T ! E`; the error is an Error here and may have any type
+    fn is_ok(self) -> bool  fn is_err(self) -> bool  fn unwrap(self) -> T  fn expect(self, text: str) -> T
+    fn map<U>(self, f: fn(T) -> U) -> U ! Error  fn map_err(self, f: fn(Error) -> Error) -> T ! Error  fn and_then<U>(self, f: fn(T) -> U ! Error) -> U ! Error
+    fn context(self, text: str) -> T ! Error                      // the same error with a text in front: fs.read_text(p).context(f"config {p}")?
+    fn ok(self) -> T?  fn err(self) -> Error?  fn ignore(self)
+}
+struct Error { text: str, kind: ErrorKind = Other, cause: Error? = None }      // and the place where it was made; the only error type of the library
+enum ErrorKind { Other, NotFound, Denied, Exists, Timeout, Cancelled, Closed, Format, TooBig, Unsupported, NotAFile, NotAFolder, NotEmpty, BadName, NoSpace, Refused, Unreachable, NotTrusted, Status(int), Trap }
+impl Error { fn of<E>(e: E) -> Error  fn context(self, text: str) -> Error  fn place(self) -> str }      // any error as an Error; file:line
+
+// Sequences. [T] is a run; a List, an array and a chain that is stored have these methods too
+impl<T> [T] {
+    fn len(self) -> int  fn is_empty(self) -> bool  fn first(self) -> T?  fn last(self) -> T?  fn get(self, i: int) -> T?
+    fn contains(self, v: T) -> bool  fn position(self, f: fn(T) -> bool) -> int?  fn starts_with(self, o: [T]) -> bool  fn ends_with(self, o: [T]) -> bool
+    fn split_at(self, i: int) -> ([T], [T])  fn windows(self, n: int) -> Chain<[T]>
+    fn chunks(self, n: int) -> Chain<[T]>                         // the last one may be shorter
+    fn array_chunks<n>(self) -> Chain<[T]>  fn remainder(self, n: int) -> [T]      // [T; 3] only: xs.array_chunks<3>(), and what is left: xs.remainder(3)
+    fn simd_chunks<n>(self) -> Chain<simd<T, n>>
+    fn binary_search(self, v: T) -> int?  fn lower_bound(self, v: T) -> int  fn upper_bound(self, v: T) -> int  fn partition_point(self, f: fn(T) -> bool) -> int
+    fn is_sorted(self) -> bool  fn sorted(self) -> List<T>  fn sorted_by<O: Order>(self, before: fn(T, T) -> O) -> List<T>  fn sorted_by_key<K>(self, f: fn(T) -> K) -> List<T>
+    fn dot(self, o: [T]) -> Total<T>  fn norm(self) -> T  fn mean(self) -> Mean<T>  fn flatten<U>(self) -> List<U>  fn join(self, sep: str) -> String
+    fn map<U>(self, f: fn(T) -> U) -> Chain<U>  fn filter(self, f: fn(T) -> bool) -> Chain<T>  fn filter_map<U>(self, f: fn(T) -> U?) -> Chain<U>  fn flat_map<U>(self, f: fn(T) -> [U]) -> Chain<U>
+    fn enumerate(self) -> Chain<(int, T)>  fn zip<U>(self, o: [U]) -> Chain<(T, U)>  fn rev(self) -> Chain<T>  fn step_by(self, n: int) -> Chain<T>  fn take(self, n: int) -> Chain<T>  fn skip(self, n: int) -> Chain<T>
+    fn sum(self) -> Total<T>  fn product(self) -> Total<T>  fn min(self) -> T?  fn max(self) -> T?  fn count(self) -> int  fn any(self, f: fn(T) -> bool) -> bool  fn all(self, f: fn(T) -> bool) -> bool
+    fn min_by<O: Order>(self, before: fn(T, T) -> O) -> T?  fn max_by<O: Order>(self, before: fn(T, T) -> O) -> T?  fn min_by_key<K>(self, f: fn(T) -> K) -> T?  fn max_by_key<K>(self, f: fn(T) -> K) -> T?
+    fn find(self, f: fn(T) -> bool) -> T?  fn fold<A>(self, a: A, f: fn(A, T) -> A) -> A  fn group_by<K>(self, f: fn(T) -> K) -> Map<K, List<T>>  fn partition(self, f: fn(T) -> bool) -> (List<T>, List<T>)
+    fn sum_strict(self) -> Total<T>  fn sum_exact(self) -> T             // 6.1
+    // with `mut`: the elements change, the length stays
+    fn sort(mut self)  fn sort_by<O: Order>(mut self, before: fn(T, T) -> O)  fn sort_by_key<K>(mut self, f: fn(T) -> K)
+    fn swap(mut self, i: int, j: int)  fn reverse(mut self)  fn rotate_left(mut self, n: int)  fn rotate_right(mut self, n: int)  fn fill(mut self, v: T)  fn copy_from(mut self, o: [T])
+    fn pair_mut(mut self, i: int, j: int) -> (mut T, mut T)       // two different places at once
+}
+impl<T> Chain<T> {                                                // what map, filter, lines, chars … give; nothing is computed before the end. A program cannot write this type (2.5)
+    fn map<U>(self, f: fn(T) -> U) -> Chain<U>  fn filter(self, f: fn(T) -> bool) -> Chain<T>  fn filter_map<U>(self, f: fn(T) -> U?) -> Chain<U>  fn flat_map<U>(self, f: fn(T) -> [U]) -> Chain<U>  fn flatten<U>(self) -> Chain<U>
+    fn enumerate(self) -> Chain<(int, T)>  fn zip<U>(self, o: [U]) -> Chain<(T, U)>  fn chain(self, o: [T]) -> Chain<T>  fn rev(self) -> Chain<T>  fn step_by(self, n: int) -> Chain<T>
+    fn take(self, n: int) -> Chain<T>  fn skip(self, n: int) -> Chain<T>  fn take_while(self, f: fn(T) -> bool) -> Chain<T>  fn skip_while(self, f: fn(T) -> bool) -> Chain<T>
+    fn windows(self, n: int) -> Chain<[T]>  fn chunks(self, n: int) -> Chain<[T]>  fn scan<A>(self, a: A, f: fn(A, T) -> A) -> Chain<A>  fn inspect(self, f: fn(T)) -> Chain<T>  fn dedup(self) -> Chain<T>
+    fn sum(self) -> Total<T>  fn product(self) -> Total<T>  fn mean(self) -> Mean<T>  fn min(self) -> T?  fn max(self) -> T?  fn count(self) -> int  fn any(self, f: fn(T) -> bool) -> bool  fn all(self, f: fn(T) -> bool) -> bool
+    fn min_by<O: Order>(self, before: fn(T, T) -> O) -> T?  fn max_by<O: Order>(self, before: fn(T, T) -> O) -> T?  fn min_by_key<K>(self, f: fn(T) -> K) -> T?  fn max_by_key<K>(self, f: fn(T) -> K) -> T?
+    fn find(self, f: fn(T) -> bool) -> T?  fn position(self, f: fn(T) -> bool) -> int?  fn first(self) -> T?  fn last(self) -> T?  fn nth(self, n: int) -> T?  fn contains(self, v: T) -> bool
+    fn fold<A>(self, a: A, f: fn(A, T) -> A) -> A  fn reduce(self, f: fn(T, T) -> T) -> T?  fn for_each(self, f: fn(T))
+    fn collect(self) -> List<T>  fn join(self, sep: str) -> String  fn sorted(self) -> List<T>  fn sorted_by<O: Order>(self, before: fn(T, T) -> O) -> List<T>  fn sorted_by_key<K>(self, f: fn(T) -> K) -> List<T>
+    fn group_by<K>(self, f: fn(T) -> K) -> Map<K, List<T>>  fn partition(self, f: fn(T) -> bool) -> (List<T>, List<T>)  fn to_map<K, V>(self) -> Map<K, V>  fn unzip<A, B>(self) -> (List<A>, List<B>)
+}
+
+// Containers. All have new, from, len, is_empty, clear; List<T>() and List<T>.new() are the same
+impl<T> List<T> {
+    fn new() -> List<T>  fn with_capacity(n: int) -> List<T>  fn from(xs: [T]) -> List<T>
+    fn push(mut self, v: T)  fn pop(mut self) -> T?  fn extend(mut self, xs: [T])  fn insert(mut self, i: int, v: T)
+    fn remove(mut self, i: int) -> T  fn swap_remove(mut self, i: int) -> T  fn truncate(mut self, n: int)  fn clear(mut self)
+    fn retain(mut self, keep: fn(T) -> bool)  fn reserve(mut self, extra: int)  fn resize(mut self, n: int, v: T)
+    fn sort(mut self)  fn sort_by<O: Order>(mut self, before: fn(T, T) -> O)  fn sort_by_key<K>(mut self, f: fn(T) -> K)  fn reverse(mut self)  fn swap(mut self, i: int, j: int)
+}
+impl<K, V> Map<K, V> {                                            // keeps the order of insertion. m[k] must exist, m[k] = v inserts
+    fn new() -> Map<K, V>  fn from(pairs: [(K, V)]) -> Map<K, V>
+    fn get(self, k: K) -> V?  fn contains(self, k: K) -> bool  fn len(self) -> int  fn is_empty(self) -> bool
+    fn entry(mut self, k: K, or: V) -> mut V                      // m.entry(k, 0) += 1
+    fn insert(mut self, k: K, v: V) -> V?  fn remove(mut self, k: K) -> V?  fn clear(mut self)  fn retain(mut self, keep: fn(K, V) -> bool)
+    fn keys(self) -> Chain<K>  fn values(self) -> Chain<V>
+}
+impl<T> Set<T> {
+    fn new() -> Set<T>  fn from(xs: [T]) -> Set<T>  fn insert(mut self, v: T) -> bool  fn remove(mut self, v: T) -> bool  fn contains(self, v: T) -> bool  fn len(self) -> int  fn is_empty(self) -> bool  fn clear(mut self)
+    fn union(self, o: Set<T>) -> Set<T>  fn intersection(self, o: Set<T>) -> Set<T>  fn difference(self, o: Set<T>) -> Set<T>  fn is_subset(self, o: Set<T>) -> bool  fn sorted(self) -> List<T>
+}
+impl<K, V> SortedMap<K, V> {                                      // the same functions as Map, in the order of the keys
+    fn new() -> SortedMap<K, V>  fn from(pairs: [(K, V)]) -> SortedMap<K, V>  fn get(self, k: K) -> V?  fn entry(mut self, k: K, or: V) -> mut V  fn insert(mut self, k: K, v: V) -> V?  fn remove(mut self, k: K) -> V?  fn contains(self, k: K) -> bool  fn len(self) -> int
+    fn first(self) -> (K, V)?  fn last(self) -> (K, V)?  fn range(self, from: K, to: K) -> Chain<(K, V)>  fn keys(self) -> Chain<K>  fn values(self) -> Chain<V>
+}
+impl<T> SortedSet<T> { fn new() -> SortedSet<T>  fn from(xs: [T]) -> SortedSet<T>  fn insert(mut self, v: T) -> bool  fn remove(mut self, v: T) -> bool  fn contains(self, v: T) -> bool  fn len(self) -> int  fn first(self) -> T?  fn last(self) -> T?  fn range(self, from: T, to: T) -> Chain<T> }
+impl<T> Deque<T> { fn new() -> Deque<T>  fn from(xs: [T]) -> Deque<T>  fn push_back(mut self, v: T)  fn push_front(mut self, v: T)  fn pop_front(mut self) -> T?  fn pop_back(mut self) -> T?  fn front(self) -> T?  fn back(self) -> T?  fn get(self, i: int) -> T?  fn len(self) -> int  fn is_empty(self) -> bool  fn clear(mut self) }
+impl<T> MinHeap<T> { fn new() -> MinHeap<T>  fn from(xs: [T]) -> MinHeap<T>  fn push(mut self, v: T)  fn pop(mut self) -> T?  fn peek(self) -> T?  fn len(self) -> int  fn is_empty(self) -> bool  fn clear(mut self) }      // pop gives the smallest
+impl<T> MaxHeap<T> { fn new() -> MaxHeap<T>  fn from(xs: [T]) -> MaxHeap<T>  fn push(mut self, v: T)  fn pop(mut self) -> T?  fn peek(self) -> T?  fn len(self) -> int  fn is_empty(self) -> bool  fn clear(mut self) }      // pop gives the greatest
+struct Handle<T>                                                  // made by a Pool only; h.index() -> int is its position
+impl<T> Handle<T> { fn index(self) -> int }
+impl<T> Pool<T> {                                                 // values with a name that stays: pool[h].next = other
+    fn insert(mut self, v: T) -> Handle<T>  fn get(self, h: Handle<T>) -> T?  fn contains(self, h: Handle<T>) -> bool  fn remove(mut self, h: Handle<T>) -> T?  fn len(self) -> int  fn is_empty(self) -> bool  fn clear(mut self)  fn iter(self) -> Chain<(Handle<T>, T)>
+}
+
+// Tasks and what they share (5.3)
+struct Task<T>
+impl<T> Task<T> { fn join(self) -> T  fn is_finished(self) -> bool  fn cancel(self) }
+struct Channel<T> { capacity: int = 0 }
+impl<T> Channel<T> { fn send(self, v: T)  fn try_send(self, v: T) -> bool  fn recv(self) -> T?  fn try_recv(self) -> T?  fn close(self)  fn len(self) -> int }
+struct Mutex<T> { value: T }
+impl<T> Mutex<T> { fn lock<R>(self, f: fn(mut T) -> R) -> R  fn reset(self, value: T) }      // m.lock(|mut v| v += 1); m.lock(|v| v.len()) only reads, several tasks at once; reset: after a failure (4.1)
+struct Atomic<T> { value: T }                                     // fetch_add and fetch_sub of whole numbers wrap around
+impl<T> Atomic<T> { fn load(self) -> T  fn store(self, v: T)  fn swap(self, v: T) -> T  fn fetch_add(self, v: T) -> T  fn fetch_sub(self, v: T) -> T  fn fetch_max(self, v: T) -> T  fn fetch_min(self, v: T) -> T  fn compare_exchange(self, old: T, new: T) -> bool }
+struct Once<T> { make: dyn fn() -> T }                            // Once(|| build()); made when somebody asks first; when the function fails, everybody who asks fails
+impl<T> Once<T> { fn get(self) -> T }
+struct Duration
+impl Duration {                                                   // + - with a Duration, * / with a number, < ==; printed as 1.5 s, 20 ms, 2 h 5 min
+    fn from_secs(x: f64) -> Duration  fn from_millis(x: f64) -> Duration  fn from_micros(x: f64) -> Duration  fn from_nanos(x: int) -> Duration
+    fn from_mins(x: f64) -> Duration  fn from_hours(x: f64) -> Duration  fn from_days(x: f64) -> Duration  fn parse(text: str) -> Duration ! Error
+    fn as_secs(self) -> f64  fn as_millis(self) -> f64  fn as_micros(self) -> f64  fn as_nanos(self) -> int
+}
+
+// An f-string where a Template is wanted: pieces of text, the source of each value as its name, the values. A str is an error there
+// parts has one piece more than there are values; {x=} puts `x=` at the end of a piece. A value with a format, {x:.1}, and a value of a type with its own Show (Error, DateTime, Duration) is Text; other lists, maps and structures are Json
+struct Template { parts: [str], names: [str], values: [Value] }
+enum Value { Nothing, Bool(bool), Int(int), Float(f64), Text(str), Bytes([u8]), Json(str), Html(str) }
+
+// Vectors, 6.2: simd<f32, 4> is also f32x4
+impl<T, n> simd<T, n> {
+    fn splat(x: T) -> simd<T, n>  fn from(xs: [T]) -> simd<T, n>  fn load(xs: [T], i: int) -> simd<T, n>  fn store(self, mut xs: [T], i: int)
+    fn load_interleaved<k>(xs: [T], i: int) -> [simd<T, n>; k]  fn store_interleaved<k>(parts: [simd<T, n>; k], mut xs: [T], i: int)      // k = 2, 3, 4: part j holds xs[i + j], xs[i + j + k], …: colours, points, base64
+    fn from_bits<U, m>(x: simd<U, m>) -> simd<T, n>  fn to_array(self) -> [T; n]      // the same bits as other lanes: u8x16.from_bits(v)
+    fn sum(self) -> Total<T>  fn reduce_min(self) -> T  fn reduce_max(self) -> T
+    fn shuffle(self, o: simd<T, n>, lanes: [int]) -> simd<T, n>  fn table_lookup<m>(self, index: simd<u8, m>) -> simd<T, m>      // self has 16, 32, 48 or 64 bytes, index as many lanes as are looked up
+}
+// Soa<T>, 6.3: structures of at most 16 numbers in columns. ps[i].x and ps.x[i] are the same place; ps.x is a [f32], ps.pos of a structure inside again a Soa
+struct Soa<T>
+impl<T> Soa<T> { fn new() -> Soa<T>  fn with_capacity(n: int) -> Soa<T>  fn from(xs: [T]) -> Soa<T>  fn len(self) -> int  fn push(mut self, v: T)  fn pop(mut self) -> T?  fn extend(mut self, xs: [T])  fn insert(mut self, i: int, v: T)  fn remove(mut self, i: int) -> T  fn swap_remove(mut self, i: int) -> T  fn swap(mut self, i: int, j: int)  fn truncate(mut self, n: int)  fn clear(mut self)  fn retain(mut self, keep: fn(T) -> bool)  fn reserve(mut self, extra: int)  fn get(self, i: int) -> T?  fn last(self) -> T?  fn to_list(self) -> List<T> }
+struct Mask<n>
+impl<n> Mask<n> { fn any(self) -> bool  fn all(self) -> bool  fn count(self) -> int  fn first_true(self) -> int?  fn select<T>(self, a: simd<T, n>, b: simd<T, n>) -> simd<T, n> }
+
+// module target: layer 0. The machine that the program is built for, known while compiling, so `if const target.ARCH == "arm64"` compiles one side
+const ARCH: str                       // "arm64", "x86_64"
+const OS: str                         // "macos", "linux"
+// module sync: layer 4, effect shared
+fn lock_both<A, B, R>(a: Mutex<A>, b: Mutex<B>, f: fn(mut A, mut B) -> R) -> R       // the only way to hold two
+fn spin_loop()                                                    // in a loop that waits for an Atomic
+// module task: layer 4, effect waits
+fn join<A, B>(a: fn() -> A, b: fn() -> B) -> (A, B)               // both at the same time
+fn yield_now()

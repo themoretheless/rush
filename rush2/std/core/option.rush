@@ -1,0 +1,95 @@
+//! `T?` and `T ! E`: values that may be missing, work that may fail
+
+/// `T?`: ```let x: int? = 5; x == Some(5)```
+@lang("option") pub enum Option<T> { None, Some(T) }
+impl<T> Option<T> {
+    /// ```Some(1).is_some()```
+    @alias("has_value", "is_present") pub fn is_some(self) -> bool { self is Some(_) }
+    /// ```let x: int? = None; x.is_none()```
+    pub fn is_none(self) -> bool { self is None }
+    /// The value; without one the task ends: ```Some(1).unwrap() == 1```
+    @inline pub fn unwrap(self) -> T { match self { Some(x) => x, None => mem.stop(15, "there is no value, it is None") } }
+    /// What `chain[i]` calls: the element, which must be there: ```Some(1).picked() == 1```
+    @inline pub fn picked(self) -> T { match self { Some(x) => x, None => mem.stop(1, "the chain has no element with this index") } }
+    /// `unwrap` with a text for the failure: ```Some(1).expect("one") == 1```
+    @inline pub fn expect(self, text: str) -> T { match self { Some(x) => x, None => mem.stop(15, text) } }
+    /// Changes the value inside: ```Some(2).map(|x| x * 3) == Some(6)```
+    pub fn map<U>(self, f: fn(T) -> U) -> U? { match self { Some(x) => Some(f(x)), None => None } }
+    /// Goes on with work that may have no result: ```Some(2).and_then(|x| if x > 5 { Some(x) } else { None }) == None```
+    @alias("flat_map", "bind") pub fn and_then<U>(self, f: fn(T) -> U?) -> U? { match self { Some(x) => f(x), None => None } }
+    /// Keeps the value when `keep` agrees: ```Some(2).filter(|x| x > 5) == None```
+    pub fn filter(self, keep: fn(T) -> bool) -> T? { match self { Some(x) => if keep(x) { Some(x) } else { None }, None => None } }
+    /// A missing value becomes the error e: ```Some(1).ok_or("none") == Ok(1)```
+    @alias("to_result") pub fn ok_or<E>(self, e: E) -> T ! E { match self { Some(x) => Ok(x), None => Err(e) } }
+    /// Takes the value out and leaves None: ```mut x = Some(1); x.take() == Some(1) && x == None```
+    pub fn take(mut self) -> T? { let old = self; self = None; old }
+}
+
+/// `T ! E`: ```int.parse("7") == Ok(7)```
+@lang("result") pub enum Result<T, E> { Ok(T), Err(E) }
+impl<T, E> Result<T, E> {
+    /// ```int.parse("7").is_ok()```
+    pub fn is_ok(self) -> bool { self is Ok(_) }
+    /// ```int.parse("x").is_err()```
+    @alias("is_failure", "is_error") pub fn is_err(self) -> bool { self is Err(_) }
+    /// The value; after a failure the task ends with the error: ```int.parse("7").unwrap() == 7```
+    @inline pub fn unwrap(self) -> T { match self { Ok(x) => x, Err(e) => mem.stop(15, f"{e}") } }
+    /// `unwrap` with a text for the failure: ```int.parse("7").expect("a number") == 7```
+    @inline pub fn expect(self, text: str) -> T { match self { Ok(x) => x, Err(_) => mem.stop(15, text) } }
+    /// Changes the value: ```int.parse("7").map(|x| x + 1) == Ok(8)```
+    pub fn map<U>(self, f: fn(T) -> U) -> U ! E { match self { Ok(x) => Ok(f(x)), Err(e) => Err(e) } }
+    /// Changes the error: ```int.parse("x").map_err(|e| 1) == Err(1)```
+    @alias("map_error") pub fn map_err<F>(self, f: fn(E) -> F) -> T ! F { match self { Ok(x) => Ok(x), Err(e) => Err(f(e)) } }
+    /// Goes on with work that may fail in the same way: ```int.parse("7").and_then(|x| int.parse("1")) == Ok(1)```
+    pub fn and_then<U>(self, f: fn(T) -> U ! E) -> U ! E { match self { Ok(x) => f(x), Err(e) => Err(e) } }
+    /// The value, without the reason of a failure: ```int.parse("x").ok() == None```
+    @alias("to_option") pub fn ok(self) -> T? { match self { Ok(x) => Some(x), Err(_) => None } }
+    /// Puts a text in front of the error, whose kind stays: ```f"{int.parse("x").context("line 1").err()}".contains("line 1: ")```
+    @alias("with_context", "wrap_err") pub fn context(self, text: str) -> T ! Error { match self { Ok(x) => Ok(x), Err(e) => Err(Error.of(e).context(text)) } }
+    /// The error, if there is one: ```int.parse("7").err() == None```
+    pub fn err(self) -> E? { match self { Ok(_) => None, Err(e) => Some(e) } }
+    /// Says that a failure does not matter here
+    @alias("discard") pub fn ignore(self) { }
+}
+
+/// What a program can react to when something expected went wrong: `if e.kind == NotFound { … }`
+pub enum ErrorKind {
+    Other, NotFound, Denied, Exists, Timeout, Cancelled, Closed, Format, TooBig, Unsupported
+    NotAFile, NotAFolder, NotEmpty, BadName, NoSpace        // files
+    Refused, Unreachable, NotTrusted                        // connections
+    Status(int), Trap                                       // answers of a server, bugs that `attempt` has caught
+}
+/// Errors of the library that know their kind; `Error.of` takes it over
+trait Kinded { fn error_kind(self) -> ErrorKind { Other } }
+impl<E> Kinded for E { }
+impl Kinded for Error { fn error_kind(self) -> ErrorKind { self.kind } }
+
+/// The error of the library: `Err("no name given")` makes one. It prints as its text and those of its causes: ```f"{Error("a")}" == "a"```
+@lang("error") pub struct Error {
+    pub text: str
+    pub kind: ErrorKind = Other
+    pub cause: Error? = None
+    at: str = mem.here()
+}
+impl Error {
+    /// Any other error as an Error; `?` uses it: ```Error.of("late").text == "late"```
+    pub fn of<E>(e: E) -> Error { Error(text: e.to_string(), kind: e.error_kind()) }
+    /// Says what was being done when it happened: ```f"{Error("no file").context("start")}" == "start: no file"```
+    @alias("with_context", "wrap") pub fn context(self, text: str) -> Error { Error(text: text, kind: self.kind, cause: self) }
+    /// Where it was made, `file:line`
+    pub fn place(self) -> str { self.at }
+}
+impl Show for Error {
+    fn show(self, mut w: String) {
+        w += self.text
+        mut e = self.cause
+        while let Some(c) = e { w += ": "; w += c.text; e = c.cause }
+    }
+}
+
+/// The kinds of `panic`: a bug that ends the task: `panic("no such state")`
+@inline pub fn panic(text: str) -> never { mem.stop(16, text) }
+/// A place the author knows to be out of reach
+@inline pub fn unreachable(text: str = "this place cannot be reached") -> never { mem.stop(9, text) }
+/// Work that is not written yet
+@inline pub fn todo(text: str = "not written yet") -> never { mem.stop(16, text) }

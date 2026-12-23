@@ -1,0 +1,53 @@
+//! How good a model is, and how far apart two of them are: before and after quantisation, or two programs with one file
+
+/// e to the mean of -ln(probability of each token after those in front of it), from the second one on: 1 = every token is certain
+pub fn perplexity(m: llm.Model, ids: [int]) -> f64 ! Error {
+    if ids.len() < 2 { return Err(Error("at least two tokens are needed")) }
+    mut (s, sum) = (m.session(), 0.0)
+    for i in 1..ids.len() {
+        s.feed(ids[i - 1..i])?
+        sum -= llm.log_share(s.numbers, ids[i])
+    }
+    Ok((sum / f64(ids.len() - 1)).exp())
+}
+
+/// The mean over all positions of sum(p * ln(p / q)), p the probabilities of a and q those of b for the next token. Two correct programs differ by
+/// about 1e-3, so nothing smaller says anything
+pub fn kl_divergence(a: llm.Model, b: llm.Model, ids: [int]) -> f64 ! Error {
+    if ids.is_empty() || a.vocabulary != b.vocabulary { return Err(Error("both models need the same tokens, and at least one is wanted")) }
+    mut (s, t, sum) = (a.session(), b.session(), 0.0)
+    for i in 0..ids.len() {
+        s.feed(ids[i..i + 1])?
+        t.feed(ids[i..i + 1])?
+        let (p, q) = (log_shares(s.numbers), log_shares(t.numbers))
+        for k in 0..p.len() { sum += p[k].exp() * (p[k] - q[k]) }
+    }
+    Ok(sum / f64(ids.len()))
+}
+
+/// The share of steps at which both take the same token as the most probable one, when both have read the answer that a gives
+pub fn agreement(a: llm.Model, b: llm.Model, prompts: [str], steps: int = 128) -> f64 ! Error {
+    mut (same, all) = (0, 0)
+    for p in prompts {
+        mut (s, t) = (a.session(), b.session())
+        s.feed(a.tokenizer.encode(p))?
+        t.feed(b.tokenizer.encode(p))?
+        for _ in 0..steps {
+            if s.position() + 1 >= a.context.min(b.context) { break }
+            let (x, y) = (nn.top_k(s.numbers, 1)[0], nn.top_k(t.numbers, 1)[0])
+            all += 1
+            if x == y { same += 1 }
+            if a.stops.contains(x) { break }
+            s.feed([x])?
+            t.feed([x])?
+        }
+    }
+    if all == 0 { return Err(Error("no step was made")) }
+    Ok(f64(same) / f64(all))
+}
+
+fn log_shares(numbers: [f32]) -> List<f64> {
+    let m = numbers.max() ?? 0
+    let sum = numbers.map(|x| f64(x - m).exp()).sum().ln()
+    numbers.map(|x| f64(x - m) - sum).collect()
+}

@@ -1,0 +1,17 @@
+//! spec: 1.2 return leaves all loops
+//! expect:
+//! | Some((1, 1))
+//! | None
+fn find(grid: [[int]], want: int) -> (int, int)? {
+    for (y, row) in grid.enumerate() {
+        for (x, v) in row.enumerate() {
+            if v == want { return (y, x) }
+        }
+    }
+    None
+}
+fn main() {
+    let grid = [[1, 2], [3, 4], [5, 6]]
+    print(find(grid, 4))
+    print(find(grid, 9))
+}

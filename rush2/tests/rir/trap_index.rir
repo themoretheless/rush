@@ -1,0 +1,29 @@
+; an index check inside a loop fails in the tenth round, everything printed before is there
+; out: 0
+; out: 1
+; out: 2
+; out: 3
+; out: 4
+; out: 5
+; out: 6
+; out: 7
+; out: 8
+; out: 9
+; trap: 21
+func @main() -> (i64) {
+b0:
+  %0 = slot.i64 80 align 8
+  mfill %0, 0, 80
+  jmp b1
+b1:
+  %1 = phi.i64 [b0 0] [b1 %4]
+  chkidx %1, 10, site 21
+  %2 = load.i64 %0[%1*8]
+  %3 = add.i64 %2, %1
+  callx @rt_test_print(%3)
+  %4 = add.i64 %1, 1
+  %5 = icmp.lt.i64 %4, 12
+  br %5, b1, b2
+b2:
+  ret 0
+}

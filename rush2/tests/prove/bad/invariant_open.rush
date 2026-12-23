@@ -1,0 +1,9 @@
+ 
+//! With a loop inside it is tested by nobody and may not help the index
+fn f(xs: [int], ys: [int]) -> int {
+    mut s = 0
+    for i in 0..xs.len()
+        invariant forall k in 0..xs.len(): 0 <= xs[k] < ys.len()    //~ open invariant
+    { s = s +% ys[xs[i]] }    //~ kept index
+    s
+}

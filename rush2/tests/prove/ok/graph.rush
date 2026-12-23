@@ -1,0 +1,33 @@
+//! Neighbours of all points in one run; from[v]..from[v + 1] are those of v
+
+struct Graph {
+    from: List<int>
+    to: List<int>
+    invariant from.len() >= 1
+    invariant forall v in 0..from.len(): 0 <= from[v] <= to.len()
+    invariant forall e in 0..to.len(): 0 <= to[e] < from.len() - 1
+}
+
+prove fn reach(g: Graph, start: int) -> int
+    requires 0 <= start < g.from.len() - 1
+{
+    let n = g.from.len() - 1
+    mut seen = [false; n]
+    mut queue: List<int> = [start]
+    seen[start] = true
+    mut head = 0
+    while head < queue.len()
+        invariant forall k in 0..queue.len(): 0 <= queue[k] < n
+    {
+        let v = queue[head]
+        head += 1
+        for e in g.from[v]..g.from[v + 1] {
+            let w = g.to[e]
+            if !seen[w] {
+                seen[w] = true
+                queue.push(w)
+            }
+        }
+    }
+    queue.len()
+}

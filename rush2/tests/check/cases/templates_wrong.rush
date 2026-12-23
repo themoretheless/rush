@@ -1,0 +1,12 @@
+//!
+fn take(t: Template) { print(t.parts) }
+fn later(t: fn() -> Template) { take(t()) }
+fn shout() -> int { print("a") ; 1 }
+fn main() {
+    mut n = 0
+    later(f"{ {n += 1; n} }")
+    later(f"{shout()}")
+    let s = "x"
+    take(s)
+    later(f"{n}")
+}

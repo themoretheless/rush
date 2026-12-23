@@ -1,0 +1,12 @@
+//! spec: 9.3 maps as values of maps
+//! expect:
+//! | x1 2
+//! | x2 1
+//! | y1 1
+fn main() {
+    mut m = Map<str, Map<str, int>>()
+    for (a, b) in [("x", "1"), ("x", "2"), ("y", "1"), ("x", "1")] {
+        m.entry(a, Map()).entry(b, 0) += 1
+    }
+    for (a, inner) in m { for (b, n) in inner { print(f"{a}{b} {n}") } }
+}

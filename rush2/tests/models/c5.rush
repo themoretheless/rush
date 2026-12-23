@@ -1,0 +1,118 @@
+enum Kind { Name(text: str), Number(value: f64), Text(value: str), Op(text: str), End }
+
+struct Token { kind: Kind, line: int, col: int }
+
+struct LexError { line: int, col: int, message: str }
+
+fn two_char_ops() -> [str] { ["==", "!=", "<=", ">=", "->", "=>", "&&", "||", "+=", "-=", "*=", ".."] }
+
+fn one_char_ops() -> [str] { ["+", "-", "*", "/", "%", "=", "<", ">", "!", "(", ")", "[", "]", "{", "}", ",", ";", ":", ".", "&", "|"] }
+
+fn slice(cs: [char], a: int, b: int) -> String {
+    mut s = ""
+    for k in a..b.min(cs.len()) { s.push(cs[k]) }
+    s
+}
+
+fn scan(cs: [char], i: int, line: int, col: int) -> (Kind, int) ! LexError {
+    let c = cs[i]
+    if c.is_alphabetic() || c == '_' {
+        mut j = i
+        while j < cs.len() && (cs[j].is_alphabetic() || cs[j].is_digit() || cs[j] == '_') { j += 1 }
+        return Ok((Name(slice(cs, i, j)), j - i))
+    }
+    if c.is_digit() {
+        mut j = i
+        while j < cs.len() && cs[j].is_digit() { j += 1 }
+        if j + 1 < cs.len() && cs[j] == '.' && cs[j + 1].is_digit() {
+            j += 1
+            while j < cs.len() && cs[j].is_digit() { j += 1 }
+        }
+        let text = slice(cs, i, j)
+        return match f64.parse(text) {
+            Ok(v) => Ok((Number(v), j - i)),
+            Err(_) => Err(LexError(line: line, col: col, message: f"bad number {text}")),
+        }
+    }
+    if c == '"' {
+        mut j = i + 1
+        mut s = ""
+        while j < cs.len() && cs[j] != '"' {
+            if cs[j] == '\n' { return Err(LexError(line: line, col: col, message: "string is not closed")) }
+            if cs[j] == '\\' {
+                let e = if j + 1 < cs.len() { cs[j + 1] } else { ' ' }
+                if e == 'n' { s += "\n" } else if e == 't' { s += "\t" } else if e == '"' || e == '\\' { s.push(e) } else {
+                    return Err(LexError(line: line, col: col + j - i, message: f"unknown escape {e}"))
+                }
+                j += 2
+            } else {
+                s.push(cs[j])
+                j += 1
+            }
+        }
+        if j >= cs.len() { return Err(LexError(line: line, col: col, message: "string is not closed")) }
+        return Ok((Text(s), j + 1 - i))
+    }
+    let pair = slice(cs, i, i + 2)
+    if two_char_ops().any(|o| o == pair) { return Ok((Op(pair), 2)) }
+    let one = slice(cs, i, i + 1)
+    if one_char_ops().any(|o| o == one) { return Ok((Op(one), 1)) }
+    Err(LexError(line: line, col: col, message: f"unexpected character {c}"))
+}
+
+fn lex(text: str) -> List<Token> ! LexError {
+    let cs: List<char> = text.chars().collect()
+    mut out = List<Token>()
+    mut i = 0
+    mut line = 1
+    mut col = 1
+    while i < cs.len() {
+        let c = cs[i]
+        if c == '\n' {
+            i += 1
+            line += 1
+            col = 1
+        } else if c.is_whitespace() {
+            i += 1
+            col += 1
+        } else if c == '/' && i + 1 < cs.len() && cs[i + 1] == '/' {
+            while i < cs.len() && cs[i] != '\n' {
+                i += 1
+                col += 1
+            }
+        } else {
+            let (kind, len) = scan(cs, i, line, col)?
+            out.push(Token(kind: kind, line: line, col: col))
+            i += len
+            col += len
+        }
+    }
+    out.push(Token(kind: End, line: line, col: col))
+    out
+}
+
+fn show(k: Kind) -> String {
+    match k {
+        Name(s) => f"name {s}",
+        Number(v) => f"number {v}",
+        Text(s) => f"text {s}",
+        Op(s) => f"op {s}",
+        End => f"end",
+    }
+}
+
+fn main() {
+    let good = "let rate = 3.25 * (count+1) // tax\nprint(\"a\\tb\")\nx -> y >= 2"
+    match lex(good) {
+        Ok(tokens) => {
+            for t in tokens { print(f"{t.line}:{t.col} {show(t.kind)}") }
+        }
+        Err(e) => print(f"{e.line}:{e.col} {e.message}"),
+    }
+    for bad in ["print(\"oops)", "a\n  @", "x = \"tab\\q\"", "n = 1.5"] {
+        match lex(bad) {
+            Ok(tokens) => print(f"ok, {tokens.len()} tokens"),
+            Err(e) => print(f"error at line {e.line}, column {e.col}: {e.message}"),
+        }
+    }
+}

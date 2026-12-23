@@ -1,0 +1,43 @@
+; cycles of three and four integers, i32 and i64, and a copy that leaves a cycle
+; out: 22
+; out: 33
+; out: 11
+; out: 7
+; out: 8
+; out: 5
+; out: 6
+; expect: 11
+func @main() -> (i64) {
+b0:
+  %40 = const.i32 5
+  %41 = const.i32 6
+  %42 = const.i32 7
+  %43 = const.i32 8
+  jmp b1
+b1:
+  %1 = phi.i64 [b0 11] [b1 %2]
+  %2 = phi.i64 [b0 22] [b1 %3]
+  %3 = phi.i64 [b0 33] [b1 %1]
+  %4 = phi.i32 [b0 %40] [b1 %7]
+  %5 = phi.i32 [b0 %41] [b1 %4]
+  %6 = phi.i32 [b0 %42] [b1 %5]
+  %7 = phi.i32 [b0 %43] [b1 %6]
+  %8 = phi.i64 [b0 0] [b1 %1]
+  %9 = phi.i64 [b0 0] [b1 %10]
+  %10 = add.i64 %9, 1
+  %11 = icmp.lt.i64 %10, 11
+  br %11, b1, b2
+b2:
+  callx @rt_test_print(%1)
+  callx @rt_test_print(%2)
+  callx @rt_test_print(%3)
+  %12 = sext.i64 %4
+  callx @rt_test_print(%12)
+  %13 = sext.i64 %5
+  callx @rt_test_print(%13)
+  %14 = sext.i64 %6
+  callx @rt_test_print(%14)
+  %15 = sext.i64 %7
+  callx @rt_test_print(%15)
+  ret %8
+}

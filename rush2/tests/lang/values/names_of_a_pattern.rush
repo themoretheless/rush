@@ -1,0 +1,14 @@
+//! spec: 1.2, 3.1 the names of a pattern are values
+//! expect:
+//! | [1] t Box2(items: [1, 2], tag: "u")
+struct Box2 { items: List<int>, tag: str }
+fn main() {
+    mut b = Box2(items: [1], tag: "t")
+    match b {
+        Box2(items, tag) => {
+            b.items.push(2)
+            b.tag = "u"
+            print(f"{items} {tag} {b}")
+        }
+    }
+}

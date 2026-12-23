@@ -1,0 +1,11 @@
+//! spec: 6.1 changes of elements always happen in the order of the loop
+//! expect:
+//! | 0.0
+fn main() {
+    let big = 1e16
+    mut xs = [1.0; 64]
+    xs[0] = big
+    mut c = [0.0]
+    for x in xs { c[0] += x }
+    print(c[0] - big)
+}

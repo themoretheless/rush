@@ -1,0 +1,16 @@
+//! spec: 2.4, 9.1 Vec3 is known everywhere; Vec3 * f32, Vec3 * a constant and Vec3 * Vec3 stand beside each other
+//! expect:
+//! | Vec3(x: 2.0, y: 4.0, z: 6.0)
+//! | Vec3(x: 2.0, y: 4.0, z: 6.0)
+//! | Vec3(x: 1.0, y: 4.0, z: 9.0)
+//! | Vec3(x: 1.0, y: 3.0, z: 5.0)
+//! | 32.0
+fn main() {
+    let v = Vec3(1, 2, 3)
+    let n = "ab".len()
+    print(v * 2.0)
+    print(v * n)
+    print(v * v)
+    print(2 * v - Vec3(1, 1, 1))
+    print(v.dot(Vec3(4, 5, 6)))
+}

@@ -1,0 +1,17 @@
+//! spec: 6.1 product and *= of integers go from left to right
+//! expect:
+//! | 0
+//! | 0
+//! trap: multiplication at 14?
+fn main() {
+    let big = int.parse("9223372036854775807") ?? 0
+    print([0, big, 2].product())
+    mut p = 1
+    for x in [0, big, 2] { p *= x }
+    print(p)
+    mut q = 1
+    for x in [big, 2, 0] {
+        q *= x
+    }
+    print(q)
+}

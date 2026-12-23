@@ -1,0 +1,8 @@
+//! spec: 6.5 after the launch the task ends with the failing round that has the smallest number
+//! trap: index at 6: 40
+fn main() {
+    let xs = (0..40).map(|i| i).collect()
+    mut out = [0; 100]
+    par(gpu: always) for i in 0..100 { out[i] = xs[i] }
+    print(out.sum())
+}

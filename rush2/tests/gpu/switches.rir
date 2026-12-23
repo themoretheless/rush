@@ -1,0 +1,110 @@
+; Dense and thin switches, two numbers with the same place
+; kernel @switches$gpu 200 1 1
+; buf a i32 200 rand 62 -3 12
+; env 0 ptr a 0
+; env 8 i64 200
+; buf o i64 400 zero
+; env 16 ptr o 0
+; env 24 i64 400
+func @switches$gpu(i64, i64, i64, i64) -> () {
+b0:
+  %0 = param.i64 0
+  %1 = param.i64 1
+  %2 = param.i64 2
+  %3 = param.i64 3
+  %4 = const.i64 0
+  %5 = load.i64 %3[8]
+  chkidx %0, %5, site 1
+  %6 = load.i64 %3[0]
+  %7 = load.i32 %6[%0*4]
+  switch %7, b10 [0 b2] [1 b3] [2 b4] [3 b5] [4 b6] [5 b7] [6 b8] [7 b9]
+b1:
+  %41 = phi.i64 [b2 %11] [b3 %15] [b4 %19] [b5 %23] [b6 %27] [b7 %31] [b8 %35] [b9 %39] [b10 %40]
+  %42 = const.i64 2
+  %43 = mul.i64 %0, %42
+  %44 = load.i64 %3[24]
+  chkidx %43, %44, site 2
+  %45 = load.i64 %3[16]
+  store.i64 %41, %45[%43*8]
+  %46 = const.i64 7
+  %47 = mul.i64 %0, %46
+  switch %47, b16 [0 b12] [700 b13] [8589934592 b14] [-7 b15]
+b2:
+  %8 = const.i64 0
+  %9 = mul.i64 %7, %8
+  %10 = const.i64 1
+  %11 = add.i64 %9, %10
+  jmp b1
+b3:
+  %12 = const.i64 1
+  %13 = mul.i64 %7, %12
+  %14 = const.i64 1
+  %15 = add.i64 %13, %14
+  jmp b1
+b4:
+  %16 = const.i64 2
+  %17 = mul.i64 %7, %16
+  %18 = const.i64 1
+  %19 = add.i64 %17, %18
+  jmp b1
+b5:
+  %20 = const.i64 3
+  %21 = mul.i64 %7, %20
+  %22 = const.i64 1
+  %23 = add.i64 %21, %22
+  jmp b1
+b6:
+  %24 = const.i64 4
+  %25 = mul.i64 %7, %24
+  %26 = const.i64 1
+  %27 = add.i64 %25, %26
+  jmp b1
+b7:
+  %28 = const.i64 5
+  %29 = mul.i64 %7, %28
+  %30 = const.i64 1
+  %31 = add.i64 %29, %30
+  jmp b1
+b8:
+  %32 = const.i64 6
+  %33 = mul.i64 %7, %32
+  %34 = const.i64 1
+  %35 = add.i64 %33, %34
+  jmp b1
+b9:
+  %36 = const.i64 7
+  %37 = mul.i64 %7, %36
+  %38 = const.i64 1
+  %39 = add.i64 %37, %38
+  jmp b1
+b10:
+  %40 = neg.i64 %7
+  jmp b1
+b11:
+  %54 = phi.i64 [b12 %48] [b13 %49] [b14 %50] [b15 %51] [b16 %53]
+  %55 = const.i64 2
+  %56 = mul.i64 %0, %55
+  %57 = const.i64 1
+  %58 = add.i64 %56, %57
+  %59 = load.i64 %3[24]
+  chkidx %58, %59, site 3
+  %60 = load.i64 %3[16]
+  store.i64 %54, %60[%58*8]
+  ret
+b12:
+  %48 = const.i64 5
+  jmp b11
+b13:
+  %49 = const.i64 6
+  jmp b11
+b14:
+  %50 = const.i64 7
+  jmp b11
+b15:
+  %51 = const.i64 8
+  jmp b11
+b16:
+  %52 = const.i64 1
+  %53 = add.i64 %41, %52
+  jmp b11
+}

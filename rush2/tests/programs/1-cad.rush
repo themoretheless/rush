@@ -1,0 +1,26 @@
+/// A wall bracket: plate, boss with a bore, four screw holes.
+fn bracket(fillet: f32 = 3 * MM) -> Mesh ! Error {
+    let boss = sdf.cylinder(12 * MM, 20 * MM).translate(Vec3(0, 14, 0) * MM)
+    let bore = sdf.cylinder(6 * MM, 60 * MM)
+    let hole = sdf.cylinder(2.2 * MM, 20 * MM)
+    mut part = sdf.box(Vec3(80, 8, 40) * MM, round: 1 * MM).union(boss, fillet: fillet).subtract(bore)
+    for x in [-32, 32] {
+        for z in [-12, 12] { part = part.subtract(hole.translate(Vec3(x, 0, z) * MM)) }
+    }
+    part.to_mesh(cell: 0.5 * MM)
+}
+
+fn main() ! Error {
+    let part = bracket()?
+    fs.write_bytes("bracket.stl", stl.encode(part))?
+    let s = Scene.from_mesh(part, Material(color: Color.hex("#8899aa"), metallic: 1, roughness: 0.35))
+    fs.write_bytes("bracket.glb", glb.encode(s))?
+    fs.write_bytes("bracket.png", png.encode(inspect.sheet(s)))?
+    for f in inspect.check(s) { print(f"{f.node}: {f.text}; {f.fix}") }
+}
+
+test "one closed part of the right size" {
+    let part = bracket()?
+    assert part.is_watertight() && part.components().len() == 1
+    assert (part.bounds().size() - Vec3(80, 28, 40) * MM).length() < 0.01 * MM
+}

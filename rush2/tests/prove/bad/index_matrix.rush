@@ -1,0 +1,8 @@
+//! Rows and columns exchanged
+fn f(m: [int], w: int, h: int) -> int
+    requires w > 0 && h > 0 && w <= 1000 && h <= 1000 && m.len() == w * h
+{
+    mut s = 0
+    for y in 0..h { for x in 0..w { s = s +% m[x * w + y] } }    //~ kept index
+    s
+}

@@ -1,0 +1,33 @@
+; An address that points into the environment in some rounds and into memory in others: then the whole environment has to
+; lie in the memory of the card
+; kernel @env_or_memory$gpu 64 1 1
+; buf a i32 8 seq 100 1
+; buf o i32 64 zero
+; env 0 ptr a 0
+; env 8 ptr o 0
+; env 16 i32 7
+; env 20 i32 -3
+; env 24 i32 11
+; env 28 i32 2147483647
+; env 32 i32 5
+; env 36 i32 6
+; env 40 i32 -9
+; env 44 i32 1
+func @env_or_memory$gpu(i64, i64, i64, i64) -> () {
+b0:
+  %0 = param.i64 0
+  %3 = param.i64 3
+  %4 = load.i64 %3[0]
+  %5 = load.i64 %3[8]
+  %6 = const.i64 7
+  %7 = and.i64 %0, %6
+  %8 = const.i64 16
+  %9 = add.i64 %3, %8
+  %10 = and.i64 %0, %8
+  %11 = const.i64 0
+  %12 = icmp.eq.i64 %10, %11
+  %13 = select.i64 %12, %4, %9
+  %14 = load.i32.i32 %13[%7*4]
+  store.i32 %14, %5[%0*4]
+  ret
+}

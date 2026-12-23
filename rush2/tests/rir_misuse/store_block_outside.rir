@@ -1,0 +1,7 @@
+; misuse: writing 4 bytes at offset 21 of a block with 24 bytes
+func @main() -> (i64) {
+b0:
+  %1 = callx.i64 @rt_test_alloc(24)
+  store.i32 1, %1[21]
+  ret 0
+}

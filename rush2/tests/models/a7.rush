@@ -1,0 +1,54 @@
+struct Row { name: str, category: str, price: f64 }
+
+struct Average { category: str, avg_price: f64, count: int }
+
+fn column(header: [str], wanted: str) -> int ! Error {
+    for (i, h) in header.enumerate() {
+        if h == wanted { return Ok(i) }
+    }
+    Err(Error(f"no column {wanted}"))
+}
+
+fn parse(text: str) -> List<Row> ! Error {
+    let lines = text.lines()
+    let header = lines[0].split(",").map(|h| h.trim()).collect()
+    let name_at = column(header, "name")?
+    let cat_at = column(header, "category")?
+    let price_at = column(header, "price")?
+    mut rows = List<Row>()
+    for line in lines.skip(1).filter(|l| l.trim() != "") {
+        let cells = line.split(",")
+        rows.push(Row(
+            name: cells[name_at].trim(),
+            category: cells[cat_at].trim(),
+            price: f64.parse(cells[price_at].trim())?,
+        ))
+    }
+    rows
+}
+
+fn averages(rows: [Row]) -> List<Average> {
+    mut totals = Map<str, f64>()
+    mut counts = Map<str, int>()
+    for r in rows {
+        totals.entry(r.category, 0.0) += r.price
+        counts.entry(r.category, 0) += 1
+    }
+    mut out = List<Average>()
+    for (cat, total) in totals {
+        let n = counts[cat]
+        out.push(Average(category: cat, avg_price: total / f64(n), count: n))
+    }
+    out.sort_by_key(|a| a.category)
+    out
+}
+
+fn main() ! Error {
+    let text = "name,category,price\nTea,drink,2.5\nCake,dessert,4.0\nCoffee,drink,3.0\nPie,dessert,5.5\n"
+    let rows = parse(text)?
+    let avgs = averages(rows)
+    fs.write_text("averages.json", json.write(avgs)?)?
+    for a in avgs {
+        print(f"{a.category:<10} {a.avg_price:>6.2} {a.count:>3}")
+    }
+}

@@ -1,0 +1,7 @@
+//! spec: 6.4 a list that becomes the shape of a type with constants is compared with them
+//! trap: other at 1: 
+fn make<T, s>(xs: [T], d: List<int>) -> Tensor<T, s> { Tensor<T, s>.from(xs, d) }
+fn main() {
+    let t: Tensor<int, [_, 2]> = make([1, 2, 3], [1, 3])
+    print(t.shape)
+}

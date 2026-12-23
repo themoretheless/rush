@@ -1,0 +1,15 @@
+//! spec: 1.4 x.append(y), popleft(), shift() on a Deque -> push_back(y), pop_front()
+//! expect:
+//! | Some(1)
+//! | Some(2)
+//! fixed: 11:     q.push_back(1)
+//! fixed: 12:     q.push_back(2)
+//! fixed: 13:     print(q.pop_front())
+//! fixed: 14:     print(q.pop_front())
+fn main() {
+    mut q = Deque<int>()
+    q.append(1)
+    q.append(2)
+    print(q.popleft())
+    print(q.shift())
+}

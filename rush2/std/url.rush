@@ -1,0 +1,232 @@
+//! Addresses of the web: `scheme://host:port/path?query#fragment` (RFC 3986).
+//!
+//! One text has one meaning here. What programs are known to read in different ways is an error: a user name in front of the host,
+//! a backslash, blanks and control characters, a host of numbers that is no full IP address, letters outside ASCII in the host.
+
+/// `host` is in small letters, an IPv6 address stands in brackets. `port` is the usual one of the scheme when the text has none, and 0
+/// when there is no usual one. `path` begins with `/` and keeps its `%2F`; `query` is decoded. Printing gives the address back:
+/// ```let u = Url.parse("HTTP://Example.org:8080/a%20b?q=x+y&n=1#top")?; u.host == "example.org" && u.query[0].1 == "x y" && f"{u}" == "http://example.org:8080/a%20b?q=x%20y&n=1#top"```
+pub struct Url { pub scheme: str, pub host: str, pub port: int, pub path: str, pub query: List<(String, String)>, pub fragment: str }
+
+const PLAIN: u8 = 1                                               // stands for itself everywhere
+const IN_PATH: u8 = 2                                             // in a path too
+const IN_FRAGMENT: u8 = 4
+const CLASSES: [u8; 256] = make_classes()
+
+fn make_classes() -> [u8; 256] {
+    mut out: [u8; 256] = [0; 256]
+    for b in "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-._~".bytes() { out[b] = PLAIN | IN_PATH | IN_FRAGMENT }
+    for b in "/:@!$&'()*+,;=".bytes() { out[b] = IN_PATH | IN_FRAGMENT }
+    out['?'] = IN_FRAGMENT
+    out
+}
+
+impl Url {
+    /// An address with a scheme and a host. The error says what is wrong and at which byte: ```Url.parse("https://a.org")?.port == 443 && Url.parse("https://me@a.org").is_err()```
+    pub fn parse(text: str) -> Url ! Error notrap {
+        // A mistake in here is an error of kind Trap, not the end of the task
+        attempt { address(text)? }
+    }
+}
+
+fn address(text: str) -> Url ! Error {
+    for (i, b) in text.bytes().enumerate() {
+        if b <= 0x20 || b == 0x7f { return Err(wrong("a blank or a control character", i)) }
+        if b == '\\' { return Err(wrong("a backslash", i)) }
+    }
+    let Some((scheme, rest)) = text.split_once("://") else { return Err(Error("url: no `scheme://` at the start", Format)) }
+    if !is_scheme(scheme) { return Err(wrong("no name of a scheme", 0)) }
+    let scheme = scheme.to_lowercase()
+    let start = scheme.len() + 3
+    let (rest, fragment) = rest.split_once("#") ?? (rest, "")
+    let (rest, query) = rest.split_once("?") ?? (rest, "")
+    let slash = rest.find("/") ?? rest.len()
+    let (place, path) = (rest[..slash], rest[slash..])
+    if place.contains("@") { return Err(wrong("a user name in front of the host", start)) }
+    let (host, port) = split_port(place)
+    if !is_host(host) { return Err(wrong("no valid host", start)) }
+    let port = match port {
+        None => usual_port(scheme)
+        Some(p) => read_port(p) ?? return Err(wrong("the port is no number from 1 to 65535", start + host.len() + 1))
+    }
+    let at = start + place.len()
+    for (part, from) in [(path, at), (query, at + path.len() + 1), (fragment, text.len() - fragment.len())] {
+        if let Some(i) = broken_escape(part) { return Err(wrong("a % without two digits", from + i)) }
+    }
+    mut pairs: List<(String, String)> = []
+    for part in query.split("&") {
+        if part.is_empty() { continue }
+        let plain: str = part.replace("+", " ")
+        let (k, v) = plain.split_once("=") ?? (plain, "")
+        pairs.push((unescaped(k)?, unescaped(v)?))
+    }
+    mut (clean_path, clean_fragment) = ("", "")
+    write_clean(if path.is_empty() { "/" } else { path }, IN_PATH, mut clean_path)
+    write_clean(fragment, IN_FRAGMENT, mut clean_fragment)
+    Url(scheme, host.to_lowercase(), port, clean_path, pairs, clean_fragment)
+}
+
+/// What does not belong into the path or the fragment is written with %, so no value can end its part early
+impl Show for Url {
+    fn show(self, mut w: String) {
+        w += f"{self.scheme}://{self.host}"
+        if self.port != usual_port(self.scheme) { w += f":{self.port}" }
+        if !self.path.starts_with("/") { w += '/' }
+        write_clean(self.path, IN_PATH, mut w)
+        for (i, (k, v)) in self.query.enumerate() {
+            w += if i == 0 { '?' } else { '&' }
+            write_escaped(k, mut w)
+            w += '='
+            write_escaped(v, mut w)
+        }
+        if !self.fragment.is_empty() { w += '#'; write_clean(self.fragment, IN_FRAGMENT, mut w) }
+    }
+}
+
+/// Everything but the letters and digits of ASCII and `-._~` becomes % and two digits, so the text fits into any part of an address: ```url.percent_encode("a b/ü") == "a%20b%2F%C3%BC"```
+@alias("url_encode", "quote", "encode_component") pub fn percent_encode(text: str) -> String notrap {
+    mut out = ""
+    write_escaped(text, mut out)
+    out
+}
+
+/// The way back; a `+` stays a `+`. The text may hold any character then, the one with the number 0 too. A % without two digits, and bytes that are no UTF-8, are an error: ```url.percent_decode("a%20b%2f")? == "a b/" && url.percent_decode("100%").is_err()```
+@alias("url_decode", "unquote", "decode_component") pub fn percent_decode(text: str) -> String ! Error notrap { attempt { unescaped(text)? } }
+
+fn unescaped(text: str) -> String ! Error {
+    if let Some(i) = broken_escape(text) { return Err(wrong("a % without two digits", i)) }
+    let b = text.bytes()
+    mut out = List<u8>.with_capacity(b.len())
+    mut i = 0
+    while i < b.len() {
+        if b[i] == '%' && i + 2 < b.len() {
+            out.push(u8((b[i + 1].to_digit(radix: 16) ?? 0) * 16 + (b[i + 2].to_digit(radix: 16) ?? 0)))
+            i += 3
+        } else {
+            out.push(b[i])
+            i += 1
+        }
+    }
+    match str.from_utf8(out) { Ok(s) => Ok(s), Err(_) => Err(Error("url: the bytes behind the % are no text in UTF-8", Format)) }
+}
+
+fn wrong(what: str, at: int) -> Error { Error(f"url: {what} at {at}", Format) }
+
+fn write_escaped(text: str, mut w: String) notrap { write_where(text, PLAIN, false, mut w) }
+/// The same for a part that is encoded already: its % stay
+fn write_clean(text: str, class: u8, mut w: String) notrap { write_where(text, class, true, mut w) }
+
+const LARGE = b"0123456789ABCDEF"
+
+/// Runs of what stays go over in one piece
+fn write_where(text: str, class: u8, keep: bool, mut w: String) notrap {
+    let b = text.bytes()
+    mut from = 0                                                  // everything before it is written
+    for i in 0..b.len() {
+        let c = b[i]
+        if CLASSES[c] & class != 0 || c == '%' && keep && escape_at(b, i) { continue }
+        w += text.slice(from, i)
+        w += '%'
+        w += char(LARGE[c >> 4])
+        w += char(LARGE[c & 15])
+        from = i + 1
+    }
+    w += text.slice(from)
+}
+
+fn escape_at(b: [u8], i: int) -> bool noalloc notrap { 0 <= i < b.len() - 2 && b[i + 1].to_digit(radix: 16).is_some() && b[i + 2].to_digit(radix: 16).is_some() }
+fn broken_escape(text: str) -> int? {
+    let b = text.bytes()
+    for (i, c) in b.enumerate() { if c == '%' && !escape_at(b, i) { return Some(i) } }
+    None
+}
+
+fn usual_port(scheme: str) -> int noalloc { match scheme { "http" | "ws" => 80, "https" | "wss" => 443, _ => 0 } }
+
+fn is_scheme(s: str) -> bool noalloc {
+    !s.is_empty() && s.byte_at(0).is_alphabetic() && s.bytes().all(|b| b.is_alphanumeric() || b == '+' || b == '-' || b == '.')
+}
+
+/// The colon in front of a port is the one behind the bracket of an IPv6 address
+fn split_port(place: str) -> (str, str?) {
+    let end = if place.starts_with("[") { place.find("]") ?? place.len() } else { 0 }
+    match place[end..].find(":") { Some(i) => (place[..end + i], Some(place[end + i + 1..])), None => (place, None) }
+}
+
+fn read_port(t: str) -> int? {
+    if t.is_empty() || t.len() > 5 || !t.bytes().all(|b| b.is_digit()) { return None }
+    let n = int.parse(t).ok()?
+    if 1 <= n <= 65535 { Some(n) } else { None }
+}
+
+fn is_host(h: str) -> bool {
+    if h.starts_with("[") { return h.ends_with("]") && is_ipv6(h[1..h.len() - 1]) }
+    let name = h.strip_suffix(".") ?? h                            // a full name may end with a point
+    if name.is_empty() || h.len() > 254 { return false }
+    mut last = ""
+    for label in name.split(".") {
+        if label.is_empty() || label.len() > 63 || !label.bytes().all(|b| b.is_alphanumeric() || b == '-' || b == '_') { return false }
+        last = label
+    }
+    // Systems read 127.1, 0x7f.1 and 2130706433 as addresses, each in its own way
+    if last.byte_at(0).is_digit() && (last.bytes().all(|b| b.is_digit()) || last.starts_with("0x") || last.starts_with("0X")) { is_ipv4(h) } else { true }
+}
+
+fn is_ipv4(h: str) -> bool {
+    mut n = 0
+    for part in h.split(".") {
+        if part.is_empty() || part.len() > 3 || !part.bytes().all(|b| b.is_digit()) || part.len() > 1 && part.starts_with("0") { return false }
+        if (int.parse(part).ok() ?? 256) > 255 { return false }
+        n += 1
+    }
+    n == 4
+}
+
+/// Eight groups of up to four digits; `::` stands once for one or more groups of zeros; the last two may be an IPv4 address
+fn is_ipv6(h: str) -> bool {
+    let (left, right) = h.split_once("::") ?? (h, "")
+    let short = left.len() != h.len()
+    let (Some(a), Some(b)) = (groups(left, !short), groups(right, true)) else { return false }
+    if short { a + b <= 7 } else { a == 8 }
+}
+
+fn groups(part: str, at_end: bool) -> int? {
+    if part.is_empty() { return Some(0) }
+    mut (n, open) = (0, true)
+    for g in part.split(":") {
+        if !open { return None }                                  // something behind an IPv4 address
+        if g.contains(".") {
+            if !at_end || !is_ipv4(g) { return None }
+            open = false
+            n += 2
+        } else {
+            if g.is_empty() || g.len() > 4 || !g.bytes().all(|b| b.to_digit(radix: 16).is_some()) { return None }
+            n += 1
+        }
+    }
+    Some(n)
+}
+
+test "parts of an address" {
+    let u = Url.parse("wss://[2001:DB8::1]:8443/a/b;c?x=1&&y&z=%26+%2B=#/f?g")?
+    assert u.scheme == "wss" && u.host == "[2001:db8::1]" && u.port == 8443 && u.path == "/a/b;c" && u.fragment == "/f?g"
+    assert u.query.map(|(k, v)| f"{k}:{v}").collect().join("|") == "x:1|y:|z:& +="
+    assert f"{u}" == "wss://[2001:db8::1]:8443/a/b;c?x=1&y=&z=%26%20%2B%3D#/f?g"
+    assert Url.parse("http://a.org?+a")?.query[0].0 == " a"
+    assert f"{Url.parse("http://a.org:80")?}" == "http://a.org/" && f"{Url.parse("http://a.org/ü|x")?}" == "http://a.org/%C3%BC%7Cx"
+}
+
+test "values cannot leave their part" {
+    let u = Url("http", "a.org", 80, "x\r\ny?#", [("a&b", "c d=#")], "é f")
+    assert f"{u}" == "http://a.org/x%0D%0Ay%3F%23?a%26b=c%20d%3D%23#%C3%A9%20f"
+}
+
+test "addresses that somebody could read in another way" {
+    for t in ["", "a.org", "//a.org/", "http:/a.org", "http://", "http:///x", "http://me@a.org/", "http://a.org:80@b.org/", "http://a.org\\@b.org/", "http://a.org/ x", "http://a.org/\r\nHost: b",
+              "http://a.org:0/", "http://a.org:65536/", "http://a.org:/", "http://a.org:+80/", "http://127.1/", "http://0x7f.0.0.1/", "http://2130706433/", "http://010.0.0.1/", "http://1.2.3.256/",
+              "http://1.2.3.4./", "http://a..b/", "http://ａ.org/", "http://a%2eorg/", "http://[::1/", "http://[1:2:3:4:5:6:7]/", "http://[1::2::3]/", "http://[::1]x/", "http://[::1.2.3]/", "http://a.org/%", "http://a.org/?a=%2", "http://a.org/?a=%ff",
+              "1http://a.org/", "ht tp://a.org/"] {
+        assert Url.parse(t).is_err(), t
+    }
+    for t in ["http://127.0.0.1/", "http://a-b.c_d.org./", "http://[::]/", "http://[::ffff:1.2.3.4]/", "http://[1:2:3:4:5:6:7:8]/", "x+y://a/", "http://3com.org/", "http://1.org/"] { assert f"{Url.parse(t)?}" == t, t }
+}

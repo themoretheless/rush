@@ -1,0 +1,16 @@
+//! spec: 2.6 let and const without a type give the number a name: every use is the number again, an f32 beside an f32 and an f64 beside an f64
+//! expect:
+//! | 0.10000000149011612
+//! | 0.1
+//! | 0.10000000149011612
+//! | 0.1
+const STEP = 0.1
+fn a(x: f32) { print(f64(x)) }
+fn b(x: f64) { print(x) }
+fn main() {
+    let dt = 0.1
+    a(dt)
+    b(dt)
+    a(STEP)
+    b(STEP)
+}

@@ -1,0 +1,14 @@
+//! spec: 2.3, 9.3 the shortest text of a float reads back as the same number
+//! expect:
+//! | 0
+fn main() {
+    mut x = 0.1
+    mut wrong = 0
+    for i in 0..200 {
+        x = x * 1.37 + 0.001
+        let y = f64.parse(f"{x}") ?? -1.0
+        if x != y { wrong += 1 }
+        if x > 1000.0 { x = x / 4096.0 }
+    }
+    print(wrong)
+}

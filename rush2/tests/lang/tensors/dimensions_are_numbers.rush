@@ -1,0 +1,9 @@
+//! spec: 2.4, 6.4 a dimension parameter is a number in the body
+//! expect:
+//! | 23
+//! | 41
+fn code<n, d>(t: Tensor<f32, [n, d]>) -> int { n * 10 + d }
+fn main() {
+    print(code(Tensor<f32, [2, 3]>.zeros([2, 3])))
+    print(code(Tensor<f32, [4, 1]>.zeros([4, 1])))
+}

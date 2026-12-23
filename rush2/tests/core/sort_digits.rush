@@ -1,0 +1,62 @@
+// sort of numbers of every type and size around the limits of the network, the pivot and the digits: the result rises and holds
+// the same elements. Sums and xor of a simple mix of the elements tell whether one was lost or doubled.
+fn mix(x: u64) -> u64 { (x ^ (x >> 31)) *% 0x9E3779B97F4A7C15 }
+
+fn check<T: Num>(name: str, xs: [T], bits: fn(T) -> u64) -> int {
+    mut ys = List<T>.from(xs)
+    ys.sort()
+    mut (a, b) = (u64(0), u64(0))
+    for x in xs { a = a +% mix(bits(x)) }
+    for y in ys { b = b +% mix(bits(y)) }
+    mut bad = int(a != b)
+    // NaN stands last; -0.0 and 0.0 are equal here
+    for i in 1..ys.len() { if ys[i] < ys[i - 1] || ys[i - 1] != ys[i - 1] && ys[i] == ys[i] { bad += 1 } }
+    if bad > 0 { print(f"{name} {xs.len()}: {bad} BAD") }
+    1
+}
+
+fn main() {
+    mut state: u64 = 9
+    mut done = 0
+    for n in [0, 1, 2, 33, 1499, 1500, 1501, 1600, 4096] {
+        for kind in 0..12 {
+            mut a = List<int>()
+            mut b = List<u64>()
+            mut c = List<i32>()
+            mut d = List<f64>()
+            mut e = List<f32>()
+            mut g = List<i16>()
+            for i in 0..n {
+                state = state +% 0x9E3779B97F4A7C15
+                let r = mix(state)
+                let x: u64 = match kind {
+                    0 => r
+                    1 => r % 3
+                    2 => r >> 40
+                    3 => u64(i)
+                    4 => u64(n - i)
+                    5 => if r % 50 == 0 { r } else { u64(i) }
+                    6 => if r % 2 == 0 { 0 } else { u64.MAX }
+                    7 => r << 56
+                    8 => u64.from_bits(int(r % 11) - 5)
+                    9 => if i % 2 == 0 { u64.from_bits(int.MIN) +% (r >> 50) } else { u64.from_bits(int.MAX) -% (r >> 50) }
+                    10 => u64.from_bits((f64(int(r % 2001) - 1000) / 250.0) * (f64(int(r >> 53)) / 2048.0))
+                    _ => u64(i % 64)
+                }
+                a.push(int.from_bits(x))
+                b.push(x)
+                c.push(i32.wrapping(x))
+                d.push(f64.from_bits(x))
+                e.push(f32.from_bits(u32.wrapping(x)))
+                g.push(i16.wrapping(x))
+            }
+            done += check("int", a, |x| u64.from_bits(x))
+            done += check("u64", b, |x| x)
+            done += check("i32", c, |x| u64(u32.from_bits(x)))
+            done += check("f64", d, |x| u64.from_bits(x))
+            done += check("f32", e, |x| u64(u32.from_bits(x)))
+            done += check("i16", g, |x| u64(u16.from_bits(x)))
+        }
+    }
+    print(f"{done} runs sorted")
+}

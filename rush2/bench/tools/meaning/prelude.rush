@@ -1,0 +1,21 @@
+// The part of the geometry library (spec/10-3d.md) that the suite uses.
+
+struct Vec3 { x: f32, y: f32, z: f32 }
+
+impl Add for Vec3 { fn add(self, o: Vec3) -> Vec3 { Vec3(self.x + o.x, self.y + o.y, self.z + o.z) } }
+impl Mul<f32> for Vec3 { fn mul(self, k: f32) -> Vec3 { Vec3(self.x * k, self.y * k, self.z * k) } }
+
+impl Vec3 {
+    fn dot(self, o: Vec3) -> f32 { self.x * o.x + self.y * o.y + self.z * o.z }
+    fn length(self) -> f32 { self.dot(self).sqrt() }
+    fn normalize(self) -> Vec3 {
+        let l = self.length()
+        if l < 1e-30 { Vec3(0, 0, 0) } else { self * (1.0 / l) }
+    }
+}
+
+struct Affine3 { x: Vec3, y: Vec3, z: Vec3, t: Vec3 }
+
+impl Affine3 {
+    fn transform_point(self, p: Vec3) -> Vec3 { self.x * p.x + self.y * p.y + self.z * p.z + self.t }
+}

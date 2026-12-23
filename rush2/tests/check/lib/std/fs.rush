@@ -1,0 +1,33 @@
+//! Module fs of the library, written by tests/check/mklib.py from spec/api
+pub struct Entry { pub path: str, pub name: str, pub size: int, pub is_dir: bool, pub modified: Instant }
+pub struct File { hidden: int = 0 }
+@alias("read_to_string") pub fn read_text(path: str) -> String ! Error uses fs.read(path) { panic("") }
+@alias("read") pub fn read_bytes(path: str) -> List<u8> ! Error uses fs.read(path) { panic("") }
+@alias("map", "memory_map") pub fn mmap(path: str) -> [u8] ! Error uses fs.read(path) { panic("") }
+@alias("write") pub fn write_text(path: str, text: str) ! Error uses fs.write(path) { panic("") }
+@alias("write") pub fn write_bytes(path: str, data: [u8], executable: bool = false) ! Error uses fs.write(path) { panic("") }
+@alias("append") pub fn append_text(path: str, text: str) ! Error uses fs.write(path) { panic("") }
+@alias("append") pub fn append_bytes(path: str, data: [u8]) ! Error uses fs.write(path) { panic("") }
+@alias("list", "list_dir", "listdir", "readdir") pub fn read_dir(path: str = ".") -> List<Entry> ! Error uses fs.read(path) { panic("") }
+@alias("walk_dir", "rglob") pub fn walk(path: str = ".", skip: [str] = [".git"]) -> List<Entry> ! Error uses fs.read(path) { panic("") }
+@alias("path_exists") pub fn exists(path: str) -> bool uses fs.read(path) { panic("") }
+@alias("info", "stat") pub fn metadata(path: str) -> Entry ! Error uses fs.read(path) { panic("") }
+pub fn copy(from: str, to: str) ! Error uses fs.read(from), fs.write(to) { panic("") }
+@alias("move") pub fn rename(from: str, to: str) ! Error uses fs.read(from), fs.write(to) { panic("") }
+@alias("remove_file", "unlink", "delete", "rm") pub fn remove(path: str, all: bool = false) ! Error uses fs.write(path) { panic("") }
+@alias("make_dir", "mkdir", "create_dir_all", "makedirs") pub fn create_dir(path: str) ! Error uses fs.write(path) { panic("") }
+@alias("temp", "tempdir", "mkdtemp") pub fn temp_dir() -> String ! Error uses fs.write { panic("") }
+pub fn open(path: str) -> File ! Error uses fs.read(path) { panic("") }
+@alias("create_file") pub fn create(path: str) -> File ! Error uses fs.write(path) { panic("") }
+impl File {
+    pub fn read(mut self, mut into: [u8]) -> int ! Error { panic("") }
+    @alias("write_all") pub fn write_bytes(mut self, data: [u8]) { }
+    pub fn seek(mut self, at: int) ! Error { panic("") }
+    pub fn len(self) -> int { panic("") }
+    pub fn close(self) ! Error { panic("") }
+}
+impl Writer for File {
+    fn write(mut self, s: str) { }
+    fn writeln(mut self, s: str = "") { }
+    fn write_spaces(mut self, n: int) { }
+}

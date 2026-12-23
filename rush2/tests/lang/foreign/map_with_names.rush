@@ -1,0 +1,12 @@
+//! spec: 1.4 {a: 1} when no a is visible, dict(a=1) -> {"a": 1}
+//! expect:
+//! | {"a": 1, "b": 2}
+//! | {"x": 5}
+//! fixed: 8:         let m = {"a": 1, "b": 2}
+//! fixed: 9:         let d = {"x": 5}
+fn main() {
+    let m = {a: 1, b: 2}
+    let d = dict(x=5)
+    print(m)
+    print(d)
+}

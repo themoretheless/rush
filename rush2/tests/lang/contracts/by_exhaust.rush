@@ -1,0 +1,9 @@
+//! spec: 4.5 by exhaust runs all cases while compiling
+//! expect:
+//! | done
+fn main() {
+    assert forall a: u8, b: u8: (a & b) +% ((a ^ b) >> 1) == (a + b) / 2 by exhaust
+    assert forall c: bool, d: bool: !(c && d) == (!c || !d) by exhaust
+    assert forall x: i8: x * x >= 0 by exhaust
+    print("done")
+}

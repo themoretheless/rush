@@ -1,0 +1,176 @@
+; vsmaxv in 16b 8h 4s
+; out: 15
+; out: 127
+; out: 127
+; out: 127
+; out: 103
+; out: -1
+; out: 8
+; out: 0
+; out: 3854
+; out: 32767
+; out: 32767
+; out: 32767
+; out: 17767
+; out: -1
+; out: 1800
+; out: 0
+; out: 252579084
+; out: 2147450880
+; out: 2147483647
+; out: 2147483647
+; out: 19088743
+; out: -1
+; out: 84281096
+; out: 0
+; expect: 24
+data @v0f0e0d0c0b0a09080706050403020100 align 16 x"000102030405060708090a0b0c0d0e0f"
+data @vff80017f7f8000ff8001fffe7fff8000 align 16 x"0080ff7ffeff0180ff00807f7f0180ff"
+data @v7fffffff80000000ffffffff00000001 align 16 x"01000000ffffffff00000080ffffff7f"
+data @v80000000000000007fffffffffffffff align 16 x"ffffffffffffff7f0000000000000080"
+data @vdeadbeef0123456789abcdeff00dcafe align 16 x"feca0df0efcdab8967452301efbeadde"
+data @vffffffffffffffffffffffffffffffff align 16 x"ffffffffffffffffffffffffffffffff"
+data @v0102030405060708f1f2f3f4f5f6f7f8 align 16 x"f8f7f6f5f4f3f2f10807060504030201"
+data @v00000000000000000000000000000000 align 16 x"00000000000000000000000000000000"
+func @f_16b(v) -> (i32) noinline {
+b0:
+  %0 = param.v 0
+  %9 = vsmaxv.i32.16b %0
+  ret %9
+}
+func @f_8h(v) -> (i32) noinline {
+b0:
+  %0 = param.v 0
+  %9 = vsmaxv.i32.8h %0
+  ret %9
+}
+func @f_4s(v) -> (i32) noinline {
+b0:
+  %0 = param.v 0
+  %9 = vsmaxv.i32.4s %0
+  ret %9
+}
+func @main() -> (i64) {
+b0:
+  %1 = addr.i64 @v0f0e0d0c0b0a09080706050403020100
+  %2 = load.v %1[0]
+  %3 = call.i32 @f_16b(%2)
+  %4 = sext.i64 %3
+  callx @rt_test_print(%4)
+  %5 = addr.i64 @vff80017f7f8000ff8001fffe7fff8000
+  %6 = load.v %5[0]
+  %7 = call.i32 @f_16b(%6)
+  %8 = sext.i64 %7
+  callx @rt_test_print(%8)
+  %9 = addr.i64 @v7fffffff80000000ffffffff00000001
+  %10 = load.v %9[0]
+  %11 = call.i32 @f_16b(%10)
+  %12 = sext.i64 %11
+  callx @rt_test_print(%12)
+  %13 = addr.i64 @v80000000000000007fffffffffffffff
+  %14 = load.v %13[0]
+  %15 = call.i32 @f_16b(%14)
+  %16 = sext.i64 %15
+  callx @rt_test_print(%16)
+  %17 = addr.i64 @vdeadbeef0123456789abcdeff00dcafe
+  %18 = load.v %17[0]
+  %19 = call.i32 @f_16b(%18)
+  %20 = sext.i64 %19
+  callx @rt_test_print(%20)
+  %21 = addr.i64 @vffffffffffffffffffffffffffffffff
+  %22 = load.v %21[0]
+  %23 = call.i32 @f_16b(%22)
+  %24 = sext.i64 %23
+  callx @rt_test_print(%24)
+  %25 = addr.i64 @v0102030405060708f1f2f3f4f5f6f7f8
+  %26 = load.v %25[0]
+  %27 = call.i32 @f_16b(%26)
+  %28 = sext.i64 %27
+  callx @rt_test_print(%28)
+  %29 = addr.i64 @v00000000000000000000000000000000
+  %30 = load.v %29[0]
+  %31 = call.i32 @f_16b(%30)
+  %32 = sext.i64 %31
+  callx @rt_test_print(%32)
+  %33 = addr.i64 @v0f0e0d0c0b0a09080706050403020100
+  %34 = load.v %33[0]
+  %35 = call.i32 @f_8h(%34)
+  %36 = sext.i64 %35
+  callx @rt_test_print(%36)
+  %37 = addr.i64 @vff80017f7f8000ff8001fffe7fff8000
+  %38 = load.v %37[0]
+  %39 = call.i32 @f_8h(%38)
+  %40 = sext.i64 %39
+  callx @rt_test_print(%40)
+  %41 = addr.i64 @v7fffffff80000000ffffffff00000001
+  %42 = load.v %41[0]
+  %43 = call.i32 @f_8h(%42)
+  %44 = sext.i64 %43
+  callx @rt_test_print(%44)
+  %45 = addr.i64 @v80000000000000007fffffffffffffff
+  %46 = load.v %45[0]
+  %47 = call.i32 @f_8h(%46)
+  %48 = sext.i64 %47
+  callx @rt_test_print(%48)
+  %49 = addr.i64 @vdeadbeef0123456789abcdeff00dcafe
+  %50 = load.v %49[0]
+  %51 = call.i32 @f_8h(%50)
+  %52 = sext.i64 %51
+  callx @rt_test_print(%52)
+  %53 = addr.i64 @vffffffffffffffffffffffffffffffff
+  %54 = load.v %53[0]
+  %55 = call.i32 @f_8h(%54)
+  %56 = sext.i64 %55
+  callx @rt_test_print(%56)
+  %57 = addr.i64 @v0102030405060708f1f2f3f4f5f6f7f8
+  %58 = load.v %57[0]
+  %59 = call.i32 @f_8h(%58)
+  %60 = sext.i64 %59
+  callx @rt_test_print(%60)
+  %61 = addr.i64 @v00000000000000000000000000000000
+  %62 = load.v %61[0]
+  %63 = call.i32 @f_8h(%62)
+  %64 = sext.i64 %63
+  callx @rt_test_print(%64)
+  %65 = addr.i64 @v0f0e0d0c0b0a09080706050403020100
+  %66 = load.v %65[0]
+  %67 = call.i32 @f_4s(%66)
+  %68 = sext.i64 %67
+  callx @rt_test_print(%68)
+  %69 = addr.i64 @vff80017f7f8000ff8001fffe7fff8000
+  %70 = load.v %69[0]
+  %71 = call.i32 @f_4s(%70)
+  %72 = sext.i64 %71
+  callx @rt_test_print(%72)
+  %73 = addr.i64 @v7fffffff80000000ffffffff00000001
+  %74 = load.v %73[0]
+  %75 = call.i32 @f_4s(%74)
+  %76 = sext.i64 %75
+  callx @rt_test_print(%76)
+  %77 = addr.i64 @v80000000000000007fffffffffffffff
+  %78 = load.v %77[0]
+  %79 = call.i32 @f_4s(%78)
+  %80 = sext.i64 %79
+  callx @rt_test_print(%80)
+  %81 = addr.i64 @vdeadbeef0123456789abcdeff00dcafe
+  %82 = load.v %81[0]
+  %83 = call.i32 @f_4s(%82)
+  %84 = sext.i64 %83
+  callx @rt_test_print(%84)
+  %85 = addr.i64 @vffffffffffffffffffffffffffffffff
+  %86 = load.v %85[0]
+  %87 = call.i32 @f_4s(%86)
+  %88 = sext.i64 %87
+  callx @rt_test_print(%88)
+  %89 = addr.i64 @v0102030405060708f1f2f3f4f5f6f7f8
+  %90 = load.v %89[0]
+  %91 = call.i32 @f_4s(%90)
+  %92 = sext.i64 %91
+  callx @rt_test_print(%92)
+  %93 = addr.i64 @v00000000000000000000000000000000
+  %94 = load.v %93[0]
+  %95 = call.i32 @f_4s(%94)
+  %96 = sext.i64 %95
+  callx @rt_test_print(%96)
+  ret 24
+}

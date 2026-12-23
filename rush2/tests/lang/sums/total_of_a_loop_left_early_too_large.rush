@@ -1,0 +1,12 @@
+//! spec: 6.1 integers: the total has to fit when the loop ends, on whatever way
+//! expect:
+//! trap: addition at 9?
+fn main() {
+    let big = int.parse("9223372036854775807") ?? 0
+    mut a = 0
+    for x in [big, 1, 7, -1] {
+        if x == 7 { break }
+        a += x
+    }
+    print("not reached")
+}

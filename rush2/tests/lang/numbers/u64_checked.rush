@@ -1,0 +1,13 @@
+//! spec: 2.1 rule 1: u64 with u64 stays u64, checked
+//! expect:
+//! | 18446744073709551614
+//! | 9223372036854775808
+//! trap: subtraction at 12
+fn main() {
+    let top: u64 = 18446744073709551615
+    let one: u64 = 1
+    print(top - one)
+    print((top - one) / 2 + one)
+    let zero = u64.parse("0") ?? 1
+    print(zero - one)
+}

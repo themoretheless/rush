@@ -1,0 +1,13 @@
+//! -t
+struct Item { at: int }
+struct Shelf { items: List<Item> }
+impl Index<int, Item> for Shelf { fn index(self, key: int) -> Item { self.items[key] } }
+impl IndexMut<int, Item> for Shelf { fn index_mut(mut self, key: int) -> mut Item { self.items[key] } }
+fn main() {
+    let xs = [1.0, 2.0]
+    print(xs.sum() - 1.0)
+    let t: Tensor<f32, [2, 2]> = Tensor.from([[1, 2], [3, 4]])
+    print(t[1, 0])
+    mut s = Shelf([Item(1)])
+    s[0].at = 2
+}

@@ -1,0 +1,22 @@
+//! spec: 1.3 x ?? y is the value or y; x? the value, or None or the error is returned
+//! expect:
+//! | Some(102)
+//! | None
+//! | 0
+//! | 42
+//! | -1
+fn second(xs: [int]) -> int? {
+    let x = xs.get(1)?
+    x + 100
+}
+fn number(s: str) -> int ! Error {
+    let n = int.parse(s)?
+    n * 2
+}
+fn main() {
+    print(second([1, 2]))
+    print(second([1]))
+    print(second([1]) ?? 0)
+    print(number("21") ?? -1)
+    print(number("x") ?? -1)
+}

@@ -1,0 +1,8 @@
+fn copy(xs: [int], mut out: [int])
+    requires xs.len() == out.len()
+    ensures forall i in 0..xs.len(): out[i] == xs[i]    //~ open ensures
+{
+    for i in 0..xs.len()
+        invariant forall k in 0..i: out[k] == xs[k]    //~ open invariant
+    { out[xs.len() - 1 - i] = xs[i] }
+}

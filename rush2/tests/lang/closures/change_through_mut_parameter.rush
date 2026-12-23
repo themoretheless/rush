@@ -1,0 +1,9 @@
+//! spec: 1.2 a closure may take mut parameters
+//! expect:
+//! | [1, 4, 9]
+fn each(mut xs: List<int>, f: fn(mut int)) { for x in mut xs { f(mut x) } }
+fn main() {
+    mut xs = [1, 2, 3]
+    each(mut xs, |mut x| x = x * x)
+    print(xs)
+}

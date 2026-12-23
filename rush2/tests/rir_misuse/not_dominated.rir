@@ -1,0 +1,10 @@
+; misuse: an operand does not dominate its use
+func @main() -> (i64) {
+b0:
+  br 1, b1, b2
+b1:
+  %1 = add.i64 1, 2
+  jmp b2
+b2:
+  ret %1
+}

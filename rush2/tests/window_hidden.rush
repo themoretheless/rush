@@ -1,0 +1,16 @@
+// Module window without a screen; tests/window.sh sets RUSH_WINDOW=hidden
+fn main() ! Error {
+    mut win = window.open("Test", 320, 200)?
+    let first = win.next_frame() ?? return Err("closed")
+    assert first.width == 320 && first.height == 200 && first.down.is_empty() && first.pressed.is_empty() && first.text == ""
+    assert first.dt > 0.016 && first.dt < 0.017
+    mut time = 0.0
+    for i in 0..5 {
+        let input = win.next_frame() ?? return Err("closed")
+        time += input.dt
+        win.present(Image.new(100 + 200 * i, 80 * (i + 1), Rgba8(255, u8(i), 0)))
+    }
+    assert time > 0.001
+    assert !first.down.contains(Key.Letter('w')) && !first.down.contains(Left)
+    print("window")
+}

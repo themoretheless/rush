@@ -1,0 +1,35 @@
+// Dense f32 matrix times vector, one dot product a row, the core of a transformer layer.
+// Values 0 to 7 keep every sum exact in f32.
+// args: seed n reps
+
+/// Upper 31 bits of a 64-bit linear congruential generator, the same in every implementation.
+struct Rng(u64)
+
+impl Rng {
+    fn next(mut self) -> int {
+        self.0 = self.0 *% 6364136223846793005 +% 1442695040888963407
+        int(self.0 >> 33)
+    }
+}
+
+fn product<m, n>(w: Tensor<f32, [m, n]>, x: Tensor<f32, [n]>) -> Tensor<f32, [m]> {
+    let y[i] = sum[j](w[i, j] * x[j])
+    y
+}
+
+fn main() ! Error {
+    let args = env.args()
+    let seed = u64.parse(args[0])?
+    let n = int.parse(args[1])?
+    let reps = int.parse(args[2])?
+    mut rng = Rng(seed)
+    let w = Tensor.from((0..n * n).map(|_| f32(rng.next() & 7)).collect(), [n, n])
+    mut x = Tensor.from((0..n).map(|_| f32(rng.next() & 7)).collect(), [n])
+    mut h = 0
+    for r in 0..reps {
+        let y = product(w, x)
+        h = y.flatten().step_by(17).fold(h, |h, v| h *% 31 +% int(v))
+        x[r % n] = h & 7
+    }
+    print(h)
+}

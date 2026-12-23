@@ -1,0 +1,15 @@
+//! An impl that wants more than its trait says
+trait Pick { fn pick(self, i: int) -> int
+    requires 0 <= i < 10 }
+struct A { xs: List<int> }
+impl Pick for A { fn pick(self, i: int) -> int
+    requires 0 <= i < self.xs.len()    //~ kept word
+    { self.xs[i] } }
+struct B { }
+impl Pick for B { fn pick(self, i: int) -> int
+    requires i >= 0 && i < 100
+    { i } }
+struct C { }
+impl Pick for C { fn pick(self, i: int) -> int
+    requires i > 20    //~ refuted word
+    { i } }

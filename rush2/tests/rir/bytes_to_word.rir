@@ -1,0 +1,60 @@
+; four bytes from a table are written next to each other; the table is only read
+; out: -8180762063183313354
+; expect: 0
+func @f(i64, i64, i64) -> () noinline {
+b0:
+  %0 = param.i64 0
+  %1 = param.i64 1
+  %2 = param.i64 2
+  jmp b1
+b1:
+  %3 = phi.i64 [b0 0] [b1 %20]
+  %4 = mul.i64 %3, 7
+  %5 = and.i64 %4, 15
+  %6 = load.u8 %0[%5*1+0] ro
+  %7 = and.i64 %6, 15
+  %8 = load.u8 %0[%7*1+0] ro
+  store.u8 %8, %1[%3*4+0]
+  %9 = load.u8 %0[%7*1+1] ro
+  %10 = add.i64 %9, 250
+  store.u8 %10, %1[%3*4+1]
+  %11 = load.u8 %0[%7*1+2] ro
+  store.u8 %11, %1[%3*4+2]
+  %12 = load.u8 %0[%7*1+3] ro
+  %13 = mul.i64 %12, 77
+  store.u8 %13, %1[%3*4+3]
+  %20 = add.i64 %3, 1
+  %21 = icmp.lt.i64 %20, %2
+  br %21, b1, b2
+b2:
+  ret
+}
+func @main() -> (i64) {
+b0:
+  %0 = slot.i64 256 align 8
+  jmp b1
+b1:
+  %1 = phi.i64 [b0 0] [b1 %4]
+  %2 = mul.i64 %1, 6364136223846793005
+  %3 = shr.i64 %2, 33
+  store.i64 %3, %0[%1*8+0]
+  %4 = add.i64 %1, 1
+  %5 = icmp.lt.i64 %4, 32
+  br %5, b1, b2
+b2:
+  %6 = add.i64 %0, 128
+  call @f(%0, %6, 20)
+  jmp b3
+b3:
+  %7 = phi.i64 [b2 0] [b3 %10]
+  %8 = phi.i64 [b2 0] [b3 %9]
+  %11 = load.i64 %0[%7*8+0]
+  %12 = mul.i64 %8, 31
+  %9 = xor.i64 %12, %11
+  %10 = add.i64 %7, 1
+  %13 = icmp.lt.i64 %10, 32
+  br %13, b3, b4
+b4:
+  callx @rt_test_print(%9)
+  ret 0
+}

@@ -1,0 +1,29 @@
+//! spec: 4.2 invariant at for i in a..b speaks about the round that comes next: it holds for i = a and behind the loop for i = max(a, b)
+//! expect:
+//! | 10
+//! | 2
+//! | 2
+fn main() {
+    let n = int.parse("5") ?? 0
+    mut s = 0
+    for i in 0..n
+        invariant s == i * (i - 1) / 2
+    {
+        s += i
+    }
+    print(s)
+    mut t = 0
+    for i in 3..n
+        invariant t == i - 3
+        invariant i <= n
+    {
+        t += 1
+    }
+    print(t)
+    for i in n..2                               // no round: behind it i = max(n, 2)
+        invariant i == n
+    {
+        t += 100
+    }
+    print(t)
+}

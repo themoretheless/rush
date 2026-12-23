@@ -1,0 +1,157 @@
+//! PLY: meshes from scanners and simulations, as text or as numbers in either order of bytes. What the header names besides positions,
+//! normals, uvs and faces is passed over. The format has no unit, numbers count as metres.
+use geo.Mesh
+
+/// The mesh in a PLY file; without faces it is a cloud of points: ```ply.decode(ply.encode(geo.cube(1)))?.volume() == 1```
+@alias("read", "parse", "load") pub fn decode(data: [u8]) -> Mesh ! Error {
+    let (elements, order, start) = header(data)?
+    mut m = Mesh([], [])
+    mut at = start
+    mut row = List<f64>()
+    mut face = List<int>()
+    for e in elements {
+        let smallest = if order == Text { 2 * e.parts.len() } else { e.parts.iter().map(|p| size_of(if p.list { p.count } else { p.kind })).sum() }
+        // The last number of a text needs no blank behind it. A row without parts takes no room, and there is nothing to read in it
+        if e.parts.is_empty() { continue }
+        if e.count > (data.len() - at + 1) / smallest { return Err(Error(f"this PLY file promises {e.count} times {e.name}, and only {data.len() - at} bytes are left", Format)) }
+        if e.name == "vertex" {
+            let find = |names: [str]| names.iter().map(|n| e.parts.iter().position(|p| !p.list && p.name == n) ?? -1).max() ?? -1
+            let (x, y, z) = (find(["x"]), find(["y"]), find(["z"]))
+            if x < 0 || y < 0 || z < 0 { return Err(Error("the vertices of this PLY file have no x, y and z", Format)) }
+            let (nx, ny, nz) = (find(["nx"]), find(["ny"]), find(["nz"]))
+            let (u, v) = (find(["u", "s", "texture_u"]), find(["v", "t", "texture_v"]))
+            for i in 0..e.count {
+                read_row(data, mut at, order, e, mut row, mut face)?
+                let p = Vec3(f32(row[x]), f32(row[y]), f32(row[z]))
+                if !p.is_finite() { return Err(Error(f"position {i} of this PLY file is not finite", Format)) }
+                m.positions.push(p)
+                if nx >= 0 && ny >= 0 && nz >= 0 { m.normals.push(Vec3(f32(row[nx]), f32(row[ny]), f32(row[nz]))) }
+                if u >= 0 && v >= 0 { m.uvs.push(Vec2(f32(row[u]), f32(1 - row[v]))) }
+            }
+        } else if e.name == "face" {
+            for i in 0..e.count {
+                read_row(data, mut at, order, e, mut row, mut face)?
+                if face.len() < 3 { return Err(Error(f"face {i} of this PLY file has {face.len()} corners", Format)) }
+                mut corners = List<[int; 3]>()
+                for n in face {
+                    if n < 0 || n >= m.positions.len() { return Err(Error(f"face {i} of this PLY file names position {n}, there are {m.positions.len()} before it", Format)) }
+                    corners.push([n, 0, 0])
+                }
+                for [a, b, c] in obj.cut(m.positions, corners) { m.triangles.push([face[a], face[b], face[c]]) }
+            }
+        } else {
+            for _ in 0..e.count { read_row(data, mut at, order, e, mut row, mut face)? }
+        }
+    }
+    Ok(m)
+}
+
+/// The mesh as a binary PLY file: ```ply.encode(geo.cube(1)).starts_with(b"ply\nformat binary_little_endian 1.0\n")```
+@alias("write") pub fn encode(m: Mesh) -> List<u8> {
+    let (normals, uvs) = (m.normals.len() > 0, m.uvs.len() > 0)
+    mut out = List<u8>()
+    let extra = f"{if normals { "property float nx\nproperty float ny\nproperty float nz\n" } else { "" }}{if uvs { "property float u\nproperty float v\n" } else { "" }}"
+    out.extend(f"ply\nformat binary_little_endian 1.0\nelement vertex {m.positions.len()}\nproperty float x\nproperty float y\nproperty float z\n{extra}element face {m.triangles.len()}\nproperty list uchar uint vertex_indices\nend_header\n".bytes())
+    for i in 0..m.positions.len() {
+        stl.push(mut out, m.positions[i])
+        if normals { stl.push(mut out, m.normals[i]) }
+        if uvs { for x in [m.uvs[i].x, 1 - m.uvs[i].y] { out.extend(u32.from_bits(x).to_le_bytes()) } }
+    }
+    for t in m.triangles {
+        out.push(3)
+        for v in t { out.extend(v.to_le_bytes()) }
+    }
+    out
+}
+
+enum Order { Text, Little, Big }
+enum Number { I8, U8, I16, U16, I32, U32, F32, F64 }
+/// A part of a row; for a list `count` is the type of its length
+struct Column { name: str, kind: Number, list: bool = false, count: Number = U8 }
+struct Element { name: str, count: int, parts: List<Column> }
+
+/// Elements, order of the bytes, and where the rows begin
+fn header(data: [u8]) -> (List<Element>, Order, int) ! Error {
+    if data.len() < 4 || data[..3] != b"ply" || data[3] > 32 { return Err(Error("this is no PLY file: it does not begin with ply", Format)) }
+    mut elements = List<Element>()
+    mut order: Order? = None
+    mut at = 0
+    mut line = 0
+    while true {
+        let from = at
+        while at < data.len() && data[at] != 10 { at += 1 }
+        if at == data.len() { return Err(Error("the header of this PLY file has no end", Format)) }
+        let text = str.from_utf8_lossy(data[from..at]).trim()
+        at += 1
+        line += 1
+        let words = text.split_whitespace().collect()
+        let wrong = Error(f"line {line} of the header of this PLY file is not understood: {text}", Format)
+        if words.is_empty() || line == 1 || words[0] == "comment" || words[0] == "obj_info" { continue }
+        if words[0] == "end_header" { return match order { Some(o) => Ok((elements, o, at)), None => Err(Error("the header of this PLY file names no format", Format)) } }
+        match (words[0], words.len()) {
+            ("format", 3) => order = Some(match words[1] { "ascii" => Text, "binary_little_endian" => Little, "binary_big_endian" => Big, _ => return Err(wrong) })
+            ("element", 3) => {
+                let n = int.parse(words[2]).map_err(|_| wrong)?
+                if n < 0 { return Err(wrong) }
+                elements.push(Element(words[1].to_string(), n, []))
+            }
+            ("property", 3) => {
+                if elements.is_empty() { return Err(wrong) }
+                elements[^1].parts.push(Column(words[2].to_string(), number_of(words[1]).ok_or(wrong)?))
+            }
+            ("property", 5) => {
+                if elements.is_empty() || words[1] != "list" { return Err(wrong) }
+                let count = number_of(words[2]).ok_or(wrong)?
+                if count == F32 || count == F64 { return Err(wrong) }
+                elements[^1].parts.push(Column(words[4].to_string(), number_of(words[3]).ok_or(wrong)?, true, count))
+            }
+            _ => return Err(wrong)
+        }
+    }
+    Err(Error("the header of this PLY file has no end", Format))
+}
+fn number_of(name: str) -> Number? {
+    match name {
+        "char" | "int8" => Some(I8), "uchar" | "uint8" => Some(U8), "short" | "int16" => Some(I16), "ushort" | "uint16" => Some(U16)
+        "int" | "int32" => Some(I32), "uint" | "uint32" => Some(U32), "float" | "float32" => Some(F32), "double" | "float64" => Some(F64), _ => None
+    }
+}
+fn size_of(k: Number) -> int { match k { I8 | U8 => 1, I16 | U16 => 2, I32 | U32 | F32 => 4, F64 => 8 } }
+
+/// One row: a number for every part, 0 for a list; the list of corners goes to `face`
+fn read_row(data: [u8], mut at: int, order: Order, e: Element, mut row: List<f64>, mut face: List<int>) -> () ! Error {
+    row.clear()
+    face.clear()
+    for p in e.parts {
+        if !p.list { row.push(value(data, mut at, order, p.kind)?); continue }
+        row.push(0)
+        let n = value(data, mut at, order, p.count)?
+        if !(n >= 0 && n <= f64(data.len() - at)) { return Err(Error(f"a list of {n} numbers in this PLY file is longer than the rest of it", Format)) }
+        let corners = p.name == "vertex_indices" || p.name == "vertex_index"
+        for _ in 0..int(n) {
+            let x = value(data, mut at, order, p.kind)?
+            if corners {
+                if !(x.abs() < 1e15) || x != x.floor() { return Err(Error(f"a face of this PLY file names position {x}", Format)) }
+                face.push(int(x))
+            }
+        }
+    }
+    Ok(())
+}
+fn value(data: [u8], mut at: int, order: Order, kind: Number) -> f64 ! Error {
+    if order == Text { return stl.next_number(data, mut at) }
+    let n = size_of(kind)
+    if data.len() - at < n { return Err(Error("this PLY file ends too early", Format)) }
+    mut b = [u8(0); 8]
+    for i in 0..n { b[if order == Little { i } else { n - 1 - i }] = data[at + i] }
+    at += n
+    let x = u64.from_le_bytes(b)
+    Ok(match kind {
+        U8 | U16 | U32 => f64(x)
+        I8 => f64(i8.from_bits(b[0]))
+        I16 => f64(i16.from_le_bytes([b[0], b[1]]))
+        I32 => f64(i32.from_le_bytes([b[0], b[1], b[2], b[3]]))
+        F32 => f64(f32.from_bits(u32.from_le_bytes([b[0], b[1], b[2], b[3]])))
+        F64 => f64.from_bits(x)
+    })
+}

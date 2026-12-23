@@ -1,0 +1,118 @@
+; nested loops that are left early from the inner one to different places, with values on every way out
+; out: 128
+; out: 0
+; out: 5
+; out: 514
+; out: 12
+; out: 12
+; out: 996
+; out: 12
+; out: 12
+; out: 504
+; out: 12
+; out: 12
+; out: 305
+; out: 12
+; out: 12
+; out: 309
+; out: 7
+; out: 8
+; expect: 0
+func @f(i64, i64) -> (i64, i64, i64) noinline {
+b0:
+  %0 = param.i64 0
+  %1 = param.i64 1
+  jmp b1
+b1:
+  %2 = phi.i64 [b0 0] [b11 %20] [b12 %25]
+  %3 = phi.i64 [b0 -1] [b11 %5] [b12 %5]
+  %4 = phi.i64 [b0 -1] [b11 %9] [b12 %9]
+  %5 = add.i64 %3, 1
+  %6 = icmp.ge.i64 %5, 12
+  br %6, b13, b2
+b2:
+  jmp b3
+b3:
+  %7 = phi.i64 [b2 %2] [b4 %7] [b9 %19]
+  %8 = phi.i64 [b2 %5] [b4 %9] [b9 %9]
+  %9 = add.i64 %8, 1
+  %10 = icmp.ge.i64 %9, 12
+  br %10, b10, b4
+b4:
+  %11 = mul.i64 %5, %5
+  %12 = mul.i64 %9, %9
+  %13 = add.i64 %11, %12
+  %14 = icmp.lt.i64 %13, %0
+  br %14, b3, b5
+b5:
+  %15 = icmp.eq.i64 %13, %1
+  br %15, b6, b7
+b6:
+  %16 = add.i64 %7, 100
+  ret %16, %5, %9
+b7:
+  %17 = icmp.gt.i64 %13, %1
+  br %17, b8, b9
+b8:
+  %18 = add.i64 %7, 1
+  jmp b10
+b9:
+  %19 = xor.i64 %7, %13
+  jmp b3
+b10:
+  %20 = phi.i64 [b3 %7] [b8 %18]
+  %21 = icmp.gt.i64 %20, 5000
+  br %21, b13, b11
+b11:
+  %22 = and.i64 %5, 1
+  %23 = icmp.eq.i64 %22, 0
+  br %23, b1, b12
+b12:
+  %24 = mul.i64 %9, 7
+  %25 = add.i64 %20, %24
+  jmp b1
+b13:
+  %26 = phi.i64 [b1 %2] [b10 %20]
+  %27 = phi.i64 [b1 %4] [b10 %9]
+  ret %26, %5, %27
+}
+func @main() -> (i64) {
+b0:
+  %0 = call.i64 @f(0, 25)
+  %1 = proj.i64 %0, 1
+  %2 = proj.i64 %0, 2
+  callx @rt_test_print(%0)
+  callx @rt_test_print(%1)
+  callx @rt_test_print(%2)
+  %3 = call.i64 @f(30, 169)
+  %4 = proj.i64 %3, 1
+  %5 = proj.i64 %3, 2
+  callx @rt_test_print(%3)
+  callx @rt_test_print(%4)
+  callx @rt_test_print(%5)
+  %6 = call.i64 @f(50, 1000)
+  %7 = proj.i64 %6, 1
+  %8 = proj.i64 %6, 2
+  callx @rt_test_print(%6)
+  callx @rt_test_print(%7)
+  callx @rt_test_print(%8)
+  %9 = call.i64 @f(300, 1)
+  %10 = proj.i64 %9, 1
+  %11 = proj.i64 %9, 2
+  callx @rt_test_print(%9)
+  callx @rt_test_print(%10)
+  callx @rt_test_print(%11)
+  %12 = call.i64 @f(0, 0)
+  %13 = proj.i64 %12, 1
+  %14 = proj.i64 %12, 2
+  callx @rt_test_print(%12)
+  callx @rt_test_print(%13)
+  callx @rt_test_print(%14)
+  %15 = call.i64 @f(8, 113)
+  %16 = proj.i64 %15, 1
+  %17 = proj.i64 %15, 2
+  callx @rt_test_print(%15)
+  callx @rt_test_print(%16)
+  callx @rt_test_print(%17)
+  ret 0
+}

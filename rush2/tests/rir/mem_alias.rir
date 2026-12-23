@@ -1,0 +1,60 @@
+; two addresses that are the same or overlap, seen only by the callee: a load must not move across the store
+; out: 1001100
+; out: 7100007
+; out: 429496736607000
+; expect: 35
+func @f(i64, i64) -> (i64) noinline {
+b0:
+  %0 = param.i64 0
+  %1 = param.i64 1
+  %2 = load.i64 %0[0]
+  store.i64 100, %1[0]
+  %3 = load.i64 %0[0]
+  store.i64 7, %0[0]
+  %4 = load.i64 %1[0]
+  %5 = mul.i64 %2, 1000000
+  %6 = mul.i64 %3, 1000
+  %7 = add.i64 %5, %6
+  %8 = add.i64 %7, %4
+  ret %8
+}
+func @sum(i64, i64, i64) -> (i64) noinline {
+b0:
+  %0 = param.i64 0
+  %1 = param.i64 1
+  %2 = param.i64 2
+  jmp b1
+b1:
+  %3 = phi.i64 [b0 0] [b1 %6]
+  %4 = load.i64 %1[0]
+  %5 = load.i64 %0[%3*8]
+  %7 = add.i64 %4, %5
+  store.i64 %7, %1[0]
+  %6 = add.i64 %3, 1
+  %8 = icmp.lt.i64 %6, %2
+  br %8, b1, b2
+b2:
+  %9 = load.i64 %1[0]
+  ret %9
+}
+func @main() -> (i64) {
+b0:
+  %0 = slot.i64 48 align 8
+  store.i64 1, %0[0]
+  store.i64 2, %0[8]
+  store.i64 3, %0[16]
+  store.i64 4, %0[24]
+  store.i64 5, %0[32]
+  store.i64 6, %0[40]
+  %1 = add.i64 %0, 8
+  %2 = call.i64 @f(%0, %1)
+  callx @rt_test_print(%2)
+  %3 = call.i64 @f(%0, %0)
+  callx @rt_test_print(%3)
+  %4 = add.i64 %0, 4
+  %5 = call.i64 @f(%0, %4)
+  callx @rt_test_print(%5)
+  %6 = add.i64 %0, 16
+  %7 = call.i64 @sum(%0, %6, 6)
+  ret %7
+}

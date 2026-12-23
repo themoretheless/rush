@@ -1,0 +1,68 @@
+struct Node<K, V> { key: K, value: V, prev: int, next: int }
+
+struct Lru<K, V> {
+    capacity: int,
+    index: Map<K, int>,
+    nodes: List<Node<K, V>>,
+    head: int = -1,
+    tail: int = -1,
+}
+
+impl<K, V> Lru<K, V> {
+    fn new(capacity: int) -> Lru<K, V> {
+        Lru(capacity: capacity, index: Map<K, int>(), nodes: List<Node<K, V>>())
+    }
+
+    fn unlink(mut self, i: int) {
+        let p = self.nodes[i].prev
+        let n = self.nodes[i].next
+        if p >= 0 { self.nodes[p].next = n } else { self.head = n }
+        if n >= 0 { self.nodes[n].prev = p } else { self.tail = p }
+    }
+
+    fn push_front(mut self, i: int) {
+        self.nodes[i].prev = -1
+        self.nodes[i].next = self.head
+        if self.head >= 0 { self.nodes[self.head].prev = i } else { self.tail = i }
+        self.head = i
+    }
+
+    fn get(mut self, key: K) -> V? {
+        let i = self.index.get(key)?
+        self.unlink(i)
+        self.push_front(i)
+        Some(self.nodes[i].value)
+    }
+
+    fn put(mut self, key: K, value: V) {
+        if let Some(i) = self.index.get(key) {
+            self.nodes[i].value = value
+            self.unlink(i)
+            self.push_front(i)
+            return
+        }
+        mut slot = self.nodes.len()
+        if slot < self.capacity {
+            self.nodes.push(Node(key: key, value: value, prev: -1, next: -1))
+        } else {
+            slot = self.tail
+            self.unlink(slot)
+            self.index.remove(self.nodes[slot].key)
+            self.nodes[slot] = Node(key: key, value: value, prev: -1, next: -1)
+        }
+        self.index.entry(key, slot) = slot
+        self.push_front(slot)
+    }
+}
+
+fn main() {
+    mut cache = Lru<str, int>.new(2)
+    cache.put("a", 1)
+    cache.put("b", 2)
+    assert cache.get("a") == Some(1), "a should be cached"
+    cache.put("c", 3)
+    assert cache.get("b") == None, "b should have been evicted"
+    assert cache.get("c") == Some(3), "c should be cached"
+    let a = cache.get("a") ?? -1
+    print(f"a is {a}")
+}

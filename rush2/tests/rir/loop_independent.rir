@@ -1,0 +1,70 @@
+; loops that keep the promise `independent`: values carried by phis, runs one after the other over the same bytes, slots of
+; functions that are called, objects made in a round, atomics, a loop in a loop, a round that is left early
+; out: 24240
+; expect: 282
+data @count align 8 rw zero 8
+
+func @square(i64) -> (i64) noinline {
+b0:
+  %0 = param.i64 0
+  %1 = slot.i64 16 align 8                        ; the same storage in every round, but another object
+  store.i64 %0, %1[0]
+  store.i64 %0, %1[8]
+  %2 = load.i64 %1[0]
+  %3 = load.i64 %1[8]
+  %4 = mul.i64 %2, %3
+  ret %4
+}
+
+func @main() -> (i64) {
+b0:
+  %0 = slot.i64 800 align 8
+  %1 = addr.i64 @count
+  jmp b1
+b1:                                               ; three passes, each pass writes everything again
+  %2 = phi.i64 [b0 0] [b7 %30]
+  %3 = phi.i64 [b0 0] [b7 %20]
+  jmp b2
+b2: independent                                   ; rows
+  %4 = phi.i64 [b1 0] [b6 %16]
+  %5 = phi.i64 [b1 %3] [b6 %15]
+  %6 = mul.i64 %4, 80
+  %7 = add.i64 %0, %6
+  jmp b3
+b3: independent                                   ; columns, some rows end early
+  %8 = phi.i64 [b2 0] [b4 %13]
+  %9 = phi.i64 [b2 %5] [b4 %12]
+  %10 = add.i64 %4, %8
+  %11 = call.i64 @square(%10)
+  store.i64 %11, %7[%8*8]
+  %17 = load.i64 %7[%8*8]
+  %12 = add.i64 %9, %17
+  %18 = aadd.i64 %1, 1
+  %19 = icmp.gt.i64 %10, 14
+  br %19, b5, b4
+b4:
+  %13 = add.i64 %8, 1
+  %14 = icmp.lt.i64 %13, 10
+  br %14, b3, b6
+b5:
+  jmp b6
+b6:
+  %15 = phi.i64 [b4 %12] [b5 %12]
+  %16 = add.i64 %4, 1
+  %21 = callx.i64 @rt_test_alloc(32)              ; a new object every round
+  mfill %21, %4, 32
+  %22 = load.u8 %21[31]
+  %23 = icmp.eq.i64 %22, %4
+  chk %23, site 1
+  %24 = icmp.lt.i64 %16, 10
+  br %24, b2, b7
+b7:
+  %20 = phi.i64 [b6 %15]
+  %30 = add.i64 %2, 1
+  %31 = icmp.lt.i64 %30, 3
+  br %31, b1, b8
+b8:
+  callx @rt_test_print(%20)
+  %32 = aload.i64 %1
+  ret %32
+}

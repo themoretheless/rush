@@ -1,0 +1,26 @@
+//! spec: 9.1 is_empty clear len contains: one name for one idea in every container
+//! expect:
+//! | true
+//! | 5
+//! | true
+//! | 0
+fn main() {
+    mut s = Set<int>()
+    mut d = Deque<int>()
+    mut m = SortedMap<int, int>()
+    mut h = MaxHeap<int>()
+    mut l = List<int>()
+    print(s.is_empty() && d.is_empty() && m.is_empty() && h.is_empty() && l.is_empty())
+    s.insert(1)
+    d.push_back(1)
+    m[1] = 1
+    h.push(1)
+    l.push(1)
+    print(s.len() + d.len() + m.len() + h.len() + l.len())
+    print(s.contains(1) && m.contains(1) && l.contains(1))
+    s.clear()
+    d.clear()
+    m.clear()
+    l.clear()
+    print(s.len() + d.len() + m.len() + l.len())
+}

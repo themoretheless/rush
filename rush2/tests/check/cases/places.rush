@@ -1,0 +1,11 @@
+//! -e
+const HOST = "api.x.com"
+fn main() ! {
+    let root = "sample"
+    fs.write_text(f"{root}/a.txt", "x")?
+    let r = http.get(f"https://{HOST}/notes")?
+    let n = 5
+    fs.write_text(f"{root}/{n}/{r.body.len()}.txt", "x")?
+}
+fn go(path: str) ! { fs.write_text(path, "x")? }
+fn all() ! { http.get("http://x.com/a")? }

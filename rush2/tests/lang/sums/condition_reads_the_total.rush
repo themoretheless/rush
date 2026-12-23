@@ -1,0 +1,14 @@
+//! spec: 6.1 the condition of a while is a use of the variable: no accumulator, every addition has to fit
+//! expect:
+//! trap: addition at 10
+fn main() {
+    let big = int.parse("9223372036854775807") ?? 0
+    let xs = [big, 1, -1]
+    mut a = 0
+    mut i = 0
+    while i < 3 && a != 5 {
+        a += xs[i]
+        i += 1
+    }
+    print(a)
+}

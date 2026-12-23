@@ -1,0 +1,30 @@
+//! spec: 5.2, 6.5 totals and the greatest with its place are those of the loop
+//! expect:
+//! | true
+//! | 1008
+fn main() {
+    mut total = 0
+    mut best = -1
+    mut at = -1
+    par(gpu: always) for i in 0..5000 {
+        let x = i * 37 % 1009
+        total += x
+        if x > best {
+            best = x
+            at = i
+        }
+    }
+    mut t = 0
+    mut b = -1
+    mut a = -1
+    for i in 0..5000 {
+        let x = i * 37 % 1009
+        t += x
+        if x > b {
+            b = x
+            a = i
+        }
+    }
+    print(total == t && best == b && at == a)
+    print(best)
+}

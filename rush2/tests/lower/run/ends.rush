@@ -1,0 +1,13 @@
+// Variables of patterns end with their branch: cells and lists in match, if let, while let and let else
+struct R { a: List<int>, m: Mutex<int> }
+fn next(k: int) -> R? { if k > 3 { return None }; Some(R([k, 5], Mutex(k))) }
+fn both(k: int) -> int { if let Some(x) = next(k) && let Some(y) = next(k + 1) { x.m.lock(|v| v) + y.a[0] } else { -1 } }
+fn arm(k: int) -> int { match next(k) { Some(x) => x.a[1] + x.m.lock(|v| v), None => 0 } }
+fn main() {
+    for i in 2..5 { print(arm(i)) }
+    mut k = 0
+    while let Some(x) = next(k) { print(x.m.lock(|v| v) + x.a.len()); k += 1 }
+    for i in 0..5 { print(both(i)) }
+    let Some(z) = next(2) else { return }
+    print(z.a.len())
+}

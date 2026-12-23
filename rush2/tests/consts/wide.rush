@@ -1,0 +1,54 @@
+// More fields than one word has bits; a general reader and writer for every type
+struct Wide { f0: int = 0, f1: int = 1, f2: int = 2, f3: int = 3, f4: int = 4, f5: int = 5, f6: int = 6, f7: int = 7, f8: int = 8, f9: int = 9, f10: int = 10, f11: int = 11, f12: int = 12, f13: int = 13, f14: int = 14, f15: int = 15, f16: int = 16, f17: int = 17, f18: int = 18, f19: int = 19, f20: int = 20, f21: int = 21, f22: int = 22, f23: int = 23, f24: int = 24, f25: int = 25, f26: int = 26, f27: int = 27, f28: int = 28, f29: int = 29, f30: int = 30, f31: int = 31, f32: int = 32, f33: int = 33, f34: int = 34, f35: int = 35, f36: int = 36, f37: int = 37, f38: int = 38, f39: int = 39, f40: int = 40, f41: int = 41, f42: int = 42, f43: int = 43, f44: int = 44, f45: int = 45, f46: int = 46, f47: int = 47, f48: int = 48, f49: int = 49, f50: int = 50, f51: int = 51, f52: int = 52, f53: int = 53, f54: int = 54, f55: int = 55, f56: int = 56, f57: int = 57, f58: int = 58, f59: int = 59, f60: int = 60, f61: int = 61, f62: int = 62, f63: int = 63, f64: int = 64, f65: int = 65, f66: int = 66, f67: int = 67, f68: int = 68, last: str }
+trait Dump { fn dump(self, mut o: List<int>) }
+trait Load { fn load(xs: List<int>, mut at: int) -> Self ! Error }
+impl Dump for int { fn dump(self, mut o: List<int>) { o.push(self) } }
+impl Dump for str { fn dump(self, mut o: List<int>) { o.push(self.len()) } }
+impl Load for int { fn load(xs: List<int>, mut at: int) -> int ! Error { if at >= xs.len() { return Err("at the end") }; at += 1; xs[at - 1] } }
+impl Load for str { fn load(xs: List<int>, mut at: int) -> str ! Error { at += 1; if xs[at - 1] == 3 { "abc" } else { "" } } }
+impl<T> Dump for List<T> { fn dump(self, mut o: List<int>) { o.push(self.len()); for x in self { x.dump(mut o) } } }
+impl<T> Load for List<T> {
+    fn load(xs: List<int>, mut at: int) -> List<T> ! Error { let n = int.load(xs, mut at)?; mut o = List<T>(); for _ in 0..n { o.push(T.load(xs, mut at)?) }; o }
+}
+impl<T> Dump for T {
+    fn dump(self, mut o: List<int>) {
+        if const T.is_enum { for v in variants_of<T>() { if v.is(self) { o.push(v.index); for f in v.fields { f.get(self).dump(mut o) } } } }
+        else { for f in fields_of<T>() { f.get(self).dump(mut o) } }
+    }
+}
+impl<T> Load for T {
+    fn load(xs: List<int>, mut at: int) -> T ! Error {
+        if const T.is_enum {
+            let tag = int.load(xs, mut at)?
+            for v in variants_of<T>() {
+                if v.index == tag { mut p = v.partial(); for f in v.fields { p.set(f, f.Type.load(xs, mut at)?) }; return p.finish() }
+            }
+            Err("no such variant")
+        } else {
+            mut p = Partial<T>()
+            for f in fields_of<T>() { p.set(f, f.Type.load(xs, mut at)?) }
+            p.finish()
+        }
+    }
+}
+enum Shape { Dot, Line(a: int, b: (int, str)), Many(all: List<Shape>) }
+struct Scene { id: int, shapes: List<Shape>, name: str }
+fn main() -> int {
+    mut p = Partial<Wide>()
+    for f in fields_of<Wide>() { if f.index == 68 { p.set(f, f.get(Wide(last: "x", f68: 6800))) } }
+    match p.finish() { Ok(_) => out(0), Err(e) => out(if e.text == "last is missing" { 1 } else { 0 }) }
+    for f in fields_of<Wide>() { if f.index == 69 { p.set(f, f.get(Wide(last: "xyz"))) } }
+    match p.finish() { Ok(w) => out(w.f68 + w.f67 + w.f0 + w.last.len()), Err(_) => out(0) }
+    let s = Scene(id: 9, shapes: [Shape.Dot, Shape.Many([Shape.Line(4, (5, "abc")), Shape.Dot]), Shape.Line(1, (2, "abc"))], name: "abc")
+    mut o = List<int>()
+    s.dump(mut o)
+    for x in o { out(x) }
+    mut at = 0
+    match Scene.load(o, mut at) { Ok(t) => { mut o2 = List<int>(); t.dump(mut o2); out(if o == o2 { 1 } else { 0 }) }, Err(e) => out(0 - e.text.len()) }
+    o.pop()
+    o.pop()
+    o.pop()
+    at = 0
+    match Scene.load(o, mut at) { Ok(_) => out(1), Err(e) => out(0 - e.text.len()) }
+    0
+}

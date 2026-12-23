@@ -1,0 +1,7 @@
+// The product that leaves 64 bits is found, although its turn was done without looking at it
+struct Pair(a: int, b: int)
+fn main() {
+    mut ps = (0..100).map(|i| Pair(i, i + 1)).collect()
+    ps[53].a = 1 << 62
+    print(ps.map(|p| p.a * p.b).sum())
+}

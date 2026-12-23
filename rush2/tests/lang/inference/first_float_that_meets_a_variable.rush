@@ -1,0 +1,17 @@
+//! spec: 2.6 mut best = 0.0 has the type of the first float that meets it: the argument of its own method, the other side of a comparison, what is added to it
+//! expect:
+//! | 0.7
+//! | 0.1
+//! | 0.19999999
+fn main() {
+    let xs: [f32; 3] = [0.1, 0.7, 0.2]
+    mut best = 0.0
+    for x in xs { best = best.max(x) }
+    print(best)
+    mut low = 1.0
+    for x in xs { if x < low { low = x } }
+    print(low)
+    mut last = 0.0
+    for x in xs { last += x - last }
+    print(last)
+}

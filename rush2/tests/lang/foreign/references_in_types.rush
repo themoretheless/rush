@@ -1,0 +1,11 @@
+//! spec: 1.4 &str, &[T], &T -> str, [T], T
+//! expect:
+//! | a 2 3
+//! fixed: 6: fn show(name: str, xs: [int], p: P) -> str {
+struct P { x: int }
+fn show(name: &str, xs: &[int], p: &P) -> str {
+    f"{name} {xs.len()} {p.x}"
+}
+fn main() {
+    print(show("a", [1, 2], P(x: 3)))
+}

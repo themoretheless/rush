@@ -1,0 +1,31 @@
+//! spec: 6.1 a loop that can be left early adds in the order of the rounds
+//! expect:
+//! | 0.0
+//! | 0.0
+//! | 62.0
+fn first_part(xs: [f64]) -> f64 {
+    mut s = 0.0
+    for x in xs {
+        if x < 0.0 { return s }
+        s += x
+    }
+    s
+}
+fn main() {
+    let big = 1e16
+    mut xs = [1.0; 64]
+    xs[0] = big
+    mut a = 0.0
+    for x in xs {
+        if x < 0.0 { break }
+        a += x
+    }
+    print(a - big)
+    print(first_part(xs) - big)
+    mut b = 0.0
+    for x in xs {
+        if x < 0.0 { continue }
+        b += x
+    }
+    print(b - big)
+}

@@ -1,0 +1,12 @@
+//! spec: 4.1 ? converts the error only when impl From<E1> for E2 exists or E2 is Error
+//! error: E03 at 10:5
+struct Low(int)
+struct High(int)
+fn double(n: int) -> int ! Low {
+    if n < 10 { return Err(Low(n)) }
+    n * 2
+}
+fn work(n: int) -> int ! High {
+    double(n)? + 1
+}
+fn main() { print(work(20).is_ok()) }

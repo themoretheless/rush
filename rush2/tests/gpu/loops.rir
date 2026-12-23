@@ -1,0 +1,63 @@
+; Loops of several shapes: a sum with an inner loop, a search that leaves in the middle, a loop that tests at its end
+; kernel @loops$gpu 100 1 1
+; buf out i64 300 zero
+; buf v i32 64 rand 7 0 50
+; env 0 ptr out 0
+; env 8 ptr v 0
+; env 16 i64 64
+func @loops$gpu(i64, i64, i64, i64) -> () {
+b0:
+  %0 = param.i64 0
+  %3 = param.i64 3
+  %1 = load.i64 %3[+0] ro
+  %2 = load.i64 %3[+8] ro
+  %4 = load.i64 %3[+16] ro
+  jmp b1
+b1:
+  %10 = phi.i64 [b0 0] [b4 %17]
+  %11 = phi.i64 [b0 0] [b4 %13]
+  %12 = icmp.lt.i64 %10, %0
+  br %12, b2, b5
+b2:
+  jmp b3
+b3:
+  %13 = phi.i64 [b2 %11] [b30 %15]
+  %14 = phi.i64 [b2 0] [b30 %16]
+  %20 = icmp.lt.i64 %14, %10
+  br %20, b30, b4
+b30:
+  %15 = add.i64 %13, %14
+  %16 = add.i64 %14, 1
+  jmp b3
+b4:
+  %17 = add.i64 %10, 1
+  jmp b1
+b5:
+  %21 = mul.i64 %0, 3
+  store.i64 %11, %1[%21*8]
+  jmp b6
+b6:
+  %30 = phi.i64 [b5 0] [b8 %34]
+  %31 = icmp.lt.i64 %30, %4
+  br %31, b7, b9
+b7:
+  %32 = load.i32 %2[%30*4]
+  %33 = icmp.eq.i64 %32, %0
+  br %33, b9, b8
+b8:
+  %34 = add.i64 %30, 1
+  jmp b6
+b9:
+  store.i64 %30, %1[%21*8+8]
+  jmp b10
+b10:
+  %40 = phi.i64 [b9 %0] [b10 %41]
+  %44 = phi.i64 [b9 0] [b10 %45]
+  %41 = shr.i64 %40, 1
+  %45 = add.i64 %44, 1
+  %42 = icmp.ne.i64 %41, 0
+  br %42, b10, b11
+b11:
+  store.i64 %45, %1[%21*8+16]
+  ret
+}

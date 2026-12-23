@@ -1,0 +1,51 @@
+; eleven floating point parameters of both widths, three of them on the stack
+; out: c02c000000000000
+; out: c027f286c0000000
+; out: 4064f435e8000000
+; expect: 167
+func @f(f64, f32, f64, f32, f64, f32, f64, f32, f32, f64, f32) -> (f64) noinline {
+b0:
+  %0 = param.f64 0
+  %1 = param.f32 1
+  %2 = param.f64 2
+  %3 = param.f32 3
+  %4 = param.f64 4
+  %5 = param.f32 5
+  %6 = param.f64 6
+  %7 = param.f32 7
+  %8 = param.f32 8
+  %9 = param.f64 9
+  %10 = param.f32 10
+  %11 = fsub.f64 %0, %2
+  %12 = fsub.f32 %1, %3
+  %13 = fmul.f64 %11, %4
+  %14 = fmul.f32 %12, %5
+  %15 = fadd.f64 %13, %6
+  %16 = fadd.f32 %14, %7
+  %17 = fdiv.f32 %16, %8
+  %18 = fsub.f64 %15, %9
+  %19 = fsub.f32 %17, %10
+  %20 = fext.f64 %19
+  callx @rt_test_print_f64(%18)
+  callx @rt_test_print_f64(%20)
+  %21 = fmul.f64 %18, %20
+  ret %21
+}
+func @main() -> (i64) {
+b0:
+  %1 = const.f64 0x3ff8000000000000
+  %2 = const.f32 0x40200000
+  %3 = const.f64 0x400c000000000000
+  %4 = const.f32 0x40900000
+  %5 = const.f64 0x4016000000000000
+  %6 = const.f32 0x40d00000
+  %7 = const.f64 0x401e000000000000
+  %8 = const.f32 0x41080000
+  %9 = const.f32 0x41180000
+  %10 = const.f64 0x4025000000000000
+  %11 = const.f32 0x41380000
+  %12 = call.f64 @f(%1, %2, %3, %4, %5, %6, %7, %8, %9, %10, %11)
+  callx @rt_test_print_f64(%12)
+  %13 = ftosi.i64.f64 %12
+  ret %13
+}

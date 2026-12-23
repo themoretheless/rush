@@ -1,0 +1,297 @@
+; vumax in 16b 8h 4s
+; out: -9221401718460284928
+; out: -36013955767858689
+; out: -9221401718460284928
+; out: -36013955767858689
+; out: -1
+; out: -9151314444964331520
+; out: 9223372036854775807
+; out: -9223372036854775808
+; out: -8526439999065830658
+; out: -23152487221410305
+; out: -8526439999065830658
+; out: -23152487221410305
+; out: -1
+; out: -1
+; out: -1
+; out: -1
+; out: -9222809093343838208
+; out: -36014449689097976
+; out: -9222809093343838208
+; out: -36014449689097976
+; out: -1
+; out: -9223090564025548800
+; out: 9223372036854775807
+; out: -9223372036854775808
+; out: -8526439999081690370
+; out: -35818861173389977
+; out: -8526439999081690370
+; out: -35818861173389977
+; out: -1
+; out: -1
+; out: -1
+; out: -1
+; out: -9222809093343838208
+; out: -36027149907394305
+; out: -9222809093343838208
+; out: -36027149907394305
+; out: -1
+; out: -9223372034707292160
+; out: 9223372036854775807
+; out: -9223372036854775808
+; out: -8526495039087588610
+; out: -36027149907394305
+; out: -8526495039087588610
+; out: -36027149907394305
+; out: -1
+; out: -1
+; out: -1
+; out: -1
+; expect: 48
+data @v0f0e0d0c0b0a09080706050403020100 align 16 x"000102030405060708090a0b0c0d0e0f"
+data @vff80017f7f8000ff8001fffe7fff8000 align 16 x"0080ff7ffeff0180ff00807f7f0180ff"
+data @v7fffffff80000000ffffffff00000001 align 16 x"01000000ffffffff00000080ffffff7f"
+data @v80000000000000007fffffffffffffff align 16 x"ffffffffffffff7f0000000000000080"
+data @vdeadbeef0123456789abcdeff00dcafe align 16 x"feca0df0efcdab8967452301efbeadde"
+data @vffffffffffffffffffffffffffffffff align 16 x"ffffffffffffffffffffffffffffffff"
+func @f_16b(v, v) -> (v) noinline {
+b0:
+  %0 = param.v 0
+  %1 = param.v 1
+  %9 = vumax.v.16b %0, %1
+  ret %9
+}
+func @f_8h(v, v) -> (v) noinline {
+b0:
+  %0 = param.v 0
+  %1 = param.v 1
+  %9 = vumax.v.8h %0, %1
+  ret %9
+}
+func @f_4s(v, v) -> (v) noinline {
+b0:
+  %0 = param.v 0
+  %1 = param.v 1
+  %9 = vumax.v.4s %0, %1
+  ret %9
+}
+func @main() -> (i64) {
+b0:
+  %1 = addr.i64 @v0f0e0d0c0b0a09080706050403020100
+  %2 = load.v %1[0]
+  %3 = addr.i64 @vff80017f7f8000ff8001fffe7fff8000
+  %4 = load.v %3[0]
+  %5 = call.v @f_16b(%2, %4)
+  %6 = vext.i64.2d %5, 0
+  callx @rt_test_print(%6)
+  %7 = vext.i64.2d %5, 1
+  callx @rt_test_print(%7)
+  %8 = addr.i64 @vff80017f7f8000ff8001fffe7fff8000
+  %9 = load.v %8[0]
+  %10 = addr.i64 @v0f0e0d0c0b0a09080706050403020100
+  %11 = load.v %10[0]
+  %12 = call.v @f_16b(%9, %11)
+  %13 = vext.i64.2d %12, 0
+  callx @rt_test_print(%13)
+  %14 = vext.i64.2d %12, 1
+  callx @rt_test_print(%14)
+  %15 = addr.i64 @v7fffffff80000000ffffffff00000001
+  %16 = load.v %15[0]
+  %17 = addr.i64 @v80000000000000007fffffffffffffff
+  %18 = load.v %17[0]
+  %19 = call.v @f_16b(%16, %18)
+  %20 = vext.i64.2d %19, 0
+  callx @rt_test_print(%20)
+  %21 = vext.i64.2d %19, 1
+  callx @rt_test_print(%21)
+  %22 = addr.i64 @v80000000000000007fffffffffffffff
+  %23 = load.v %22[0]
+  %24 = addr.i64 @v80000000000000007fffffffffffffff
+  %25 = load.v %24[0]
+  %26 = call.v @f_16b(%23, %25)
+  %27 = vext.i64.2d %26, 0
+  callx @rt_test_print(%27)
+  %28 = vext.i64.2d %26, 1
+  callx @rt_test_print(%28)
+  %29 = addr.i64 @vdeadbeef0123456789abcdeff00dcafe
+  %30 = load.v %29[0]
+  %31 = addr.i64 @vff80017f7f8000ff8001fffe7fff8000
+  %32 = load.v %31[0]
+  %33 = call.v @f_16b(%30, %32)
+  %34 = vext.i64.2d %33, 0
+  callx @rt_test_print(%34)
+  %35 = vext.i64.2d %33, 1
+  callx @rt_test_print(%35)
+  %36 = addr.i64 @vff80017f7f8000ff8001fffe7fff8000
+  %37 = load.v %36[0]
+  %38 = addr.i64 @vdeadbeef0123456789abcdeff00dcafe
+  %39 = load.v %38[0]
+  %40 = call.v @f_16b(%37, %39)
+  %41 = vext.i64.2d %40, 0
+  callx @rt_test_print(%41)
+  %42 = vext.i64.2d %40, 1
+  callx @rt_test_print(%42)
+  %43 = addr.i64 @vffffffffffffffffffffffffffffffff
+  %44 = load.v %43[0]
+  %45 = addr.i64 @v0f0e0d0c0b0a09080706050403020100
+  %46 = load.v %45[0]
+  %47 = call.v @f_16b(%44, %46)
+  %48 = vext.i64.2d %47, 0
+  callx @rt_test_print(%48)
+  %49 = vext.i64.2d %47, 1
+  callx @rt_test_print(%49)
+  %50 = addr.i64 @vffffffffffffffffffffffffffffffff
+  %51 = load.v %50[0]
+  %52 = addr.i64 @vffffffffffffffffffffffffffffffff
+  %53 = load.v %52[0]
+  %54 = call.v @f_16b(%51, %53)
+  %55 = vext.i64.2d %54, 0
+  callx @rt_test_print(%55)
+  %56 = vext.i64.2d %54, 1
+  callx @rt_test_print(%56)
+  %57 = addr.i64 @v0f0e0d0c0b0a09080706050403020100
+  %58 = load.v %57[0]
+  %59 = addr.i64 @vff80017f7f8000ff8001fffe7fff8000
+  %60 = load.v %59[0]
+  %61 = call.v @f_8h(%58, %60)
+  %62 = vext.i64.2d %61, 0
+  callx @rt_test_print(%62)
+  %63 = vext.i64.2d %61, 1
+  callx @rt_test_print(%63)
+  %64 = addr.i64 @vff80017f7f8000ff8001fffe7fff8000
+  %65 = load.v %64[0]
+  %66 = addr.i64 @v0f0e0d0c0b0a09080706050403020100
+  %67 = load.v %66[0]
+  %68 = call.v @f_8h(%65, %67)
+  %69 = vext.i64.2d %68, 0
+  callx @rt_test_print(%69)
+  %70 = vext.i64.2d %68, 1
+  callx @rt_test_print(%70)
+  %71 = addr.i64 @v7fffffff80000000ffffffff00000001
+  %72 = load.v %71[0]
+  %73 = addr.i64 @v80000000000000007fffffffffffffff
+  %74 = load.v %73[0]
+  %75 = call.v @f_8h(%72, %74)
+  %76 = vext.i64.2d %75, 0
+  callx @rt_test_print(%76)
+  %77 = vext.i64.2d %75, 1
+  callx @rt_test_print(%77)
+  %78 = addr.i64 @v80000000000000007fffffffffffffff
+  %79 = load.v %78[0]
+  %80 = addr.i64 @v80000000000000007fffffffffffffff
+  %81 = load.v %80[0]
+  %82 = call.v @f_8h(%79, %81)
+  %83 = vext.i64.2d %82, 0
+  callx @rt_test_print(%83)
+  %84 = vext.i64.2d %82, 1
+  callx @rt_test_print(%84)
+  %85 = addr.i64 @vdeadbeef0123456789abcdeff00dcafe
+  %86 = load.v %85[0]
+  %87 = addr.i64 @vff80017f7f8000ff8001fffe7fff8000
+  %88 = load.v %87[0]
+  %89 = call.v @f_8h(%86, %88)
+  %90 = vext.i64.2d %89, 0
+  callx @rt_test_print(%90)
+  %91 = vext.i64.2d %89, 1
+  callx @rt_test_print(%91)
+  %92 = addr.i64 @vff80017f7f8000ff8001fffe7fff8000
+  %93 = load.v %92[0]
+  %94 = addr.i64 @vdeadbeef0123456789abcdeff00dcafe
+  %95 = load.v %94[0]
+  %96 = call.v @f_8h(%93, %95)
+  %97 = vext.i64.2d %96, 0
+  callx @rt_test_print(%97)
+  %98 = vext.i64.2d %96, 1
+  callx @rt_test_print(%98)
+  %99 = addr.i64 @vffffffffffffffffffffffffffffffff
+  %100 = load.v %99[0]
+  %101 = addr.i64 @v0f0e0d0c0b0a09080706050403020100
+  %102 = load.v %101[0]
+  %103 = call.v @f_8h(%100, %102)
+  %104 = vext.i64.2d %103, 0
+  callx @rt_test_print(%104)
+  %105 = vext.i64.2d %103, 1
+  callx @rt_test_print(%105)
+  %106 = addr.i64 @vffffffffffffffffffffffffffffffff
+  %107 = load.v %106[0]
+  %108 = addr.i64 @vffffffffffffffffffffffffffffffff
+  %109 = load.v %108[0]
+  %110 = call.v @f_8h(%107, %109)
+  %111 = vext.i64.2d %110, 0
+  callx @rt_test_print(%111)
+  %112 = vext.i64.2d %110, 1
+  callx @rt_test_print(%112)
+  %113 = addr.i64 @v0f0e0d0c0b0a09080706050403020100
+  %114 = load.v %113[0]
+  %115 = addr.i64 @vff80017f7f8000ff8001fffe7fff8000
+  %116 = load.v %115[0]
+  %117 = call.v @f_4s(%114, %116)
+  %118 = vext.i64.2d %117, 0
+  callx @rt_test_print(%118)
+  %119 = vext.i64.2d %117, 1
+  callx @rt_test_print(%119)
+  %120 = addr.i64 @vff80017f7f8000ff8001fffe7fff8000
+  %121 = load.v %120[0]
+  %122 = addr.i64 @v0f0e0d0c0b0a09080706050403020100
+  %123 = load.v %122[0]
+  %124 = call.v @f_4s(%121, %123)
+  %125 = vext.i64.2d %124, 0
+  callx @rt_test_print(%125)
+  %126 = vext.i64.2d %124, 1
+  callx @rt_test_print(%126)
+  %127 = addr.i64 @v7fffffff80000000ffffffff00000001
+  %128 = load.v %127[0]
+  %129 = addr.i64 @v80000000000000007fffffffffffffff
+  %130 = load.v %129[0]
+  %131 = call.v @f_4s(%128, %130)
+  %132 = vext.i64.2d %131, 0
+  callx @rt_test_print(%132)
+  %133 = vext.i64.2d %131, 1
+  callx @rt_test_print(%133)
+  %134 = addr.i64 @v80000000000000007fffffffffffffff
+  %135 = load.v %134[0]
+  %136 = addr.i64 @v80000000000000007fffffffffffffff
+  %137 = load.v %136[0]
+  %138 = call.v @f_4s(%135, %137)
+  %139 = vext.i64.2d %138, 0
+  callx @rt_test_print(%139)
+  %140 = vext.i64.2d %138, 1
+  callx @rt_test_print(%140)
+  %141 = addr.i64 @vdeadbeef0123456789abcdeff00dcafe
+  %142 = load.v %141[0]
+  %143 = addr.i64 @vff80017f7f8000ff8001fffe7fff8000
+  %144 = load.v %143[0]
+  %145 = call.v @f_4s(%142, %144)
+  %146 = vext.i64.2d %145, 0
+  callx @rt_test_print(%146)
+  %147 = vext.i64.2d %145, 1
+  callx @rt_test_print(%147)
+  %148 = addr.i64 @vff80017f7f8000ff8001fffe7fff8000
+  %149 = load.v %148[0]
+  %150 = addr.i64 @vdeadbeef0123456789abcdeff00dcafe
+  %151 = load.v %150[0]
+  %152 = call.v @f_4s(%149, %151)
+  %153 = vext.i64.2d %152, 0
+  callx @rt_test_print(%153)
+  %154 = vext.i64.2d %152, 1
+  callx @rt_test_print(%154)
+  %155 = addr.i64 @vffffffffffffffffffffffffffffffff
+  %156 = load.v %155[0]
+  %157 = addr.i64 @v0f0e0d0c0b0a09080706050403020100
+  %158 = load.v %157[0]
+  %159 = call.v @f_4s(%156, %158)
+  %160 = vext.i64.2d %159, 0
+  callx @rt_test_print(%160)
+  %161 = vext.i64.2d %159, 1
+  callx @rt_test_print(%161)
+  %162 = addr.i64 @vffffffffffffffffffffffffffffffff
+  %163 = load.v %162[0]
+  %164 = addr.i64 @vffffffffffffffffffffffffffffffff
+  %165 = load.v %164[0]
+  %166 = call.v @f_4s(%163, %165)
+  %167 = vext.i64.2d %166, 0
+  callx @rt_test_print(%167)
+  %168 = vext.i64.2d %166, 1
+  callx @rt_test_print(%168)
+  ret 48
+}

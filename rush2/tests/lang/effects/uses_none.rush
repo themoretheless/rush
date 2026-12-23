@@ -1,0 +1,12 @@
+//! spec: 5.1 uses none allows no outer effect; inner effects are free
+//! expect:
+//! | 3 by 4
+//! | 12
+fn area(w: int, h: int) -> int
+    uses none
+{
+    print(f"{w} by {h}")
+    let m = Mutex(1)
+    w * h * m.lock(|v| v)
+}
+fn main() { print(area(3, 4)) }

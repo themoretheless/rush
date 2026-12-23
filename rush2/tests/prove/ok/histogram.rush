@@ -1,0 +1,27 @@
+//! How often each byte occurs, and sorting by counts
+
+fn histogram(s: [u8]) -> [int; 256] {
+    mut counts = [0; 256]
+    for b in s { counts[int(b)] += 1 }    //~ kept overflow
+    counts
+}
+
+fn counting_sort(mut s: [u8]) {
+    let counts = histogram(s)
+    mut at = 0
+    for b in 0..256 {
+        for k in 0..counts[b] {
+            if at < s.len() {
+                s[at] = u8(b)
+                at += 1
+            }
+        }
+    }
+}
+
+fn most_frequent(s: [u8]) -> u8 {
+    let counts = histogram(s)
+    mut best = 0
+    for b in 1..256 { if counts[b] > counts[best] { best = b } }
+    u8(best)
+}

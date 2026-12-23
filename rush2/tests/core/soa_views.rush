@@ -1,0 +1,34 @@
+// A column that was taken before keeps its values, whatever happens to the whole afterwards
+struct V { x: f32, y: f32 }
+struct P { pos: V, hits: int }
+fn made() -> Soa<P> { (0..5).map(|i| P(V(f32(i), 1), i)).collect() }
+fn bump(mut p: P) { p.hits += 100 }
+fn grow(mut s: Soa<P>) { for i in 0..300 { s.push(P(V(0, 0), 9)) } }
+fn twist(mut x: [int], mut y: [f32]) { x[0] = -1; y[0] = -1 }
+fn main() {
+    for what in 0..18 {
+        mut s = made()
+        let (h, v, x) = (s.hits, s.pos, s.pos.x)
+        if what == 0 { s[0].hits = 7 }
+        else if what == 1 { s[0].pos.x = 7 }
+        else if what == 2 { s[0] = P(V(7, 7), 7) }
+        else if what == 3 { bump(mut s[0]) }
+        else if what == 4 { for p in mut s { p.hits = 0; p.pos = V(0, 0) } }
+        else if what == 5 { twist(mut s.hits, mut s.pos.x) }
+        else if what == 6 { s.swap(0, 4) }
+        else if what == 7 { s.remove(0) }
+        else if what == 8 { s.swap_remove(0) }
+        else if what == 9 { s.insert(0, P(V(8, 8), 8)) }
+        else if what == 10 { s.clear(); s.push(P(V(8, 8), 8)) }
+        else if what == 11 { s.retain(|p| p.hits > 2) }
+        else if what == 12 { grow(mut s); s[0].hits = 5; s[0].pos.x = 5 }
+        else if what == 13 { s.pop(); s.push(P(V(8, 8), 8)) }
+        else if what == 14 { s = made(); s[0].hits = 9; s[0].pos.x = 9 }
+        else if what == 15 { s.truncate(1); s.push(P(V(8, 8), 8)) }
+        else if what == 16 { s.hits[1] = 70; s.pos.x[1] = 70; for y in mut s.pos.y { y = 3 } }
+        else { for (i, p) in mut s.rev().enumerate() { p.hits = i; p.pos.x = 0 } }
+        assert h == [0, 1, 2, 3, 4] && x == [0, 1, 2, 3, 4] && v.y == [1, 1, 1, 1, 1] && v.x == x, f"{what}"
+        assert s.to_list() != made().to_list()
+    }
+    print("ok")
+}

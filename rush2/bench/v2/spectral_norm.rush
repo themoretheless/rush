@@ -1,0 +1,37 @@
+// Largest singular value of an implicit matrix: f64 sums over 1/(int expression).
+// args: seed n rounds
+
+fn a(i: int, j: int) -> f64 { 1.0 / f64((i + j) * (i + j + 1) / 2 + i + 1) }
+
+fn mul_a(v: [f64], mut out: [f64]) {
+    for i in 0..out.len() {
+        mut sum = 0.0
+        for j in 0..v.len() { sum += a(i, j) * v[j] }
+        out[i] = sum
+    }
+}
+
+fn mul_at(v: [f64], mut out: [f64]) {
+    for i in 0..out.len() {
+        mut sum = 0.0
+        for j in 0..v.len() { sum += a(j, i) * v[j] }
+        out[i] = sum
+    }
+}
+
+fn main() ! Error {
+    let args = env.args()
+    let seed = int.parse(args[0])?
+    let n = int.parse(args[1])?
+    let rounds = int.parse(args[2])?
+    mut u = (0..n).map(|i| 1.0 + (i * seed % 7) * 0.01).collect()
+    mut v = u
+    mut t = u
+    for _ in 0..rounds {
+        mul_a(u, mut t)
+        mul_at(t, mut v)
+        mul_a(v, mut t)
+        mul_at(t, mut u)
+    }
+    print(int((u.dot(v) / v.dot(v)).sqrt() * 1e12))
+}

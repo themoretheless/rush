@@ -1,0 +1,13 @@
+//! spec: 3.3 a constant never changes: a variable that begins with it has its own value
+//! expect:
+//! | [9, 2, 3, 4] [1, 2, 0] [1, 2, 3]
+const TABLE = [1, 2, 3]
+struct Conf { sizes: List<int> }
+fn main() {
+    mut t = TABLE
+    t[0] = 9
+    t.push(4)
+    mut c = Conf(sizes: TABLE)
+    c.sizes[2] = 0
+    print(f"{t} {c.sizes} {TABLE}")
+}

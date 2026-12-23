@@ -1,0 +1,25 @@
+; an index below 0
+; out: 3
+; out: 1
+; trap: 4
+func @at(i64, i64, i64) -> (i64) noinline {
+b0:
+  %0 = param.i64 0
+  %1 = param.i64 1
+  %2 = param.i64 2
+  chkidx %2, %1, site 4
+  %3 = load.i64 %0[%2*8]
+  ret %3
+}
+data @a align 8 x"010000000000000002000000000000000300000000000000"
+func @main() -> (i64) {
+b0:
+  %0 = addr.i64 @a
+  %1 = call.i64 @at(%0, 3, 2)
+  callx @rt_test_print(%1)
+  %2 = call.i64 @at(%0, 3, 0)
+  callx @rt_test_print(%2)
+  %3 = call.i64 @at(%0, 3, -1)
+  callx @rt_test_print(%3)
+  ret 0
+}

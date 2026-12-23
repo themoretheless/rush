@@ -1,0 +1,372 @@
+uses
+  call
+    field read
+      name fs
+    arg: arg
+      str "data/"
+  call
+    name net
+    arg: arg
+      str "db.local"
+    arg: arg
+      int 5432
+  name env
+test x
+  param xs
+    type: [T]
+      type
+        name int
+  uses
+    call
+      name net
+      arg: arg
+        str "localhost"
+      arg: arg
+        int 8080
+  body: block
+    assert exhaust
+      quant 0 x
+        in: type
+          name u8
+        that: quant 0 y
+          in: type
+            name u8
+          that: binary <=
+            call
+              name sat
+              arg: arg
+                name x
+              arg: arg
+                name y
+            int 255
+fn sorted_ends
+  flags lemma
+  param xs
+    type: [T]
+      type
+        name int
+  requires
+    quant 0 i
+      in: range
+        from: int 1
+        to: call
+          field len
+            name xs
+      that: binary <=
+        index
+          name xs
+          at: binary -
+            name i
+            int 1
+        index
+          name xs
+          at: name i
+  ensures
+    binary >
+      call
+        field len
+          name xs
+      int 0
+  body: block
+fn rt_open
+  flags extern
+  attribute trusted
+    arg: arg
+      str "wrappers"
+  param path
+    type: type
+      name Ptr
+      arg: type
+        name u8
+  param bytes
+    type: type
+      name int
+  param flags
+    type: type
+      name int
+  param mode
+    type: type
+      name int
+  result: type
+    name int
+  uses
+    field read
+      name fs
+    field write
+      name fs
+fn find
+  flags noalloc notrap total
+  param xs
+    type: [T]
+      type
+        name int
+  param key
+    type: type
+      name int
+  result: T?
+    type
+      name int
+  requires sorted
+    quant 0 i
+      in: range
+        from: int 1
+        to: call
+          field len
+            name xs
+      that: binary <=
+        index
+          name xs
+          at: binary -
+            name i
+            int 1
+        index
+          name xs
+          at: name i
+  ensures
+    match
+      name result
+      arm
+        variant
+          name Some
+          arg
+            bind i
+        do: binary ==
+          index
+            name xs
+            at: name i
+          name key
+      arm
+        const
+          none
+        do: quant 0 i
+          in: range
+            from: int 0
+            to: call
+              field len
+                name xs
+          that: binary !=
+            index
+              name xs
+              at: name i
+            name key
+  decreases
+    call
+      field len
+        name xs
+    name key
+  body: block
+    for
+      tuple
+        bind y
+        bind x
+      in: tuple
+        range
+          from: int 0
+          to: name h
+        range
+          from: int 0
+          to: name w
+      do: block
+        value: if
+          binary >
+            name x
+            int 1
+          then: block
+            break outer
+      label outer
+      invariant
+        quant 0 i
+          in: range
+            from: int 0
+            to: name lo
+          that: binary <
+            index
+              name xs
+              at: name i
+            name key
+      decreases: binary -
+        name hi
+        name lo
+    for
+      bind i
+      in: range
+        from: int 0
+        to: name n
+      do: block
+        assign +
+          call
+            field entry
+              name m
+            arg: arg
+              name k
+            arg: arg
+              int 0
+          value: int 1
+      gpu
+      with: arg gpu
+        name always
+      with: arg grain
+        int 64
+    tensor c
+      index: arg i
+      index: arg j
+      value: reduce sum
+        index: arg k
+        binary *
+          index
+            name a
+            at: name i
+            at: name k
+          index
+            name b
+            at: name k
+            at: name j
+      gpu
+    let
+      bind x
+      value: binary ??
+        call
+          name f
+          arg: arg
+            int 1
+        return
+          call
+            name Err
+            arg: arg
+              str "x"
+    let
+      variant
+        name Some
+        arg
+          bind v
+      value: call
+        name g
+        arg: arg
+          call
+            field circle
+            arg: arg
+              float 4000000000000000
+        arg: arg mode
+          field fast
+      else: block
+        continue
+    do
+      call
+        field each
+          name xs
+        arg: arg
+          closure
+            par: cpar mut
+              bind v
+            do: block
+              assign +
+                name v
+                value: int 1
+    let
+      bind t
+      value: call
+        field zeros
+          inst
+            name Tensor
+            type: type
+              name f32
+            type: dims
+              _
+              _
+        arg: arg
+          array
+            name n
+            name m
+    do
+      match
+        name x
+        arm
+          variant
+            field circle
+            arg
+              bind r
+          do: name r
+        arm
+          or
+            const
+              unary -
+                int 1
+            span incl
+              from: int 2
+              to: int 5
+          do: block
+        arm
+          run open rest
+            front: bind a
+          if: binary >
+            name a
+            int 1
+          do: break
+        arm
+          variant open
+            field T
+              name S
+            arg a
+              const
+                int 1
+          do: return
+    let
+      bind y
+      value: binary +
+        binary +
+          index
+            name xs
+            at: fromend
+              int 1
+          index
+            index
+              name xs
+              at: range
+                to: fromend
+                  int 1
+            at: int 0
+        call value
+          field keep
+            name self
+          arg: arg
+            name x
+    assign
+      part 1
+        part 0
+          name s
+      value: name s
+    value: none
+---- formatted
+//! A file
+uses fs.read("data/"), net("db.local", 5432), env
+
+test "x" for xs: [int] uses net("localhost", 8080) { assert forall x: u8, y: u8: sat(x, y) <= 255 by exhaust }
+lemma fn sorted_ends(xs: [int])
+    requires forall i in 1..xs.len(): xs[i - 1] <= xs[i]
+    ensures xs.len() > 0
+{}
+@trusted("wrappers")
+extern fn rt_open(path: Ptr<u8>, bytes: int, flags: int, mode: int) -> int uses fs.read, fs.write
+fn find(xs: [int], key: int) -> int?
+    noalloc notrap total
+    requires sorted: forall i in 1..xs.len(): xs[i - 1] <= xs[i]
+    ensures match result { Some(i) => xs[i] == key, None => forall i in 0..xs.len(): xs[i] != key }
+    decreases xs.len(), key
+{
+    outer: for (y, x) in (0..h, 0..w)
+        invariant forall i in 0..lo: xs[i] < key
+        decreases hi - lo
+    {
+        if x > 1 { break outer }
+    }
+    par(gpu, gpu: always, grain: 64) for i in 0..n { m.entry(k, 0) += 1 }
+    par(gpu) let c[i, j] = sum[k](a[i, k] * b[k, j])
+    let x = f(1) ?? return Err("x")
+    let Some(v) = g(.circle(2.0), mode: .fast) else { continue }
+    xs.each(|mut v| v += 1)
+    let t = Tensor<f32, [_, _]>.zeros([n, m])
+    match x { .circle(r) => r, -1 | 2..=5 => {}, [a, ..rest] if a > 1 => break, S.T(a: 1, ..) => return }
+    let y = xs[^1] + xs[..^1][0] + (self.keep)(x)
+    s.0.1 = s
+    None
+}

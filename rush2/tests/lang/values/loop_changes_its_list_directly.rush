@@ -1,0 +1,10 @@
+//! spec: 3.4 rule X: inside of for p in mut ps the list is used only through p
+//! error: E0401 at 7:21
+fn main() {
+    mut ps = [1, 2, 3]
+    for p in mut ps {
+        p += 1
+        if p == 3 { ps.clear() }
+    }
+    print(ps)
+}

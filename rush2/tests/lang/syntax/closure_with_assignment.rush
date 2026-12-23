@@ -1,0 +1,10 @@
+//! spec: 1.2 the body of a closure may be an assignment
+//! expect:
+//! | 60
+fn change(mut n: int, f: fn(mut int)) { f(mut n) }
+fn main() {
+    mut n = 5
+    change(mut n, |mut v| v += 1)
+    change(mut n, |mut v| v *= 10)
+    print(n)
+}

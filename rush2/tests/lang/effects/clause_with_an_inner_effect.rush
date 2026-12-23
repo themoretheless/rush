@@ -1,0 +1,10 @@
+//! spec: 5.1 a function that has an inner effect cannot be used in a contract
+//! error: E06 at 6:14
+static HITS = Atomic(0)
+fn few() -> bool { HITS.load() < 10 }
+fn work(n: int) -> int
+    requires few()
+{
+    n
+}
+fn main() { print(work(1)) }

@@ -1,0 +1,15 @@
+//! spec: 4.1 unreachable() ends the task (kind 9)
+//! expect:
+//! | one
+//! trap: unreachable at 9
+fn name(k: int) -> str {
+    match k {
+        0 => "zero"
+        1 => "one"
+        _ => unreachable()
+    }
+}
+fn main() {
+    print(name(1))
+    print(name(int.parse("3") ?? 0))
+}

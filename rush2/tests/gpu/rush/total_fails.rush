@@ -1,0 +1,8 @@
+// The first failing round of a total is told, although a thread of the GPU goes through many rounds
+fn main() {
+    let n = 100000
+    let xs = (0..n).map(|i| if i == 40007 || i == 40002 || i == 90000 { n + i } else { i }).collect()
+    mut s = 0
+    par(gpu: always) for i in 0..n { s += xs[xs[i]] }
+    print(s)
+}

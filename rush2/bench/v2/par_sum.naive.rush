@@ -1,0 +1,52 @@
+// Sum of a large i64 array over four tasks that send their results through a channel.
+// args: seed n reps threads
+
+/// Upper 31 bits of a 64-bit linear congruential generator, the same in every implementation.
+struct Rng(u64)
+
+impl Rng {
+    fn next(mut self) -> int {
+        self.0 = self.0 *% 6364136223846793005 +% 1442695040888963407
+        int(self.0 >> 33)
+    }
+}
+
+fn parallel_sum(a: [int], threads: int) -> int {
+    let results = Channel<int>(threads)
+    let size = (a.len() + threads - 1) / threads
+    for t in 0..threads {
+        spawn {
+            let start = min(t * size, a.len())
+            let end = min(start + size, a.len())
+            mut sum = 0
+            for i in start..end {
+                sum += a[i]
+            }
+            results.send(sum)
+        }
+    }
+    mut total = 0
+    for _ in 0..threads {
+        total += results.recv() ?? 0
+    }
+    total
+}
+
+fn main() ! Error {
+    let args = env.args()
+    let seed = u64.parse(args[0])?
+    let n = int.parse(args[1])?
+    let reps = int.parse(args[2])?
+    let threads = int.parse(args[3])?
+    mut rng = Rng(seed)
+    mut a = List<int>()
+    for _ in 0..n {
+        a.push(rng.next())
+    }
+    mut h = 0
+    for r in 0..reps {
+        h = h *% 31 +% parallel_sum(a, threads)
+        a[r % n] = h & 1023
+    }
+    print(h)
+}

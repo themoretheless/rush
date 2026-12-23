@@ -1,0 +1,182 @@
+//! Integrals of functions and ordinary differential equations.
+
+/// The integral of f from a to b; each of them may be infinite. The error is at most the greater of `tolerance` and `tolerance` times
+/// the integral of |f|, as far as 15 values in each part of the way can tell. Err when f gives a number that is not finite or no
+/// 2000 parts are enough. ```(integrate.integral(|x| x * x, 0.0, 3.0).unwrap() - 9.0).abs() < 1e-12```
+@alias("quad", "quadrature")
+pub fn integral(f: fn(f64) -> f64, a: f64, b: f64, tolerance: f64 = 1e-10) -> f64 ! Error {
+    if a.is_nan() || b.is_nan() { return Err("a border of the integral is NaN") }
+    if a == b { return 0.0 }
+    let sum = upwards(f, a.min(b), a.max(b), tolerance)?
+    if a > b { -sum } else { sum }
+}
+
+fn upwards(f: fn(f64) -> f64, a: f64, b: f64, tolerance: f64) -> f64 ! Error {
+    let (low, high) = (a.is_finite(), b.is_finite())
+    // Infinite ways: x = t / (1 - t²) from -1 to 1, or x = a + t / (1 - t) from 0 to 1
+    if !low && !high { return parts(|t| f(t / (1.0 - t * t)) * (1.0 + t * t) / ((1.0 - t * t) * (1.0 - t * t)), -1.0, 1.0, tolerance) }
+    if low && !high { return parts(|t| f(a + t / (1.0 - t)) / ((1.0 - t) * (1.0 - t)), 0.0, 1.0, tolerance) }
+    if !low { return parts(|t| f(b - t / (1.0 - t)) / ((1.0 - t) * (1.0 - t)), 0.0, 1.0, tolerance) }
+    parts(f, a, b, tolerance)
+}
+
+const PARTS: int = 2000
+
+/// A part of the way with its integral, the integral of |f| and the error
+struct Part { a: f64, b: f64, sum: f64, size: f64, error: f64 }
+
+/// Halves the part with the greatest error until all errors together are small enough
+fn parts(f: fn(f64) -> f64, a: f64, b: f64, tolerance: f64) -> f64 ! Error {
+    mut done = List<Part>()
+    done.push(kronrod(f, a, b))
+    loop {
+        mut (sum, size, error, worst) = (0.0, 0.0, 0.0, 0)
+        for i in 0..done.len() {
+            sum += done[i].sum
+            size += done[i].size
+            error += done[i].error
+            if done[i].error > done[worst].error { worst = i }
+        }
+        if !sum.is_finite() { return Err("the function gives a number that is not finite") }
+        if error <= tolerance.max(1e-15) * size.max(1.0) { return sum }
+        let p = done[worst]
+        let mid = p.a + 0.5 * (p.b - p.a)
+        if done.len() == PARTS || mid <= p.a || mid >= p.b { return Err(f"the error stays at {error}") }
+        done[worst] = kronrod(f, p.a, mid)
+        done.push(kronrod(f, mid, p.b))
+    }
+}
+
+// Places and weights of Gauss and Kronrod for 15 values; the seven places with an odd number are those of Gauss alone
+const PLACES: [f64; 8] = [0.9914553711208126, 0.9491079123427585, 0.8648644233597691, 0.7415311855993945, 0.5860872354676911, 0.4058451513773972, 0.20778495500789848, 0.0]
+const FULL: [f64; 8] = [0.022935322010529224, 0.06309209262997856, 0.10479001032225019, 0.14065325971552592, 0.1690047266392679, 0.19035057806478542, 0.20443294007529889, 0.20948214108472782]
+const HALF: [f64; 4] = [0.1294849661688697, 0.27970539148927664, 0.3818300505051189, 0.4179591836734694]
+
+fn kronrod(f: fn(f64) -> f64, a: f64, b: f64) -> Part {
+    let h = 0.5 * (b - a)
+    let mid = a + h
+    let y = f(mid)
+    mut sum = FULL[7] * y
+    mut size = FULL[7] * y.abs()
+    mut gauss = HALF[3] * y
+    for i in 0..7 {
+        let (y, z) = (f(mid - h * PLACES[i]), f(mid + h * PLACES[i]))
+        sum += FULL[i] * (y + z)
+        size += FULL[i] * (y.abs() + z.abs())
+        if i % 2 == 1 { gauss += HALF[i / 2] * (y + z) }
+    }
+    // The difference is the error of the 7 values; that of the 15 is far smaller, and never below the rounding
+    let far = (sum - gauss).abs()
+    let part = 200.0 * far / size.max(f64.MIN_POSITIVE)
+    let error = far.min(size * part * part.sqrt())
+    Part(a: a, b: b, sum: sum * h, size: size * h, error: error.max(1e-16 * size) * h)
+}
+
+/// y at the time `to` for y' = f(t, y) with y = start at the time `from`, by `steps` equal steps of the classical method of
+/// Runge and Kutta: half the step gives a 16th of the error.
+/// ```let y = integrate.rk4(|t, y| [y[0]], [1.0], 0.0, 1.0, 100); (y[0] - 2.718281828).abs() < 1e-8```
+@alias("runge_kutta")
+pub fn rk4(f: fn(f64, [f64]) -> List<f64>, start: [f64], from: f64, to: f64, steps: int) -> List<f64>
+    requires steps > 0
+{
+    let h = (to - from) / f64(steps)
+    mut y = List<f64>.from(start)
+    for i in 0..steps {
+        let t = from + h * f64(i)
+        let a = f(t, y)
+        let b = f(t + 0.5 * h, moved(y, a, 0.5 * h))
+        let c = f(t + 0.5 * h, moved(y, b, 0.5 * h))
+        let d = f(t + h, moved(y, c, h))
+        for k in 0..y.len() { y[k] += h / 6.0 * (a[k] + 2.0 * (b[k] + c[k]) + d[k]) }
+    }
+    y
+}
+
+fn moved(y: [f64], d: [f64], h: f64) -> List<f64> {
+    mut z = List<f64>.from(y)
+    for k in 0..z.len() { z[k] += h * d[k] }
+    z
+}
+
+/// y at each of the times for y' = f(t, y) with y = start at times[0]; the times rise or fall. The method of Dormand and Prince chooses
+/// its steps so that each of them has an error of at most `tolerance` for a number near 1, and `tolerance` times the number for
+/// greater ones. Err when steps become too small, as near a pole, or when a million of them are not enough, as for stiff equations.
+/// ```let ys = integrate.ode(|t, y| [y[1], -y[0]], [0.0, 1.0], [0.0, 1.0]).unwrap(); (ys[1][0] - math.sin(1.0)).abs() < 1e-8```
+@alias("odeint", "solve_ivp", "dormand_prince", "rk45")
+pub fn ode(f: fn(f64, [f64]) -> List<f64>, start: [f64], times: [f64], tolerance: f64 = 1e-10) -> List<List<f64>> ! Error {
+    mut out = List<List<f64>>()
+    if times.len() == 0 { return out }
+    let goal = tolerance.max(1e-14)
+    let n = start.len()
+    mut y = List<f64>.from(start)
+    out.push(List<f64>.from(y))
+    mut t = times[0]
+    mut k = f(t, y)
+    mut h = 0.0
+    mut steps = 0
+    for i in 1..times.len() {
+        let end = times[i]
+        if end.is_nan() || !(end - t).is_finite() { return Err(f"time {i} is not finite") }
+        if end == t { out.push(List<f64>.from(y)); continue }
+        let way = (end - t).signum()
+        if h == 0.0 || h.signum() != way {
+            // The first step: a hundredth of the time in which y would change as much as it is great
+            mut (size, speed) = (0.0, 0.0)
+            for j in 0..n {
+                size = size.max(y[j].abs())
+                speed = speed.max(k[j].abs())
+            }
+            h = way * (end - t).abs().min(0.01 * size.max(1e-3) / speed.max(1e-3))
+        }
+        loop {
+            steps += 1
+            if steps > 1000000 { return Err(f"a million steps end at {t}") }
+            // The last step meets the time exactly
+            let left = end - t
+            let last = h.abs() >= left.abs() * (1.0 - 1e-12)
+            let s = if last { left } else { h }
+            if t + s == t { return Err(f"the steps become too small at {t}") }
+            let (z, next, error) = step(f, t, y, k, s, goal)
+            let factor = if error > 0.0 { 0.9 * error.pow(-0.2) } else { 5.0 }
+            if error <= 1.0 {
+                t = if last { end } else { t + s }
+                y = z
+                k = next
+                // A step that was cut to meet a time says nothing against the longer one
+                if !last || factor < 1.0 || s == h { h = s * factor.min(5.0) }
+                if last { break }
+            } else {
+                h = s * (if error.is_finite() { factor.max(0.2) } else { 0.1 })
+            }
+        }
+        out.push(List<f64>.from(y))
+    }
+    out
+}
+
+/// One step of Dormand and Prince: the new y, f there, and the error as a part of what is allowed
+fn step(f: fn(f64, [f64]) -> List<f64>, t: f64, y: [f64], a: [f64], h: f64, goal: f64) -> (List<f64>, List<f64>, f64) {
+    let n = y.len()
+    mut z = List<f64>.from(y)
+    for i in 0..n { z[i] = y[i] + h * (a[i] / 5.0) }
+    let b = f(t + h / 5.0, z)
+    for i in 0..n { z[i] = y[i] + h * (3.0 / 40.0 * a[i] + 9.0 / 40.0 * b[i]) }
+    let c = f(t + 0.3 * h, z)
+    for i in 0..n { z[i] = y[i] + h * (44.0 / 45.0 * a[i] - 56.0 / 15.0 * b[i] + 32.0 / 9.0 * c[i]) }
+    let d = f(t + 0.8 * h, z)
+    for i in 0..n { z[i] = y[i] + h * (19372.0 / 6561.0 * a[i] - 25360.0 / 2187.0 * b[i] + 64448.0 / 6561.0 * c[i] - 212.0 / 729.0 * d[i]) }
+    let e = f(t + h / 1.125, z)
+    for i in 0..n { z[i] = y[i] + h * (9017.0 / 3168.0 * a[i] - 355.0 / 33.0 * b[i] + 46732.0 / 5247.0 * c[i] + 49.0 / 176.0 * d[i] - 5103.0 / 18656.0 * e[i]) }
+    let g = f(t + h, z)
+    for i in 0..n { z[i] = y[i] + h * (35.0 / 384.0 * a[i] + 500.0 / 1113.0 * c[i] + 125.0 / 192.0 * d[i] - 2187.0 / 6784.0 * e[i] + 11.0 / 84.0 * g[i]) }
+    let next = f(t + h, z)
+    // The difference to a second formula with one order less; NaN anywhere makes the error infinite
+    mut error = 0.0
+    for i in 0..n {
+        let x = h * (71.0 / 57600.0 * a[i] - 71.0 / 16695.0 * c[i] + 71.0 / 1920.0 * d[i] - 17253.0 / 339200.0 * e[i] + 22.0 / 525.0 * g[i] - next[i] / 40.0)
+        let part = x.abs() / (goal * y[i].abs().max(z[i].abs()).max(1.0))
+        if part > error || part.is_nan() { error = part }
+        if !next[i].is_finite() || part.is_nan() { return (z, next, f64.INFINITY) }
+    }
+    (z, next, error)
+}

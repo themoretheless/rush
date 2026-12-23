@@ -1,0 +1,67 @@
+// dyn fn: stored closures own copies of what they use
+struct Big { a: int, b: int, c: int, d: int, e: int, f: int, g: int, h: int, i: int, s: str }
+struct P { x: int, y: f64 }
+enum Shape { Circle(r: int), Rect(w: int, h: int), Empty }
+struct Button { title: str, press: dyn fn(int) -> str }
+fn adder(k: int) -> dyn fn(int) -> int { |x| x + k }
+fn chain(f: dyn fn(int) -> int, g: dyn fn(int) -> int) -> dyn fn(int) -> int { |x| g(f(x)) }
+fn walk(n: int, f: dyn fn(int)) { if n > 0 { f(n); walk(n - 1, f) } }
+fn apply(f: fn(int) -> int, x: int) -> int { f(x) }
+fn power(f: fn(int) -> int, n: int, x: int) -> int { mut r = x; for i in 0..n { r = f(r) }; r }
+fn bump(mut x: int, k: int) -> int { x += k; x * 2 }
+fn fill(mut xs: List<int>, k: int) { xs.push(k) }
+fn big(k: int) -> Big { Big(k, k + 1, k + 2, k + 3, k + 4, k + 5, k + 6, k + 7, k + 8, f"big {k}") }
+fn square(x: int) -> int { x * x }
+fn both<T>(a: T, b: T, f: dyn fn(T, T) -> T) -> T { f(a, b) }
+fn main() {
+    // numbers, texts, lists, structures, closures that are known, closures that are stored
+    let word = "w"
+    mut list = [1, 2, 3]
+    let p = P(4, 0.5)
+    let known = |x: int| x * 10
+    let stored = adder(7)
+    let f: dyn fn(int) -> str = |i| f"{word} {list} {p.x} {p.y == 0.5} {known(i)} {stored(i)}"
+    list.push(9)
+    print(f(3))
+    print(list)
+    // several functions behind one type
+    mut fs = List<dyn fn(int) -> int>()
+    fs.push(square)
+    fs.push(adder(100))
+    fs.push(known)
+    fs.push(chain(square, adder(1)))
+    fs.push(|x| 0 - x)
+    for g in fs { print(g(5)) }
+    let twice = fs
+    fs.clear()
+    print(f"{twice.len()} {twice[3](6)} {fs.len()}")
+    // a stored closure where one is wanted that is compiled into its place
+    print(apply(stored, 1))
+    print(power(adder(3), 4, 0))
+    print(power(stored, 2, 1))
+    // recursion with a function
+    walk(3, |i| print(f"step {i} {word}"))
+    // parameters that change, large results, variants, constructors
+    let b: dyn fn(mut int, int) -> int = bump
+    mut n = 5
+    print(b(mut n, 2) + n)
+    let fl: dyn fn(mut List<int>, int) = fill
+    fl(mut list, 77)
+    print(list)
+    let mk: dyn fn(int) -> Big = big
+    let v = mk(3)
+    print(f"{v.a} {v.i} {v.s}")
+    let opt: dyn fn(int) -> int? = Some
+    print(opt(4) ?? 0)
+    let cir: dyn fn(int) -> Shape = Shape.Circle
+    match cir(8) { Circle(r) => print(r), _ => print("other") }
+    let pt: dyn fn(int, f64) -> P = |x, y| P(x, y)
+    print(pt(1, 2.5).y == 2.5)
+    // in a field, in an option, in a map of names
+    let one = Button("ok", |k| f"{word}{k}")
+    print((one.press)(5))
+    let maybe: (dyn fn(int) -> int)? = Some(adder(20))
+    if let Some(h) = maybe { print(h(2)) }
+    print(both("a", "b", |x, y| f"{x}{y}"))
+    print(both(3, 4, |x, y| x * y))
+}

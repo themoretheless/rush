@@ -1,0 +1,71 @@
+//! Random numbers nobody can guess, from the system: keys, tokens, names. Numbers that come again with the same seed: `rand`.
+
+const MOST = 64 * MIB
+
+/// n random bytes, at most 64 MiB.
+///
+/// ```
+/// assert entropy.bytes(32).len() == 32
+/// ```
+@alias("random_bytes", "token_bytes", "urandom")
+pub fn bytes(n: int) -> List<u8> {
+    let count = n.clamp(0, MOST)
+    mut out = List<u8>.with_capacity(count)
+    sys.random(mut out, count)
+    out
+}
+
+/// A random seed for a generator: `Rng(seed: entropy.seed())`.
+///
+/// ```
+/// assert entropy.seed() != entropy.seed()
+/// ```
+pub fn seed() -> int { int.from_le_bytes(bytes(8)) }
+
+/// A text of letters, digits, `-` and `_` made of random bytes, for links and passwords: 16 bytes are enough for a session, 32 for a key.
+///
+/// ```
+/// assert entropy.token().len() == 22 && entropy.token(32).len() == 43
+/// ```
+pub fn token(bytes: int = 16) -> String {
+    let signs = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_"
+    mut out = String.with_capacity(bytes.clamp(0, MOST) * 4 / 3 + 2)
+    mut (word, have) = (0, 0)
+    for b in entropy.bytes(bytes) {
+        word = (word << 8 | b) & 0xffffff
+        have += 8
+        while have >= 6 {
+            have -= 6
+            let i = word >> have & 63
+            out += signs[i..i + 1]
+        }
+    }
+    if have > 0 {
+        let i = word << (6 - have) & 63
+        out += signs[i..i + 1]
+    }
+    out
+}
+
+/// A UUID of version 7: the time in milliseconds, then random bits, so later ones sort behind earlier ones.
+///
+/// ```
+/// let id = entropy.uuid()
+/// assert id.len() == 36 && id[14..15] == "7"
+/// time.sleep(Duration.from_millis(2))
+/// assert id < entropy.uuid()
+/// ```
+@alias("uuid4", "uuid7", "new_uuid")
+pub fn uuid() -> String {
+    mut b = bytes(16)
+    let ms = sys.wall() / 1_000_000
+    for i in 0..6 { b[i] = u8.wrapping(ms >> (40 - 8 * i)) }
+    b[6] = b[6] & 0x0f | 0x70
+    b[8] = b[8] & 0x3f | 0x80
+    mut out = String.with_capacity(36)
+    for (i, x) in b.enumerate() {
+        if i == 4 || i == 6 || i == 8 || i == 10 { out += '-' }
+        out += f"{x:02x}"
+    }
+    out
+}

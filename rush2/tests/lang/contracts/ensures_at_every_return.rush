@@ -1,0 +1,19 @@
+//! spec: 4.2 ensures: the function owes it at every return; result is the value returned
+//! expect:
+//! | 5
+//! | 0
+//! | 10
+//! trap: contract at 8?
+fn lower(x: int) -> int
+    ensures result >= 0
+{
+    if x > 10 { return x - 20 }
+    x.max(0)
+}
+fn main() {
+    print(lower(5))
+    print(lower(-7))
+    print(lower(30))
+    let k = int.parse("12") ?? 0
+    print(lower(k))
+}

@@ -1,0 +1,31 @@
+prove fn merge(a: [int], b: [int]) -> List<int>
+    requires forall i in 1..a.len(): a[i - 1] <= a[i]
+    requires forall i in 1..b.len(): b[i - 1] <= b[i]
+    ensures result.len() == a.len() + b.len()
+    ensures forall i in 1..result.len(): result[i - 1] <= result[i]
+    ensures forall k in 0..result.len(): !a.contains(result[k]) ==> b.contains(result[k])
+{
+    mut out = List<int>()
+    mut i = 0
+    mut j = 0
+    while i < a.len() || j < b.len()
+        invariant 0 <= i && i <= a.len()
+        invariant 0 <= j && j <= b.len()
+        invariant out.len() == i + j
+        invariant forall k in 1..out.len(): out[k - 1] <= out[k]
+        invariant out.len() > 0 && i < a.len() ==> out[out.len() - 1] <= a[i]
+        invariant out.len() > 0 && j < b.len() ==> out[out.len() - 1] <= b[j]
+        invariant forall k in 0..out.len(): !a.contains(out[k]) ==> b.contains(out[k])
+    {
+        if j >= b.len() || (i < a.len() && a[i] <= b[j]) {
+            assert a.contains(a[i])
+            out.push(a[i])
+            i += 1
+        } else {
+            assert b.contains(b[j])
+            out.push(b[j])
+            j += 1
+        }
+    }
+    out
+}

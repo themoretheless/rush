@@ -1,0 +1,16 @@
+// https FOLDER PORT_GOOD PORT_OTHER_NAME PORT_OLD PORT_SILENT (tls_server.py): the certificates of the test come from an authority that the
+// system does not know, so each is refused, and nothing tries again without protection
+fn main() ! Error {
+    let ports = env.args()
+    for (i, what) in ["unknown", "other name", "old"].enumerate() {
+        let e = http.get(f"https://localhost:{ports[i + 1]}/a?key=1", timeout: Duration.from_secs(30)).err().unwrap()
+        assert e.kind == NotTrusted && !e.text.contains("key"), f"{what}: {e.kind} {e}"
+    }
+    let silent = http.get(f"https://localhost:{ports[4]}/", timeout: Duration.from_millis(300)).err().unwrap()
+    assert silent.kind == Timeout, f"{silent.kind} {silent}"
+    let plain = http.get(f"http://localhost:{ports[1]}/", timeout: Duration.from_secs(30)).err().unwrap()
+    assert plain.kind == Closed || plain.kind == Format || plain.kind == Timeout, f"{plain.kind} {plain}"
+    let s = net.connect("localhost", int.parse(ports[1])?, tls: true).err().unwrap()
+    assert s.kind == NotTrusted
+    print("https: ok")
+}

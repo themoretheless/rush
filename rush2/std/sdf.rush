@@ -1,0 +1,1040 @@
+//! Solids: a body is the distance to its surface, below 0 inside. `union`, `subtract`, `intersect` with exact fillets, and
+//! `to_mesh` for a closed mesh with sharp edges.
+//!
+//! Bodies are centred at the origin with their axis along Y, names and first parameters are those of `geo`. A solid is a flat list of
+//! steps: primitives with their places, and operations on the last two results. So it is a plain value, and for a block of space
+//! the list can be shortened to the few steps that matter there.
+
+/// A solid: ```sdf.sphere(2).subtract(sdf.sphere(1)).distance(Vec3(1.5, 0, 0)) == -0.5```
+@alias("Solid") pub struct Sdf { steps: List<Part>, sides: List<Side>, depth: int = 1 }
+
+enum Shape { Box, Plate, Ball, Cylinder, Cone, Capsule, Torus, Half, Prism, Lathe, Join, Not }
+
+/// A primitive: `size` holds its sizes, `soft` the radius of the upright edges of a plate, `to` leads from the world to its own place, the surface lies `round` outside of the shape.
+/// Or a join of the last two results x and y: size.z * union(size.x * x, size.y * y) with a fillet of radius `round`; all three are 1 or -1
+struct Part { kind: Shape, round: f32 = 0, size: Vec3 = Vec3.ZERO, soft: f32 = 0, first: u32 = 0, count: u32 = 0, to: Affine3 = Affine3() }
+
+/// A side of an outline, the body on its left, with the directions outwards: of the side and of both corners
+struct Side { a: Vec2, b: Vec2, out: Vec2, out_a: Vec2, out_b: Vec2 }
+
+/// The distance to a surface and the direction away from it
+struct Near { d: f32, out: Vec3 }
+
+// ---- bodies ---------------------------------------------------------------------------------------------------------
+
+/// A box; `round` is the radius of all its edges, half of the shortest side at most: ```sdf.box(Vec3(2, 4, 6)).distance(Vec3(3, 0, 0)) == 2```
+@alias("cuboid", "rounded_box") pub fn box(size: Vec3, round: f32 = 0) -> Sdf
+    requires size.x > 0 && size.y > 0 && size.z > 0
+    requires within: 0 <= round && 2 * round <= size.x.min(size.y).min(size.z) * 1.000001
+{
+    let r = round.min(size.x.min(size.y).min(size.z) * 0.5)
+    primitive(Box, size * 0.5 - Vec3.splat(r), r)
+}
+/// A plate that lies flat, only its four edges along Y are round: ```sdf.plate(Vec3(10, 1, 8), round: 2).distance(Vec3(5, 0, 0)) == 0```
+pub fn plate(size: Vec3, round: f32) -> Sdf
+    requires size.x > 0 && size.y > 0 && size.z > 0
+    requires within: 0 <= round && 2 * round <= size.x.min(size.z) * 1.000001
+{
+    let r = round.min(size.x.min(size.z) * 0.5)
+    Sdf([Part(Plate, size: size * 0.5 - Vec3(r, 0, r), soft: r)], [])
+}
+/// A ball: ```sdf.sphere(1).distance(Vec3(3, 0, 0)) == 2```
+pub fn sphere(radius: f32) -> Sdf
+    requires radius > 0
+{ primitive(Ball, Vec3.ZERO, radius) }
+/// A cylinder, `round` is the radius of its edges. It stands upright: its axis is Y, its middle the origin, so `translate(Vec3(0, height / 2, 0))`
+/// puts it on the ground: ```sdf.cylinder(1, 4).distance(Vec3(0, 3, 0)) == 1```
+pub fn cylinder(radius: f32, height: f32, round: f32 = 0) -> Sdf
+    requires radius > 0 && height > 0
+    requires within: 0 <= round && round <= radius * 1.000001 && 2 * round <= height * 1.000001
+{
+    let r = round.min(radius).min(height * 0.5)
+    primitive(Cylinder, Vec3(radius - r, height * 0.5 - r, 0), r)
+}
+/// A cone, `top` is its radius above, 0 for a tip. It stands upright: its axis is Y, its middle the origin of the height: ```sdf.cone(1, 2).distance(Vec3(0, 3, 0)) == 2```
+pub fn cone(radius: f32, height: f32, top: f32 = 0) -> Sdf
+    requires radius >= 0 && top >= 0 && radius + top > 0 && height > 0
+{ primitive(Cone, Vec3(radius, top, height * 0.5), 0) }
+/// A cylinder that ends in half balls, `height` is the whole length. It stands upright: its axis is Y, its middle the origin: ```sdf.capsule(1, 6).distance(Vec3(0, 4, 0)) == 1```
+pub fn capsule(radius: f32, height: f32) -> Sdf
+    requires radius > 0 && height >= 1.9999 * radius
+{ primitive(Capsule, Vec3((height * 0.5 - radius).max(0), 0, 0), radius) }
+/// A ring that lies flat: its axis is Y, from above it is round. `.rotate_x(radians(90))` stands it up, round from the front, like the handle at
+/// the side of a mug. `radius` goes to the middle of the tube, `tube` is the radius of the tube: ```sdf.torus(3, 1).size() == Vec3(8, 2, 8)```
+pub fn torus(radius: f32, tube: f32) -> Sdf
+    requires radius > 0 && tube > 0
+{ primitive(Torus, Vec3(radius, 0, 0), tube) }
+/// Everything behind a plane. It has no end, so it is only for `subtract` and `intersect`: ```sdf.sphere(1).intersect(sdf.half_space(Plane(Vec3.Y))).bounds().max.y == 0```
+@alias("half", "plane") pub fn half_space(p: Plane) -> Sdf
+    requires p.normal != Vec3.ZERO
+{
+    let up = p.normal.normalize()
+    let right = up.any_orthogonal()
+    let back = right.cross(up)
+    let to = Affine3(Vec3(right.x, up.x, back.x), Vec3(right.y, up.y, back.y), Vec3(right.z, up.z, back.z))
+    Sdf([Part(Half, round: p.offset / p.normal.length(), to: to)], [])
+}
+/// An outline in the XY plane as a body from -height / 2 to height / 2 along Z: ```sdf.extrude(geo.rect(Vec2(4, 2)), 2).distance(Vec3(0, 2, 0)) == 1```
+@alias("prism") pub fn extrude(outline: [Vec2], height: f32, holes: [[Vec2]] = []) -> Sdf
+    requires height > 0
+{ outlined(Prism, Vec3(0, 0, height * 0.5), outline, holes) }
+/// An outline that turns about Y, x is the distance from the axis: ```sdf.revolve([Vec2(0, 0), Vec2(2, 0), Vec2(2, 1), Vec2(0, 1)]).distance(Vec3(0, 0, 5)) == 3```
+pub fn revolve(outline: [Vec2]) -> Sdf { outlined(Lathe, Vec3.ZERO, outline.map(|p| Vec2(p.x.max(0), p.y)).collect(), []) }
+
+/// `soft` of a join with a box that only holds a fillet back
+const GUARD = -1
+fn primitive(kind: Shape, size: Vec3, round: f32) -> Sdf { Sdf([Part(kind, round: round, size: size)], []) }
+
+/// Sides of the rings of an outline. Without an area the solid is empty: a ball whose radius is below 0
+fn outlined(kind: Shape, size: Vec3, outline: [Vec2], holes: [[Vec2]]) -> Sdf {
+    let (points, starts) = geo.rings(outline, holes)
+    mut sides = List<Side>()
+    for r in 1..starts.len() {
+        let ring = points[starts[r - 1]..starts[r]]
+        let n = ring.len()
+        let outs = (0..n).map(|i| { let d = ring[(i + 1) % n] - ring[i]; Vec2(d.y, -d.x).normalize() }).collect()
+        for i in 0..n {
+            let (a, b, out) = (ring[i], ring[(i + 1) % n], outs[i])
+            if kind == Lathe && a.x == 0 && b.x == 0 { continue }
+            // On the axis the outline meets its mirror image
+            let tip = Vec2(0, if out.y < 0 { -1 } else { 1 })
+            let before = if kind == Lathe && a.x == 0 { tip } else { (outs[(i + n - 1) % n] + out).normalize() }
+            let after = if kind == Lathe && b.x == 0 { tip } else { (outs[(i + 1) % n] + out).normalize() }
+            sides.push(Side(a, b, out, before, after))
+        }
+    }
+    if sides.is_empty() { return primitive(Ball, Vec3.ZERO, -1) }
+    Sdf([Part(kind, size: size, count: sides.len())], sides)
+}
+
+// ---- places and operations ------------------------------------------------------------------------------------------
+
+impl Sdf {
+    /// Moved by v: ```sdf.sphere(1).translate(Vec3(5, 0, 0)).distance(Vec3(5, 0, 0)) == -1```
+    @alias("moved", "translated", "shift") pub fn translate(self, v: Vec3) -> Sdf { self.placed(Affine3.translation(-v)) }
+    /// Turned about the origin: ```sdf.box(Vec3(6, 2, 2)).rotate(Quat.from_axis_angle(Vec3.Z, radians(90))).distance(Vec3(0, 4, 0)).round() == 1```
+    @alias("turned", "rotated") pub fn rotate(self, q: Quat) -> Sdf { self.placed(Affine3.rotation(q.normalize().inverse())) }
+    /// Turned about X, from Y to Z: ```sdf.box(Vec3(2, 6, 2)).rotate_x(radians(90)).distance(Vec3(0, 0, 4)).round() == 1```
+    @alias("rotateX") pub fn rotate_x(self, angle: f32) -> Sdf { self.rotate(Quat.from_axis_angle(Vec3.X, angle)) }
+    /// Turned about Y, from Z to X: ```sdf.box(Vec3(2, 2, 6)).rotate_y(radians(90)).distance(Vec3(4, 0, 0)).round() == 1```
+    @alias("rotateY") pub fn rotate_y(self, angle: f32) -> Sdf { self.rotate(Quat.from_axis_angle(Vec3.Y, angle)) }
+    /// Turned about Z, from X to Y: ```sdf.box(Vec3(6, 2, 2)).rotate_z(radians(90)).distance(Vec3(0, 4, 0)).round() == 1```
+    @alias("rotateZ") pub fn rotate_z(self, angle: f32) -> Sdf { self.rotate(Quat.from_axis_angle(Vec3.Z, angle)) }
+    /// The way back from the world comes in front of every place
+    fn placed(self, back: Affine3) -> Sdf {
+        mut out = self
+        for s in mut out.steps { s.to = s.to * back }
+        out
+    }
+    /// Larger or smaller by the same factor in all directions: ```sdf.sphere(1).scale(3).distance(Vec3(5, 0, 0)) == 2```
+    @alias("scaled") pub fn scale(self, k: f32) -> Sdf
+        requires k > 0
+    {
+        mut out = self
+        for s in mut out.steps {
+            if s.kind != Join { s.size = s.size * k }
+            s.round *= k
+            if s.kind != Join { s.soft *= k }
+            s.to.t = s.to.t * k
+        }
+        for s in mut out.sides { s.a = s.a * k; s.b = s.b * k }
+        out
+    }
+
+    /// Both together. `fillet` rounds the edge between them like a ball of this radius that touches both; at most half of the wall beside the edge: ```sdf.sphere(1).union(sdf.sphere(2)).distance(Vec3(3, 0, 0)) == 1```
+    @alias("joined", "add") pub fn union(self, o: Sdf, fillet: f32 = 0) -> Sdf
+        requires fillet >= 0
+    {
+        let both = self.join(o, Vec3(1, 1, 1), fillet)
+        let b = self.bounds().union(o.bounds())
+        let size = b.size()
+        if fillet == 0 || !size.is_finite() || size.x <= 0 || size.y <= 0 || size.z <= 0 { return both }
+        // Where faces of both end in one plane the ball would roll around the end; no fillet makes a solid larger than its parts
+        // The box is a trace larger, so it decides nothing where no fillet reaches it, and `within` can leave it out there
+        mut out = both.join(primitive(Box, size * 0.5000005, 0).translate(b.center()), Vec3(-1, -1, -1), 0)
+        out.steps[^1].soft = GUARD
+        out
+    }
+    /// What is left without o, `fillet` rounds the new edges: ```sdf.sphere(2).subtract(sdf.sphere(1)).distance(Vec3.ZERO) == 1```
+    @alias("minus", "difference", "cut") pub fn subtract(self, o: Sdf, fillet: f32 = 0) -> Sdf
+        requires fillet >= 0
+    { self.join(o, Vec3(-1, 1, -1), fillet) }
+    /// What both have in common, `fillet` rounds the new edges: ```sdf.sphere(2).intersect(sdf.sphere(1)).distance(Vec3(3, 0, 0)) == 2```
+    @alias("common", "intersection") pub fn intersect(self, o: Sdf, fillet: f32 = 0) -> Sdf
+        requires fillet >= 0
+    { self.join(o, Vec3(-1, -1, -1), fillet) }
+
+    fn join(self, o: Sdf, signs: Vec3, fillet: f32) -> Sdf {
+        // The deeper one first keeps the number of results that wait small: 32 are enough for 2^31 primitives
+        if o.depth > self.depth { return o.join(self, Vec3(signs.y, signs.x, signs.z), fillet) }
+        mut out = self
+        let n = out.sides.len()
+        for s in o.steps { out.steps.push(Part(..s, first: s.first + n)) }
+        out.sides.extend(o.sides)
+        out.steps.push(Part(Join, round: fillet, size: signs))
+        if o.depth == self.depth { out.depth += 1 }
+        out
+    }
+
+    /// Thicker by the same distance everywhere, with round edges; thinner when `by` is below 0: ```sdf.box(Vec3(2, 2, 2)).offset(1).bounds().size() == Vec3(4, 4, 4)```
+    @alias("grown", "inflate", "dilate") pub fn offset(self, by: f32) -> Sdf {
+        mut out = self
+        // From the last step to the first: what is subtracted gets thinner when the whole gets thicker
+        mut signs = [f32(1)]
+        for i in (0..out.steps.len()).rev() {
+            let s = mut out.steps[i]
+            let sign = signs.pop() ?? 1
+            match s.kind {
+                Join => {
+                    let inner = sign * s.size.z
+                    signs.push(inner * s.size.x)
+                    signs.push(inner * s.size.y)
+                    s.round = (s.round - inner * by).max(0)
+                }
+                Not => signs.push(-sign)
+                _ => {
+                    s.round += sign * by
+                    if s.round < 0 && (s.kind == Box || s.kind == Cylinder) {
+                        // A smaller shape with sharp edges
+                        s.size = s.size + Vec3(s.round, s.round, if s.kind == Box { s.round } else { 0 })
+                        s.round = 0
+                    }
+                    if s.round < 0 && s.kind == Plate {
+                        let rest = (s.round + s.soft).min(0)
+                        s.size = s.size + Vec3(rest, s.round, rest)
+                        s.soft = (s.soft + s.round).max(0)
+                        s.round = 0
+                    }
+                }
+            }
+        }
+        out
+    }
+    /// Hollow: a wall of this thickness inside of the surface: ```sdf.sphere(2).shell(0.5).distance(Vec3.ZERO) == 1.5```
+    @alias("hollow") pub fn shell(self, wall: f32) -> Sdf
+        requires wall > 0
+    { self.subtract(self.offset(-wall)) }
+    /// The solid and its image in the plane through the origin with this normal: ```sdf.sphere(1).translate(Vec3(3, 0, 0)).mirror(Vec3.X).bounds().size().x == 8```
+    @alias("mirrored") pub fn mirror(self, normal: Vec3) -> Sdf
+        requires normal != Vec3.ZERO
+    {
+        let n = normal.normalize()
+        let image = self.placed(Affine3(Vec3.X.reflect(n), Vec3.Y.reflect(n), Vec3.Z.reflect(n)))
+        self.union(image)
+    }
+    /// `count` copies, each `step` further than the one before: ```sdf.sphere(1).repeat(Vec3(3, 0, 0), 4).bounds().max.x == 10```
+    @alias("repeated", "array", "linear_array") pub fn repeat(self, step: Vec3, count: int) -> Sdf
+        requires count >= 1
+    {
+        mut out = self
+        for i in 1..count { out = out.union(self.translate(step * i)) }
+        out
+    }
+
+    /// A box around the solid, the smallest one for a primitive; infinite for a half space: ```sdf.cylinder(1, 4).bounds().max == Vec3(1, 2, 1)```
+    pub fn bounds(self) -> Aabb {
+        mut boxes = List<Aabb>()
+        for s in self.steps {
+            if s.kind == Not { boxes.pop(); boxes.push(Aabb(-Vec3.splat(f32.INFINITY), Vec3.splat(f32.INFINITY))); continue }
+            if s.kind != Join { boxes.push(s.bounds(self.sides)); continue }
+            let (b, a) = (boxes.pop() ?? Aabb(), boxes.pop() ?? Aabb())
+            // What is subtracted does not make the box smaller
+            let box = if s.size.z > 0 { a.union(b) } else if s.size.x > 0 { b } else if s.size.y > 0 { a } else { Aabb(a.min.max(b.min), a.max.min(b.max)) }
+            boxes.push(if box.min.x <= box.max.x && box.min.y <= box.max.y && box.min.z <= box.max.z { box } else { Aabb() })
+        }
+        boxes.pop() ?? Aabb()
+    }
+
+    /// Lengths of the edges of the box around the solid: ```sdf.sphere(1).size() == Vec3(2, 2, 2)```
+    pub fn size(self) -> Vec3 { self.bounds().size() }
+    /// The distance from p to the surface, below 0 inside. Exact for primitives and outside of unions, never too large elsewhere: ```sdf.torus(3, 1).distance(Vec3(0, 0, 0)) == 2```
+    @alias("at", "eval", "sdf") pub fn distance(self, p: Vec3) -> f32 noalloc { near(self.steps, self.sides, p, 0).d }
+    /// The direction away from the surface that is nearest to p, length 1: ```sdf.sphere(1).normal(Vec3(0, 3, 0)) == Vec3.Y```
+    @alias("gradient") pub fn normal(self, p: Vec3) -> Vec3 noalloc { near(self.steps, self.sides, p, 0).out }
+
+    /// A closed mesh of the surface, corners and edges sharp; `cell` is the size of the cells of the grid. Flat and evenly bent parts get few
+    /// triangles: no place moves by more than `error` cells, 0 keeps all triangles of the grid. The same mesh for any number of
+    /// threads. `Err` tells place and cell size when a wall or a gap is too thin for the grid: ```sdf.box(Vec3(2, 2, 2)).to_mesh(0.3)?.is_watertight()```
+    @alias("mesh") pub fn to_mesh(self, cell: f32, error: f32 = 0.01) -> Mesh ! Error
+        requires cell > 0 && error >= 0
+    {
+        let b = self.bounds()
+        let size = b.size()
+        if !size.is_finite() { return Err("the solid has no end: a half space is for subtract and intersect") }
+        let most = size.x.max(size.y).max(size.z) / cell
+        if most > 1e6 { return Err(Error(f"a cell of {cell} is too small for a solid of {size}", TooBig)) }
+        let n = [cells_for(size.x, cell), cells_for(size.y, cell), cells_for(size.z, cell)]
+        let blocks = [(n[0] + 7) / 8, (n[1] + 7) / 8, (n[2] + 7) / 8]
+        if blocks[0] * blocks[1] * blocks[2] > 1 << 27 { return Err(Error(f"a cell of {cell} is too small for a solid of {size}", TooBig)) }
+        let far = b.min.abs().max(b.max.abs())
+        let g = Grid(b.center() - Vec3(n[0], n[1], n[2]) * (0.5 * cell), cell, (2e-4 * cell).max(4e-7 * far.x.max(far.y).max(far.z)))
+        let net = self.nets(g, blocks)
+        if let Some(l) = net.lost.iter().min_by_key(|l| l.cell) {
+            let what = if l.gap { "gap" } else { "wall" }
+            return Err(f"a {what} of {l.wide} at {l.at} is too thin for a cell of {cell}, take {l.cell} or less")
+        }
+        if net.positions.is_empty() { return Err(f"nothing is left of the solid with a cell of {cell}") }
+        if net.positions.len() > 0xffff_ffff { return Err(Error("more than 2^32 positions", TooBig)) }
+        let m = Mesh(positions: net.positions, triangles: net.join(g, blocks))
+        Ok(if error > 0 { m.simplify(within: error * cell) } else { m })
+    }
+}
+
+// ---- distances ------------------------------------------------------------------------------------------------------
+
+/// The steps one after the other for one point. `touch`: solids that are nearer to each other than this have no gap between them
+fn near(steps: [Part], sides: [Side], p: Vec3, touch: f32) -> Near noalloc {
+    if steps.len() == 1 { return steps[0].near(p, sides) }
+    if steps.len() == 3 && steps[2].kind == Join { return steps[2].join(steps[0].near(p, sides), steps[1].near(p, sides), touch) }
+    mut waiting: [Near; 33] = [Near(0, Vec3.Y); 33]
+    mut n = 0
+    for i in 0..steps.len() {
+        let s = steps[i]
+        if s.kind == Join {
+            n -= 1
+            waiting[n - 1] = s.join(waiting[n - 1], waiting[n], touch)
+        } else if s.kind == Not {
+            waiting[n - 1] = Near(-waiting[n - 1].d, -waiting[n - 1].out)
+        } else {
+            waiting[n] = s.near(p, sides)
+            n += 1
+        }
+    }
+    waiting[0]
+}
+
+impl Part {
+    /// A primitive at a place of the world
+    fn near(self, p: Vec3, sides: [Side]) -> Near noalloc {
+        let q = self.to.transform_point(p)
+        let r = match self.kind {
+            Box => near_box(q, self.size)
+            Plate => near_plate(q, self.size, self.soft)
+            Ball => near_ball(q)
+            Cylinder => near_cylinder(q, self.size)
+            Cone => near_cone(q, self.size)
+            Capsule => near_ball(Vec3(q.x, q.y - q.y.clamp(-self.size.x, self.size.x), q.z))
+            Torus => near_torus(q, self.size.x)
+            Prism => near_prism(q, self.size.z, sides[self.first..self.first + self.count])
+            Lathe => near_lathe(q, sides[self.first..self.first + self.count])
+            _ => Near(q.y, Vec3.Y)
+        }
+        // The way back turns with the transposed matrix
+        Near(r.d - self.round, Vec3(self.to.x.dot(r.out), self.to.y.dot(r.out), self.to.z.dot(r.out)))
+    }
+
+    fn join(self, x: Near, y: Near, touch: f32) -> Near noalloc {
+        let (a, b) = (Near(self.size.x * x.d, x.out * self.size.x), Near(self.size.y * y.d, y.out * self.size.y))
+        let u = unite(a, b, self.round, if self.soft == GUARD { 0 } else { touch })
+        Near(self.size.z * u.d, u.out * self.size.z)
+    }
+
+    /// How far the primitive reaches in the direction u of its own place
+    fn reach(self, u: Vec3, sides: [Side]) -> f32 {
+        let across = (u.x * u.x + u.z * u.z).sqrt()
+        let s = self.size
+        self.round + match self.kind {
+            Box => u.abs().dot(s)
+            Plate => u.abs().dot(s) + self.soft * across
+            Ball => 0
+            Cylinder => s.x * across + s.y * u.y.abs()
+            Cone => (s.x * across - s.z * u.y).max(s.y * across + s.z * u.y)
+            Capsule => s.x * u.y.abs()
+            Torus => s.x * across
+            Prism => (sides[self.first..self.first + self.count].map(|e| e.a.dot(Vec2(u.x, u.y))).max() ?? 0) + s.z * u.z.abs()
+            Lathe => {
+                mut far = -f32.INFINITY
+                for e in sides[self.first..self.first + self.count] { far = far.max(e.a.dot(Vec2(across, u.y))).max(e.b.dot(Vec2(across, u.y))) }
+                far
+            }
+            _ => if u.y > 0 && across < 1e-6 { 0 } else { f32.INFINITY }
+        }
+    }
+    fn bounds(self, sides: [Side]) -> Aabb {
+        let m = self.to
+        let middle = -Vec3(m.x.dot(m.t), m.y.dot(m.t), m.z.dot(m.t))
+        let high = Vec3(self.reach(m.x, sides), self.reach(m.y, sides), self.reach(m.z, sides))
+        let low = Vec3(self.reach(-m.x, sides), self.reach(-m.y, sides), self.reach(-m.z, sides))
+        Aabb(middle - low, middle + high)
+    }
+}
+
+/// The union of two solids. In the edge between them a ball of radius r touches both surfaces, which are taken for planes near it: its
+/// middle lies at u = a - r and v = b - r before them, and what is outside of the ball belongs to the solid. The radius is exact where
+/// the faces leave 60 degrees or more between them; for narrower edges the blend is smaller, else it would close every gap
+fn unite(a: Near, b: Near, r: f32, touch: f32) -> Near noalloc {
+    let both: f32 = if a.d < touch && b.d < touch { touch } else { 0 }
+    if a.d < r && b.d < r {
+        let c = a.out.dot(b.out).max(-0.5)
+        let (u, v) = (a.d - r, b.d - r)
+        let (j, k) = (u - c * v, v - c * u)
+        // Between the two lines where the ball touches; faces that go on in the same direction have no edge
+        if j < 0 && k < 0 && c < 0.9999 {
+            let l = ((u * j + v * k) / (1 - c * c)).sqrt()
+            return Near(r - l - both, -(a.out * j + b.out * k).normalize())
+        }
+    }
+    if a.d < b.d { Near(a.d - both, a.out) } else { Near(b.d - both, b.out) }
+}
+
+fn near_box(q: Vec3, size: Vec3) -> Near noalloc {
+    let a = q.abs() - size
+    let m = a.max(Vec3.ZERO)
+    let (l, k) = (m.length(), a.x.max(a.y).max(a.z))
+    let out = if l > 0 { m / l } else if a.x == k { Vec3.X } else if a.y == k { Vec3.Y } else { Vec3.Z }
+    Near(if l > 0 { l } else { k }, Vec3(out.x.copysign(q.x), out.y.copysign(q.y), out.z.copysign(q.z)))
+}
+fn near_plate(q: Vec3, size: Vec3, soft: f32) -> Near noalloc {
+    let (a, b) = (q.x.abs() - size.x, q.z.abs() - size.z)
+    let (w, x, z) = corner(a, b)
+    let (d, side, up) = corner(w - soft, q.y.abs() - size.y)
+    Near(d, Vec3((x * side).copysign(q.x), up.copysign(q.y), (z * side).copysign(q.z)))
+}
+fn near_ball(q: Vec3) -> Near noalloc {
+    let l = q.length()
+    Near(l, if l > 0 { q / l } else { Vec3.Y })
+}
+fn near_cylinder(q: Vec3, size: Vec3) -> Near noalloc {
+    let r = (q.x * q.x + q.z * q.z).sqrt()
+    around_axis(q, r, corner(r - size.x, q.y.abs() - size.y), q.y)
+}
+fn near_torus(q: Vec3, radius: f32) -> Near noalloc {
+    let r = (q.x * q.x + q.z * q.z).sqrt()
+    let l = ((r - radius) * (r - radius) + q.y * q.y).sqrt()
+    let k = 1 / l.max(1e-30)
+    around_axis(q, r, (l, (r - radius) * k, q.y.abs() * k), q.y)
+}
+fn near_prism(q: Vec3, height: f32, sides: [Side]) -> Near noalloc {
+    let (w, out) = near_outline(Vec2(q.x, q.y), sides)
+    let (d, a, b) = corner(w, q.z.abs() - height)
+    Near(d, Vec3(out.x * a, out.y * a, b.copysign(q.z)))
+}
+fn near_lathe(q: Vec3, sides: [Side]) -> Near noalloc {
+    let r = (q.x * q.x + q.z * q.z).sqrt()
+    let (d, out) = near_outline(Vec2(r, q.y), sides)
+    around_axis(q, r, (d, out.x, out.y), 1)
+}
+/// size: radius below, radius above, half of the height
+fn near_cone(q: Vec3, size: Vec3) -> Near noalloc {
+    let r = (q.x * q.x + q.z * q.z).sqrt()
+    // The slanted side goes from (size.x, -size.z) to (size.y, size.z) along t, its normal is (t.y, -t.x)
+    let way = Vec2(size.y - size.x, 2 * size.z)
+    let l = way.length()
+    let t = way / l
+    let (x, y) = (r - size.x, q.y + size.z)
+    let (side, along) = (x * t.y - y * t.x, x * t.x + y * t.y)
+    let cap = q.y.abs() - size.z
+    let sign = f32(1).copysign(q.y)
+    if side <= 0 && cap <= 0 {
+        around_axis(q, r, if side > cap { (side, t.y, -t.x) } else { (cap, 0, sign) }, 1)
+    } else if cap > 0 && r <= (if q.y > 0 { size.y } else { size.x }) {
+        Near(cap, Vec3(0, sign, 0))
+    } else if side > 0 && 0 <= along <= l {
+        around_axis(q, r, (side, t.y, -t.x), 1)
+    } else {
+        // One of the two circles is nearest
+        let above = if side > 0 { along > l } else { q.y > 0 }
+        let v = if above { Vec2(r - size.y, q.y - size.z) } else { Vec2(r - size.x, q.y + size.z) }
+        let d = v.length()
+        let out = v / d.max(1e-30)
+        around_axis(q, r, (d, out.x, out.y), 1)
+    }
+}
+
+/// A direction in the plane of the axis, (distance, outwards, up), as a direction of space; `y` gives its sign to the last one
+fn around_axis(q: Vec3, r: f32, n: (f32, f32, f32), y: f32) -> Near noalloc {
+    let k = n.1 / r.max(1e-30)
+    Near(n.0, Vec3(q.x * k, if y < 0 { -n.2 } else { n.2 }, q.z * k))
+}
+/// Two surfaces that meet at a right angle: from the distances to both the distance to the edge and the parts of the two normals
+fn corner(u: f32, v: f32) -> (f32, f32, f32) noalloc {
+    let (a, b) = (u.max(0), v.max(0))
+    let l = (a * a + b * b).sqrt()
+    if l > 0 { (l, a / l, b / l) } else if u > v { (u, 1, 0) } else { (v, 0, 1) }
+}
+/// The nearest side decides on which side p lies; at a corner the direction between its two sides does
+fn near_outline(p: Vec2, sides: [Side]) -> (f32, Vec2) noalloc {
+    mut best = f32.INFINITY
+    mut at = 0
+    for i in 0..sides.len() {
+        let d = way_to(sides[i], p).0.length_squared()
+        if d < best { best = d; at = i }
+    }
+    let s = sides[at]
+    let (v, t) = way_to(s, p)
+    if 0 < t < 1 { return ((p - s.a).dot(s.out), s.out) }
+    let out = if t <= 0 { s.out_a } else { s.out_b }
+    let l = v.length()
+    if l == 0 { (0, out) } else if v.dot(out) < 0 { (-l, -v / l) } else { (l, v / l) }
+}
+/// From the nearest point of a side to p, and where on the side that point lies
+fn way_to(s: Side, p: Vec2) -> (Vec2, f32) noalloc {
+    let e = s.b - s.a
+    let t = (p - s.a).dot(e) / e.length_squared()
+    if t <= 0 { (p - s.a, 0) } else if t >= 1 { (p - s.b, 1) } else { (p - s.a - e * t, t) }
+}
+
+// ---- meshes ---------------------------------------------------------------------------------------------------------
+// Dual contouring. The grid is cut into blocks of 8 x 8 x 8 cells, 64 of them into one piece of work. For a block the list of steps is
+// shortened to those that can matter in it, a block without a surface is left out. In a cell, every ring of edges that the surface
+// crosses gets one vertex where the planes at the crossings meet; around every crossed edge the four vertices make two triangles. A
+// face between two cells is passed by both in the same way, therefore the mesh is closed whatever the distances are.
+
+/// The point (x, y, z) of the grid lies at origin + cell * (x, y, z), computed in the same way in all blocks
+struct Grid { origin: Vec3, cell: f32, touch: f32 }
+impl Grid {
+    fn at(self, x: int, y: int, z: int) -> Vec3 noalloc { self.origin + Vec3(x, y, z) * self.cell }
+}
+/// A block with a surface: its place, its number of cells and vertices, for every cell its first vertex and its rings
+struct Block { at: [int; 3], cells: int, vertices: int, first: [u16; 512], rings: [u32; 512] }
+/// A cell with a surface and where its three edges at corner 0 are crossed, from 0 to 1
+struct Crossed { number: u16, t: [f32; 3] }
+/// Solids that touch in a point are joined there and nothing is wrong with it; a neck from this size on is
+const PINCH = 0.05
+struct Lost { at: Vec3, wide: f32, cell: f32, gap: bool }
+struct Net { blocks: List<Block>, cells: List<Crossed>, positions: List<Vec3>, lost: List<Lost> }
+/// The steps for a part of space
+struct Cut { steps: List<Part>, sides: List<Side> }
+/// What a list of steps gives in a ball: the steps from `start` on, distances from `low` to `high`
+struct Span { start: int, low: f32, high: f32 }
+
+/// Cells along an axis: one more on each side, odd or even so that the ends of the solid lie near the middle of a cell
+fn cells_for(size: f32, cell: f32) -> int {
+    let half = size / (2 * cell)
+    let part = half - half.floor()
+    let k = int(half.floor())
+    if part >= 0.25 && part < 0.75 { 2 * k + 4 } else if part < 0.25 { 2 * k + 3 } else { 2 * k + 5 }
+}
+
+/// Edge a * 4 + i + 2 * j of a cell runs along axis a from the corner with offsets i and j on the axes after a. Corner x + 2 y + 4 z
+fn ends_of(edge: int) -> (int, int) noalloc {
+    let (a, i, j) = (edge / 4, edge % 2, edge / 2 % 2)
+    let from = (i << ((a + 1) % 3)) + (j << ((a + 2) % 3))
+    (from, from + (1 << a))
+}
+/// The rings of crossed edges of a cell. Bits 0 to 7 of the result are the corners inside, then for every edge two bits with the number of its
+/// ring; the second result is the number of rings. On a face with inside corners only at opposite ends, `open` says whether these are connected
+fn rings_of(signs: int, open: [bool; 6]) -> (u32, int) noalloc {
+    mut of = [0; 12]
+    for e in 0..12 { of[e] = e }
+    for face in 0..6 {
+        let axis = face / 2
+        let (u, v) = ((axis + 1) % 3, (axis + 2) % 3)
+        let c = (face % 2) << axis
+        // The corners around the face; edge i leads from corner i to the next one
+        let corners = [c, c + (1 << u), c + (1 << u) + (1 << v), c + (1 << v)]
+        let edges = [edge_of(u, corners[0]), edge_of(v, corners[1]), edge_of(u, corners[3]), edge_of(v, corners[0])]
+        let inside = [signs >> corners[0] & 1 == 1, signs >> corners[1] & 1 == 1, signs >> corners[2] & 1 == 1, signs >> corners[3] & 1 == 1]
+        if inside[0] == inside[2] && inside[1] == inside[3] && inside[0] != inside[1] {
+            // The two edges at a corner that is cut off belong together
+            for i in 0..4 { if inside[i] != open[face] { unite_rings(mut of, edges[(i + 3) % 4], edges[i]) } }
+        } else {
+            mut last = -1
+            for i in 0..4 {
+                if inside[i] == inside[(i + 1) % 4] { continue }
+                if last >= 0 { unite_rings(mut of, edges[last], edges[i]) }
+                last = i
+            }
+        }
+    }
+    mut out = signs
+    mut count = 0
+    mut seen = [-1; 12]
+    for e in 0..12 {
+        if !crosses(signs, e) { continue }
+        if seen[of[e]] < 0 { seen[of[e]] = count; count += 1 }
+        out += seen[of[e]] << (8 + 2 * e)
+    }
+    (out, count)
+}
+/// Whether the corners of a cell that are inside (or outside) are not all connected, over edges and over faces that are open for them
+fn parted(signs: int, open: [bool; 6], inside: bool) -> bool noalloc {
+    let ours = if inside { signs } else { 255 - signs }
+    mut seen = ours & (0 - ours)
+    for _ in 0..7 {
+        mut more = seen
+        for k in 0..8 {
+            if seen >> k & 1 == 0 { continue }
+            for axis in 0..3 {
+                let (u, v) = (1 << (axis + 1) % 3, 1 << (axis + 2) % 3)
+                more = more | (1 << (k ^ (1 << axis)))
+                // Across the face with this axis
+                let face = 2 * axis + (k >> axis & 1)
+                if open[face] == inside { more = more | (1 << (k ^ u ^ v)) }
+            }
+        }
+        seen = more & ours
+    }
+    seen != ours
+}
+fn crosses(signs: int, edge: int) -> bool noalloc {
+    let (a, b) = ends_of(edge)
+    signs >> a & 1 != signs >> b & 1
+}
+fn edge_of(axis: int, corner: int) -> int noalloc { axis * 4 + (corner >> ((axis + 1) % 3) & 1) + 2 * (corner >> ((axis + 2) % 3) & 1) }
+fn unite_rings(mut of: [int], a: int, b: int) noalloc {
+    let (from, to) = (of[a], of[b])
+    for r in mut of { if r == from { r = to } }
+}
+
+impl Cut {
+    /// The steps that can change the distance somewhere in the ball around `middle`, and the range of the distances there
+    fn within(self, middle: Vec3, radius: f32, touch: f32, mut out: Cut) -> Span {
+        out.steps.clear()
+        out.sides.clear()
+        mut spans = List<Span>()
+        for s in self.steps {
+            if s.kind == Not {
+                let a = spans.pop() ?? Span(0, 0, 0)
+                spans.push(Span(a.start, -a.high, -a.low))
+                out.steps.push(s)
+            } else if s.kind != Join {
+                let d = s.near(middle, self.sides).d
+                spans.push(Span(out.steps.len(), d - radius, d + radius))
+                if s.count == 0 { out.steps.push(s); continue }
+                // The sides of an outline that are nearest somewhere in the ball
+                let q = s.to.transform_point(middle)
+                let p = if s.kind == Prism { Vec2(q.x, q.y) } else { Vec2((q.x * q.x + q.z * q.z).sqrt(), q.y) }
+                let sides = self.sides[s.first..s.first + s.count]
+                mut least = f32.INFINITY
+                for e in sides { least = least.min(way_to(e, p).0.length()) }
+                let first = out.sides.len()
+                for e in sides { if way_to(e, p).0.length() <= least + 2 * radius { out.sides.push(e) } }
+                out.steps.push(Part(..s, first: first, count: out.sides.len() - first))
+            } else {
+                let (y, x) = (spans.pop() ?? Span(0, 0, 0), spans.pop() ?? Span(0, 0, 0))
+                let (a, b) = (turned(x, s.size.x), turned(y, s.size.y))
+                let r = s.round.max(touch)
+                if s.soft == GUARD && !out.steps[x.start..y.start].iter().any(|q| q.kind == Join && q.round > 0) {
+                    out.steps.truncate(y.start)
+                    spans.push(x)
+                    continue
+                }
+                if a.low >= b.high.max(r) {
+                    for i in y.start..out.steps.len() { out.steps[x.start + i - y.start] = out.steps[i] }
+                    out.steps.truncate(out.steps.len() - (y.start - x.start))
+                    if s.size.z * s.size.y < 0 { out.steps.push(Part(Not)) }
+                    spans.push(turned(Span(x.start, b.low, b.high), s.size.z))
+                } else if b.low >= a.high.max(r) {
+                    out.steps.truncate(y.start)
+                    if s.size.z * s.size.x < 0 { out.steps.push(Part(Not)) }
+                    spans.push(turned(a, s.size.z))
+                } else {
+                    let round = if a.low >= s.round || b.low >= s.round { 0 } else { s.round }
+                    out.steps.push(Part(..s, round: round))
+                    let least = a.low.min(b.low)
+                    // A fillet lies less deep than twice the way from its middle
+                    let low = if round > 0 { least.min(2 * least - round) - touch } else { least - touch }
+                    spans.push(turned(Span(x.start, low, a.high.min(b.high)), s.size.z))
+                }
+            }
+        }
+        spans.pop() ?? Span(0, 1, 1)
+    }
+}
+fn turned(a: Span, sign: f32) -> Span { if sign > 0 { a } else { Span(a.start, -a.high, -a.low) } }
+
+impl Sdf {
+    /// Vertices of all blocks
+    fn nets(self, g: Grid, blocks: [int; 3]) -> Net {
+        let all = Cut(self.steps, self.sides)
+        let pieces = [(blocks[0] + 3) / 4, (blocks[1] + 3) / 4, (blocks[2] + 3) / 4]
+        mut net = Net([], [], [], [])
+        par for i in 0..pieces[0] * pieces[1] * pieces[2] {
+            let x = i % pieces[0] * 4
+            let y = i / pieces[0] % pieces[1] * 4
+            let z = i / (pieces[0] * pieces[1]) * 4
+            mut near = Cut([], [])
+            // Half a diagonal, and one cell more on every side because vertices look into the cells beside
+            let wide = all.within(g.at(8 * x + 16, 8 * y + 16, 8 * z + 16), 29.5 * g.cell, g.touch, mut near)
+            if wide.low <= 0 && wide.high >= 0 {
+                mut here = Cut([], [])
+                for (dz, dy, dx) in (0..4, 0..4, 0..4) {
+                    let at = [x + dx, y + dy, z + dz]
+                    if at[0] >= blocks[0] || at[1] >= blocks[1] || at[2] >= blocks[2] { continue }
+                    let s = near.within(g.at(8 * at[0] + 4, 8 * at[1] + 4, 8 * at[2] + 4), 8.7 * g.cell, g.touch, mut here)
+                    if s.low > 0 || s.high < 0 { continue }
+                    let part = here.block(g, at, all)
+                    net.positions.extend(part.positions)
+                    net.cells.extend(part.cells)
+                    net.lost.extend(part.lost)
+                    net.blocks.extend(part.blocks)
+                }
+            }
+        }
+        net
+    }
+}
+
+/// A plane at a crossing: the point on the edge and the surface there
+struct Touch { p: Vec3, out: Vec3 }
+
+impl Cut {
+    fn block(self, g: Grid, at: [int; 3], all: Cut) -> Net {
+        let (x0, y0, z0) = (8 * at[0], 8 * at[1], 8 * at[2])
+        mut d = [f32(0); 729]
+        mut rows = [0; 81]                                      // the points inside of every row along x, as bits
+        for (z, y) in (0..9, 0..9) {
+            let row = y + 9 * z
+            mut x = 0
+            while x < 9 {
+                let v = near(self.steps, self.sides, g.at(x0 + x, y0 + y, z0 + z), g.touch).d
+                // As far as the distance reaches nothing changes sides, so the next points need no look: for them stands what is left of it at least.
+                // Both blocks at a face begin and end there with the exact value and take the same steps in it
+                let free = (v.abs() / g.cell - 0.01).max(0)
+                let last = if x < 8 { (x + int(free.min(8))).min(7) } else { 8 }
+                let bits = if v < 0 { (2 << last) - (1 << x) } else { 0 }
+                rows[row] += bits
+                for k in x..=last { d[k + 9 * row] = v - (g.cell * f32(k - x)).copysign(v) }
+                x = last + 1
+            }
+        }
+        mut net = Net([], [], [], [])
+        mut block = Block(at, 0, 0, [0; 512], [0; 512])
+        // Numbers of the crossings of the edges, from 1 on
+        mut found = [u16(0); 2187]
+        mut touches = List<Touch>()
+        mut here = [Touch(Vec3.ZERO, Vec3.ZERO); 12]           // the crossings of one ring
+        // One thick primitive cannot lose anything
+        let thin = self.steps.len() > 1 || self.sides.len() > 0 || self.steps[0].thickness() < 2 * g.cell
+        for (z, y) in (0..8, 0..8) {
+            let four = [rows[y + 9 * z], rows[y + 1 + 9 * z], rows[y + 9 + 9 * z], rows[y + 10 + 9 * z]]
+            // Eight cells whose corners are all on one side
+            let same = four[0] == four[1] && four[1] == four[2] && four[2] == four[3] && (four[0] == 0 || four[0] == 511)
+            if same && !thin { continue }
+            for x in 0..8 {
+                let p = x + 9 * y + 81 * z
+                let signs = (four[0] >> x & 3) + ((four[1] >> x & 3) << 2) + ((four[2] >> x & 3) << 4) + ((four[3] >> x & 3) << 6)
+                let corner = [x0 + x, y0 + y, z0 + z]
+                if thin {
+                    // A wall may pass between two points of the grid that are both outside
+                    for a in 0..3 {
+                        let (d0, d1) = (d[p], d[p + point_of(1 << a)])
+                        if (d0 < 0) != (d1 < 0) || d0.abs() + d1.abs() >= g.cell { continue }
+                        if let Some(q) = self.passes(g, corner, a, d0, d1) { if let Some(l) = all.lost(g, q, d0 >= 0) { net.lost.push(l) } }
+                    }
+                }
+                if signs == 0 || signs == 255 {
+                    mut least = f32.INFINITY
+                    for k in 0..8 { least = least.min(d[p + point_of(k)].abs()) }
+                    if thin && least < 0.87 * g.cell {
+                        let middle = g.at(corner[0], corner[1], corner[2]) + Vec3.splat(0.5 * g.cell)
+                        let n = near(self.steps, self.sides, middle, g.touch)
+                        // A plane that passes so near to the middle has corners on both sides, so this is an edge, a tip or something thin
+                        if (n.d < 0) != (signs == 255) || n.d.abs() < 0.499 * g.cell { if let Some(l) = all.lost(g, middle, signs == 0) { net.lost.push(l) } }
+                    }
+                    continue
+                }
+                let number = x + 8 * y + 64 * z
+                mut open = [false; 6]
+                for face in 0..6 {
+                    let axis = face / 2
+                    let (u, v) = ((axis + 1) % 3, (axis + 2) % 3)
+                    let c = (face % 2) << axis
+                    let (a, b) = (signs >> c & 1, signs >> (c + (1 << u)) & 1)
+                    if a == b || signs >> (c + (1 << u) + (1 << v)) & 1 != a || signs >> (c + (1 << v)) & 1 != b { continue }
+                    // Both cells at this face ask the solid at the same place
+                    let o = [corner[0] + c % 2, corner[1] + c / 2 % 2, corner[2] + c / 4]
+                    let q = g.at(2 * o[0] + (if u == 0 || v == 0 { 1 } else { 0 }), 2 * o[1] + (if u == 1 || v == 1 { 1 } else { 0 }), 2 * o[2] + (if u == 2 || v == 2 { 1 } else { 0 }))
+                    open[face] = near(self.steps, self.sides, g.origin + (q - g.origin) * 0.5, g.touch).d < 0
+                }
+                let (code, count) = rings_of(signs, open)
+                if count > 1 {
+                    // Two corners inside that only the middle of the cell connects: the mesh would break there
+                    let middle = g.at(corner[0], corner[1], corner[2]) + Vec3.splat(0.5 * g.cell)
+                    let d = near(self.steps, self.sides, middle, g.touch).d
+                    if d.abs() > PINCH * g.cell && parted(signs, open, d < 0) { net.lost.push(Lost(middle, 2 * d.abs(), 0.6 * g.cell, d > 0)) }
+                }
+                block.first[number] = net.positions.len()
+                block.rings[number] = code
+                for e in 0..12 {
+                    let (a, b) = ends_of(e)
+                    let id = 3 * (p + point_of(a)) + e / 4
+                    if (signs >> a & 1) == (signs >> b & 1) || found[id] != 0 { continue }
+                    let from = g.at(corner[0] + a % 2, corner[1] + a / 2 % 2, corner[2] + a / 4)
+                    let to = g.at(corner[0] + b % 2, corner[1] + b / 2 % 2, corner[2] + b / 4)
+                    touches.push(self.crossing(g, from, to, d[p + point_of(a)], d[p + point_of(b)]))
+                    found[id] = touches.len()
+                }
+                for r in 0..count {
+                    mut n = 0
+                    for e in 0..12 {
+                        if crosses(signs, e) && ring_at(code, e) == r { here[n] = touches[int(found[3 * (p + point_of(ends_of(e).0)) + e / 4]) - 1]; n += 1 }
+                    }
+                    net.positions.push(self.vertex(g, corner, here[..n]))
+                }
+                let low = g.at(corner[0], corner[1], corner[2])
+                mut t = [f32(0); 3]
+                for a in 0..3 {
+                    let k = int(found[3 * p + a])
+                    if k > 0 { let q = (touches[k - 1].p - low) / g.cell; t[a] = q[a] }
+                }
+                net.cells.push(Crossed(number, t))
+            }
+        }
+        if net.cells.is_empty() { return net }
+        block.cells = net.cells.len()
+        block.vertices = net.positions.len()
+        net.blocks.push(block)
+        net
+    }
+
+    /// Where an edge of the grid meets the surface. The distance at the first guess leads to the exact place on straight faces
+    fn crossing(self, g: Grid, from: Vec3, to: Vec3, d0: f32, d1: f32) -> Touch noalloc {
+        mut (a, b, da, db) = (f32(0), f32(1), d0, d1)
+        mut t = da / (da - db)
+        mut n = near(self.steps, self.sides, from + (to - from) * t, g.touch)
+        for _ in 0..8 {
+            if n.d.abs() < 1e-4 * g.cell { break }
+            if (n.d < 0) == (da < 0) { a = t; da = n.d } else { b = t; db = n.d }
+            // Along the plane at this place, or the middle when that leaves the part that is still possible
+            let slope = n.out.dot(to - from)
+            let next = t - n.d / slope
+            t = if slope != 0 && a < next < b { next } else { (a + b) / 2 }
+            n = near(self.steps, self.sides, from + (to - from) * t, g.touch)
+        }
+        Touch(from + (to - from) * t, n.out)
+    }
+
+    /// The point where the planes of the crossings meet, as near to their middle as they leave it open
+    fn vertex(self, g: Grid, corner: [int; 3], touches: [Touch]) -> Vec3 noalloc {
+        mut middle = Vec3.ZERO
+        for t in touches { middle = middle + t.p }
+        middle = middle / f32(touches.len())
+        // On a flat face every point of the plane is right and the middle keeps the triangles even, unless a rim lies inside of the cell
+        let first = touches[0]
+        mut flat = true
+        for t in touches { flat = flat && t.out.dot(first.out) > 0.9999995 && (t.p - first.p).dot(first.out).abs() < 1e-3 * g.cell }
+        if flat && near(self.steps, self.sides, middle, g.touch).d.abs() < 1e-3 * g.cell { return middle }
+        // Sum of n n^T, and of n times the distance of the plane from the middle
+        mut (x, y, z, b) = (Vec3(0.003, 0, 0), Vec3(0, 0.003, 0), Vec3(0, 0, 0.003), Vec3.ZERO)
+        for t in touches {
+            let n = t.out
+            let away = n.dot(t.p - middle)
+            x = x + n * n.x
+            y = y + n * n.y
+            z = z + n * n.z
+            b = b + n * away
+        }
+        let c = y.cross(z)
+        let v = middle + (c * b.x + z.cross(x) * b.y + x.cross(y) * b.z) / x.dot(c)
+        let low = g.at(corner[0], corner[1], corner[2])
+        let high = g.at(corner[0] + 1, corner[1] + 1, corner[2] + 1)
+        let kept = v.max(low).min(high)
+        // A corner of the solid may stand out into a cell beside that knows nothing of it
+        let goal = if kept == v || self.empty_beside(g, corner, v) { v } else { kept }
+        mut best = (goal, f32.INFINITY)
+        for start in [goal, middle] {
+            // Curved faces: the planes meet before the surface
+            mut p = start
+            for _ in 0..4 {
+                let n = near(self.steps, self.sides, p, g.touch)
+                if n.d.abs() < best.1 { best = (p, n.d.abs()) }
+                if n.d.abs() < 1e-3 * g.cell { return p - n.out * n.d }
+                p = p - n.out * n.d
+                if (p - middle).length() > 2 * g.cell { break }
+            }
+        }
+        best.0
+    }
+
+    fn empty_beside(self, g: Grid, corner: [int; 3], v: Vec3) -> bool noalloc {
+        let w = (v - g.origin) / g.cell
+        let c = [int(w.x.floor()), int(w.y.floor()), int(w.z.floor())]
+        for a in 0..3 { if (c[a] - corner[a]).abs() > 1 { return false } }
+        mut inside = 0
+        for k in 0..8 {
+            if near(self.steps, self.sides, g.at(c[0] + k % 2, c[1] + k / 2 % 2, c[2] + k / 4), g.touch).d < 0 { inside += 1 }
+        }
+        inside == 0 || inside == 8
+    }
+
+    /// Whether something of the other side lies between two neighbours of the grid that are on the same side: one place of it. The distances
+    /// tell how far from both ends nothing can be
+    fn passes(self, g: Grid, corner: [int; 3], axis: int, d0: f32, d1: f32) -> Vec3? noalloc {
+        let from = g.at(corner[0], corner[1], corner[2])
+        let along = g.at(corner[0] + (1 << axis) % 2, corner[1] + (1 << axis) / 2 % 2, corner[2] + (1 << axis) / 4) - from
+        mut t = d0.abs()
+        let end = g.cell - d1.abs()
+        for _ in 0..12 {
+            if t > end { return None }
+            let p = from + along * (t / g.cell)
+            let d = near(self.steps, self.sides, p, g.touch).d
+            if (d < 0) != (d0 < 0) { return if d.abs() < 1e-3 * g.cell { None } else { Some(p) } }
+            t += d.abs().max(0.02 * g.cell)
+        }
+        None
+    }
+
+    /// Around p something of the solid is lost between the points of the grid: a wall, or a gap when these are inside. It counts unless it gets
+    /// thicker step by step and so belongs to something larger, like the edge of a wedge
+    fn lost(self, g: Grid, p: Vec3, outside: bool) -> Lost? noalloc {
+        let side: f32 = if outside { 1 } else { -1 }
+        let m = near(self.steps, self.sides, p, g.touch)
+        mut at = p - m.out * m.d
+        mut into = m.out * -side
+        mut wide = self.width(g, at, into, side)
+        // Where two solids touch each other the distance is 0 as well, but nothing begins behind that place
+        if wide <= 0 { return None }
+        let first = (at, into, wide)
+        mut step = 1.5 * g.cell
+        for _ in 0..64 {
+            // A wall goes on to both sides; a wire is safe only when it is as thick as a ball that always holds a point of the grid
+            if wide >= WIRE * g.cell || self.whole(g, at + into * (0.5 * wide), into, wide, side) { return None }
+            // At the rim of a plate the way in goes along it: across is where its surface is nearest
+            let c = near(self.steps, self.sides, at + into * (0.5 * wide), g.touch)
+            let over = c.out * -side
+            if over.dot(into) < 0.9 {
+                let w = self.width(g, at + into * (0.5 * wide) - c.out * c.d, over, side)
+                if self.whole(g, at + into * (0.5 * wide), over, w, side) { return None }
+            }
+            // The direction in which it gets thickest
+            let u = into.any_orthogonal()
+            let v = into.cross(u)
+            mut best = (at, into, wide)
+            for k in 0..9 {
+                let turn = geo.on_circle(k, 8)
+                // Into the wall as well: from the tip of a needle all other ways lead outside
+                let (from, way) = if k == 8 { (at, into) } else { (at + into * (wide * 0.5), u * turn.x + v * turn.y) }
+                let q = from + way * step
+                let n = near(self.steps, self.sides, q, g.touch)
+                if n.d * side > 0.5 * step + wide { continue }
+                let w = self.width(g, q - n.out * n.d, n.out * -side, side)
+                if w > 2 * wide {
+                    // A wedge is wider after a third of the way already. The mouth of a thin hole is not, and what lies before it is no part of the hole
+                    let h = near(self.steps, self.sides, from + way * (0.35 * step), g.touch)
+                    if self.width(g, from + way * (0.35 * step) - h.out * h.d, h.out * -side, side) < 1.2 * wide { continue }
+                }
+                if w > best.2 { best = (q - n.out * n.d, n.out * -side, w) }
+            }
+            if best.2 > wide + 1e-4 * g.cell {
+                at = best.0
+                into = best.1
+                wide = best.2
+                step = step * 1.5
+            } else if step > 1.6 * g.cell {
+                step = 1.5 * g.cell
+            } else {
+                return Some(Lost(first.0, first.2, if first.2 >= g.needed(first.1) { 0.9 * first.2 / WIRE } else { 0.9 * first.2 }, !outside))
+            }
+        }
+        None
+    }
+    /// A plate that no edge of the grid can pass unseen, and that is no wire
+    fn whole(self, g: Grid, middle: Vec3, into: Vec3, wide: f32, side: f32) -> bool noalloc {
+        wide >= g.needed(into) && self.breadth(g, middle, into, side) >= WIRE * g.cell
+    }
+    /// The shortest way through the wall at p across the direction `into`, not measured beyond 2 cells to each side
+    fn breadth(self, g: Grid, p: Vec3, into: Vec3, side: f32) -> f32 noalloc {
+        let u = into.any_orthogonal()
+        let v = into.cross(u)
+        mut least = f32.INFINITY
+        for k in 0..4 {
+            let turn = geo.on_circle(k, 8)
+            let way = u * turn.x + v * turn.y
+            least = least.min(self.way_out(g, p, way, side) + self.way_out(g, p, -way, side))
+        }
+        least
+    }
+    fn way_out(self, g: Grid, p: Vec3, way: Vec3, side: f32) -> f32 noalloc {
+        mut t: f32 = 0
+        for _ in 0..24 {
+            let d = near(self.steps, self.sides, p + way * t, g.touch).d * -side
+            if d < 1e-3 * g.cell || t > 2 * g.cell { break }
+            t += d
+        }
+        t
+    }
+    /// The width of the wall behind a point of its surface: of the largest ball in it on the straight way through. The way alone would also lead
+    /// along a wall, when it begins at its narrow end
+    fn width(self, g: Grid, from: Vec3, into: Vec3, side: f32) -> f32 noalloc {
+        mut (t, deep) = (0.002 * g.cell, f32(0))
+        for _ in 0..32 {
+            let d = near(self.steps, self.sides, from + into * t, g.touch).d * -side
+            deep = deep.max(d)
+            if d < 2e-4 * g.cell || t > 2 * g.cell { break }
+            t += d
+        }
+        2 * deep.max(near(self.steps, self.sides, from + into * (0.5 * t), g.touch).d * -side)
+    }
+}
+/// Half a diagonal of a cell to each side, and a little: a ball of this size in cells always holds a point of the grid
+const WIRE = 1.75
+impl Grid {
+    /// No edge of the grid passes through a wall of this thickness without a point in it
+    fn needed(self, n: Vec3) -> f32 noalloc { self.cell * n.x.abs().max(n.y.abs()).max(n.z.abs()) }
+}
+fn ring_at(code: u32, edge: int) -> int noalloc { int(code >> (8 + 2 * edge) & 3) }
+/// From corner 0 of a cell to corner k in the points of a block
+fn point_of(k: int) -> int noalloc { k % 2 + 9 * (k / 2 % 2) + 81 * (k / 4) }
+
+impl Part {
+    fn thickness(self) -> f32 {
+        let s = self.size
+        match self.kind {
+            Box => 2 * (s.x.min(s.y).min(s.z) + self.round)
+            Cylinder => 2 * (s.x.min(s.y) + self.round)
+            Plate => 2 * (s.y.min(s.x.min(s.z) + self.soft) + self.round)
+            Half => f32.INFINITY
+            Cone => 0
+            _ => 2 * self.round
+        }
+    }
+}
+
+impl Net {
+    /// The triangles around all crossed edges
+    fn join(self, g: Grid, blocks: [int; 3]) -> List<[u32; 3]> {
+        mut place = [u32(0); blocks[0] * blocks[1] * blocks[2]]
+        mut starts = List<(int, int)>()
+        mut (cells, vertices) = (0, 0)
+        for (i, b) in self.blocks.enumerate() {
+            place[b.at[0] + blocks[0] * (b.at[1] + blocks[1] * b.at[2])] = i
+            starts.push((cells, vertices))
+            cells += b.cells
+            vertices += b.vertices
+        }
+        mut out = List<[u32; 3]>()
+        par for i in 0..self.blocks.len() {
+            let b = self.blocks[i]
+            for c in self.cells[starts[i].0..starts[i].0 + b.cells] {
+                let number = int(c.number)
+                let signs = int(b.rings[number]) & 255
+                let at = [8 * b.at[0] + number % 8, 8 * b.at[1] + number / 8 % 8, 8 * b.at[2] + number / 64]
+                for a in 0..3 {
+                    let inside = signs & 1
+                    if inside == (signs >> (1 << a) & 1) { continue }
+                    let (u, v) = ((a + 1) % 3, (a + 2) % 3)
+                    mut q = [u32(0); 4]
+                    // The four cells around the edge, counter-clockwise seen from its end
+                    for k in 0..4 {
+                        let (i, j) = ([0, 1, 1, 0][k], [0, 0, 1, 1][k])
+                        mut n = at
+                        n[u] -= i
+                        n[v] -= j
+                        let o = int(place[n[0] / 8 + blocks[0] * (n[1] / 8 + blocks[1] * (n[2] / 8))])
+                        let m = n[0] % 8 + 8 * (n[1] % 8) + 64 * (n[2] % 8)
+                        q[k] = starts[o].1 + int(self.blocks[o].first[m]) + ring_at(self.blocks[o].rings[m], a * 4 + i + 2 * j)
+                    }
+                    // The diagonal that passes nearer to the crossing, so an edge of the solid that runs through the four vertices stays sharp
+                    let across = [q[0], q[1], q[2], q[3]].map(|n| self.positions[int(n)] - g.at(at[0], at[1], at[2])).map(|p| Vec3(p[u], p[v], p[a] - c.t[a] * g.cell)).collect()
+                    if height(across, 1) < height(across, 0) { q = [q[1], q[2], q[3], q[0]] }
+                    if inside == 1 { out.extend([[q[0], q[1], q[2]], [q[0], q[2], q[3]]]) } else { out.extend([[q[0], q[2], q[1]], [q[0], q[3], q[2]]]) }
+                }
+            }
+        }
+        out
+    }
+}
+
+/// How far from the origin the third axis passes two triangles with a diagonal from corner k to k + 2 of a ring of four around it
+fn height(p: [Vec3], k: int) -> f32 {
+    let (a, b, c, d) = (p[k], p[k + 1], p[k + 2], p[(k + 3) % 4])
+    let turn = |p: Vec3, q: Vec3| p.x * q.y - p.y * q.x
+    // The areas opposite to the corners; a triangle that turns the wrong way would fold the surface
+    if turn(b - a, c - a) <= 0 || turn(c - a, d - a) <= 0 { return f32.INFINITY }
+    let e = if turn(a, c) < 0 { b } else { d }
+    let (wa, wc, we) = (turn(c, e), turn(e, a), turn(a, c))
+    let sum = wa + wc + we
+    if sum == 0 { f32.INFINITY } else { ((a.z * wa + c.z * wc + e.z * we) / sum).abs() }
+}

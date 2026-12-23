@@ -1,0 +1,157 @@
+//! Bytes as text of 64 characters (RFC 4648): four characters for three bytes.
+//!
+//! The usual alphabet ends with `+ /` and fills the last group up with `=`. The one for addresses and names of files ends with `- _`
+//! and has no `=`. Reading takes both, and refuses every text that `encode` cannot have written: so no two texts mean the same bytes.
+
+// Kernels with vectors; plain_encode and plain_decode say what they compute. flags: 1 = the other alphabet, 2 = without `=`
+@trusted("runtime/arm64/kernels_text.S") @reads(p) @writes(out) extern fn rk_base64_encode(p: Ptr<u8>, n: int, out: Ptr<u8>, flags: int) -> int uses none
+@trusted("runtime/arm64/kernels_text.S") @reads(p) @writes(out) extern fn rk_base64_decode(p: Ptr<u8>, n: int, out: Ptr<u8>, flags: int) -> int uses none
+
+/// The value of each character, and a number above 2^24 for all others
+const VALUES: [u32; 256] = make_values()
+const WRONG = 0x100_0000
+
+fn make_values() -> [u32; 256] {
+    mut out: [u32; 256] = [WRONG; 256]
+    for (i, c) in "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/".bytes().enumerate() { out[c] = i }
+    out['-'] = 62
+    out['_'] = 63
+    out
+}
+
+/// ```base64.encode(b"Man is") == "TWFuIGlz" && base64.encode(b"\xff\xfe") == "//4="```
+/// `url` takes the other alphabet: ```base64.encode(b"\xff\xfe", url: true) == "__4"```
+pub fn encode(data: [u8], url: bool = false) -> String notrap {
+    if const target.ARCH == "arm64" {
+        if !mem.computing() {
+            mut out: List<u8> = [0; (data.len() + 2) / 3 * 4]
+            let n = rk_base64_encode(mem.ptr(data), data.len(), mem.ptr(out), if url { 3 } else { 0 })
+            if 0 <= n <= out.len() { return str.from_utf8(out[..n]) ?? "" }
+        }
+    }
+    plain_encode(data, url)
+}
+
+const USUAL = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/"
+const FOR_URLS = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_"
+
+fn plain_encode(data: [u8], url: bool) -> String notrap {
+    let letters = if url { FOR_URLS } else { USUAL }
+    mut out = ""
+    mut i = 0
+    while i < data.len() {
+        // Three bytes, 0 for those that are missing, are four values of six bits
+        let left = data.len() - i
+        let x = u32(data[i]) << 16 | (if left > 1 { u32(data[i + 1]) << 8 } else { 0 }) | (if left > 2 { u32(data[i + 2]) } else { 0 })
+        out += char(letters[x >> 18 & 63])
+        out += char(letters[x >> 12 & 63])
+        if left > 1 { out += char(letters[x >> 6 & 63]) } else if !url { out += '=' }
+        if left > 2 { out += char(letters[x & 63]) } else if !url { out += '=' }
+        if left <= 3 { break }
+        i += 3
+    }
+    out
+}
+
+/// The bytes that a text of either alphabet stands for, with `=` at the end or without. Anything else is an error, white space too: ```base64.decode("__4")? == b"\xff\xfe" && base64.decode("//4=")? == b"\xff\xfe" && base64.decode("TW Fu").is_err()```
+pub fn decode(text: str) -> List<u8> ! Error notrap {
+    // A mistake in here is an error of kind Trap, not the end of the task
+    attempt { decoded(text)? }
+}
+
+fn decoded(text: str) -> List<u8> ! Error {
+    if const target.ARCH == "arm64" {
+        if !mem.computing() {
+            let b = text.bytes()
+            mut out: List<u8> = [0; b.len() / 4 * 3 + 3]
+            let bare = if text.ends_with("=") { 0 } else { 2 }
+            // The other alphabet when the usual one does not fit
+            for other in 0..2 {
+                let n = rk_base64_decode(mem.ptr(b), b.len(), mem.ptr(out), bare + other)
+                if n >= 0 { out.truncate(n); return Ok(out) }
+            }
+        }
+    }
+    // Also the way to say what is wrong
+    plain_decode(text)
+}
+
+fn plain_decode(text: str) -> List<u8> ! Error {
+    let b = text.bytes()
+    let fill = if b.len() % 4 == 0 && text.ends_with("==") { 2 } else if b.len() % 4 == 0 && text.ends_with("=") { 1 } else { 0 }
+    let n = b.len() - fill
+    if n % 4 == 1 { return Err(Error(f"base64: {b.len()} characters make no whole number of bytes", Format)) }
+    let size = n / 4 * 3 + (n % 4 * 3 / 4)
+    // Eight characters at a time; a store writes two bytes more than it means
+    mut out: List<u8> = [0; size + 2]
+    mut (i, o, wrong) = (0, 0, u64(0))
+    while i + 8 <= n {
+        let (high, low) = (group(b[i..i + 4]), group(b[i + 4..i + 8]))
+        wrong |= high | low
+        out[o..o + 8] = ((high << 24 | low & 0xff_ffff) << 16).to_be_bytes()
+        i += 8
+        o += 6
+    }
+    if n - i >= 4 {
+        let x = group(b[i..i + 4])
+        wrong |= x
+        out[o..o + 4] = u32.wrapping(x << 8).to_be_bytes()
+        i += 4
+        o += 3
+    }
+    if n > i {
+        let third: u8 = if n - i == 3 { b[i + 2] } else { 'A' }
+        let x = group([b[i], b[i + 1], third, 'A'])
+        wrong |= x
+        if n - i == 2 && x & 0xffff != 0 || n - i == 3 && x & 0xff != 0 { wrong |= WRONG }
+        for k in 0..n - i - 1 { out[o + k] = u8.wrapping(x >> 16 - 8 * k) }
+    }
+    if wrong >= WRONG { return Err(what_is_wrong(b[..n])) }
+    out.truncate(size)
+    out
+}
+
+/// Four characters as 24 bits; more when one of them is wrong
+fn group(q: [u8; 4]) -> u64 noalloc { u64(VALUES[q[0]]) << 18 | u64(VALUES[q[1]]) << 12 | u64(VALUES[q[2]]) << 6 | u64(VALUES[q[3]]) }
+
+fn what_is_wrong(b: [u8]) -> Error {
+    for (i, c) in b.enumerate() {
+        if VALUES[c] == WRONG {
+            let what = if c.is_whitespace() { "white space" } else if 0x20 < c < 0x7f { f"`{char(c)}`" } else { f"the byte {c}" }
+            return Error(f"base64: {what} at {i} is none of the 64 characters", Format)
+        }
+    }
+    Error("base64: the last character has bits that belong to no byte", Format)
+}
+
+test "the examples of RFC 4648" {
+    for (plain, text) in [("", ""), ("f", "Zg=="), ("fo", "Zm8="), ("foo", "Zm9v"), ("foob", "Zm9vYg=="), ("fooba", "Zm9vYmE="), ("foobar", "Zm9vYmFy")] {
+        assert encode(plain.bytes()) == text && decode(text)? == plain.bytes()
+        let short = text.slice(0, text.find("=") ?? text.len())
+        assert encode(plain.bytes(), url: true) == short && decode(short)? == plain.bytes()
+    }
+}
+
+test "the kernels compute the same" {
+    let all = (0..700).map(|i| u8(i * i >> 3 & 255)).collect()
+    for n in 0..200 {
+        for url in [false, true] {
+            let t = plain_encode(all[n..2 * n + n % 3], url)
+            assert encode(all[n..2 * n + n % 3], url) == t && decode(t)? == plain_decode(t)?
+            for bad in [f"{t}=", f"{t}A", t.replace("a", "*"), t.replace("b", "\n"), t.replace("c", "="), t.replace("d", "\u{ff}")] { assert decode(bad).ok() == plain_decode(bad).ok(), bad }
+        }
+    }
+}
+
+test "every byte in every place comes back" {
+    let all = (0..768).map(|i| u8(i * 7 % 256)).collect()
+    for n in 0..40 { assert decode(encode(all[n..2 * n]))? == all[n..2 * n] && decode(encode(all[n..2 * n], url: true))? == all[n..2 * n] }
+    assert decode(encode(all))? == all
+}
+
+test "texts that nobody has written" {
+    // Bits behind the last byte, `=` in the wrong place or number, one character too many, white space
+    for t in ["Zh==", "Zm9=", "Zg=", "Zg===", "=", "====", "Zg==Zg==", "Z", "Zm9vY", "Zm9v\n", " Zm9v", "Zm9!", "Zm9vZm9vZm9é", "Zm9vZm9vZm9vZm=v"] {
+        assert decode(t).is_err(), t
+    }
+}

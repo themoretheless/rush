@@ -1,0 +1,12 @@
+//! spec: 3.3 what is stored in a container with a longer life is made there or copied into it
+//! expect:
+//! | key0 6
+//! | key1 4
+fn main() {
+    mut m = Map<str, int>()
+    for i in 0..5 {
+        let key = f"key{i % 2}"
+        m.entry(key, 0) += i
+    }
+    for (k, v) in m { print(f"{k} {v}") }
+}

@@ -1,0 +1,25 @@
+//! spec: 4.2 the invariant of a structure is owed before the value is given to another function
+//! expect:
+//! | 5 to 5
+//! | Span(low: 5, high: 10)
+//! trap: contract at 9?
+struct Span {
+    low: int
+    high: int
+    invariant low <= high
+}
+fn show(s: Span) { print(f"{s.low} to {s.high}") }
+impl Span {
+    fn move_by(mut self, k: int) {
+        self.low += k
+        show(self)
+        self.high += k
+    }
+}
+fn main() {
+    mut s = Span(low: 0, high: 5)
+    s.move_by(5)
+    print(s)
+    let k = int.parse("6") ?? 0
+    s.move_by(k)
+}

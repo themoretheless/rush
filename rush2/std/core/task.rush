@@ -1,0 +1,343 @@
+//! Tasks, and the values that several tasks share (5.3)
+
+@trusted("docs/runtime.md") extern fn rt_cancel(task: int) uses shared
+@trusted("docs/runtime.md") extern fn rt_is_finished(task: int) -> int uses shared
+@trusted("docs/runtime.md") @reads(at) extern fn rt_wait(at: Ptr<u32>, expected: u32, ns: int) -> int uses waits
+@trusted("docs/runtime.md") extern fn rt_wake(at: Ptr<u32>, all: int) uses shared
+@trusted("docs/runtime.md") @writes(to) extern fn rt_trap_message(trap: Ptr<u8>, to: Ptr<u8>, room: int) -> int uses none
+@trusted("docs/runtime.md") @writes(to) extern fn rt_trap_place(trap: Ptr<u8>, to: Ptr<u8>, room: int) -> int uses none
+
+@trusted("docs/runtime.md") extern fn rt_spin() uses shared
+// A ring for values of up to 8 bytes, runtime/arm64/ring.S
+@trusted("docs/runtime.md") extern fn rt_ring_put(ring: int, v: int, wait: int) -> int uses shared
+@trusted("docs/runtime.md") @writes(v) extern fn rt_ring_take(ring: int, v: Ptr<int>, wait: int) -> int uses shared
+@trusted("docs/runtime.md") extern fn rt_ring_look(ring: int, room: int) -> int uses shared
+@trusted("docs/runtime.md") extern fn rt_ring_close(ring: int) uses shared
+@trusted("docs/runtime.md") extern fn rt_ring_leave(ring: int, room: int) uses shared
+@trusted("docs/runtime.md") extern fn rt_ring_len(ring: int) -> int uses shared
+
+/// How often a task looks at a channel again before it goes to sleep. Whoever looks is not counted as waiting, so nobody has to wake it: with a
+/// partner that is busy at the same time most messages go through without the system
+const LOOKS = 8
+/// Longer and longer, a few microseconds in all
+fn look_away(round: int) uses shared { for _ in 0..(4 << (round / 4)) { rt_spin() } }
+
+const ASKED_TO_END = 2                   // rt_wait: somebody has called cancel for this task
+
+/// What `spawn` gives: work that runs at the same time: ```let t = spawn 6 * 7; t.join() == 42```
+@lang("task") @resource("rt_task_drop") pub struct Task<T> { task: int }
+impl<T> Task<T> {
+    /// Waits for the end and moves the value out. When the task has failed, this one fails as well: ```let t = spawn 1; t.join() == 1```
+    @builtin("join") @alias("wait", "result") pub extern fn join(self) -> T uses shared, waits
+    /// Has it ended, with a value or a failure?
+    @alias("is_done", "done") pub fn is_finished(self) -> bool uses shared { rt_is_finished(self.task) == 1 }
+    /// Asks it to end: its waiting calls give `Err(kind: Cancelled)` or None from now on
+    @alias("abort") pub fn cancel(self) uses shared { rt_cancel(self.task) }
+}
+
+/// A value that one task at a time changes: ```let m = Mutex(1); m.lock(|mut v| v += 1); m.lock(|v| v) == 2```
+@lang("mutex") pub struct Mutex<T> { pub value: T }
+impl<T> Mutex<T> {
+    /// Waits until nobody else has the value and calls f with it. Without `mut` several tasks may read it at the same time. When f fails the
+    /// value may be half changed: later calls fail until `reset`
+    @builtin("lock") @no_wait @alias("with", "with_lock") pub extern fn lock<R>(self, f: fn(mut T) -> R) -> R uses shared, waits
+    /// A new value, also after a failure: ```let m = Mutex(1); m.reset(5); m.lock(|v| v) == 5```
+    @builtin("lock_reset") pub extern fn reset(self, value: T) uses shared
+}
+/// The same lock for closures that end soon and call nothing that waits: who holds it is never part of a circle
+@builtin("lock") extern fn hold<T, R>(m: Mutex<T>, f: fn(mut T) -> R) -> R uses shared
+/// What stands in a Mutex, without its lock and without a copy: only for a value that never changes again
+@builtin("lock_peek") extern fn peek<T>(m: Mutex<T>) -> T
+/// Two at once, in an order that is the same for everybody
+@builtin("lock_both") extern fn hold_both<A, B, R>(a: Mutex<A>, b: Mutex<B>, f: fn(mut A, mut B) -> R) -> R uses shared, waits
+
+/// A number, bool, character or plain enum that tasks change without a lock. All tasks see all changes of all of them in one order:
+/// ```let n = Atomic(1); n.fetch_add(2); n.load() == 3```
+@lang("atomic") pub struct Atomic<T> { pub value: T }
+impl<T> Atomic<T> {
+    /// ```Atomic(7).load() == 7```
+    @builtin("a_load") @alias("get") pub extern fn load(self) -> T uses shared
+    /// ```let n = Atomic(1); n.store(5); n.load() == 5```
+    @builtin("a_store") @alias("set") pub extern fn store(self, v: T) uses shared
+    /// Stores v and gives the value before: ```let n = Atomic(1); n.swap(5) == 1```
+    @builtin("a_swap") @alias("exchange") pub extern fn swap(self, v: T) -> T uses shared
+    /// Adds and gives the value before; whole numbers wrap around: ```let n = Atomic(1); n.fetch_add(5) == 1 && n.load() == 6```
+    @builtin("a_add") @alias("add") pub extern fn fetch_add(self, v: T) -> T uses shared
+    /// Subtracts and gives the value before; whole numbers wrap around: ```let n = Atomic(9); n.fetch_sub(5) == 9 && n.load() == 4```
+    @builtin("a_sub") @alias("sub") pub extern fn fetch_sub(self, v: T) -> T uses shared
+    /// Keeps the greater one and gives the value before: ```let n = Atomic(1); n.fetch_max(5); n.load() == 5```
+    @builtin("a_max") @alias("max") pub extern fn fetch_max(self, v: T) -> T uses shared
+    /// Keeps the smaller one and gives the value before: ```let n = Atomic(1); n.fetch_min(5); n.load() == 1```
+    @builtin("a_min") @alias("min") pub extern fn fetch_min(self, v: T) -> T uses shared
+    /// Stores new if the value is old; says whether it was: ```let n = Atomic(1); n.compare_exchange(1, 2) && !n.compare_exchange(1, 3)```
+    @builtin("a_cas") @alias("compare_and_swap", "cas", "compare_exchange_strong") pub extern fn compare_exchange(self, old: T, new: T) -> bool uses shared
+}
+@builtin("a_ptr") extern fn a_ptr<T>(a: Atomic<T>) -> Ptr<T>
+
+/// Tells those who wait for a change of this counter; they have read it before they looked
+fn signal(count: Atomic<u32>, all: bool) uses shared {
+    count.fetch_add(1)
+    rt_wake(a_ptr(count), if all { 1 } else { 0 })
+}
+/// A queue between tasks. `send` waits while `capacity` values are in it; 0 has room for one, like 1:
+/// ```let c = Channel<int>(2); c.send(1); c.send(2); c.close(); c.recv() == Some(1) && c.recv() == Some(2) && c.recv() == None```
+@lang("channel") pub struct Channel<T> {
+    pub capacity: int = 0
+    line: Mutex<Line<T>> = Mutex(Line())         // for large values and those that own or see memory
+    ring: Mutex<List<int>> = Mutex([])           // for the others: made at the first use, then its memory stays where it is
+    place: Atomic<int> = Atomic(0)               // the address of the ring, 0 = there is none yet
+    came: Atomic<u32> = Atomic(0)
+    left: Atomic<u32> = Atomic(0)
+}
+/// What is in a channel: taken from the end of `front`, added at the end of `back`. How many tasks wait for a value, and for room
+struct Line<T> { front: List<T> = [], back: List<T> = [], closed: bool = false, takers: int = 0, givers: int = 0 }
+impl<T> Line<T> {
+    fn len(self) -> int { self.front.len() + self.back.len() }
+    fn next(mut self) -> T? {
+        if self.front.is_empty() {
+            if self.back.is_empty() { return None }
+            swap(mut self.front, mut self.back)
+            self.front.reverse()
+        }
+        self.front.pop()
+    }
+}
+/// The ring, in numbers of 8 bytes from an address that 128 divides (runtime/arm64/ring.S): the number of the next value that comes and, at 16, of
+/// the next one that goes, each with a limit up to which nobody has to look; at 32 the number of places - 1, a power of two, then the capacity and who waits for a value and for room; from 48 on
+/// the places, a turn and a value each
+const HEAD = 48
+const PLACES_MOST = 1 << 16
+const PAGE = 16384
+fn number_of(p: Ptr<int>) -> int {
+    mut a = p
+    Ptr.of(mut a).cast<int>().load(0)
+}
+enum Offered { Sent, Full, Soon, Shut }
+/// What `take` says beside the value: it is worth to wait, there is no use in waiting, or: a value is on its way, look again soon
+const WAIT = 0
+const OVER = 1
+const SOON = 2
+/// So long a task sleeps when what it needs is on its way
+const SOON_NS = 100_000
+
+impl<T> Channel<T> {
+    /// Adds v, waits for room if there is none. A closed channel ends the task: nobody would take the value
+    @alias("put") pub fn send(self, v: T) uses shared, waits {
+        if self.is_small() && self.put_in(v, 0) == Sent { return }
+        self.send_late(v)
+    }
+    /// There is no room at once, or the values do not go through the ring
+    @cold fn send_late(self, v: T) uses shared, waits {
+        for round in 0..LOOKS {
+            match self.offer(v, false, false) {
+                Sent => return
+                Shut => panic("send on a closed channel (try_send gives false instead)")
+                _ => if !self.is_small() { look_away(round) } else if rt_ring_look(self.cells(), 1) == 0 { break }
+            }
+        }
+        mut waited = false
+        loop {
+            let seen = self.left.load()
+            match self.offer(v, waited, true) {
+                Sent => return
+                Shut => panic("send on a closed channel (try_send gives false instead)")
+                state => {
+                    waited = true
+                    if rt_wait(a_ptr(self.left), seen, if state == Soon { SOON_NS } else { -1 }) == ASKED_TO_END {
+                        self.leave(false)
+                        panic("the task was asked to end while it waited for room in a channel")
+                    }
+                }
+            }
+        }
+    }
+
+    /// Adds v if there is room now. false: the channel is full or closed: ```let c = Channel<int>(1); c.try_send(1) && !c.try_send(2)```
+    pub fn try_send(self, v: T) -> bool uses shared { self.offer(v, false, false) == Sent }
+
+    /// Takes the next value, waits for one if there is none. None: the channel is closed and empty, or this task was asked to end:
+    /// ```let c = Channel<int>(1); c.send(5); c.recv() == Some(5)```
+    @alias("receive") pub fn recv(self) -> T? uses shared, waits {
+        if self.is_small() { let (v, state) = self.take_out(0); if state == OVER { return v } }
+        self.recv_late()
+    }
+    @cold fn recv_late(self) -> T? uses shared, waits {
+        for round in 0..LOOKS {
+            let (v, state) = self.take(false, false)
+            if state == OVER { return v }
+            if !self.is_small() { look_away(round) } else if rt_ring_look(self.cells(), 0) == 0 { break }
+        }
+        mut waited = false
+        loop {
+            let seen = self.came.load()
+            let (v, state) = self.take(waited, true)
+            if state == OVER { return v }
+            waited = true
+            if rt_wait(a_ptr(self.came), seen, if state == SOON { SOON_NS } else { -1 }) == ASKED_TO_END {
+                self.leave(true)
+                return None
+            }
+        }
+    }
+
+    /// The next value if there is one now: ```Channel<int>(1).try_recv() == None```
+    pub fn try_recv(self) -> T? uses shared { self.take(false, false).0 }
+
+    /// Nothing more can be sent. What is in it can still be taken: ```let c = Channel<int>(1); c.close(); !c.try_send(1)```
+    pub fn close(self) uses shared {
+        if self.is_small() { rt_ring_close(self.cells()) } else { hold(self.line, |mut q| q.closed = true) }
+        signal(self.came, true)
+        signal(self.left, true)
+    }
+
+    /// Values that wait in it: ```let c = Channel<int>(3); c.send(1); c.len() == 1```
+    pub fn len(self) -> int uses shared {
+        if self.is_small() { rt_ring_len(self.cells()) } else { hold(self.line, |mut q| q.len()) }
+    }
+
+    /// waited: this task is counted among those that wait for room. wait: count it if there is none
+    fn offer(self, v: T, waited: bool, wait: bool) -> Offered uses shared {
+        let most = self.capacity.max(1)
+        if self.is_small() { return self.put_in(v, if wait { if waited { 2 } else { 1 } } else { 0 }) }
+        let (r, takers) = hold(self.line, |mut q| {
+            if waited { q.givers -= 1 }
+            if q.closed { (Shut, 0) }
+            else if q.len() >= most { if wait { q.givers += 1 }; (Full, 0) }
+            else { q.back.push(v); (Sent, q.takers) }
+        })
+        if takers > 0 { signal(self.came, false) }
+        r
+    }
+
+    /// The next value, and WAIT, OVER or SOON
+    fn take(self, waited: bool, wait: bool) -> (T?, int) uses shared {
+        if self.is_small() { return self.take_out(if wait { if waited { 2 } else { 1 } } else { 0 }) }
+        let (v, over, givers) = hold(self.line, |mut q| {
+            if waited { q.takers -= 1 }
+            let v = q.next()
+            let over = v.is_some() || q.closed
+            if wait && !over { q.takers += 1 }
+            (v, over, if v.is_some() { q.givers } else { 0 })
+        })
+        if givers > 0 { signal(self.left, false) }
+        (v, if over { OVER } else { WAIT })
+    }
+
+    /// Do the values go through the ring?
+    @inline fn is_small(self) -> bool { if const mem.plain<T>() && size_of<T>() <= 8 { self.capacity <= PLACES_MOST } else { false } }
+    @inline fn cells(self) -> int uses shared {
+        let at = a_ptr(self.place).load(0)
+        if at != 0 { at } else { self.make_ring() }
+    }
+    @cold fn make_ring(self) -> int uses shared {
+        let most = self.capacity.max(1)
+        let places = 1 << 64 - (most.max(2) - 1).leading_zeros()
+        hold(self.ring, |mut r| {
+            if r.is_empty() {
+                // Measured on an M4 Max, the reason is not known: when two cores work with fresh memory in the first kilobyte of a page, every
+                // exchange of a line takes four times as long (32 of 32 runs, 0 of 160 at five other places). So a large ring has a fixed one
+                let page = if places >= 64 { PAGE } else { 128 }
+                let at = if places >= 64 { PAGE * 3 / 4 } else { 0 }
+                r = [0; HEAD + 2 * places + page / 8]
+                let p = mem.ptr(r)
+                let base = p.add((at -% number_of(p) & page - 1) / 8)
+                base.store(32, places - 1)
+                base.store(33, most)
+                for i in 0..places { base.store(HEAD + 2 * i, i) }
+                self.place.store(number_of(base))
+            }
+            self.place.load()
+        })
+    }
+    /// wait: 0 = no, 1 = this task will sleep when there is no room, 2 = it has slept and tries again
+    @inline fn put_in(self, v: T, wait: int) -> Offered uses shared {
+        mut word = 0
+        Ptr.of(mut word).cast<T>().store(0, v)
+        let got = rt_ring_put(self.cells(), word, wait)
+        if got == 0 { return Sent }
+        if got & 2 != 0 { return if got == 2 { Full } else if got == 10 { Soon } else { Shut } }
+        self.pass_on(got, false)
+        Sent
+    }
+    @inline fn take_out(self, wait: int) -> (T?, int) uses shared {
+        mut word = 0
+        let got = rt_ring_take(self.cells(), Ptr.of(mut word), wait)
+        if got & 2 != 0 { if got == 7 { signal(self.came, true) }; return (None, if got == 2 { WAIT } else if got == 10 { SOON } else { OVER }) }
+        if got != 0 { self.pass_on(got, true) }
+        (Some(Ptr.of(mut word).cast<T>().load(0)), OVER)
+    }
+    /// What the ring says: 1 = one of the other side has to be woken, 4 = one of this side, for whom there is something as well
+    @cold fn pass_on(self, got: int, taker: bool) uses shared {
+        if got & 1 != 0 { signal(if taker { self.left } else { self.came }, false) }
+        if got & 4 != 0 { signal(if taker { self.came } else { self.left }, false) }
+    }
+
+    /// A task that was asked to end waits no more. The signal it may have taken belongs to another one
+    fn leave(self, taker: bool) uses shared {
+        if self.is_small() {
+            // The wake that it may have got belongs to another one
+            rt_ring_leave(self.cells(), if taker { 0 } else { 1 })
+            signal(if taker { self.came } else { self.left }, true)
+            return
+        }
+        let more = hold(self.line, |mut q| {
+            if taker { q.takers -= 1; q.takers > 0 && q.len() > 0 } else { q.givers -= 1; q.givers > 0 && q.len() < self.capacity.max(1) }
+        })
+        if more { signal(if taker { self.came } else { self.left }, false) }
+    }
+}
+
+/// `for x in c` takes what comes until the channel is closed and empty
+impl<T> Iter<T> for Channel<T> {
+    fn next(mut self) -> T? uses shared, waits { self.recv() }
+}
+
+const EMPTY = u32(0)                     // of Once: nobody has asked for it, a task makes it, it is there, the function has failed
+const MAKING = u32(1)
+const MADE = u32(2)
+const FAILED = u32(3)
+
+/// A value that is made when somebody asks for it first, and only once: ```let n = Once(|| 6 * 7); n.get() == 42 && n.get() == 42```
+@lang("once") pub struct Once<T> { pub make: dyn fn() -> T, state: Atomic<u32> = Atomic(EMPTY), value: Mutex<T?> = Mutex(None) }
+impl<T> Once<T> {
+    /// The value. The first task that asks makes it, others wait meanwhile. When the function fails, everybody who asks fails:
+    /// ```Once(|| [1, 2]).get().len() == 2```
+    pub fn get(self) -> T uses shared, waits {
+        if self.state.load() != MADE { self.settle() }
+        match peek(self.value) { Some(v) => v, None => unreachable() }
+    }
+
+    fn settle(self) uses shared, waits {
+        if self.state.compare_exchange(EMPTY, MAKING) {
+            // No lock is held here: the function may start tasks and wait for them
+            let r: T ! Error = attempt { (self.make)() }
+            let state = match r {
+                Ok(v) => { hold(self.value, |mut x| x = Some(v)); MADE }
+                Err(_) => FAILED
+            }
+            self.state.store(state)
+            rt_wake(a_ptr(self.state), 1)
+            if let Err(e) = r { panic(e.text) }
+            return
+        }
+        loop {
+            let state = self.state.load()
+            if state == MADE { return }
+            if state == FAILED { panic("the function of this Once has failed before") }
+            if rt_wait(a_ptr(self.state), MAKING, -1) == ASKED_TO_END { panic("the task was asked to end while it waited for a Once") }
+        }
+    }
+}
+
+impl Error {
+    /// What `attempt` gives for a failure; p is the record of the failure
+    fn trapped(p: Ptr<u8>) -> Error {
+        mut area: [u8; 1024] = [0; 1024]
+        // The area ends with this function, so the texts are written anew
+        let n = rt_trap_message(p, Ptr.of(mut area[0]), 1024)
+        let text = f"{str.from_utf8_lossy(area[..n.min(1024)])}"
+        let m = rt_trap_place(p, Ptr.of(mut area[0]), 1024)
+        let place = f"{str.from_utf8_lossy(area[..m.min(1024)])}"
+        Error(text: text, kind: Trap, at: place)
+    }
+}

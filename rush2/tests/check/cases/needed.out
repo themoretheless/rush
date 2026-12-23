@@ -1,0 +1,71 @@
+note[N401]: the value that `s` gets here is never read (../cases/needed.rush:12:5)
+== Item: 
+== Shelf: 
+== Index<int, Item> for Shelf.index: self: Shelf, key: int
+4:68	{ self.items[key] }	Item
+4:70	self.items[key]	Item
+4:70	self.items	List<Item>  = field 0  > freeze to [Item]
+4:70	self	Shelf  = local self
+4:81	key	int  = local key
+== IndexMut<int, Item> for Shelf.index_mut: mut self: Shelf, key: int
+5:83	{ self.items[key] }	mut Item
+5:85	self.items[key]	mut Item
+5:85	self.items[key]	Item
+5:85	self.items	List<Item>  = field 0  > freeze to mut [Item]
+5:85	self	Shelf  = local self
+5:96	key	int  = local key
+== main: xs: [f64; 2], t: Tensor<f32, [2, 2]>, mut s: Shelf
+6:11	{...	()
+7:5	let xs = [1.0, 2.0]	()
+7:14	[1.0, 2.0]	[f64; 2]
+7:15	1.0	f64
+7:20	2.0	f64
+7:9	xs	[f64; 2]  = local xs
+8:5	print(xs.sum() - 1.0)	()
+8:5	print(xs.sum() - 1.0)	()  = decl print<f64>
+8:5	print	-  = decl print
+8:11	xs.sum() - 1.0	-  = field 0
+8:11	xs.sum() - 1.0	f64
+8:11	xs.sum()	f64  = method Iter.sum<Cursor<[f64; 2], f64>, f64>
+8:11	xs.sum	()  = method Iter.sum
+8:11	xs	[f64; 2]  = local xs  > iter to Cursor<[f64; 2], f64>
+8:22	1.0	f64
+9:5	let t: Tensor<f32, [2, 2]> = Tensor.from([[1, 2], [3, 4]])	()
+9:34	Tensor.from([[1, 2], [3, 4]])	Tensor<f32, [2, 2]>  = decl Tensor<T, s>.from<f32, [2, 2]>
+9:34	Tensor.from	-  = decl Tensor<T, s>.from
+9:34	Tensor	type Tensor<f32, [2, 2]>  = type
+9:46	[[1, 2], [3, 4]]	-  = field 0
+9:46	[[1, 2], [3, 4]]	[f32; 4]  > freeze to [f32]
+9:48	1	f32
+9:51	2	f32
+9:56	3	f32
+9:59	4	f32
+9:46	[[1, 2], [3, 4]]	-  = field 1
+9:46	[[1, 2], [3, 4]]	[int; 2]
+9:46	[[1, 2], [3, 4]]	int
+9:46	[[1, 2], [3, 4]]	int
+9:9	t	Tensor<f32, [2, 2]>  = local t
+10:5	print(t[1, 0])	()
+10:5	print(t[1, 0])	()  = decl print<f32>
+10:5	print	-  = decl print
+10:11	t[1, 0]	-  = field 0
+10:11	t[1, 0]	f32
+10:11	t	Tensor<f32, [2, 2]>  = local t
+10:13	1	int
+10:16	0	int
+11:5	mut s = Shelf([Item(1)])	()
+11:13	Shelf([Item(1)])	Shelf  = new
+11:13	Shelf	-  = type
+11:19	[Item(1)]	-  = field 0
+11:19	[Item(1)]	[Item; 1]  > grow to List<Item>
+11:20	Item(1)	Item  = new
+11:20	Item	-  = type
+11:25	1	-  = field 0
+11:25	1	int
+11:9	s	Shelf  = local s
+12:5	s[0].at = 2	()
+12:5	s[0].at	int  = field 0
+12:5	s[0]	Item  = method IndexMut.index_mut<Shelf, int, Item>
+12:5	s	Shelf  = local s
+12:7	0	int
+12:15	2	int

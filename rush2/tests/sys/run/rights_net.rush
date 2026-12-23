@@ -1,0 +1,12 @@
+// rights: allow net
+// rights: allow listen:127.0.0.1:18081
+// A right for all hosts does not reach this machine and private networks: they have to be named. Nothing here leaves the machine
+fn main() {
+    for host in ["127.0.0.1", "localhost", "LOCALHOST", "localhost.", "[::1]", "::1", "::ffff:127.0.0.1", "[::ffff:7f00:1]", "169.254.169.254", "10.0.0.1", "192.168.1.1", "[fe80::1]", "[fd00::1]", "0.0.0.0", "[::]", "0x7f.1", "2130706433", "127.1", "0177.0.0.1", "", "a b", "a\0b", "ex\u{e4}mple.org", "255.255.255.255", "224.0.0.1", "100.64.0.1"] {
+        match net.connect(host, 9, timeout: Duration.from_millis(300)) { Ok(_) => print(f"{host:?}: CONNECTED"), Err(e) => print(f"{host:?}: {e.kind} {e}") }
+    }
+    for port in [0, -1, 65536] { print(net.connect("127.0.0.1", port).err().unwrap()) }
+    for a in ["127.0.0.1:0", "127.0.0.1:18081", "127.0.0.1:18080", "0.0.0.0:0", "[::1]:0", "0"] { print(f"listen {a}: {match net.listen(a) { Ok(_) => "ok", Err(e) => f"{e.kind}" }}") }
+    print(http.get("http://127.0.0.1:9/x?key=1").err().unwrap())
+    print(http.get("https://localhost/").err().unwrap())
+}

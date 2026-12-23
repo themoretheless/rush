@@ -1,0 +1,20 @@
+//! spec: 2.3 comparing an option with a plain value wraps the plain side
+//! expect:
+//! | true
+//! | true
+//! | false
+//! | false
+//! | true
+//! | true
+//! | true
+fn main() {
+    mut m = Map<str, int>()
+    m["a"] = 3
+    print(m.get("a") == 3)
+    print(3 == m.get("a"))
+    print(m.get("a") == 4)
+    print(m.get("b") == 3)
+    print(m.get("b") == None)
+    print(m.get("a") != None)
+    print(m.get("a") == Some(3))
+}

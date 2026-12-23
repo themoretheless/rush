@@ -1,0 +1,100 @@
+; Memory of the thread: an insertion sort
+; kernel @slots$gpu 50 1 1
+; buf a i32 800 rand 119 -999 999
+; env 0 ptr a 0
+; env 8 i64 800
+; buf o i32 800 zero
+; env 16 ptr o 0
+; env 24 i64 800
+func @slots$gpu(i64, i64, i64, i64) -> () {
+b0:
+  %0 = param.i64 0
+  %1 = param.i64 1
+  %2 = param.i64 2
+  %3 = param.i64 3
+  %4 = slot.i64 64 align 4
+  %5 = const.i64 0
+  %6 = const.i64 16
+  jmp b1
+b1:
+  %7 = phi.i64 [b0 %5] [b3 %32]
+  %8 = icmp.lt.i64 %7, %6
+  br %8, b2, b4
+b2:
+  %9 = const.i64 16
+  %10 = mul.i64 %0, %9
+  %11 = add.i64 %10, %7
+  %12 = load.i64 %3[0]
+  %13 = load.i32.i32 %12[%11*4]
+  jmp b5
+b3:
+  %30 = phi.i64 [b8 %28]
+  %31 = const.i64 1
+  %32 = add.i64 %30, %31
+  jmp b1
+b4:
+  %33 = phi.i64 [b1 %7]
+  %34 = const.i64 0
+  %35 = const.i64 16
+  jmp b17
+b5:
+  %14 = phi.i64 [b2 %7] [b7 %26]
+  %15 = phi.i64 [b2 %7] [b7 %27]
+  jmp b6
+b6:
+  %16 = const.i64 0
+  %17 = icmp.eq.i64 %15, %16
+  br %17, b9, b10
+b7:
+  %26 = phi.i64 [b15 %22]
+  %27 = phi.i64 [b15 %25]
+  jmp b5
+b8:
+  %28 = phi.i64 [b9 %14] [b13 %18]
+  %29 = phi.i64 [b9 %15] [b13 %19]
+  store.i32 %13, %4[%29*4+0]
+  jmp b3
+b9:
+  jmp b8
+b10:
+  jmp b11
+b11:
+  %18 = phi.i64 [b10 %14]
+  %19 = phi.i64 [b10 %15]
+  %20 = load.i32.i32 %4[%19*4-4]
+  %21 = icmp.le.i32 %20, %13
+  br %21, b13, b14
+b13:
+  jmp b8
+b14:
+  jmp b15
+b15:
+  %22 = phi.i64 [b14 %18]
+  %23 = phi.i64 [b14 %19]
+  store.i32 %20, %4[%23*4+0]
+  %24 = const.i64 1
+  %25 = sub.i64 %23, %24
+  jmp b7
+b17:
+  %36 = phi.i64 [b4 %34] [b19 %46]
+  %37 = icmp.lt.i64 %36, %35
+  br %37, b18, b20
+b18:
+  %38 = load.i32.i32 %4[%36*4+0]
+  %39 = const.i64 16
+  %40 = mul.i64 %0, %39
+  %41 = add.i64 %40, %36
+  %42 = load.i64 %3[24]
+  chkidx %41, %42, site 1
+  %43 = load.i64 %3[16]
+  store.i32 %38, %43[%41*4]
+  jmp b19
+b19:
+  %44 = phi.i64 [b18 %36]
+  %45 = const.i64 1
+  %46 = add.i64 %44, %45
+  jmp b17
+b20:
+  %47 = phi.i64 [b17 %36]
+  ret
+}

@@ -1,0 +1,13 @@
+//! spec: 3.1, 3.3 a list that is cleared and filled again does not change what was stored before
+//! expect:
+//! | [[0], [0, 1], [0, 1, 2]]
+fn main() {
+    mut buf: List<int> = []
+    mut all: List<List<int>> = []
+    for i in 0..3 {
+        buf.clear()
+        for j in 0..=i { buf.push(j) }
+        all.push(buf)
+    }
+    print(all)
+}

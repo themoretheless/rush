@@ -1,0 +1,22 @@
+// Cells of statics: each one its own, everything a Mutex refers to can be written, constants stay as they are
+const START = [1, 2, 3]
+fn table() -> Map<str, int> { mut m = Map<str, int>(); m["a"] = 1; m["b"] = 2; m }
+static COUNT = Atomic(5)
+static OTHER = Atomic(5)
+static LIST = Mutex(List.from(START))
+static AGAIN = Mutex(List.from(START))
+static NAMES = Mutex(table())
+const SAME = table()
+fn main() -> int {
+    COUNT.fetch_add(3)
+    out(COUNT.load() * 100 + OTHER.load())
+    LIST.lock(|mut v| { v[0] = 70; v.push(4) })
+    AGAIN.lock(|mut v| { v[1] = 20 })
+    out(LIST.lock(|v| v[0] + v.len()))
+    out(AGAIN.lock(|v| v[0] + v[1] + v.len()))
+    out(START[0] + START[1])
+    NAMES.lock(|mut m| { m["a"] = 40; for i in 0..30 { m[f"k{i}"] = i } })
+    out(NAMES.lock(|m| m["a"] + m["k29"] + m.len()))
+    out(SAME["a"] + SAME.len())
+    0
+}

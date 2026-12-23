@@ -1,0 +1,24 @@
+//! spec: 2.1 rule 1: operands narrower than 64 bits are widened to int first
+//! expect:
+//! | 300
+//! | -100
+//! | 20000
+//! | 10000000000
+//! | 8589934590
+//! | 128
+//! | -1
+fn main() {
+    let a: u8 = 200
+    let b: u8 = 100
+    print(a + b)
+    print(b - a)
+    print(a * b)
+    let c: i32 = 100000
+    print(c * c)
+    let d: u32 = 4294967295
+    print(d + d)
+    let e: i8 = -128
+    print(-e)
+    let f: u16 = 1
+    print(-f)
+}

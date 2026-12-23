@@ -1,0 +1,73 @@
+//! The functions of the toolchain for cells: the server that runs the cell answers (docs/agents.md). The answers are JSON
+
+/// like the tool search
+pub fn search(query: str, scope: str = "all", detail: str = "sig", limit: int = 8) -> str ! Error { incell.ask_text(["dev", "search"], {"query": query, "scope": scope, "detail": detail, "limit": limit}) }
+/// like the tool check: the whole project when nothing is named
+pub fn check(code: str = "", target: str = "", tries: [str] = []) -> str ! Error { incell.ask_text(["dev", "check"], {"code": code, "target": target, "tries": tries}) }
+/// like the tool edit; needs the right `edit`
+pub fn edit(edits: [Edit], rev: str = "", dry: bool = false) -> str ! Error { incell.ask_text(["dev", "edit"], {"edits": edits, "rev": rev, "dry": dry}) }
+/// takes back the edit that gave this revision; needs the right `edit`
+pub fn undo(rev: str) -> str ! Error { incell.ask_text(["dev", "undo"], {"rev": rev}) }
+/// the canonical layout for one file or for all; needs the right `edit`
+pub fn fmt(path: str = "") -> str ! Error { incell.ask_text(["dev", "fmt"], {"path": path}) }
+/// like the tool test
+pub fn test(only: str = "", cases: int = 256, seed: int = 0) -> str ! Error { incell.ask_text(["dev", "test"], {"only": only, "cases": cases, "seed": seed}) }
+/// like the tool prove
+pub fn prove(target: str, mode: str = "auto") -> str ! Error { incell.ask_text(["dev", "prove"], {"target": target, "mode": mode}) }
+/// cells that go on in the background: id, status, milliseconds
+pub fn jobs() -> str ! Error { incell.ask_text(["dev", "jobs"]) }
+/// waits for a job and gives its answer, once
+pub fn job(id: str) -> str ! Error { incell.ask_text(["dev", "job"], {"id": id}) }
+/// what the user has allowed for this project and this session
+pub fn rights() -> str ! Error { incell.ask_text(["dev", "rights"]) }
+/// the last cells of the session, changed files and open errors in 1,600 characters: for a model that lost its memory
+pub fn recap() -> str ! Error { incell.ask_text(["dev", "recap"]) }
+/// names that were tried and do not exist, since the server started
+pub fn misses() -> str ! Error { incell.ask_text(["dev", "misses"]) }
+/// op: replace within insert rename create delete keep undo
+pub struct Edit { pub op: str, pub target: str, pub text: str = "", pub old: str = "" }
+/// ends a job; the values of its session are as before it
+pub fn job_stop(id: str) -> str ! Error { incell.ask_text(["dev", "job_stop"], {"id": id}) }
+/// measures each `bench "name" { ... }` of the session and the project whose name contains `name`, or the work in `code`: time, instructions, cycles, memory, and the change since the last time. A text
+pub fn bench(name: str = "", code: str = "") -> str ! Error { incell.ask_text(["dev", "bench"], {"name": name, "code": code}) }
+/// what each loop of a function, a bench or of `code` became and what limits it, with the edit that helps; checks that stayed; places that take memory. A text
+pub fn why(target: str = "", code: str = "") -> str ! Error { incell.ask_text(["dev", "why"], {"target": target, "code": code}) }
+
+/// the places of a function, a bench or of `code` that take memory. A text
+pub fn allocs(target: str = "", code: str = "") -> str ! Error { incell.ask_text(["dev", "allocs"], {"target": target, "code": code}) }
+/// the definitions of a file of the project, or of all files, with signatures. A text
+pub fn outline(path: str = "") -> str ! Error { incell.ask_text(["dev", "outline"], {"path": path}) }
+/// what is different now from the project at a revision (`rev` of an answer), or from when the server began. A text
+pub fn diff(rev: str = "") -> str ! Error { json.parse<String>(incell.ask_text(["dev", "diff"], {"rev": rev})?)?.trim() }
+/// every place where a name stands, as the tool search with detail refs
+pub fn refs(name: str) -> str ! Error { incell.ask_text(["dev", "search"], {"query": name, "scope": "project", "detail": "refs"}) }
+/// what the documents, the card and the library say about words, as the tool search with detail doc
+pub fn docs(query: str) -> str ! Error { incell.ask_text(["dev", "search"], {"query": query, "detail": "doc"}) }
+/// gives a definition of the project another name, in all its uses; needs the right `edit`
+pub fn rename(name: str, to: str) -> str ! Error { incell.ask_text(["dev", "rename"], {"name": name, "to": to}) }
+/// Nanoseconds for a call of each function, how much longer the second takes than the first, and whether both give the same
+pub struct Race { pub first_ns: f64, pub second_ns: f64, pub factor: f64, pub equal: bool }
+/// runs two functions with the same input and compares results and times: `dev.race(|x| old(x), |x| new(x), input)`. The least of 7 samples counts
+pub fn race<A, B>(f: fn(A) -> B, g: fn(A) -> B, input: A) -> Race {
+    let equal = f(input) == g(input)
+    let a = race_time(f, input)
+    let b = race_time(g, input)
+    Race(a, b, b / a, equal)
+}
+fn race_time<A, B>(f: fn(A) -> B, input: A) -> f64 {
+    mut rounds = 1
+    mut least = f64.INFINITY
+    mut left = 7
+    while left > 0 {
+        let start = time.now()
+        for _ in 0..rounds { incell.hold(f(incell.hide(input))) }
+        let ns = int(start.elapsed().as_nanos())
+        if ns < 2_000_000 && rounds < 100_000_000 {
+            rounds *= if ns < 20_000 { 50 } else { 2_200_000 / ns + 1 }
+            continue
+        }
+        least = least.min(f64(ns) / f64(rounds))
+        left -= 1
+    }
+    least
+}

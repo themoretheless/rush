@@ -1,0 +1,126 @@
+//! spec: 6.1 loops that read what other rounds write, near and far, forwards and backwards: vectors change no result
+//! expect:
+//! | -250113880555747403
+//! | 4874594103691093821
+//! | 6927296455488496371
+//! | 7212113002928530900
+//! | -7141302630587272570
+//! | -4543741125765793859
+//! | 7570711906600714190
+//! | 182546051394758196
+//! | -603476646281897146
+//! | 12023084591815469
+//! | -4299948478513696380
+//! | -631120716226551427
+//! | 3567966536524741156
+//! | -4946633438163855430
+//! | -7888079343225204837
+//! | -6640181509551122692
+//! | -6410175355286044918
+//! | -8557027972499213172
+//! | -9065732224263365911
+//! | -6909764648069624951
+//! | -7248236189958845856
+//! | 4953889721863512294
+//! | 1515392025839145486
+//! | 3163846336289356253
+//! | -391092341980382208
+//! | -5563835094639966208
+//! | -6202719260493003776
+//! | -8214166209263379456
+//! | -2614210050216218112
+//! | 5239583835895659008
+//! | 5244287862898454528
+//! | -6883805359257576448
+//! | -5173219278575373312
+//! | -5345405174396134400
+//! | 8321324485103726530
+//! | -84144446446233273
+//! | -6082582611126973449
+//! | 4499455047598790056
+//! | -6154672283885510876
+//! | 6206298823205227454
+//! | 368162856077760192
+//! | 7688470219411570800
+//! | -8357193003605302720
+//! | -6702193950065485816
+//! | 6906182250150142720
+//! | 8912007496429764928
+//! | 2228966112700817920
+//! | -8730831494711243776
+fn hint(a: [int]) -> int { mut h = 0; for x in a { h = h *% 31 +% x }; h }
+fn hf64(a: [f64]) -> int { mut h = 0; for x in a { h = h *% 31 +% (if x.abs() < 1e12 { int(x * 1024.0) } else { 7 }) }; h }
+fn f0(mut a: [int]) { for i in 0..a.len() - 2 { a[i] = a[i + 1] *% 3 +% a[i + 2] } }
+fn f1(mut a: [int]) { for i in 0..a.len() - 3 { a[i] = a[i + 2] *% 3 +% a[i + 3] } }
+fn f2(mut a: [int]) { for i in 0..a.len() - 8 { a[i] = a[i + 3] *% 3 +% a[i + 8] } }
+fn f3(mut a: [int]) { for i in 0..a.len() - 5 { a[i] = a[i + 4] *% 3 +% a[i + 5] } }
+fn f4(mut a: [int]) { for i in 0..a.len() - 9 { a[i] = a[i + 8] *% 3 +% a[i + 9] } }
+fn f5(mut a: [int]) { for i in 1..a.len() - 1 { a[i] = a[i - 1] *% 3 +% a[i + 1] } }
+fn f6(mut a: [int]) { for i in 2..a.len() - 2 { a[i] = a[i - 2] *% 3 +% a[i + 2] } }
+fn f7(mut a: [int]) { for i in 4..a.len() - 4 { a[i] = a[i - 4] *% 3 +% a[i + 4] } }
+fn f8(mut a: [int]) { for i in 8..a.len() - 1 { a[i] = a[i - 8] *% 3 +% a[i + 1] } }
+fn f9(mut a: [int]) { for i in 9..a.len() - 3 { a[i] = a[i - 9] *% 3 +% a[i + 3] } }
+fn f10(mut a: [int]) { for i in 16..a.len() - 0 { a[i] = a[i - 16] *% 3 +% a[i + 0] } }
+fn f11(mut a: [int]) { for i in 32..a.len() - 0 { a[i] = a[i + 0] *% 3 +% a[i - 32] } }
+fn f12(mut a: [f64]) { for i in 0..a.len() - 2 { a[i] = a[i + 1] * 0.5 + a[i + 2] } }
+fn f13(mut a: [f64]) { for i in 0..a.len() - 3 { a[i] = a[i + 2] * 0.5 + a[i + 3] } }
+fn f14(mut a: [f64]) { for i in 0..a.len() - 8 { a[i] = a[i + 3] * 0.5 + a[i + 8] } }
+fn f15(mut a: [f64]) { for i in 0..a.len() - 5 { a[i] = a[i + 4] * 0.5 + a[i + 5] } }
+fn f16(mut a: [f64]) { for i in 0..a.len() - 9 { a[i] = a[i + 8] * 0.5 + a[i + 9] } }
+fn f17(mut a: [f64]) { for i in 1..a.len() - 1 { a[i] = a[i - 1] * 0.5 + a[i + 1] } }
+fn f18(mut a: [f64]) { for i in 2..a.len() - 2 { a[i] = a[i - 2] * 0.5 + a[i + 2] } }
+fn f19(mut a: [f64]) { for i in 4..a.len() - 4 { a[i] = a[i - 4] * 0.5 + a[i + 4] } }
+fn f20(mut a: [f64]) { for i in 8..a.len() - 1 { a[i] = a[i - 8] * 0.5 + a[i + 1] } }
+fn f21(mut a: [f64]) { for i in 9..a.len() - 3 { a[i] = a[i - 9] * 0.5 + a[i + 3] } }
+fn f22(mut a: [f64]) { for i in 16..a.len() - 0 { a[i] = a[i - 16] * 0.5 + a[i + 0] } }
+fn f23(mut a: [f64]) { for i in 32..a.len() - 0 { a[i] = a[i + 0] * 0.5 + a[i - 32] } }
+fn main() {
+    { mut a = (0..40).map(|i| { let x = (i * 37 + 11) % 101; x }).collect(); f0(mut a); print(hint(a)) }
+    { mut a = (0..71).map(|i| { let x = (i * 37 + 11) % 101; x }).collect(); f0(mut a); print(hint(a)) }
+    { mut a = (0..40).map(|i| { let x = (i * 37 + 11) % 101; x }).collect(); f1(mut a); print(hint(a)) }
+    { mut a = (0..71).map(|i| { let x = (i * 37 + 11) % 101; x }).collect(); f1(mut a); print(hint(a)) }
+    { mut a = (0..40).map(|i| { let x = (i * 37 + 11) % 101; x }).collect(); f2(mut a); print(hint(a)) }
+    { mut a = (0..71).map(|i| { let x = (i * 37 + 11) % 101; x }).collect(); f2(mut a); print(hint(a)) }
+    { mut a = (0..40).map(|i| { let x = (i * 37 + 11) % 101; x }).collect(); f3(mut a); print(hint(a)) }
+    { mut a = (0..71).map(|i| { let x = (i * 37 + 11) % 101; x }).collect(); f3(mut a); print(hint(a)) }
+    { mut a = (0..40).map(|i| { let x = (i * 37 + 11) % 101; x }).collect(); f4(mut a); print(hint(a)) }
+    { mut a = (0..71).map(|i| { let x = (i * 37 + 11) % 101; x }).collect(); f4(mut a); print(hint(a)) }
+    { mut a = (0..40).map(|i| { let x = (i * 37 + 11) % 101; x }).collect(); f5(mut a); print(hint(a)) }
+    { mut a = (0..71).map(|i| { let x = (i * 37 + 11) % 101; x }).collect(); f5(mut a); print(hint(a)) }
+    { mut a = (0..40).map(|i| { let x = (i * 37 + 11) % 101; x }).collect(); f6(mut a); print(hint(a)) }
+    { mut a = (0..71).map(|i| { let x = (i * 37 + 11) % 101; x }).collect(); f6(mut a); print(hint(a)) }
+    { mut a = (0..40).map(|i| { let x = (i * 37 + 11) % 101; x }).collect(); f7(mut a); print(hint(a)) }
+    { mut a = (0..71).map(|i| { let x = (i * 37 + 11) % 101; x }).collect(); f7(mut a); print(hint(a)) }
+    { mut a = (0..40).map(|i| { let x = (i * 37 + 11) % 101; x }).collect(); f8(mut a); print(hint(a)) }
+    { mut a = (0..71).map(|i| { let x = (i * 37 + 11) % 101; x }).collect(); f8(mut a); print(hint(a)) }
+    { mut a = (0..40).map(|i| { let x = (i * 37 + 11) % 101; x }).collect(); f9(mut a); print(hint(a)) }
+    { mut a = (0..71).map(|i| { let x = (i * 37 + 11) % 101; x }).collect(); f9(mut a); print(hint(a)) }
+    { mut a = (0..40).map(|i| { let x = (i * 37 + 11) % 101; x }).collect(); f10(mut a); print(hint(a)) }
+    { mut a = (0..71).map(|i| { let x = (i * 37 + 11) % 101; x }).collect(); f10(mut a); print(hint(a)) }
+    { mut a = (0..40).map(|i| { let x = (i * 37 + 11) % 101; x }).collect(); f11(mut a); print(hint(a)) }
+    { mut a = (0..71).map(|i| { let x = (i * 37 + 11) % 101; x }).collect(); f11(mut a); print(hint(a)) }
+    { mut a = (0..40).map(|i| { let x = (i * 37 + 11) % 101; f64(x) }).collect(); f12(mut a); print(hf64(a)) }
+    { mut a = (0..71).map(|i| { let x = (i * 37 + 11) % 101; f64(x) }).collect(); f12(mut a); print(hf64(a)) }
+    { mut a = (0..40).map(|i| { let x = (i * 37 + 11) % 101; f64(x) }).collect(); f13(mut a); print(hf64(a)) }
+    { mut a = (0..71).map(|i| { let x = (i * 37 + 11) % 101; f64(x) }).collect(); f13(mut a); print(hf64(a)) }
+    { mut a = (0..40).map(|i| { let x = (i * 37 + 11) % 101; f64(x) }).collect(); f14(mut a); print(hf64(a)) }
+    { mut a = (0..71).map(|i| { let x = (i * 37 + 11) % 101; f64(x) }).collect(); f14(mut a); print(hf64(a)) }
+    { mut a = (0..40).map(|i| { let x = (i * 37 + 11) % 101; f64(x) }).collect(); f15(mut a); print(hf64(a)) }
+    { mut a = (0..71).map(|i| { let x = (i * 37 + 11) % 101; f64(x) }).collect(); f15(mut a); print(hf64(a)) }
+    { mut a = (0..40).map(|i| { let x = (i * 37 + 11) % 101; f64(x) }).collect(); f16(mut a); print(hf64(a)) }
+    { mut a = (0..71).map(|i| { let x = (i * 37 + 11) % 101; f64(x) }).collect(); f16(mut a); print(hf64(a)) }
+    { mut a = (0..40).map(|i| { let x = (i * 37 + 11) % 101; f64(x) }).collect(); f17(mut a); print(hf64(a)) }
+    { mut a = (0..71).map(|i| { let x = (i * 37 + 11) % 101; f64(x) }).collect(); f17(mut a); print(hf64(a)) }
+    { mut a = (0..40).map(|i| { let x = (i * 37 + 11) % 101; f64(x) }).collect(); f18(mut a); print(hf64(a)) }
+    { mut a = (0..71).map(|i| { let x = (i * 37 + 11) % 101; f64(x) }).collect(); f18(mut a); print(hf64(a)) }
+    { mut a = (0..40).map(|i| { let x = (i * 37 + 11) % 101; f64(x) }).collect(); f19(mut a); print(hf64(a)) }
+    { mut a = (0..71).map(|i| { let x = (i * 37 + 11) % 101; f64(x) }).collect(); f19(mut a); print(hf64(a)) }
+    { mut a = (0..40).map(|i| { let x = (i * 37 + 11) % 101; f64(x) }).collect(); f20(mut a); print(hf64(a)) }
+    { mut a = (0..71).map(|i| { let x = (i * 37 + 11) % 101; f64(x) }).collect(); f20(mut a); print(hf64(a)) }
+    { mut a = (0..40).map(|i| { let x = (i * 37 + 11) % 101; f64(x) }).collect(); f21(mut a); print(hf64(a)) }
+    { mut a = (0..71).map(|i| { let x = (i * 37 + 11) % 101; f64(x) }).collect(); f21(mut a); print(hf64(a)) }
+    { mut a = (0..40).map(|i| { let x = (i * 37 + 11) % 101; f64(x) }).collect(); f22(mut a); print(hf64(a)) }
+    { mut a = (0..71).map(|i| { let x = (i * 37 + 11) % 101; f64(x) }).collect(); f22(mut a); print(hf64(a)) }
+    { mut a = (0..40).map(|i| { let x = (i * 37 + 11) % 101; f64(x) }).collect(); f23(mut a); print(hf64(a)) }
+    { mut a = (0..71).map(|i| { let x = (i * 37 + 11) % 101; f64(x) }).collect(); f23(mut a); print(hf64(a)) }
+}

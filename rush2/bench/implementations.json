@@ -1,0 +1,50 @@
+{
+  "vars": {
+    "v1": ["../../v1", "../../../v1"],
+    "v2": [".."]
+  },
+  "rust": {
+    "dir": "rust",
+    "ext": "rs",
+    "build": ["rustc --edition 2024 -C opt-level=3 -C target-cpu=native -C codegen-units=1 -C panic=abort {src} -o {out}"],
+    "run": "{out} {args}"
+  },
+  "v1": {
+    "dir": "v1",
+    "ext": "r",
+    "build": [
+      "{v1}/build/rush --io --emit-asm {src} > {out}.s",
+      "clang -arch arm64 {out}.s {v1}/build/obj/aot_main.o {v1}/build/librush_asm.a -o {out}"
+    ],
+    "run": "{out} {args}",
+    "env": {"RUSH_THREADS": "4"}
+  },
+  "v1jit": {
+    "dir": "v1",
+    "ext": "r",
+    "optional": true,
+    "build": [],
+    "run": "{v1}/build/rush --io {src} -- {args}",
+    "env": {"RUSH_THREADS": "4"}
+  },
+  "v2": {
+    "dir": "v2",
+    "ext": "rush",
+    "build": ["{v2}/build/rush build --copies {src} -o {out}"],
+    "run": "{out} {args}"
+  },
+  "v2m": {
+    "dir": "v2",
+    "ext": "rush",
+    "optional": true,
+    "build": ["{v2}/build/rush build -m {src} -o {out}"],
+    "run": "{out} {args}"
+  },
+  "v2p": {
+    "dir": "v2",
+    "ext": "rush",
+    "optional": true,
+    "build": ["{v2}/build/rush build -m -p {src} -o {out}"],
+    "run": "{out} {args}"
+  }
+}

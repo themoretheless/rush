@@ -1,0 +1,9 @@
+//! spec: 2.3, 2.5 tuples as keys are compared from left to right; Reverse turns the order
+//! expect:
+//! | bdac
+//! | cadb
+fn main() {
+    let ps = [("a", 2), ("b", 9), ("c", 2), ("d", 9)]
+    print(ps.sorted_by_key(|p| (-p.1, p.0)).map(|p| p.0).join(""))
+    print(ps.sorted_by_key(|p| (p.1, Reverse(p.0))).map(|p| p.0).join(""))
+}

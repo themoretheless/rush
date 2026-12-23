@@ -1,0 +1,13 @@
+//! spec: 5.3 try_send says whether there was a place
+//! expect:
+//! | true
+//! | false
+//! | Some(1)
+//! | None
+fn main() {
+    let ch = Channel<int>(1)
+    print(ch.try_send(1))
+    print(ch.try_send(2))
+    print(ch.recv())
+    print(ch.try_recv())
+}

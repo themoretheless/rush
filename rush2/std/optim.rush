@@ -1,0 +1,237 @@
+//! Zeros and smallest values of functions.
+
+/// Where f has its smallest value between a and b, for an f that first falls and then rises: the way is cut by the golden section
+/// until it is shorter than `tolerance`. Closer than about 1e-8 times x nobody can tell, because f is flat there.
+/// ```(optim.golden(|x| (x - 2.0) * (x - 2.0), 0.0, 5.0) - 2.0).abs() < 1e-7```
+@alias("golden_section", "minimize_scalar")
+pub fn golden(f: fn(f64) -> f64, a: f64, b: f64, tolerance: f64 = 1e-8) -> f64 {
+    let ratio = 0.6180339887498949
+    mut low = a.min(b)
+    mut high = a.max(b)
+    mut x = high - ratio * (high - low)
+    mut y = low + ratio * (high - low)
+    mut fx = f(x)
+    mut fy = f(y)
+    // Each round keeps 0.618 of the way: 200 of them bring every way below the last place
+    for _ in 0..200 {
+        if !(high - low > tolerance) { break }
+        if fx < fy {
+            (high, y, fy) = (y, x, fx)
+            x = high - ratio * (high - low)
+            fx = f(x)
+        } else {
+            (low, x, fx) = (x, y, fy)
+            y = low + ratio * (high - low)
+            fy = f(y)
+        }
+    }
+    low + 0.5 * (high - low)
+}
+
+/// An x between a and b with f(x) = 0, as exact as an f64 can say it unless a `tolerance` allows more. Err when f(a) and f(b) have the
+/// same sign or are NaN. ```(optim.root(|x| x * x - 2.0, 0.0, 2.0).unwrap() - math.sqrt(2.0)).abs() < 1e-15```
+@alias("brentq", "bisect", "find_root", "fsolve")
+pub fn root(f: fn(f64) -> f64, a: f64, b: f64, tolerance: f64 = 0.0) -> f64 ! Error {
+    mut (low, high) = (a, b)
+    mut fl = f(low)
+    mut fh = f(high)
+    if fl == 0.0 { return low }
+    if fh == 0.0 { return high }
+    if !(fl < 0.0 && fh > 0.0 || fl > 0.0 && fh < 0.0) { return Err(f"f({a}) = {fl} and f({b}) = {fh} have no zero between them") }
+    // The line through both ends, with the value of an end that stays too long made smaller (Illinois, Anderson and Björck), and
+    // the middle whenever three rounds have not halved the way
+    mut side = 0
+    mut (width, rounds) = ((high - low).abs(), 0)
+    loop {
+        let mid = low + 0.5 * (high - low)
+        if mid == low || mid == high || (high - low).abs() <= tolerance { return if fl.abs() < fh.abs() { low } else { high } }
+        mut x = (low * fh - high * fl) / (fh - fl)
+        rounds += 1
+        if rounds == 3 {
+            if (high - low).abs() > 0.5 * width { x = mid }
+            width = (high - low).abs()
+            rounds = 0
+        }
+        if !(x > low.min(high) && x < low.max(high)) { x = mid }
+        let fx = f(x)
+        if fx == 0.0 { return x }
+        if fx.is_nan() { return Err(f"f({x}) is NaN") }
+        if (fx < 0.0) == (fl < 0.0) {
+            if side == 1 { fh *= shrink(fx / fl) }
+            (low, fl, side) = (x, fx, 1)
+        } else {
+            if side == 2 { fl *= shrink(fx / fh) }
+            (high, fh, side) = (x, fx, 2)
+        }
+    }
+}
+
+fn shrink(q: f64) -> f64 { if 1.0 - q > 0.0 { 1.0 - q } else { 0.5 } }
+
+/// What a search has found: the place, the value there, the rounds it took, and whether it ended because nothing was left to gain
+/// ```optim.nelder_mead(|x| x[0] * x[0], [1.0]).done```
+@prelude
+pub struct Minimum { pub at: List<f64>, pub value: f64, pub rounds: int, pub done: bool }
+
+/// A place where f is smallest, near `start`, without derivatives: a simplex of n + 1 points walks and shrinks (Nelder and Mead).
+/// Good for up to about ten numbers and for an f with corners. It ends when the values and the points differ by less than `tolerance`.
+/// ```let m = optim.nelder_mead(|x| (x[0] - 1.0) * (x[0] - 1.0) + x[1] * x[1], [0.0, 1.0]); (m.at[0] - 1.0).abs() < 1e-5```
+@alias("simplex", "minimize")
+pub fn nelder_mead(f: fn([f64]) -> f64, start: [f64], step: f64 = 0.1, tolerance: f64 = 1e-10, rounds: int = 10000) -> Minimum {
+    let n = start.len()
+    if n == 0 { return Minimum(at: List<f64>(), value: f(start), rounds: 0, done: true) }
+    // With many numbers smaller changes are better (Gao and Han)
+    let wide = f64(n.max(2))
+    let (grow, inward, all) = (1.0 + 2.0 / wide, 0.75 - 0.5 / wide, 1.0 - 1.0 / wide)
+    mut ps = List<List<f64>>()
+    mut vs = List<f64>()
+    for i in 0..n + 1 {
+        mut p = List<f64>.from(start)
+        if i > 0 { p[i - 1] += if p[i - 1] == 0.0 { step } else { step * p[i - 1].abs().max(1e-3) } }
+        vs.push(value(f, p))
+        ps.push(p)
+    }
+    for round in 0..rounds {
+        // The best, the worst and the second worst point
+        mut (best, worst) = (0, 0)
+        for i in 1..n + 1 {
+            if vs[i] < vs[best] { best = i }
+            if vs[i] >= vs[worst] { worst = i }
+        }
+        mut second = best
+        for i in 0..n + 1 { if i != worst && vs[i] > vs[second] { second = i } }
+        mut (spread, size) = (0.0, 1.0)
+        for i in 0..n + 1 { for j in 0..n {
+            spread = spread.max((ps[i][j] - ps[best][j]).abs())
+            size = size.max(ps[best][j].abs())
+        } }
+        if vs[worst] - vs[best] <= tolerance * vs[best].abs().max(1.0) && spread <= tolerance.sqrt() * size {
+            return Minimum(at: List<f64>.from(ps[best]), value: vs[best], rounds: round, done: true)
+        }
+        mut mid = [0.0; n]
+        for i in 0..n + 1 { if i != worst { for j in 0..n { mid[j] += ps[i][j] / f64(n) } } }
+        let across = between(mid, ps[worst], -1.0)
+        let va = value(f, across)
+        if va < vs[best] {
+            let far = between(mid, ps[worst], -grow)
+            let vf = value(f, far)
+            if vf < va { ps[worst] = far; vs[worst] = vf } else { ps[worst] = across; vs[worst] = va }
+        } else if va < vs[second] {
+            ps[worst] = across
+            vs[worst] = va
+        } else {
+            let near = between(mid, ps[worst], if va < vs[worst] { -inward } else { inward })
+            let vn = value(f, near)
+            if vn < va.min(vs[worst]) {
+                ps[worst] = near
+                vs[worst] = vn
+            } else {
+                // Nothing on this line is better: all points come nearer to the best one
+                let to = List<f64>.from(ps[best])
+                for i in 0..n + 1 { if i != best {
+                    let p = between(to, ps[i], all)
+                    vs[i] = value(f, p)
+                    ps[i] = p
+                } }
+            }
+        }
+    }
+    mut best = 0
+    for i in 1..n + 1 { if vs[i] < vs[best] { best = i } }
+    Minimum(at: List<f64>.from(ps[best]), value: vs[best], rounds: rounds, done: false)
+}
+
+/// f, with NaN as the worst of all values
+fn value(f: fn([f64]) -> f64, x: [f64]) -> f64 {
+    let v = f(x)
+    if v.is_nan() { f64.INFINITY } else { v }
+}
+
+/// a + t (b - a)
+fn between(a: [f64], b: [f64], t: f64) -> List<f64> {
+    mut c = List<f64>.from(a)
+    for i in 0..c.len() { c[i] = a[i] + t * (b[i] - a[i]) }
+    c
+}
+
+/// A place where a smooth f is smallest, near `start`; `grad` gives its derivatives. Every round goes along a direction that the slopes of
+/// the rounds before have taught (Broyden, Fletcher, Goldfarb, Shanno). It ends when no derivative is greater than `tolerance` times
+/// the greater of 1 and |f(start)|, or, with `done` false, when no step makes f smaller.
+/// ```let m = optim.bfgs(|x| (x[0] - 3.0) * (x[0] - 3.0), |x| [2.0 * (x[0] - 3.0)], [0.0]); (m.at[0] - 3.0).abs() < 1e-9```
+pub fn bfgs(f: fn([f64]) -> f64, grad: fn([f64]) -> List<f64>, start: [f64], tolerance: f64 = 1e-9, rounds: int = 1000) -> Minimum {
+    let n = start.len()
+    mut x = List<f64>.from(start)
+    mut fx = value(f, x)
+    let goal = tolerance * (if fx.is_finite() { fx.abs().max(1.0) } else { 1.0 })
+    mut g = grad(x)
+    mut h = Tensor<f64, [_, _]>.zeros([n, n])            // about the inverse of the second derivatives
+    mut fresh = true
+    for round in 0..rounds {
+        mut most = 0.0
+        for i in 0..n { most = most.max(g[i].abs()) }
+        if most <= goal { return Minimum(at: x, value: fx, rounds: round, done: true) }
+        mut p = [0.0; n]
+        mut down = 0.0
+        if !fresh {
+            for i in 0..n { for j in 0..n { p[i] -= h[i, j] * g[j] } }
+            for i in 0..n { down += p[i] * g[i] }
+        }
+        // The first direction, and every one that would not go down, is the slope itself
+        if !(down < 0.0 && down.is_finite()) {
+            fresh = true
+            down = 0.0
+            for i in 0..n {
+                p[i] = -g[i] / most
+                down -= g[i] * g[i] / most
+            }
+        }
+        // A step that is long enough and makes f smaller (the conditions of Wolfe): the way is halved or doubled until both hold
+        mut (t, short, long) = (1.0, 0.0, f64.INFINITY)
+        mut (y, fy, gy) = (List<f64>.from(x), fx, List<f64>.from(g))
+        mut found = false
+        for _ in 0..60 {
+            for i in 0..n { y[i] = x[i] + t * p[i] }
+            fy = value(f, y)
+            if !(fy <= fx + 1e-4 * t * down) { long = t } else {
+                gy = grad(y)
+                found = true
+                mut slope = 0.0
+                for i in 0..n { slope += gy[i] * p[i] }
+                if !(slope < 0.9 * down) { break }
+                short = t
+            }
+            t = if long.is_finite() { 0.5 * (short + long) } else { 2.0 * t }
+        }
+        if !found || fy > fx {
+            if fresh { return Minimum(at: x, value: fx, rounds: round, done: false) }
+            fresh = true
+            continue
+        }
+        mut s = [0.0; n]                                 // what changed: the place, the slope
+        mut q = [0.0; n]
+        mut (sq, qq) = (0.0, 0.0)
+        for i in 0..n {
+            s[i] = y[i] - x[i]
+            q[i] = gy[i] - g[i]
+            sq += s[i] * q[i]
+            qq += q[i] * q[i]
+        }
+        if sq > 1e-300 && qq > 0.0 {
+            if fresh { for i in 0..n { for j in 0..n { h[i, j] = if i == j { sq / qq } else { 0.0 } } } }
+            fresh = false
+            mut hq = [0.0; n]
+            for i in 0..n { for j in 0..n { hq[i] += h[i, j] * q[j] } }
+            mut qhq = 0.0
+            for i in 0..n { qhq += q[i] * hq[i] }
+            let c = (1.0 + qhq / sq) / sq
+            for i in 0..n { for j in 0..n {
+                let both = hq[i] * s[j] + s[i] * hq[j]
+                h[i, j] += c * s[i] * s[j] - both / sq
+            } }
+        } else { fresh = true }
+        x = List<f64>.from(y)
+        g = List<f64>.from(gy)
+        fx = fy
+    }
+    Minimum(at: x, value: fx, rounds: rounds, done: false)
+}

@@ -1,0 +1,87 @@
+{
+ "prompts": [
+  {
+   "name": "port",
+   "title": "Port code to Rush",
+   "description": "Translate code from another language, with tests that compare both",
+   "arguments": [
+    {
+     "name": "from",
+     "description": "Language of the code: rust, python, swift, typescript, cpp, cuda or metal",
+     "required": true
+    },
+    {
+     "name": "code",
+     "description": "The code to translate",
+     "required": true
+    }
+   ],
+   "text": "Port this {from} code to Rush.\n\n1. Read rush://card and rush://card/from/{from}.\n2. `search` every library name you want to use; do not guess names.\n3. Write the Rush version with `edit` (or `run`, if there is no project). Keep the behaviour, not the shape: values instead of references, `T ! E` instead of exceptions or null, `par for` or `par(gpu) for` where the loop allows it.\n4. Write tests with inputs and results that the original gives, including empty input and extreme values.\n5. `test`. Report what behaves differently on purpose (overflow stops the program, division of integers cuts, order of a map).\n\nThe code:\n\n{code}"
+  },
+  {
+   "name": "optimize",
+   "title": "Make a function faster",
+   "description": "Measure, change one thing, measure again",
+   "arguments": [
+    {
+     "name": "target",
+     "description": "The function, for example geo.Mesh.area",
+     "required": true
+    }
+   ],
+   "text": "Make `{target}` faster without changing what it computes.\n\n1. `search` it with detail body, and `run` `dev.why({target})` and `dev.profile({target})`: they say what costs time and which edit removes it.\n2. Change one thing at a time with `edit`. Usual order: a better algorithm, fewer allocations and copies, checks out of the loop (a contract that proves them), data that lies next to each other, `par for`, `par(gpu) for`.\n3. After each change `run` `dev.race([old, new], input)`: same result, and how much faster. Take back what does not help (`edit` with op undo).\n4. Stop when two changes in a row bring less than 5 percent.\n\nReport the times before and after, with the input that was measured."
+  },
+  {
+   "name": "prove",
+   "title": "Prove a function",
+   "description": "Contracts, invariants and lemmas until no check remains",
+   "arguments": [
+    {
+     "name": "target",
+     "description": "The function, for example geo.Mesh.area",
+     "required": true
+    }
+   ],
+   "text": "Prove the contracts of `{target}`.\n\n1. `prove` with mode auto. If the verdict is proved and `assumed` is empty, stop.\n2. For each open goal: mode goal shows the facts that are known there. The goal is either false (mode refute finds values) or a fact is missing.\n3. Missing facts are, in this order: an invariant that says what a loop has done so far, an `assert` that names an intermediate step, a call of a lemma. Try up to 16 of them at once with mode try.\n4. Never weaken `ensures` and never add `requires` only to get rid of a goal: a contract says what callers need.\n5. Write what worked with `edit` and run `prove` again."
+  },
+  {
+   "name": "debug",
+   "title": "Find a mistake",
+   "description": "From a failure to the smallest input to the cause",
+   "arguments": [
+    {
+     "name": "problem",
+     "description": "What goes wrong: message, input, what was expected",
+     "required": true
+    }
+   ],
+   "text": "Something goes wrong: {problem}\n\n1. Reproduce it with `run` or `test` and keep the smallest input that still fails.\n2. Say in one sentence what should hold at the place where it fails, and what holds instead. Follow the wrong value back to where it was made; print or `assert` in a cell, not in the project.\n3. Write the test that fails now, with `edit`.\n4. Repair the cause, not the place where it showed. `test`.\n5. Look with `search` (detail refs) for other places with the same mistake."
+  },
+  {
+   "name": "review",
+   "title": "Review changes",
+   "description": "Read what changed for mistakes, missing tests, cost and rights",
+   "arguments": [
+    {
+     "name": "path",
+     "description": "File or module; without it everything that changed",
+     "required": false
+    }
+   ],
+   "text": "Review the source of the project {path}.\n\nRead it with `search` (detail body). Look for: wrong results at the edges (empty, one element, largest values, negative numbers), errors that are dropped, contracts that promise more or less than the code, loops that copy or allocate, parallel loops whose result depends on order, rights (`uses`) that are wider than needed, names that mislead, tests that cannot fail.\n\nCheck every finding with a cell in `run` before you report it. Report only findings with an input that shows them, the most serious first, each with the repaired text."
+  },
+  {
+   "name": "new",
+   "title": "Start a program",
+   "description": "From a description to a small program with tests",
+   "arguments": [
+    {
+     "name": "goal",
+     "description": "What the program should do",
+     "required": true
+    }
+   ],
+   "text": "Write a new Rush program: {goal}\n\n1. Read rush://card. Say in three lines what goes in, what comes out, what can go wrong.\n2. Write the types first, then the functions with their contracts, then `main`. One file until it has 300 lines.\n3. Try the difficult part in `run` before it goes into the project. `search` each library name.\n4. `edit` with op create, then `test`: one test per function, with an edge case.\n5. Name the rights the program needs (`uses`), as narrow as possible.\n\nStop when the tests pass and the program does what was asked; do not add what nobody asked for."
+  }
+ ]
+}

@@ -1,0 +1,16 @@
+; needs: strict
+; misuse: writing 8 bytes at offset 0 of slot %8 with 8 bytes, in a call of a function that is `pure` or only `reads`
+func @g(i64) -> () { b0:
+  %0 = param.i64 0
+  store.i64 1, %0[0]
+  ret }
+func @f(i64) -> (i64) { b0:
+  %0 = param.i64 0
+  %1 = load.i64 %0[0]
+  call @g(%0)
+  ret %1 }
+func @main() -> (i64) { b0:
+  %1 = slot.i64 8 align 8
+  store.i64 5, %1[0]
+  %2 = call.i64 @f(%1) reads
+  ret %2 }

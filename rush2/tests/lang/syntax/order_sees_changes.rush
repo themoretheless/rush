@@ -1,0 +1,17 @@
+//! spec: 1.2 evaluation is left to right: the left operand has its value before the right one changes the variable
+//! expect:
+//! | 12
+//! | 11
+//! | (11, 21, 21)
+fn next(mut n: int) -> int {
+    n += 10
+    n
+}
+fn main() {
+    mut n = 1
+    let sum = n + next(mut n)
+    print(sum)
+    print(n)
+    let pair = (n, next(mut n), n)
+    print(pair)
+}

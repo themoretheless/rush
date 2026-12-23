@@ -1,0 +1,28 @@
+//! Module nn of the library, written by tests/check/mklib.py from spec/api
+impl f32 {
+    pub fn relu(self) -> f32 { panic("") }
+}
+@alias("topk") pub fn top_k(x: [f32], k: int) -> List<int> { panic("") }
+@alias("gather_rows", "select_rows", "take_rows") pub fn embedding<n, d>(table: Tensor<f32, [n, d]>, ids: [int]) -> Tensor<f32, [_, d]> { panic("") }
+pub fn softmax<s>(x: Tensor<f32, s>) -> Tensor<f32, s> { panic("") }
+pub fn log_softmax<s>(x: Tensor<f32, s>) -> Tensor<f32, s> { panic("") }
+@alias("log_sum_exp") pub fn logsumexp(x: [f32]) -> f32 { panic("") }
+@alias("rmsnorm") pub fn rms_norm<s>(x: Tensor<f32, s>, eps: f32 = 1e-6) -> Tensor<f32, s> { panic("") }
+@alias("layernorm") pub fn layer_norm<s>(x: Tensor<f32, s>, eps: f32 = 1e-5) -> Tensor<f32, s> { panic("") }
+@alias("apply_rope", "rotary", "rotary_embedding") pub fn rope<t, h, d>(x: Tensor<f32, [t, h, d]>, offset: int = 0, base: f32 = 10000) -> Tensor<f32, [t, h, d]> { panic("") }
+@alias("scaled_dot_product_attention") pub fn attention<t, h, d>(q: Tensor<f32, [t, h, d]>, k: Tensor<f32, [t, h, d]>, v: Tensor<f32, [t, h, d]>, causal: bool = true) -> Tensor<f32, [t, h, d]> { panic("") }
+@alias("cross_entropy_loss") pub fn cross_entropy<n, v>(logits: Tensor<f32, [n, v]>, targets: [int]) -> f32 { panic("") }
+pub fn conv2d<h, w, c, a, b, o>(x: Tensor<f32, [h, w, c]>, kernel: Tensor<f32, [a, b, c, o]>, stride: int = 1, pad: int = 0) -> Tensor<f32, [_, _, o]> { panic("") }
+pub fn value_and_grad<X>(f: fn(X) -> f32, at: X) -> (f32, X) { panic("") }
+pub fn grad<X>(f: fn(X) -> f32, at: X) -> X { panic("") }
+@alias("grad_check", "gradcheck") pub fn check_grad<X>(f: fn(X) -> f32, at: X, step: f32 = 1e-3) -> f32 { panic("") }
+@alias("each_parameter", "visit_parameters") pub fn named_parameters<X>(mut x: X, f: fn(str, mut [f32])) { }
+@alias("clip_grad_norm_", "clip_gradients") pub fn clip_grad_norm<X>(mut g: X, max_norm: f32) -> f32 { panic("") }
+pub struct AdamW<X> { pub lr: f32 = 1e-3, pub weight_decay: f32 = 0.01, pub beta1: f32 = 0.9, pub beta2: f32 = 0.999, pub eps: f32 = 1e-8, pub steps: int = 0, pub mean: X? = None, pub square: X? = None }
+impl<X> AdamW<X> {
+    @alias("update", "apply") pub fn step(mut self, mut x: X, grad: X) { }
+}
+pub struct SGD<X> { pub lr: f32 = 1e-2, pub momentum: f32 = 0, pub weight_decay: f32 = 0, pub velocity: X? = None }
+impl<X> SGD<X> {
+    @alias("update", "apply") pub fn step(mut self, mut x: X, grad: X) { }
+}

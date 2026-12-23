@@ -1,0 +1,180 @@
+func @diamond(i64, i64) -> (i64) {
+b0:
+  %0 = param.i64 0
+  %1 = param.i64 1
+  %2 = const.i64 100
+  %3 = const.i64 200
+  %4 = const.i64 300
+  %5 = const.i64 1
+  %8 = const.i64 5
+  %10 = const.i64 6
+  %6 = icmp.gt.i64 %0, %5
+  br %6, b1, b2
+b1:
+  jmp b3
+b2:
+  jmp b3
+b3:
+  %12 = phi.i64 [b1 %3] [b2 %0]
+  %13 = phi.i64 [b1 %8] [b2 %10]
+  %14 = add.i64 %1, %12
+  %15 = add.i64 %13, %4
+  %16 = add.i64 %14, %15
+  ret %16
+}
+func @steps(i64, i64) -> (i64) {
+b4:
+  %18 = param.i64 0
+  %19 = param.i64 1
+  %20 = const.i64 0
+  %27 = const.i64 1
+  %29 = const.i64 5
+  %34 = const.i64 40
+  %42 = const.i64 1000
+  jmp b5
+b5:
+  %22 = phi.i64 [b4 %20] [b9 %28]
+  %23 = phi.i64 [b4 %20] [b9 %38]
+  %25 = icmp.lt.i64 %22, %18
+  br %25, b6, b10
+b6:
+  %28 = add.i64 %22, %27
+  %30 = icmp.eq.i64 %28, %29
+  br %30, b9, b7
+b7:
+  %32 = mul.i64 %28, %19
+  %33 = add.i64 %23, %32
+  %35 = icmp.gt.i64 %33, %34
+  br %35, b10, b8
+b8:
+  jmp b9
+b9:
+  %38 = phi.i64 [b6 %23] [b8 %33]
+  jmp b5
+b10:
+  %40 = phi.i64 [b5 %22] [b7 %28]
+  %41 = phi.i64 [b5 %23] [b7 %33]
+  %43 = mul.i64 %19, %42
+  %44 = add.i64 %41, %43
+  ret %44
+}
+func @nest(i64, i64) -> (i64) {
+b11:
+  %46 = param.i64 0
+  %47 = param.i64 1
+  %48 = const.i64 0
+  %63 = const.i64 1
+  %69 = const.i64 100
+  jmp b12
+b12:
+  %50 = phi.i64 [b11 %48] [b16 %67]
+  %51 = phi.i64 [b11 %48] [b16 %57]
+  %52 = phi.i64 [b11 %48] [b16 %57]
+  %53 = icmp.lt.i64 %50, %46
+  br %53, b13, b17
+b13:
+  jmp b14
+b14:
+  %56 = phi.i64 [b13 %48] [b15 %64]
+  %57 = phi.i64 [b13 %51] [b15 %61]
+  %58 = icmp.lt.i64 %56, %47
+  br %58, b15, b16
+b15:
+  %60 = xor.i64 %50, %56
+  %61 = add.i64 %57, %60
+  %64 = add.i64 %56, %63
+  jmp b14
+b16:
+  %67 = add.i64 %50, %63
+  jmp b12
+b17:
+  %70 = mul.i64 %52, %69
+  %71 = add.i64 %51, %70
+  ret %71
+}
+func @late(i64, i64) -> (i64) {
+b18:
+  %73 = param.i64 0
+  %74 = param.i64 1
+  %75 = slot.i64 24 align 8
+  %76 = const.i64 10
+  %78 = const.i64 11
+  %80 = const.i64 12
+  %82 = const.i64 99
+  %84 = const.i64 0
+  store.i64 %76, %75[+0]
+  store.i64 %78, %75[+8]
+  store.i64 %80, %75[+16]
+  %89 = load.i64 %75[+8]
+  %88 = load.i64 %75[+16]
+  store.i64 %82, %75[+8]
+  %85 = icmp.ne.i64 %73, %84
+  br %85, b19, b20
+b19:
+  jmp b20
+b20:
+  %90 = phi.i64 [b18 %88] [b19 %89]
+  %91 = add.i64 %90, %74
+  ret %91
+}
+func @ends(i64, i64) -> (i64) {
+b21:
+  %93 = param.i64 0
+  %94 = param.i64 1
+  %95 = const.i64 1
+  %100 = const.i64 0
+  %102 = const.i64 77
+  jmp b22
+b22:
+  %98 = add.i64 %95, %95
+  ret %98
+}
+func @main() -> (i64) {
+b23:
+  %103 = const.i64 0
+  %104 = const.i64 1000
+  %106 = const.i64 7
+  %110 = const.i64 1
+  %114 = const.i64 2
+  %118 = const.i64 3
+  %126 = const.i64 6
+  %129 = const.i64 9
+  %138 = const.i64 4
+  %141 = const.i64 5
+  %105 = mul.i64 %103, %104
+  %107 = call.i64 @diamond(%103, %106)
+  %108 = add.i64 %105, %107
+  %109 = mul.i64 %108, %104
+  %111 = call.i64 @diamond(%110, %106)
+  %112 = add.i64 %109, %111
+  %113 = mul.i64 %112, %104
+  %115 = call.i64 @diamond(%114, %106)
+  %116 = add.i64 %113, %115
+  %117 = mul.i64 %116, %104
+  %119 = call.i64 @diamond(%118, %106)
+  %120 = add.i64 %117, %119
+  callx @rt_test_print(%120)
+  %122 = call.i64 @steps(%103, %114)
+  callx @rt_test_print(%122)
+  %124 = call.i64 @steps(%118, %114)
+  callx @rt_test_print(%124)
+  %127 = call.i64 @steps(%126, %114)
+  callx @rt_test_print(%127)
+  %130 = call.i64 @steps(%129, %114)
+  callx @rt_test_print(%130)
+  %132 = call.i64 @nest(%110, %118)
+  callx @rt_test_print(%132)
+  %134 = call.i64 @nest(%114, %118)
+  callx @rt_test_print(%134)
+  %136 = call.i64 @nest(%118, %118)
+  callx @rt_test_print(%136)
+  %139 = call.i64 @nest(%138, %118)
+  callx @rt_test_print(%139)
+  %142 = call.i64 @late(%110, %141)
+  callx @rt_test_print(%142)
+  %144 = call.i64 @late(%103, %141)
+  callx @rt_test_print(%144)
+  %146 = call.i64 @ends(%129, %141)
+  callx @rt_test_print(%146)
+  ret %103
+}

@@ -1,0 +1,64 @@
+; Phis that exchange their values in every round
+; kernel @swap_loop$gpu 64 1 1
+; buf o i64 192 zero
+; env 0 ptr o 0
+; env 8 i64 192
+func @swap_loop$gpu(i64, i64, i64, i64) -> () {
+b0:
+  %0 = param.i64 0
+  %1 = param.i64 1
+  %2 = param.i64 2
+  %3 = param.i64 3
+  %4 = const.i64 3
+  %5 = mul.i64 %0, %4
+  %6 = const.i64 1
+  %7 = add.i64 %5, %6
+  %8 = const.i64 7
+  %9 = const.i64 9
+  %10 = srem.i64 %0, %9
+  %11 = const.i64 0
+  jmp b1
+b1:
+  %12 = phi.i64 [b0 %0] [b3 %17]
+  %13 = phi.i64 [b0 %7] [b3 %18]
+  %14 = phi.i64 [b0 %8] [b3 %19]
+  %15 = phi.i64 [b0 %11] [b3 %22]
+  %16 = icmp.lt.i64 %15, %10
+  br %16, b2, b4
+b2:
+  jmp b3
+b3:
+  %17 = phi.i64 [b2 %13]
+  %18 = phi.i64 [b2 %14]
+  %19 = phi.i64 [b2 %12]
+  %20 = phi.i64 [b2 %15]
+  %21 = const.i64 1
+  %22 = add.i64 %20, %21
+  jmp b1
+b4:
+  %23 = phi.i64 [b1 %12]
+  %24 = phi.i64 [b1 %13]
+  %25 = phi.i64 [b1 %14]
+  %26 = phi.i64 [b1 %15]
+  %27 = const.i64 3
+  %28 = mul.i64 %0, %27
+  %29 = const.i64 0
+  %30 = add.i64 %28, %29
+  %31 = load.i64 %3[8]
+  chkidx %30, %31, site 1
+  %32 = load.i64 %3[0]
+  store.i64 %23, %32[%30*8]
+  %33 = const.i64 3
+  %34 = mul.i64 %0, %33
+  %35 = const.i64 1
+  %36 = add.i64 %34, %35
+  chkidx %36, %31, site 2
+  store.i64 %24, %32[%36*8]
+  %37 = const.i64 3
+  %38 = mul.i64 %0, %37
+  %39 = const.i64 2
+  %40 = add.i64 %38, %39
+  chkidx %40, %31, site 3
+  store.i64 %25, %32[%40*8]
+  ret
+}

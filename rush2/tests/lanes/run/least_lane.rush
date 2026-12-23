@@ -1,0 +1,302 @@
+// The least and the greatest lane of integers of every width, negative ones and the ends of the types among them
+fn main() {
+    mut good = 0
+    {
+        mut xs: List<u8> = (0..16).map(|i| u8(i % 5 + 3)).collect()
+        xs[0] = 0
+        let a = simd<u8, 16>.load(xs, 0)
+        let least = a.reduce_min() == 0 && a.reduce_max() == xs.max().unwrap()
+        xs[0] = 255
+        let b = simd<u8, 16>.load(xs, 0)
+        if least && b.reduce_max() == 255 && b.reduce_min() == xs.min().unwrap() { good += 1 } else { print("u8 16 0") }
+    }
+    {
+        mut xs: List<u8> = (0..16).map(|i| u8(i % 5 + 3)).collect()
+        xs[8] = 0
+        let a = simd<u8, 16>.load(xs, 0)
+        let least = a.reduce_min() == 0 && a.reduce_max() == xs.max().unwrap()
+        xs[8] = 255
+        let b = simd<u8, 16>.load(xs, 0)
+        if least && b.reduce_max() == 255 && b.reduce_min() == xs.min().unwrap() { good += 1 } else { print("u8 16 8") }
+    }
+    {
+        mut xs: List<u8> = (0..16).map(|i| u8(i % 5 + 3)).collect()
+        xs[15] = 0
+        let a = simd<u8, 16>.load(xs, 0)
+        let least = a.reduce_min() == 0 && a.reduce_max() == xs.max().unwrap()
+        xs[15] = 255
+        let b = simd<u8, 16>.load(xs, 0)
+        if least && b.reduce_max() == 255 && b.reduce_min() == xs.min().unwrap() { good += 1 } else { print("u8 16 15") }
+    }
+    {
+        mut xs: List<u8> = (0..64).map(|i| u8(i % 5 + 3)).collect()
+        xs[0] = 0
+        let a = simd<u8, 64>.load(xs, 0)
+        let least = a.reduce_min() == 0 && a.reduce_max() == xs.max().unwrap()
+        xs[0] = 255
+        let b = simd<u8, 64>.load(xs, 0)
+        if least && b.reduce_max() == 255 && b.reduce_min() == xs.min().unwrap() { good += 1 } else { print("u8 64 0") }
+    }
+    {
+        mut xs: List<u8> = (0..64).map(|i| u8(i % 5 + 3)).collect()
+        xs[32] = 0
+        let a = simd<u8, 64>.load(xs, 0)
+        let least = a.reduce_min() == 0 && a.reduce_max() == xs.max().unwrap()
+        xs[32] = 255
+        let b = simd<u8, 64>.load(xs, 0)
+        if least && b.reduce_max() == 255 && b.reduce_min() == xs.min().unwrap() { good += 1 } else { print("u8 64 32") }
+    }
+    {
+        mut xs: List<u8> = (0..64).map(|i| u8(i % 5 + 3)).collect()
+        xs[63] = 0
+        let a = simd<u8, 64>.load(xs, 0)
+        let least = a.reduce_min() == 0 && a.reduce_max() == xs.max().unwrap()
+        xs[63] = 255
+        let b = simd<u8, 64>.load(xs, 0)
+        if least && b.reduce_max() == 255 && b.reduce_min() == xs.min().unwrap() { good += 1 } else { print("u8 64 63") }
+    }
+    {
+        mut xs: List<i8> = (0..16).map(|i| i8(i % 5 + 3)).collect()
+        xs[0] = -128
+        let a = simd<i8, 16>.load(xs, 0)
+        let least = a.reduce_min() == -128 && a.reduce_max() == xs.max().unwrap()
+        xs[0] = 127
+        let b = simd<i8, 16>.load(xs, 0)
+        if least && b.reduce_max() == 127 && b.reduce_min() == xs.min().unwrap() { good += 1 } else { print("i8 16 0") }
+    }
+    {
+        mut xs: List<i8> = (0..16).map(|i| i8(i % 5 + 3)).collect()
+        xs[8] = -128
+        let a = simd<i8, 16>.load(xs, 0)
+        let least = a.reduce_min() == -128 && a.reduce_max() == xs.max().unwrap()
+        xs[8] = 127
+        let b = simd<i8, 16>.load(xs, 0)
+        if least && b.reduce_max() == 127 && b.reduce_min() == xs.min().unwrap() { good += 1 } else { print("i8 16 8") }
+    }
+    {
+        mut xs: List<i8> = (0..16).map(|i| i8(i % 5 + 3)).collect()
+        xs[15] = -128
+        let a = simd<i8, 16>.load(xs, 0)
+        let least = a.reduce_min() == -128 && a.reduce_max() == xs.max().unwrap()
+        xs[15] = 127
+        let b = simd<i8, 16>.load(xs, 0)
+        if least && b.reduce_max() == 127 && b.reduce_min() == xs.min().unwrap() { good += 1 } else { print("i8 16 15") }
+    }
+    {
+        mut xs: List<i8> = (0..32).map(|i| i8(i % 5 + 3)).collect()
+        xs[0] = -128
+        let a = simd<i8, 32>.load(xs, 0)
+        let least = a.reduce_min() == -128 && a.reduce_max() == xs.max().unwrap()
+        xs[0] = 127
+        let b = simd<i8, 32>.load(xs, 0)
+        if least && b.reduce_max() == 127 && b.reduce_min() == xs.min().unwrap() { good += 1 } else { print("i8 32 0") }
+    }
+    {
+        mut xs: List<i8> = (0..32).map(|i| i8(i % 5 + 3)).collect()
+        xs[16] = -128
+        let a = simd<i8, 32>.load(xs, 0)
+        let least = a.reduce_min() == -128 && a.reduce_max() == xs.max().unwrap()
+        xs[16] = 127
+        let b = simd<i8, 32>.load(xs, 0)
+        if least && b.reduce_max() == 127 && b.reduce_min() == xs.min().unwrap() { good += 1 } else { print("i8 32 16") }
+    }
+    {
+        mut xs: List<i8> = (0..32).map(|i| i8(i % 5 + 3)).collect()
+        xs[31] = -128
+        let a = simd<i8, 32>.load(xs, 0)
+        let least = a.reduce_min() == -128 && a.reduce_max() == xs.max().unwrap()
+        xs[31] = 127
+        let b = simd<i8, 32>.load(xs, 0)
+        if least && b.reduce_max() == 127 && b.reduce_min() == xs.min().unwrap() { good += 1 } else { print("i8 32 31") }
+    }
+    {
+        mut xs: List<u16> = (0..8).map(|i| u16(i % 5 + 3)).collect()
+        xs[0] = 0
+        let a = simd<u16, 8>.load(xs, 0)
+        let least = a.reduce_min() == 0 && a.reduce_max() == xs.max().unwrap()
+        xs[0] = 65535
+        let b = simd<u16, 8>.load(xs, 0)
+        if least && b.reduce_max() == 65535 && b.reduce_min() == xs.min().unwrap() { good += 1 } else { print("u16 8 0") }
+    }
+    {
+        mut xs: List<u16> = (0..8).map(|i| u16(i % 5 + 3)).collect()
+        xs[4] = 0
+        let a = simd<u16, 8>.load(xs, 0)
+        let least = a.reduce_min() == 0 && a.reduce_max() == xs.max().unwrap()
+        xs[4] = 65535
+        let b = simd<u16, 8>.load(xs, 0)
+        if least && b.reduce_max() == 65535 && b.reduce_min() == xs.min().unwrap() { good += 1 } else { print("u16 8 4") }
+    }
+    {
+        mut xs: List<u16> = (0..8).map(|i| u16(i % 5 + 3)).collect()
+        xs[7] = 0
+        let a = simd<u16, 8>.load(xs, 0)
+        let least = a.reduce_min() == 0 && a.reduce_max() == xs.max().unwrap()
+        xs[7] = 65535
+        let b = simd<u16, 8>.load(xs, 0)
+        if least && b.reduce_max() == 65535 && b.reduce_min() == xs.min().unwrap() { good += 1 } else { print("u16 8 7") }
+    }
+    {
+        mut xs: List<i16> = (0..16).map(|i| i16(i % 5 + 3)).collect()
+        xs[0] = -32768
+        let a = simd<i16, 16>.load(xs, 0)
+        let least = a.reduce_min() == -32768 && a.reduce_max() == xs.max().unwrap()
+        xs[0] = 32767
+        let b = simd<i16, 16>.load(xs, 0)
+        if least && b.reduce_max() == 32767 && b.reduce_min() == xs.min().unwrap() { good += 1 } else { print("i16 16 0") }
+    }
+    {
+        mut xs: List<i16> = (0..16).map(|i| i16(i % 5 + 3)).collect()
+        xs[8] = -32768
+        let a = simd<i16, 16>.load(xs, 0)
+        let least = a.reduce_min() == -32768 && a.reduce_max() == xs.max().unwrap()
+        xs[8] = 32767
+        let b = simd<i16, 16>.load(xs, 0)
+        if least && b.reduce_max() == 32767 && b.reduce_min() == xs.min().unwrap() { good += 1 } else { print("i16 16 8") }
+    }
+    {
+        mut xs: List<i16> = (0..16).map(|i| i16(i % 5 + 3)).collect()
+        xs[15] = -32768
+        let a = simd<i16, 16>.load(xs, 0)
+        let least = a.reduce_min() == -32768 && a.reduce_max() == xs.max().unwrap()
+        xs[15] = 32767
+        let b = simd<i16, 16>.load(xs, 0)
+        if least && b.reduce_max() == 32767 && b.reduce_min() == xs.min().unwrap() { good += 1 } else { print("i16 16 15") }
+    }
+    {
+        mut xs: List<i32> = (0..4).map(|i| i32(i % 5 + 3)).collect()
+        xs[0] = -2147483648
+        let a = simd<i32, 4>.load(xs, 0)
+        let least = a.reduce_min() == -2147483648 && a.reduce_max() == xs.max().unwrap()
+        xs[0] = 2147483647
+        let b = simd<i32, 4>.load(xs, 0)
+        if least && b.reduce_max() == 2147483647 && b.reduce_min() == xs.min().unwrap() { good += 1 } else { print("i32 4 0") }
+    }
+    {
+        mut xs: List<i32> = (0..4).map(|i| i32(i % 5 + 3)).collect()
+        xs[2] = -2147483648
+        let a = simd<i32, 4>.load(xs, 0)
+        let least = a.reduce_min() == -2147483648 && a.reduce_max() == xs.max().unwrap()
+        xs[2] = 2147483647
+        let b = simd<i32, 4>.load(xs, 0)
+        if least && b.reduce_max() == 2147483647 && b.reduce_min() == xs.min().unwrap() { good += 1 } else { print("i32 4 2") }
+    }
+    {
+        mut xs: List<i32> = (0..4).map(|i| i32(i % 5 + 3)).collect()
+        xs[3] = -2147483648
+        let a = simd<i32, 4>.load(xs, 0)
+        let least = a.reduce_min() == -2147483648 && a.reduce_max() == xs.max().unwrap()
+        xs[3] = 2147483647
+        let b = simd<i32, 4>.load(xs, 0)
+        if least && b.reduce_max() == 2147483647 && b.reduce_min() == xs.min().unwrap() { good += 1 } else { print("i32 4 3") }
+    }
+    {
+        mut xs: List<i32> = (0..16).map(|i| i32(i % 5 + 3)).collect()
+        xs[0] = -2147483648
+        let a = simd<i32, 16>.load(xs, 0)
+        let least = a.reduce_min() == -2147483648 && a.reduce_max() == xs.max().unwrap()
+        xs[0] = 2147483647
+        let b = simd<i32, 16>.load(xs, 0)
+        if least && b.reduce_max() == 2147483647 && b.reduce_min() == xs.min().unwrap() { good += 1 } else { print("i32 16 0") }
+    }
+    {
+        mut xs: List<i32> = (0..16).map(|i| i32(i % 5 + 3)).collect()
+        xs[8] = -2147483648
+        let a = simd<i32, 16>.load(xs, 0)
+        let least = a.reduce_min() == -2147483648 && a.reduce_max() == xs.max().unwrap()
+        xs[8] = 2147483647
+        let b = simd<i32, 16>.load(xs, 0)
+        if least && b.reduce_max() == 2147483647 && b.reduce_min() == xs.min().unwrap() { good += 1 } else { print("i32 16 8") }
+    }
+    {
+        mut xs: List<i32> = (0..16).map(|i| i32(i % 5 + 3)).collect()
+        xs[15] = -2147483648
+        let a = simd<i32, 16>.load(xs, 0)
+        let least = a.reduce_min() == -2147483648 && a.reduce_max() == xs.max().unwrap()
+        xs[15] = 2147483647
+        let b = simd<i32, 16>.load(xs, 0)
+        if least && b.reduce_max() == 2147483647 && b.reduce_min() == xs.min().unwrap() { good += 1 } else { print("i32 16 15") }
+    }
+    {
+        mut xs: List<u32> = (0..8).map(|i| u32(i % 5 + 3)).collect()
+        xs[0] = 0
+        let a = simd<u32, 8>.load(xs, 0)
+        let least = a.reduce_min() == 0 && a.reduce_max() == xs.max().unwrap()
+        xs[0] = 4294967295
+        let b = simd<u32, 8>.load(xs, 0)
+        if least && b.reduce_max() == 4294967295 && b.reduce_min() == xs.min().unwrap() { good += 1 } else { print("u32 8 0") }
+    }
+    {
+        mut xs: List<u32> = (0..8).map(|i| u32(i % 5 + 3)).collect()
+        xs[4] = 0
+        let a = simd<u32, 8>.load(xs, 0)
+        let least = a.reduce_min() == 0 && a.reduce_max() == xs.max().unwrap()
+        xs[4] = 4294967295
+        let b = simd<u32, 8>.load(xs, 0)
+        if least && b.reduce_max() == 4294967295 && b.reduce_min() == xs.min().unwrap() { good += 1 } else { print("u32 8 4") }
+    }
+    {
+        mut xs: List<u32> = (0..8).map(|i| u32(i % 5 + 3)).collect()
+        xs[7] = 0
+        let a = simd<u32, 8>.load(xs, 0)
+        let least = a.reduce_min() == 0 && a.reduce_max() == xs.max().unwrap()
+        xs[7] = 4294967295
+        let b = simd<u32, 8>.load(xs, 0)
+        if least && b.reduce_max() == 4294967295 && b.reduce_min() == xs.min().unwrap() { good += 1 } else { print("u32 8 7") }
+    }
+    {
+        mut xs: List<i64> = (0..4).map(|i| i64(i % 5 + 3)).collect()
+        xs[0] = -9
+        let a = simd<i64, 4>.load(xs, 0)
+        let least = a.reduce_min() == -9 && a.reduce_max() == xs.max().unwrap()
+        xs[0] = 9
+        let b = simd<i64, 4>.load(xs, 0)
+        if least && b.reduce_max() == 9 && b.reduce_min() == xs.min().unwrap() { good += 1 } else { print("i64 4 0") }
+    }
+    {
+        mut xs: List<i64> = (0..4).map(|i| i64(i % 5 + 3)).collect()
+        xs[2] = -9
+        let a = simd<i64, 4>.load(xs, 0)
+        let least = a.reduce_min() == -9 && a.reduce_max() == xs.max().unwrap()
+        xs[2] = 9
+        let b = simd<i64, 4>.load(xs, 0)
+        if least && b.reduce_max() == 9 && b.reduce_min() == xs.min().unwrap() { good += 1 } else { print("i64 4 2") }
+    }
+    {
+        mut xs: List<i64> = (0..4).map(|i| i64(i % 5 + 3)).collect()
+        xs[3] = -9
+        let a = simd<i64, 4>.load(xs, 0)
+        let least = a.reduce_min() == -9 && a.reduce_max() == xs.max().unwrap()
+        xs[3] = 9
+        let b = simd<i64, 4>.load(xs, 0)
+        if least && b.reduce_max() == 9 && b.reduce_min() == xs.min().unwrap() { good += 1 } else { print("i64 4 3") }
+    }
+    {
+        mut xs: List<u8> = (0..8).map(|i| u8(i % 5 + 3)).collect()
+        xs[0] = 0
+        let a = simd<u8, 8>.load(xs, 0)
+        let least = a.reduce_min() == 0 && a.reduce_max() == xs.max().unwrap()
+        xs[0] = 255
+        let b = simd<u8, 8>.load(xs, 0)
+        if least && b.reduce_max() == 255 && b.reduce_min() == xs.min().unwrap() { good += 1 } else { print("u8 8 0") }
+    }
+    {
+        mut xs: List<u8> = (0..8).map(|i| u8(i % 5 + 3)).collect()
+        xs[4] = 0
+        let a = simd<u8, 8>.load(xs, 0)
+        let least = a.reduce_min() == 0 && a.reduce_max() == xs.max().unwrap()
+        xs[4] = 255
+        let b = simd<u8, 8>.load(xs, 0)
+        if least && b.reduce_max() == 255 && b.reduce_min() == xs.min().unwrap() { good += 1 } else { print("u8 8 4") }
+    }
+    {
+        mut xs: List<u8> = (0..8).map(|i| u8(i % 5 + 3)).collect()
+        xs[7] = 0
+        let a = simd<u8, 8>.load(xs, 0)
+        let least = a.reduce_min() == 0 && a.reduce_max() == xs.max().unwrap()
+        xs[7] = 255
+        let b = simd<u8, 8>.load(xs, 0)
+        if least && b.reduce_max() == 255 && b.reduce_min() == xs.min().unwrap() { good += 1 } else { print("u8 8 7") }
+    }
+    print(good)
+}

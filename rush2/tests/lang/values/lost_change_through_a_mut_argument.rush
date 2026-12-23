@@ -1,0 +1,17 @@
+//! spec: 3.4 rule C: a change through a `mut` argument is a change
+//! error: E0403 at 7:35
+struct Node { value: int, left: Node? = None }
+fn insert(mut n: Node, v: int) {
+    if v < n.value {
+        match n.left {
+            Some(mut l) => insert(mut l, v)
+            None => n.left = Some(Node(v))
+        }
+    }
+}
+fn main() {
+    mut t = Node(5)
+    insert(mut t, 3)
+    insert(mut t, 1)
+    print(t)
+}

@@ -1,0 +1,498 @@
+//! Vectors, turns, maps, boxes and rays: plain structures of `f32`, no memory, usable in kernels.
+//!
+//! Right-handed, +Y up, metres and radians. Vectors are columns, so `m * v` maps v and `a * b` maps with b first.
+
+/// A millimetre and a centimetre in metres: ```2 * CM == 20 * MM```
+pub const MM = 0.001
+pub const CM = 0.01
+
+/// Degrees to radians, rounded once: ```radians(180) == PI```
+@alias("deg", "deg_to_rad", "to_radians") pub fn radians(degrees: f32) -> f32 {
+    // PI / 180 in two parts
+    fma(degrees, 0.0174532924, degrees * 1.35199602e-10)
+}
+
+// ---- vectors --------------------------------------------------------------------------------------------------------
+
+/// Two numbers: a place in a plane, a size, a place in a picture. ```Vec2(3, 4).length() == 5```
+pub struct Vec2 { pub x: f32 = 0, pub y: f32 = 0 }
+/// A place, a direction or a size, 12 bytes. Operators work part by part or with a number: ```2 * Vec3(1, 2, 3) + Vec3.X == Vec3(3, 4, 6)```
+pub struct Vec3 { pub x: f32 = 0, pub y: f32 = 0, pub z: f32 = 0 }
+/// Four numbers in one register of the machine: ```Vec4(1, 2, 3, 4).dot(Vec4.ONE) == 10```
+@simd pub struct Vec4 { pub x: f32 = 0, pub y: f32 = 0, pub z: f32 = 0, pub w: f32 = 0 }
+
+impl Vec2 {
+    pub const ZERO: Vec2 = Vec2(0, 0)
+    pub const ONE: Vec2 = Vec2(1, 1)
+    pub const X: Vec2 = Vec2(1, 0)
+    pub const Y: Vec2 = Vec2(0, 1)
+    /// The same number in all parts: ```Vec2.splat(2) == Vec2(2, 2)```
+    pub fn splat(v: f32) -> Vec2 { Vec2(v, v) }
+    /// The sum of the products, |a| |b| cos(angle): ```Vec2(1, 2).dot(Vec2(3, 4)) == 11```
+    pub fn dot(self, o: Vec2) -> f32 { self.x * o.x + self.y * o.y }
+    /// ```Vec2(3, 4).length() == 5```
+    @alias("norm", "magnitude", "len") pub fn length(self) -> f32 { self.length_squared().sqrt() }
+    /// ```Vec2(3, 4).length_squared() == 25```
+    @alias("norm_squared", "length2", "len_sq", "norm_sq", "length_sq", "magnitude_squared") pub fn length_squared(self) -> f32 { self.dot(self) }
+    /// ```Vec2(1, 1).distance(Vec2(4, 5)) == 5```
+    @alias("distance_to", "dist") pub fn distance(self, o: Vec2) -> f32 { (o - self).length() }
+    /// The same direction with length 1, or ZERO when it is shorter than about 1e-19: ```Vec2(0, 9).normalize() == Vec2.Y```
+    @alias("normalized", "unit") pub fn normalize(self) -> Vec2 { let n = self.length_squared(); if n < f32.MIN_POSITIVE { Vec2.ZERO } else { self / n.sqrt() } }
+    /// self for t = 0, o for t = 1, between them on a line: ```Vec2.ZERO.lerp(Vec2(2, 4), 0.5) == Vec2(1, 2)```
+    @alias("mix") pub fn lerp(self, o: Vec2, t: f32) -> Vec2 { self * (1 - t) + o * t }
+    /// The smaller number in each part: ```Vec2(1, 5).min(Vec2(3, 2)) == Vec2(1, 2)```
+    pub fn min(self, o: Vec2) -> Vec2 { Vec2(self.x.min(o.x), self.y.min(o.y)) }
+    /// The greater number in each part: ```Vec2(1, 5).max(Vec2(3, 2)) == Vec2(3, 5)```
+    pub fn max(self, o: Vec2) -> Vec2 { Vec2(self.x.max(o.x), self.y.max(o.y)) }
+    /// ```Vec2(-1, 2).abs() == Vec2(1, 2)```
+    pub fn abs(self) -> Vec2 { Vec2(self.x.abs(), self.y.abs()) }
+    /// The direction after a mirror whose normal has length 1: ```Vec2(1, -1).reflect(Vec2.Y) == Vec2(1, 1)```
+    pub fn reflect(self, normal: Vec2) -> Vec2 { self - normal * (2 * self.dot(normal)) }
+    /// A quarter turn to the left with length 1: ```Vec2(5, 0).any_orthogonal() == Vec2.Y```
+    @alias("any_perpendicular", "orthogonal", "perpendicular") pub fn any_orthogonal(self) -> Vec2 { Vec2(-self.y, self.x).normalize() }
+    /// The angle between two directions of any length, from 0 to PI: ```Vec2.X.angle_between(Vec2(0, 7)) == radians(90)```
+    @alias("angle", "angle_to") pub fn angle_between(self, o: Vec2) -> f32 { (self.x * o.y - self.y * o.x).abs().atan2(self.dot(o)) }
+    /// No part is infinite or no number: ```!Vec2(1, f32.INFINITY).is_finite()```
+    pub fn is_finite(self) -> bool { self.x.is_finite() && self.y.is_finite() }
+}
+
+impl Vec3 {
+    pub const ZERO: Vec3 = Vec3(0, 0, 0)
+    pub const ONE: Vec3 = Vec3(1, 1, 1)
+    pub const X: Vec3 = Vec3(1, 0, 0)
+    pub const Y: Vec3 = Vec3(0, 1, 0)
+    pub const Z: Vec3 = Vec3(0, 0, 1)
+    /// The same number in all parts: ```Vec3.splat(2) == Vec3(2, 2, 2)```
+    pub fn splat(v: f32) -> Vec3 { Vec3(v, v, v) }
+    /// The sum of the products, |a| |b| cos(angle): ```Vec3(1, 2, 3).dot(Vec3(4, 5, 6)) == 32```
+    pub fn dot(self, o: Vec3) -> f32 { self.x * o.x + self.y * o.y + self.z * o.z }
+    /// At right angles to both, right-handed, as long as the area between them: ```Vec3.X.cross(Vec3.Y) == Vec3.Z```
+    pub fn cross(self, o: Vec3) -> Vec3 { Vec3(self.y * o.z - self.z * o.y, self.z * o.x - self.x * o.z, self.x * o.y - self.y * o.x) }
+    /// ```Vec3(2, 3, 6).length() == 7```
+    @alias("norm", "magnitude", "len") pub fn length(self) -> f32 { self.length_squared().sqrt() }
+    /// ```Vec3(2, 3, 6).length_squared() == 49```
+    @alias("norm_squared", "length2", "len_sq", "norm_sq", "length_sq", "magnitude_squared") pub fn length_squared(self) -> f32 { self.dot(self) }
+    /// ```Vec3(1, 1, 1).distance(Vec3(3, 4, 7)) == 7```
+    @alias("distance_to", "dist") pub fn distance(self, o: Vec3) -> f32 { (o - self).length() }
+    /// The same direction with length 1, or ZERO when it is shorter than about 1e-19: ```Vec3(0, 0, 9).normalize() == Vec3.Z```
+    @alias("normalized", "unit") pub fn normalize(self) -> Vec3 { let n = self.length_squared(); if n < f32.MIN_POSITIVE { Vec3.ZERO } else { self / n.sqrt() } }
+    /// self for t = 0, o for t = 1, between them on a line: ```Vec3.ZERO.lerp(Vec3(2, 4, 6), 0.5) == Vec3(1, 2, 3)```
+    @alias("mix") pub fn lerp(self, o: Vec3, t: f32) -> Vec3 { self * (1 - t) + o * t }
+    /// The smaller number in each part: ```Vec3(1, 5, 0).min(Vec3(3, 2, 1)) == Vec3(1, 2, 0)```
+    pub fn min(self, o: Vec3) -> Vec3 { Vec3(self.x.min(o.x), self.y.min(o.y), self.z.min(o.z)) }
+    /// The greater number in each part: ```Vec3(1, 5, 0).max(Vec3(3, 2, 1)) == Vec3(3, 5, 1)```
+    pub fn max(self, o: Vec3) -> Vec3 { Vec3(self.x.max(o.x), self.y.max(o.y), self.z.max(o.z)) }
+    /// ```Vec3(-1, 2, -3).abs() == Vec3(1, 2, 3)```
+    pub fn abs(self) -> Vec3 { Vec3(self.x.abs(), self.y.abs(), self.z.abs()) }
+    /// The direction after a mirror whose normal has length 1: ```Vec3(1, -1, 0).reflect(Vec3.Y) == Vec3(1, 1, 0)```
+    pub fn reflect(self, normal: Vec3) -> Vec3 { self - normal * (2 * self.dot(normal)) }
+    /// Some direction of length 1 at right angles to this one: ```Vec3(1, 2, 3).any_orthogonal().dot(Vec3(1, 2, 3)).abs() < 1e-6```
+    @alias("any_perpendicular", "orthogonal", "perpendicular") pub fn any_orthogonal(self) -> Vec3 {
+        let v = (if self.x.abs() > self.z.abs() { Vec3(-self.y, self.x, 0) } else { Vec3(0, -self.z, self.y) }).normalize()
+        if v == Vec3.ZERO { Vec3.X } else { v }
+    }
+    /// The angle between two directions of any length, from 0 to PI, exact for small ones too: ```Vec3.X.angle_between(Vec3(0, 7, 0)) == radians(90)```
+    @alias("angle", "angle_to") pub fn angle_between(self, o: Vec3) -> f32 { self.cross(o).length().atan2(self.dot(o)) }
+    /// No part is infinite or no number: ```!Vec3(1, 2, f32.NAN).is_finite()```
+    pub fn is_finite(self) -> bool { self.x.is_finite() && self.y.is_finite() && self.z.is_finite() }
+}
+
+impl Vec4 {
+    pub const ZERO: Vec4 = Vec4(0, 0, 0, 0)
+    pub const ONE: Vec4 = Vec4(1, 1, 1, 1)
+    pub const X: Vec4 = Vec4(1, 0, 0, 0)
+    pub const Y: Vec4 = Vec4(0, 1, 0, 0)
+    pub const Z: Vec4 = Vec4(0, 0, 1, 0)
+    pub const W: Vec4 = Vec4(0, 0, 0, 1)
+    /// The same number in all parts: ```Vec4.splat(2) == Vec4(2, 2, 2, 2)```
+    pub fn splat(v: f32) -> Vec4 { Vec4(v, v, v, v) }
+    /// The sum of the products: ```Vec4(1, 2, 3, 4).dot(Vec4(1, 1, 1, 2)) == 14```
+    pub fn dot(self, o: Vec4) -> f32 { self.x * o.x + self.y * o.y + self.z * o.z + self.w * o.w }
+    /// ```Vec4(2, 4, 5, 6).length() == 9```
+    @alias("norm", "magnitude", "len") pub fn length(self) -> f32 { self.length_squared().sqrt() }
+    /// ```Vec4(2, 4, 5, 6).length_squared() == 81```
+    @alias("norm_squared", "length2", "len_sq", "norm_sq", "length_sq", "magnitude_squared") pub fn length_squared(self) -> f32 { self.dot(self) }
+    /// ```Vec4.ZERO.distance(Vec4(2, 4, 5, 6)) == 9```
+    @alias("distance_to", "dist") pub fn distance(self, o: Vec4) -> f32 { (o - self).length() }
+    /// The same direction with length 1, or ZERO when it is shorter than about 1e-19: ```Vec4(0, 0, 0, 9).normalize() == Vec4.W```
+    @alias("normalized", "unit") pub fn normalize(self) -> Vec4 { let n = self.length_squared(); if n < f32.MIN_POSITIVE { Vec4.ZERO } else { self / n.sqrt() } }
+    /// self for t = 0, o for t = 1, between them on a line: ```Vec4.ZERO.lerp(Vec4(2, 4, 6, 8), 0.5) == Vec4(1, 2, 3, 4)```
+    @alias("mix") pub fn lerp(self, o: Vec4, t: f32) -> Vec4 { self * (1 - t) + o * t }
+    /// The smaller number in each part: ```Vec4(1, 5, 0, 2).min(Vec4.ONE) == Vec4(1, 1, 0, 1)```
+    pub fn min(self, o: Vec4) -> Vec4 { Vec4(self.x.min(o.x), self.y.min(o.y), self.z.min(o.z), self.w.min(o.w)) }
+    /// The greater number in each part: ```Vec4(1, 5, 0, 2).max(Vec4.ONE) == Vec4(1, 5, 1, 2)```
+    pub fn max(self, o: Vec4) -> Vec4 { Vec4(self.x.max(o.x), self.y.max(o.y), self.z.max(o.z), self.w.max(o.w)) }
+    /// ```Vec4(-1, 2, -3, 4).abs() == Vec4(1, 2, 3, 4)```
+    pub fn abs(self) -> Vec4 { Vec4(self.x.abs(), self.y.abs(), self.z.abs(), self.w.abs()) }
+    /// The direction after a mirror whose normal has length 1: ```Vec4(1, -1, 0, 0).reflect(Vec4.Y) == Vec4(1, 1, 0, 0)```
+    pub fn reflect(self, normal: Vec4) -> Vec4 { self - normal * (2 * self.dot(normal)) }
+    /// A direction of length 1 at right angles to this one: ```Vec4(3, 0, 0, 4).any_orthogonal().dot(Vec4(3, 0, 0, 4)) == 0```
+    @alias("any_perpendicular", "orthogonal", "perpendicular") pub fn any_orthogonal(self) -> Vec4 { Vec4(-self.y, self.x, -self.w, self.z).normalize() }
+    /// The angle between two directions of any length, from 0 to PI: ```Vec4.X.angle_between(Vec4(0, 7, 0, 0)) == radians(90)```
+    @alias("angle", "angle_to") pub fn angle_between(self, o: Vec4) -> f32 {
+        let (a, b) = (self * o.length(), o * self.length())
+        2 * (a - b).length().atan2((a + b).length())
+    }
+    /// No part is infinite or no number: ```Vec4.ONE.is_finite()```
+    pub fn is_finite(self) -> bool { self.x.is_finite() && self.y.is_finite() && self.z.is_finite() && self.w.is_finite() }
+}
+
+impl Add for Vec2 { fn add(self, o: Vec2) -> Vec2 { Vec2(self.x + o.x, self.y + o.y) } }
+impl Sub for Vec2 { fn sub(self, o: Vec2) -> Vec2 { Vec2(self.x - o.x, self.y - o.y) } }
+impl Mul for Vec2 { fn mul(self, o: Vec2) -> Vec2 { Vec2(self.x * o.x, self.y * o.y) } }
+impl Div for Vec2 { fn div(self, o: Vec2) -> Vec2 { Vec2(self.x / o.x, self.y / o.y) } }
+impl Mul<f32> for Vec2 { fn mul(self, k: f32) -> Vec2 { Vec2(self.x * k, self.y * k) } }
+impl Div<f32> for Vec2 { fn div(self, k: f32) -> Vec2 { Vec2(self.x / k, self.y / k) } }
+impl Mul<Vec2> for f32 { fn mul(self, v: Vec2) -> Vec2 { Vec2(self * v.x, self * v.y) } }
+impl Neg for Vec2 { fn neg(self) -> Vec2 { Vec2(-self.x, -self.y) } }
+impl Index for Vec2 { fn index(self, i: int) -> f32 { match i { 0 => self.x, 1 => self.y, _ => panic("a Vec2 has the parts 0 and 1") } } }
+
+impl Add for Vec3 { fn add(self, o: Vec3) -> Vec3 { Vec3(self.x + o.x, self.y + o.y, self.z + o.z) } }
+impl Sub for Vec3 { fn sub(self, o: Vec3) -> Vec3 { Vec3(self.x - o.x, self.y - o.y, self.z - o.z) } }
+impl Mul for Vec3 { fn mul(self, o: Vec3) -> Vec3 { Vec3(self.x * o.x, self.y * o.y, self.z * o.z) } }
+impl Div for Vec3 { fn div(self, o: Vec3) -> Vec3 { Vec3(self.x / o.x, self.y / o.y, self.z / o.z) } }
+impl Mul<f32> for Vec3 { fn mul(self, k: f32) -> Vec3 { Vec3(self.x * k, self.y * k, self.z * k) } }
+impl Div<f32> for Vec3 { fn div(self, k: f32) -> Vec3 { Vec3(self.x / k, self.y / k, self.z / k) } }
+impl Mul<Vec3> for f32 { fn mul(self, v: Vec3) -> Vec3 { Vec3(self * v.x, self * v.y, self * v.z) } }
+impl Neg for Vec3 { fn neg(self) -> Vec3 { Vec3(-self.x, -self.y, -self.z) } }
+impl Index for Vec3 { fn index(self, i: int) -> f32 { match i { 0 => self.x, 1 => self.y, 2 => self.z, _ => panic("a Vec3 has the parts 0 to 2") } } }
+
+impl Add for Vec4 { fn add(self, o: Vec4) -> Vec4 { Vec4(self.x + o.x, self.y + o.y, self.z + o.z, self.w + o.w) } }
+impl Sub for Vec4 { fn sub(self, o: Vec4) -> Vec4 { Vec4(self.x - o.x, self.y - o.y, self.z - o.z, self.w - o.w) } }
+impl Mul for Vec4 { fn mul(self, o: Vec4) -> Vec4 { Vec4(self.x * o.x, self.y * o.y, self.z * o.z, self.w * o.w) } }
+impl Div for Vec4 { fn div(self, o: Vec4) -> Vec4 { Vec4(self.x / o.x, self.y / o.y, self.z / o.z, self.w / o.w) } }
+impl Mul<f32> for Vec4 { fn mul(self, k: f32) -> Vec4 { Vec4(self.x * k, self.y * k, self.z * k, self.w * k) } }
+impl Div<f32> for Vec4 { fn div(self, k: f32) -> Vec4 { Vec4(self.x / k, self.y / k, self.z / k, self.w / k) } }
+impl Mul<Vec4> for f32 { fn mul(self, v: Vec4) -> Vec4 { Vec4(self * v.x, self * v.y, self * v.z, self * v.w) } }
+impl Neg for Vec4 { fn neg(self) -> Vec4 { Vec4(-self.x, -self.y, -self.z, -self.w) } }
+impl Index for Vec4 { fn index(self, i: int) -> f32 { match i { 0 => self.x, 1 => self.y, 2 => self.z, 3 => self.w, _ => panic("a Vec4 has the parts 0 to 3") } } }
+
+// ---- turns ----------------------------------------------------------------------------------------------------------
+
+/// A turn, (x, y, z) sin(angle / 2) and cos(angle / 2). `q * v` turns v, `a * b` turns by b first; `Quat()` turns nothing: ```Quat() * Vec3.X == Vec3.X```
+@simd pub struct Quat { pub x: f32 = 0, pub y: f32 = 0, pub z: f32 = 0, pub w: f32 = 1 }
+
+impl Quat {
+    /// About an axis of any length, counter-clockwise when it points at you: ```(Quat.from_axis_angle(Vec3.Z, radians(90)) * Vec3.X).distance(Vec3.Y) < 1e-6```
+    @alias("axis_angle", "axis") pub fn from_axis_angle(axis: Vec3, angle: f32) -> Quat {
+        let (s, c) = (angle * 0.5).sin_cos()
+        let a = axis.normalize()
+        if a == Vec3.ZERO { Quat() } else { Quat(a.x * s, a.y * s, a.z * s, c) }
+    }
+    /// Roll about Z first, then pitch about X, then yaw about Y: ```Quat.from_euler(yaw: 1) == Quat.from_axis_angle(Vec3.Y, 1)```
+    @alias("euler", "from_yaw_pitch_roll") pub fn from_euler(yaw: f32 = 0, pitch: f32 = 0, roll: f32 = 0) -> Quat {
+        Quat.from_axis_angle(Vec3.Y, yaw) * Quat.from_axis_angle(Vec3.X, pitch) * Quat.from_axis_angle(Vec3.Z, roll)
+    }
+    /// The shortest turn from one direction to another: ```(Quat.from_rotation_arc(Vec3.X, Vec3(0, 5, 0)) * Vec3.X).distance(Vec3.Y) < 1e-6```
+    @alias("between", "from_to", "from_arc", "rotation_between") pub fn from_rotation_arc(from: Vec3, to: Vec3) -> Quat {
+        let (a, b) = (from.normalize(), to.normalize())
+        // The turn goes twice as far as from a to the middle of both, and the middle is at right angles to the difference
+        let d = (b - a).normalize()
+        let s = a + b
+        let m = s - d * s.dot(d)
+        let h = if m.length_squared() < 1e-12 { d.any_orthogonal() } else { m.normalize() }
+        let v = a.cross(h)
+        Quat(v.x, v.y, v.z, a.dot(h)).normalize()
+    }
+    /// The turn back, for a turn of length 1: ```let q = Quat.from_euler(yaw: 1); (q * q.inverse()).w == 1```
+    @alias("invert") pub fn inverse(self) -> Quat { Quat(-self.x, -self.y, -self.z, self.w) }
+    /// The same turn with length 1, after many products or from a file: ```Quat(0, 0, 0, 7).normalize() == Quat()```
+    @alias("normalized") pub fn normalize(self) -> Quat {
+        let n = self.x * self.x + self.y * self.y + self.z * self.z + self.w * self.w
+        if n < f32.MIN_POSITIVE { return Quat() }
+        let k = n.sqrt()
+        Quat(self.x / k, self.y / k, self.z / k, self.w / k)
+    }
+    /// Turns evenly from self (t = 0) to o (t = 1) on the shorter way: ```Quat().slerp(Quat.from_euler(yaw: 2), 0.5).to_axis_angle().1 == 1```
+    pub fn slerp(self, o: Quat, t: f32) -> Quat {
+        let same = self.x * o.x + self.y * o.y + self.z * o.z + self.w * o.w >= 0
+        let b = if same { o } else { Quat(-o.x, -o.y, -o.z, -o.w) }
+        // The angle between them from their difference and their sum: exact for small ones too
+        let (d, s) = (Vec4(b.x - self.x, b.y - self.y, b.z - self.z, b.w - self.w), Vec4(b.x + self.x, b.y + self.y, b.z + self.z, b.w + self.w))
+        let angle = 2 * d.length().atan2(s.length())
+        let k = angle.sin()
+        let u = if k < 1e-6 { 1 - t } else { ((1 - t) * angle).sin() / k }
+        let v = if k < 1e-6 { t } else { (t * angle).sin() / k }
+        Quat(self.x * u + b.x * v, self.y * u + b.y * v, self.z * u + b.z * v, self.w * u + b.w * v).normalize()
+    }
+    /// The matrix that turns in the same way: ```Quat().to_mat3() == Mat3()```
+    @alias("mat3", "to_matrix") pub fn to_mat3(self) -> Mat3 {
+        let (x, y, z) = (2 * self.x, 2 * self.y, 2 * self.z)
+        let (xx, yy, zz) = (self.x * x, self.y * y, self.z * z)
+        let (xy, yz, zx) = (self.x * y, self.y * z, self.z * x)
+        let (wx, wy, wz) = (self.w * x, self.w * y, self.w * z)
+        Mat3(Vec3(1 - (yy + zz), xy + wz, zx - wy), Vec3(xy - wz, 1 - (xx + zz), yz + wx), Vec3(zx + wy, yz - wx, 1 - (xx + yy)))
+    }
+    /// Axis of length 1 and angle from 0 to PI; X and 0 for no turn: ```Quat.from_axis_angle(Vec3.Y, 1).to_axis_angle() == (Vec3.Y, 1)```
+    pub fn to_axis_angle(self) -> (Vec3, f32) {
+        let v = if self.w < 0 { Vec3(-self.x, -self.y, -self.z) } else { Vec3(self.x, self.y, self.z) }
+        let a = v.normalize()
+        (if a == Vec3.ZERO { Vec3.X } else { a }, 2 * v.length().atan2(self.w.abs()))
+    }
+}
+impl Mul for Quat {
+    fn mul(self, o: Quat) -> Quat {
+        let (a, b) = (Vec3(self.x, self.y, self.z), Vec3(o.x, o.y, o.z))
+        let v = a.cross(b) + b * self.w + a * o.w
+        Quat(v.x, v.y, v.z, self.w * o.w - a.dot(b))
+    }
+}
+impl Mul<Vec3> for Quat {
+    fn mul(self, v: Vec3) -> Vec3 {
+        let a = Vec3(self.x, self.y, self.z)
+        let t = a.cross(v) * 2
+        v + t * self.w + a.cross(t)
+    }
+}
+
+// ---- maps -----------------------------------------------------------------------------------------------------------
+
+/// A linear map; its columns say where X, Y and Z go. `Mat3()` changes nothing: ```Mat3(y: Vec3(0, 2, 0)) * Vec3(1, 1, 1) == Vec3(1, 2, 1)```
+pub struct Mat3 { pub x: Vec3 = Vec3.X, pub y: Vec3 = Vec3.Y, pub z: Vec3 = Vec3.Z }
+
+impl Mat3 {
+    /// Rows and columns exchanged; the way back of a turn: ```Mat3(x: Vec3(1, 2, 3)).transpose().z == Vec3(3, 0, 1)```
+    pub fn transpose(self) -> Mat3 { Mat3(Vec3(self.x.x, self.y.x, self.z.x), Vec3(self.x.y, self.y.y, self.z.y), Vec3(self.x.z, self.y.z, self.z.z)) }
+    /// The map back; None when all goes to a plane, a line or a point: ```Mat3(x: Vec3(2, 0, 0)).inverse()? * Vec3(2, 1, 1) == Vec3(1, 1, 1)```
+    @alias("inv") pub fn inverse(self) -> Mat3? {
+        let (a, b, c) = (self.y.cross(self.z), self.z.cross(self.x), self.x.cross(self.y))
+        let d = self.x.dot(a)
+        // What is left of a volume that is 0 with exact numbers
+        if !(d.abs() > 1e-6 * (self.x.length() * self.y.length() * self.z.length())) { return None }
+        Some(Mat3(a / d, b / d, c / d).transpose())
+    }
+    /// How many times larger a volume gets, negative when the map mirrors: ```Mat3(x: Vec3(2, 0, 0)).determinant() == 2```
+    @alias("det") pub fn determinant(self) -> f32 { self.x.dot(self.y.cross(self.z)) }
+}
+impl Mul<Vec3> for Mat3 { fn mul(self, v: Vec3) -> Vec3 { self.x * v.x + self.y * v.y + self.z * v.z } }
+impl Mul for Mat3 { fn mul(self, o: Mat3) -> Mat3 { Mat3(self * o.x, self * o.y, self * o.z) } }
+
+/// Turn, size, shear and place: p goes to `x * p.x + y * p.y + z * p.z + t`. 48 bytes, as the GPU wants it. `a * b` maps with b first, `Affine3()` changes nothing:
+/// ```(Affine3.translation(Vec3.X) * Affine3.scale(Vec3(2, 2, 2))).transform_point(Vec3.ONE) == Vec3(3, 2, 2)```
+pub struct Affine3 { pub x: Vec3 = Vec3.X, pub y: Vec3 = Vec3.Y, pub z: Vec3 = Vec3.Z, pub t: Vec3 = Vec3.ZERO }
+
+impl Affine3 {
+    /// ```Affine3.translation(Vec3.Y).transform_point(Vec3.X) == Vec3(1, 1, 0)```
+    @alias("translate", "from_translation", "move") pub fn translation(v: Vec3) -> Affine3 { Affine3(t: v) }
+    /// ```Affine3.rotation(Quat()) == Affine3()```
+    @alias("rotate", "from_rotation", "from_quat") pub fn rotation(q: Quat) -> Affine3 { let m = q.to_mat3(); Affine3(m.x, m.y, m.z) }
+    /// ```Affine3.scale(Vec3(1, 2, 3)).transform_point(Vec3.ONE) == Vec3(1, 2, 3)```
+    @alias("from_scale") pub fn scale(v: Vec3) -> Affine3 { Affine3(Vec3(v.x, 0, 0), Vec3(0, v.y, 0), Vec3(0, 0, v.z)) }
+    /// Scales first, then turns, then moves: ```Affine3.from_trs(at: Vec3.X, scale: Vec3(2, 2, 2)).transform_point(Vec3.Y) == Vec3(1, 2, 0)```
+    @alias("trs", "from_translation_rotation_scale") pub fn from_trs(at: Vec3 = Vec3.ZERO, turn: Quat = Quat(), scale: Vec3 = Vec3.ONE) -> Affine3 {
+        let m = turn.to_mat3()
+        Affine3(m.x * scale.x, m.y * scale.y, m.z * scale.z, at)
+    }
+    /// Where a place goes: ```Affine3(t: Vec3.Z).transform_point(Vec3.X) == Vec3(1, 0, 1)```
+    @alias("point", "apply") pub fn transform_point(self, p: Vec3) -> Vec3 { self.x * p.x + self.y * p.y + self.z * p.z + self.t }
+    /// Where a difference of two places goes, which does not feel the shift: ```Affine3(t: Vec3.Z).transform_vector(Vec3.X) == Vec3.X```
+    @alias("vector") pub fn transform_vector(self, v: Vec3) -> Vec3 { self.x * v.x + self.y * v.y + self.z * v.z }
+    /// The normal of a surface after the map, length 1: ```Affine3.scale(Vec3(1, 2, 1)).transform_normal(Vec3.Y) == Vec3.Y```
+    @alias("normal") pub fn transform_normal(self, n: Vec3) -> Vec3 { (self.normal_map() * n).normalize() }
+    /// The map of normals, up to their length: exists for flat maps too, and keeps the outer side when self mirrors
+    fn normal_map(self) -> Mat3 {
+        let (a, b, c) = (self.y.cross(self.z), self.z.cross(self.x), self.x.cross(self.y))
+        if self.x.dot(a) < 0 { Mat3(-a, -b, -c) } else { Mat3(a, b, c) }
+    }
+    /// The map back; None when all goes to a plane, a line or a point: ```Affine3(t: Vec3.X).inverse()? == Affine3(t: -Vec3.X)```
+    @alias("inv") pub fn inverse(self) -> Affine3? {
+        let m = Mat3(self.x, self.y, self.z).inverse()?
+        Some(Affine3(m.x, m.y, m.z, -(m * self.t)))
+    }
+    /// Place, turn and scale that make this map, without its shear; a mirror becomes a negative scale of x: ```Affine3(t: Vec3.X).decompose() == (Vec3.X, Quat(), Vec3.ONE)```
+    @alias("to_trs") pub fn decompose(self) -> (Vec3, Quat, Vec3) {
+        let mirror: f32 = if self.determinant() < 0 { -1 } else { 1 }
+        // A column without length says nothing about the turn: then the others decide
+        let x = first((self.x * mirror).normalize(), self.y.cross(self.z).normalize(), first(self.y, self.z, self.z).any_orthogonal())
+        let y = first((self.y - x * self.y.dot(x)).normalize(), self.z.cross(x).normalize(), x.any_orthogonal())
+        (self.t, turn_of(Mat3(x, y, x.cross(y))), Vec3(self.x.length() * mirror, self.y.length(), self.z.length()))
+    }
+    fn determinant(self) -> f32 { self.x.dot(self.y.cross(self.z)) }
+}
+impl Mul for Affine3 {
+    fn mul(self, o: Affine3) -> Affine3 { Affine3(self.transform_vector(o.x), self.transform_vector(o.y), self.transform_vector(o.z), self.transform_point(o.t)) }
+}
+
+/// The first of these that is not ZERO, or the last
+fn first(a: Vec3, b: Vec3, c: Vec3) -> Vec3 { if a != Vec3.ZERO { a } else if b != Vec3.ZERO { b } else { c } }
+
+/// The turn of a matrix with columns of length 1 at right angles, from the greatest of its four numbers
+fn turn_of(m: Mat3) -> Quat {
+    let (a, b, c) = (m.x.x, m.y.y, m.z.z)
+    let q = if a + b + c > 0 {
+        Quat(m.y.z - m.z.y, m.z.x - m.x.z, m.x.y - m.y.x, 1 + a + b + c)
+    } else if a >= b && a >= c {
+        Quat(1 + a - b - c, m.x.y + m.y.x, m.z.x + m.x.z, m.y.z - m.z.y)
+    } else if b >= c {
+        Quat(m.x.y + m.y.x, 1 - a + b - c, m.y.z + m.z.y, m.z.x - m.x.z)
+    } else {
+        Quat(m.z.x + m.x.z, m.y.z + m.z.y, 1 - a - b + c, m.x.y - m.y.x)
+    }
+    q.normalize()
+}
+
+/// A map of points with a division at the end, for cameras; columns. `Mat4()` changes nothing: ```Mat4() * Vec4(1, 2, 3, 1) == Vec4(1, 2, 3, 1)```
+pub struct Mat4 { pub x: Vec4 = Vec4.X, pub y: Vec4 = Vec4.Y, pub z: Vec4 = Vec4.Z, pub w: Vec4 = Vec4.W }
+
+impl Mat4 {
+    /// From the world to a camera at `eye`, which looks along -Z: ```Mat4.look_at(Vec3(0, 0, 5), Vec3.ZERO).project_point(Vec3.ZERO) == Vec3(0, 0, -5)```
+    @alias("look_at_rh", "view") pub fn look_at(eye: Vec3, target: Vec3, up: Vec3 = Vec3.Y) -> Mat4 {
+        let z = first((eye - target).normalize(), Vec3.Z, Vec3.Z)
+        let x = first(up.cross(z).normalize(), z.any_orthogonal(), Vec3.X)
+        let y = z.cross(x)
+        Mat4(Vec4(x.x, y.x, z.x, 0), Vec4(x.y, y.y, z.y, 0), Vec4(x.z, y.z, z.z, 0), Vec4(-x.dot(eye), -y.dot(eye), -z.dot(eye), 1))
+    }
+    /// From the camera to the picture, -1 to 1 in x and y; depth is 1 at `near` and 0 far away. `fov` is the whole angle from bottom to top:
+    /// ```Mat4.perspective(radians(90), aspect: 1, near: 0.5).project_point(Vec3(0, 0, -0.5)) == Vec3(0, 0, 1)```
+    pub fn perspective(fov: f32, aspect: f32, near: f32 = 0.01) -> Mat4 {
+        let f = 1 / (fov * 0.5).tan()
+        Mat4(Vec4(f / aspect, 0, 0, 0), Vec4(0, f, 0, 0), Vec4(0, 0, 0, -1), Vec4(0, 0, near, 0))
+    }
+    /// The same without perspective; depth is 1 at `near` and 0 at `far`: ```Mat4.orthographic(4, 2, 1, 5).project_point(Vec3(2, 1, -5)) == Vec3(1, 1, 0)```
+    @alias("ortho") pub fn orthographic(width: f32, height: f32, near: f32, far: f32) -> Mat4 {
+        let d = far - near
+        Mat4(Vec4(2 / width, 0, 0, 0), Vec4(0, 2 / height, 0, 0), Vec4(0, 0, 1 / d, 0), Vec4(0, 0, far / d, 1))
+    }
+    /// Maps a place and divides by the last number: ```Mat4(w: Vec4(0, 0, 0, 2)).project_point(Vec3(2, 4, 6)) == Vec3(1, 2, 3)```
+    @alias("project") pub fn project_point(self, p: Vec3) -> Vec3 {
+        let v = self * Vec4(p.x, p.y, p.z, 1)
+        Vec3(v.x, v.y, v.z) / v.w
+    }
+    /// The map back, None when there is none: ```Mat4(x: Vec4(2, 0, 0, 0)).inverse()? == Mat4(x: Vec4(0.5, 0, 0, 0))```
+    @alias("inv") pub fn inverse(self) -> Mat4? {
+        let (a, b, c, d) = (Vec3(self.x.x, self.x.y, self.x.z), Vec3(self.y.x, self.y.y, self.y.z), Vec3(self.z.x, self.z.y, self.z.z), Vec3(self.w.x, self.w.y, self.w.z))
+        // The volumes of pairs of columns: upper three rows and the last row
+        let (s, t) = (a.cross(b), c.cross(d))
+        let (u, v) = (a * self.y.w - b * self.x.w, c * self.w.w - d * self.z.w)
+        let det = s.dot(v) + t.dot(u)
+        if !(det.abs() > 1e-6 * (s.abs().dot(v.abs()) + t.abs().dot(u.abs()))) { return None }
+        let (r0, r1) = (b.cross(v) + t * self.y.w, v.cross(a) - t * self.x.w)
+        let (r2, r3) = (d.cross(u) + s * self.w.w, u.cross(c) - s * self.z.w)
+        Some(Mat4(Vec4(r0.x, r1.x, r2.x, r3.x) / det, Vec4(r0.y, r1.y, r2.y, r3.y) / det, Vec4(r0.z, r1.z, r2.z, r3.z) / det, Vec4(-b.dot(t), a.dot(t), -d.dot(s), c.dot(s)) / det))
+    }
+    /// Rows and columns exchanged: ```Mat4(x: Vec4(1, 2, 3, 4)).transpose().w == Vec4(4, 0, 0, 1)```
+    pub fn transpose(self) -> Mat4 {
+        let (a, b, c, d) = (self.x, self.y, self.z, self.w)
+        Mat4(Vec4(a.x, b.x, c.x, d.x), Vec4(a.y, b.y, c.y, d.y), Vec4(a.z, b.z, c.z, d.z), Vec4(a.w, b.w, c.w, d.w))
+    }
+}
+impl Mul<Vec4> for Mat4 { fn mul(self, v: Vec4) -> Vec4 { self.x * v.x + self.y * v.y + self.z * v.z + self.w * v.w } }
+impl Mul for Mat4 { fn mul(self, o: Mat4) -> Mat4 { Mat4(self * o.x, self * o.y, self * o.z, self * o.w) } }
+
+// ---- boxes and rays -------------------------------------------------------------------------------------------------
+
+/// A box along the axes from `min` to `max`. `Aabb()` is empty, and whatever is joined with it stays the same: ```Aabb().expand(Vec3.X) == Aabb(Vec3.X, Vec3.X)```
+pub struct Aabb { pub min: Vec3 = Vec3.splat(f32.INFINITY), pub max: Vec3 = Vec3.splat(-f32.INFINITY) }
+
+impl Aabb {
+    /// The smallest box around all points, empty for none: ```Aabb.from_points([Vec3.X, Vec3.Y]).max == Vec3(1, 1, 0)```
+    @alias("of") pub fn from_points(points: [Vec3]) -> Aabb {
+        mut (x0, y0, z0) = (f32.INFINITY, f32.INFINITY, f32.INFINITY)
+        mut (x1, y1, z1) = (-f32.INFINITY, -f32.INFINITY, -f32.INFINITY)
+        for p in points {
+            x0 = x0.min(p.x); y0 = y0.min(p.y); z0 = z0.min(p.z)
+            x1 = x1.max(p.x); y1 = y1.max(p.y); z1 = z1.max(p.z)
+        }
+        Aabb(Vec3(x0, y0, z0), Vec3(x1, y1, z1))
+    }
+    /// Length of the edges, ZERO for the empty box: ```Aabb(Vec3.X, Vec3(3, 1, 1)).size() == Vec3(2, 1, 1)```
+    @alias("extent", "extents", "dimensions") pub fn size(self) -> Vec3 { (self.max - self.min).max(Vec3.ZERO) }
+    /// ZERO for the empty box: ```Aabb(Vec3.ZERO, Vec3(2, 4, 6)).center() == Vec3(1, 2, 3)```
+    pub fn center(self) -> Vec3 { if self.min.x > self.max.x { Vec3.ZERO } else { self.min + (self.max - self.min) * 0.5 } }
+    /// The smallest box around both: ```Aabb(Vec3.ZERO, Vec3.ONE).expand(Vec3(3, 0, 0)).max == Vec3(3, 1, 1)```
+    @alias("include", "add") pub fn expand(self, p: Vec3) -> Aabb { Aabb(self.min.min(p), self.max.max(p)) }
+    /// The smallest box around both: ```Aabb(Vec3.ZERO, Vec3.ONE).union(Aabb()) == Aabb(Vec3.ZERO, Vec3.ONE)```
+    @alias("join", "merge") pub fn union(self, o: Aabb) -> Aabb { Aabb(self.min.min(o.min), self.max.max(o.max)) }
+    /// Every side moves out by the same distance: ```Aabb(Vec3.ZERO, Vec3.ONE).inflate(1).size() == Vec3(3, 3, 3)```
+    @alias("grow", "pad") pub fn inflate(self, by: f32) -> Aabb { Aabb(self.min - Vec3.splat(by), self.max + Vec3.splat(by)) }
+    /// Inside or on a side: ```Aabb(Vec3.ZERO, Vec3.ONE).contains(Vec3(1, 0.5, 0))```
+    pub fn contains(self, p: Vec3) -> bool {
+        self.min.x <= p.x <= self.max.x && self.min.y <= p.y <= self.max.y && self.min.z <= p.z <= self.max.z
+    }
+    /// Do they have a point in common? Sides that touch do: ```Aabb(Vec3.ZERO, Vec3.ONE).intersects(Aabb(Vec3.ONE, Vec3(2, 2, 2)))```
+    @alias("overlaps") pub fn intersects(self, o: Aabb) -> bool {
+        self.min.x <= o.max.x && o.min.x <= self.max.x && self.min.y <= o.max.y && o.min.y <= self.max.y && self.min.z <= o.max.z && o.min.z <= self.max.z
+    }
+    /// Where a ray enters and leaves, both within `near..far` of the ray: ```Aabb(Vec3.ONE, Vec3(2, 2, 2)).intersect_ray(Ray(Vec3(0, 1.5, 1.5), Vec3.X)) == Some((1, 2))```
+    @alias("hit", "ray_hit") pub fn intersect_ray(self, r: Ray) -> (f32, f32)? {
+        let (x0, x1) = slab(self.min.x, self.max.x, r.origin.x, r.dir.x)
+        let (y0, y1) = slab(self.min.y, self.max.y, r.origin.y, r.dir.y)
+        let (z0, z1) = slab(self.min.z, self.max.z, r.origin.z, r.dir.z)
+        let near = r.near.max(x0).max(y0.max(z0))
+        let far = r.far.min(x1).min(y1.min(z1))
+        if near <= far { Some((near, far)) } else { None }
+    }
+}
+
+/// The part of a line between two planes; a line beside them is inside all the time or never
+fn slab(low: f32, high: f32, at: f32, dir: f32) -> (f32, f32) {
+    if dir == 0 { return if low <= at && at <= high { (-f32.INFINITY, f32.INFINITY) } else { (f32.INFINITY, -f32.INFINITY) } }
+    let (a, b) = ((low - at) / dir, (high - at) / dir)
+    (a.min(b), a.max(b))
+}
+
+/// The points `origin + dir * t` with t from `near` to `far`; `dir` may have any length: ```Ray(Vec3.ZERO, Vec3.X).at(3) == Vec3(3, 0, 0)```
+pub struct Ray { pub origin: Vec3, pub dir: Vec3, pub near: f32 = 0, pub far: f32 = f32.INFINITY }
+impl Ray {
+    /// ```Ray(Vec3.Y, Vec3(2, 0, 0)).at(0.5) == Vec3(1, 1, 0)```
+    @alias("point_at") pub fn at(self, t: f32) -> Vec3 { self.origin + self.dir * t }
+}
+
+/// The points p with `normal.dot(p) == offset`; the side the normal points to is in front: ```Plane(Vec3.Y, 2).offset == 2```
+pub struct Plane { pub normal: Vec3, pub offset: f32 = 0 }
+
+test "turns keep their promises" {
+    let q = Quat.from_euler(yaw: 0.3, pitch: -1.1, roll: 2.5)
+    let v = Vec3(0.2, -3, 1.5)
+    assert (q * v).distance(q.to_mat3() * v) < 1e-6
+    assert (q.inverse() * (q * v)).distance(v) < 1e-6
+    // roll, then pitch, then yaw
+    let w = Quat.from_euler(yaw: 0.3) * (Quat.from_euler(pitch: -1.1) * (Quat.from_euler(roll: 2.5) * v))
+    assert (q * v).distance(w) < 1e-6
+    let (axis, angle) = q.to_axis_angle()
+    assert (Quat.from_axis_angle(axis, angle) * v).distance(q * v) < 1e-6
+}
+
+test "the shortest turn, also between opposite directions" {
+    for (a, b) in [(Vec3.X, -Vec3.X), (Vec3(1, 2, 3), Vec3(-1, -2, -3.0001)), (Vec3.Y, Vec3.Y), (Vec3(0, 0, 1), Vec3(1e-4, 0, -1)), (Vec3(3, 1, 2), Vec3(-1, 5, 2))] {
+        let q = Quat.from_rotation_arc(a, b)
+        assert (q * a.normalize()).distance(b.normalize()) < 3e-7
+        assert (q.to_axis_angle().1 - a.angle_between(b)).abs() < 1e-3
+    }
+}
+
+test "maps and their way back" {
+    let a = Affine3.from_trs(at: Vec3(1, 2, 3), turn: Quat.from_euler(yaw: 1, pitch: 0.5), scale: Vec3(-2, 0.5, 3))
+    let p = Vec3(0.3, -0.7, 2)
+    assert (a.inverse() ?? Affine3()).transform_point(a.transform_point(p)).distance(p) < 1e-5
+    let (at, turn, scale) = a.decompose()
+    assert Affine3.from_trs(at, turn, scale).transform_point(p).distance(a.transform_point(p)) < 1e-5
+    // a normal stays at right angles to its surface, on the same side
+    let (u, v) = (Vec3(1, 2, 0), Vec3(0, 1, 1))
+    let n = a.transform_normal(u.cross(v))
+    assert n.dot(a.transform_vector(u)).abs() < 1e-6 && n.dot(a.transform_vector(v)).abs() < 1e-6
+    assert n.dot(a.transform_vector(u.cross(v))) > 0
+    assert Affine3.scale(Vec3(1, 0, 1)).inverse() == None
+    assert Affine3.scale(Vec3(1, 0, 1)).decompose().1 == Quat()
+}
+
+test "cameras" {
+    let m = Mat4.perspective(radians(60), aspect: 1.5, near: 0.1) * Mat4.look_at(Vec3(1, 2, 3), Vec3(0, 1, 0))
+    let p = Vec3(0.2, 0.9, 0.1)
+    let q = (m.inverse() ?? Mat4()).project_point(m.project_point(p))
+    assert q.distance(p) < 1e-4
+    assert m.project_point(Vec3(0, 1, 0)).x.abs() < 1e-6
+    // nearer points have more depth
+    assert m.project_point(Vec3(0.5, 1.5, 1.5)).z > m.project_point(p).z
+    // straight down there is no side that `up` could give
+    assert Mat4.look_at(Vec3(0, 5, 0), Vec3.ZERO).project_point(Vec3.ZERO).distance(Vec3(0, 0, -5)) < 1e-6
+}
+
+test "a ray beside a box, along a side and from inside" {
+    let b = Aabb(Vec3.ZERO, Vec3.ONE)
+    assert b.intersect_ray(Ray(Vec3(-1, 0, 0), Vec3.X)) == Some((1, 2))
+    assert b.intersect_ray(Ray(Vec3(-1, 1.5, 0), Vec3.X)) == None
+    assert b.intersect_ray(Ray(Vec3(0.5, 0.5, 0.5), Vec3(0, -2, 0))) == Some((0, 0.25))
+    assert b.intersect_ray(Ray(Vec3(-1, 0.5, 0.5), Vec3.X, far: 0.5)) == None
+    assert Aabb().intersect_ray(Ray(Vec3.ZERO, Vec3.X)) == None
+}

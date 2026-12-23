@@ -1,0 +1,12 @@
+//! spec: 1.3 mut p = ps[i] is a changeable copy
+//! expect:
+//! | P(x: 20)
+//! | [P(x: 1), P(x: 2)]
+struct P { x: int }
+fn main() {
+    mut ps = [P(x: 1), P(x: 2)]
+    mut p = ps[1]
+    p.x = 20
+    print(p)
+    print(ps)
+}

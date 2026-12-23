@@ -1,0 +1,17 @@
+// Statics with equal start values are different cells
+static A: Mutex<List<int>> = Mutex([1, 2])
+static B: Mutex<List<int>> = Mutex([1, 2])
+static N = Atomic(1)
+static M = Atomic(1)
+struct Row { name: String, cells: List<int> }
+static ROWS: Mutex<List<Row>> = Mutex([Row("a", [1]), Row("b", [1])])
+fn main() {
+    A.lock(|mut v| v.push(3)); N.fetch_add(1)
+    print(f"{A.lock(|v| v.len())} {B.lock(|v| v.len())} {N.load()} {M.load()}")
+    for i in 0..100 { B.lock(|mut v| v.push(i)) }
+    print(f"{A.lock(|v| v)} {B.lock(|v| v.len())}")
+    A.lock(|mut v| { v[0] = 7; v.reverse() })
+    ROWS.lock(|mut r| { r[0].cells[0] = 5; r[1].cells.push(6); r[0].name.push('!'); r.push(Row("c", [])) })
+    for i in 0..3 { print(ROWS.lock(|r| f"{r[i].name} {r[i].cells}")) }
+    print(A.lock(|v| f"{v}"))
+}

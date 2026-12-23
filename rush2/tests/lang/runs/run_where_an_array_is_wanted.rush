@@ -1,0 +1,15 @@
+//! spec: 2.2 a run or list where a [T; N] is wanted is accepted, its length is checked (kind 10)
+//! expect:
+//! | 123
+//! | 456
+//! trap: slice at 14
+fn number(a: [int; 3]) -> int { a[0] * 100 + a[1] * 10 + a[2] }
+fn main() {
+    mut xs = [1, 2]
+    xs.push(3)
+    print(number(xs))
+    let ys = [0, 4, 5, 6]
+    print(number(ys[1..]))
+    xs.push(int.parse("4") ?? 0)
+    print(number(xs))
+}

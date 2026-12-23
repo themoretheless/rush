@@ -1,0 +1,24 @@
+// Totals of checked products: small numbers go through in turns of eight rounds, others make the loop do these rounds again
+struct Order(id: int, many: int, cents: int, off: int, x: int, y: int, z: int, w: int)
+fn hidden(x: int) -> int { if x > 0 { x } else { hidden(x + 1) } }
+fn revenue(os: [Order]) -> int { os.map(|o| o.many * o.cents - o.off).sum() }
+fn by_hand(os: [Order]) -> int { mut s = 0; mut i = 0; while i < os.len() { s = s + (os[i].many * os[i].cents - os[i].off); i += 1 }; s }
+fn main() {
+    mut good = 0
+    for n in [0, 1, 7, 8, 9, 100, 1023, 1024, 1025, 5000] {
+        let n = n * hidden(-1)
+        mut os = (0..n).map(|i| Order(i, i % 16, i * 7919 % 65536, i % 256, 0, 0, 0, 0)).collect()
+        if revenue(os) == by_hand(os) { good += 1 }
+        for (at, v) in [(0, -5), (n / 2, 1 << 40), (n - 1, -(1 << 33))] {
+            if at < 0 || at >= n { continue }
+            let old = os[at].many
+            os[at].many = v
+            if revenue(os) == by_hand(os) { good += 1 }
+            os[at].many = old
+        }
+    }
+    print(good)
+    // Beyond 64 bits in between, inside again at the end: the total is exact
+    let big = [Order(0, 1 << 31, 1 << 31, 0, 0, 0, 0, 0), Order(1, 1 << 31, 1 << 31, 0, 0, 0, 0, 0), Order(2, -(1 << 31), 1 << 31, 0, 0, 0, 0, 0), Order(3, 1, 7, 2, 0, 0, 0, 0)]
+    print(revenue(big))
+}

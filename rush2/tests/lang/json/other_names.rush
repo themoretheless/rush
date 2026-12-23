@@ -1,0 +1,10 @@
+//! spec: 9.3 @name gives a field another name, @names(camel) all fields of a type
+//! expect:
+//! | {"maxSize":1,"$id":2}
+//! | P(max_size: 3, id: 4)
+@names(camel)
+struct P { max_size: int, @name("$id") id: int }
+fn main() ! Error {
+    print(json.stringify(P(1, 2)).replace(" ", ""))
+    print(json.parse<P>("{\"maxSize\": 3, \"$id\": 4}")?)
+}

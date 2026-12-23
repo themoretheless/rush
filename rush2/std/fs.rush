@@ -1,0 +1,515 @@
+//! Files and folders. A path begins at the working directory (in a cell at the project), at `/`, or with `~/` at the home folder.
+//! What is opened is compared with the rights of the program at that moment (spec 5.1); a missing right is `Err(Denied)`, whose text
+//! says how to give it.
+
+const MOST = 64 * GIB                    // of one file in memory; `mmap` has no limit
+const ENDLESS = GIB                      // of a pipe or a device, whose size nobody knows
+
+// ---- whole files ---------------------------------------------------------------------------------------------------------------
+
+/// The content of a file as text. Bytes that are no UTF-8 are an `Err(kind: Format)`.
+///
+/// ```
+/// let p = f"{fs.temp_dir()?}/a.txt"
+/// fs.write_text(p, "hello")?
+/// assert fs.read_text(p)? == "hello"
+/// assert fs.read_text(f"{p}.old").err().unwrap().kind == NotFound
+/// ```
+@alias("read_to_string")
+pub fn read_text(path: str) -> String ! Error uses fs.read(path) {
+    let data = read_bytes(path)?
+    match str.from_utf8(data) {
+        Ok(t) => Ok(t)
+        Err(e) => Err(sys.refuse(Format, "read", path, e.text, "fs.read_bytes gives the bytes"))
+    }
+}
+
+/// The content of a file as bytes.
+///
+/// ```
+/// let p = f"{fs.temp_dir()?}/a.bin"
+/// fs.write_bytes(p, [1, 2, 255])?
+/// assert fs.read_bytes(p)? == [1, 2, 255]
+/// ```
+@alias("read")
+pub fn read_bytes(path: str) -> List<u8> ! Error uses fs.read(path) {
+    let fd = door.open_read(path, false, "read")?
+    mut i = RawInfo()
+    sys.done(sys.fd_info(fd.n, mut i), "read", path)?
+    if i.kind == door.FOLDER { return Err(sys.refuse(NotAFile, "read", path, "it is a folder", "fs.read_dir tells what is in it")) }
+    let max = if i.kind == door.PLAIN { MOST } else { ENDLESS }
+    // One byte more than there should be: a file that did not grow is read with one call
+    mut out = List<u8>()
+    mut most = if i.kind == door.PLAIN { i.size.min(max) + 1 } else { 1 << 16 }
+    loop {
+        let n = sys.fd_read(fd.n, mut out, most)
+        sys.done(n, "read", path)?
+        if out.len() > max { return Err(sys.refuse(TooBig, "read", path, f"it has more than {max} bytes", "use fs.mmap, or read it in pieces with fs.open")) }
+        if n == 0 || i.kind == door.PLAIN && n < most { return Ok(out) }
+        most = (out.len() / 2).max(1 << 16).min(max - out.len() + 1)
+    }
+}
+
+/// The content of a file as memory that is read from the disk when it is used. It is the content of this moment: what others write
+/// later is not seen. Where the disk cannot make such a copy at once the file is read, and a note says so.
+///
+/// ```
+/// let p = f"{fs.temp_dir()?}/d.bin"
+/// fs.write_bytes(p, [1, 2, 3])?
+/// let d = fs.mmap(p)?
+/// fs.write_bytes(p, [9])?
+/// assert d == [1, 2, 3]
+/// ```
+@alias("map", "memory_map")
+pub fn mmap(path: str) -> [u8] ! Error uses fs.read(path) {
+    let Some(fd) = door.clone(path, "read")? else {
+        sys.note(f"fs.mmap read all of `{path}`: its disk cannot make a copy at once")
+        return Ok(read_bytes(path)?)
+    }
+    mut i = RawInfo()
+    sys.done(sys.fd_info(fd.n, mut i), "read", path)?
+    if i.size == 0 { return Ok(b"") }
+    let (run, r) = sys.map_file(fd.n, i.size)
+    sys.done(r, "read", path)?
+    Ok(run)
+}
+
+/// Writes a file with this text as a whole or not at all: whoever reads it meanwhile gets the old content or the new one, and when
+/// something fails the old file stays. Missing folders on the way are made.
+///
+/// ```
+/// let p = f"{fs.temp_dir()?}/b.txt"
+/// fs.write_text(p, "one")?
+/// fs.write_text(p, "two")?
+/// assert fs.read_text(p)? == "two"
+/// ```
+@alias("write")
+pub fn write_text(path: str, text: str) ! Error uses fs.write(path) { write_bytes(path, text.bytes())? }
+
+/// The same for bytes. executable: the file is a program.
+///
+/// ```
+/// let p = f"{fs.temp_dir()?}/b.bin"
+/// fs.write_bytes(p, [0, 1])?
+/// assert fs.metadata(p)?.size == 2
+/// ```
+@alias("write")
+pub fn write_bytes(path: str, data: [u8], executable: bool = false) ! Error uses fs.write(path) {
+    mut cloned = false
+    let f = door.fresh(path, "write", mut cloned)?
+    let r = f.put(data)
+    if r.is_err() { f.drop(); return r }
+    if executable { sys.fd_mode(f.file.n, 0o755) }
+    f.commit()?
+}
+
+/// Adds text at the end of a file, which is made when it is missing.
+///
+/// ```
+/// let p = f"{fs.temp_dir()?}/c.txt"
+/// fs.append_text(p, "one ")?
+/// fs.append_text(p, "two")?
+/// assert fs.read_text(p)? == "one two"
+/// ```
+@alias("append")
+pub fn append_text(path: str, text: str) ! Error uses fs.write(path) { append_bytes(path, text.bytes())? }
+
+/// The same for bytes.
+///
+/// ```
+/// let p = f"{fs.temp_dir()?}/c.bin"
+/// fs.append_bytes(p, [1])?
+/// fs.append_bytes(p, [2])?
+/// assert fs.read_bytes(p)? == [1, 2]
+/// ```
+@alias("append")
+pub fn append_bytes(path: str, data: [u8]) ! Error uses fs.write(path) {
+    let fd = door.open_write(path, "a", "write")?
+    sys.done(sys.fd_write(fd.n, data), "write", path)?
+}
+
+// ---- what is there --------------------------------------------------------------------------------------------------------------------
+
+/// A file or folder: what `read_dir`, `walk` and `metadata` tell. `path` is the folder as it was given, and the name. A link is shown
+/// as what it leads to.
+pub struct Entry { pub path: str, pub name: str, pub size: int, pub is_dir: bool, pub modified: Instant, plain: bool = true }
+
+impl Entry {
+    /// Neither a folder nor a pipe, device or socket.
+    ///
+    /// ```
+    /// assert fs.read_dir(fs.temp_dir()?)?.all(|e| e.is_file())
+    /// ```
+    pub fn is_file(self) -> bool { !self.is_dir && self.plain }
+}
+
+fn entry(path: str, i: RawInfo) -> Entry { Entry(path, path.file_name(path), i.size, i.kind == door.FOLDER, Instant(i.modified), i.kind == door.PLAIN) }
+
+/// Is there a file or folder with this name? A name for which a right is missing counts as no, and a note on standard error says so.
+///
+/// ```
+/// let dir = fs.temp_dir()?
+/// assert fs.exists(dir) && !fs.exists(f"{dir}/nothing")
+/// ```
+@alias("path_exists")
+pub fn exists(path: str) -> bool uses fs.read(path) {
+    match door.info(path, true, "look at") {
+        Ok(_) => true
+        Err(e) => { if e.kind == Denied { sys.note(f"fs.exists gives false: {e}") }; false }
+    }
+}
+
+/// Is there a file with this name? No for a folder, and when it cannot be seen.
+///
+/// ```
+/// let dir = fs.temp_dir()?
+/// fs.write_text(f"{dir}/a/b.txt", "x")?
+/// assert fs.is_file(f"{dir}/a/b.txt") && !fs.is_file(f"{dir}/a") && !fs.is_file(f"{dir}/c")
+/// ```
+@alias("isfile")
+pub fn is_file(path: str) -> bool uses fs.read(path) { kind_at(path, "fs.is_file") == door.PLAIN }
+
+/// Is there a folder with this name?
+///
+/// ```
+/// let dir = fs.temp_dir()?
+/// assert fs.is_dir(dir) && !fs.is_dir(f"{dir}/c")
+/// ```
+@alias("isdir")
+pub fn is_dir(path: str) -> bool uses fs.read(path) { kind_at(path, "fs.is_dir") == door.FOLDER }
+
+fn kind_at(path: str, who: str) -> int {
+    match door.info(path, true, "look at") {
+        Ok(i) => i.kind
+        Err(e) => { if e.kind == Denied { sys.note(f"{who} gives false: {e}") }; -1 }
+    }
+}
+
+/// How many bytes a file has.
+///
+/// ```
+/// let p = f"{fs.temp_dir()?}/s.txt"
+/// fs.write_text(p, "12345")?
+/// assert fs.size(p)? == 5
+/// ```
+@alias("file_size", "getsize")
+pub fn size(path: str) -> int ! Error uses fs.read(path) { door.info(path, true, "look at")?.size }
+
+/// Name, size, kind and time of the last change of a file or folder.
+///
+/// ```
+/// let p = f"{fs.temp_dir()?}/e.txt"
+/// fs.write_text(p, "12345")?
+/// let e = fs.metadata(p)?
+/// assert e.size == 5 && e.name == "e.txt" && !e.is_dir && e.modified.elapsed() < Duration.from_mins(1)
+/// ```
+@alias("info", "stat")
+pub fn metadata(path: str) -> Entry ! Error uses fs.read(path) { entry(path, door.info(path, true, "look at")?) }
+
+/// The entries of a folder, sorted by name. Names that begin with a dot are missing when no right names them.
+///
+/// ```
+/// let dir = fs.temp_dir()?
+/// fs.create_dir(f"{dir}/sub")?
+/// fs.write_text(f"{dir}/b.txt", "xy")?
+/// let e = fs.read_dir(dir)?
+/// assert e.map(|x| x.name).join(" ") == "b.txt sub" && e[0].size == 2 && e[1].is_dir
+/// ```
+@alias("list", "list_dir", "listdir", "readdir")
+pub fn read_dir(path: str = ".") -> List<Entry> ! Error uses fs.read(path) {
+    mut out = List<Entry>()
+    for (e, _) in entries(path)? { out.push(e) }
+    Ok(out)
+}
+
+/// Entries with their kind; what a link leads to stands in its place, but the kind stays LINK
+fn entries(path: str) -> List<(Entry, int)> ! Error {
+    mut out = List<(Entry, int)>()
+    for e in door.entries(path, "list")? {
+        let p = path.join(path, e.name)
+        mut x = Entry(p, e.name, e.size, e.kind == door.FOLDER, Instant(e.modified), e.kind == door.PLAIN)
+        if e.kind == door.LINK {
+            // A link that leads nowhere, or to a place without a right, is shown itself
+            if let Ok(i) = door.info(p, true, "look at") { x = Entry(p, e.name, i.size, i.kind == door.FOLDER, Instant(i.modified), i.kind == door.PLAIN) }
+        }
+        out.push((x, e.kind))
+    }
+    out.sort_by(|a, b| a.0.name < b.0.name)
+    Ok(out)
+}
+
+/// All files below a folder, sorted by path, without the folders. skip: names, or patterns such as `*.o`, that are left out with all below
+/// them. Links to folders are not followed.
+///
+/// ```
+/// let dir = fs.temp_dir()?
+/// for d in ["a/b", ".git"] { fs.create_dir(f"{dir}/{d}")? }
+/// for n in ["x.txt", "a/y.txt", "a/b/z.md", ".git/HEAD"] { fs.write_text(f"{dir}/{n}", "")? }
+/// assert fs.walk(dir)?.map(|e| e.name).join(" ") == "z.md y.txt x.txt"
+/// assert fs.walk(dir, skip: [])?.len() == 4
+/// ```
+@alias("walk_dir", "rglob")
+pub fn walk(path: str = ".", skip: [str] = [".git"]) -> List<Entry> ! Error uses fs.read(path) {
+    mut out = List<Entry>()
+    walk_into(path, skip, 128, mut out)?
+    out.sort_by(|a, b| a.path < b.path)
+    Ok(out)
+}
+
+fn walk_into(path: str, skip: [str], depth: int, mut out: List<Entry>) ! Error {
+    if depth <= 0 { return Err(sys.refuse(TooBig, "walk through", path, "more than 128 folders lie in each other")) }
+    for (e, kind) in entries(path)? {
+        if skip.any(|s| path.matches(e.name, s)) { continue }
+        if kind != door.FOLDER {
+            if !e.is_dir { out.push(e) }
+            continue
+        }
+        if let Err(x) = walk_into(e.path, skip, depth - 1, mut out) {
+            // It went away meanwhile, or belongs to somebody else: the rest still counts
+            if x.kind != NotFound && x.kind != Denied { return Err(x) }
+            if x.kind == Denied { sys.note(f"fs.walk left out a folder: {x}") }
+        }
+    }
+}
+
+// ---- changing folders ---------------------------------------------------------------------------------------------------------------------
+
+/// Makes a folder and those above it that are missing. It may exist already.
+///
+/// ```
+/// let dir = fs.temp_dir()?
+/// fs.create_dir(f"{dir}/m/n/o")?
+/// fs.create_dir(f"{dir}/m/n/o")?
+/// assert fs.metadata(f"{dir}/m/n/o")?.is_dir
+/// ```
+@alias("make_dir", "mkdir", "create_dir_all", "makedirs")
+pub fn create_dir(path: str) ! Error uses fs.write(path) {
+    mut todo = [path]
+    while let Some(p) = todo.last() {
+        match door.make_dir(p, "make the folder") {
+            Ok(true) => {}
+            Ok(false) => if !is_folder(p) { return Err(sys.refuse(Exists, "make the folder", p, "there is a file with this name")) }
+            Err(e) => {
+                let up = path.parent(p)
+                if e.kind != NotFound || up.is_empty() || up == p || up == "/" { return Err(e) }
+                todo.push(up)
+                continue
+            }
+        }
+        todo.pop()
+    }
+}
+
+fn is_folder(p: str) -> bool { match door.info(p, true, "look at") { Ok(i) => i.kind == door.FOLDER, Err(e) => e.kind == Denied } }
+
+/// Copies a file with its permission bits; a file that has the new name already is replaced. What the disk can share costs nothing.
+///
+/// ```
+/// let dir = fs.temp_dir()?
+/// fs.write_text(f"{dir}/f.txt", "abc")?
+/// fs.copy(f"{dir}/f.txt", f"{dir}/g.txt")?
+/// assert fs.read_text(f"{dir}/g.txt")? == "abc"
+/// ```
+pub fn copy(from: str, to: str) ! Error uses fs.read(from), fs.write(to) {
+    let fd = door.open_read(from, false, "copy")?
+    mut i = RawInfo()
+    sys.done(sys.fd_info(fd.n, mut i), "copy", from)?
+    if i.kind == door.FOLDER { return Err(sys.refuse(NotAFile, "copy", from, "it is a folder", "copy the files that fs.walk gives")) }
+    mut cloned = false
+    let f = door.fresh(to, "copy to", mut cloned, fd.n)?
+    if !cloned {
+        mut buf = List<u8>()
+        loop {
+            buf.clear()
+            let n = sys.fd_read(fd.n, mut buf, 1 << 20)
+            if n == 0 { break }
+            let r = if n < 0 { Err(sys.fault(n, "copy", from)) } else { f.put(buf) }
+            if r.is_err() { f.drop(); return r }
+        }
+        sys.fd_mode(f.file.n, i.mode & 0o777)
+    }
+    f.commit()?
+}
+
+/// Gives a file or folder another name, also in another folder of the same disk. A file that has the name already is replaced in one step.
+///
+/// ```
+/// let dir = fs.temp_dir()?
+/// fs.write_text(f"{dir}/h.txt", "abc")?
+/// fs.rename(f"{dir}/h.txt", f"{dir}/i.txt")?
+/// assert !fs.exists(f"{dir}/h.txt") && fs.read_text(f"{dir}/i.txt")? == "abc"
+/// ```
+@alias("move")
+pub fn rename(from: str, to: str) ! Error uses fs.write(from), fs.write(to) { door.rename(from, to, "rename")? }
+
+/// Removes a file, a link (not what it leads to) or an empty folder. all: a folder with everything in it.
+///
+/// ```
+/// let p = f"{fs.temp_dir()?}/gone"
+/// fs.create_dir(p)?
+/// fs.write_text(f"{p}/x", "")?
+/// assert fs.remove(p).err().unwrap().kind == NotEmpty
+/// fs.remove(p, all: true)?
+/// assert !fs.exists(p)
+/// ```
+@alias("remove_file", "unlink", "delete", "rm")
+pub fn remove(path: str, all: bool = false) ! Error uses fs.write(path), fs.read(path) {
+    if all && door.info(path, false, "remove")?.kind == door.FOLDER { remove_inside(path, 128)? }
+    let r = door.remove(path, "remove")
+    if let Err(e) = r {
+        if e.kind != NotEmpty { return r }
+        return Err(sys.refuse(NotEmpty, "remove", path, help: if all { "something was added meanwhile, or a name in it needs a right of its own" } else { "`all: true` removes everything in it too" }))
+    }
+}
+
+fn remove_inside(path: str, depth: int) ! Error {
+    if depth <= 0 { return Err(sys.refuse(TooBig, "remove", path, "more than 128 folders lie in each other")) }
+    for e in door.entries(path, "remove")? {
+        let p = path.join(path, e.name)
+        if e.kind == door.FOLDER { remove_inside(p, depth - 1)? }
+        door.remove(p, "remove")?
+    }
+}
+
+/// Makes a new empty folder for this program and gives its path. It goes away with everything in it when the program ends (in a cell when
+/// the session ends), and needs no right.
+///
+/// ```
+/// let (a, b) = (fs.temp_dir()?, fs.temp_dir()?)
+/// assert a != b && fs.read_dir(a)?.is_empty()
+/// ```
+@alias("temp", "tempdir", "mkdtemp")
+pub fn temp_dir() -> String ! Error {
+    let doing = "make a private folder"
+    let own = door.temp(doing)?
+    for _ in 0..100 {
+        let p = f"{own}/{sys.random_name()}"
+        if door.make_dir(p, doing)? { return Ok(p) }
+    }
+    Err(sys.refuse(Exists, doing))
+}
+
+// ---- files in pieces --------------------------------------------------------------------------------------------------------------------------
+
+/// An open file, read and written in pieces; writes go through a buffer. The first error while writing stays in the file and `close()` gives
+/// it. A file closes by itself when its owner goes away; with an error that nobody has asked for the task ends then.
+pub struct File { stream: SysStream, path: String }
+
+/// Opens a file to read it in pieces.
+///
+/// ```
+/// let p = f"{fs.temp_dir()?}/j.bin"
+/// fs.write_bytes(p, [1, 2, 3])?
+/// mut f = fs.open(p)?
+/// mut b = [u8(0); 2]
+/// assert f.read(mut b)? == 2 && b == [1, 2] && f.read(mut b)? == 1 && f.read(mut b)? == 0
+/// ```
+pub fn open(path: str) -> File ! Error uses fs.read(path) { file_of(door.open_read(path, false, "open")?, 0, path) }
+
+/// Makes a file, or empties one that exists, to write it piece by piece. For a file that appears complete or not at all use `write_text`.
+///
+/// ```
+/// let p = f"{fs.temp_dir()?}/k.txt"
+/// mut f = fs.create(p)?
+/// for i in 0..3 { f.writeln(f"{i * i}") }
+/// f.close()?
+/// assert fs.read_text(p)? == "0\n1\n4\n"
+/// ```
+@alias("create_file")
+pub fn create(path: str) -> File ! Error uses fs.write(path) { file_of(door.open_write(path, "w", "write")?, 1 << 16, path) }
+
+fn file_of(fd: SysFd, room: int, path: str) -> File ! Error {
+    let s = sys.stream_new(fd.n, room)
+    sys.done(s, "open", path)?
+    Ok(File(SysStream(s), path))
+}
+
+impl File {
+    /// Fills `into` from the front with what comes next; gives the number of bytes, 0 at the end of the file.
+    ///
+    /// ```
+    /// let p = f"{fs.temp_dir()?}/l.bin"
+    /// fs.write_bytes(p, [5, 6])?
+    /// mut b = [u8(0); 4]
+    /// assert fs.open(p)?.read(mut b)? == 2 && b == [5, 6, 0, 0]
+    /// ```
+    pub fn read(mut self, mut into: [u8]) -> int ! Error {
+        let n = sys.fd_fill(sys.stream_fd(self.stream), mut into)
+        sys.done(n, "read", self.path)?
+        Ok(n)
+    }
+
+    /// Writes bytes.
+    ///
+    /// ```
+    /// let p = f"{fs.temp_dir()?}/m.bin"
+    /// mut f = fs.create(p)?
+    /// f.write_bytes([1, 2])
+    /// f.close()?
+    /// assert fs.read_bytes(p)? == [1, 2]
+    /// ```
+    @alias("write_all")
+    pub fn write_bytes(mut self, data: [u8]) { put_all(self, data) }
+
+    /// Goes to a byte of the file; what is read or written next begins there.
+    ///
+    /// ```
+    /// let p = f"{fs.temp_dir()?}/n.txt"
+    /// mut f = fs.create(p)?
+    /// f.write("abcdef")
+    /// f.seek(1)?
+    /// f.write("B")
+    /// f.close()?
+    /// assert fs.read_text(p)? == "aBcdef"
+    /// ```
+    pub fn seek(mut self, at: int) ! Error {
+        sys.done(sys.stream_flush(self.stream), "write", self.path)?
+        sys.done(sys.fd_seek(sys.stream_fd(self.stream), at, 0), "seek in", self.path)?
+    }
+
+    /// Number of bytes that the file has now.
+    ///
+    /// ```
+    /// mut f = fs.create(f"{fs.temp_dir()?}/o.txt")?
+    /// f.write("abc")
+    /// assert f.len() == 3
+    /// f.close()?
+    /// ```
+    pub fn len(self) -> int {
+        mut i = RawInfo()
+        sys.stream_out(self.stream)
+        if sys.fd_info(sys.stream_fd(self.stream), mut i) < 0 { 0 } else { i.size }
+    }
+
+    /// Writes what waits and closes the file; gives the first error of all writes.
+    ///
+    /// ```
+    /// mut f = fs.create(f"{fs.temp_dir()?}/r.txt")?
+    /// f.write("abc")
+    /// f.close()?
+    /// ```
+    pub fn close(self) ! Error {
+        sys.done(sys.stream_flush(self.stream), "write", self.path)?
+        sys.done(self.stream.close(), "close", self.path)?
+    }
+}
+
+fn put_all(f: File, data: [u8]) { if sys.stream_put(f.stream, data) == -9 { panic("writing to a file that is closed already") } }
+
+impl Show for File { fn show(self, mut w: String) { w += f"File({self.path})" } }
+
+impl Writer for File {
+    fn write(mut self, s: str) { put_all(self, s.bytes()) }
+    fn writeln(mut self, s: str = "") {
+        put_all(self, s.bytes())
+        sys.stream_put(self.stream, b"\n")
+    }
+    fn write_spaces(mut self, n: int) {
+        let some = b"                                                                "
+        mut left = n
+        while left > 0 {
+            sys.stream_put(self.stream, some[..left.min(64)])
+            left -= 64
+        }
+    }
+}

@@ -1,0 +1,47 @@
+// Jacobi step on an n x n grid of f64: a new grid for every step, columns outside and rows inside.
+// args: seed n steps
+
+/// Upper 31 bits of a 64-bit linear congruential generator, the same in every implementation.
+struct Rng(u64)
+
+impl Rng {
+    fn next(mut self) -> int {
+        self.0 = self.0 *% 6364136223846793005 +% 1442695040888963407
+        int(self.0 >> 33)
+    }
+}
+
+fn step(grid: Tensor<f64, [_, _]>) -> Tensor<f64, [_, _]> {
+    let n = grid.shape[0]
+    mut next = grid
+    for x in 1..n - 1 {
+        for y in 1..n - 1 {
+            next[y, x] = (grid[y - 1, x] + grid[y + 1, x] + grid[y, x - 1] + grid[y, x + 1]) * 0.25
+        }
+    }
+    next
+}
+
+fn main() ! Error {
+    let args = env.args()
+    let seed = u64.parse(args[0])?
+    let n = int.parse(args[1])?
+    let steps = int.parse(args[2])?
+    mut rng = Rng(seed)
+    mut grid = Tensor<f64, [_, _]>.zeros([n, n])
+    for y in 0..n {
+        for x in 0..n {
+            grid[y, x] = f64(rng.next() & 0xfff)
+        }
+    }
+    for _ in 0..steps {
+        grid = step(grid)
+    }
+    mut sum = 0.0
+    for y in 0..n {
+        for x in 0..n {
+            sum += grid[y, x]
+        }
+    }
+    print(int(sum * 1024.0))
+}

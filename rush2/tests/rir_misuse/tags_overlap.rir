@@ -1,0 +1,10 @@
+; needs: strict
+; misuse: writing 8 bytes at offset 0 of slot %0 with 8 bytes, which the function has reached under another `tag`
+func @main() -> (i64) {
+b0:
+  %1 = slot.i64 8 align 8
+  store.i64 5, %1[0]
+  %2 = load.i64 %1[0] tag 1
+  store.i64 1, %1[0] tag 2
+  ret %2
+}

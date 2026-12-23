@@ -1,0 +1,17 @@
+//! spec: 2.4 type parameters are found from the arguments, or written
+//! expect:
+//! | Some(4)
+//! | Some("a")
+//! | ("x", 1)
+//! | None
+//! | Some(1.0)
+fn first<T>(xs: [T]) -> T? { if xs.is_empty() { None } else { xs[0] } }
+fn pair<A, B>(a: A, b: B) -> (B, A) { (b, a) }
+fn nothing<T>() -> List<T> { List() }
+fn main() {
+    print(first([4, 5]))
+    print(first(["a"]))
+    print(pair(1, "x"))
+    print(first(nothing<int>()))
+    print(first<f64>([1, 2]))
+}

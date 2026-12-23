@@ -1,0 +1,22 @@
+//! spec: 4.2 the invariant of a structure is owed at the end of the functions that change its fields, not between two changes
+//! expect:
+//! | Span(low: 10, high: 20)
+//! | Span(low: -5, high: -4)
+struct Span {
+    low: int
+    high: int
+    invariant low <= high
+}
+impl Span {
+    fn move_to(mut self, low: int, high: int) {
+        self.low = low
+        self.high = high
+    }
+}
+fn main() {
+    mut s = Span(low: 0, high: 1)
+    s.move_to(10, 20)
+    print(s)
+    s.move_to(-5, -4)
+    print(s)
+}

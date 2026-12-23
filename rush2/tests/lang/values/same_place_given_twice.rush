@@ -1,0 +1,8 @@
+//! spec: 3.4 rule X: the same variable as two mut arguments
+//! error: E0401 at 6:22
+fn move_one(mut a: List<int>, mut b: List<int>) { b.push(a.pop() ?? 0) }
+fn main() {
+    mut xs = [1, 2, 3]
+    move_one(mut xs, mut xs)
+    print(xs)
+}

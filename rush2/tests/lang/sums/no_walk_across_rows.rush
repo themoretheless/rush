@@ -1,0 +1,40 @@
+//! spec: 6.1 p[i, 0], label[i] behind i and x[3 * i] are no walk across rows, nor is a name that no loop around has bound
+//! expect:
+//! | 62.0
+//! | 62.0
+//! | 62.0
+//! | 62.0
+//! | 62.0
+//! | 62.0
+fn column(rows: [[f64]], j: int) -> f64 {
+    mut s = 0.0
+    for k in 0..rows.len() { s += rows[k][j] }  // a parameter is no variable of a loop
+    s
+}
+fn main() {
+    let big = 1e16
+    mut xs = [1.0; 64]
+    xs[0] = big
+    let rows = xs.map(|x| [x]).collect()
+    let label = [0; 64]
+    let step = [7].len()
+    mut a = 0.0
+    for k in 0..64 { a += rows[k][0] }
+    print(a - big)
+    mut b = 0.0
+    for k in 0..64 { b += rows[k][label[k]] }
+    print(b - big)
+    mut c = 0.0
+    for k in 0..64 { c += xs[k * step] }
+    print(c - big)
+    let j = step - 1
+    mut d = 0.0
+    for k in 0..64 { d += rows[k][j] }
+    print(d - big)
+    print(column(rows, 0) - big)
+    for i in 0..1 {
+        mut e = 0.0
+        for k in 0..64 { e += xs[i + k] }       // k is not multiplied
+        print(e - big)
+    }
+}

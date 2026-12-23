@@ -1,0 +1,9 @@
+//! spec: 5.1 a path with / at the end means the folder and everything below
+//! expect:
+//! | true
+fn load() -> String ! Error
+    uses fs.read("data/")
+{
+    fs.read_text("data/deep/no_such_file.txt")?
+}
+fn main() { print(load().is_err()) }

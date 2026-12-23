@@ -1,0 +1,49 @@
+// Compiled once by the process from which all cells come. What the library has made for it is ready for every cell (compiler/warm.r)
+struct WarmPart { a: int, b: str, c: f64, d: List<int> }
+fn main() -> () ! Error {
+    let t = fs.read_text("a")?
+    fs.write_text("a", t)?
+    fs.append_text("a", t)?
+    fs.create_dir("a")?
+    for e in fs.read_dir("a")? { print(e.name) }
+    if fs.is_file("a") || fs.is_dir("a") { fs.remove("a")? }
+    print(t)
+    let n = t.len()
+    let x = f64(n) * 1.5
+    print(n)
+    print(x)
+    print(f"{n} {x:.2} {x} {t:>8} {n:>4} {n:04}")
+    mut m = Map<str, int>()
+    m["a"] = n
+    m.entry("b", 0) += 1
+    for (k, v) in m { print(f"{k}: {v}") }
+    print(m)
+    mut words = Map<str, List<int>>()
+    words.entry("a", []).push(1)
+    print(words)
+    let lines = t.lines().collect()
+    print(lines)
+    let parts = t.split(",").collect()
+    print(parts)
+    print(parts.join("-"))
+    print(t.trim())
+    print(t.replace("a", "b"))
+    print(t.to_uppercase())
+    print(t.to_lowercase())
+    print(int.parse(t)?)
+    print(f64.parse(t)?)
+    mut xs = List<int>()
+    for i in 0..n { xs.push(i) }
+    xs.sort()
+    print(xs)
+    mut ys = List<f64>()
+    ys.push(x)
+    ys.sort()
+    print(ys)
+    incell.view(Image<Rgba8>.new(n, n, Rgba8(0, 0, 0)))
+    let j = json.parse(t)?
+    print(json.stringify(j))
+    print(json.stringify(WarmPart(a: n, b: t, c: x, d: xs)))
+    print(j["a"].as_str())
+    print(j["a"].as_int())
+}

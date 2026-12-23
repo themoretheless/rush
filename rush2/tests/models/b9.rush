@@ -1,0 +1,60 @@
+struct Color { r: u8, g: u8, b: u8 }
+struct Point { x: f64, y: f64 }
+struct Image { width: int, height: int, pixels: List<Color> }
+
+impl Image {
+    fn new(width: int, height: int, fill: Color) -> Image {
+        mut pixels = List<Color>()
+        for _ in 0..width * height { pixels.push(fill) }
+        Image(width: width, height: height, pixels: pixels)
+    }
+
+    fn triangle(mut self, a: Point, b: Point, c: Point, colors: (Color, Color, Color)) {
+        let area = edge(a, b, c)
+        if area == 0.0 { return }
+        let (ca, cb, cc) = colors
+        for y in 0..self.height {
+            for x in 0..self.width {
+                let p = Point(x: f64(x) + 0.5, y: f64(y) + 0.5)
+                let u = edge(b, c, p) / area
+                let v = edge(c, a, p) / area
+                let w = 1.0 - u - v
+                if u >= 0.0 && v >= 0.0 && w >= 0.0 {
+                    self.pixels[y * self.width + x] = Color(
+                        r: blend(u, ca.r, v, cb.r, w, cc.r),
+                        g: blend(u, ca.g, v, cb.g, w, cc.g),
+                        b: blend(u, ca.b, v, cb.b, w, cc.b),
+                    )
+                }
+            }
+        }
+    }
+
+    fn ppm(self) -> List<u8> {
+        mut out = List<u8>()
+        let header = f"P6\n{self.width} {self.height}\n255\n"
+        for i in 0..header.len() { out.push(header.byte(i)) }
+        for p in self.pixels {
+            out.push(p.r)
+            out.push(p.g)
+            out.push(p.b)
+        }
+        out
+    }
+}
+
+fn edge(a: Point, b: Point, p: Point) -> f64 { (b.x - a.x) * (p.y - a.y) - (b.y - a.y) * (p.x - a.x) }
+
+fn blend(u: f64, a: u8, v: f64, b: u8, w: f64, c: u8) -> u8 {
+    let value = u * f64(a) + v * f64(b) + w * f64(c)
+    u8(int(value.round().max(0.0).min(255.0)))
+}
+
+fn main() ! Error {
+    mut image = Image.new(320, 240, Color(r: 20, g: 20, b: 30))
+    let colors = (Color(r: 255, g: 0, b: 0), Color(r: 0, g: 255, b: 0), Color(r: 0, g: 0, b: 255))
+    image.triangle(Point(x: 160.0, y: 20.0), Point(x: 300.0, y: 220.0), Point(x: 20.0, y: 220.0), colors)
+    let data = image.ppm()
+    fs.write_bytes("triangle.ppm", data)?
+    print(f"wrote triangle.ppm, {data.len()} bytes")
+}

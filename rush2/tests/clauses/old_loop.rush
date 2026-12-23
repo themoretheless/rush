@@ -1,0 +1,23 @@
+//! not with -m: the memory analysis does not hear of writes through a parameter mut xs: [T], also for `let k = xs; xs[0] = 1`
+fn turn(mut xs: [int]) {
+    let n = xs.len()
+    mut lo = 0
+    mut hi = n
+    while lo + 1 < hi
+        invariant lo + hi == n && (lo == 0 || xs[0] == old(xs)[n - 1])
+    {
+        hi -= 1
+        let t = xs[lo]
+        xs[lo] = xs[hi]
+        xs[hi] = t
+        lo += 1
+        assert xs[lo - 1] == old(xs)[hi], "turned"
+    }
+    assert forall i in 0..n: xs[i] == old(xs)[n - 1 - i]
+}
+fn main() -> int {
+    mut xs = [6, 5, 7]
+    turn(mut xs)
+    out(xs[0] * 100 + xs[1] * 10 + xs[2])  //> 756
+    0
+}

@@ -1,0 +1,42 @@
+; each second first over deep second first
+; functions of one image one after the other: what one leaves behind the next one finds, a check
+; that fails ends only the function that runs
+data @count align 8 rw zero 8
+
+func @bump() -> (i64) noinline {
+b0:
+  %0 = addr.i64 @count
+  %1 = load.i64 %0[0]
+  %2 = add.i64 %1, 1
+  store.i64 %2, %0[0]
+  ret %2
+}
+
+func @first() -> (i64) {
+b0:
+  %0 = call.i64 @bump()
+  callx @rt_test_print(%0)
+  ret %0
+}
+
+func @second() -> (i64) {
+b0:
+  %0 = call.i64 @bump()
+  %1 = add.i64 %0, 100
+  ret %1
+}
+
+func @over() -> (i64) {
+b0:
+  %0 = call.i64 @bump()
+  callx @rt_test_print(%0)
+  chkidx %0, 3, site 1
+  ret 0
+}
+
+func @deep() -> (i64) noinline {
+b0:
+  %0 = call.i64 @deep()
+  %1 = add.i64 %0, 1
+  ret %1
+}

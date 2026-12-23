@@ -1,0 +1,45 @@
+// Smallest and largest i64 of an array: comparisons with `if`, elements by index.
+// args: seed n reps
+
+/// Upper 31 bits of a 64-bit linear congruential generator, the same in every implementation.
+struct Rng(u64)
+
+impl Rng {
+    fn next(mut self) -> int {
+        self.0 = self.0 *% 6364136223846793005 +% 1442695040888963407
+        int(self.0 >> 33)
+    }
+}
+
+fn min_max(a: [int]) -> (int, int) {
+    mut lo = a[0]
+    mut hi = a[0]
+    for i in 1..a.len() {
+        if a[i] < lo {
+            lo = a[i]
+        }
+        if a[i] > hi {
+            hi = a[i]
+        }
+    }
+    (lo, hi)
+}
+
+fn main() ! Error {
+    let args = env.args()
+    let seed = u64.parse(args[0])?
+    let n = int.parse(args[1])?
+    let reps = int.parse(args[2])?
+    mut rng = Rng(seed)
+    mut a = List<int>()
+    for _ in 0..n {
+        a.push(rng.next())
+    }
+    mut h = 0
+    for r in 0..reps {
+        let (lo, hi) = min_max(a)
+        h = h *% 31 +% (lo ^ hi)
+        a[r % n] = h & 0x7fffffff
+    }
+    print(h)
+}

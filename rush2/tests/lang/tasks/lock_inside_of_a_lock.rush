@@ -1,0 +1,7 @@
+//! spec: 5.3 the closure of lock may not wait: no lock inside of a lock
+//! error: E0703 at 6:20?
+fn main() {
+    let a = Mutex(1)
+    let b = Mutex(2)
+    a.lock(|mut x| b.lock(|mut y| y += x))
+}

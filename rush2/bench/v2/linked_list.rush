@@ -1,0 +1,52 @@
+// Singly linked list: build by pushing in front, reverse, walk, free.
+// args: seed n reps
+
+/// Upper 31 bits of a 64-bit linear congruential generator, the same in every implementation.
+struct Rng(u64)
+
+impl Rng {
+    fn next(mut self) -> int {
+        self.0 = self.0 *% 6364136223846793005 +% 1442695040888963407
+        int(self.0 >> 33)
+    }
+}
+
+struct Node { value: int, next: Node? }
+
+fn build(mut rng: Rng, n: int) -> Node? {
+    mut head = None
+    for _ in 0..n { head = Node(value: rng.next(), next: head) }
+    head
+}
+
+fn reverse(list: Node?) -> Node? {
+    mut rest = list
+    mut done = None
+    while let Some(mut node) = rest {
+        rest = node.next
+        node.next = done
+        done = node
+    }
+    done
+}
+
+fn walk(list: Node?) -> int {
+    mut h = 0
+    mut at = list
+    while let Some(node) = at {
+        h = h *% 31 +% node.value
+        at = node.next
+    }
+    h
+}
+
+fn main() ! Error {
+    let args = env.args()
+    let seed = u64.parse(args[0])?
+    let n = int.parse(args[1])?
+    let reps = int.parse(args[2])?
+    mut rng = Rng(seed)
+    mut h = 0
+    for _ in 0..reps { h ^= walk(reverse(build(mut rng, n))) }
+    print(h)
+}

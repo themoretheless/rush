@@ -1,0 +1,8 @@
+//! spec: 5.1 uses is an upper bound; what the compiler can see, it checks while compiling
+//! error: E05 at 6:5
+fn load(path: str) -> String ! Error
+    uses none
+{
+    fs.read_text(path)?
+}
+fn main() { print(load("a.txt").is_err()) }

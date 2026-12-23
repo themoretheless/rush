@@ -1,0 +1,10 @@
+//! spec: 2.3 unwrap of an error ends the task (kind 15)
+//! expect:
+//! | 1
+//! trap: missing at 9
+fn check(n: int) -> int ! str { if n > 0 { n } else { Err("low") } }
+fn main() {
+    let n = int.parse("1") ?? 0
+    print(check(n).unwrap())
+    print(check(n - 1).unwrap())
+}

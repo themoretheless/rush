@@ -1,0 +1,10 @@
+//! spec: 1.3 for (k, v) in mut m: k is a value, v a place
+//! expect:
+//! | 10 20
+fn main() {
+    mut m = Map<str, int>()
+    m["a"] = 1
+    m["b"] = 2
+    for (k, v) in mut m { v *= 10 }
+    print(f"{m["a"]} {m["b"]}")
+}

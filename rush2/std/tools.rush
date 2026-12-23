@@ -1,0 +1,47 @@
+//! Functions that a language model may call. Everything the model has to know comes from the declaration of the function
+
+/// name; the first line of the documentation; the form of the arguments as JSON Schema; the function from JSON to JSON. A call whose
+/// arguments do not fit is an Err that says what is wrong, and the function does not run
+pub struct Tool { pub name: str, pub doc: str, pub input: Json, pub call: dyn fn(Json) -> Json ! Error }
+
+/// A tool from any function whose parameters and result can be written as JSON. An Err of the function stays one:
+/// ```
+/// /// Adds two numbers
+/// fn add(a: int, b: int = 1) -> int { a + b }
+/// let t = tool(add)
+/// let (sum, wrong) = ((t.call)({"a": 2})?, (t.call)({"b": 2}))
+/// assert t.name == "add" && t.doc == "Adds two numbers" && sum.as_int() == Some(3) && wrong.is_err()
+/// ```
+@prelude pub fn tool<F>(f: F) -> Tool {
+    Tool(name: F.name, doc: F.doc, input: json.schema<Args<F>>(), call: |j| {
+        let a = json.parse<Args<F>>(json.stringify(j), strict: true).context(f"the arguments of {F.name}")?
+        f(..a).answer()
+    })
+}
+
+/// The result of a tool: a value, or a value or an Err
+trait Outcome { fn answer(self) -> Json ! Error }
+impl<T> Outcome for T { fn answer(self) -> Json ! Error { Ok(Json.from(self)) } }
+impl<T> Outcome for T ! Error { fn answer(self) -> Json ! Error { self.map(|x| Json.from(x)) } }
+
+/// Looks for a word
+/// in a second line that the model does not see
+fn test_search(
+    /// what to look for
+    word: str,
+    limit: int = 10,
+) -> List<str> ! Error { if word == "" { Err(Error("no word")) } else { Ok([word; limit]) } }
+
+test "schema, arguments and errors" {
+    let t = tool(test_search)
+    assert t.name == "test_search" && t.doc == "Looks for a word"
+    assert t.input["properties"]["word"]["type"].as_str() == Some("string") && t.input["properties"]["word"]["description"].as_str() == Some("what to look for")
+    assert t.input["required"].as_array().unwrap().len() == 1
+    let two = (t.call)({"word": "a", "limit": 2}).unwrap()
+    let none = (t.call)({"word": ""}).err().unwrap()
+    assert two.len() == 2 && none.text.contains("no word")
+    for wrong in [Json.from(1), Json(), Json.from("a"), Json.from({"word": 5}), Json.from({"limit": 1})] {
+        let r = (t.call)(wrong)
+        assert r.is_err()
+    }
+}

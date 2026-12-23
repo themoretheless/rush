@@ -1,0 +1,43 @@
+error[E0205]: a choice of `Level` is written with its name
+  --> ../cases/seldom_meant.rush:5:32 in at
+5 | fn at(l: Level) -> bool { l == "low" }
+                                   ^^^^^
+  2:6 the enum is declared here
+  fix F1: fn at(l: Level) -> bool { l == Low }
+error[E0326]: the error `Error` does not become an `ApiError` by itself
+  --> ../cases/seldom_meant.rush:6:45 in load
+6 | fn load() -> int ! ApiError { int.parse("1")? }
+                                                ^
+  6:14 the type of the result is written here
+  try F2:
+       fn load() -> int ! ApiError { int.parse("1")? }
+       
+       impl From<Error> for ApiError { fn from(e: Error) -> ApiError { Storage } }
+  try F3:
+       fn load() -> int ! ApiError { int.parse("1")? }
+       
+       impl From<Error> for ApiError { fn from(e: Error) -> ApiError { BadInput(f"{e}") } }
+  try F4:
+       fn load() -> int ! ApiError { int.parse("1")? }
+       
+       impl From<Error> for ApiError { fn from(e: Error) -> ApiError { Wrapped(e) } }
+error[E0346]: `angle` is an angle in radians; 45 is more than a full turn, so it is meant in degrees
+  --> ../cases/seldom_meant.rush:11:10 in main
+11 |     turn(45)
+              ^^
+  7:9 the angle is declared here
+  try F5: turn(radians(45))
+error[E0346]: `yaw` is an angle in radians; -90 is more than a full turn, so it is meant in degrees
+  --> ../cases/seldom_meant.rush:14:21 in main
+14 |     print(Turn(yaw: -90, name: "a").yaw)
+                         ^^^
+  4:15 the angle is declared here
+  try F6: print(Turn(yaw: radians(-90), name: "a").yaw)
+error[E0414]: `m` begins empty, and nothing else puts an entry into it: `m[w]` has no value yet
+  --> ../cases/seldom_meant.rush:18:27 in main
+18 |     for w in ["a", "b"] { m[w] += 1 }
+                               ^^^^
+  fix F7: for w in ["a", "b"] { m.entry(w, 0) += 1 }
+note[N401]: `name` is never read (../cases/seldom_meant.rush:9:9)
+note[N601]: without `f` in front the text has the letters `{name}`, not the value (../cases/seldom_meant.rush:10:11)
+note[N602]: this prints the numbers of the bytes (../cases/seldom_meant.rush:16:14)

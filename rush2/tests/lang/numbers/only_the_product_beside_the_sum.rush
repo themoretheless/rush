@@ -1,0 +1,12 @@
+//! spec: 2.1 rule 5: only the product that is a side of the + or - goes in unrounded
+//! expect:
+//! | true
+//! | true
+//! | false
+fn main() {
+    let a = 1.0 + 1.0 / 1073741824.0
+    let c = a * a
+    print(a * a / 1.0 - c == 0.0)
+    print(a * a * 1.0 - c == 0.0)
+    print(1.0 * a * a - c == 0.0)
+}

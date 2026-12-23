@@ -1,0 +1,15 @@
+//!
+struct S { n: int }
+impl S {
+    fn grow(mut self) -> int { self.n += 1; self.n }
+    fn more(mut self) requires self.grow() > 0 { self.n += 1 }
+}
+fn up(mut xs: List<int>) -> int { xs.push(1); xs.len() }
+fn bad(mut xs: List<int>) requires up(mut xs) > 0 { xs.push(2) }
+struct L { x: f32 }
+fn add(l: L) { print(l.x) }
+fn main() {
+    let s = "a"
+    if s { print(1) }
+    add("sun", L(2))
+}

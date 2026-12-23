@@ -1,0 +1,33 @@
+error[E0201]: a text as a key stands in quotation marks: `"k"`
+  --> ../cases/maps_wrong.rush:4:14 in main
+4 |     let a = {k: 1}
+                 ^
+  3:9 there is a variable with this name
+  try F1: the text is the key: let a = {"k": 1}
+  try F2: the value of the variable is the key: let a = {(k): 1}
+error[E0201]: a text as a key stands in quotation marks: `"other"`
+  --> ../cases/maps_wrong.rush:5:14 in main
+5 |     let b = {other: 2}
+                 ^^^^^
+  fix F3: let b = {"other": 2}
+error[E0308]: expected `int`, found `str`
+  --> ../cases/maps_wrong.rush:6:20 in main
+6 |     let c = {1: 2, "a": 3}
+                       ^^^
+  wanted `int`, found `str`
+  6:14 this value is an `int`
+error[E0308]: expected `int`, found `str`
+  --> ../cases/maps_wrong.rush:7:34 in main
+7 |     let d: Map<str, int> = {"a": "b"}
+                                     ^^^
+  wanted `int`, found `str`
+  7:12 the type is written here
+  try F4: read the number, pass an error on:
+       fn main() ! {
+           let k = 7
+           let a = {k: 1}
+           let b = {other: 2}
+           let c = {1: 2, "a": 3}
+           let d: Map<str, int> = {"a": int.parse("b")?}
+  try F5: read the number, or take another one: let d: Map<str, int> = {"a": int.parse("b") ?? ?value}
+note[N401]: `k` is never read (../cases/maps_wrong.rush:3:9)

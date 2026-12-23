@@ -1,0 +1,18 @@
+//! spec: 6.1, 5.2 the greatest and its place are allowed in par for and mean the same
+//! expect:
+//! | 2501 true 2501
+//! | 0.0
+fn main() {
+    let n = 5000
+    let xs = (0..n).map(|i| i * 7919 % 5003 / 2).collect()      // nearly every number twice
+    mut v = -1
+    mut at = -1
+    par for i in 0..n { if xs[i] > v { v = xs[i]; at = i } }
+    mut u = -1
+    mut k = -1
+    strict for i in 0..n { if xs[i] > u { u = xs[i]; k = i } }
+    print(f"{v} {at == k} {xs[at]}")
+    mut low = 1.0e9
+    par for x in xs { if f64(x) < low { low = f64(x) } }
+    print(low)
+}

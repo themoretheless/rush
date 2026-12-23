@@ -1,0 +1,28 @@
+//! A file
+uses fs.read("data/"), net("db.local", 5432), env
+
+test "x" for xs: [int] uses net("localhost", 8080) { assert forall x: u8, y: u8: sat(x, y) <= 255 by exhaust }
+lemma fn sorted_ends(xs: [int]) requires forall i in 1..xs.len(): xs[i - 1] <= xs[i] ensures xs.len() > 0 { }
+@trusted("wrappers")
+extern fn rt_open(path: Ptr<u8>, bytes: int, flags: int, mode: int) -> int uses fs.read, fs.write
+fn find(xs: [int], key: int) -> int?
+    requires sorted: forall i in 1..xs.len(): xs[i - 1] <= xs[i]
+    ensures  match result { Some(i) => xs[i] == key, None => forall i in 0..xs.len(): xs[i] != key }
+    decreases xs.len(), key
+    noalloc notrap total
+{
+    outer: for (y, x) in (0..h, 0..w)
+        invariant forall i in 0..lo: xs[i] < key
+        decreases hi - lo
+    { if x > 1 { break outer } }
+    par(gpu: always, grain: 64) for i in 0..n { m.entry(k, 0) += 1 }
+    par(gpu) let c[i, j] = sum[k](a[i, k] * b[k, j])
+    let x = f(1) ?? return Err("x")
+    let Some(v) = g(.circle(2.0), mode: .fast) else { continue }
+    xs.each(|mut v| v += 1)
+    let t = Tensor<f32, [_, _]>.zeros([n, m])
+    match x { .circle(r) => r, -1 | 2..=5 => { }, [a, ..rest] if a > 1 => break, S.T(a: 1, ..) => return }
+    let y = xs[^1] + xs[..^1][0] + (self.keep)(x)
+    s.0.1 = s
+    None
+}

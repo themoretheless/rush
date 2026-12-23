@@ -1,0 +1,15 @@
+//! spec: 1.3 let p = mut ps[i]: p is a second name for the place
+//! expect:
+//! | [P(x: 1), P(x: 21)]
+//! | 7
+struct P { x: int }
+fn main() {
+    mut ps = [P(x: 1), P(x: 2)]
+    let p = mut ps[1]
+    p.x = 20
+    p.x += 1
+    print(ps)
+    let q = mut ps[0].x
+    q = 7
+    print(ps[0].x)
+}

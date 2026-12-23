@@ -1,0 +1,13 @@
+//! spec: 5.1 a bound holds for the functions that are called
+//! error: E05 at 11:5
+fn read_all(path: str) -> String ! Error
+    uses fs.read("data/")
+{
+    fs.read_text(path)?
+}
+fn load() -> String ! Error
+    uses fs.read("data/small/")
+{
+    read_all("data/large/a.txt")?
+}
+fn main() { print(load().is_err()) }

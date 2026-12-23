@@ -1,0 +1,273 @@
+//! Hashes, codes, signatures and encryption against people who attack. What a function does for a `Secret` takes the same time for every
+//! secret of the same length: no branch, no index and no division depends on it.
+
+@trusted("docs/system.md") @reads(from) extern fn rt_secret_new(from: Ptr<u8>, n: int) -> int uses none
+@trusted("docs/system.md") @writes(at) extern fn rt_wipe(at: Ptr<u8>, n: int) uses none
+@resource("rt_secret_close") struct SecretMemory { at: int }
+
+/// Bytes or text that nobody else may see, in memory of their own. It moves, is never copied or printed, and is overwritten when its variable ends,
+/// also after a failure: ```let key = Secret.from_bytes(b"key"); crypto.hmac_sha256(key, b"").len() == 32```
+pub struct Secret<T> { memory: SecretMemory, value: T }
+
+impl Secret<[u8]> {
+    /// A copy of the bytes. The memory they came from stays as it is, so better read a key directly with `env.secret`: ```Secret.from_bytes([1, 2]).expose() == [1, 2]```
+    pub fn from_bytes(data: [u8]) -> Secret<[u8]> {
+        let at = secret_address(mem.ptr(data), data.len())
+        Secret(SecretMemory(at), mem.run(pointer(at), data.len()))
+    }
+}
+
+impl Secret<str> {
+    /// A copy of the text: ```Secret.from_text("sesame").expose() == "sesame"```
+    pub fn from_text(text: str) -> Secret<str> {
+        let at = secret_address(mem.text_ptr(text), text.len())
+        Secret(SecretMemory(at), mem.text(pointer(at), text.len()))
+    }
+    /// The bytes of the text, still secret: ```Secret.from_text("ab").bytes().expose() == [97, 98]```
+    @alias("into_bytes", "as_bytes") pub fn bytes(self) -> Secret<[u8]> { Secret(self.memory, self.value.bytes()) }
+}
+
+impl<T> Secret<T> {
+    /// The value itself, for a header of a request or a file of keys; from here on it is protected no more: ```Secret.from_text("a").expose() == "a"```
+    @alias("expose_secret", "reveal") pub fn expose(self) -> T { self.value }
+}
+
+fn secret_address(from: Ptr<u8>, n: int) -> int {
+    let at = rt_secret_new(from, n)
+    if at < 0 { panic("no memory for a secret") }
+    at
+}
+
+fn pointer(address: int) -> Ptr<u8> {
+    mut a = address
+    Ptr.of(mut a).cast<Ptr<u8>>().load(0)
+}
+
+/// A secret made from bytes that this function computed; their own memory is cleared
+fn secret_of(mut data: [u8]) -> Secret<[u8]> {
+    let s = Secret.from_bytes(data)
+    rt_wipe(mem.ptr(data), data.len())
+    s
+}
+
+/// Are the bytes equal? The time depends only on the lengths, so a wrong guess tells nothing about the right one: ```crypto.constant_time_eq(b"abc", b"abc")```
+@alias("ct_eq", "compare_digest", "const_time_eq") pub fn constant_time_eq(a: [u8], b: [u8]) -> bool noalloc notrap {
+    if a.len() != b.len() { return false }
+    mut d: u8 = 0
+    for i in 0..a.len() { d |= a[i] ^ b[i] }
+    d == 0
+}
+
+/// The hash of FIPS 180-4 with 32 bytes: ```hex.encode(crypto.sha256(b"abc")).starts_with("ba7816bf")```
+@alias("sha2_256") pub fn sha256(data: [u8]) -> [u8; 32] noalloc {
+    mut h = Sha256()
+    h.update(data)
+    h.finish()
+}
+
+/// The hash of FIPS 180-4 with 64 bytes, on machines without instructions for `sha256` the faster one: ```hex.encode(crypto.sha512(b"abc")).starts_with("ddaf35a1")```
+@alias("sha2_512") pub fn sha512(data: [u8]) -> [u8; 64] noalloc {
+    mut h = Sha512()
+    h.update(data)
+    h.finish()
+}
+
+/// Shows that data comes from somebody who has the key (RFC 2104). Compare with `constant_time_eq`:
+/// ```hex.encode(crypto.hmac_sha256(Secret.from_bytes(b"Jefe"), b"what do ya want for nothing?")).starts_with("5bdcc146bf60")```
+@alias("hmac") pub fn hmac_sha256(key: Secret<[u8]>, data: [u8]) -> [u8; 32] noalloc {
+    mut h = hmac_start(key.value)
+    h.inner.update(data)
+    h.finish()
+}
+
+struct Hmac { inner: Sha256, outer: Sha256 }
+
+fn hmac_start(key: [u8]) -> Hmac noalloc {
+    mut pad: [u8; 64] = [0; 64]
+    if key.len() > 64 { pad[0..32] = sha256(key) } else { pad[0..key.len()] = key }
+    mut h = Hmac(Sha256(), Sha256())
+    for x in mut pad { x ^= 0x36 }
+    h.inner.update(pad)
+    for x in mut pad { x ^= 0x36 ^ 0x5c }
+    h.outer.update(pad)
+    rt_wipe(mem.ptr(pad), 64)
+    h
+}
+
+impl Hmac {
+    fn finish(mut self) -> [u8; 32] noalloc {
+        self.outer.update(self.inner.finish())
+        self.outer.finish()
+    }
+}
+
+/// Keys of any length from one good secret (RFC 5869), a different `info` for each purpose; at most 8160 bytes, never for passwords (`argon2id`):
+/// ```crypto.hkdf_sha256(Secret.from_bytes(b"shared"), [], b"file key", 32).expose().len() == 32```
+@alias("hkdf") pub fn hkdf_sha256(key: Secret<[u8]>, salt: [u8], info: [u8], len: int) -> Secret<[u8]>
+    requires 0 <= len && len <= 8160 {
+    mut one = hmac_start(salt)
+    one.inner.update(key.value)
+    mut master = one.finish()
+    mut out = [u8(0); len]
+    mut block: [u8; 32] = [0; 32]
+    for i in 0..(len + 31) / 32 {
+        mut h = hmac_start(master)
+        if i > 0 { h.inner.update(block) }
+        h.inner.update(info)
+        h.inner.update([u8(i + 1)])
+        block = h.finish()
+        let n = (len - 32 * i).min(32)
+        out[32 * i..32 * i + n] = block[0..n]
+    }
+    rt_wipe(mem.ptr(master), 32)
+    rt_wipe(mem.ptr(block), 32)
+    secret_of(mut out)
+}
+
+// FIPS 180-4, examples of the standard; RFC 4231, cases 1, 2 and 6; RFC 5869, cases 1 and 3
+/// The hash of BLAKE3 with 32 bytes, several times faster than SHA-256 without instructions for it: ```hex.encode(crypto.blake3(b"")).starts_with("af1349b9")```
+pub fn blake3(data: [u8]) -> [u8; 32] { blake.blake3_hash(data) }
+
+/// A key from a password, slow on purpose and with much memory, so that guessing is expensive (RFC 9106, one lane, version 19). Store the salt, at least
+/// 8 random bytes, `memory` and `rounds` beside it: ```crypto.argon2id(Secret.from_text("sesame"), b"salt 123", memory: 64 * KIB, rounds: 1).len() == 32```
+@variable_time("RFC 9106 takes places in memory from the password")
+@alias("argon2") pub fn argon2id(password: Secret<str>, salt: [u8], memory: int = 64 * MIB, rounds: int = 3) -> [u8; 32]
+    requires salt.len() >= 8 && 8 * KIB <= memory && memory < 4096 * GIB && 1 <= rounds && rounds < 1 << 32 {
+    argon.argon(password.value.bytes(), salt, memory / KIB, rounds)
+}
+
+const TAG = "crypto: the data was changed, or the key is another one"
+
+/// Encrypts with AES in the mode GCM; the last 16 bytes of the result show changes. The key has 16, 24 or 32 bytes. The nonce has 12 and must never come
+/// twice with one key. `with` is not encrypted, but the other side needs the same: ```crypto.aes_gcm_encrypt(Secret.from_bytes(b"0123456789abcdef"), b"nonce 123456", b"hi").len() == 18```
+@alias("aes_gcm_seal") pub fn aes_gcm_encrypt(key: Secret<[u8]>, nonce: [u8], data: [u8], with: [u8] = []) -> List<u8>
+    requires [16, 24, 32].contains(key.value.len()) && nonce.len() == 12 && data.len() < 1 << 36 {
+    mut out = List<u8>.with_capacity(data.len() + 16)
+    out.extend(data)
+    aes.seal(key.value, nonce, mut out, with)
+    out
+}
+
+/// The way back. Nothing of data that was changed is given; a key or nonce of a wrong length is an error too:
+/// ```let key = Secret.from_bytes(b"0123456789abcdef"); crypto.aes_gcm_decrypt(key, b"nonce 123456", crypto.aes_gcm_encrypt(key, b"nonce 123456", b"hi"))? == b"hi"```
+@alias("aes_gcm_open") pub fn aes_gcm_decrypt(key: Secret<[u8]>, nonce: [u8], data: [u8], with: [u8] = []) -> List<u8> ! Error notrap {
+    attempt {
+        if ![16, 24, 32].contains(key.value.len()) || nonce.len() != 12 { return Err(Error("crypto: AES has keys of 16, 24 or 32 bytes and a nonce of 12", Format)) }
+        if data.len() < 16 || data.len() >= 1 << 36 { return Err(Error(TAG, Denied)) }
+        let n = data.len() - 16
+        mut out: List<u8> = data[0..n]
+        if aes.open(key.value, nonce, mut out, with, data[n..]) { out } else { Err(Error(TAG, Denied)) }
+    }
+}
+
+/// Encrypts with ChaCha20 and Poly1305 (RFC 8439), like `aes_gcm_encrypt`, faster on machines without instructions for AES. The key has 32 bytes:
+/// ```crypto.chacha20_poly1305_encrypt(Secret.from_bytes(crypto.sha256(b"k")), b"nonce 123456", b"hi").len() == 18```
+@alias("chacha20_poly1305_seal") pub fn chacha20_poly1305_encrypt(key: Secret<[u8]>, nonce: [u8], data: [u8], with: [u8] = []) -> List<u8>
+    requires key.value.len() == 32 && nonce.len() == 12 && data.len() < 1 << 38 {
+    mut out = List<u8>.with_capacity(data.len() + 16)
+    out.extend(data)
+    chacha.chacha_xor(key.value, nonce, mut out)
+    out.extend(chacha.chacha_tag(key.value, nonce, out, with))
+    out
+}
+
+/// The way back. Nothing of data that was changed is given; a key or nonce of a wrong length is an error too:
+/// ```let key = Secret.from_bytes(crypto.sha256(b"k")); crypto.chacha20_poly1305_decrypt(key, b"nonce 123456", crypto.chacha20_poly1305_encrypt(key, b"nonce 123456", b"hi"))? == b"hi"```
+@alias("chacha20_poly1305_open") pub fn chacha20_poly1305_decrypt(key: Secret<[u8]>, nonce: [u8], data: [u8], with: [u8] = []) -> List<u8> ! Error notrap {
+    attempt {
+        if key.value.len() != 32 || nonce.len() != 12 { return Err(Error("crypto: ChaCha20 has a key of 32 bytes and a nonce of 12", Format)) }
+        if data.len() < 16 || data.len() >= 1 << 38 { return Err(Error(TAG, Denied)) }
+        let n = data.len() - 16
+        if !constant_time_eq(chacha.chacha_tag(key.value, nonce, data[0..n], with), data[n..]) { return Err(Error(TAG, Denied)) }
+        mut out: List<u8> = data[0..n]
+        chacha.chacha_xor(key.value, nonce, mut out)
+        out
+    }
+}
+
+/// The secret that two people share: my secret, 32 random bytes, with the public key of the other (RFC 7748). Make keys from it with `hkdf_sha256`. A key
+/// of a wrong length is an error, and so is a point of small order: with it the result would be zeros for every secret, known to everybody, and nobody
+/// would notice: ```let a = Secret.from_bytes(crypto.sha256(b"a")); let b = Secret.from_bytes(crypto.sha256(b"b")); crypto.x25519(a, crypto.x25519_public(b))?.expose() == crypto.x25519(b, crypto.x25519_public(a))?.expose()```
+pub fn x25519(secret: Secret<[u8]>, public: [u8]) -> Secret<[u8]> ! Error notrap {
+    attempt {
+        if secret.value.len() != 32 || public.len() != 32 { return Err(Error("crypto: keys of X25519 have 32 bytes", Format)) }
+        mut k = curve.ladder(secret.value, public)
+        // All bytes are looked at; only whether this key can be used at all becomes known
+        let zero: [u8; 32] = [0; 32]
+        if constant_time_eq(k, zero) { return Err(Error("crypto: this public key gives the same secret to everybody", Format)) }
+        secret_of(mut k)
+    }
+}
+
+/// The public key for a secret one: ```crypto.x25519_public(Secret.from_bytes(crypto.sha256(b"a"))).len() == 32```
+pub fn x25519_public(secret: Secret<[u8]>) -> [u8; 32] requires secret.value.len() == 32 {
+    mut nine: [u8; 32] = [0; 32]
+    nine[0] = 9
+    curve.ladder(secret.value, nine)
+}
+
+/// The public key for signatures that belongs to a seed of 32 random bytes (RFC 8032): ```crypto.ed25519_public(Secret.from_bytes(crypto.sha256(b"a"))).len() == 32```
+pub fn ed25519_public(seed: Secret<[u8]>) -> [u8; 32] requires seed.value.len() == 32 { curve.public_of(seed.value) }
+
+/// Signs data; the same data has the same signature: ```crypto.ed25519_sign(Secret.from_bytes(crypto.sha256(b"a")), b"hi").len() == 64```
+@alias("sign_ed25519") pub fn ed25519_sign(seed: Secret<[u8]>, data: [u8]) -> [u8; 64] requires seed.value.len() == 32 { curve.sign(seed.value, data) }
+
+/// Is this the signature of the data by the owner of the public key? Anything of a wrong length or form is not:
+/// ```let seed = Secret.from_bytes(crypto.sha256(b"a")); crypto.ed25519_verify(crypto.ed25519_public(seed), b"hi", crypto.ed25519_sign(seed, b"hi"))```
+@alias("verify_ed25519") pub fn ed25519_verify(public: [u8], data: [u8], signature: [u8]) -> bool { curve.verify(public, data, signature) }
+
+test "published vectors of hashes and codes" {
+    assert hex.encode(crypto.sha256(b"")) == "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+    assert hex.encode(crypto.sha256(b"abcdbcdecdefdefgefghfghighijhijkijkljklmklmnlmnomnopnopq")) == "248d6a61d20638b8e5c026930c3e6039a33ce45964ff2167f6ecedd419db06c1"
+    assert hex.encode(crypto.sha512(b"abc")) == "ddaf35a193617abacc417349ae20413112e6fa4e89a97ea20a9eeee64b55d39a2192992a274fc1a836ba3c23a3feebbd454d4423643ce80e2a9ac94fa54ca49f"
+    let hi = crypto.hmac_sha256(Secret.from_bytes([0x0b; 20]), b"Hi There")
+    assert hex.encode(hi) == "b0344c61d8db38535ca8afceaf0bf12b881dc200c9833da726e9376c2e32cff7"
+    let long = crypto.hmac_sha256(Secret.from_bytes([0xaa; 131]), b"Test Using Larger Than Block-Size Key - Hash Key First")
+    assert hex.encode(long) == "60e431591ee0b67f0d8a26aacbf5b77f8e0bc6213728c5140546040f0ee37f54"
+    let salt = hex.decode("000102030405060708090a0b0c")?
+    let info = hex.decode("f0f1f2f3f4f5f6f7f8f9")?
+    let first = crypto.hkdf_sha256(Secret.from_bytes([0x0b; 22]), salt, info, 42)
+    assert hex.encode(first.expose()) == "3cb25f25faacd57a90434f64d0362f2a2d2d0a90cf1a5a4c5db02d56ecc4c5bf34007208d5b887185865"
+    let third = crypto.hkdf_sha256(Secret.from_bytes([0x0b; 22]), [], [], 42)
+    assert hex.encode(third.expose()) == "8da4e775a563c18f715f802a063c5a31b8a11f5c5ee1879ec3454e5f3c738d2d9d201395faa4b61a96c8"
+}
+
+const HASH = crypto.sha256(b"abc")
+
+test "a hash as a constant, and a secret used again and again" {
+    assert HASH == crypto.sha256(b"abc")
+    let key = Secret.from_bytes(b"key")
+    mut codes: List<[u8; 32]> = []
+    for _ in 0..3 { codes.push(crypto.hmac_sha256(key, b"data")) }
+    assert codes[0] == codes[1] && codes[1] == codes[2]
+}
+
+test "RFC 7748, 8032, 8439, test case 4 of GCM, BLAKE3 of nothing" {
+    let secret = |s: str| Secret.from_bytes(hex.decode(s).unwrap())
+    let shared = crypto.x25519(secret("a546e36bf0527c9d3b16154b82465edd62144c0ac1fc5a18506a2244ba449ac4"), hex.decode("e6db6867583030db3594c1a424b15f7c726624ec26b3353b10a903a6d0ab1c4c")?)?
+    assert hex.encode(shared.expose()) == "c3da55379de9c6908e94ea4df28d084f32eccf03491c71f754b4075577a28552"
+    // The point 0 has small order
+    let zero: [u8; 32] = [0; 32]
+    assert crypto.x25519(secret("a546e36bf0527c9d3b16154b82465edd62144c0ac1fc5a18506a2244ba449ac4"), zero).err().unwrap().kind == Format
+
+    let seed = secret("9d61b19deffd5a60ba844af492ec2cc44449c5697b326919703bac031cae7f60")
+    let public = crypto.ed25519_public(seed)
+    mut signature = crypto.ed25519_sign(seed, [])
+    assert hex.encode(public) == "d75a980182b10ab7d54bfed3c964073a0ee172f3daa62325af021a68f707511a"
+    assert hex.encode(signature) == "e5564300c360ac729086e2cc806e828a84877f1eb8e5d974d873e065224901555fb8821590a33bacc61e39701cf9b46bd25bf5f0595bbe24655141438e7a100b"
+    assert crypto.ed25519_verify(public, [], signature)
+    signature[40] ^= 1
+    assert !crypto.ed25519_verify(public, [], signature)
+
+    let key = secret("808182838485868788898a8b8c8d8e8f909192939495969798999a9b9c9d9e9f")
+    let text = b"Ladies and Gentlemen of the class of '99: If I could offer you only one tip for the future, sunscreen would be it."
+    let sealed = crypto.chacha20_poly1305_encrypt(key, hex.decode("070000004041424344454647")?, text, with: hex.decode("50515253c0c1c2c3c4c5c6c7")?)
+    assert hex.encode(sealed[text.len()..]) == "1ae10b594f09e26a7e902ecbd0600691"
+
+    let plain = hex.decode("d9313225f88406e5a55909c5aff5269a86a7a9531534f7da2e4c303d8a318a721c3c0c95956809532fcf0e2449a6b525b16aedf5aa0de657ba637b39")?
+    let with = hex.decode("feedfacedeadbeeffeedfacedeadbeefabaddad2")?
+    let packed = crypto.aes_gcm_encrypt(secret("feffe9928665731c6d6a8f9467308308"), hex.decode("cafebabefacedbaddecaf888")?, plain, with)
+    assert hex.encode(packed[plain.len()..]) == "5bc94fbc3221a5db94fae95ae7121a47"
+
+    assert hex.encode(crypto.blake3([])) == "af1349b9f5f9a1a6a0404dea36dcc9499bcb25c9adc112b7cc9a93cae41f3262"
+}

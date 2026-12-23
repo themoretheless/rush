@@ -1,0 +1,14 @@
+//! spec: 1.4 m.get(k, d), m.getOrDefault(k, d) -> m.get(k) ?? d
+//! expect:
+//! | 1
+//! | 7
+//! | 1
+//! fixed: 11:     print(m.get("a") ?? 0)
+//! fixed: 12:     print(m.get("b") ?? 7)
+fn main() {
+    mut m = Map<str, int>()
+    m["a"] = 1
+    print(m.get("a", 0))
+    print(m.getOrDefault("b", 7))
+    print(m.len())
+}

@@ -1,0 +1,18 @@
+//! spec: 6.1, 2.5 a type with Seq has positions, its elements go into lanes
+//! expect:
+//! | 62.0
+//! | 0.0
+struct Ones { count: int }
+impl Seq<f64> for Ones {
+    fn len(self) -> int { self.count }
+    fn at(self, i: int) -> f64 { if i == 0 { 1e16 } else { 1.0 } }
+}
+fn main() {
+    let big = 1e16
+    mut s = 0.0
+    for x in Ones(64) { s += x }
+    print(s - big)
+    mut t = 0.0
+    for x in Ones(15) { t += x }
+    print(t - big)
+}

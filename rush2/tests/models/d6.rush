@@ -1,0 +1,89 @@
+enum Tree { Leaf, Node(left: Tree, value: int, right: Tree) }
+
+impl Tree {
+    fn insert(self, x: int) -> Tree {
+        match self {
+            Leaf => Node(Leaf, x, Leaf),
+            Node(l, v, r) => {
+                if x < v {
+                    Node(l.insert(x), v, r)
+                } else if x > v {
+                    Node(l, v, r.insert(x))
+                } else {
+                    self
+                }
+            }
+        }
+    }
+
+    fn contains(self, x: int) -> bool {
+        match self {
+            Leaf => false,
+            Node(l, v, r) => {
+                if x < v { l.contains(x) } else if x > v { r.contains(x) } else { true }
+            }
+        }
+    }
+
+    fn collect_into(self, mut out: List<int>) {
+        if let Node(l, v, r) = self {
+            l.collect_into(mut out)
+            out.push(v)
+            r.collect_into(mut out)
+        }
+    }
+
+    fn values(self) -> List<int> {
+        mut out = List<int>()
+        self.collect_into(mut out)
+        out
+    }
+
+    fn height(self) -> int {
+        match self {
+            Leaf => 0,
+            Node(l, _, r) => 1 + l.height().max(r.height()),
+        }
+    }
+
+    fn smallest(self) -> int? {
+        match self {
+            Leaf => None,
+            Node(l, v, _) => Some(l.smallest() ?? v),
+        }
+    }
+
+    fn remove(self, x: int) -> Tree {
+        match self {
+            Leaf => Leaf,
+            Node(l, v, r) => {
+                if x < v {
+                    Node(l.remove(x), v, r)
+                } else if x > v {
+                    Node(l, v, r.remove(x))
+                } else if let Some(next) = r.smallest() {
+                    if l == Leaf { r } else { Node(l, next, r.remove(next)) }
+                } else {
+                    l
+                }
+            }
+        }
+    }
+}
+
+fn main() {
+    mut tree = Leaf
+    for x in [50, 30, 70, 20, 40, 60, 80, 30] {
+        tree = tree.insert(x)
+    }
+    print(f"values {tree.values()}")
+    print(f"height {tree.height()}")
+    print(f"has 60: {tree.contains(60)}, has 65: {tree.contains(65)}")
+    let before = tree
+    for x in [20, 30, 50, 99] {
+        tree = tree.remove(x)
+        print(f"without {x}: {tree.values()} height {tree.height()}")
+    }
+    assert before.values().len() == 7, "the old tree is unchanged"
+    assert !tree.contains(50) && tree.contains(40), "removal"
+}

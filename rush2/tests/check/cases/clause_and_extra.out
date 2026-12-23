@@ -1,0 +1,23 @@
+error[E0601]: a clause of a contract changes nothing, and here `self` may change
+  --> ../cases/clause_and_extra.rush:5:32 in S.more
+5 |     fn more(mut self) requires self.grow() > 0 { self.n += 1 }
+                                   ^^^^
+  a clause may be tested, proved or left out; compute the value in the body and compare it with `assert`
+error[E0601]: a clause of a contract changes nothing, and here `xs` may change
+  --> ../cases/clause_and_extra.rush:8:43 in bad
+8 | fn bad(mut xs: List<int>) requires up(mut xs) > 0 { xs.push(2) }
+                                              ^^
+  a clause may be tested, proved or left out; compute the value in the body and compare it with `assert`
+error[E0308]: expected `bool`, found `str`
+  --> ../cases/clause_and_extra.rush:13:8 in main
+13 |     if s { print(1) }
+            ^
+  wanted `bool`, found `str`
+  a condition is a `bool`
+  try F1: if !s.is_empty() { print(1) }
+error[E0314]: `add` takes 1 argument, here are 2
+  --> ../cases/clause_and_extra.rush:14:5 in main
+14 |     add("sun", L(2))
+         ^^^^^^^^^^^^^^^^
+  10:4 fn add(l: L)
+  try F2: add(L(2))

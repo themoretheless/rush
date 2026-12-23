@@ -1,0 +1,28 @@
+//! spec: 6.1 the counting variable in the last bracket: the rounds go into lanes
+//! expect:
+//! | 62.0
+//! | 62.0
+//! | 62.0
+//! | 62.0
+fn main() {
+    let big = 1e16
+    mut xs = [1.0; 64]
+    xs[0] = big
+    let rows = [xs]
+    mut a = 0.0
+    for k in 0..64 { a += rows[0][k] }
+    print(a - big)
+    let r = 0
+    mut b = 0.0
+    for k in 0..64 { b += rows[r][k] }
+    print(b - big)
+    mut c = 0.0
+    for (i, k) in (0..1, 0..64) { c += rows[i][k] }
+    print(c - big)
+    mut d = 0.0
+    for k in 0..64 {
+        let one = rows[0]
+        d += one[k]
+    }
+    print(d - big)
+}

@@ -1,0 +1,21 @@
+//! spec: 2.3, 3.1 a type that contains itself behaves like every other value
+//! expect:
+//! | [10, 3] [1, 2, 3] [3]
+struct Node { value: int, next: Node? }
+fn numbers(n: Node?) -> List<int> {
+    mut out: List<int> = []
+    mut at = n
+    while let Some(x) = at {
+        out.push(x.value)
+        at = x.next
+    }
+    out
+}
+fn main() {
+    let tail = Node(value: 3, next: None)
+    mut a = Node(value: 1, next: Node(value: 2, next: tail))
+    let b = a
+    a.value = 10
+    a.next = tail
+    print(f"{numbers(a)} {numbers(b)} {numbers(tail)}")
+}

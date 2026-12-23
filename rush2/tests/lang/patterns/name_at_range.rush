@@ -1,0 +1,18 @@
+//! spec: 1.2 NAME @ pattern gives the value a name
+//! expect:
+//! | small 3
+//! | 50
+//! | Circle(r: 4) 4
+enum Shape { Circle(r: int), Empty }
+fn main() {
+    for n in [3, 50] {
+        match n {
+            small @ 0..=9 => print(f"small {small}")
+            other => print(other)
+        }
+    }
+    match Circle(4) {
+        c @ Circle(r) => print(f"{c} {r}")
+        Empty => print("empty")
+    }
+}

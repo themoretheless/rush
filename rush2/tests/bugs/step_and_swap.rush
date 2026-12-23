@@ -1,0 +1,11 @@
+// The usual pattern of a step by step computation: read a, write b, exchange them. With the memory analysis a is copied as a whole in every
+// round, although step only reads it: 116 million instructions, without the swap 18 million. The numbers printed are right
+// expected: 0.0009765625
+fn step(src: [f64], mut dst: List<f64>) { for i in 1..8 { dst[i] = src[i + 1] * 0.25 } }
+fn main() {
+    mut a = List<f64>()
+    for i in 0..65536 { a.push(f64(i)) }
+    mut b = a.copy()
+    for _ in 0..1000 { step(a, mut b); swap(mut a, mut b) }
+    print(a[1] + b[1])
+}

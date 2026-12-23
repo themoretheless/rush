@@ -1,0 +1,28 @@
+fn find_all(a: [int], x0: u64, queries: int) -> int {
+    mut x = x0
+    mut h = 0
+    for _ in 0..queries {
+        x = x *% 6364136223846793005 +% 1442695040888963407
+        let key = int(x >> 33)
+        mut base = 0
+        mut size = a.len()
+        while size > 1 {
+            let half = size >> 1
+            if a[base +% half] <= key { base = base +% half }
+            size = size -% half
+        }
+        base = base +% int(a[base] < key)
+        h = h +% base
+        if base < a.len() && a[base] == key { h = h +% base }
+    }
+    h
+}
+fn main() ! Error {
+    let args = env.args()
+    let (n, queries) = (int.parse(args[1])?, int.parse(args[2])?)
+    mut x = u64.parse(args[0])?
+    let gap = (1 << 31) / n
+    mut a = List<int>()
+    for i in 0..n { x = x *% 6364136223846793005 +% 1442695040888963407; a.push(i * gap + int(x >> 33) % gap) }
+    print(find_all(a, x, queries))
+}

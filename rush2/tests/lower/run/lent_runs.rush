@@ -1,0 +1,28 @@
+// `mut xs: [T]` as the parameter of a called function: a second name for it that was copied before stays as it was
+@inline(never) fn count(mut xs: [int], n: int) {
+    if n == 0 { return }
+    let k = xs
+    xs[0] = xs[0] + n
+    print(f"{xs[0]} {k[0]}")
+    count(mut xs, n - 1)
+}
+@inline(never) fn swap(mut rows: [List<int>]) {
+    let first = rows[0]
+    rows[0] = rows[1]
+    rows[1] = first
+    rows[1].push(9)
+}
+fn main() {
+    mut xs = [1, 2, 3]
+    count(mut xs, 2)
+    print(xs)
+    mut ys: List<int> = [5, 6]
+    let old = ys
+    count(mut ys, 3)
+    print(f"{ys} {old}")
+    mut rows: List<List<int>> = [[1], [2, 3]]
+    let kept = rows
+    swap(mut rows)
+    swap(mut rows[..])
+    print(f"{rows} {kept}")
+}

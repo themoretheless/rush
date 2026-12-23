@@ -1,0 +1,15 @@
+//! spec: 3.3 a resource closes on every way out, ? included
+//! expect:
+//! | true
+//! | begun
+fn half(p: str) ! Error {
+    mut f = fs.create(p)?
+    f.write("begun")
+    int.parse("x")?
+    f.write(" and done")
+}
+fn main() ! Error {
+    let p = path.join(fs.temp_dir()?, "a.txt")
+    print(half(p).is_err())
+    print(fs.read_text(p)?)
+}

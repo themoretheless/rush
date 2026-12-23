@@ -1,0 +1,23 @@
+//! spec: 7.1 tool(f) makes name, documentation, schema and reader of a tool from the declaration of a function
+//! expect:
+//! | add | Adds two numbers | {"type":"object","properties":{"a":{"type":"integer"},"b":{"default":1,"type":"integer"}},"required":["a"]}
+//! | weather | The weather of a place | {"type":"object","properties":{"where_":{"type":"object","properties":{"city":{"type":"string"},"country":{"default":null,"anyOf":[{"type":"string"},{"type":"null"}]}},"required":["city"]},"unit":{"default":"Celsius","type":"string","enum":["Celsius","Fahrenheit"]}},"required":["where_"]}
+//! | 42
+//! | "Kazan: 21 Fahrenheit"
+//! | the arguments of add: the field `a` is missing (line 1, column 1)
+/// Adds two numbers
+fn add(a: int, b: int = 1) -> int { a + b }
+enum Unit { Celsius, Fahrenheit }
+struct Place { city: str, country: str? = None }
+/// The weather of a place
+fn weather(where_: Place, unit: Unit = Celsius) -> str ! Error {
+    if where_.city == "" { return Err(Error("no city")) }
+    Ok(f"{where_.city}: 21 {unit}")
+}
+fn main() -> () ! Error {
+    let all = [tool(add), tool(weather)]
+    for t in all { print(f"{t.name} | {t.doc} | {json.stringify(t.input)}") }
+    print(json.stringify((all[0].call)(json.parse<Json>("{\"a\": 41}")?)?))
+    print(json.stringify((all[1].call)(json.parse<Json>("{\"where_\": {\"city\": \"Kazan\"}, \"unit\": \"Fahrenheit\"}")?)?))
+    match (all[0].call)(json.parse<Json>("{\"b\": 1}")?) { Ok(_) => print("?"), Err(e) => print(e) }
+}

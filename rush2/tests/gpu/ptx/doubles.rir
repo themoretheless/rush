@@ -1,0 +1,59 @@
+; f64: the language only copies it in kernels, the cards of NVIDIA can do more
+; kernel @doubles$gpu 2000 1 1
+; buf a f64 2000 rand 21 -1000 1000
+; buf b f64 2000 rand 22 -50 50
+; buf o f64 20000 zero
+; buf p i32 6000 zero
+; buf q f32 2000 zero
+; env 0 ptr a 0
+; env 8 ptr b 0
+; env 16 ptr o 0
+; env 24 ptr p 0
+; env 32 ptr q 0
+func @doubles$gpu(i64, i64, i64, i64) -> () {
+b0:
+  %0 = param.i64 0
+  %3 = param.i64 3
+  %4 = load.i64 %3[0]
+  %5 = load.i64 %3[8]
+  %6 = load.i64 %3[16]
+  %7 = load.i64 %3[24]
+  %8 = load.i64 %3[32]
+  %9 = load.f64 %4[%0*8]
+  %10 = load.f64 %5[%0*8]
+  %11 = fadd.f64 %9, %10
+  %12 = fsub.f64 %9, %10
+  %13 = fmul.f64 %9, %10
+  %14 = fdiv.f64 %9, %10
+  %15 = fma.f64 %9, %10, %11
+  %16 = fabs.f64 %9
+  %17 = fsqrt.f64 %16
+  %18 = fmin.f64 %9, %10
+  %19 = fmax.f64 %9, %10
+  %20 = fneg.f64 %9
+  store.f64 %9, %6[%0*8]
+  store.f64 %11, %6[%0*8+16000]
+  store.f64 %12, %6[%0*8+32000]
+  store.f64 %13, %6[%0*8+48000]
+  store.f64 %14, %6[%0*8+64000]
+  store.f64 %15, %6[%0*8+80000]
+  store.f64 %17, %6[%0*8+96000]
+  store.f64 %18, %6[%0*8+112000]
+  store.f64 %19, %6[%0*8+128000]
+  store.f64 %20, %6[%0*8+144000]
+  %21 = ftosi.i32.f64 %9
+  %22 = fcmp.lt.f64 %9, %10
+  %23 = fcmp.ne.f64 %9, %9
+  %24 = add.i32 %22, %23
+  %25 = ftosi.i64.f64 %14
+  %26 = trunc.i32 %25
+  store.i32 %21, %7[%0*4]
+  store.i32 %24, %7[%0*4+8000]
+  store.i32 %26, %7[%0*4+16000]
+  %27 = fcut.f32 %14
+  %28 = fext.f64 %27
+  %29 = fadd.f64 %28, %9
+  %30 = fcut.f32 %29
+  store.f32 %30, %8[%0*4]
+  ret
+}

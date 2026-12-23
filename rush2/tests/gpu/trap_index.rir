@@ -1,0 +1,35 @@
+; Index above the length in several rounds
+; kernel @trap_index$gpu 500 1 1
+; buf a i32 500 rand 70 0 102
+; env 0 ptr a 0
+; env 8 i64 500
+; buf b i32 101 seq 5 3
+; env 16 ptr b 0
+; env 24 i64 101
+; buf o i32 500 zero
+; env 32 ptr o 0
+; env 40 i64 500
+func @trap_index$gpu(i64, i64, i64, i64) -> () {
+b0:
+  %0 = param.i64 0
+  %1 = param.i64 1
+  %2 = param.i64 2
+  %3 = param.i64 3
+  %4 = load.i64 %3[40]
+  chkidx %0, %4, site 1
+  %5 = const.i32 1
+  %6 = load.i64 %3[32]
+  store.i32 %5, %6[%0*4]
+  %7 = load.i64 %3[8]
+  chkidx %0, %7, site 2
+  %8 = load.i64 %3[0]
+  %9 = load.i32 %8[%0*4]
+  %10 = load.i64 %3[24]
+  chkidx %9, %10, site 3
+  %11 = load.i64 %3[16]
+  %12 = load.i32 %11[%9*4]
+  chkidx %0, %4, site 4
+  %13 = trunc.i32 %12
+  store.i32 %13, %6[%0*4]
+  ret
+}

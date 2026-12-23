@@ -1,0 +1,13 @@
+// Module gpu of the library; tests/gpu.sh runs it in memory and as an executable
+let all = gpu.devices()
+assert gpu.is_available() == !all.is_empty()
+for g in all {
+    assert !g.name.is_empty()
+    assert g.memory >= GIB && g.working_set > 0
+    assert !g.unified || g.working_set <= g.memory
+}
+let a = gpu.stats()
+assert a.launches >= 0 && a.rounds >= a.launches && a.busy >= Duration.from_nanos(0)
+gpu.keep([1.0, 2.0])
+gpu.keep("text")
+print(f"{all.len()} GPU")

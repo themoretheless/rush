@@ -1,0 +1,949 @@
+//! Pictures: `img[y, x]`, row 0 on top. An `Image` is a tensor, so index notation, `par let` and `par for` work on it. Pixels are
+//! `Rgba8` (files, screens), `Color` (light) or `f32` (one number each). What mixes pixels computes in linear light.
+
+pub type Image<P> = Tensor<P, [_, _]>
+
+/// How `tonemap` brings light above white onto a screen: ```Curve.Neutral != Curve.Linear```
+pub enum Curve {
+    /// Keeps the hue of what is darker than 0.8 and lets the rest approach white
+    Neutral
+    /// Cuts at white
+    Linear
+    /// Softer, like film; strong colours fade towards white
+    Agx
+}
+
+/// What `diff` found: the greatest and the mean difference of two numbers (0 to 255), the signal to noise ratio in dB and how
+/// many pixels differ: ```Image.new(2, 2, Rgba8(1, 1, 1)).diff(Image.new(2, 2, Rgba8(1, 1, 3)))?.max == 2```
+pub struct ImageDiff { pub max: int, pub mean: f64, pub psnr: f64, pub pixels: int }
+
+impl<P> Image<P> {
+    /// A picture of one colour: ```Image.new(3, 2, 0.5).width() == 3```
+    @alias("filled")
+    pub fn new(width: int, height: int, fill: P) -> Image<P> { Tensor<P, [_, _]>.full([height, width], fill) }
+
+    /// Pixels in a row: ```Image.new(3, 2, 0.5).width() == 3```
+    pub fn width(self) -> int { self.shape[1] }
+
+    /// Rows: ```Image.new(3, 2, 0.5).height() == 2```
+    pub fn height(self) -> int { self.shape[0] }
+
+    /// The part whose top left pixel is (x, y); it has to lie inside: ```Image.new(5, 5, 0.5).crop(1, 1, width: 3, height: 2).height() == 2```
+    pub fn crop(self, x: int, y: int, width: int, height: int) -> Image<P> {
+        assert x >= 0 && y >= 0 && width >= 0 && height >= 0 && x <= self.width() - width && y <= self.height() - height,
+            f"the part {width} x {height} at ({x}, {y}) is not inside of {self.width()} x {self.height()} pixels"
+        made(width, height, |v, u| self[y + v, x + u])
+    }
+
+    /// Turned clockwise by quarters: ```Image.new(3, 2, 0.5).rotate90().width() == 2```
+    @alias("turned", "rotate_quarter", "rot90")
+    pub fn rotate90(self, times: int = 1) -> Image<P> {
+        let (w, h) = (self.width(), self.height())
+        match times & 3 {
+            0 => self
+            1 => made(h, w, |y, x| self[h - 1 - x, y])
+            2 => made(w, h, |y, x| self[h - 1 - y, w - 1 - x])
+            _ => made(h, w, |y, x| self[x, w - 1 - y])
+        }
+    }
+
+    /// Left and right change places: ```Image.new(3, 2, 0.5).flip_horizontal().width() == 3```
+    @alias("flipped", "flip_h", "flip_x", "mirror")
+    pub fn flip_horizontal(self) -> Image<P> {
+        let (w, h) = (self.width(), self.height())
+        made(w, h, |y, x| self[y, w - 1 - x])
+    }
+
+    /// Top and bottom change places: ```Image.new(3, 2, 0.5).flip_vertical().height() == 2```
+    @alias("flip_y", "flip_v", "flip")
+    pub fn flip_vertical(self) -> Image<P> {
+        let (w, h) = (self.width(), self.height())
+        made(w, h, |y, x| self[h - 1 - y, x])
+    }
+
+    /// Puts o into this picture with its top left pixel at (x, y); what lies outside is left out:
+    /// ```mut a = Image.new(4, 4, 0.0); a.blit(Image.new(2, 2, 1.0), 3, 3); a[3, 3] == 1```
+    @alias("paste", "copy_from_image", "overlay")
+    pub fn blit(mut self, o: Image<P>, x: int, y: int) {
+        let (left, right) = inside(x, o.width(), self.width())
+        let (top, bottom) = inside(y, o.height(), self.height())
+        for v in top..bottom {
+            for u in left..right { self[v, u] = o[v - y, u - x] }
+        }
+    }
+}
+
+/// The picture whose pixel in row y and column x is at(y, x)
+fn made<P>(width: int, height: int, at: fn(int, int) -> P) -> Image<P> {
+    if width == 0 || height == 0 { return Tensor<P, [_, _]>.from([], [height, width]) }
+    mut out = Image.new(width, height, at(0, 0))
+    par for y in 0..height { for x in 0..width { out[y, x] = at(y, x) } }
+    out
+}
+
+/// The part of from..from + size that lies in 0..limit
+fn inside(from: int, size: int, limit: int) -> (int, int) noalloc {
+    let a = from.clamp(-FAR, FAR)
+    (a.max(0), (a + size.clamp(0, FAR)).min(limit))
+}
+
+impl Image<Rgba8> {
+    /// Another size. Every pixel is the mean of what it covers when the picture shrinks and a smooth curve through the
+    /// neighbours when it grows: ```Image.new(4, 4, Rgba8(9, 9, 9)).resize(2, 7)[6, 1] == Rgba8(9, 9, 9)```
+    @alias("resized")
+    pub fn resize(self, width: int, height: int) -> Image<Rgba8> {
+        assert width >= 0 && height >= 0, f"a picture cannot have {width} x {height} pixels"
+        let (w, h) = (self.width(), self.height())
+        if w == width && h == height { return self }
+        if self.len() == 0 || width == 0 || height == 0 { return Image.new(width, height, Rgba8(0, 0, 0, 0)) }
+        let across = Taps.between(w, width)
+        let down = Taps.between(h, height)
+        mut half = Image.new(width, h, NOTHING)
+        par for y in 0..h {
+            let line = (0..w).map(|x| covering(self[y, x])).collect()
+            for x in 0..width {
+                mut c = NOTHING
+                for k in 0..across.count { c += line[across.first[x] + k] * across.weight[x, k] }
+                half[y, x] = c
+            }
+        }
+        mut out = Image.new(width, height, Rgba8(0, 0, 0))
+        par for y in 0..height {
+            for x in 0..width {
+                mut c = NOTHING
+                for k in 0..down.count { c += half[down.first[y] + k, x] * down.weight[y, k] }
+                out[y, x] = uncovering(c)
+            }
+        }
+        out
+    }
+
+    /// Softer: a bell curve whose standard deviation is radius pixels. The time does not depend on the radius:
+    /// ```Image.new(4, 4, Rgba8(9, 9, 9)).blur(2)[0, 0] == Rgba8(9, 9, 9)```
+    @alias("blurred", "gaussian_blur")
+    pub fn blur(self, radius: f32) -> Image<Rgba8> {
+        if !(radius > 0) || self.len() == 0 { return self }
+        let box = Box.of(f64(radius.min(100_000)))
+        let across = box.along_rows(self.map(|p| covering(p)))
+        let down = box.along_rows(made(self.height(), self.width(), |y, x| across[x, y]))
+        made(self.width(), self.height(), |y, x| uncovering(down[x, y]))
+    }
+
+    /// Stronger edges: every number moves away from the mean of its surroundings:
+    /// ```Image.new(4, 4, Rgba8(9, 9, 9)).sharpen()[0, 0] == Rgba8(9, 9, 9)```
+    @alias("sharpened", "unsharp")
+    pub fn sharpen(self, amount: f32 = 0.5) -> Image<Rgba8> {
+        let (w, h) = (self.width(), self.height())
+        mut out = self
+        par for y in 0..h {
+            let rows = [(y - 1).max(0), y, (y + 1).min(h - 1)]
+            for x in 0..w {
+                let columns = [(x - 1).max(0), x, (x + 1).min(w - 1)]
+                mut (r, g, b) = (0, 0, 0)
+                for (i, v) in rows.enumerate() {
+                    for (j, u) in columns.enumerate() {
+                        let p = self[v, u]
+                        let k = (1 + i % 2) * (1 + j % 2)                       // 1 2 1, 2 4 2, 1 2 1
+                        r += p.r * k
+                        g += p.g * k
+                        b += p.b * k
+                    }
+                }
+                let p = self[y, x]
+                let away = |c: u8, sum: int| u8.saturating(f32(c) + (f32(c) - f32(sum) / 16) * amount + 0.5)
+                out[y, x] = Rgba8(away(p.r, r), away(p.g, g), away(p.b, b), p.a)
+            }
+        }
+        out
+    }
+
+    /// Brighter by powers of two (exposure 1 doubles the light), more contrast around middle gray, stronger colours; the
+    /// values of nothing are 0, 1 and 1: ```Image.new(1, 1, Rgba8(188, 188, 188)).adjust(exposure: 1)[0, 0] == Rgba8(255, 255, 255)```
+    @alias("adjusted")
+    pub fn adjust(self, exposure: f32 = 0, contrast: f32 = 1, saturation: f32 = 1) -> Image<Rgba8> {
+        let middle = 0.18
+        mut light = [f32(0); 256]
+        for c in 0..256 {
+            let l = Rgba8(c, 0, 0).to_linear().r * exposure.exp2()
+            light[c] = if contrast == 1 { l } else { middle * (l / middle).pow(contrast) }
+        }
+        let table = light
+        self.map(|p| {
+            let c = Color(table[p.r], table[p.g], table[p.b])
+            let gray = c.luminance()
+            let q = if saturation == 1 { c } else { Color(gray, gray, gray).lerp(c, saturation) }
+            let s = q.to_srgb8()
+            Rgba8(s.r, s.g, s.b, p.a)
+        })
+    }
+
+    /// The amounts of light: ```Image.new(1, 1, Rgba8(255, 0, 0)).to_linear()[0, 0] == Color.RED```
+    @alias("linear", "to_float")
+    pub fn to_linear(self) -> Image<Color> { self.map(|p| p.to_linear()) }
+
+    /// How bright every pixel is, 0 to 1: ```Image.new(1, 1, Rgba8(0, 0, 0)).grayscale()[0, 0] == 0```
+    @alias("gray", "to_gray", "greyscale", "luminance")
+    pub fn grayscale(self) -> Image<f32> { self.map(|p| p.to_linear().luminance()) }
+
+    /// How much two pictures of the same size differ; `psnr` is infinite when they are equal:
+    /// ```Image.new(2, 2, Rgba8(1, 1, 1)).diff(Image.new(2, 2, Rgba8(1, 1, 1)))?.pixels == 0```
+    @alias("compare")
+    pub fn diff(self, o: Image<Rgba8>) -> ImageDiff ! Error {
+        if self.shape != o.shape {
+            return Err(Error(f"{self.width()} x {self.height()} pixels cannot be compared with {o.width()} x {o.height()}"))
+        }
+        mut (most, total, squares, pixels) = (0, 0, 0, 0)
+        for (p, q) in self.flatten().zip(o.flatten()) {
+            if p == q { continue }
+            pixels += 1
+            for d in [p.r - q.r, p.g - q.g, p.b - q.b, p.a - q.a] {
+                most = most.max(d.abs())
+                total += d.abs()
+                squares += d * d
+            }
+        }
+        let n = f64((4 * self.len()).max(1))
+        let psnr = if squares == 0 { f64.INFINITY } else { 10 * (65025 * n / f64(squares)).log10() }
+        Ok(ImageDiff(max: most, mean: f64(total) / n, psnr: psnr, pixels: pixels))
+    }
+
+    /// A line between the middles of two pixels with smooth edges:
+    /// ```mut i = Image.new(9, 9, Rgba8(0, 0, 0)); i.draw_line(1, 4, 7, 4, Color.WHITE); i[4, 7].r == 255 && i[4, 8].r == 0```
+    @alias("line")
+    pub fn draw_line(mut self, x0: int, y0: int, x1: int, y1: int, color: Color, width: int = 1) {
+        let reach = f64(width) / 2 + 0.5
+        if width <= 0 { return }
+        let (ax, ay) = (f64(x0), f64(y0))
+        let (dx, dy) = (f64(x1) - ax, f64(y1) - ay)
+        let square = (dx * dx + dy * dy).max(1e-9)
+        let (top, bottom) = between(ay.min(ay + dy) - reach, ay.max(ay + dy) + reach, self.height())
+        for y in top..bottom {
+            // the part of the line that this row can see
+            let v = f64(y) - ay
+            let (s, t) = if dy == 0 { (0.0, 1.0) } else { ((v - reach) / dy, (v + reach) / dy) }
+            let (p, q) = (ax + s.max(0).min(1) * dx, ax + t.max(0).min(1) * dx)
+            let (left, right) = between(p.min(q) - reach, p.max(q) + reach, self.width())
+            for x in left..right {
+                let u = f64(x) - ax
+                let along = ((u * dx + v * dy) / square).max(0).min(1)
+                let (ex, ey) = (u - along * dx, v - along * dy)
+                self[y, x] = over(self[y, x], color, f32(reach - (ex * ex + ey * ey).sqrt()))
+            }
+        }
+    }
+
+    /// A filled rectangle whose top left pixel is (x, y):
+    /// ```mut i = Image.new(9, 9, Rgba8(0, 0, 0)); i.draw_rect(1, 1, 2, 2, Color.WHITE); i[2, 2].r == 255 && i[3, 3].r == 0```
+    @alias("rect", "fill_rect")
+    pub fn draw_rect(mut self, x: int, y: int, width: int, height: int, color: Color) {
+        let (left, right) = inside(x, width, self.width())
+        let (top, bottom) = inside(y, height, self.height())
+        for v in top..bottom {
+            for u in left..right { self[v, u] = over(self[v, u], color, 1) }
+        }
+    }
+
+    /// A filled circle around the middle of the pixel (x, y), 2 * radius + 1 pixels across, with smooth edges:
+    /// ```mut i = Image.new(9, 9, Rgba8(0, 0, 0)); i.draw_circle(4, 4, 2, Color.WHITE); i[4, 6].r == 255 && i[4, 7].r == 0```
+    @alias("circle", "fill_circle")
+    pub fn draw_circle(mut self, x: int, y: int, radius: int, color: Color) {
+        if radius < 0 { return }
+        let reach = f64(radius) + 1
+        let (top, bottom) = between(f64(y) - reach, f64(y) + reach, self.height())
+        for v in top..bottom {
+            let dy = f64(v) - f64(y)
+            let half = (reach * reach - dy * dy).max(0).sqrt()
+            let (left, right) = between(f64(x) - half, f64(x) + half, self.width())
+            for u in left..right {
+                let dx = f64(u) - f64(x)
+                self[v, u] = over(self[v, u], color, f32(reach - (dx * dx + dy * dy).sqrt()))
+            }
+        }
+    }
+
+    /// Text in the built-in letters, each 8 x 16 pixels times scale; (x, y) is the top left corner. Knows Latin, Greek and
+    /// Cyrillic and shows a box for the rest: ```mut i = Image.new(9, 16, Rgba8(0, 0, 0)); i.draw_text(0, 0, "H", Color.WHITE); i[7, 4].r == 255```
+    @alias("text", "label")
+    pub fn draw_text(mut self, x: int, y: int, text: str, color: Color, scale: int = 1) {
+        assert scale >= 1, f"letters cannot be drawn {scale} times as large"
+        let size = scale.min(1 << 20)
+        mut (column, line) = (0, 0)
+        for c in text.chars() {
+            if c == '\n' {
+                column = 0
+                line += 1
+                continue
+            }
+            let (left, top) = (x.clamp(-FAR, FAR) + column * 8 * size, y.clamp(-FAR, FAR) + line * 16 * size)
+            column += 1
+            if left >= self.width() || left + 8 * size <= 0 || top >= self.height() || top + 16 * size <= 0 { continue }
+            for (v, row) in glyph(c).enumerate() {
+                for u in 0..8 {
+                    if row >> (7 - u) & 1 == 1 { self.draw_rect(left + u * size, top + v * size, size, size, color) }
+                }
+            }
+        }
+    }
+}
+
+const FAR = 1 << 40
+
+/// The pixels whose middle lies strictly between two places, as a range inside of 0..limit
+fn between(low: f64, high: f64, limit: int) -> (int, int) noalloc {
+    let end = f64(limit)
+    (int((low + 1).floor().max(0).min(end)), int(high.ceil().max(0).min(end)))
+}
+
+/// The colour c in front of a pixel; cover tells which part of the pixel it hides
+fn over(p: Rgba8, c: Color, cover: f32) -> Rgba8 noalloc {
+    let a = c.a.max(0).min(1) * cover.max(0).min(1)
+    if a == 0 { return p }
+    if a == 1 { return Color(c.r, c.g, c.b).to_srgb8() }
+    let front = Color(c.r * a, c.g * a, c.b * a, a)
+    uncovering(front + covering(p) * (1 - a))
+}
+
+const NOTHING = Color(0, 0, 0, 0)
+
+/// Light times the part of the pixel that it covers: only such colours may be added
+@inline
+fn covering(p: Rgba8) -> Color noalloc {
+    let c = p.to_linear()
+    if p.a == 255 { c } else { Color(c.r * c.a, c.g * c.a, c.b * c.a, c.a) }
+}
+
+@inline
+fn uncovering(c: Color) -> Rgba8 noalloc {
+    if c.a <= 0 { return Rgba8(0, 0, 0, 0) }
+    Color(c.r / c.a, c.g / c.a, c.b / c.a, c.a).to_srgb8()
+}
+
+/// How the pixels of one length make those of another: pixel x is the sum of `weight[x, k]` times pixel `first[x] + k`
+struct Taps { first: [int], weight: Tensor<f32, [_, _]>, count: int }
+
+impl Taps {
+    fn between(from: int, to: int) -> Taps {
+        let count = if to < from { (from / to + 2).min(from) } else { from.min(4) }
+        mut first = List<int>()
+        mut weight = Tensor<f32, [_, _]>.zeros([to, count])
+        for x in 0..to {
+            if to < from {
+                // counted in parts of a pixel, 1 / to each: this one covers x * from .. (x + 1) * from
+                let start = (x * from / to).min(from - count)
+                first.push(start)
+                for k in 0..count {
+                    let i = start + k
+                    let covered = ((x + 1) * from).min((i + 1) * to) - (x * from).max(i * to)
+                    weight[x, k] = f32(f64(covered.max(0)) / f64(from))
+                }
+            } else {
+                // the curve of Catmull and Rom through four neighbours; pixels beyond the edge are like the last one
+                let place = (f64(x) + 0.5) * f64(from) / f64(to) - 0.5
+                let i = int(place.floor())
+                let t = f32(place - place.floor())
+                let start = (i - 1).clamp(0, from - count)
+                first.push(start)
+                let near = [((2 - t) * t - 1) * t / 2, ((3 * t - 5) * t * t + 2) / 2, ((4 - 3 * t) * t + 1) * t / 2, (t - 1) * t * t / 2]
+                for (k, w) in near.enumerate() { weight[x, (i - 1 + k).clamp(0, from - 1) - start] += w }
+            }
+        }
+        Taps(first: first, weight: weight, count: count)
+    }
+}
+
+/// A box of 2 * reach + 1 pixels and a part `edge` of the next one on each side. Three of them one after the other are close to
+/// a bell curve, and each has exactly a third of its variance
+struct Box { reach: int, edge: f32 }
+
+impl Box {
+    fn of(deviation: f64) -> Box {
+        let v = deviation * deviation / 3
+        let reach = int((((12 * v + 1).sqrt() - 1) / 2).floor())
+        let l = f64(reach)
+        Box(reach: reach, edge: f32((2 * l + 1) * (l * (l + 1) - 3 * v) / (6 * (v - (l + 1) * (l + 1)))))
+    }
+
+    fn along_rows(self, img: Image<Color>) -> Image<Color> {
+        let (w, h) = (img.width(), img.height())
+        mut out = img
+        par for y in 0..h {
+            mut line = (0..w).map(|x| img[y, x]).collect()
+            for _ in 0..3 { line = self.along(line) }
+            for x in 0..w { out[y, x] = line[x] }
+        }
+        out
+    }
+
+    fn along(self, line: [Color]) -> List<Color> {
+        let last = line.len() - 1
+        let scale = 1 / (f32(2 * self.reach + 1) + 2 * self.edge)
+        // the box around pixel 0: beyond the edge the picture goes on with its last pixel
+        mut sum = line[0] * f32(self.reach) + line[last] * f32((self.reach - last).max(0))
+        for x in 0..=self.reach.min(last) { sum += line[x] }
+        mut out = List<Color>.with_capacity(line.len())
+        for x in 0..=last {
+            let (before, behind) = (line[(x - self.reach - 1).max(0)], line[(x + self.reach + 1).min(last)])
+            out.push((sum + (before + behind) * self.edge) * scale)
+            sum += behind - line[(x - self.reach).max(0)]
+        }
+        out
+    }
+}
+
+impl Image<Color> {
+    /// A picture for screens and files; exposure 1 doubles the light:
+    /// ```Image.new(1, 1, Color(0.25, 0.25, 0.25)).tonemap(exposure: 2, curve: Linear)[0, 0] == Rgba8(255, 255, 255)```
+    @alias("tone_map", "tone_mapped")
+    pub fn tonemap(self, exposure: f32 = 0, curve: Curve = Neutral) -> Image<Rgba8> {
+        let gain = exposure.exp2()
+        self.map(|p| {
+            let c = Color((p.r * gain).max(0).min(1e6), (p.g * gain).max(0).min(1e6), (p.b * gain).max(0).min(1e6), p.a)
+            match curve { Neutral => neutral(c), Linear => c, Agx => agx(c) }.to_srgb8()
+        })
+    }
+}
+
+impl Image<f32> {
+    /// Gray pixels: low becomes black, high white, and between them the number is an amount of light:
+    /// ```Image.new(1, 1, f32(7)).to_u8(low: 5, high: 7)[0, 0] == Rgba8(255, 255, 255)```
+    @alias("picture", "to_image")
+    pub fn to_u8(self, low: f32 = 0, high: f32 = 1) -> Image<Rgba8> {
+        self.map(|v| {
+            let l = (v - low) / (high - low)
+            Color(l, l, l).to_srgb8()
+        })
+    }
+}
+
+/// The neutral curve of Khronos: colours below 0.8 keep their hue and saturation
+fn neutral(c: Color) -> Color noalloc {
+    let start = 0.76
+    let least = c.r.min(c.g).min(c.b)
+    let off = if least < 0.08 { least - 6.25 * least * least } else { 0.04 }
+    let d = Color(c.r - off, c.g - off, c.b - off, c.a)
+    let peak = d.r.max(d.g).max(d.b)
+    if peak < start { return d }
+    let top = 1 - (1 - start) * (1 - start) / (peak + 1 - 2 * start)
+    let k = top / peak
+    let white = 1 - 1 / (0.15 * (peak - top) + 1)
+    Color(d.r * k, d.g * k, d.b * k, c.a).lerp(Color(top, top, top, c.a), white)
+}
+
+/// The curve AgX as a polynomial of sixth order, between 2^-12.47 and 2^4.03
+fn agx(c: Color) -> Color noalloc {
+    let r = film(0.842479062 * c.r + 0.0784336 * c.g + 0.0792237451 * c.b)
+    let g = film(0.0423282423 * c.r + 0.878468636 * c.g + 0.0791661275 * c.b)
+    let b = film(0.0423756549 * c.r + 0.0784336 * c.g + 0.879142974 * c.b)
+    let light = |v: f32| v.max(0).pow(2.2)
+    Color(light(1.196879005 * r - 0.0980208811 * g - 0.0990297441 * b), light(1.15190313 * g - 0.0528968518 * r - 0.0989611768 * b),
+        light(1.151073673 * b - 0.0529716355 * r - 0.0980434501 * g), c.a)
+}
+
+fn film(v: f32) -> f32 noalloc {
+    let x = (v.max(1e-10).log2().max(-12.47393).min(4.026069) + 12.47393) / 16.5
+    let y = ((((15.5 * x - 40.14) * x + 31.96) * x - 6.868) * x + 0.4298) * x + 0.1191
+    y * x - 0.00232
+}
+
+// ---- letters --------------------------------------------------------------------------------------------------------
+
+/// The rows of a letter from top to bottom, the highest bit is on the left
+fn glyph(c: char) -> [u8; 16] noalloc {
+    let i = LETTERS.lower_bound(c)
+    if i < LETTERS.len() && LETTERS[i] == c { ROWS[i] } else { BOX }
+}
+
+const BOX: [u8; 16] = [0, 0, 0, 0xfe, 0x82, 0x82, 0x82, 0x82, 0x82, 0x82, 0x82, 0x82, 0xfe, 0, 0, 0]
+const ALL: [(char, [u8; 16])] = alphabet()
+const LETTERS: [char] = ALL.map(|l| l.0).collect()
+const ROWS: [[u8; 16]] = ALL.map(|l| l.1).collect()
+
+/// All letters in the order of their numbers: the drawn ones, those that look like another one, those with a mark
+fn alphabet() -> List<(char, [u8; 16])> {
+    mut found = Map<char, [u8; 16]>()
+    found[' '] = [u8(0); 16]
+    found['\u{a0}'] = [u8(0); 16]
+    for block in DRAWN.split("\n\n") {
+        let lines = block.lines().collect()
+        for (i, c) in lines[0].chars().enumerate() {
+            mut rows = [u8(0); 16]
+            for (k, line) in lines[1..].enumerate() {
+                for b in line.bytes()[9 * i..9 * i + 8] { rows[3 + k] = rows[3 + k] << 1 | (if b == '#' { 1 } else { 0 }) }
+            }
+            found[c] = rows
+        }
+    }
+    for word in SAME.split_whitespace() {
+        let cs = word.chars().collect()
+        for c in cs[1..] { found[c] = found[cs[0]] }
+    }
+    for line in MARKED.lines() {
+        let words = line.split_whitespace().collect()
+        let mark = found[words[0].chars().collect()[0]]
+        for word in words[1..] {
+            let cs = word.chars().collect()
+            mut rows = found[cs[0]]
+            // a mark above stands three rows higher over a tall letter
+            let up = if rows[3] | rows[4] | rows[5] != 0 && mark[13] | mark[14] == 0 { 3 } else { 0 }
+            for k in up..16 { rows[k - up] = rows[k - up] | mark[k] }
+            found[cs[1]] = rows
+        }
+    }
+    found.keys().sorted().map(|c| (c, found[c])).collect()
+}
+
+/// Words: a drawn letter, then the letters that look like it
+const SAME = """
+AАΑ BВΒ EЕΕ ZΖ HНΗ IІΙӀ KКΚ MМΜ NΝ OОΟ PРΡ CС TТΤ XХΧ YΥ SЅ JЈ ΓГ ΠП ΦФ ÐĐ ··
+aа eе oоο pр cс yу xх sѕ iі jј vν κкĸ φф μµ -‐‑\u{ad} Δ∆ Ω\u{2126}
+"""
+
+/// Lines: a mark, then words of a letter and the same letter with the mark
+const MARKED = """
+` AÀ EÈ IÌ OÒ UÙ NǸ aà eè ıì oò uù nǹ ИЍ иѝ ЕЀ еѐ
+´ AÁ EÉ IÍ OÓ UÚ YÝ CĆ LĹ NŃ RŔ SŚ ZŹ aá eé ıí oó uú yý cć lĺ nń rŕ sś zź gģ ГЃ КЌ гѓ кќ ΑΆ ΕΈ ΗΉ ΙΊ ΟΌ ΥΎ ΩΏ αά εέ ηή ιί οό υύ ωώ
+ˆ AÂ EÊ IÎ OÔ UÛ CĈ GĜ HĤ JĴ SŜ WŴ YŶ aâ eê ıî oô uû cĉ gĝ hĥ ȷĵ sŝ wŵ yŷ
+˜ AÃ NÑ OÕ IĨ UŨ aã nñ oõ ıĩ uũ
+¨ AÄ EË IÏ OÖ UÜ YŸ aä eë ıï oö uü yÿ ЕЁ её ІЇ ıї ΙΪ ΥΫ ιϊ υϋ
+˚ AÅ UŮ aå uů
+¯ AĀ EĒ IĪ OŌ UŪ aā eē ıī oō uū
+˘ AĂ EĔ IĬ OŎ UŬ GĞ aă eĕ ıĭ oŏ uŭ gğ ИЙ ий УЎ уў
+˙ CĊ EĖ GĠ Iİ ZŻ cċ eė gġ zż
+ˇ CČ DĎ EĚ LĽ NŇ RŘ SŠ TŤ ZŽ cč dď eě lľ nň rř sš tť zž
+˝ OŐ UŰ oő uű
+¸ CÇ GĢ KĶ LĻ NŅ RŖ SŞ TŢ SȘ TȚ cç kķ lļ nņ rŗ sş tţ sș tț
+˛ AĄ EĘ IĮ UŲ aą eę iį uų
+΅ ιΐ υΰ
+"""
+
+/// The letters as they look, 8 pixels wide, from the top of the capitals down to the tails: three empty rows stand above
+const DRAWN = """
+0123456789
+.#####.. ...##... .#####.. .#####.. ....##.. #######. ..####.. #######. .#####.. .#####..
+##...##. ..###... ##...##. ##...##. ...###.. ##...... .##..... .....##. ##...##. ##...##.
+##...##. .####... .....##. .....##. ..####.. ##...... ##...... .....##. ##...##. ##...##.
+##..###. ...##... .....##. .....##. .##.##.. ##...... ##...... ....##.. ##...##. ##...##.
+##.#.##. ...##... ....##.. ..####.. ##..##.. ######.. ######.. ....##.. .#####.. ##...##.
+##.#.##. ...##... ...##... .....##. ##..##.. .....##. ##...##. ...##... ##...##. .######.
+###..##. ...##... ..##.... .....##. #######. .....##. ##...##. ...##... ##...##. .....##.
+##...##. ...##... .##..... .....##. ....##.. .....##. ##...##. ..##.... ##...##. .....##.
+##...##. ...##... ##...... ##...##. ....##.. ##...##. ##...##. ..##.... ##...##. ....##..
+.#####.. .######. #######. .#####.. ....##.. .#####.. .#####.. ..##.... .#####.. .####...
+
+ABCDEFGHI
+...#.... ######.. ..####.. #####... #######. #######. ..####.. ##...##. .######.
+..###... ##...##. .##..##. ##..##.. ##...... ##...... .##..##. ##...##. ...##...
+.##.##.. ##...##. ##...... ##...##. ##...... ##...... ##...... ##...##. ...##...
+.##.##.. ##...##. ##...... ##...##. ##...... ##...... ##...... ##...##. ...##...
+##...##. ######.. ##...... ##...##. #####... #####... ##...... #######. ...##...
+##...##. ##...##. ##...... ##...##. ##...... ##...... ##.####. ##...##. ...##...
+#######. ##...##. ##...... ##...##. ##...... ##...... ##...##. ##...##. ...##...
+##...##. ##...##. ##...... ##...##. ##...... ##...... ##...##. ##...##. ...##...
+##...##. ##...##. .##..##. ##..##.. ##...... ##...... .##..##. ##...##. ...##...
+##...##. ######.. ..####.. #####... #######. ##...... ..#####. ##...##. .######.
+
+JKLMNOPQR
+...####. ##...##. ##...... ##...##. ##...##. ..###... ######.. ..###... ######..
+....##.. ##..##.. ##...... ###.###. ###..##. .##.##.. ##...##. .##.##.. ##...##.
+....##.. ##.##... ##...... #######. ###..##. ##...##. ##...##. ##...##. ##...##.
+....##.. ####.... ##...... ##.#.##. ####.##. ##...##. ##...##. ##...##. ##...##.
+....##.. ###..... ##...... ##.#.##. ##.#.##. ##...##. ##...##. ##...##. ######..
+....##.. ####.... ##...... ##...##. ##.####. ##...##. ######.. ##...##. ##.##...
+##..##.. ##.##... ##...... ##...##. ##..###. ##...##. ##...... ##.#.##. ##..##..
+##..##.. ##..##.. ##...... ##...##. ##..###. ##...##. ##...... ##.####. ##..##..
+##..##.. ##...##. ##...... ##...##. ##...##. .##.##.. ##...... .##.##.. ##...##.
+.####... ##...##. #######. ##...##. ##...##. ..###... ##...... ..####.. ##...##.
+........ ........ ........ ........ ........ ........ ........ .....##. ........
+
+STUVWXYZ
+.#####.. .######. ##...##. ##...##. ##...##. ##...##. .##..##. #######.
+##...##. ...##... ##...##. ##...##. ##...##. ##...##. .##..##. .....##.
+##...... ...##... ##...##. ##...##. ##...##. .##.##.. .##..##. ....##..
+###..... ...##... ##...##. ##...##. ##...##. ..###... ..####.. ....##..
+.####... ...##... ##...##. ##...##. ##.#.##. ..###... ..####.. ...##...
+..####.. ...##... ##...##. .##.##.. ##.#.##. ..###... ...##... ..##....
+....###. ...##... ##...##. .##.##.. ##.#.##. ..###... ...##... ..##....
+.....##. ...##... ##...##. ..###... #######. .##.##.. ...##... .##.....
+##...##. ...##... ##...##. ..###... ###.###. ##...##. ...##... ##......
+.#####.. ...##... .#####.. ...#.... ##...##. ##...##. ...##... #######.
+
+abcdefgh
+........ ##...... ........ .....##. ........ ...###.. ........ ##......
+........ ##...... ........ .....##. ........ ..##.##. ........ ##......
+........ ##...... ........ .....##. ........ ..##.... ........ ##......
+.####... ##.###.. .#####.. .###.##. .#####.. ######.. .###.##. ##.###..
+....##.. ###..##. ##...##. ##..###. ##...##. ..##.... ##..###. ###..##.
+.#####.. ##...##. ##...... ##...##. ##...##. ..##.... ##...##. ##...##.
+##..##.. ##...##. ##...... ##...##. #######. ..##.... ##...##. ##...##.
+##..##.. ##...##. ##...... ##...##. ##...... ..##.... ##...##. ##...##.
+##..##.. ###..##. ##...##. ##..###. ##...##. ..##.... ##..###. ##...##.
+.###.##. ##.###.. .#####.. .###.##. .#####.. ..##.... .###.##. ##...##.
+........ ........ ........ ........ ........ ........ .....##. ........
+........ ........ ........ ........ ........ ........ ##...##. ........
+........ ........ ........ ........ ........ ........ .#####.. ........
+
+ijklmnopq
+...##... ....##.. ##...... ..###... ........ ........ ........ ........ ........
+...##... ....##.. ##...... ...##... ........ ........ ........ ........ ........
+........ ........ ##...... ...##... ........ ........ ........ ........ ........
+..###... ...###.. ##..##.. ...##... ######.. ##.###.. .#####.. ##.###.. .###.##.
+...##... ....##.. ##.##... ...##... ##.#.##. ###..##. ##...##. ###..##. ##..###.
+...##... ....##.. ####.... ...##... ##.#.##. ##...##. ##...##. ##...##. ##...##.
+...##... ....##.. ###..... ...##... ##.#.##. ##...##. ##...##. ##...##. ##...##.
+...##... ....##.. ####.... ...##... ##.#.##. ##...##. ##...##. ##...##. ##...##.
+...##... ....##.. ##.##... ...##... ##.#.##. ##...##. ##...##. ###..##. ##..###.
+..####.. ....##.. ##..##.. ..####.. ##.#.##. ##...##. .#####.. ##.###.. .###.##.
+........ ....##.. ........ ........ ........ ........ ........ ##...... .....##.
+........ ##..##.. ........ ........ ........ ........ ........ ##...... .....##.
+........ .####... ........ ........ ........ ........ ........ ##...... .....##.
+
+rstuvwxyz
+........ ........ ........ ........ ........ ........ ........ ........ ........
+........ ........ ..##.... ........ ........ ........ ........ ........ ........
+........ ........ ..##.... ........ ........ ........ ........ ........ ........
+##.###.. .#####.. ######.. ##...##. ##...##. ##...##. ##...##. ##...##. #######.
+###..##. ##...##. ..##.... ##...##. ##...##. ##...##. .##.##.. ##...##. .....##.
+##...... ###..... ..##.... ##...##. ##...##. ##.#.##. ..###... ##...##. ....##..
+##...... .####... ..##.... ##...##. .##.##.. ##.#.##. ..###... .##.##.. ...##...
+##...... ...###.. ..##.... ##...##. .##.##.. ##.#.##. ..###... .##.##.. ..##....
+##...... ##...##. ..##.##. ##..###. ..###... #######. .##.##.. ..###... .##.....
+##...... .#####.. ...###.. .###.##. ...#.... .##.##.. ##...##. ..###... #######.
+........ ........ ........ ........ ........ ........ ........ ..##.... ........
+........ ........ ........ ........ ........ ........ ........ .##..... ........
+........ ........ ........ ........ ........ ........ ........ ##...... ........
+
+!"#$%&'()*+
+...##... .##.##.. ........ ...#.... ........ ..##.... ...##... ....##.. ..##.... ........ ........
+...##... .##.##.. .##.##.. .#####.. ##...##. .##.##.. ...##... ...##... ...##... ........ ........
+...##... .##.##.. .##.##.. ##.#.##. ##..##.. .##.##.. ...##... ..##.... ....##.. .##.##.. ........
+...##... ........ #######. ##.#.... ....##.. ..###... ........ ..##.... ....##.. ..###... ...##...
+...##... ........ .##.##.. .####... ...##... .###.... ........ ..##.... ....##.. #######. ...##...
+...##... ........ .##.##.. ..####.. ...##... ##.####. ........ ..##.... ....##.. ..###... .######.
+...##... ........ .##.##.. ...#.##. ..##.... ##..##.. ........ ..##.... ....##.. .##.##.. ...##...
+........ ........ #######. ##.#.##. .##..##. ##..##.. ........ ..##.... ....##.. ........ ...##...
+...##... ........ .##.##.. .#####.. ##...##. ##..##.. ........ ..##.... ....##.. ........ ........
+...##... ........ .##.##.. ...#.... ........ .###.##. ........ ...##... ...##... ........ ........
+........ ........ ........ ........ ........ ........ ........ ....##.. ..##.... ........ ........
+
+,-./:;<=>?@
+........ ........ ........ .....##. ........ ........ ........ ........ ........ .#####.. .#####..
+........ ........ ........ .....##. ........ ........ .....##. ........ .##..... ##...##. ##...##.
+........ ........ ........ ....##.. ........ ........ ....##.. ........ ..##.... .....##. ##...##.
+........ ........ ........ ....##.. ...##... ...##... ...##... ........ ...##... ....##.. ##.####.
+........ ........ ........ ...##... ...##... ...##... ..##.... .######. ....##.. ...##... ##.#.##.
+........ .######. ........ ...##... ........ ........ .##..... ........ .....##. ...##... ##.#.##.
+........ ........ ........ ..##.... ........ ........ ..##.... ........ ....##.. ...##... ##.####.
+........ ........ ........ ..##.... ........ ........ ...##... .######. ...##... ........ ##......
+...##... ........ ...##... .##..... ...##... ...##... ....##.. ........ ..##.... ...##... ##......
+...##... ........ ...##... .##..... ...##... ...##... .....##. ........ .##..... ...##... .######.
+...##... ........ ........ ........ ........ ...##... ........ ........ ........ ........ ........
+..##.... ........ ........ ........ ........ ..##.... ........ ........ ........ ........ ........
+
+[\\]^_`{|}~
+..####.. .##..... ..####.. ...#.... ........ ..##.... ....###. ...##... .###.... ........
+..##.... .##..... ....##.. ..###... ........ ...##... ...##... ...##... ...##... ........
+..##.... ..##.... ....##.. .##.##.. ........ ........ ...##... ...##... ...##... ........
+..##.... ..##.... ....##.. ##...##. ........ ........ ...##... ...##... ...##... ........
+..##.... ...##... ....##.. ........ ........ ........ ...##... ...##... ...##... .###.##.
+..##.... ...##... ....##.. ........ ........ ........ .###.... ...##... ....###. ##.###..
+..##.... ....##.. ....##.. ........ ........ ........ ...##... ...##... ...##... ........
+..##.... ....##.. ....##.. ........ ........ ........ ...##... ...##... ...##... ........
+..##.... .....##. ....##.. ........ ........ ........ ...##... ...##... ...##... ........
+..##.... .....##. ....##.. ........ ........ ........ ...##... ...##... ...##... ........
+..####.. ........ ..####.. ........ ........ ........ ....###. ...##... .###.... ........
+........ ........ ........ ........ ######## ........ ........ ...##... ........ ........
+
+´ˆ¨˚¯˘˙ˇ˝¸˛ʼ
+....##.. ...#.... .##.##.. ..###... ........ .#...#.. ...##... .##.##.. ..##.##. ........ ........ ......##
+...##... ..###... .##.##.. ..#.#... .######. ..###... ...##... ..###... .##.##.. ........ ........ ......##
+........ .##.##.. ........ ..###... ........ ........ ........ ...#.... ........ ........ ........ .....##.
+........ ........ ........ ........ ........ ........ ........ ........ ........ ........ ........ ........
+........ ........ ........ ........ ........ ........ ........ ........ ........ ........ ........ ........
+........ ........ ........ ........ ........ ........ ........ ........ ........ ........ ........ ........
+........ ........ ........ ........ ........ ........ ........ ........ ........ ........ ........ ........
+........ ........ ........ ........ ........ ........ ........ ........ ........ ........ ........ ........
+........ ........ ........ ........ ........ ........ ........ ........ ........ ........ ........ ........
+........ ........ ........ ........ ........ ........ ........ ........ ........ ........ ........ ........
+........ ........ ........ ........ ........ ........ ........ ........ ........ ...##... ....##.. ........
+........ ........ ........ ........ ........ ........ ........ ........ ........ ....##.. ...##... ........
+........ ........ ........ ........ ........ ........ ........ ........ ........ ..###... ....###. ........
+
+ıȷßæøðþłđħŋœŧſ
+........ ........ .####... ........ ........ ..#.##.. ##...... ..###... ....###. .##..... ........ ........ ........ ...###..
+........ ........ ##..##.. ........ ........ ...##... ##...... ...##... ..#####. ####.... ........ ........ ..##.... ..##.##.
+........ ........ ##..##.. ........ ........ ..#.##.. ##...... ...##... .....##. .##..... ........ ........ ..##.... ..##....
+..###... ...###.. ##.##... .##.##.. .######. .#####.. ##.###.. ...##.#. .###.##. .##.##.. ##.###.. .##.##.. ######.. ..##....
+...##... ....##.. ##..##.. #..#..#. ##..###. ##...##. ###..##. ...###.. ##..###. .###.##. ###..##. #..#..#. ..##.... ..##....
+...##... ....##.. ##...##. ...#..#. ##.#.##. ##...##. ##...##. ..###... ##...##. .##..##. ##...##. #..#..#. ..##.... ..##....
+...##... ....##.. ##...##. .######. ##.#.##. ##...##. ##...##. .#.##... ##...##. .##..##. ##...##. #..####. .#####.. ..##....
+...##... ....##.. ##...##. #..#.... ##.#.##. ##...##. ##...##. ...##... ##...##. .##..##. ##...##. #..#.... ..##.... ..##....
+...##... ....##.. ##...##. #..#..#. ###..##. ##...##. ###..##. ...##... ##..###. .##..##. ##...##. #..#..#. ..##.##. ..##....
+..####.. ....##.. ##.###.. .##.##.. ######.. .#####.. ##.###.. ..####.. .###.##. .##..##. ##...##. .##.##.. ...###.. ..##....
+........ ....##.. ........ ........ ........ ........ ##...... ........ ........ ........ .....##. ........ ........ ........
+........ ##..##.. ........ ........ ........ ........ ##...... ........ ........ ........ ..#..##. ........ ........ ........
+........ .####... ........ ........ ........ ........ ##...... ........ ........ ........ ...###.. ........ ........ ........
+
+ÆØÐÞŁĦŊŒŦ
+..#####. ..####.# .####... ##...... .##..... ##...##. ##...##. .######. .######.
+.##.#... .##.##.. .##.##.. ##...... .##..... ##...##. ###..##. #..#.... ...##...
+#..#.... ##..###. .##..##. ######.. .##..... #######. ###..##. #..#.... ...##...
+#..#.... ##..###. .##..##. ##...##. .##.#... ##...##. ####.##. #..#.... ...##...
+#..####. ##.#.##. ####.##. ##...##. .###.... ##...##. ##.#.##. #..####. .######.
+####.... ##.#.##. .##..##. ##...##. ###..... #######. ##.####. #..#.... ...##...
+#..#.... ###..##. .##..##. ##...##. .##..... ##...##. ##..###. #..#.... ...##...
+#..#.... ###..##. .##..##. ######.. .##..... ##...##. ##..###. #..#.... ...##...
+#..#.... .##.##.. .##.##.. ##...... .##..... ##...##. ##...##. #..#.... ...##...
+#..####. #.###... .####... ##...... .######. ##...##. ##...##. .######. ...##...
+........ ........ ........ ........ ........ ........ .....##. ........ ........
+........ ........ ........ ........ ........ ........ ..####.. ........ ........
+
+ΓΔΘΛΞΠΣΦΨΩ
+#######. ...#.... ..###... ...#.... #######. #######. #######. ...##... ##.##.## ..###...
+##...... ..###... .##.##.. ..###... ........ ##...##. ##...... ..####.. ##.##.## .##.##..
+##...... ..###... ##...##. ..###... ........ ##...##. .##..... .##..##. ##.##.## ##...##.
+##...... .##.##.. ##...##. .##.##.. ........ ##...##. ..##.... ##.##.## ##.##.## ##...##.
+##...... .##.##.. #######. .##.##.. .#####.. ##...##. ...##... ##.##.## ##.##.## ##...##.
+##...... .##.##.. ##...##. .##.##.. ........ ##...##. ...##... ##.##.## .######. ##...##.
+##...... ##...##. ##...##. ##...##. ........ ##...##. ..##.... .##..##. ..####.. ##...##.
+##...... ##...##. ##...##. ##...##. ........ ##...##. .##..... ..####.. ...##... .##.##..
+##...... ##...##. .##.##.. ##...##. ........ ##...##. ##...... ...##... ...##... ..#.#...
+##...... #######. ..###... ##...##. #######. ##...##. #######. ...##... ...##... ###.###.
+
+αβγδεζηθικλ
+........ .####... ........ ..####.. ........ .#####.. ........ ..###... ........ ........ .##.....
+........ ##..##.. ........ .##..##. ........ ....##.. ........ .##.##.. ........ ........ ..##....
+........ ##..##.. ........ ..##.... ........ ...##... ........ ##...##. ........ ........ ..##....
+.###.##. ##.##... ##...##. ...##... .#####.. ..##.... ##.###.. ##...##. ..##.... ##..##.. ..##....
+##.###.. ##..##.. ##...##. .#####.. ##...##. .##..... ###..##. ##...##. ..##.... ##.##... ...##...
+##..##.. ##...##. .##.##.. ##...##. ##...... ##...... ##...##. #######. ..##.... ####.... ..###...
+##..##.. ##...##. .##.##.. ##...##. .####... ##...... ##...##. ##...##. ..##.... ###..... ..###...
+##..##.. ##...##. ..###... ##...##. ##...... ##...... ##...##. ##...##. ..##.... ####.... .##.##..
+##.###.. ###..##. ..###... ##...##. ##...##. .##..... ##...##. .##.##.. ..##.##. ##.##... .##.##..
+.###.##. ##.###.. ...#.... .#####.. .#####.. ..####.. ##...##. ..###... ...###.. ##..##.. ##...##.
+........ ##...... ..##.... ........ ........ .....##. .....##. ........ ........ ........ ........
+........ ##...... ..##.... ........ ........ .....##. .....##. ........ ........ ........ ........
+........ ##...... ..##.... ........ ........ ...###.. .....##. ........ ........ ........ ........
+
+μξπρσςτυφχψω
+........ .######. ........ ........ ........ ........ ........ ........ ........ ........ ........ ........
+........ ##...... ........ ........ ........ ........ ........ ........ ........ ........ ........ ........
+........ ##...... ........ ........ ........ ........ ........ ........ ........ ........ ........ ........
+##...##. .#####.. #######. .#####.. .######. .#####.. .######. ##...##. .#..##.. ##...##. ##.##.## .##.##..
+##...##. ##...... .##.##.. ##...##. ##..##.. ##...##. ...##... ##...##. ##.##.## .##.##.. ##.##.## ##...##.
+##...##. ##...... .##.##.. ##...##. ##...##. ##...... ...##... ##...##. ##.##.## .##.##.. ##.##.## ##.#.##.
+##...##. ##...... .##.##.. ##...##. ##...##. ##...... ...##... ##...##. ##.##.## ..###... ##.##.## ##.#.##.
+##...##. ##...... .##.##.. ##...##. ##...##. .##..... ...##... ##...##. ##.##.## ..###... ##.##.## ##.#.##.
+###..##. .##..... .##.##.. ###..##. ##...##. ..####.. ...##.#. ##...##. .######. .##.##.. .######. #######.
+##.###.. ..####.. .##.##.. ##.###.. .#####.. .....##. ....##.. .#####.. ...##... .##.##.. ...##... .##.##..
+##...... .....##. ........ ##...... ........ .....##. ........ ........ ...##... ##...##. ...##... ........
+##...... .....##. ........ ##...... ........ ...###.. ........ ........ ...##... ##...##. ...##... ........
+##...... ...###.. ........ ##...... ........ ........ ........ ........ ...##... ........ ...##... ........
+
+БДЖЗИЛУЦЧШЩ
+#######. ..####.. ##.##.## .#####.. ##...##. ..#####. ##...##. ##..##.. ##...##. ##.#.##. ##.#.##.
+##...... ..#.##.. ##.##.## ##...##. ##...##. ..##.##. ##...##. ##..##.. ##...##. ##.#.##. ##.#.##.
+##...... ..#.##.. .#.##.#. .....##. ##..###. ..##.##. ##...##. ##..##.. ##...##. ##.#.##. ##.#.##.
+##...... ..#.##.. .######. .....##. ##..###. ..##.##. ##...##. ##..##.. ##...##. ##.#.##. ##.#.##.
+######.. ..#.##.. ..####.. ..####.. ##.####. ..##.##. .##.###. ##..##.. .##.###. ##.#.##. ##.#.##.
+##...##. ..#.##.. ..####.. .....##. ####.##. ..##.##. ..###... ##..##.. ..##.##. ##.#.##. ##.#.##.
+##...##. ..#.##.. .######. .....##. ###..##. ..##.##. ..##.... ##..##.. .....##. ##.#.##. ##.#.##.
+##...##. .##.##.. .#.##.#. .....##. ###..##. ..##.##. ..##.... ##..##.. .....##. ##.#.##. ##.#.##.
+##...##. .##.##.. ##.##.## ##...##. ##...##. .##..##. .##..... ##..##.. .....##. ##.#.##. ##.#.##.
+######.. #######. ##.##.## .#####.. ##...##. ##...##. ##...... #######. .....##. #######. ########
+........ #.....#. ........ ........ ........ ........ ........ .....##. ........ ........ ......##
+
+ЪЫЬЭЮЯЄҐЂЉЊЋЏ
+###..... ##...##. ##...... .####... ##..##.. .######. ..####.. .....##. ######.. .####... ##.##... ######.. ##...##.
+.##..... ##...##. ##...... ##..##.. ##.#..#. ##...##. .##..##. #######. ..##.... .#.##... ##.##... ..##.... ##...##.
+.##..... ##...##. ##...... .....##. ##.#..#. ##...##. ##...... ##...... ..##.... .#.##... ##.##... ..##.... ##...##.
+.##..... ##...##. ##...... .....##. ##.#..#. ##...##. ##...... ##...... ..####.. .#.##... ##.##... ..####.. ##...##.
+.####... ####.##. ######.. ..#####. ####..#. .######. #####... ##...... ..##.##. .#.####. ######.. ..##.##. ##...##.
+.##.##.. ##.#.##. ##...##. .....##. ##.#..#. .##.##.. ##...... ##...... ..##.##. .#.##.## ##.##.#. ..##.##. ##...##.
+.##..##. ##.#.##. ##...##. .....##. ##.#..#. .##..##. ##...... ##...... ..##.##. .#.##.## ##.##.## ..##.##. ##...##.
+.##..##. ##.#.##. ##...##. .....##. ##.#..#. ##...##. ##...... ##...... ..##.##. .#.##.## ##.##.## ..##.##. ##...##.
+.##.##.. ##.#.##. ##...##. ##..##.. ##.#..#. ##...##. .##..##. ##...... ..##.##. .#.##.## ##.##.## ..##.##. ##...##.
+.####... ####.##. ######.. .####... ##..##.. ##...##. ..####.. ##...... .....##. ##.####. ##.####. ..##.##. #######.
+........ ........ ........ ........ ........ ........ ........ ........ ...###.. ........ ........ ........ ...#....
+
+бвгджзилмнпт
+...####. ........ ........ ........ ........ ........ ........ ........ ........ ........ ........ ........
+.##..... ........ ........ ........ ........ ........ ........ ........ ........ ........ ........ ........
+##...... ........ ........ ........ ........ ........ ........ ........ ........ ........ ........ ........
+##.###.. ######.. #######. ..####.. ##.##.## .#####.. ##...##. ..#####. ##...##. ##...##. #######. .######.
+###..##. ##...##. ##...... ..#.##.. ##.##.## ##...##. ##..###. ..##.##. ###.###. ##...##. ##...##. ...##...
+##...##. ##...##. ##...... ..#.##.. .######. .....##. ##.####. ..##.##. #######. ##...##. ##...##. ...##...
+##...##. ######.. ##...... ..#.##.. ..####.. ..####.. ##.#.##. ..##.##. ##.#.##. #######. ##...##. ...##...
+##...##. ##...##. ##...... ..#.##.. .######. .....##. ####.##. ..##.##. ##...##. ##...##. ##...##. ...##...
+##...##. ##...##. ##...... .##.##.. ##.##.## ##...##. ###..##. .##..##. ##...##. ##...##. ##...##. ...##...
+.#####.. ######.. ##...... #######. ##.##.## .#####.. ##...##. ##...##. ##...##. ##...##. ##...##. ...##...
+........ ........ ........ #.....#. ........ ........ ........ ........ ........ ........ ........ ........
+
+цчшщъыьэюя
+........ ........ ........ ........ ........ ........ ........ ........ ........ ........
+........ ........ ........ ........ ........ ........ ........ ........ ........ ........
+........ ........ ........ ........ ........ ........ ........ ........ ........ ........
+##..##.. ##...##. ##.#.##. ##.#.##. ###..... ##...##. ##...... .####... ##..##.. .######.
+##..##.. ##...##. ##.#.##. ##.#.##. .##..... ##...##. ##...... ##..##.. ##.#..#. ##...##.
+##..##.. ##...##. ##.#.##. ##.#.##. .####... ####.##. #####... .....##. ##.#..#. ##...##.
+##..##.. .######. ##.#.##. ##.#.##. .##.##.. ##.#.##. ##..##.. ..#####. ####..#. .######.
+##..##.. .....##. ##.#.##. ##.#.##. .##.##.. ##.#.##. ##..##.. .....##. ##.#..#. .##.##..
+##..##.. .....##. ##.#.##. ##.#.##. .##.##.. ##.#.##. ##..##.. ##..##.. ##.#..#. .##.##..
+#######. .....##. #######. ######## .####... ####.##. #####... .####... ##..##.. ##..##..
+.....##. ........ ........ ......## ........ ........ ........ ........ ........ ........
+
+єґђљњћџ
+........ ........ .##..... ........ ........ .##..... ........
+........ .....##. ####.... ........ ........ ####.... ........
+........ .....##. .##..... ........ ........ .##..... ........
+.#####.. #######. .##.##.. .####... ##.##... .##.##.. ##...##.
+##...##. ##...... .###.##. .#.##... ##.##... .###.##. ##...##.
+##...... ##...... .##..##. .#.####. ######.. .##..##. ##...##.
+#####... ##...... .##..##. .#.##.## ##.##.## .##..##. ##...##.
+##...... ##...... .##..##. .#.##.## ##.##.## .##..##. ##...##.
+##...##. ##...... .##..##. .#.##.## ##.##.## .##..##. ##...##.
+.#####.. ##...... .##..##. ##.####. ##.####. .##..##. #######.
+........ ........ .....##. ........ ........ ........ ...#....
+........ ........ ...###.. ........ ........ ........ ........
+
+¡¢£¤¥¦§©«¬®
+...##... ...#.... ..####.. ........ .##..##. ...##... .#####.. .######. ........ ........ .######.
+...##... ...#.... .##..##. ........ .##..##. ...##... ##...##. #......# ........ ........ #......#
+........ .#####.. .##..... #.....#. ..####.. ...##... ###..... #..##..# ........ ........ #.###..#
+...##... ##.#.##. .##..... .#####.. ..####.. ...##... .#####.. #.#..#.# ..##.##. ........ #.#..#.#
+...##... ##.#.... #####... .##.##.. .######. ........ ##...##. #.#....# .##.##.. .######. #.###..#
+...##... ##.#.... .##..... .##.##.. ...##... ........ ##...##. #.#..#.# ##.##... .....##. #.#.#..#
+...##... ##.#.##. .##..... .#####.. .######. ...##... .#####.. #..##..# .##.##.. .....##. #.#..#.#
+...##... .#####.. .##..... #.....#. ...##... ...##... ...###.. #......# ..##.##. ........ #......#
+...##... ...#.... ##...##. ........ ...##... ...##... ##...##. .######. ........ ........ .######.
+...##... ...#.... #######. ........ ...##... ...##... .#####.. ........ ........ ........ ........
+
+°±²³¶·¹»¿×÷
+..###... ........ .###.... .###.... .######. ........ ..##.... ........ ...##... ........ ........
+.##.##.. ........ ...##... ...##... ####.##. ........ .###.... ........ ...##... ........ ...##...
+.##.##.. ...##... ..##.... ..##.... ####.##. ........ ..##.... ........ ........ ........ ...##...
+..###... ...##... .##..... ...##... ####.##. ........ ..##.... ##.##... ...##... ##...##. ........
+........ .######. .####... .###.... .###.##. ...##... .####... .##.##.. ...##... .##.##.. .######.
+........ ...##... ........ ........ ..##.##. ...##... ........ ..##.##. ...##... ..###... ........
+........ ...##... ........ ........ ..##.##. ........ ........ .##.##.. ..##.... ..###... ...##...
+........ ........ ........ ........ ..##.##. ........ ........ ##.##... .##..... .##.##.. ...##...
+........ .######. ........ ........ ..##.##. ........ ........ ........ ##...##. ##...##. ........
+........ ........ ........ ........ ..##.##. ........ ........ ........ .#####.. ........ ........
+
+¼½¾–—‘’“”„…•
+.#...... .#...... ##...... ........ ........ ....##.. ...##... ..#..#.. .##.##.. ........ ........ ........
+##....#. ##....#. .##...#. ........ ........ ...##... ...##... .##.##.. .##.##.. ........ ........ ........
+.#...#.. .#...#.. ##...#.. ........ ........ ...##... ..##.... .##.##.. .#..#... ........ ........ ..####..
+.#..#... .#..#... .##.#... ........ ........ ........ ........ ........ ........ ........ ........ .######.
+...#.... ...#.... ##.#.... ........ ........ ........ ........ ........ ........ ........ ........ .######.
+..#..#.. ..#.##.. ..#..#.. .######. ######## ........ ........ ........ ........ ........ ........ .######.
+.#..##.. .#....#. .#..##.. ........ ........ ........ ........ ........ ........ ........ ........ ..####..
+#..#.#.. #....#.. #..#.#.. ........ ........ ........ ........ ........ ........ ........ ........ ........
+...####. ....#... ...####. ........ ........ ........ ........ ........ ........ .##.##.. ##.##.## ........
+.....#.. ....###. .....#.. ........ ........ ........ ........ ........ ........ .##.##.. ##.##.## ........
+........ ........ ........ ........ ........ ........ ........ ........ ........ .#..#... ........ ........
+
+€№™←↑→↓≈≠≤≥
+...####. ##.#.... ###.#.#. ........ ...##... ........ ...##... ........ ........ ........ ........
+..##..#. ##.#.... .#..###. ........ ..####.. ........ ...##... ........ .....##. ....##.. .##.....
+.##..... ####.##. .#..#.#. ..#..... .######. .....#.. ...##... ........ ....##.. ..##.... ...##...
+.##..... ######.# .#..#.#. .##..... ...##... .....##. ...##... .###.##. .######. .##..... .....##.
+#####... ####.##. ........ ######## ...##... ######## ...##... ##.###.. ...##... ..##.... ...##...
+.##..... ##.#.... ........ ######## ...##... ######## ...##... ........ ..##.... ....##.. .##.....
+####.... ##.#.### ........ .##..... ...##... .....##. ...##... .###.##. .######. ........ ........
+.##..... ##.#.... ........ ..#..... ...##... .....#.. .######. ##.###.. .##..... .######. .######.
+..##..#. ##.#.... ........ ........ ...##... ........ ..####.. ........ ##...... ........ ........
+...####. ##.#.... ........ ........ ...##... ........ ...##... ........ ........ ........ ........
+
+∞√∂∑∫⌀−█░
+........ ....#### ..###... #######. ....###. ..####.# ........ ######## #...#...
+........ ....#... .....##. ##...... ...##.## .##..##. ........ ######## ..#...#.
+........ ....#... .....##. .##..... ...##... ##..#.## ........ ######## #...#...
+.##..##. ....#... .######. ..##.... ...##... ##..#.## ........ ######## ..#...#.
+#..##..# ##..#... ##...##. ...##... ...##... ##.#..## ........ ######## #...#...
+#..##..# .#..#... ##...##. ...##... ...##... ##.#..## .######. ######## ..#...#.
+#..##..# .##.#... ##...##. ..##.... ...##... ##.#..## ........ ######## #...#...
+.##..##. ..#.#... ##...##. .##..... ...##... .##..##. ........ ######## ..#...#.
+........ ..###... ##...##. ##...... ...##... #.####.. ........ ######## #...#...
+........ ...#.... .#####.. #######. ##.##... ........ ........ ######## ..#...#.
+........ ........ ........ ........ .###.... ........ ........ ######## #...#...
+
+˜΅ªºĲĳĿŀŉ
+.###.##. ....#... ..####.. ..###... ###.#### ##....## ##...... ..###... #.......
+##.###.. ##.#.##. .....##. .##.##.. .#....#. ##....## ##...... ...##... #.......
+........ ........ ..#####. .##.##.. .#....#. ........ ##...... ...##... ..#.##..
+........ ........ .##.##.. ..###... .#....#. ##....## ##...... ...##... ..##..#.
+........ ........ ..##.##. ........ .#....#. .#....#. ##.##... ...##.## ..#...#.
+........ ........ ........ .#####.. .#....#. .#....#. ##.##... ...##.## ..#...#.
+........ ........ .#####.. ........ .#....#. .#....#. ##...... ...##... ..#...#.
+........ ........ ........ ........ .#....#. .#....#. ##...... ...##... ..#...#.
+........ ........ ........ ........ .#.#..#. .#....#. ##...... ...##... ..#...#.
+........ ........ ........ ........ ###.##.. ###...#. #######. ..####.. ..#...#.
+........ ........ ........ ........ ........ ......#. ........ ........ ........
+........ ........ ........ ........ ........ ...###.. ........ ........ ........
+"""
+
+test "letters" {
+    assert LETTERS.is_sorted() && LETTERS.windows(2).all(|p| p[0] != p[1])
+    for c in " ~AzÀÿĀžΆώЀѝ№€".chars() { assert LETTERS.contains(c), f"{c}" }
+    for (from, to) in [('!', '~'), ('À', 'ž'), ('А', 'я')] {
+        assert LETTERS.filter(|c| c >= from && c <= to).count() == u32(to) - u32(from) + 1
+    }
+    for (c, rows) in ALL { assert (rows == [u8(0); 16]) == (c == ' ' || c == '\u{a0}'), f"{c}" }
+}
+
+test "turning" {
+    let img = Tensor<int, [_, _]>.from([1, 2, 3, 4, 5, 6], [2, 3])
+    assert img.rotate90().flatten() == [4, 1, 5, 2, 6, 3] && img.rotate90(-1).flatten() == [3, 6, 2, 5, 1, 4]
+    assert img.rotate90(2) == img.flip_horizontal().flip_vertical() && img.rotate90(4) == img && img.rotate90(3) == img.rotate90(-1)
+    assert img.crop(1, 0, 2, 2).flatten() == [2, 3, 5, 6]
+}
+
+test "what lies outside is left out" {
+    mut img = Image.new(8, 8, Rgba8(0, 0, 0))
+    let before = img
+    let far = 1 << 62
+    for (x, y) in [(-far, 3), (far, 3), (3, -far), (3, far), (-100, -100), (100, 100)] {
+        img.blit(Image.new(3, 3, Rgba8(9, 9, 9)), x, y)
+        img.draw_rect(x, y, 5, 5, Color.WHITE)
+        img.draw_circle(x, y, 5, Color.WHITE)
+        img.draw_text(x, y, "Ab", Color.WHITE)
+        img.draw_line(x, y, x, y, Color.WHITE, width: 3)
+    }
+    assert img == before
+    img.draw_line(-far, 4, far, 4, Color.WHITE)
+    img.draw_rect(-5, -5, 7, 7, Color.WHITE)
+    assert (0..8).all(|x| img[4, x].r == 255 && img[5, x].r == 0) && img[1, 1].r == 255 && img[2, 2].r == 0
+}
+
+test "sizes of nothing" {
+    let none = Image.new(0, 5, Rgba8(1, 1, 1))
+    assert none.blur(3) == none && none.sharpen() == none && none.resize(2, 1)[0, 1].a == 0
+    assert Image.new(5, 5, Rgba8(1, 1, 1)).resize(0, 3).len() == 0 && none.diff(none)?.pixels == 0
+    assert none.diff(Image.new(5, 0, Rgba8(1, 1, 1))).is_err()
+}
+
+test "an even picture stays as it is" {
+    for p in [Rgba8(9, 130, 255), Rgba8(0, 0, 0), Rgba8(200, 3, 77, 40)] {
+        let img = Image.new(13, 7, p)
+        for r in [f32(0.3), 1, 5, 300, f32.INFINITY] { assert img.blur(r).flatten().all(|q| q == p) }
+        for (w, h) in [(1, 1), (5, 3), (13, 20), (40, 2)] { assert img.resize(w, h).flatten().all(|q| q == p) }
+        assert img.sharpen(3) == img && img.adjust() == img
+    }
+}
+
+test "half covered pixels do not bring in the colour of what cannot be seen" {
+    mut img = Image.new(2, 1, Rgba8(255, 255, 255))
+    img[0, 1] = Rgba8(0, 0, 0, 0)
+    assert img.resize(1, 1)[0, 0] == Rgba8(255, 255, 255, 128)
+}
+
+test "numbers that are none" {
+    let odd = [f32.NAN, f32.INFINITY, -f32.INFINITY, f32(-1)]
+    for c in [Curve.Neutral, Curve.Linear, Curve.Agx] {
+        for v in odd {
+            let p = Image.new(1, 1, Color(v, v, v)).tonemap(curve: c)[0, 0]
+            assert if v == f32.INFINITY { p.r > 240 } else { p.r < 3 }
+        }
+    }
+    assert Image.new(1, 1, f32.NAN).to_u8()[0, 0].r == 0 && Image.new(1, 1, f32(5)).to_u8(5, 5)[0, 0].r == 0
+}

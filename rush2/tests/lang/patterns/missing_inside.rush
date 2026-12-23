@@ -1,0 +1,12 @@
+//! spec: 2.3 match covers every case: also inside of the parts
+//! error: E03 at 4:5
+fn show(a: bool, b: int?) -> int {
+    match (a, b) {
+        (true, Some(_)) => 1
+        (false, _) => 2
+        (true, Some(5)) => 3
+    }
+}
+fn main() {
+    print(show(true, 1))
+}

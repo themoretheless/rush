@@ -1,0 +1,44 @@
+// An echo server with a task for each connection, and a thousand connections that are all open at the same time
+fn echo(s: Socket) ! Error {
+    mut data = [u8(0); 4096]
+    loop {
+        let n = s.read(mut data)?
+        if n == 0 { return Ok(()) }
+        s.write(data[..n])?
+    }
+}
+
+/// `gate`: the system keeps only 128 connections that nobody has accepted yet and drops the others, so no more than 60 come at once
+fn client(port: int, i: int, gate: Channel<bool>) -> int ! Error {
+    gate.send(true)
+    let s = net.connect("127.0.0.1", port)?
+    mut good = 0
+    for round in 0..3 {
+        let text = f"{i} {round} {"x".repeat(i % 100)}"
+        s.write(text.bytes())?
+        mut got = List<u8>()
+        mut data = [u8(0); 4096]
+        while got.len() < text.len() {
+            let n = s.read(mut data)?
+            if n == 0 { return Err("closed") }
+            got.extend(data[..n])
+        }
+        if round == 0 { gate.recv() }
+        good += int(str.from_utf8_lossy(got) == text)
+    }
+    Ok(good)
+}
+
+fn main() ! Error {
+    let l = net.listen("127.0.0.1:0")?
+    let port = l.port()
+    let done = Channel<int>(1000)
+    let gate = Channel<bool>(60)
+    scope {
+        spawn { for i in 0..1000 { spawn { done.send(client(port, i, gate) ?? 0) } } }
+        for _ in 0..1000 { let s = l.accept()?; spawn echo(s).ignore() }
+    }
+    mut good = 0
+    for _ in 0..1000 { good += done.recv() ?? 0 }
+    print(good)
+}

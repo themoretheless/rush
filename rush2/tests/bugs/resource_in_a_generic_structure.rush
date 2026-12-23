@@ -1,0 +1,8 @@
+// a mistake of the compiler: function main$1, an operand is missing (status 70)
+// expected: 5
+struct R { key: crypto.Secret<str> }
+trait Speaks { fn turn(mut self, n: int) -> int ! Error }
+impl Speaks for R { fn turn(mut self, n: int) -> int ! Error { Ok(n + self.key.expose().len()) } }
+struct Talk<S> { s: S, n: int }
+impl<S: Speaks> Talk<S> { fn send(mut self, n: int) -> int ! Error { let r = self.s.turn(n)?; self.n += r; Ok(r) } }
+fn main() { mut c = Talk(s: R(key: crypto.Secret.from_text("abc")), n: 1); print(c.send(2).unwrap()) }

@@ -1,0 +1,42 @@
+fn gcd(a: int, b: int) -> int {
+    mut x = a
+    mut y = b
+    while y != 0 {
+        let t = x % y
+        x = y
+        y = t
+    }
+    x
+}
+fn collatz(n: int) -> int {
+    mut steps = 0
+    mut k = n
+    loop {
+        if k == 1 { break }
+        k = if k % 2 == 0 { k / 2 } else { 3 * k + 1 }
+        steps += 1
+    }
+    steps
+}
+fn sum(n: int) -> int {
+    mut s = 0
+    for i in 0..n { s += i * i }
+    s
+}
+fn odd(n: int) -> int {
+    mut s = 0
+    for i in 0..=n {
+        if i % 2 == 0 { continue }
+        s += i
+        if s > 1000 { break }
+    }
+    s
+}
+fn main() -> int {
+    out(gcd(1071, 462))
+    out(collatz(27))
+    out(sum(1000))
+    out(odd(10))
+    out(odd(1000))
+    0
+}

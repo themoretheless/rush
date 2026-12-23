@@ -1,0 +1,46 @@
+//! Module geo of the library, written by tests/check/mklib.py from spec/api
+pub struct Mesh { pub positions: List<Vec3>, pub triangles: List<[u32; 3]>, pub normals: List<Vec3> = [], pub uvs: List<Vec2> = [] }
+@alias("cuboid") pub fn box(size: Vec3) -> Mesh { panic("") }
+pub fn cube(size: f32) -> Mesh { panic("") }
+@alias("uv_sphere") pub fn sphere(radius: f32, segments: int = 32) -> Mesh { panic("") }
+@alias("ico_sphere") pub fn icosphere(radius: f32, levels: int = 3) -> Mesh { panic("") }
+pub fn cylinder(radius: f32, height: f32, segments: int = 32) -> Mesh { panic("") }
+pub fn cone(radius: f32, height: f32, top: f32 = 0, segments: int = 32) -> Mesh { panic("") }
+pub fn capsule(radius: f32, height: f32, segments: int = 32) -> Mesh { panic("") }
+pub fn torus(radius: f32, tube: f32, segments: int = 48, sides: int = 24) -> Mesh { panic("") }
+@alias("disc") pub fn disk(radius: f32, segments: int = 32) -> Mesh { panic("") }
+pub fn plane(size: Vec2, cells: (int, int) = (1, 1)) -> Mesh { panic("") }
+@alias("terrain") pub fn heightfield(size: Vec2, cells: (int, int), height: fn(f32, f32) -> f32) -> Mesh { panic("") }
+pub fn extrude(outline: [Vec2], height: f32, holes: [[Vec2]] = []) -> Mesh { panic("") }
+@alias("lathe") pub fn revolve(outline: [Vec2], segments: int = 48) -> Mesh { panic("") }
+pub fn sweep(outline: [Vec2], path: [Vec3], closed: bool = false) -> Mesh { panic("") }
+@alias("hull") pub fn convex_hull(points: [Vec3]) -> Mesh { panic("") }
+@alias("rectangle") pub fn rect(size: Vec2, round: f32 = 0) -> List<Vec2> { panic("") }
+pub fn circle(radius: f32, segments: int = 48) -> List<Vec2> { panic("") }
+impl Mesh {
+    @alias("moved", "translated", "shift") pub fn translate(self, v: Vec3) -> Mesh { panic("") }
+    @alias("turned", "rotated") pub fn rotate(self, q: Quat) -> Mesh { panic("") }
+    @alias("scaled") pub fn scale(self, k: Vec3) -> Mesh { panic("") }
+    @alias("placed", "transformed", "apply_transform") pub fn transform(self, a: Affine3) -> Mesh { panic("") }
+    @alias("joined", "append", "combine") pub fn merge(self, o: Mesh) -> Mesh { panic("") }
+    @alias("flipped", "flip_normals", "invert") pub fn flip(self) -> Mesh { panic("") }
+    @alias("welded", "merge_vertices") pub fn weld(self, within: f32 = 1e-6) -> Mesh { panic("") }
+    @alias("with_normals", "smooth_normals", "compute_vertex_normals") pub fn compute_normals(self, crease: f32 = radians(30)) -> Mesh { panic("") }
+    @alias("sliced", "cut_plane", "slice_plane") pub fn split(self, by: Plane) -> (Mesh, Mesh) { panic("") }
+    @alias("parts", "split_components", "connected_components") pub fn components(self) -> List<Mesh> { panic("") }
+    @alias("aabb", "bounding_box") pub fn bounds(self) -> Aabb { panic("") }
+    @alias("surface_area") pub fn area(self) -> f64 { panic("") }
+    pub fn volume(self) -> f64 { panic("") }
+    @alias("center_of_mass") pub fn centroid(self) -> Vec3 { panic("") }
+    @alias("euler") pub fn euler_characteristic(self) -> int { panic("") }
+    @alias("is_closed") pub fn is_watertight(self) -> bool { panic("") }
+    @alias("check") pub fn validate(self) -> List<Finding> { panic("") }
+    @alias("simplified", "decimate") pub fn simplify(self, keep: f32 = 0.25) -> Mesh { panic("") }
+    @alias("subdivided") pub fn subdivide(self, times: int = 1) -> Mesh { panic("") }
+    @alias("with_uvs", "uv_project", "unwrap_uvs", "compute_uvs") pub fn generate_uvs(self, how: Unwrap = Box) -> Mesh { panic("") }
+    @alias("build_meshlets") pub fn meshlets(self, vertices: int = 64, triangles: int = 126) -> Meshlets { panic("") }
+    @alias("difference") pub fn subtract(self, o: Mesh) -> Mesh ! Error { panic("") }
+}
+pub struct Finding { pub rule: str, pub node: str, pub at: Vec3, pub value: f64, pub text: str, pub fix: str }
+pub enum Unwrap { Box, Cylinder, Planar }
+pub struct Meshlets { pub vertices: List<u32>, pub triangles: List<u8>, pub ranges: List<[u32; 4]>, pub bounds: List<Aabb> }

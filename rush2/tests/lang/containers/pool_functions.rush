@@ -1,0 +1,21 @@
+//! spec: 9 contains, len, iter and remove of a Pool
+//! expect:
+//! | Some("b")
+//! | None
+//! | 2 true false
+//! | ac!
+fn main() {
+    mut pool = Pool<str>()
+    let a = pool.insert("a")
+    let b = pool.insert("b")
+    let c = pool.insert("c")
+    print(pool.remove(b))
+    print(pool.remove(b))
+    print(f"{pool.len()} {pool.contains(a)} {pool.contains(b)}")
+    mut all = ""
+    for (h, x) in pool.iter() {
+        all += x
+        if h == c { all += "!" }
+    }
+    print(all)
+}

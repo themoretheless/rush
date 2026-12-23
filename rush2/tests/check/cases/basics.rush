@@ -1,0 +1,33 @@
+//! -t
+// Names, numbers, conversions, calls, places
+struct Point { x: f32, y: f32 = 0.0 }
+enum Shape { Circle(r: f32), Rect(w: f32, h: f32), Empty }
+const LIMIT = 3
+fn area(s: Shape) -> f32 {
+    match s {
+        Circle(r) => PI * r * r,
+        Rect(w, h) => w * h,
+        Empty => 0,
+    }
+}
+fn move_by(mut p: Point, dx: f32, dy: f32 = 1) { p.x += dx ; p.y += dy }
+fn first(xs: [int]) -> int? {
+    if xs.is_empty() { return None }
+    xs[0]
+}
+fn main() {
+    let p = Point(1, y: 2)
+    mut q = p
+    move_by(mut q, 0.5)
+    mut total = 0
+    for s in [Circle(q.x), Rect(1, 2), Empty] { total += int(area(s)) }
+    let b: u8 = 200
+    let wide = b + 100
+    let small: u8 = wide / 2
+    mut names = ["a", "b"]
+    names.push("c")
+    mut counts = Map()
+    for n in names { counts[n] = counts.get(n) ?? 0 + LIMIT }
+    let half = f64(total) / 2
+    print(f"{small} {half:.2} {first([4, 5])} {names.len()} {counts}")
+}

@@ -1,0 +1,108 @@
+//! Comparing, copying, defaults, operators: the traits behind the syntax. A type has Eq, Ord, Hash, Show, Copy and Default when all
+//! its parts have them; the bodies here are made for it part by part, and an `impl` replaces them
+
+/// `a == b`. The compiler compares part by part and calls the implementations of the parts: ```(1, "a") == (1, "a")```
+@lang("eq") pub trait Eq {
+    fn eq(self, other: Self) -> bool { self == other }
+}
+
+/// `a < b`: structures, tuples and runs from left to right, enums by the order of their variants. Floats have a total order here: -0.0 is below 0.0, NaN comes last
+@lang("ord") pub trait Ord {
+    /// How self stands to other: ```(1, 5).cmp((1, 3)) == Greater```
+    fn cmp(self, other: Self) -> Ordering {
+        if const Self.is_enum {
+            let (a, b) = (mem.tag(self), mem.tag(other))
+            if a != b { return if a < b { Less } else { Greater } }
+            for v in variants_of<Self>() {
+                if v.is(self) {
+                    for f in v.fields { let c = f.get(self).cmp(f.get(other)); if c != Equal { return c } }
+                    return Equal
+                }
+            }
+            Equal
+        } else if const Self.is_struct {
+            for f in fields_of<Self>() { let c = f.get(self).cmp(f.get(other)); if c != Equal { return c } }
+            Equal
+        } else if self < other { Less } else if self == other { Equal } else { Greater }
+    }
+}
+
+/// The answer of `cmp`: ```1.cmp(2) == Less```
+@lang("ordering") pub enum Ordering { Less = -1, Equal = 0, Greater = 1 }
+impl Ordering {
+    /// Where this one is equal the other one decides: ```Equal.then(Less) == Less```
+    pub fn then(self, other: Ordering) -> Ordering { if self == Equal { other } else { self } }
+    /// `then` with an answer that is computed only when it is needed: ```Less.then_with(|| Greater) == Less```
+    pub fn then_with(self, other: fn() -> Ordering) -> Ordering { if self == Equal { other() } else { self } }
+    /// Less and greater exchanged: ```Less.reverse() == Greater```
+    pub fn reverse(self) -> Ordering { match self { Less => Greater, Equal => Equal, Greater => Less } }
+    /// Tests by name: ```1.cmp(2).is_lt() && 2.cmp(2).is_le() && !1.cmp(2).is_ge()```
+    pub fn is_lt(self) -> bool { self == Less }
+    pub fn is_le(self) -> bool { self != Greater }
+    pub fn is_gt(self) -> bool { self == Greater }
+    pub fn is_ge(self) -> bool { self != Less }
+}
+
+/// Orders the other way round, for the key of a sort: ```[1, 3, 2].sorted_by_key(|x| Reverse(x)) == [3, 2, 1]```
+pub struct Reverse<T>(pub T)
+impl<T: Ord> Ord for Reverse<T> { fn cmp(self, other: Reverse<T>) -> Ordering { other.0.cmp(self.0) } }
+
+/// Answers to "does a come before b?": a `bool`, an `Ordering`, a number below zero
+@lang("order") pub trait Order { fn less(self) -> bool }
+impl Order for bool { fn less(self) -> bool { self } }
+impl Order for Ordering { fn less(self) -> bool { self == Less } }
+impl Order for int { fn less(self) -> bool { self < 0 } }
+impl Order for f64 { fn less(self) -> bool { self < 0.0 } }
+impl Order for f32 { fn less(self) -> bool { self < 0.0 } }
+
+/// The smaller, the greater of two values; the first when they are equal, and a number wins over NaN: ```min(3, 2) == 2 && max("a", "b") == "b"```
+pub fn min<T: Ord>(a: T, b: T) -> T { a.least(b) }
+pub fn max<T: Ord>(a: T, b: T) -> T { a.most(b) }
+/// `below` is the total order: for floats it is not the operator `<`
+trait Two { fn least(self, o: Self) -> Self; fn most(self, o: Self) -> Self; fn below(self, o: Self) -> bool }
+impl<T: Ord> Two for T {
+    fn below(self, o: T) -> bool { if const T.is_number { self < o } else { self.cmp(o) == Less } }
+    fn least(self, o: T) -> T { if const T.is_number { if o < self { o } else { self } } else { if o.cmp(self) == Less { o } else { self } } }
+    fn most(self, o: T) -> T { if const T.is_number { if self < o { o } else { self } } else { if o.cmp(self) == Greater { o } else { self } } }
+}
+/// Exchanges two places: ```mut a = 1; mut b = 2; swap(mut a, mut b); (a, b) == (2, 1)```
+pub fn swap<T>(mut a: T, mut b: T) { (a, b) = (b, a) }
+
+/// A value of its own, equal to this one: ```[1, 2].copy() == [1, 2]```
+@lang("copy") pub trait Copy { fn copy(self) -> Self { self } }
+
+/// The value a part has when nobody gives one: 0, false, empty, None; of a structure the defaults of its fields: ```(int, bool).default() == (0, false)```
+@lang("default") pub trait Default {
+    fn default() -> Self {
+        mut p = Partial<Self>()
+        for f in fields_of<Self>() { p.set(f, if const f.has_default { f.default() } else { f.Type.default() }) }
+        p.build()
+    }
+}
+impl<T: Num> Default for T { fn default() -> T { T(0) } }
+impl Default for bool { fn default() -> bool { false } }
+impl Default for char { fn default() -> char { '\0' } }
+impl Default for str { fn default() -> str { "" } }
+impl<T> Default for [T] { fn default() -> [T] { [] } }
+impl<T: Default, n> Default for [T; n] { fn default() -> [T; n] { [T.default(); n] } }
+impl<T> Default for T? { fn default() -> T? { None } }
+
+/// The operators. An `impl` may leave out the arguments of the trait, they are read from its function:
+/// `impl Mul<f32> for Vec3 { fn mul(self, k: f32) -> Vec3 { … } }`. `a += b` is `a = a + b`
+@lang("add") pub trait Add<B, R> { fn add(self, other: B) -> R }
+@lang("sub") pub trait Sub<B, R> { fn sub(self, other: B) -> R }
+@lang("mul") pub trait Mul<B, R> { fn mul(self, other: B) -> R }
+@lang("div") pub trait Div<B, R> { fn div(self, other: B) -> R }
+@lang("rem") pub trait Rem<B, R> { fn rem(self, other: B) -> R }
+@lang("neg") pub trait Neg<R> { fn neg(self) -> R }
+
+/// `x[k]`, which must exist
+@lang("index") pub trait Index<K, V> { fn index(self, key: K) -> V }
+/// `x[k]` as a place, and `x[k] = v`
+@lang("index_mut") pub trait IndexMut<K, V>: Index<K, V> {
+    fn index_mut(mut self, key: K) -> mut V
+    fn index_set(mut self, key: K, v: V) { self.index_mut(key) = v }
+}
+
+/// Makes a value from another type. `?` uses it for errors: `impl From<ParseError> for AppError { fn from(e: ParseError) -> AppError { … } }`
+@lang("from") pub trait From<T> { fn from(x: T) -> Self }

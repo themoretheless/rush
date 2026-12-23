@@ -1,0 +1,98 @@
+; Functions of the module: several results, a check inside, a call in a loop, one that never returns
+; kernel @calls$gpu 50 1 1
+; buf a i32 50 rand 147 -20 20
+; env 0 ptr a 0
+; env 8 i64 50
+; buf o i64 100 zero
+; env 16 ptr o 0
+; env 24 i64 100
+func @calls$gpu(i64, i64, i64, i64) -> () {
+b0:
+  %0 = param.i64 0
+  %1 = param.i64 1
+  %2 = param.i64 2
+  %3 = param.i64 3
+  %4 = const.i64 0
+  %5 = load.i64 %3[8]
+  chkidx %0, %5, site 1
+  %6 = load.i64 %3[0]
+  %7 = load.i32 %6[%0*4]
+  %8 = const.i64 0
+  %9 = const.i64 4
+  jmp b1
+b1:
+  %10 = phi.i64 [b0 %4] [b3 %26]
+  %11 = phi.i64 [b0 %8] [b3 %29]
+  %12 = icmp.lt.i64 %11, %9
+  br %12, b2, b4
+b2:
+  %13 = add.i64 %7, %11
+  %14 = const.i64 100
+  %15 = call.i64 @split(%13, %14)
+  %16 = proj.i64 %15, 1
+  %17 = const.i64 12345
+  %18 = icmp.eq.i64 %15, %17
+  br %18, b5, b6
+b3:
+  %26 = phi.i64 [b7 %25]
+  %27 = phi.i64 [b7 %21]
+  %28 = const.i64 1
+  %29 = add.i64 %27, %28
+  jmp b1
+b4:
+  %30 = phi.i64 [b1 %10]
+  %31 = phi.i64 [b1 %11]
+  %32 = const.i64 2
+  %33 = mul.i64 %0, %32
+  %34 = load.i64 %3[24]
+  chkidx %33, %34, site 2
+  %35 = load.i64 %3[16]
+  store.i64 %30, %35[%33*8]
+  %36 = call.i64 @twice(%30)
+  %37 = const.i64 2
+  %38 = mul.i64 %0, %37
+  %39 = const.i64 1
+  %40 = add.i64 %38, %39
+  chkidx %40, %34, site 3
+  store.i64 %36, %35[%40*8]
+  ret
+b5:
+  %19 = call.i64 @wrong(%15)
+  jmp b7
+b6:
+  jmp b7
+b7:
+  %20 = phi.i64 [b5 %19] [b6 %10]
+  %21 = phi.i64 [b5 %11] [b6 %11]
+  %22 = const.i64 3
+  %23 = mul.i64 %20, %22
+  %24 = add.i64 %23, %15
+  %25 = sub.i64 %24, %16
+  jmp b3
+}
+func @split(i64, i64) -> (i64, i64) {
+b0:
+  %0 = param.i64 0
+  %1 = param.i64 1
+  %2 = icmp.lt.i64 %0, 0
+  br %2, b1, b2
+b1:
+  %3 = neg.i64 %0
+  %4 = call.i64 @twice(%3)
+  ret %4, %1
+b2:
+  chkidx %0, %1, site 900
+  %5 = srem.i64 %0, %1
+  %6 = sdiv.i64 %0, %1
+  ret %5, %6
+}
+func @twice(i64) -> (i64) pure {
+b0:
+  %0 = param.i64 0
+  %1 = add.i64 %0, %0
+  ret %1
+}
+func @wrong(i64) -> (i64) noret {
+b0:
+  trap site 901
+}

@@ -1,0 +1,8 @@
+//! spec: 9.3 read_dir gives a sorted list
+//! expect:
+//! | ["a.txt", "b.txt", "c.txt"]
+fn main() ! Error {
+    let dir = fs.temp_dir()?
+    for n in ["c", "a", "b"] { fs.write_text(path.join(dir, f"{n}.txt"), n)? }
+    print(fs.read_dir(dir)?.map(|e| e.name).collect())
+}

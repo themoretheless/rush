@@ -1,0 +1,14 @@
+//! spec: 1.2 NAME @ pattern gives the value a name
+//! expect:
+//! | small 3
+//! | middle 12
+//! | 50
+fn main() {
+    for n in [3, 12, 50] {
+        match n {
+            small @ 0..=9 => print(f"small {small}")
+            middle @ (10 | 11 | 12) => print(f"middle {middle}")
+            other => print(other)
+        }
+    }
+}

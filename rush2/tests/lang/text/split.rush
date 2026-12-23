@@ -1,0 +1,18 @@
+//! spec: 9.3 split gives all pieces, also empty ones
+//! expect:
+//! | ["a", "b", "", "c"]
+//! | ["", "a", ""]
+//! | ["abc"]
+//! | 1
+//! | ["a", "b-c"]
+//! | Some(("a", "b=c"))
+//! | None
+fn main() {
+    print("a,b,,c".split(",").collect())
+    print(",a,".split(",").collect())
+    print("abc".split(",").collect())
+    print("".split(",").count())
+    print("a--b-c".split("--").collect())
+    print("a=b=c".split_once("="))
+    print("abc".split_once("="))
+}

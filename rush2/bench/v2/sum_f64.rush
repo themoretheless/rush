@@ -1,0 +1,34 @@
+// Sum of f64, written as a plain loop: the language defines it with 32 running lanes.
+// Values are whole numbers below 2^20, so every order gives the same exact sum.
+// args: seed n reps
+
+/// Upper 31 bits of a 64-bit linear congruential generator, the same in every implementation.
+struct Rng(u64)
+
+impl Rng {
+    fn next(mut self) -> int {
+        self.0 = self.0 *% 6364136223846793005 +% 1442695040888963407
+        int(self.0 >> 33)
+    }
+}
+
+fn total(a: [f64]) -> f64 {
+    mut sum = 0.0
+    for x in a { sum += x }
+    sum
+}
+
+fn main() ! Error {
+    let args = env.args()
+    let seed = u64.parse(args[0])?
+    let n = int.parse(args[1])?
+    let reps = int.parse(args[2])?
+    mut rng = Rng(seed)
+    mut a = (0..n).map(|_| f64(rng.next() & 0xfffff)).collect()
+    mut h = 0
+    for r in 0..reps {
+        h = h *% 31 +% int(total(a))
+        a[r % n] = h & 0xfffff
+    }
+    print(h)
+}

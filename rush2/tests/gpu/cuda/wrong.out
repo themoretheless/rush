@@ -1,0 +1,53 @@
+> go fill 10 1 1 1 5 5
+  launch 2  CUDA: cuda_open comes first
+> open
+  open 0
+> kernel fill 16 1
+  kernel 0
+> kernel inc 8 1
+  kernel 1
+> kernel cube 32 3
+  kernel 2
+> block a 1M
+> go cube 10 1 1 1 a:3:4000 1
+  launch 0
+> go fill -1 1 1 1 a:3:4000 1
+  launch 2  CUDA: a side of the grid has more than 2^31 - 1 rounds; split it into two indices
+> go fill 10 1 1 1 a:3:4000 1 2 3
+  launch 2  CUDA: the environment of a launch does not belong to its kernel; the front end is wrong
+> go fill 10 1 1 1 a:3:1048577 1
+  launch 0
+> go fill 10 1 1 1 a:3:4000:1048000 1
+  launch 0
+> go inc 10 2 1 1 a:3:4000
+  launch 2  CUDA: the kernel was made for fewer dimensions than the launch has; the front end is wrong
+> go fill 0 1 1 1 a:3:4000 1
+  launch 0
+> go fill 10 1 1 1 a:3:40 1
+  launch 0
+> wait 1
+  ended 1
+  site 0 round 0 0 0 0 0 
+> show a 0 11
+ -1414812757 -1414812757 -1414812757 -1414812757 -1414812757 -1414812757 -1414812757 -1414812757 -1414812757 -1414812757 -1414812757
+> raw b 4000
+> go inc 1000000 1 1 1 b:3:4000
+  launch 0
+> go fill 10 1 1 2 a:3:40 5
+  launch 2  CUDA: cuStreamSynchronize says an illegal memory access was encountered (700); the card does not work for this program any more, start it again. The kernel or the front end is wrong: checked kernels cannot cause this
+> wait 1
+  ended 2  CUDA: cuStreamSynchronize says an illegal memory access was encountered (700); the card does not work for this program any more, start it again. The kernel or the front end is wrong: checked kernels cannot cause this
+> wait 2
+  ended 0
+> wait 3
+  ended 0
+> go fill 10 1 1 1 a:3:40 1
+  launch 2  CUDA: cuStreamSynchronize says an illegal memory access was encountered (700); the card does not work for this program any more, start it again. The kernel or the front end is wrong: checked kernels cannot cause this
+> kernel fill 16 1
+  kernel -1  CUDA: cuStreamSynchronize says an illegal memory access was encountered (700); the card does not work for this program any more, start it again. The kernel or the front end is wrong: checked kernels cannot cause this
+> kernel copy 16 1
+  kernel -1  CUDA: cuStreamSynchronize says an illegal memory access was encountered (700); the card does not work for this program any more, start it again. The kernel or the front end is wrong: checked kernels cannot cause this
+> drop a
+> close
+> count
+  launches 3, bytes in 18320 out 4040, objects 4 3 1 0 2107392 700

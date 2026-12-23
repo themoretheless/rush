@@ -1,0 +1,27 @@
+; usubt.i64 in rounds where the result does not fit
+; kernel @trap_usubt_i64$gpu 400 1 1
+; buf a i64 400 rand 92 1000 2000
+; env 0 ptr a 0
+; env 8 i64 400
+; buf b i64 400 rand 93 0 1100
+; env 16 ptr b 0
+; env 24 i64 400
+; buf o i64 400 zero
+; env 32 ptr o 0
+; env 40 i64 400
+func @trap_usubt_i64$gpu(i64, i64, i64, i64) -> () {
+b0:
+  %0 = param.i64 0
+  %1 = param.i64 1
+  %2 = param.i64 2
+  %3 = param.i64 3
+  %4 = load.i64 %3[0]
+  %5 = load.i64 %4[%0*8]
+  %6 = load.i64 %3[16]
+  %7 = load.i64 %6[%0*8]
+  %8 = load.i64 %3[32]
+  store.i64 %7, %8[%0*8]
+  %9 = usubt.i64 %5, %7, site 1
+  store.i64 %9, %8[%0*8]
+  ret
+}

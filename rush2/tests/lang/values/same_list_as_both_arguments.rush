@@ -1,0 +1,12 @@
+//! spec: 3.4 rule X: another use as a value beside a mut argument is copied first
+//! expect:
+//! | [1, 2, 10, 20]
+//! | [1, 2, 10, 20, 1, 2, 10, 20]
+fn append_all(mut xs: List<int>, ys: [int]) { for y in ys { xs.push(y * 10) } }
+fn main() {
+    mut xs = [1, 2]
+    append_all(mut xs, xs)
+    print(xs)
+    xs.extend(xs)
+    print(xs)
+}

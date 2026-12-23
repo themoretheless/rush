@@ -1,0 +1,27 @@
+//! spec: 2.4 Eq Ord Hash Show Copy need no bound
+//! expect:
+//! | Some(9)
+//! | Some("b")
+//! | Some((1, 'y'))
+//! | 1 is not 2
+//! | a is a
+//! | 2
+fn largest<T>(xs: [T]) -> T? {
+    mut best = xs.first()?
+    for x in xs { if best < x { best = x } }
+    best
+}
+fn describe<T>(a: T, b: T) -> str { f"{a} {if a == b { "is" } else { "is not" }} {b}" }
+fn counts<K>(xs: [K]) -> Map<K, int> {
+    mut m = Map<K, int>()
+    for x in xs { m.entry(x, 0) += 1 }
+    m
+}
+fn main() {
+    print(largest([3, 9, 4]))
+    print(largest(["b", "a"]))
+    print(largest([(1, 'x'), (1, 'y')]))
+    print(describe(1, 2))
+    print(describe("a", "a"))
+    print(counts(["x", "y", "x"])["x"])
+}

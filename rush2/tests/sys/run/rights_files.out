@@ -1,0 +1,135 @@
+data/a.txt: inside
+./data/a.txt: inside
+data//a.txt: inside
+data/sub/../a.txt: inside
+data/sub/in: inside
+data/self/self/a.txt: inside
+d/a.txt: inside
+one.txt: one
+link1: one
+link2: inside
+$ROOT/work/data/a.txt: inside
+-- not allowed
+"two.txt": Denied
+"other/s.txt": Denied
+"data/../other/s.txt": Denied
+"data/../two.txt": Denied
+"data/sub/out": Denied
+"data/etc/hosts": Denied
+"data/away/s.txt": Denied
+"data/loop": NotAFile
+"link3": Denied
+"/etc/hosts": Denied
+"../home/.ssh/id": Denied
+"~/.ssh/id": Denied
+"data": NotAFile
+"data/.hidden": Denied
+"data/.git/config": Denied
+"data/.GIT/CONFIG": Denied
+"DATA/A.TXT": READ inside
+
+"data/pipe": NotAFile
+"data/none": NotFound
+"other/none": Denied
+"": BadName
+"data/a.txt\0": BadName
+"data/a‮txt": NotFound
+305 bytes: BadName
+4000 bytes: Denied
+"/dev/stdin": Denied
+"/dev/fd/0": Denied
+-- writing
+append data/new.txt: ()
+data/new.txt: ()
+append data/sub/in: ()
+data/sub/in: ()
+append data/sub/out: Denied
+data/sub/out: Denied
+append data/hard: Denied
+data/hard: ()
+append data/etc/x: Denied
+data/etc/x: Denied
+append data/away/x: Denied
+data/away/x: Denied
+append other/x: Denied
+other/x: Denied
+append one.txt: Denied
+one.txt: Denied
+append data/../other/x: Denied
+data/../other/x: Denied
+append data/.git/hooks: Denied
+data/.git/hooks: Denied
+append data/.GIT/hooks: Denied
+data/.GIT/hooks: Denied
+append data/.zshrc: Denied
+data/.zshrc: Denied
+append data/pipe: NotAFile
+data/pipe: NotAFile
+append data/none/x: ()
+data/none/x: ()
+secret
+one
+two
+changeds.txt
+.
+..
+config
+conf
+
+-- changing names
+rename data/new.txt other/x: Denied
+copy data/new.txt other/x: Denied
+rename other/s.txt data/x: Denied
+copy other/s.txt data/x: Denied
+rename data/new.txt data/sub/new.txt: ()
+copy data/new.txt data/sub/new.txt: NotFound
+rename data/sub/new.txt data/.git/new: Denied
+copy data/sub/new.txt data/.git/new: Denied
+rename data/sub/out data/taken: ()
+copy data/sub/out data/taken: NotFound
+remove other/s.txt: Denied
+remove data/etc: ()
+remove data/etc/hosts: NotFound
+remove data/away/s.txt: Denied
+remove data: NotEmpty
+remove data/sub: NotEmpty
+remove data/hard: ()
+remove two.txt: Denied
+remove all: ()
+create_dir other/new: Denied
+create_dir data/m: ()
+create_dir data/m/n/o: ()
+create_dir data/etc/new: ()
+create_dir new: Denied
+secret
+two
+s.txt
+.
+..
+.git
+.hidden
+a.txt
+away
+etc
+loop
+m
+none
+pipe
+self
+taken
+
+-- looking
+["a.txt", "away", "etc", "loop", "m", "none", "pipe", "self", "taken"]
+["data/a.txt", "data/away", "data/loop", "data/none/x", "data/pipe", "data/taken"]
+data/a.txt true
+one.txt true
+data/etc true
+data/pipe true
+read_dir other: Denied
+read_dir .: Denied
+-- programs and variables
+ls: Denied
+/bin/ls: Denied
+/bin/../bin/sh: ran
+sh: ran
+Some("value")

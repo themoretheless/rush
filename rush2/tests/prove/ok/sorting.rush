@@ -1,0 +1,36 @@
+//! Sorts that only exchange elements: the result is in order
+
+prove fn insertion_sort(mut xs: [int])
+    ensures forall i in 0..xs.len(), j in i..xs.len(): xs[i] <= xs[j]
+{
+    for i in 0..xs.len() invariant forall a in 0..i, b in a..i: xs[a] <= xs[b] {
+        mut j = i
+        while j > 0 && xs[j - 1] > xs[j]
+            invariant forall a in 0..i + 1, b in a..i + 1: xs[a] <= xs[b] || b == j
+            invariant forall b in j..i + 1: xs[j] <= xs[b]
+        {
+            xs.swap(j - 1, j)
+            j -= 1
+        }
+    }
+}
+
+prove fn selection_sort(mut xs: [int])
+    ensures forall i in 0..xs.len(), j in i..xs.len(): xs[i] <= xs[j]
+{
+    for i in 0..xs.len()
+        invariant forall a in 0..i, b in a..xs.len(): xs[a] <= xs[b]
+    {
+        mut m = i
+        for j in i + 1..xs.len() invariant forall b in i..j: xs[m] <= xs[b] { if xs[j] < xs[m] { m = j } }
+        xs.swap(i, m)
+    }
+}
+
+fn bubble_sort(mut xs: [int]) {
+    for i in 0..xs.len() {
+        for j in 1..xs.len() - i {
+            if xs[j - 1] > xs[j] { xs.swap(j - 1, j) }
+        }
+    }
+}

@@ -1,0 +1,121 @@
+//! Standard input, and what is known about the terminal. `print` and `eprint` write; `term.lines()` and `term.prompt()` read.
+
+/// Bytes of standard input that were read and that nobody has asked for yet. The whole program shares them, so a question can follow
+/// after some lines
+struct Ahead { data: List<u8> = [], at: int = 0, over: int = 1 }         // over: 0 the end has come, below zero an error
+
+static AHEAD = Mutex(Ahead())
+
+const CHUNK = 1 << 16
+const LONGEST = GIB                      // a longer line comes in pieces
+
+/// What `term.lines()` gives.
+pub struct Lines { }
+
+impl Iter<str> for Lines {
+    fn next(mut self) -> str? { AHEAD.lock(|mut a| a.line()) }
+}
+
+/// The lines of standard input one after the other, without their ends (`\n` or `\r\n`). Bytes that are no UTF-8 become U+FFFD.
+///
+/// ```
+/// mut n = 0
+/// for line in term.lines() { n += line.len() }
+/// assert term.prompt() == None
+/// ```
+@alias("stdin_lines", "read_lines")
+pub fn lines() -> Lines { Lines() }
+
+/// Prints a question and reads one line. None: the input has ended.
+///
+/// ```
+/// let name = term.prompt("Name: ") ?? "nobody"
+/// assert name == "nobody"
+/// ```
+@alias("read_line", "input", "ask")
+pub fn prompt(question: str = "") -> String? {
+    sys.out_bytes(question.bytes())
+    AHEAD.lock(|mut a| a.line())
+}
+
+/// Everything that standard input still has, as text. Bytes that are no UTF-8 are an `Err(kind: Format)`.
+///
+/// ```
+/// assert term.read_all()? == ""
+/// ```
+@alias("read_to_string", "read_stdin")
+pub fn read_all() -> String ! Error {
+    let (data, over) = AHEAD.lock(|mut a| a.rest())
+    sys.done(over, "read standard input")?
+    if data.len() > LONGEST * 16 { return Err(sys.refuse(TooBig, "read standard input", help: "read it line by line with term.lines()")) }
+    match str.from_utf8(data) {
+        Ok(t) => Ok(t)
+        Err(e) => Err(sys.refuse(Format, "read standard input", why: e.text))
+    }
+}
+
+/// Columns of the terminal that the output goes to, None when there is none.
+///
+/// ```
+/// let width = term.width() ?? 80
+/// assert width > 0
+/// ```
+pub fn width() -> int? {
+    for fd in [1, 2] {
+        let size = sys.term_size(fd)
+        if size >= 65536 { return Some(size >> 16) }
+    }
+    None
+}
+
+/// Does the output go to a terminal, where a person looks at it?
+///
+/// ```
+/// if term.is_tty() { print("\x1b[1mbold\x1b[0m") } else { print("bold") }
+/// ```
+@alias("is_terminal", "isatty", "is_interactive")
+pub fn is_tty() -> bool { sys.fd_is_term(1) }
+
+impl Ahead {
+    /// Reads on. false: nothing comes any more
+    fn more(mut self) -> bool {
+        if self.over <= 0 { return false }
+        if self.at == self.data.len() { self.data.clear(); self.at = 0 }
+        if self.at >= CHUNK { self.data = self.data[self.at..]; self.at = 0 }
+        // A question that waits in the buffer of the output has to be seen, and a task that is asked to end must not sit here for ever
+        sys.out_flush()
+        if sys.fd_ready(0, sys.READY_READ, sys.FOREVER) == -89 { return false }
+        let n = sys.in_read(mut self.data, CHUNK)
+        if n <= 0 { self.over = n }
+        n > 0
+    }
+
+    fn line(mut self) -> String? {
+        mut seen = 0
+        loop {
+            let part = self.data[self.at..]
+            if let Some(i) = part[seen..].position(|c| c == '\n') {
+                let n = seen + i
+                self.at += n + 1
+                return Some(line_of(part[..n]))
+            }
+            seen = part.len()
+            if seen >= LONGEST || !self.more() {
+                if seen == 0 { return None }
+                let line = line_of(self.data[self.at..])
+                self.at = self.data.len()
+                return Some(line)
+            }
+        }
+    }
+
+    fn rest(mut self) -> (List<u8>, int) {
+        while self.data.len() - self.at <= LONGEST * 16 && self.more() { }
+        let all = List.from(self.data[self.at..])
+        self.data.clear()
+        self.at = 0
+        (all, self.over.min(0))
+    }
+}
+
+fn line_of(b: [u8]) -> String { str.from_utf8_lossy(if b.ends_with(b"\r") { b[..^1] } else { b }) }

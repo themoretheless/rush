@@ -1,0 +1,655 @@
+; a place with a tag and a part that only one variant has: the part is read first (`any`), the tag decides behind it
+; out: 1436004268
+; out: 4308012804
+; out: 1436004268
+; out: 1436004268
+; out: 1436004268
+; out: 1436004268
+; out: 1436004324
+; out: 1436004268
+; out: 1436004268
+; out: 2872008536
+; out: 1436004268
+; out: 4308012804
+; out: 1436004268
+; out: 1436004268
+; out: 1436004268
+; out: 1436004268
+; out: 1436004324
+; out: 1436004268
+; out: 1436004268
+; out: 2872008536
+; expect: 3616297230816517400
+func @make_wide(i64, i64) -> () noinline {
+b0:
+  %0 = param.i64 0
+  %1 = param.i64 1
+  jmp b1
+b1:
+  %2 = phi.i64 [b0 0] [b4 %9]
+  %3 = icmp.ge.i64 %2, %1
+  br %3, b5, b2
+b2:
+  %4 = srem.i64 %2, 3
+  store.i64 %4, %0[%2*16+0]
+  %5 = icmp.eq.i64 %4, 1
+  br %5, b3, b4
+b3:
+  %6 = mul.i64 %2, %2
+  %7 = mul.i64 %6, 1000003
+  %8 = sub.i64 %7, 5
+  store.i64 %8, %0[%2*16+8]
+  jmp b4
+b4:
+  %9 = add.i64 %2, 1
+  jmp b1
+b5:
+  ret
+}
+func @make_small(i64, i64) -> () noinline {
+b0:
+  %0 = param.i64 0
+  %1 = param.i64 1
+  jmp b1
+b1:
+  %2 = phi.i64 [b0 0] [b4 %9]
+  %3 = icmp.ge.i64 %2, %1
+  br %3, b5, b2
+b2:
+  %4 = srem.i64 %2, 3
+  store.u8 %4, %0[%2*8+0]
+  %5 = icmp.eq.i64 %4, 1
+  br %5, b3, b4
+b3:
+  %6 = mul.i64 %2, %2
+  %7 = mul.i64 %6, 1000003
+  %8 = sub.i64 %7, 5
+  store.i32 %8, %0[%2*8+4]
+  jmp b4
+b4:
+  %9 = add.i64 %2, 1
+  jmp b1
+b5:
+  ret
+}
+func @wide_by_branch(i64, i64) -> (i64) noinline {
+b0:
+  %0 = param.i64 0
+  %1 = param.i64 1
+  jmp b1
+b1:
+  %2 = phi.i64 [b0 0] [b4 %9]
+  %3 = phi.i64 [b0 0] [b4 %10]
+  %4 = icmp.ge.i64 %3, %1
+  br %4, b5, b2
+b2:
+  %5 = load.i64 %0[%3*16+8] any
+  %6 = load.i64 %0[%3*16+0]
+  %7 = icmp.eq.i64 %6, 1
+  br %7, b3, b4
+b3:
+  %8 = add.i64 %2, %5
+  jmp b4
+b4:
+  %9 = phi.i64 [b2 %2] [b3 %8]
+  %10 = add.i64 %3, 1
+  jmp b1
+b5:
+  ret %2
+}
+func @wide_by_other_branch(i64, i64) -> (i64) noinline {
+b0:
+  %0 = param.i64 0
+  %1 = param.i64 1
+  jmp b1
+b1:
+  %2 = phi.i64 [b0 0] [b5 %10]
+  %3 = phi.i64 [b0 0] [b5 %11]
+  %4 = icmp.ge.i64 %3, %1
+  br %4, b6, b2
+b2:
+  %5 = load.i64 %0[%3*16+8] any
+  %6 = load.i64 %0[%3*16+0]
+  %7 = mul.i64 %5, 3
+  %8 = icmp.ne.i64 %6, 1
+  br %8, b3, b4
+b3:
+  jmp b5
+b4:
+  %9 = add.i64 %2, %7
+  jmp b5
+b5:
+  %10 = phi.i64 [b3 %2] [b4 %9]
+  %11 = add.i64 %3, 1
+  jmp b1
+b6:
+  ret %2
+}
+func @wide_by_select(i64, i64) -> (i64) noinline {
+b0:
+  %0 = param.i64 0
+  %1 = param.i64 1
+  jmp b1
+b1:
+  %2 = phi.i64 [b0 0] [b2 %9]
+  %3 = phi.i64 [b0 0] [b2 %10]
+  %4 = icmp.ge.i64 %3, %1
+  br %4, b3, b2
+b2:
+  %5 = load.i64 %0[%3*16+8] any
+  %6 = load.i64 %0[%3*16+0]
+  %7 = icmp.eq.i64 %6, 1
+  %8 = select.i64 %7, %5, 0
+  %9 = add.i64 %2, %8
+  %10 = add.i64 %3, 1
+  jmp b1
+b3:
+  ret %2
+}
+func @wide_by_mask(i64, i64) -> (i64) noinline {
+b0:
+  %0 = param.i64 0
+  %1 = param.i64 1
+  jmp b1
+b1:
+  %2 = phi.i64 [b0 0] [b2 %11]
+  %3 = phi.i64 [b0 0] [b2 %12]
+  %4 = icmp.ge.i64 %3, %1
+  br %4, b3, b2
+b2:
+  %5 = load.i64 %0[%3*16+8] any
+  %6 = load.i64 %0[%3*16+0]
+  %7 = icmp.eq.i64 %6, 1
+  %8 = zext.i64 %7
+  %9 = neg.i64 %8
+  %10 = and.i64 %5, %9
+  %11 = add.i64 %2, %10
+  %12 = add.i64 %3, 1
+  jmp b1
+b3:
+  ret %2
+}
+func @wide_by_or(i64, i64) -> (i64) noinline {
+b0:
+  %0 = param.i64 0
+  %1 = param.i64 1
+  jmp b1
+b1:
+  %2 = phi.i64 [b0 0] [b2 %12]
+  %3 = phi.i64 [b0 0] [b2 %13]
+  %4 = icmp.ge.i64 %3, %1
+  br %4, b3, b2
+b2:
+  %5 = load.i64 %0[%3*16+8] any
+  %6 = load.i64 %0[%3*16+0]
+  %7 = icmp.ne.i64 %6, 1
+  %8 = zext.i64 %7
+  %9 = neg.i64 %8
+  %10 = or.i64 %5, %9
+  %11 = add.i64 %2, %10
+  %12 = add.i64 %11, %8
+  %13 = add.i64 %3, 1
+  jmp b1
+b3:
+  ret %2
+}
+func @wide_by_product(i64, i64) -> (i64) noinline {
+b0:
+  %0 = param.i64 0
+  %1 = param.i64 1
+  jmp b1
+b1:
+  %2 = phi.i64 [b0 0] [b2 %10]
+  %3 = phi.i64 [b0 0] [b2 %11]
+  %4 = icmp.ge.i64 %3, %1
+  br %4, b3, b2
+b2:
+  %5 = load.i64 %0[%3*16+8] any
+  %6 = load.i64 %0[%3*16+0]
+  %7 = icmp.eq.i64 %6, 1
+  %8 = zext.i64 %7
+  %9 = mul.i64 %5, %8
+  %10 = add.i64 %2, %9
+  %11 = add.i64 %3, 1
+  jmp b1
+b3:
+  ret %2
+}
+func @wide_by_checked(i64, i64) -> (i64) noinline {
+b0:
+  %0 = param.i64 0
+  %1 = param.i64 1
+  jmp b1
+b1:
+  %2 = phi.i64 [b0 0] [b2 %10]
+  %3 = phi.i64 [b0 0] [b2 %11]
+  %4 = icmp.ge.i64 %3, %1
+  br %4, b3, b2
+b2:
+  %5 = load.i64 %0[%3*16+8] any
+  %6 = load.i64 %0[%3*16+0]
+  %7 = icmp.eq.i64 %6, 1
+  %8 = add.i64 %5, 7
+  %9 = select.i64 %7, %8, 0
+  %10 = saddt.i64 %2, %9, site 1
+  %11 = add.i64 %3, 1
+  jmp b1
+b3:
+  ret %2
+}
+func @wide_by_shift(i64, i64) -> (i64) noinline {
+b0:
+  %0 = param.i64 0
+  %1 = param.i64 1
+  jmp b1
+b1:
+  %2 = phi.i64 [b0 0] [b2 %13]
+  %3 = phi.i64 [b0 0] [b2 %14]
+  %4 = icmp.ge.i64 %3, %1
+  br %4, b3, b2
+b2:
+  %5 = load.i64 %0[%3*16+8] any
+  %6 = load.i64 %0[%3*16+0]
+  %7 = shl.i64 %5, 9
+  %8 = icmp.eq.i64 %6, 1
+  %9 = zext.i64 %8
+  %10 = neg.i64 %9
+  %11 = and.i64 %7, %10
+  %12 = sar.i64 %11, 9
+  %13 = add.i64 %2, %12
+  %14 = add.i64 %3, 1
+  jmp b1
+b3:
+  ret %2
+}
+func @wide_by_xor(i64, i64) -> (i64) noinline {
+b0:
+  %0 = param.i64 0
+  %1 = param.i64 1
+  jmp b1
+b1:
+  %2 = phi.i64 [b0 0] [b2 %11]
+  %3 = phi.i64 [b0 0] [b2 %12]
+  %4 = icmp.ge.i64 %3, %1
+  br %4, b3, b2
+b2:
+  %5 = load.i64 %0[%3*16+8] any
+  %6 = load.i64 %0[%3*16+0]
+  %7 = icmp.eq.i64 %6, 1
+  %8 = xor.i64 %5, 21845
+  %9 = select.i64 %7, %8, 21845
+  %10 = xor.i64 %9, 21845
+  %11 = add.i64 %2, %10
+  %12 = add.i64 %3, 1
+  jmp b1
+b3:
+  ret %2
+}
+func @wide_by_float(i64, i64) -> (i64) noinline {
+b0:
+  %0 = param.i64 0
+  %1 = param.i64 1
+  jmp b1
+b1:
+  %2 = phi.i64 [b0 0] [b4 %13]
+  %3 = phi.i64 [b0 0] [b4 %14]
+  %4 = icmp.ge.i64 %3, %1
+  br %4, b5, b2
+b2:
+  %5 = load.i64 %0[%3*16+8] any
+  %6 = load.i64 %0[%3*16+0]
+  %7 = sitof.f64.i64 %5
+  %8 = icmp.eq.i64 %6, 1
+  br %8, b3, b4
+b3:
+  %9 = const.f64 0x4000000000000000
+  %10 = fmul.f64 %7, %9
+  %11 = ftosi.i64.f64 %10
+  %12 = add.i64 %2, %11
+  jmp b4
+b4:
+  %13 = phi.i64 [b2 %2] [b3 %12]
+  %14 = add.i64 %3, 1
+  jmp b1
+b5:
+  ret %2
+}
+func @small_by_branch(i64, i64) -> (i64) noinline {
+b0:
+  %0 = param.i64 0
+  %1 = param.i64 1
+  jmp b1
+b1:
+  %2 = phi.i64 [b0 0] [b4 %10]
+  %3 = phi.i64 [b0 0] [b4 %11]
+  %4 = icmp.ge.i64 %3, %1
+  br %4, b5, b2
+b2:
+  %5 = load.i32.i32 %0[%3*8+4] any
+  %6 = load.u8 %0[%3*8+0]
+  %7 = sext.i64 %5
+  %8 = icmp.eq.i64 %6, 1
+  br %8, b3, b4
+b3:
+  %9 = add.i64 %2, %7
+  jmp b4
+b4:
+  %10 = phi.i64 [b2 %2] [b3 %9]
+  %11 = add.i64 %3, 1
+  jmp b1
+b5:
+  ret %2
+}
+func @small_by_other_branch(i64, i64) -> (i64) noinline {
+b0:
+  %0 = param.i64 0
+  %1 = param.i64 1
+  jmp b1
+b1:
+  %2 = phi.i64 [b0 0] [b5 %11]
+  %3 = phi.i64 [b0 0] [b5 %12]
+  %4 = icmp.ge.i64 %3, %1
+  br %4, b6, b2
+b2:
+  %5 = load.i32.i32 %0[%3*8+4] any
+  %6 = load.u8 %0[%3*8+0]
+  %7 = sext.i64 %5
+  %8 = mul.i64 %7, 3
+  %9 = icmp.ne.i64 %6, 1
+  br %9, b3, b4
+b3:
+  jmp b5
+b4:
+  %10 = add.i64 %2, %8
+  jmp b5
+b5:
+  %11 = phi.i64 [b3 %2] [b4 %10]
+  %12 = add.i64 %3, 1
+  jmp b1
+b6:
+  ret %2
+}
+func @small_by_select(i64, i64) -> (i64) noinline {
+b0:
+  %0 = param.i64 0
+  %1 = param.i64 1
+  jmp b1
+b1:
+  %2 = phi.i64 [b0 0] [b2 %10]
+  %3 = phi.i64 [b0 0] [b2 %11]
+  %4 = icmp.ge.i64 %3, %1
+  br %4, b3, b2
+b2:
+  %5 = load.i32.i32 %0[%3*8+4] any
+  %6 = load.u8 %0[%3*8+0]
+  %7 = sext.i64 %5
+  %8 = icmp.eq.i64 %6, 1
+  %9 = select.i64 %8, %7, 0
+  %10 = add.i64 %2, %9
+  %11 = add.i64 %3, 1
+  jmp b1
+b3:
+  ret %2
+}
+func @small_by_mask(i64, i64) -> (i64) noinline {
+b0:
+  %0 = param.i64 0
+  %1 = param.i64 1
+  jmp b1
+b1:
+  %2 = phi.i64 [b0 0] [b2 %12]
+  %3 = phi.i64 [b0 0] [b2 %13]
+  %4 = icmp.ge.i64 %3, %1
+  br %4, b3, b2
+b2:
+  %5 = load.i32.i32 %0[%3*8+4] any
+  %6 = load.u8 %0[%3*8+0]
+  %7 = sext.i64 %5
+  %8 = icmp.eq.i64 %6, 1
+  %9 = zext.i64 %8
+  %10 = neg.i64 %9
+  %11 = and.i64 %7, %10
+  %12 = add.i64 %2, %11
+  %13 = add.i64 %3, 1
+  jmp b1
+b3:
+  ret %2
+}
+func @small_by_or(i64, i64) -> (i64) noinline {
+b0:
+  %0 = param.i64 0
+  %1 = param.i64 1
+  jmp b1
+b1:
+  %2 = phi.i64 [b0 0] [b2 %13]
+  %3 = phi.i64 [b0 0] [b2 %14]
+  %4 = icmp.ge.i64 %3, %1
+  br %4, b3, b2
+b2:
+  %5 = load.i32.i32 %0[%3*8+4] any
+  %6 = load.u8 %0[%3*8+0]
+  %7 = sext.i64 %5
+  %8 = icmp.ne.i64 %6, 1
+  %9 = zext.i64 %8
+  %10 = neg.i64 %9
+  %11 = or.i64 %7, %10
+  %12 = add.i64 %2, %11
+  %13 = add.i64 %12, %9
+  %14 = add.i64 %3, 1
+  jmp b1
+b3:
+  ret %2
+}
+func @small_by_product(i64, i64) -> (i64) noinline {
+b0:
+  %0 = param.i64 0
+  %1 = param.i64 1
+  jmp b1
+b1:
+  %2 = phi.i64 [b0 0] [b2 %11]
+  %3 = phi.i64 [b0 0] [b2 %12]
+  %4 = icmp.ge.i64 %3, %1
+  br %4, b3, b2
+b2:
+  %5 = load.i32.i32 %0[%3*8+4] any
+  %6 = load.u8 %0[%3*8+0]
+  %7 = sext.i64 %5
+  %8 = icmp.eq.i64 %6, 1
+  %9 = zext.i64 %8
+  %10 = mul.i64 %7, %9
+  %11 = add.i64 %2, %10
+  %12 = add.i64 %3, 1
+  jmp b1
+b3:
+  ret %2
+}
+func @small_by_checked(i64, i64) -> (i64) noinline {
+b0:
+  %0 = param.i64 0
+  %1 = param.i64 1
+  jmp b1
+b1:
+  %2 = phi.i64 [b0 0] [b2 %11]
+  %3 = phi.i64 [b0 0] [b2 %12]
+  %4 = icmp.ge.i64 %3, %1
+  br %4, b3, b2
+b2:
+  %5 = load.i32.i32 %0[%3*8+4] any
+  %6 = load.u8 %0[%3*8+0]
+  %7 = sext.i64 %5
+  %8 = icmp.eq.i64 %6, 1
+  %9 = add.i64 %7, 7
+  %10 = select.i64 %8, %9, 0
+  %11 = saddt.i64 %2, %10, site 2
+  %12 = add.i64 %3, 1
+  jmp b1
+b3:
+  ret %2
+}
+func @small_by_shift(i64, i64) -> (i64) noinline {
+b0:
+  %0 = param.i64 0
+  %1 = param.i64 1
+  jmp b1
+b1:
+  %2 = phi.i64 [b0 0] [b2 %14]
+  %3 = phi.i64 [b0 0] [b2 %15]
+  %4 = icmp.ge.i64 %3, %1
+  br %4, b3, b2
+b2:
+  %5 = load.i32.i32 %0[%3*8+4] any
+  %6 = load.u8 %0[%3*8+0]
+  %7 = sext.i64 %5
+  %8 = shl.i64 %7, 9
+  %9 = icmp.eq.i64 %6, 1
+  %10 = zext.i64 %9
+  %11 = neg.i64 %10
+  %12 = and.i64 %8, %11
+  %13 = sar.i64 %12, 9
+  %14 = add.i64 %2, %13
+  %15 = add.i64 %3, 1
+  jmp b1
+b3:
+  ret %2
+}
+func @small_by_xor(i64, i64) -> (i64) noinline {
+b0:
+  %0 = param.i64 0
+  %1 = param.i64 1
+  jmp b1
+b1:
+  %2 = phi.i64 [b0 0] [b2 %12]
+  %3 = phi.i64 [b0 0] [b2 %13]
+  %4 = icmp.ge.i64 %3, %1
+  br %4, b3, b2
+b2:
+  %5 = load.i32.i32 %0[%3*8+4] any
+  %6 = load.u8 %0[%3*8+0]
+  %7 = sext.i64 %5
+  %8 = icmp.eq.i64 %6, 1
+  %9 = xor.i64 %7, 21845
+  %10 = select.i64 %8, %9, 21845
+  %11 = xor.i64 %10, 21845
+  %12 = add.i64 %2, %11
+  %13 = add.i64 %3, 1
+  jmp b1
+b3:
+  ret %2
+}
+func @small_by_float(i64, i64) -> (i64) noinline {
+b0:
+  %0 = param.i64 0
+  %1 = param.i64 1
+  jmp b1
+b1:
+  %2 = phi.i64 [b0 0] [b4 %14]
+  %3 = phi.i64 [b0 0] [b4 %15]
+  %4 = icmp.ge.i64 %3, %1
+  br %4, b5, b2
+b2:
+  %5 = load.i32.i32 %0[%3*8+4] any
+  %6 = load.u8 %0[%3*8+0]
+  %7 = sext.i64 %5
+  %8 = sitof.f64.i64 %7
+  %9 = icmp.eq.i64 %6, 1
+  br %9, b3, b4
+b3:
+  %10 = const.f64 0x4000000000000000
+  %11 = fmul.f64 %8, %10
+  %12 = ftosi.i64.f64 %11
+  %13 = add.i64 %2, %12
+  jmp b4
+b4:
+  %14 = phi.i64 [b2 %2] [b3 %13]
+  %15 = add.i64 %3, 1
+  jmp b1
+b5:
+  ret %2
+}
+func @main() -> (i64) {
+b0:
+  %0 = callx.i64 @rt_test_alloc(368)
+  %1 = callx.i64 @rt_test_alloc(184)
+  call @make_wide(%0, 23)
+  call @make_small(%1, 23)
+  %2 = call.i64 @wide_by_branch(%0, 23)
+  callx @rt_test_print(%2)
+  %3 = add.i64 0, %2
+  %4 = call.i64 @wide_by_other_branch(%0, 23)
+  callx @rt_test_print(%4)
+  %5 = mul.i64 %3, 3
+  %6 = add.i64 %5, %4
+  %7 = call.i64 @wide_by_select(%0, 23)
+  callx @rt_test_print(%7)
+  %8 = mul.i64 %6, 3
+  %9 = add.i64 %8, %7
+  %10 = call.i64 @wide_by_mask(%0, 23)
+  callx @rt_test_print(%10)
+  %11 = mul.i64 %9, 3
+  %12 = add.i64 %11, %10
+  %13 = call.i64 @wide_by_or(%0, 23)
+  callx @rt_test_print(%13)
+  %14 = mul.i64 %12, 3
+  %15 = add.i64 %14, %13
+  %16 = call.i64 @wide_by_product(%0, 23)
+  callx @rt_test_print(%16)
+  %17 = mul.i64 %15, 3
+  %18 = add.i64 %17, %16
+  %19 = call.i64 @wide_by_checked(%0, 23)
+  callx @rt_test_print(%19)
+  %20 = mul.i64 %18, 3
+  %21 = add.i64 %20, %19
+  %22 = call.i64 @wide_by_shift(%0, 23)
+  callx @rt_test_print(%22)
+  %23 = mul.i64 %21, 3
+  %24 = add.i64 %23, %22
+  %25 = call.i64 @wide_by_xor(%0, 23)
+  callx @rt_test_print(%25)
+  %26 = mul.i64 %24, 3
+  %27 = add.i64 %26, %25
+  %28 = call.i64 @wide_by_float(%0, 23)
+  callx @rt_test_print(%28)
+  %29 = mul.i64 %27, 3
+  %30 = add.i64 %29, %28
+  %31 = call.i64 @small_by_branch(%1, 23)
+  callx @rt_test_print(%31)
+  %32 = mul.i64 %30, 3
+  %33 = add.i64 %32, %31
+  %34 = call.i64 @small_by_other_branch(%1, 23)
+  callx @rt_test_print(%34)
+  %35 = mul.i64 %33, 3
+  %36 = add.i64 %35, %34
+  %37 = call.i64 @small_by_select(%1, 23)
+  callx @rt_test_print(%37)
+  %38 = mul.i64 %36, 3
+  %39 = add.i64 %38, %37
+  %40 = call.i64 @small_by_mask(%1, 23)
+  callx @rt_test_print(%40)
+  %41 = mul.i64 %39, 3
+  %42 = add.i64 %41, %40
+  %43 = call.i64 @small_by_or(%1, 23)
+  callx @rt_test_print(%43)
+  %44 = mul.i64 %42, 3
+  %45 = add.i64 %44, %43
+  %46 = call.i64 @small_by_product(%1, 23)
+  callx @rt_test_print(%46)
+  %47 = mul.i64 %45, 3
+  %48 = add.i64 %47, %46
+  %49 = call.i64 @small_by_checked(%1, 23)
+  callx @rt_test_print(%49)
+  %50 = mul.i64 %48, 3
+  %51 = add.i64 %50, %49
+  %52 = call.i64 @small_by_shift(%1, 23)
+  callx @rt_test_print(%52)
+  %53 = mul.i64 %51, 3
+  %54 = add.i64 %53, %52
+  %55 = call.i64 @small_by_xor(%1, 23)
+  callx @rt_test_print(%55)
+  %56 = mul.i64 %54, 3
+  %57 = add.i64 %56, %55
+  %58 = call.i64 @small_by_float(%1, 23)
+  callx @rt_test_print(%58)
+  %59 = mul.i64 %57, 3
+  %60 = add.i64 %59, %58
+  ret %60
+}

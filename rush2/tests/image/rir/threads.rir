@@ -1,0 +1,38 @@
+; status 77
+; threads of the pool run code of the image: a sum in pieces, each adds its part atomically
+data @total align 128 rw zero 8
+
+func @piece(i64, i64, i64) -> () {
+b0:
+  %0 = param.i64 0
+  %1 = param.i64 1
+  %2 = param.i64 2
+  jmp b1
+b1:
+  %3 = phi.i64 [b0 %1] [b1 %6]
+  %4 = phi.i64 [b0 0] [b1 %5]
+  %5 = add.i64 %4, %3
+  %6 = add.i64 %3, 1
+  %7 = icmp.lt.i64 %6, %2
+  br %7, b1, b2
+b2:
+  %8 = aadd.i64 %0, %5
+  ret
+}
+
+func @main() -> (i64) {
+b0:
+  %0 = addr.i64 @total
+  %1 = addr.i64 @piece
+  jmp b1
+b1:
+  %2 = phi.i64 [b0 0] [b1 %3]
+  callx @rt_par(%1, %0, 1000000, 1000)
+  %3 = add.i64 %2, 1
+  %4 = icmp.lt.i64 %3, 20
+  br %4, b1, b2
+b2:
+  %5 = aload.i64 %0
+  callx @rt_test_print(%5)
+  ret 77
+}

@@ -1,0 +1,27 @@
+// Reductions over one index have the bits of the loop, also around the borders of blocks and inside of a definition
+fn by_loop(xs: [f64], ys: [f64]) -> u64 { mut s = 0.0; for i in 0..xs.len() { s += xs[i] * ys[i] }; u64.from_bits(s) }
+fn total(xs: [f64]) -> u64 { mut s = 0.0; for x in xs { s += x }; u64.from_bits(s) }
+fn factor(xs: [f64]) -> u64 { mut p = 1.0; for x in xs { p *= 1.0 + x / 1048576.0 }; u64.from_bits(p) }
+fn main() {
+    mut xs = List<f64>()
+    mut ys = List<f64>()
+    mut state = 7
+    for i in 0..40000 {
+        state = (state * 1103515245 + 12345) % 2147483648
+        xs.push(f64(state % 200001 - 100000) / 1000.0)
+        ys.push(f64(state % 5131 - 2560) / 7.0)
+    }
+    mut good = 0
+    for n in [0, 1, 15, 16, 17, 47, 48, 16383, 16384, 16385, 16400, 32768, 32769, 40000] {
+        let (a, b) = (xs[..n], ys[..n])
+        if u64.from_bits(sum[i](a[i] * b[i])) == by_loop(a, b) { good += 1 }
+        if u64.from_bits(sum[i](a[i])) == total(a) { good += 1 }
+        if u64.from_bits(product[i](1.0 + a[i] / 1048576.0)) == factor(a) { good += 1 }
+        if n == 0 || u64.from_bits(mean[i](a[i]) * f64(n)) == u64.from_bits(a.sum() / f64(n) * f64(n)) { good += 1 }
+    }
+    print(good)
+    let m[i in 0..3, j in 0..20000] = xs[i * 7 + j]
+    let v[j in 0..20000] = ys[j]
+    let y[i] = sum[j](m[i, j] * v[j])
+    for i in 0..3 { print(u64.from_bits(y[i]) == by_loop(m[i].flatten(), v.flatten())) }
+}

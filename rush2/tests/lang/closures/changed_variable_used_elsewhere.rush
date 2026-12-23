@@ -1,0 +1,10 @@
+//! spec: 2.4, 3.4 rule X: while a closure is alive a variable that it changes is changed only through it
+//! error: E0401 at 7:5
+fn main() {
+    mut n = 0
+    let add = |x: int| n += x
+    add(1)
+    n = 5
+    add(2)
+    print(n)
+}

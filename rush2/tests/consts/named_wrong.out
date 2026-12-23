@@ -1,0 +1,42 @@
+status 1
+error[E0311]: `int` is no function that is given by its name and takes only values, which `show` needs
+  --> named_wrong.rush:4:17 in a
+4 | fn a() -> int { show(3) }
+                    ^
+  3:42 it is needed here
+error[E0311]: `fn(int) -> int` is no function that is given by its name and takes only values, which `show` needs
+  --> named_wrong.rush:5:17 in b
+5 | fn b() -> int { show(|x: int| x + 1) }
+                    ^
+  3:42 it is needed here
+error[E0311]: `fn grow` is no function that is given by its name and takes only values, which `show` needs
+  --> named_wrong.rush:6:17 in c
+6 | fn c() -> int { show(grow) }
+                    ^
+  3:42 it is needed here
+error[E0210]: `grow` changes a parameter of its caller, so no structure can hold its arguments
+  --> named_wrong.rush:7:14 in d
+7 | fn d(x: Args<grow>) -> int { 1 }
+                 ^^^^
+  2:4 it is declared here
+error[E0210]: `Args` is made of the parameters of a function, this is `int`
+  --> named_wrong.rush:8:14 in e
+8 | fn e(x: Args<int>) -> int { 1 }
+                 ^^^
+  write the name of a function, or the type parameter that stands for one
+error[E0206]: `Args<scale>` has no part `y`
+  --> named_wrong.rush:9:37 in g
+9 | fn g() -> int { scale(..Args<scale>(y: 3)) }
+                                        ^
+  1:1 struct Args<scale> { x: int, by: int = 10 }
+  try F1: fn g() -> int { scale(..Args<scale>(x: 3)) }
+  try F2: fn g() -> int { scale(..Args<scale>(by: 3)) }
+error[E0311]: `fn(int, int) -> int` is no function that is given by its name and takes only values, which `show` needs
+  --> named_wrong.rush:10:32 in h
+10 | fn h() -> int { let f = scale; show(f) }
+                                    ^
+  3:42 it is needed here
+error[E0219]: a function cannot take its own arguments as a parameter
+  --> named_wrong.rush:11:14 in i
+11 | fn i(x: Args<i>) -> int { 1 }
+                  ^

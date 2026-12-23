@@ -1,0 +1,65 @@
+; an entry that moves is the newest of its new region; one that is closed moves too; the old region closes what it still has
+; needs: region
+; out: 4
+; out: -1
+; out: -100
+; out: -1
+; out: -3
+; out: -200
+; out: -5
+; out: 20
+; out: -300
+; out: 2
+; out: 21
+; expect: 40
+func @closes(i64) -> (i64) noinline {
+b0:
+  %0 = param.i64 0
+  callx @rt_test_print(%0)
+  %1 = mul.i64 %0, 10
+  ret %1
+}
+func @quiet(i64) -> () noinline {
+b0:
+  %0 = param.i64 0
+  %1 = sub.i64 0, %0
+  callx @rt_test_print(%1)
+  ret
+}
+func @main() -> (i64) {
+b0:
+  %0 = slot.i64 48 align 16
+  mfill %0, 0, 48
+  %1 = slot.i64 48 align 16
+  mfill %1, 0, 48
+  %2 = addr.i64 @quiet
+  %3 = callx.i64 @rt_region_close(%0, %2, 1)
+  %4 = addr.i64 @closes
+  %5 = callx.i64 @rt_region_close(%0, %4, 2)
+  %6 = addr.i64 @quiet
+  %7 = callx.i64 @rt_region_close(%0, %6, 3)
+  %8 = addr.i64 @closes
+  %9 = callx.i64 @rt_region_close(%0, %8, 4)
+  %10 = addr.i64 @quiet
+  %11 = callx.i64 @rt_region_close(%0, %10, 5)
+  %12 = addr.i64 @closes
+  %13 = callx.i64 @rt_region_close(%1, %12, 20)
+  %14 = addr.i64 @closes
+  %15 = callx.i64 @rt_region_close(%1, %14, 21)
+  callx @rt_entry_move(%5, %1)
+  callx @rt_entry_move(%11, %1)
+  callx @rt_entry_move(%3, %0)
+  %16 = callx.i64 @rt_entry_close(%9)
+  callx @rt_entry_move(%9, %1)
+  %17 = load.i64 %9[0]
+  callx @rt_test_print(%17)
+  callx @rt_test_print(-100)
+  callx @rt_region_free(%0)
+  callx @rt_test_print(-200)
+  callx @rt_entry_end(%11)
+  callx @rt_entry_end(%13)
+  callx @rt_test_print(-300)
+  callx @rt_region_reset(%1)
+  callx @rt_region_free(%1)
+  ret %16
+}

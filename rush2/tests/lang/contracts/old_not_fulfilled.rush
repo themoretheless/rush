@@ -1,0 +1,17 @@
+//! spec: 4.2 old(e) is the value of e at the entry
+//! expect:
+//! | [5]
+//! trap: contract at 6?
+fn put(mut xs: List<int>, x: int)
+    ensures xs.len() == old(xs.len()) + 1
+{
+    if x != 0 { xs.push(x) }
+}
+fn main() {
+    mut xs: List<int> = []
+    put(mut xs, 5)
+    print(xs)
+    let zero = int.parse("0") ?? 1
+    put(mut xs, zero)
+    print(xs)
+}

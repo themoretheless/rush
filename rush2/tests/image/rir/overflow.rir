@@ -1,0 +1,16 @@
+; status 101
+; a check in a function without a frame of its own
+func @grow(i64) -> (i64) noinline {
+b0:
+  %0 = param.i64 0
+  %1 = saddt.i64 %0, 9223372036854775800, site 3
+  ret %1
+}
+
+func @main() -> (i64) {
+b0:
+  %0 = call.i64 @grow(7)
+  callx @rt_test_print(%0)
+  %1 = call.i64 @grow(8)
+  ret %1
+}

@@ -1,0 +1,14 @@
+//! spec: 5.3 [2] select takes the arm whose channel has a value
+//! expect:
+//! | Some("x")
+//! open: stage 2
+fn main() {
+    let a = Channel<int>(1)
+    let b = Channel<str>(1)
+    b.send("x")
+    select {
+        x = a.recv() => print(x)
+        y = b.recv() => print(y)
+        timeout(Duration.from_secs(5)) => print("late")
+    }
+}

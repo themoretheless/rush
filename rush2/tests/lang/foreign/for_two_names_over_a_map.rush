@@ -1,0 +1,13 @@
+//! spec: 1.4 for a, b in e takes the pairs apart when e is a map or ends with .items()
+//! expect:
+//! | a=1
+//! | b=2
+//! | a:1
+//! | b:2
+//! fixed: 11:     for (k, v) in d { print(f"{k}={v}") }
+//! fixed: 12:     for (k, v) in d { print(f"{k}:{v}") }
+fn main() {
+    let d = {"a": 1, "b": 2}
+    for k, v in d.items() { print(f"{k}={v}") }
+    for k, v in d { print(f"{k}:{v}") }
+}

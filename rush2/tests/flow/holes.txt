@@ -1,0 +1,244 @@
+# 1a an append in a callee gives the buffer back
+fn add(mut xs: List<String>) {
+    while ? {
+        xs.push("abc") // grow R0, new R0
+    }
+}
+fn main() {
+    mut xs: List<String> = ["ab", "ab"] // new F0 x3
+    let v: [String] = xs[..] // copy F0
+    add(mut xs)
+    print(v)
+}
+
+# 1b an append to an element changes a list that somebody sees
+fn main() {
+    mut xs: List<String> = ["ab", "ab"] // new F0 x3
+    let v: [String] = xs[..] // copy F0
+    xs[?] += "abcd" // grow F0
+    print(v)
+}
+
+# 2 a second name is stored: two owners
+fn main() {
+    mut xs: List<String> = ["ab"] // new F0 x2
+    mut ys: List<String> = []
+    let e: String = xs[0]
+    ys.push(e) // grow F0, copy F0
+    ys[0] += "abcd" // grow F0
+    ys.clear()
+    print(xs[0])
+}
+
+# 3 the owner moves away under a view
+struct N { s: String, n: int }
+fn main() {
+    mut words: List<str> = []
+    while ? {
+        let s: String = "abcd" // new F0
+        words.push(s[..]) // grow F0
+        mut n: N = N { s: s, n: 0 }
+        n.s += "ab" // append F0
+    }
+    print(words)
+}
+
+# 4a a value with a view of itself is returned
+struct Doc { t: String, s: str }
+fn load() -> Doc {
+    mut d: Doc = Doc { t: "abcd", s: "a" } // new D
+    d.s = d.t[..] // copy D
+    return d
+}
+fn main() {
+    let r: Doc = load()
+    mut d: Doc = r
+    d.t = "a" // new F0
+    d.t += "abcd" // grow F0
+    print(d.s)
+}
+
+# 4b an interner
+struct Names { xs: List<String>, ws: List<str> }
+fn add(mut b: Names, name: str) {
+    b.xs.push(fmt(name)) // grow R0, new R0
+    b.ws.push(b.xs[?][..]) // grow R0, copy R0
+}
+fn main() {
+    mut b: Names = Names { xs: [], ws: [] }
+    let n: str = "abcd"
+    add(mut b, n)
+    b.xs[0] = "ab" // new F0
+    print(b.ws)
+}
+
+# 5 stored in a parameter, then the source changes
+fn collect(mut out: List<str>) {
+    mut line: String = "abcd" // new R0
+    out.push(line[..]) // grow R0
+    line = "ab" // new R0
+    line += "abc" // grow R0, give
+}
+fn main() {
+    mut out: List<str> = []
+    collect(mut out)
+    print(out)
+}
+
+# 6 kept from a changeable parameter
+fn f(mut a: String, mut out: List<str>) {
+    out.push(a[..]) // grow R1, copy R1
+}
+fn main() {
+    mut a: String = "abcd" // new F0
+    mut out: List<str> = []
+    f(mut a, mut out)
+    a += "abcd" // grow F0
+    a += "abcd" // grow F0
+    print(out)
+}
+
+# 7 a view goes from one round to the next
+fn main() {
+    mut buf: String = "abcd" // new F0
+    mut prev: str = "a"
+    while ? {
+        buf += "abc" // append F0
+        print(prev)
+        prev = buf[..]
+    }
+}
+
+# 8 new memory in a parameter
+fn add(mut names: List<str>) {
+    let n: int = 3
+    names.push(fmt(n)) // grow R0, new R0
+}
+fn main() {
+    mut best: str = "a"
+    while ? {
+        mut names: List<str> = []
+        add(mut names)
+        best = names[0] // give
+    }
+    print(best)
+}
+
+# 9 an argument is dead before the callee writes
+fn show(v: str, mut s: String) {
+    s += "abcd" // grow R1
+    s += "abcd" // grow R1
+    print(v)
+}
+fn main() {
+    mut s: String = "abcd" // new F0
+    show(s[..], mut s) // copy F0
+}
+
+# 10 an assignment is a change
+fn main() {
+    mut xs: List<String> = ["ab", "ab"] // new F0 x3
+    let v: [String] = xs[..] // copy F0
+    xs[0] = "abcd" // new F0
+    print(v)
+}
+
+# 11 kept by two parameters
+fn both(s: str, mut a: List<str>, mut b: List<str>) {
+    a.push(s) // grow R1
+    b.push(s) // grow R2
+}
+fn g(mut x: List<str>, mut y: List<str>) {
+    let n: int = 3
+    let t: str = fmt(n) // new R1
+    both(t, mut x, mut y)
+}
+fn main() {
+    mut x: List<str> = []
+    while ? {
+        mut y: List<str> = []
+        g(mut x, mut y)
+        print(y) // give
+    }
+    print(x)
+}
+
+# 12 an argument is taken while another argument sees it
+fn tag(head: str, line: String) -> String {
+    mut r: String = line
+    r += "abcd" // grow D
+    r += "abcd" // grow D
+    print(head)
+    return r
+}
+fn main() {
+    let s: String = "abcd" // new F0
+    let t: String = tag(s[..], s) // copy F0
+    print(t)
+}
+
+# 13 a store through a second name is no use of the name
+fn main() {
+    mut v: List<List<String>> = []
+    mut a: List<String> = ["ab"] // new F0 x2
+    v.push(a) // grow F0, copy F0
+    let p = mut v[0][0]
+    v.clear() // error 2
+    v.push(a) // grow F0, error 2 x2
+    p = "abcd" // new F0
+    print(v)
+}
+
+# 14 moved while the same statement still reads a second name of it
+struct Doc { t: String, s: str }
+fn main() {
+    mut d: Doc = Doc { t: "abcd", s: "a" } // new F0
+    let a: String = d.t
+    d = Doc { t: d.t, s: a[..] }
+    print(d)
+}
+
+# 15 new memory that a closed function stores
+closed fn fill(mut names: List<str>) {
+    let n: int = 3
+    names.push(fmt(n)) // grow R0, new R0
+}
+fn main() {
+    mut best: str = "a"
+    while ? {
+        mut names: List<str> = []
+        fill(mut names)
+        best = names[0] // give
+    }
+    print(best)
+}
+
+# 16 a part is moved out, then its owner ends
+struct Doc { t: String, s: str }
+fn main() {
+    mut out: List<String> = []
+    while ? {
+        mut d: Doc = Doc { t: "abcd", s: "a" } // new F0
+        out.push(d.t) // grow F0, clear, give
+    }
+    print(out)
+}
+
+# 17 a closed function calls one that keeps what a mut argument sees
+struct Doc { t: String, s: str }
+fn note(mut log: List<str>, mut d: Doc) {
+    log.push(d.s) // grow R0
+}
+closed fn put(mut log: List<str>, mut d: Doc) {
+    note(mut log, mut d)
+}
+fn main() {
+    mut log: List<str> = []
+    while ? {
+        let n: int = 3
+        mut d: Doc = Doc { t: "a", s: fmt(n) } // new F1 x2
+        put(mut log, mut d)
+    }
+    print(log)
+}
+

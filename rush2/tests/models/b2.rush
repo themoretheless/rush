@@ -1,0 +1,79 @@
+struct Node<K, V> {
+    key: K,
+    value: V,
+    prev: int?,
+    next: int?,
+}
+
+struct Lru<K, V> {
+    capacity: int,
+    index: Map<K, int>,
+    nodes: List<Node<K, V>>,
+    head: int?,
+    tail: int?,
+}
+
+impl<K, V> Lru<K, V> {
+    fn new(capacity: int) -> Lru<K, V>
+        requires capacity > 0
+    {
+        Lru(capacity: capacity, index: Map<K, int>(), nodes: List<Node<K, V>>(), head: None, tail: None)
+    }
+
+    fn unlink(mut self, i: int) {
+        let prev = self.nodes[i].prev
+        let next = self.nodes[i].next
+        if let Some(p) = prev { self.nodes[p].next = next } else { self.head = next }
+        if let Some(n) = next { self.nodes[n].prev = prev } else { self.tail = prev }
+    }
+
+    fn push_front(mut self, i: int) {
+        self.nodes[i].prev = None
+        self.nodes[i].next = self.head
+        if let Some(h) = self.head { self.nodes[h].prev = Some(i) }
+        self.head = Some(i)
+        if self.tail == None { self.tail = Some(i) }
+    }
+
+    fn touch(mut self, i: int) {
+        self.unlink(i)
+        self.push_front(i)
+    }
+
+    fn get(mut self, key: K) -> V? {
+        let Some(i) = self.index.get(key) else { return None }
+        self.touch(i)
+        Some(self.nodes[i].value)
+    }
+
+    fn put(mut self, key: K, value: V) {
+        if let Some(i) = self.index.get(key) {
+            self.nodes[i].value = value
+            self.touch(i)
+            return
+        }
+        let node = Node(key: key, value: value, prev: None, next: None)
+        mut slot = self.nodes.len()
+        if slot < self.capacity {
+            self.nodes.push(node)
+        } else {
+            slot = self.tail ?? panic("full cache has no tail")
+            self.unlink(slot)
+            self.index.remove(self.nodes[slot].key)
+            self.nodes[slot] = node
+        }
+        self.index[key] = slot
+        self.push_front(slot)
+    }
+}
+
+fn main() {
+    mut cache = Lru<str, int>.new(2)
+    cache.put("a", 1)
+    cache.put("b", 2)
+    assert cache.get("a") == Some(1)
+    cache.put("c", 3)
+    assert cache.get("b") == None
+    cache.put("a", 10)
+    print(f"a={cache.get("a") ?? -1} c={cache.get("c") ?? -1}")
+}

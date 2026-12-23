@@ -1,0 +1,100 @@
+//! QOI (qoiformat.org): pictures without loss, a simple format that is quick to write and read
+
+// A pixel is one of: the same as the last one (up to 62 times), one of 64 seen before, a small difference to the last one, or its numbers
+const INDEX = 0x00
+const DIFF = 0x40
+const LUMA = 0x80
+const RUN = 0xc0
+const RGB = 0xfe
+const RGBA = 0xff
+
+/// The place of a colour among the 64 that were seen
+@inline fn slot(p: Rgba8) -> int noalloc { (p.r * 3 + p.g * 5 + p.b * 7 + p.a * 11) & 63 }
+
+/// The picture in a QOI file; more than `max` bytes of pixels are `TooBig`:
+/// ```qoi.decode(qoi.encode(Image.new(3, 2, Rgba8(1, 2, 3))))?[1, 2] == Rgba8(1, 2, 3)```
+@alias("read") pub fn decode(data: [u8], max: int = 256 * MIB) -> Image<Rgba8> ! Error notrap {
+    attempt { read(data, max)? }
+}
+
+fn read(data: [u8], max: int) -> Image<Rgba8> ! Error {
+    if data.len() < 22 || !data.starts_with(b"qoif") { return Err(Error("qoi: this is no QOI file", Format)) }
+    let width = int(u32.from_be_bytes(data[4..8]))
+    let height = int(u32.from_be_bytes(data[8..12]))
+    if width == 0 || height == 0 || !(3 <= data[12] <= 4) || data[13] > 1 { return Err(Error("qoi: the head of the file is wrong", Format)) }
+    if width > max / 4 / height { return Err(Error(f"qoi: {width} x {height} pixels are more than {max} bytes", TooBig)) }
+    // A byte stands for at most 62 pixels, so a short file gets no memory for a large picture
+    let end = data.len() - 8
+    if width * height > 62 * (end - 14) { return Err(CUT) }
+    mut img = Image.new(width, height, Rgba8(0, 0, 0))
+    mut seen: [Rgba8; 64] = [Rgba8(0, 0, 0, 0); 64]
+    mut p = Rgba8(0, 0, 0)
+    mut at = 14
+    mut run = 0
+    for y in 0..height {
+        let row = mut img[y]
+        for x in 0..width {
+            if run > 0 { run -= 1; row[x] = p; continue }
+            // The longest form has 5 bytes, and the 8 bytes of the end follow
+            if at >= end { return Err(CUT) }
+            let b = int(data[at])
+            at += 1
+            if b >= RGB {
+                p = Rgba8(data[at], data[at + 1], data[at + 2], if b == RGBA { data[at + 3] } else { p.a })
+                at += b - RGB + 3
+            } else if b >= RUN { run = b & 63 }
+            else if b >= LUMA {
+                let g = (b & 63) - 32
+                let d = data[at]
+                at += 1
+                p = Rgba8(u8.wrapping(p.r + g - 8 + (d >> 4)), u8.wrapping(p.g + g), u8.wrapping(p.b + g - 8 + (d & 15)), p.a)
+            } else if b >= DIFF { p = Rgba8(u8.wrapping(p.r + (b >> 4 & 3) - 2), u8.wrapping(p.g + (b >> 2 & 3) - 2), u8.wrapping(p.b + (b & 3) - 2), p.a) }
+            else { p = seen[b] }
+            seen[slot(p)] = p
+            row[x] = p
+        }
+    }
+    if run > 0 || at != end || data[end..] != END { return Err(Error("qoi: the file does not end with the last pixel", Format)) }
+    img
+}
+
+const CUT = Error("qoi: the data ends too early", Format)
+const END: [u8; 8] = [0, 0, 0, 0, 0, 0, 0, 1]
+
+/// The picture as a QOI file: ```qoi.encode(Image.new(1, 1, Rgba8(0, 0, 0))).len() == 23```
+@alias("write") pub fn encode(img: Image<Rgba8>) -> List<u8> requires img.width() > 0 && img.height() > 0 {
+    let pixels = img.flatten()
+    let opaque = pixels.all(|p| p.a == 255)
+    mut out = List<u8>.with_capacity(22 + 2 * pixels.len())
+    out.extend(b"qoif")
+    out.extend(u32(img.width()).to_be_bytes())
+    out.extend(u32(img.height()).to_be_bytes())
+    out.extend([if opaque { 3 } else { 4 }, 0])
+    mut seen: [Rgba8; 64] = [Rgba8(0, 0, 0, 0); 64]
+    mut last = Rgba8(0, 0, 0)
+    mut run = 0
+    for p in pixels {
+        if p == last {
+            run += 1
+            if run == 62 { out.push(u8(RUN | 61)); run = 0 }
+            continue
+        }
+        if run > 0 { out.push(u8(RUN | run - 1)); run = 0 }
+        let i = slot(p)
+        if seen[i] == p { out.push(u8(INDEX | i)) }
+        else if p.a != last.a { out.extend([RGBA, p.r, p.g, p.b, p.a]) }
+        else {
+            // Differences on a circle of 256
+            let (r, g, b) = (i8.wrapping(p.r - last.r), i8.wrapping(p.g - last.g), i8.wrapping(p.b - last.b))
+            let (rg, bg) = (r - g, b - g)
+            if -2 <= r <= 1 && -2 <= g <= 1 && -2 <= b <= 1 { out.push(u8(DIFF | (r + 2) << 4 | (g + 2) << 2 | (b + 2))) }
+            else if -32 <= g <= 31 && -8 <= rg <= 7 && -8 <= bg <= 7 { out.push(u8(LUMA | (g + 32))); out.push(u8((rg + 8) << 4 | (bg + 8))) }
+            else { out.extend([RGB, p.r, p.g, p.b]) }
+        }
+        seen[i] = p
+        last = p
+    }
+    if run > 0 { out.push(u8(RUN | run - 1)) }
+    out.extend(END)
+    out
+}

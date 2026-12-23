@@ -1,0 +1,12 @@
+//! spec: 9.3 write_text replaces the file as a whole, append_text adds to it
+//! expect:
+//! | ["two", "three"]
+//! | 10
+fn main() ! Error {
+    let p = path.join(fs.temp_dir()?, "a.txt")
+    fs.write_text(p, "one\n")?
+    fs.write_text(p, "two\n")?
+    fs.append_text(p, "three\n")?
+    print(fs.read_text(p)?.lines().collect())
+    print(fs.size(p)?)
+}

@@ -1,0 +1,67 @@
+struct Rng { s: u64 }
+impl Rng {
+    fn next(mut self, n: int) -> int { self.s = self.s *% 6364136223846793005 +% 1442695040888963407; int(self.s >> 33) % n }
+}
+/// The model: pairs in the order of the keys
+struct Model { items: List<(int, int)> }
+impl Model {
+    fn place(self, k: int) -> (int, bool) { let i = self.items.partition_point(|e| e.0 < k); (i, i < self.items.len() && self.items[i].0 == k) }
+    fn insert(mut self, k: int, v: int) -> int? { let (i, yes) = self.place(k); if !yes { self.items.insert(i, (k, v)); return None } let old = self.items[i].1; self.items[i] = (k, v); Some(old) }
+    fn remove(mut self, k: int) -> int? { let (i, yes) = self.place(k); if !yes { return None } Some(self.items.remove(i).1) }
+}
+fn compare(m: SortedMap<int, int>, o: Model) {
+    assert m.len() == o.items.len()
+    assert m.iter().collect() == o.items
+    assert m.first() == o.items.first() && m.last() == o.items.last()
+}
+fn main() {
+    mut r = Rng(3)
+    for round in 0..4 {
+        let range = [40, 700, 5000, 400][round]
+        mut m = SortedMap<int, int>()
+        mut o = Model(List())
+        for step in 0..4000 {
+            let (k, v, what) = (r.next(range), r.next(1000), r.next(10))
+            let grow = if step < 2000 { 7 } else { 3 }
+            if what < grow { assert m.insert(k, v) == o.insert(k, v) }
+            else if what < 9 { assert m.remove(k) == o.remove(k) }
+            else { let (i, yes) = o.place(k); assert m.get(k) == (if yes { Some(o.items[i].1) } else { None }); assert m.contains(k) == yes }
+            if step % 500 == 0 { compare(m, o) }
+        }
+        compare(m, o)
+        let (a, b) = (r.next(range), r.next(range))
+        assert m.range(a, b).collect() == o.items.filter(|e| a <= e.0 && e.0 < b).collect()
+        m.retain(|k, v| k % 3 == 0)
+        mut left = List<(int, int)>()
+        for e in o.items { if e.0 % 3 == 0 { left.push(e) } }
+        o.items = left
+        compare(m, o)
+        m.clear()
+        assert m.is_empty() && m.first() == None && m.range(0, 9).collect().is_empty()
+        m.entry(4, 1) += 5
+        assert m[4] == 6
+    }
+    print("model ok")
+    mut m = SortedMap<int, str>()
+    for x in [5, -3, 10, 0, 5] { m[x] = f"v{x}" }
+    for (k, v) in m { print(f"{k} {v}") }
+    m.remove(0)
+    m[1] = "one"
+    print(m.keys().collect())
+    print(f"{m.len()} {m[5]} {m.get(7)}")
+    print(m)
+    mut t = SortedMap<str, int>()
+    for (i, w) in ["b", "a", "aa", "B", "é", "z"].enumerate() { t[w] = i }
+    print(t.keys().join(" "))
+    print(t.values().collect())
+    mut s = SortedSet<(int, str)>()
+    s.insert((2, "b"))
+    s.insert((1, "z"))
+    s.insert((2, "a"))
+    s.insert((1, "z"))
+    for x in s { print(x) }
+    print(s.len())
+    mut f = SortedSet<f64>()
+    for x in [1.0, f64.NAN, -0.0, 0.0, f64.NAN, -2.5] { f.insert(x) }
+    print(f)
+}

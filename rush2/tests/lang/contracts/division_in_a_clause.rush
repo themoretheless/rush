@@ -1,0 +1,14 @@
+//! spec: 4.2 where an operation of a clause would end the task the clause is false
+//! expect:
+//! | 10
+//! trap: contract at 6?
+fn shares(n: int, k: int) -> int
+    requires n % k == 0
+{
+    n
+}
+fn main() {
+    print(shares(10, 5))
+    let zero = int.parse("0") ?? 1
+    print(shares(10, zero))
+}

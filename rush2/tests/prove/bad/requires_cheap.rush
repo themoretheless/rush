@@ -1,0 +1,6 @@
+ 
+//! A cheap one is tested at the entry: a fact in the body, and the caller learns that it passed
+fn at(xs: [int], i: int) -> int
+    requires 0 <= i < xs.len()
+{ xs[i] }
+fn use1(xs: [int], i: int) -> int { at(xs, i) + xs[i] }    //~ kept requires, kept overflow

@@ -1,0 +1,108 @@
+; Early returns from branches and from loops
+; kernel @returns$gpu 300 1 1
+; buf a i32 300 rand 61 -50 50
+; env 0 ptr a 0
+; env 8 i64 300
+; buf o i32 300 seq 1000 1
+; env 16 ptr o 0
+; env 24 i64 300
+func @returns$gpu(i64, i64, i64, i64) -> () {
+b0:
+  %0 = param.i64 0
+  %1 = param.i64 1
+  %2 = param.i64 2
+  %3 = param.i64 3
+  %4 = load.i64 %3[8]
+  chkidx %0, %4, site 1
+  %5 = load.i64 %3[0]
+  %6 = load.i32 %5[%0*4]
+  %7 = const.i64 0
+  %8 = icmp.lt.i64 %6, %7
+  br %8, b1, b2
+b1:
+  %9 = const.i64 2
+  %10 = srem.i64 %6, %9
+  %11 = const.i64 0
+  %12 = icmp.eq.i64 %10, %11
+  br %12, b4, b5
+b2:
+  %18 = const.i64 0
+  jmp b8
+b3:
+  %32 = const.i64 250
+  %33 = icmp.gt.i64 %0, %32
+  br %33, b16, b17
+b4:
+  ret
+b5:
+  %13 = const.i64 2
+  %14 = mul.i64 %6, %13
+  %15 = load.i64 %3[24]
+  chkidx %0, %15, site 2
+  %16 = trunc.i32 %14
+  %17 = load.i64 %3[16]
+  store.i32 %16, %17[%0*4]
+  jmp b6
+b6:
+  jmp b3
+b8:
+  %19 = phi.i64 [b2 %18] [b10 %30]
+  %20 = icmp.lt.i64 %19, %6
+  br %20, b9, b11
+b9:
+  chkidx %19, %4, site 3
+  %21 = load.i32 %5[%19*4]
+  %22 = const.i64 40
+  %23 = icmp.gt.i64 %21, %22
+  br %23, b12, b13
+b10:
+  %28 = phi.i64 [b14 %24]
+  %29 = const.i64 1
+  %30 = add.i64 %28, %29
+  jmp b8
+b11:
+  %31 = phi.i64 [b8 %19]
+  jmp b3
+b12:
+  ret
+b13:
+  jmp b14
+b14:
+  %24 = phi.i64 [b13 %19]
+  %25 = load.i64 %3[24]
+  chkidx %0, %25, site 4
+  %26 = trunc.i32 %19
+  %27 = load.i64 %3[16]
+  store.i32 %26, %27[%0*4]
+  jmp b10
+b16:
+  ret
+b17:
+  jmp b18
+b18:
+  %34 = const.i64 0
+  %35 = const.i64 3
+  jmp b20
+b20:
+  %36 = phi.i64 [b18 %34] [b22 %46]
+  %37 = icmp.lt.i64 %36, %35
+  br %37, b21, b23
+b21:
+  %38 = load.i64 %3[16]
+  %39 = load.i32 %38[%0*4]
+  %40 = const.i64 100
+  %41 = add.i64 %39, %40
+  %42 = load.i64 %3[24]
+  chkidx %0, %42, site 5
+  %43 = trunc.i32 %41
+  store.i32 %43, %38[%0*4]
+  jmp b22
+b22:
+  %44 = phi.i64 [b21 %36]
+  %45 = const.i64 1
+  %46 = add.i64 %44, %45
+  jmp b20
+b23:
+  %47 = phi.i64 [b20 %36]
+  ret
+}

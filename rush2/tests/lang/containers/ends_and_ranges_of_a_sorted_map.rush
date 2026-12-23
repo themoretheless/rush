@@ -1,0 +1,13 @@
+//! spec: 9.2 first, last and range of a SortedMap; range leaves out its end
+//! expect:
+//! | Some((10, "a"))
+//! | Some((40, "d"))
+//! | [(20, "b"), (30, "c")]
+//! | None
+fn main() {
+    let m = SortedMap.from([(30, "c"), (10, "a"), (20, "b"), (40, "d")])
+    print(m.first())
+    print(m.last())
+    print(m.range(15, 40).collect())
+    print(SortedMap<int, str>().first())
+}

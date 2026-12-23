@@ -1,0 +1,38 @@
+; a checked sum of vectors: the flag is cleared in front of the loop and tested behind it
+; out: 34359738373
+; out: -9223371985315168246
+; trap: 8
+func @sum(i64, i64) -> (v) noinline {
+b0:
+  %0 = param.i64 0
+  %1 = param.i64 1
+  %2 = vsplat.v.4s 0
+  qcclr
+  jmp b1
+b1:
+  %3 = phi.i64 [b0 0] [b1 %6]
+  %4 = phi.v [b0 %2] [b1 %7]
+  %5 = load.v %0[%3*8]
+  %7 = vsqadd.v.4s %4, %5
+  %6 = add.i64 %3, 2
+  %8 = icmp.lt.i64 %6, %1
+  br %8, b1, b2
+b2:
+  chkqc site 8
+  ret %7
+}
+data @small align 16 x"0100000002000000030000000400000005000000060000000700000008000000ffffffff000000000000000000000080"
+data @large align 16 x"01000000020000000300000004000000ffffff7f060000000700000008000000ffffffff000000000000000000000080"
+func @main() -> (i64) {
+b0:
+  %0 = addr.i64 @small
+  %1 = call.v @sum(%0, 6)
+  %2 = vext.i64.2d %1, 0
+  %3 = vext.i64.2d %1, 1
+  callx @rt_test_print(%2)
+  callx @rt_test_print(%3)
+  %4 = addr.i64 @large
+  %5 = call.v @sum(%4, 6)
+  %6 = vext.i64.2d %5, 0
+  ret %6
+}

@@ -1,0 +1,8 @@
+//! spec: 9.3 a program with its arguments in one text is no program
+//! expect:
+//! | true
+//! allow: proc:echo
+fn main() {
+    let line = ["echo", "a"].join(" ")
+    print(proc.run(line).is_err())
+}

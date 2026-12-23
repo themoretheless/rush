@@ -1,0 +1,80 @@
+enum Action { Login, Logout }
+struct Record { at: int, user: str, action: Action }
+struct Total { user: str, seconds: int }
+
+fn parse_time(text: str) -> int? {
+    let parts: List<str> = text.split(':').collect()
+    if parts.len() != 3 { return None }
+    mut seconds = 0
+    for (i, part) in parts.enumerate() {
+        let Ok(v) = int.parse(part) else { return None }
+        let limit = if i == 0 { 24 } else { 60 }
+        if v < 0 || v >= limit { return None }
+        seconds = seconds * 60 + v
+    }
+    Some(seconds)
+}
+
+fn parse_line(line: str) -> Record ! str {
+    let words: List<str> = line.split_whitespace().collect()
+    if words.len() != 3 { return Err("expected time, user and action") }
+    let at = parse_time(words[0]) ?? return Err("bad time")
+    let action = match words[2] {
+        "login" => Login,
+        "logout" => Logout,
+        _ => return Err("unknown action"),
+    }
+    Record(at: at, user: words[1], action: action)
+}
+
+fn analyze(log: str) -> (List<Total>, List<String>) {
+    mut open = Map<str, int>()
+    mut spent = Map<str, int>()
+    mut broken = List<String>()
+    for (i, line) in log.lines().enumerate() {
+        if line.trim().is_empty() { continue }
+        let number = i + 1
+        match parse_line(line) {
+            Err(why) => broken.push(f"line {number}: {why}: {line}"),
+            Ok(r) => match r.action {
+                Login => {
+                    if let Some(_) = open.get(r.user) {
+                        broken.push(f"line {number}: {r.user} is already logged in")
+                    } else {
+                        open[r.user] = r.at
+                    }
+                }
+                Logout => {
+                    if let Some(start) = open.get(r.user) {
+                        if r.at < start {
+                            broken.push(f"line {number}: logout before login: {line}")
+                        } else {
+                            spent.entry(r.user, 0) += r.at - start
+                            open.remove(r.user)
+                        }
+                    } else {
+                        broken.push(f"line {number}: {r.user} was not logged in")
+                    }
+                }
+            },
+        }
+    }
+    for (user, _) in open { broken.push(f"{user} never logged out") }
+    mut totals = List<Total>()
+    for (user, seconds) in spent { totals.push(Total(user: user, seconds: seconds)) }
+    totals.sort_by_key(|t| (-t.seconds, t.user))
+    (totals, broken)
+}
+
+fn main() {
+    let log = "09:15:20 anna login\n09:20:00 boris login\n09:47:05 anna logout\nnonsense\n10:00:00 clara logout\n25:00:00 dima login\n10:05:00 anna login\n11:30:00 boris logout\n10:45:30 anna logout\n11:00:00 elena login\n11:01:00 elena dance"
+    let (totals, broken) = analyze(log)
+    for t in totals {
+        let h = t.seconds / 3600
+        let m = t.seconds / 60 % 60
+        let s = t.seconds % 60
+        print(f"{t.user:<8} {h:02}:{m:02}:{s:02}")
+    }
+    print(f"broken lines: {broken.len()}")
+    for b in broken { print(b) }
+}

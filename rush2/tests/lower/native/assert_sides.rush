@@ -1,0 +1,14 @@
+struct P { a: int, xs: List<int> }
+fn take(mut xs: List<int>) -> List<int> { print("once"); xs.push(1); xs }
+fn main() {
+    mut l = [5]
+    let long: List<int> = (0..200).collect()
+    mut other = long
+    other[150] = 7
+    let r = attempt { assert long == other }
+    print(r)
+    print(attempt { mut l = [5]; assert take(mut l) == [5, 2] })
+    print(attempt { assert P(1, []) == P(1, [2]), f"with {l.len()}" })
+    print(attempt { assert "a" < "a" })
+    print(attempt { assert ["a,b", "c"] == ["a,b", "d"] })
+}

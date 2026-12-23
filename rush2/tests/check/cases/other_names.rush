@@ -1,0 +1,10 @@
+// @alias at parts, parameters and types: one message with a certain repair for each use
+pub struct Paint { @alias("base", "albedo") pub color: int, pub rough: int = 0 }
+pub fn sun(@alias("direction") dir: int) -> int { dir }
+fn main() {
+    let p = Paint(base: 3)
+    print(p.albedo)
+    print(sun(direction: 4))
+    let Paint(base: x, ..) = p
+    print(x)
+}

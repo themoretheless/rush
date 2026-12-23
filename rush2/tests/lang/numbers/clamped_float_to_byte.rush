@@ -1,0 +1,16 @@
+//! spec: 2.1 u8(x.clamp(0.0, 255.0)) needs no check, whatever x is
+//! expect:
+//! | 0
+//! | 0
+//! | 200
+//! | 255
+//! | 0
+//! | true
+fn main() {
+    for x in [-3.5, 0.9, 200.7, 1e300, -1e300] {
+        print(u8(x.clamp(0.0, 255.0)))
+    }
+    let zero = 0.0
+    let b = u8((zero / zero).clamp(0.0, 255.0))
+    print(b <= 255)
+}

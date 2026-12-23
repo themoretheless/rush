@@ -1,0 +1,16 @@
+; needs: strict
+; misuse: reading 8 bytes at offset 0 of slot
+func @main() -> (i64) {
+b0:
+  %1 = slot.i64 48 align 16
+  mfill %1, 0, 48
+  %8 = slot.i64 128 align 16
+  store.i64 %8, %1[0]
+  %9 = add.i64 %8, 128
+  store.i64 %9, %1[8]
+  store.i64 %8, %1[40]
+  store.i64 5, %8[0]
+  callx @rt_region_reset(%1)
+  %2 = load.i64 %8[0]
+  ret %2
+}

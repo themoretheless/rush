@@ -1,0 +1,491 @@
+//! Sequences and chains. A Seq knows its elements by position, an Iter gives one after the other. `map`, `filter`, `zip`… make lazy chains;
+//! `sum`, `collect`, `find`… run them. A chain is a value, every use begins at its first element, and it costs what the written loop costs
+
+/// Elements with positions. Loops over it become vector code. To make one, write `len` and `at`
+@lang("seq") pub trait Seq<T> {
+    /// The number of elements: ```(2..5).len() == 3```
+    fn len(self) -> int
+    /// Element i, 0 <= i < len(): ```(2..5).at(1) == 3```
+    fn at(self, i: int) -> T requires 0 <= i && i < self.len()
+    /// Calls f for each element until it answers false; true when it came to the end. `for x in xs { … }` is `xs.visit(|x| { …; true })`
+    fn visit(self, f: fn(T) -> bool) -> bool { for i in 0..self.len() { if !f(self.at(i)) { return false } } true }
+    /// ```(0..0).is_empty()```
+    fn is_empty(self) -> bool { self.len() == 0 }
+    /// The elements one after the other: ```[1, 2].iter().next() == Some(1)```
+    fn iter(self) -> Cursor<Self, T> { Cursor(self) }
+    /// f of every element: ```[1, 2].map(|x| x * 2).collect() == [2, 4]```
+    fn map<U>(self, f: fn(T) -> U) -> Mapped<Self, T, U> { Mapped(self, f) }
+    /// Every element with its position: ```["a"].enumerate().collect() == [(0, "a")]```
+    fn enumerate(self) -> Enumerate<Self, T> { Enumerate(self) }
+    /// Pairs with the elements of another sequence, as long as both have one: ```[1, 2].zip("abc".chars()).last() == Some((2, 'b'))```
+    fn zip<B, U, J: Iter<U>>(self, o: B) -> Zip<Self, B, T, U> where B: Walk<U, J> { Zip(self, o) }
+    /// The last one first: ```(1..4).rev().collect() == [3, 2, 1]```
+    @alias("reversed", "reverse") fn rev(self) -> Reversed<Self, T> { Reversed(self) }
+    /// The first and then every n-th: ```(0..10).step_by(4).collect() == [0, 4, 8]```
+    @alias("step", "stride") fn step_by(self, n: int) -> Stepped<Self, T> requires n >= 1 { Stepped(self, n) }
+    /// The first n, or all when there are fewer: ```(0..10).take(2).collect() == [0, 1]```
+    fn take(self, n: int) -> Taken<Self, T> requires n >= 0 { Taken(self, n) }
+    /// Without the first n: ```(0..4).skip(2).collect() == [2, 3]```
+    @alias("drop") fn skip(self, n: int) -> Skipped<Self, T> requires n >= 0 { Skipped(self, n) }
+}
+
+/// One element after the other. To make one, write `next`. Everything here also works on a Seq
+@lang("iter") pub trait Iter<T> {
+    /// The next element, None behind the last one: ```mut it = "ab".chars(); it.next() == Some('a')```
+    fn next(mut self) -> T?
+    /// Calls f for each element until it answers false; true when it came to the end
+    fn visit(mut self, f: fn(T) -> bool) -> bool {
+        loop { if let Some(x) = self.next() { if !f(x) { return false } } else { return true } }
+    }
+    /// Have the elements positions? 0 no, 1 yes and some positions are empty (`filter`), 2 yes and none is. `room` counts the positions,
+    /// `pick` gives the element at one. With these the ends add up floats by position (6.1), whatever a filter leaves out
+    fn places() -> int { 0 }
+    fn room(self) -> int { 0 }
+    fn pick(self, i: int) -> T? requires 0 <= i && i < self.room() { None }
+
+    // ---- chains
+    fn iter(self) -> Self { self }
+    fn map<U>(self, f: fn(T) -> U) -> Mapped<Self, T, U> { Mapped(self, f) }
+    /// The elements for which f holds: ```(0..5).filter(|x| x % 2 == 1).collect() == [1, 3]```
+    fn filter(self, f: fn(T) -> bool) -> Filter<Self, T> { Filter(self, f) }
+    /// f of every element, without those where it is None: ```["1", "x"].filter_map(|s| int.parse(s).ok()).collect() == [1]```
+    @alias("compact_map") fn filter_map<U>(self, f: fn(T) -> U?) -> FilterMap<Self, T, U> { FilterMap(self, f) }
+    /// All elements of the sequences that f makes: ```(1..4).flat_map(|n| 0..n).collect() == [0, 0, 1, 0, 1, 2]```
+    fn flat_map<B, U, J: Iter<U>>(self, f: fn(T) -> B) -> FlatMap<Self, B, J, T, U> where B: Walk<U, J> { FlatMap(self, f) }
+    /// All elements of all these sequences: ```[[1], [2, 3]].iter().flatten().collect() == [1, 2, 3]```
+    @alias("concat") fn flatten<U, J: Iter<U>>(self) -> FlatMap<Self, T, J, T, U> where T: Walk<U, J> { FlatMap(self, |x| x) }
+    fn enumerate(self) -> Enumerate<Self, T> { Enumerate(self) }
+    fn zip<B, U, J: Iter<U>>(self, o: B) -> Zip<Self, J, T, U> where B: Walk<U, J> { Zip(self, o.walk()) }
+    /// First these, then those of another sequence: ```(0..2).chain(5..7).collect() == [0, 1, 5, 6]```
+    @alias("concat") fn chain<B, J: Iter<T>>(self, o: B) -> Chained<Self, J, T> where B: Walk<T, J> { Chained(self, o.walk()) }
+    @alias("step", "stride") fn step_by(self, n: int) -> Stepped<Self, T> requires n >= 1 { Stepped(self, n) }
+    fn take(self, n: int) -> Taken<Self, T> requires n >= 0 { Taken(self, n) }
+    @alias("drop") fn skip(self, n: int) -> Skipped<Self, T> requires n >= 0 { Skipped(self, n) }
+    /// Up to the first element for which f fails: ```[1, 2, 9, 1].take_while(|x| x < 5).collect() == [1, 2]```
+    fn take_while(self, f: fn(T) -> bool) -> TakeWhile<Self, T> { TakeWhile(self, f) }
+    /// From the first element on for which f fails: ```[1, 9, 1].skip_while(|x| x < 5).collect() == [9, 1]```
+    @alias("drop_while") fn skip_while(self, f: fn(T) -> bool) -> SkipWhile<Self, T> { SkipWhile(self, f) }
+    /// Shows every element to f on its way: ```[1, 2].inspect(|x| print(x)).sum() == 3```
+    @alias("tap") fn inspect(self, f: fn(T)) -> Inspect<Self, T> { Inspect(self, f) }
+    /// Every state on the way of a `fold`: ```[1, 2, 3].scan(0, |a, x| a + x).collect() == [1, 3, 6]```
+    fn scan<A>(self, a: A, f: fn(A, T) -> A) -> Scan<Self, A, T> { Scan(self, a, f) }
+    /// One of each group of equal neighbours: ```[1, 1, 2, 1].dedup().collect() == [1, 2, 1]```
+    fn dedup(self) -> Dedup<Self, T> { Dedup(self) }
+
+    // ---- ends
+    /// The total, 0 without elements. Small integers are added as `int`: ```[1, 2, 3].sum() == 6```
+    fn sum<S: Add + Default>(self) -> S where T: Total<S> {
+        mut s = S.default()
+        if Self.places() > 0 { for i in 0..self.room() { if let Some(x) = self.pick(i) { s += x.widen() } } } else { for x in self { s += x.widen() } }
+        s
+    }
+    /// The total, added from left to right: ```[0.1, 0.2, 0.3].sum_strict() == 0.1 + 0.2 + 0.3```
+    fn sum_strict<S: Add + Default>(self) -> S where T: Total<S> {
+        mut s = S.default()
+        strict for x in self { s += x.widen() }
+        s
+    }
+    /// The exact total, rounded once: ```[1e16, 1.0, -1e16].sum_exact() == 1.0```
+    @alias("fsum") fn sum_exact<S: Exact>(self) -> S where T: Total<S> {
+        mut total = ExactSum()
+        for x in self { x.widen().add_to(mut total) }
+        S.rounded(total)
+    }
+    /// All elements multiplied, 1 without elements: ```[2, 3, 4].product() == 24```
+    fn product<S: Num>(self) -> S where T: Total<S> {
+        mut p = S(1)
+        if Self.places() > 0 { for i in 0..self.room() { if let Some(x) = self.pick(i) { p *= x.widen() } } } else { for x in self { p *= x.widen() } }
+        p
+    }
+    /// The total divided by the number of elements; of integers an `f64`: ```[1, 2].mean() == 1.5```
+    @alias("average", "avg") fn mean<S: Add + Default + Share<M>, M>(self) -> M where T: Total<S> {
+        mut (s, n) = (S.default(), 0)
+        if Self.places() > 0 { for i in 0..self.room() { if let Some(x) = self.pick(i) { s += x.widen(); n += 1 } } } else { for x in self { s += x.widen(); n += 1 } }
+        s.share(n)
+    }
+    /// The smallest, the greatest element; of equal ones the first, and a number goes before NaN: ```[3, 1, 2].min() == Some(1)```
+    fn min(self) -> T? {
+        mut it = self
+        let Some(first) = it.next() else { return None }
+        mut m = first
+        if Self.places() > 0 { for i in 0..it.room() { if let Some(x) = it.pick(i) { m = min(m, x) } } } else { for x in it { m = min(m, x) } }
+        Some(m)
+    }
+    fn max(self) -> T? {
+        mut it = self
+        let Some(first) = it.next() else { return None }
+        mut m = first
+        if Self.places() > 0 { for i in 0..it.room() { if let Some(x) = it.pick(i) { m = max(m, x) } } } else { for x in it { m = max(m, x) } }
+        Some(m)
+    }
+    /// The first and the last in an order of your own, "does a come before b?": ```["bb", "a"].min_by(|a, b| a.len() < b.len()) == Some("a")```
+    fn min_by<R: Order>(self, before: fn(T, T) -> R) -> T? { self.reduce(|a, b| if before(b, a).less() { b } else { a }) }
+    fn max_by<R: Order>(self, before: fn(T, T) -> R) -> T? { self.reduce(|a, b| if before(a, b).less() { b } else { a }) }
+    /// The element with the smallest, the greatest key: ```["bb", "a"].max_by_key(|s| s.len()) == Some("bb")```
+    fn min_by_key<K>(self, f: fn(T) -> K) -> T? { self.map(|x| (f(x), x)).reduce(|a, b| if b.0 < a.0 { b } else { a }).map(|p| p.1) }
+    fn max_by_key<K>(self, f: fn(T) -> K) -> T? { self.map(|x| (f(x), x)).reduce(|a, b| if a.0 < b.0 { b } else { a }).map(|p| p.1) }
+    /// How many elements there are: ```(0..9).filter(|x| x > 5).count() == 3```
+    fn count(self) -> int {
+        if Self.places() == 2 { return self.room() }
+        mut n = 0
+        if Self.places() == 1 { for i in 0..self.room() { if self.pick(i) is Some(_) { n += 1 } } } else { for _ in self { n += 1 } }
+        n
+    }
+    /// Does f hold for one of them, for all of them? ```[1, 2].any(|x| x == 2) && ![1, 2].all(|x| x == 2)```
+    @alias("some") fn any(self, f: fn(T) -> bool) -> bool { for x in self { if f(x) { return true } } false }
+    @alias("every") fn all(self, f: fn(T) -> bool) -> bool { for x in self { if !f(x) { return false } } true }
+    /// The first element for which f holds: ```[1, 5, 6].find(|x| x > 4) == Some(5)```
+    fn find(self, f: fn(T) -> bool) -> T? { for x in self { if f(x) { return Some(x) } } None }
+    /// The position of the first element for which f holds: ```[1, 5, 6].position(|x| x > 4) == Some(1)```
+    @alias("find_index", "index_where") fn position(self, f: fn(T) -> bool) -> int? {
+        mut i = 0
+        for x in self { if f(x) { return Some(i) }; i = i +% 1 }
+        None
+    }
+    /// ```(3..5).first() == Some(3)```
+    fn first(self) -> T? { mut it = self; it.next() }
+    /// The next element, which stays where it is: ```mut it = "ab".chars(); it.peek() == it.next()```
+    fn peek(self) -> T? { mut it = self; it.next() }
+    /// ```(3..5).last() == Some(4)```
+    fn last(self) -> T? { self.reduce(|_, x| x) }
+    /// Element n, counted from 0: ```"abc".chars().nth(1) == Some('b')```
+    fn nth(self, n: int) -> T? requires n >= 0 {
+        mut left = n
+        for x in self { if left == 0 { return Some(x) }; left -= 1 }
+        None
+    }
+    /// Goes through all elements with a state: ```[1, 2, 3].fold(10, |a, x| a + x) == 16```
+    fn fold<A>(self, a: A, f: fn(A, T) -> A) -> A { mut state = a; for x in self { state = f(state, x) } state }
+    /// `fold` that begins with the first element: ```[1, 2, 3].reduce(|a, x| a * x) == Some(6)```
+    fn reduce(self, f: fn(T, T) -> T) -> T? {
+        mut it = self
+        let Some(first) = it.next() else { return None }
+        mut a = first
+        for x in it { a = f(a, x) }
+        Some(a)
+    }
+    /// Calls f with every element: ```[1, 2].for_each(|x| print(x))```
+    @alias("each", "foreach") fn for_each(self, f: fn(T)) { for x in self { f(x) } }
+    /// All elements in a List, or in the container that is wanted: ```let s: Set<int> = [1, 1].collect(); s.len() == 1```
+    @alias("to_list", "to_vec") fn collect<C: Gather<T>>(self) -> C { C.gather(self) }
+    /// The texts of all elements with `sep` between them: ```[1, 2].join(", ") == "1, 2"```
+    fn join(self, sep: str) -> String {
+        mut out = String()
+        mut more = false
+        for x in self { if more { out += sep }; more = true; x.show(mut out) }
+        out
+    }
+    /// Those for which f holds and the others: ```(0..4).partition(|x| x < 1) == ([0], [1, 2, 3])```
+    fn partition(self, f: fn(T) -> bool) -> (List<T>, List<T>) {
+        mut (yes, no) = (List<T>(), List<T>())
+        for x in self { if f(x) { yes.push(x) } else { no.push(x) } }
+        (yes, no)
+    }
+    /// A list of the first parts and one of the second parts of pairs: ```[(1, "a"), (2, "b")].unzip() == ([1, 2], ["a", "b"])```
+    fn unzip<A, B>(self) -> (List<A>, List<B>) where T: Pair<A, B> {
+        mut (xs, ys) = (List<A>(), List<B>())
+        for p in self { let (a, b) = p.pair(); xs.push(a); ys.push(b) }
+        (xs, ys)
+    }
+    /// A map of pairs; of equal keys the last one stays: ```[("a", 1)].to_map()["a"] == 1```
+    @alias("to_dict", "collect_map") fn to_map<K, V>(self) -> Map<K, V> where T: Pair<K, V> {
+        mut m = Map<K, V>()
+        for p in self { let (k, v) = p.pair(); m.insert(k, v) }
+        m
+    }
+    /// The elements by key, in the order in which they came: ```[1, 2, 3].group_by(|x| x % 2)[1] == [1, 3]```
+    @alias("groupby") fn group_by<K>(self, f: fn(T) -> K) -> Map<K, List<T>> {
+        mut groups = Map<K, List<T>>()
+        for x in self { groups.entry(f(x), []).push(x) }
+        groups
+    }
+    /// A sorted list; equal elements keep their order: ```[3, 1, 2].sorted() == [1, 2, 3]```
+    fn sorted(self) -> List<T> { mut xs: List<T> = self.collect(); xs.sort(); xs }
+    /// In an order of your own, "does a come before b?": ```[1, 3, 2].sorted_by(|a, b| a > b) == [3, 2, 1]```
+    fn sorted_by<R: Order>(self, before: fn(T, T) -> R) -> List<T> { mut xs: List<T> = self.collect(); xs.sort_by(before); xs }
+    /// By a key: ```["bb", "a"].sorted_by_key(|s| s.len()) == ["a", "bb"]```
+    fn sorted_by_key<K>(self, f: fn(T) -> K) -> List<T> { mut xs: List<T> = self.collect(); xs.sort_by_key(f); xs }
+}
+
+/// A container that `collect` can fill
+@lang("gather") trait Gather<T> { fn gather<I: Iter<T>>(it: I) -> Self }
+
+/// Everything that can stand on the other side of `zip`, `chain` and in `flat_map`: a Seq or an Iter
+trait Walk<T, I> { fn walk(self) -> I }
+impl<S: Seq<T>, T> Walk<T, Cursor<S, T>> for S { fn walk(self) -> Cursor<S, T> { Cursor(self) } }
+impl<I: Iter<T>, T> Walk<T, I> for I { fn walk(self) -> I { self } }
+
+/// What a sum of these values is
+trait Total<S> { fn widen(self) -> S }
+impl<T: Add + Default> Total<T> for T { fn widen(self) -> T { self } }
+impl Total<int> for i8 { fn widen(self) -> int { self } }
+impl Total<int> for i16 { fn widen(self) -> int { self } }
+impl Total<int> for i32 { fn widen(self) -> int { self } }
+impl Total<int> for u8 { fn widen(self) -> int { self } }
+impl Total<int> for u16 { fn widen(self) -> int { self } }
+impl Total<int> for u32 { fn widen(self) -> int { self } }
+impl Total<f32> for f16 { fn widen(self) -> f32 { f32(self) } }
+impl Total<f32> for bf16 { fn widen(self) -> f32 { f32(self) } }
+/// A total divided by a number of elements
+trait Share<M> { fn share(self, n: int) -> M }
+impl Share<f64> for int { fn share(self, n: int) -> f64 { f64(self) / f64(n) } }
+impl Share<f64> for u64 { fn share(self, n: int) -> f64 { f64(self) / f64(n) } }
+impl Share<f64> for f64 { fn share(self, n: int) -> f64 { self / f64(n) } }
+impl Share<f32> for f32 { fn share(self, n: int) -> f32 { self / f32(n) } }
+impl<T: Div<f32, T>> Share<T> for T { fn share(self, n: int) -> T { self / f32(n) } }
+/// Elements that are pairs
+trait Pair<A, B> { fn pair(self) -> (A, B) }
+impl<A, B> Pair<A, B> for (A, B) { fn pair(self) -> (A, B) { self } }
+
+/// `a..b`, all whole numbers from a up to and without b: ```(0..3).collect() == [0, 1, 2]```
+@lang("range") pub struct Range { pub from: int, pub to: int }
+impl Range {
+    /// ```(0..3).contains(2) && !(0..3).contains(3)```
+    pub fn contains(self, i: int) -> bool { self.from <= i && i < self.to }
+}
+impl Seq<int> for Range {
+    fn len(self) -> int { if self.from < self.to { self.to -% self.from } else { 0 } }
+    fn at(self, i: int) -> int { self.from +% i }
+    fn visit(self, f: fn(int) -> bool) -> bool { for i in self.from..self.to { if !f(i) { return false } } true }
+}
+/// All pairs, all triples of two and three ranges, the last one fastest: ```(0..2, 0..3).count() == 6```
+impl Seq<(int, int)> for (Range, Range) {
+    fn len(self) -> int { self.0.len() * self.1.len() }
+    fn at(self, i: int) -> (int, int) { let n = self.1.len(); (self.0.from +% i / n, self.1.from +% i % n) }
+    fn visit(self, f: fn((int, int)) -> bool) -> bool { for a in self.0 { for b in self.1 { if !f((a, b)) { return false } } } true }
+}
+impl Seq<(int, int, int)> for (Range, Range, Range) {
+    fn len(self) -> int { self.0.len() * self.1.len() * self.2.len() }
+    fn at(self, i: int) -> (int, int, int) {
+        let (n, m) = (self.2.len(), self.1.len())
+        (self.0.from +% i / n / m, self.1.from +% i / n % m, self.2.from +% i % n)
+    }
+    fn visit(self, f: fn((int, int, int)) -> bool) -> bool { for a in self.0 { for b in self.1 { for c in self.2 { if !f((a, b, c)) { return false } } } } true }
+}
+
+/// A Seq that is read from front to back; i is the position of the next element
+@lang("cursor") struct Cursor<S, T> { from: S, i: int = 0 }
+impl<S: Seq<T>, T> Cursor<S, T> {
+    /// What is left, from the back: ```[1, 2, 3].iter().rev().collect() == [3, 2, 1]```
+    pub fn rev(self) -> Reversed<Skipped<S, T>, T> { self.from.skip(self.i).rev() }
+}
+impl<S: Seq<T>, T> Iter<T> for Cursor<S, T> {
+    fn next(mut self) -> T? {
+        if self.i >= self.from.len() { return None }
+        let x = self.from.at(self.i)
+        self.i = self.i +% 1
+        Some(x)
+    }
+    fn visit(mut self, f: fn(T) -> bool) -> bool {
+        if self.i == 0 { return self.from.visit(f) }
+        for i in self.i..self.from.len() { if !f(self.from.at(i)) { return false } }
+        true
+    }
+    fn places() -> int { 2 }
+    fn room(self) -> int { self.from.len() -% self.i }
+    fn pick(self, i: int) -> T? { Some(self.from.at(self.i +% i)) }
+    fn last(self) -> T? { let n = self.from.len(); if self.i < n { Some(self.from.at(n -% 1)) } else { None } }
+    fn nth(self, n: int) -> T? requires n >= 0 { if n < self.from.len() -% self.i { Some(self.from.at(self.i +% n)) } else { None } }
+}
+
+struct Mapped<S, T, U> { from: S, make: fn(T) -> U }
+impl<S: Seq<T>, T, U> Seq<U> for Mapped<S, T, U> {
+    fn len(self) -> int { self.from.len() }
+    fn at(self, i: int) -> U { (self.make)(self.from.at(i)) }
+    fn visit(self, f: fn(U) -> bool) -> bool { self.from.visit(|x| f((self.make)(x))) }
+}
+impl<I: Iter<T>, T, U> Iter<U> for Mapped<I, T, U> {
+    fn next(mut self) -> U? { let Some(x) = self.from.next() else { return None }; Some((self.make)(x)) }
+    fn visit(mut self, f: fn(U) -> bool) -> bool { let make = self.make; self.from.visit(|x| f(make(x))) }
+    fn places() -> int { I.places() }
+    fn room(self) -> int { self.from.room() }
+    fn pick(self, i: int) -> U? { let Some(x) = self.from.pick(i) else { return None }; Some((self.make)(x)) }
+}
+
+struct Enumerate<S, T> { from: S, i: int = 0 }
+impl<S: Seq<T>, T> Seq<(int, T)> for Enumerate<S, T> {
+    fn len(self) -> int { self.from.len() }
+    fn at(self, i: int) -> (int, T) { (i, self.from.at(i)) }
+}
+impl<I: Iter<T>, T> Iter<(int, T)> for Enumerate<I, T> {
+    fn next(mut self) -> (int, T)? {
+        let Some(x) = self.from.next() else { return None }
+        self.i = self.i +% 1
+        Some((self.i -% 1, x))
+    }
+    fn visit(mut self, f: fn((int, T)) -> bool) -> bool { mut i = self.i; self.from.visit(|x| { i = i +% 1; f((i -% 1, x)) }) }
+}
+
+struct Zip<A, B, T, U> { a: A, b: B, i: int = 0 }
+impl<A: Seq<T>, B: Seq<U>, T, U> Seq<(T, U)> for Zip<A, B, T, U> {
+    fn len(self) -> int { self.a.len().min(self.b.len()) }
+    fn at(self, i: int) -> (T, U) { (self.a.at(i), self.b.at(i)) }
+}
+impl<A: Seq<T>, B: Iter<U>, T, U> Iter<(T, U)> for Zip<A, B, T, U> {
+    fn next(mut self) -> (T, U)? {
+        if self.i >= self.a.len() { return None }
+        let Some(y) = self.b.next() else { return None }
+        self.i = self.i +% 1
+        Some((self.a.at(self.i -% 1), y))
+    }
+    fn visit(mut self, f: fn((T, U)) -> bool) -> bool {
+        let (a, n) = (self.a, self.a.len())
+        mut i = self.i
+        if i >= n { return true }
+        self.b.visit(|y| { i = i +% 1; f((a.at(i -% 1), y)) && i < n }) || i == n
+    }
+}
+impl<A: Iter<T>, B: Iter<U>, T, U> Iter<(T, U)> for Zip<A, B, T, U> {
+    fn next(mut self) -> (T, U)? {
+        let Some(x) = self.a.next() else { return None }
+        let Some(y) = self.b.next() else { return None }
+        Some((x, y))
+    }
+}
+
+struct Reversed<S, T> { from: S }
+impl<S: Seq<T>, T> Seq<T> for Reversed<S, T> {
+    fn len(self) -> int { self.from.len() }
+    fn at(self, i: int) -> T { self.from.at(self.from.len() -% 1 -% i) }
+}
+
+struct Stepped<S, T> { from: S, by: int, wait: int = 0 }
+impl<S: Seq<T>, T> Seq<T> for Stepped<S, T> {
+    fn len(self) -> int { let n = self.from.len(); if n > 0 { (n -% 1) / self.by +% 1 } else { 0 } }
+    fn at(self, i: int) -> T { self.from.at(i *% self.by) }
+}
+impl<I: Iter<T>, T> Iter<T> for Stepped<I, T> {
+    fn next(mut self) -> T? {
+        while self.wait > 0 { self.wait -= 1; if self.from.next() is None { return None } }
+        self.wait = self.by -% 1
+        self.from.next()
+    }
+    fn visit(mut self, f: fn(T) -> bool) -> bool {
+        let by = self.by
+        mut wait = self.wait
+        self.from.visit(|x| if wait > 0 { wait = wait -% 1; true } else { wait = by -% 1; f(x) })
+    }
+}
+
+struct Taken<S, T> { from: S, n: int }
+impl<S: Seq<T>, T> Seq<T> for Taken<S, T> {
+    fn len(self) -> int { self.from.len().min(self.n) }
+    fn at(self, i: int) -> T { self.from.at(i) }
+}
+impl<I: Iter<T>, T> Iter<T> for Taken<I, T> {
+    fn next(mut self) -> T? { if self.n == 0 { return None }; self.n = self.n -% 1; self.from.next() }
+    fn visit(mut self, f: fn(T) -> bool) -> bool {
+        mut left = self.n
+        left == 0 || self.from.visit(|x| { left = left -% 1; f(x) && left > 0 }) || left == 0
+    }
+}
+
+struct Skipped<S, T> { from: S, n: int }
+impl<S: Seq<T>, T> Seq<T> for Skipped<S, T> {
+    fn len(self) -> int { (self.from.len() -% self.n).max(0) }
+    fn at(self, i: int) -> T { self.from.at(self.n +% i) }
+}
+impl<I: Iter<T>, T> Iter<T> for Skipped<I, T> {
+    fn next(mut self) -> T? {
+        while self.n > 0 { self.n = self.n -% 1; if self.from.next() is None { return None } }
+        self.from.next()
+    }
+    fn visit(mut self, f: fn(T) -> bool) -> bool { mut left = self.n; self.from.visit(|x| if left > 0 { left = left -% 1; true } else { f(x) }) }
+}
+
+struct Filter<I, T> { from: I, keep: fn(T) -> bool }
+impl<I: Iter<T>, T> Iter<T> for Filter<I, T> {
+    fn next(mut self) -> T? { loop { let Some(x) = self.from.next() else { return None }; if (self.keep)(x) { return Some(x) } } }
+    fn visit(mut self, f: fn(T) -> bool) -> bool { let keep = self.keep; self.from.visit(|x| if keep(x) { f(x) } else { true }) }
+    fn places() -> int { I.places().min(1) }
+    fn room(self) -> int { self.from.room() }
+    fn pick(self, i: int) -> T? { let Some(x) = self.from.pick(i) else { return None }; if (self.keep)(x) { Some(x) } else { None } }
+}
+
+struct FilterMap<I, T, U> { from: I, make: fn(T) -> U? }
+impl<I: Iter<T>, T, U> Iter<U> for FilterMap<I, T, U> {
+    fn next(mut self) -> U? { loop { let Some(x) = self.from.next() else { return None }; if let Some(y) = (self.make)(x) { return Some(y) } } }
+    fn visit(mut self, f: fn(U) -> bool) -> bool { let make = self.make; self.from.visit(|x| if let Some(y) = make(x) { f(y) } else { true }) }
+    fn places() -> int { I.places().min(1) }
+    fn room(self) -> int { self.from.room() }
+    fn pick(self, i: int) -> U? { let Some(x) = self.from.pick(i) else { return None }; (self.make)(x) }
+}
+
+struct FlatMap<I, B, J, T, U> { from: I, make: fn(T) -> B, now: J? = None }
+impl<I: Iter<T>, B: Walk<U, J>, J: Iter<U>, T, U> Iter<U> for FlatMap<I, B, J, T, U> {
+    fn next(mut self) -> U? {
+        loop {
+            if let Some(it) = mut self.now { if let Some(y) = it.next() { return Some(y) } }
+            let Some(x) = self.from.next() else { return None }
+            self.now = Some((self.make)(x).walk())
+        }
+    }
+    fn visit(mut self, f: fn(U) -> bool) -> bool {
+        if let Some(it) = self.now { mut rest = it; if !rest.visit(f) { return false } }
+        let make = self.make
+        self.from.visit(|x| { mut inner = make(x).walk(); inner.visit(f) })
+    }
+}
+
+struct Chained<I, J, T> { a: I, b: J, second: bool = false }
+impl<I: Iter<T>, J: Iter<T>, T> Iter<T> for Chained<I, J, T> {
+    fn next(mut self) -> T? {
+        if !self.second { if let Some(x) = self.a.next() { return Some(x) }; self.second = true }
+        self.b.next()
+    }
+    fn visit(mut self, f: fn(T) -> bool) -> bool { (self.second || self.a.visit(f)) && self.b.visit(f) }
+}
+
+struct TakeWhile<I, T> { from: I, keep: fn(T) -> bool, done: bool = false }
+impl<I: Iter<T>, T> Iter<T> for TakeWhile<I, T> {
+    fn next(mut self) -> T? {
+        if self.done { return None }
+        let Some(x) = self.from.next() else { return None }
+        if (self.keep)(x) { return Some(x) }
+        self.done = true
+        None
+    }
+    fn visit(mut self, f: fn(T) -> bool) -> bool {
+        let keep = self.keep
+        mut done = self.done
+        done || self.from.visit(|x| if keep(x) { f(x) } else { done = true; false }) || done
+    }
+}
+
+struct SkipWhile<I, T> { from: I, out: fn(T) -> bool, inside: bool = false }
+impl<I: Iter<T>, T> Iter<T> for SkipWhile<I, T> {
+    fn next(mut self) -> T? {
+        loop {
+            let Some(x) = self.from.next() else { return None }
+            if self.inside || !(self.out)(x) { self.inside = true; return Some(x) }
+        }
+    }
+    fn visit(mut self, f: fn(T) -> bool) -> bool {
+        let out = self.out
+        mut inside = self.inside
+        self.from.visit(|x| { inside = inside || !out(x); if inside { f(x) } else { true } })
+    }
+}
+
+struct Inspect<I, T> { from: I, look: fn(T) }
+impl<I: Iter<T>, T> Iter<T> for Inspect<I, T> {
+    fn next(mut self) -> T? { let Some(x) = self.from.next() else { return None }; (self.look)(x); Some(x) }
+    fn visit(mut self, f: fn(T) -> bool) -> bool { let look = self.look; self.from.visit(|x| { look(x); f(x) }) }
+}
+
+struct Scan<I, A, T> { from: I, state: A, step: fn(A, T) -> A }
+impl<I: Iter<T>, A, T> Iter<A> for Scan<I, A, T> {
+    fn next(mut self) -> A? { let Some(x) = self.from.next() else { return None }; self.state = (self.step)(self.state, x); Some(self.state) }
+    fn visit(mut self, f: fn(A) -> bool) -> bool { let step = self.step; mut state = self.state; self.from.visit(|x| { state = step(state, x); f(state) }) }
+}
+
+struct Dedup<I, T> { from: I, last: T? = None }
+impl<I: Iter<T>, T> Iter<T> for Dedup<I, T> {
+    fn next(mut self) -> T? {
+        loop {
+            let Some(x) = self.from.next() else { return None }
+            if self.last != Some(x) { self.last = Some(x); return Some(x) }
+        }
+    }
+    fn visit(mut self, f: fn(T) -> bool) -> bool { mut last = self.last; self.from.visit(|x| if last == Some(x) { true } else { last = Some(x); f(x) }) }
+}

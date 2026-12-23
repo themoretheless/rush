@@ -1,0 +1,16 @@
+// An empty text is not a missing one, also where nothing else has memory
+struct Tag { name: str?, n: int }
+fn tag(s: str) -> Tag { mut t = Tag(None, 0); for p in s.split("=") { if t.name == None { t.name = p }; t.n += 1 } t }
+fn main() {
+    mut a = List<str>()
+    for s in "/z".split("/") { a.push(s) }
+    print(a)
+    print("a//b/".split("/").collect())
+    let t = tag("=5")
+    print(f"{t.name} {t.n}")
+    let e: List<List<int>> = [[], [1], []]
+    let first = e.first()
+    print(f"{first} {e.iter().map(|x| x.first()).collect()}")
+    let gone: str? = "".to_string()
+    print(gone.is_some())
+}

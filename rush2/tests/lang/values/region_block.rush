@@ -1,0 +1,15 @@
+//! spec: 3.8 region { … } frees early what its block made; its value moves or is copied out
+//! expect:
+//! | ac
+//! | 3000
+fn main() {
+    let words = ["b", "a", "c"]
+    let best = region {
+        mut all = words.collect()
+        all.sort()
+        all[0] + all[2]
+    }
+    print(best)
+    let n = region { "abc".repeat(1000).len() }
+    print(n)
+}

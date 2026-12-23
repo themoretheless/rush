@@ -1,0 +1,35 @@
+// What moves away on some paths only: the memory is given back once, and what is copied stays as it was
+struct Doc { name: String, tags: List<int> }
+fn keep(mut all: List<List<int>>, xs: List<int>) { all.push(xs) }
+fn build(n: int) -> List<List<int>> {
+    mut all = List<List<int>>()
+    mut row = List<int>()
+    for i in 0..n {
+        row.push(i)
+        if i % 3 == 2 { all.push(row); row = List<int>() }
+        if i % 7 == 6 { keep(mut all, row) }
+    }
+    if !row.is_empty() { all.push(row) }
+    all
+}
+fn docs(n: int) -> List<Doc> {
+    mut out = List<Doc>()
+    mut d = Doc(name: "", tags: [])
+    for i in 0..n {
+        d.name += f"{i}"
+        d.tags.push(i)
+        if i % 4 == 3 { out.push(d); d = Doc(name: "x", tags: [0 - i]) }
+    }
+    if n % 2 == 1 { out.push(d) }
+    out
+}
+fn main() {
+    print(build(16))
+    for d in docs(9) { print(f"{d.name} {d.tags}") }
+    mut a = [1, 2].iter().collect()
+    mut b = List<int>()
+    for i in 0..5 {
+        if i % 2 == 0 { b = a; a.push(i) } else { a = b; b.push(100 + i) }
+    }
+    print(f"{a} {b}")
+}

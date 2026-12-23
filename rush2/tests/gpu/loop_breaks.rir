@@ -1,0 +1,36 @@
+; A loop without a condition of its own: both ways out stand inside of branches; two ways back
+; kernel @breaks$gpu 60 1 1
+; buf out i64 60 zero
+; env 0 ptr out 0
+func @breaks$gpu(i64, i64, i64, i64) -> () {
+b0:
+  %0 = param.i64 0
+  %3 = param.i64 3
+  %1 = load.i64 %3[+0] ro
+  %2 = add.i64 %0, 27
+  jmp b1
+b1:
+  %5 = phi.i64 [b0 %2] [b3 %7] [b6 %9]
+  %6 = phi.i64 [b0 0] [b3 %8] [b6 %8]
+  %8 = add.i64 %6, 1
+  %10 = and.i64 %5, 1
+  %11 = icmp.eq.i64 %10, 0
+  br %11, b2, b4
+b2:
+  %7 = sdiv.i64 %5, 2
+  %12 = icmp.eq.i64 %7, 1
+  br %12, b9, b3
+b3:
+  jmp b1
+b4:
+  %13 = icmp.eq.i64 %5, 1
+  br %13, b9, b6
+b6:
+  %14 = mul.i64 %5, 3
+  %9 = add.i64 %14, 1
+  jmp b1
+b9:
+  %15 = phi.i64 [b2 %8] [b4 %6]
+  store.i64 %15, %1[%0*8]
+  ret
+}

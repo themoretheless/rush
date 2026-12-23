@@ -1,0 +1,39 @@
+; made by tests/opt/parts.py: (-1, 1, 2, -1, 0) leaves the table for cap = 1
+; trap: 3
+func @f(i64) -> (i64) noinline {
+b0:
+  %1 = param.i64 0
+  %30 = icmp.lt.i64 %1, 0
+  br %30, b5, b1
+b1:
+  %20 = saddt.i64 %1, %1, site 1
+  %22 = add.i64 %20, -1
+  %21 = add.i64 %1, -1
+  jmp b2
+b2:
+  %3 = phi.i64 [b1 0] [b2 %10]
+  %4 = phi.i64 [b1 0] [b2 %5]
+  %6 = phi.i64 [b1 0] [b2 %7]
+  %14 = mul.i64 %4, 5
+  %15 = add.i64 %3, %14
+  %16 = add.i64 %15, 1
+  %10 = and.i64 %16, %21
+  %8 = saddt.i64 %10, %10, site 2
+  %9 = add.i64 %8, 1
+  chkidx %9, %22, site 3
+  %12 = mul.i64 %6, 31
+  %7 = add.i64 %12, %9
+  %5 = add.i64 %4, 1
+  %13 = icmp.lt.i64 %5, 20
+  br %13, b2, b4
+b4:
+  ret %7
+b5:
+  ret -1
+}
+func @main() -> (i64) {
+b0:
+  %1 = call.i64 @f(1)
+  callx @rt_test_print(%1)
+  ret 0
+}

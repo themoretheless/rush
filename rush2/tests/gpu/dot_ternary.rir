@@ -1,0 +1,91 @@
+; Weights -1, 0, 1 packed by five into a byte (base 3)
+; kernel @dot_ternary$gpu 16 1 1
+; buf q u8 320 rand 114 0 242
+; env 0 ptr q 0
+; env 8 i64 320
+; buf x i8 100 rand 115 -127 127
+; env 16 ptr x 0
+; env 24 i64 100
+; buf o i32 16 zero
+; env 32 ptr o 0
+; env 40 i64 16
+func @dot_ternary$gpu(i64, i64, i64, i64) -> () {
+b0:
+  %0 = param.i64 0
+  %1 = param.i64 1
+  %2 = param.i64 2
+  %3 = param.i64 3
+  %4 = const.i32 0
+  %5 = const.i64 0
+  %6 = const.i64 20
+  jmp b1
+b1:
+  %7 = phi.i32 [b0 %4] [b3 %48]
+  %8 = phi.i64 [b0 %5] [b3 %51]
+  %9 = icmp.lt.i64 %8, %6
+  br %9, b2, b4
+b2:
+  %10 = const.i64 20
+  %11 = mul.i64 %0, %10
+  %12 = add.i64 %11, %8
+  %13 = load.i64 %3[8]
+  chkidx %12, %13, site 1
+  %14 = load.i64 %3[0]
+  %15 = load.u8 %14[%12*1]
+  %16 = const.i64 0
+  %17 = const.i64 5
+  jmp b5
+b3:
+  %48 = phi.i32 [b8 %44]
+  %49 = phi.i64 [b8 %45]
+  %50 = const.i64 1
+  %51 = add.i64 %49, %50
+  jmp b1
+b4:
+  %52 = phi.i32 [b1 %7]
+  %53 = phi.i64 [b1 %8]
+  %54 = load.i64 %3[40]
+  chkidx %0, %54, site 3
+  %55 = load.i64 %3[32]
+  store.i32 %52, %55[%0*4]
+  ret
+b5:
+  %18 = phi.i32 [b2 %7] [b7 %38]
+  %19 = phi.i64 [b2 %8] [b7 %39]
+  %20 = phi.i64 [b2 %15] [b7 %40]
+  %21 = phi.i64 [b2 %16] [b7 %43]
+  %22 = icmp.lt.i64 %21, %17
+  br %22, b6, b8
+b6:
+  %23 = const.i64 3
+  %24 = srem.i64 %20, %23
+  %25 = const.i64 1
+  %26 = sub.i64 %24, %25
+  %27 = const.i64 5
+  %28 = mul.i64 %8, %27
+  %29 = add.i64 %28, %21
+  %30 = load.i64 %3[24]
+  chkidx %29, %30, site 2
+  %31 = load.i64 %3[16]
+  %32 = load.i8 %31[%29*1]
+  %33 = mul.i64 %26, %32
+  %34 = trunc.i32 %33
+  %35 = add.i32 %18, %34
+  %36 = const.i64 3
+  %37 = sdiv.i64 %20, %36
+  jmp b7
+b7:
+  %38 = phi.i32 [b6 %35]
+  %39 = phi.i64 [b6 %19]
+  %40 = phi.i64 [b6 %37]
+  %41 = phi.i64 [b6 %21]
+  %42 = const.i64 1
+  %43 = add.i64 %41, %42
+  jmp b5
+b8:
+  %44 = phi.i32 [b5 %18]
+  %45 = phi.i64 [b5 %19]
+  %46 = phi.i64 [b5 %20]
+  %47 = phi.i64 [b5 %21]
+  jmp b3
+}

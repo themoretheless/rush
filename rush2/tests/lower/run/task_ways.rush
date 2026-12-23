@@ -1,0 +1,19 @@
+// A task takes a resource along on one way through the function, on others its variable still has it: an early return, a branch, a loop left early,
+// structures, lists, several at once
+struct H { a: str, t: Task<int> }
+struct J { t: Task<int>, name: String }
+fn work(l: Task<int>) -> int { l.join() }
+fn begin(k: int) -> H ! Error { let l = spawn k * 2; let a = f"p{k}"; if k == 0 { return Err("no") }; let t = spawn work(l); Ok(H(a, t)) }
+fn branch(k: int) -> int { let l = spawn k; let m = spawn k + 100; if k % 2 == 0 { let t = spawn l.join() + 1; return t.join() }; if k == 3 { return m.join() }; (spawn l.join() + m.join()).join() }
+fn whole(k: int) -> int { let j = J(spawn k, f"job {k}"); if k > 2 { return 0 - j.name.len() }; let t = spawn f"{j.name} {j.t.join()}".len(); t.join() }
+fn many(k: int) -> int ! Error {
+    mut all = List<Task<int>>()
+    for i in 0..4 { all.push(spawn i * 10); if i == k { return Err(f"left at {i}") } }
+    let t = spawn { mut s = 0; for x in all { s += x.join() }; s }
+    Ok(t.join())
+}
+fn main() ! Error {
+    let h = begin(4)?; print(h.a); print(h.t.join()); print(begin(0).is_err())
+    for k in 0..5 { print(f"{branch(k)} {whole(k)}") }
+    for k in [2, 9] { match many(k) { Ok(v) => print(v), Err(e) => print(e.text) } }
+}

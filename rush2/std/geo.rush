@@ -1,0 +1,1645 @@
+//! Meshes: generators, measures and operations. Faces are counter-clockwise seen from outside.
+//!
+//! Bodies are centred at the origin with their axis along Y. An outline lies in the XY plane, either way round; `extrude` goes
+//! along Z, `revolve` turns about Y. Pictures (uvs) begin at the top left; the middle of a picture that goes around a body faces +Z.
+
+/// Places and triangles between them. `normals` and `uvs` are empty or have one value for each position; so a corner of a cube, which
+/// has three normals, stands in `positions` three times. Functions that ask about edges take equal positions for one corner:
+/// ```Mesh([Vec3.ZERO, Vec3.X, Vec3.Y], [[0, 1, 2]]).area() == 0.5```
+pub struct Mesh { pub positions: List<Vec3>, pub triangles: List<[u32; 3]>, pub normals: List<Vec3> = [], pub uvs: List<Vec2> = [] }
+
+/// Something that is wrong: the rule, the node of a scene, the first place, how much or how often, a text and what repairs it
+pub struct Finding { pub rule: str, pub node: str, pub at: Vec3, pub value: f64, pub text: str, pub fix: str }
+
+// ---- bodies ---------------------------------------------------------------------------------------------------------
+
+/// A box with six flat sides: ```geo.box(Vec3(1, 2, 3)).volume() == 6```
+@alias("cuboid") pub fn box(size: Vec3) -> Mesh
+    requires size.x > 0 && size.y > 0 && size.z > 0
+{
+    mut m = Mesh([], [])
+    for (right, up) in [(Vec3.X, Vec3.Y), (-Vec3.Z, Vec3.Y), (-Vec3.X, Vec3.Y), (Vec3.Z, Vec3.Y), (Vec3.X, -Vec3.Z), (Vec3.X, Vec3.Z)] {
+        let out = right.cross(up)
+        let n = m.positions.len()
+        for (u, v) in [(0, 1), (1, 1), (1, 0), (0, 0)] {
+            m.positions.push((out + right * (2 * u - 1) + up * (1 - 2 * v)) * size * 0.5)
+            m.normals.push(out)
+            m.uvs.push(Vec2(u, v))
+        }
+        m.triangles.extend([[n, n + 1, n + 2], [n, n + 2, n + 3]])
+    }
+    m
+}
+
+/// A box with equal sides: ```geo.cube(2).area() == 24```
+pub fn cube(size: f32) -> Mesh { box(Vec3.splat(size)) }
+
+/// A ball of `segments` parts around and half as many from below to above, 2 * segments * (segments / 2 - 1) triangles: ```geo.sphere(1, segments: 8).triangles.len() == 48```
+@alias("uv_sphere") pub fn sphere(radius: f32, segments: int = 32) -> Mesh
+    requires radius > 0 && segments >= 3
+{
+    let rings = (segments / 2).max(2)
+    let ribs = (0..=rings).map(|i| {
+        let a = on_circle(i, 2 * rings)
+        Rib(Vec2(a.y, -a.x) * radius, Vec2(a.y, -a.x), v: 1 - f32(i) / rings, starts: i == 0)
+    })
+    turn(ribs.collect(), segments)
+}
+
+/// A ball of 20 * 4^levels triangles of nearly equal size, without uvs: ```geo.icosphere(1, levels: 1).triangles.len() == 80```
+@alias("ico_sphere") pub fn icosphere(radius: f32, levels: int = 3) -> Mesh
+    requires radius > 0 && 0 <= levels <= 12
+{
+    let g = f32((1 + 5.0.sqrt()) / 2)
+    mut points = [Vec3(-1, g, 0), Vec3(1, g, 0), Vec3(-1, -g, 0), Vec3(1, -g, 0), Vec3(0, -1, g), Vec3(0, 1, g), Vec3(0, -1, -g), Vec3(0, 1, -g), Vec3(g, 0, -1), Vec3(g, 0, 1), Vec3(-g, 0, -1), Vec3(-g, 0, 1)]
+    for p in mut points { p = p.normalize() }
+    mut faces: List<[u32; 3]> = [
+        [0, 11, 5], [0, 5, 1], [0, 1, 7], [0, 7, 10], [0, 10, 11], [1, 5, 9], [5, 11, 4], [11, 10, 2], [10, 7, 6], [7, 1, 8],
+        [3, 9, 4], [3, 4, 2], [3, 2, 6], [3, 6, 8], [3, 8, 9], [4, 9, 5], [2, 4, 11], [6, 2, 10], [8, 6, 7], [9, 8, 1],
+    ]
+    for _ in 0..levels {
+        mut finer = List<[u32; 3]>.with_capacity(4 * faces.len())
+        for [a, b, c] in faces {
+            // The middle of an edge comes out twice with the same bits
+            let n = points.len()
+            points.extend([(points[a] + points[b]).normalize(), (points[b] + points[c]).normalize(), (points[c] + points[a]).normalize()])
+            finer.extend([[a, n, n + 2], [n, b, n + 1], [n + 2, n + 1, c], [n, n + 1, n + 2]])
+        }
+        let m = part(Mesh(points, corners(finer, places(points))))
+        points = m.positions
+        faces = m.triangles
+    }
+    Mesh(points.map(|p| p * radius).collect(), faces, normals: points)
+}
+
+/// A cylinder of 4 * segments triangles. It stands upright: its axis is Y, its middle the origin, so `translate(Vec3(0, height / 2, 0))` puts it on
+/// the ground: ```geo.cylinder(1, 2, segments: 4).volume() == 4```
+pub fn cylinder(radius: f32, height: f32, segments: int = 32) -> Mesh { cone(radius, height, radius, segments) }
+
+/// A cone, `top` is its radius above, 0 for a tip. It stands upright: its axis is Y, its middle the origin of the height: ```geo.cone(1, 3, segments: 4).volume() == 2```
+pub fn cone(radius: f32, height: f32, top: f32 = 0, segments: int = 32) -> Mesh
+    requires radius >= 0 && top >= 0 && radius + top > 0 && height > 0 && segments >= 3
+{
+    let h = height * 0.5
+    let out = Vec2(height, radius - top).normalize()
+    mut ribs = List<Rib>()
+    if radius > 0 { ribs.extend([Rib(Vec2(0, -h), Vec2(0, -1), starts: true, cap: true), Rib(Vec2(radius, -h), Vec2(0, -1), cap: true)]) }
+    ribs.extend([Rib(Vec2(radius, -h), out, v: 1, starts: true), Rib(Vec2(top, h), out)])
+    if top > 0 { ribs.extend([Rib(Vec2(top, h), Vec2(0, 1), starts: true, cap: true), Rib(Vec2(0, h), Vec2(0, 1), cap: true)]) }
+    turn(ribs, segments)
+}
+
+/// A cylinder that ends in half balls, `height` is the whole length. It stands upright: its axis is Y, its middle the origin: ```geo.capsule(1, 6, segments: 8).bounds().size().y == 6```
+pub fn capsule(radius: f32, height: f32, segments: int = 32) -> Mesh
+    requires radius > 0 && segments >= 3
+    requires height >= 1.9999 * radius
+{
+    let n = (segments / 4).max(1)
+    let c = (height * 0.5 - radius).max(0)
+    let around = f32(PI) * radius + 2 * c
+    mut ribs = List<Rib>()
+    for i in 0..=2 * n {
+        let a = on_circle(i, 4 * n)
+        let along = f32(i) / (2 * n) * PI * radius
+        let out = Vec2(a.y, -a.x)
+        if i <= n { ribs.push(Rib(out * radius - Vec2(0, c), out, v: 1 - along / around, starts: i == 0)) }
+        if i >= n && (i > n || c > 0) { ribs.push(Rib(out * radius + Vec2(0, c), out, v: 1 - (along + 2 * c) / around)) }
+    }
+    turn(ribs, segments)
+}
+
+/// A ring that lies flat: its axis is Y, from above it is round. `.rotate_x(radians(90))` stands it up, round from the front, like the handle at
+/// the side of a mug. `radius` goes to the middle of the tube, `tube` is the radius of the tube: ```geo.torus(2, 1, segments: 8, sides: 6).euler_characteristic() == 0```
+pub fn torus(radius: f32, tube: f32, segments: int = 48, sides: int = 24) -> Mesh
+    requires 0 < tube <= radius && segments >= 3 && sides >= 3
+{
+    let ribs = (0..=sides).map(|i| {
+        let a = on_circle(i, sides)
+        Rib(a * tube + Vec2(radius, 0), a, v: 1 - f32(i) / sides, starts: i == 0)
+    })
+    turn(ribs.collect(), segments)
+}
+
+// ---- surfaces -------------------------------------------------------------------------------------------------------
+
+/// A flat disk in the XZ plane that faces up: ```geo.disk(1, segments: 4).area() == 2```
+@alias("disc") pub fn disk(radius: f32, segments: int = 32) -> Mesh
+    requires radius > 0 && segments >= 3
+{
+    turn([Rib(Vec2(radius, 0), Vec2(0, 1), starts: true, cap: true), Rib(Vec2(0, 0), Vec2(0, 1), cap: true)], segments)
+}
+
+/// A rectangle in the XZ plane that faces up, size.y goes along Z: ```geo.plane(Vec2(2, 3), cells: (4, 5)).triangles.len() == 40```
+pub fn plane(size: Vec2, cells: (int, int) = (1, 1)) -> Mesh { heightfield(size, cells, |x, z| 0) }
+
+/// Land over the XZ plane, `height(x, z)` for every corner of the cells: ```geo.heightfield(Vec2(2, 2), (4, 4), |x, z| x * z).bounds().max.y == 1```
+@alias("terrain") pub fn heightfield(size: Vec2, cells: (int, int), height: fn(f32, f32) -> f32) -> Mesh
+    requires size.x > 0 && size.y > 0 && cells.0 >= 1 && cells.1 >= 1
+{
+    let (w, d) = (cells.0 + 1, cells.1 + 1)
+    mut m = Mesh(List<Vec3>.with_capacity(w * d), List<[u32; 3]>.with_capacity(2 * cells.0 * cells.1))
+    for (j, i) in (0..d, 0..w) {
+        // Exact at both ends and in the middle
+        let (x, z) = (f32(2 * i - cells.0) / cells.0 * (size.x * 0.5), f32(2 * j - cells.1) / cells.1 * (size.y * 0.5))
+        m.positions.push(Vec3(x, height(x, z), z))
+        m.uvs.push(Vec2(f32(i) / cells.0, f32(j) / cells.1))
+    }
+    for (j, i) in (0..d, 0..w) {
+        // The slopes between the neighbours on both sides
+        let (a, b) = (m.positions[j * w + max(i - 1, 0)], m.positions[j * w + min(i + 1, w - 1)])
+        let (e, f) = (m.positions[max(j - 1, 0) * w + i], m.positions[min(j + 1, d - 1) * w + i])
+        m.normals.push((f - e).cross(b - a).normalize())
+    }
+    for (j, i) in (0..cells.1, 0..cells.0) {
+        let n = j * w + i
+        m.triangles.extend([[n + w, n + w + 1, n + 1], [n + w, n + 1, n]])
+    }
+    m
+}
+
+// ---- outlines -------------------------------------------------------------------------------------------------------
+
+/// A rectangle as an outline; `round` is the radius of its corners, half of the shorter side at most: ```geo.rect(Vec2(4, 2)).len() == 4```
+@alias("rectangle") pub fn rect(size: Vec2, round: f32 = 0) -> List<Vec2>
+    requires size.x > 0 && size.y > 0 && round >= 0
+{
+    let half = size * 0.5
+    let r = round.min(half.x).min(half.y)
+    mut out = List<Vec2>.with_capacity(52)
+    for (quarter, corner) in [Vec2(1, 1), Vec2(-1, 1), Vec2(-1, -1), Vec2(1, -1)].enumerate() {
+        for i in 0..=12 {
+            let a = on_circle(12 * quarter + i, 48).abs()
+            let p = corner * Vec2(half.x - r * (1 - a.x), half.y - r * (1 - a.y))
+            if out.is_empty() || (out[^1] != p && out[0] != p) { out.push(p) }
+        }
+    }
+    out
+}
+
+/// A circle as an outline, counter-clockwise from +X: ```geo.circle(2, segments: 4)[1] == Vec2(0, 2)```
+pub fn circle(radius: f32, segments: int = 48) -> List<Vec2>
+    requires radius > 0 && segments >= 3
+{
+    (0..segments).map(|i| on_circle(i, segments) * radius).collect()
+}
+
+/// An outline as a body from -height / 2 to height / 2 along Z. Holes lie inside of the outline and do not touch each other. An outline
+/// without area gives an empty mesh: ```geo.extrude(geo.rect(Vec2(4, 4)), 2, holes: [geo.rect(Vec2(2, 2))]).volume() == 24```
+pub fn extrude(outline: [Vec2], height: f32, holes: [[Vec2]] = []) -> Mesh
+    requires height > 0
+{
+    let (points, starts) = rings(outline, holes)
+    let n = points.len()
+    mut m = Mesh([], [])
+    let uvs = flat_uvs(points)
+    for out in [Vec3.Z, -Vec3.Z] {
+        for (p, uv) in points.zip(uvs) {
+            m.positions.push(Vec3(p.x, p.y, out.z * height * 0.5))
+            m.normals.push(out)
+            m.uvs.push(if out.z > 0 { uv } else { Vec2(1 - uv.x, uv.y) })
+        }
+    }
+    for [a, b, c] in triangulate(points, starts) {
+        if points[a] != points[b] && points[b] != points[c] && points[c] != points[a] { m.triangles.extend([[a, b, c], [a + n, c + n, b + n]]) }
+    }
+    for r in 1..starts.len() {
+        for side in sides(points[starts[r - 1]..starts[r]]) {
+            let k = m.positions.len()
+            if !side.starts { m.triangles.extend([[k - 2, k - 1, k + 1], [k - 2, k + 1, k]]) }
+            for (z, v) in [(height * 0.5, 0), (height * -0.5, 1)] {
+                m.positions.push(Vec3(side.at.x, side.at.y, z))
+                m.normals.push(Vec3(side.normal.x, side.normal.y, 0))
+                m.uvs.push(Vec2(1 - side.v, v))
+            }
+        }
+    }
+    m
+}
+
+/// An outline that turns about Y. x is the distance from the axis, what lies on the other side is pushed to the axis:
+/// ```geo.revolve([Vec2(0, 0), Vec2(1, 0), Vec2(1, 1), Vec2(0, 1)], segments: 4).volume() == 2```
+@alias("lathe") pub fn revolve(outline: [Vec2], segments: int = 48) -> Mesh
+    requires segments >= 3
+{
+    let (points, _) = rings(outline.map(|p| Vec2(p.x.max(0), p.y)).collect(), [])
+    turn(sides(points, on_axis: false), segments)
+}
+
+// ---- how the generators work ----------------------------------------------------------------------------------------
+
+/// Cosine and sine of i / n of a full turn: exact at the quarters, the same numbers in every eighth
+fn on_circle(i: int, n: int) -> Vec2 {
+    let quarter = 4 * i / n
+    let rest = 4 * i - quarter * n
+    let low = rest.min(n - rest)
+    let (s, c) = (f64(low) / f64(n) * (PI / 2)).sin_cos()
+    let (x, y) = if low == rest { (f32(c), f32(s)) } else { (f32(s), f32(c)) }
+    match quarter % 4 { 0 => Vec2(x, y), 1 => Vec2(0 - y, x), 2 => Vec2(0 - x, 0 - y), _ => Vec2(y, 0 - x) }
+}
+
+/// A point of a line with its normal and its place `v` along the line, from 1 to 0. `starts`: not joined with the point before;
+/// `cap`: of a flat end, on which the picture is not bent
+struct Rib { at: Vec2, normal: Vec2, v: f32 = 0, starts: bool = false, cap: bool = false }
+
+/// Turns lines about Y: at.x is the distance from the axis, the body lies on the left of the way
+fn turn(ribs: [Rib], segments: int) -> Mesh {
+    let circle = (0..=segments).map(|i| on_circle(i, segments)).collect()
+    mut m = Mesh([], [])
+    mut (below, old, old_step) = (0, 0.0, 0)                    // first position of the rib before, its radius, 0 for the middle of a cap
+    for rib in ribs {
+        let (r, row) = (rib.at.x, m.positions.len())
+        let step = if r == 0 && rib.cap { 0 } else { 1 }
+        for i in 0..if r > 0 { segments + 1 } else if rib.cap { 1 } else { segments } {
+            // A tip has one position for each segment, with the direction of its middle
+            let a = if r > 0 { circle[i] } else { on_circle(2 * i + 1, 2 * segments) }
+            m.positions.push(Vec3(0 - r * a.y, rib.at.y, 0 - r * a.x))
+            m.normals.push(Vec3(0 - rib.normal.x * a.y, rib.normal.y, 0 - rib.normal.x * a.x))
+            let k: f32 = if r > 0 { 0.5 } else { 0 }
+            m.uvs.push(if rib.cap { Vec2(0.5 - k * a.y, 0.5 - k * a.x * rib.normal.y) } else { Vec2((if r > 0 { f32(i) } else { f32(i) + 0.5 }) / segments, rib.v) })
+        }
+        if !rib.starts {
+            for i in 0..segments {
+                let (a, b) = (below + i * old_step, row + i * step)
+                if old > 0 { m.triangles.push([a, a + 1, if r > 0 { b + 1 } else { b }]) }
+                if r > 0 { m.triangles.push([a, b + 1, b]) }
+            }
+        }
+        (below, old, old_step) = (row, r, step)
+    }
+    m
+}
+
+/// The sides of a ring as lines: points where two sides meet at 30 degrees or more stand there twice, others have the normal between them.
+/// `on_axis: false` leaves out what lies on the axis x = 0
+fn sides(ring: [Vec2], on_axis: bool = true) -> List<Rib> {
+    let n = ring.len()
+    let way = (0..n).map(|i| ring[(i + 1) % n] - ring[i]).collect()
+    let out = way.map(|d| Vec2(d.y, -d.x).normalize()).collect()
+    let total = way.map(|d| d.length()).sum()
+    let meet = |i: int, j: int| if out[i].dot(out[j]) > 0.8661 { (out[i] + out[j]).normalize() } else { out[i] }
+    mut ribs = List<Rib>()
+    mut along: f32 = 0
+    mut joined = false
+    for i in 0..n {
+        let (a, b) = (ring[i], ring[(i + 1) % n])
+        let next = meet(i, (i + 1) % n)
+        if !on_axis && a.x == 0 && b.x == 0 { joined = false; continue }
+        if !joined { ribs.push(Rib(a, meet(i, (i + n - 1) % n), v: 1 - along / total, starts: true)) }
+        along += way[i].length()
+        ribs.push(Rib(b, next, v: 1 - along / total))
+        joined = next != out[i] || out[i] == out[(i + 1) % n]
+    }
+    ribs
+}
+
+/// Outline and holes one behind the other, ring r is points[starts[r]..starts[r + 1]]: no point twice in a row, the outline
+/// counter-clockwise, holes clockwise, rings without area left out
+fn rings(outline: [Vec2], holes: [[Vec2]]) -> (List<Vec2>, List<int>) {
+    mut points = List<Vec2>()
+    mut starts = [0]
+    for k in 0..=holes.len() {
+        let first = points.len()
+        for p in if k == 0 { outline } else { holes[k - 1] } { if points.len() == first || points[^1] != p { points.push(p) } }
+        while points.len() > first + 1 && points[^1] == points[first] { points.pop() }
+        let area = twice_area(points[first..])
+        if points.len() >= first + 3 && area != 0 {
+            if (area > 0) != (k == 0) { points[first..].reverse() }
+            starts.push(points.len())
+        } else {
+            points.truncate(first)
+            if k == 0 { break }
+        }
+    }
+    (points, starts)
+}
+
+fn twice_area(ring: [Vec2]) -> f64 {
+    mut sum = 0.0
+    for i in 1..ring.len() - 1 { sum += turns_left(ring[0], ring[i], ring[i + 1]) }
+    sum
+}
+
+/// Places in the picture of a flat piece: the longer side goes from 0 to 1
+fn flat_uvs(points: [Vec2]) -> List<Vec2> {
+    if points.is_empty() { return [] }
+    mut (low, high) = (points[0], points[0])
+    for p in points { low = low.min(p); high = high.max(p) }
+    let size = (high - low).x.max((high - low).y)
+    points.map(|p| Vec2((p.x - low.x) / size, (high.y - p.y) / size)).collect()
+}
+
+// ---- areas as triangles ---------------------------------------------------------------------------------------------
+
+/// Above 0 when c lies on the left of the way from a to b: twice the area of the triangle
+fn turns_left(a: Vec2, b: Vec2, c: Vec2) -> f64 {
+    (f64(b.x) - f64(a.x)) * (f64(c.y) - f64(a.y)) - (f64(b.y) - f64(a.y)) * (f64(c.x) - f64(a.x))
+}
+
+/// A corner of the area that is not cut off yet
+struct Node { at: Vec2, point: u32, prev: u32, next: u32, bent: bool = false }
+
+/// Cuts an area into triangles: ring r is points[starts[r]..starts[r + 1]], the first one counter-clockwise around the area, the others
+/// clockwise around holes in it. Every side of a ring is a side of one triangle, whatever the points are, so what is built on it
+/// is closed; a ring that crosses itself gives triangles that lie on each other. Where points are equal triangles may have no area
+fn triangulate(points: [Vec2], starts: [int]) -> List<[u32; 3]> {
+    mut out = List<[u32; 3]>()
+    if starts.len() < 2 { return out }
+    mut ring = List<Node>.with_capacity(points.len() + 2 * starts.len())
+    for r in 1..starts.len() {
+        let (a, b) = (starts[r - 1], starts[r])
+        for i in a..b { ring.push(Node(points[i], i, prev: if i == a { b - 1 } else { i - 1 }, next: if i + 1 == b { a } else { i + 1 })) }
+    }
+    // Every hole is joined with the outline by a line there and back. From right to left: what a hole sees on its right is joined already
+    let holes = (2..starts.len()).filter_map(|r| (starts[r - 1]..starts[r]).max_by_key(|i| points[i].x)).sorted_by_key(|i| -points[i].x)
+    for h in holes {
+        let (m, n) = (visible(ring, h), ring.len())
+        let (before, after) = (ring[h].prev, ring[m].next)
+        ring.push(Node(..ring[h], next: n + 1))
+        ring.push(Node(..ring[m], prev: n))
+        ring[before].next = n
+        ring[after].prev = n + 1
+        ring[m].next = h
+        ring[h].prev = m
+    }
+    // Only corners that are not convex can lie in a triangle that is cut off; sorted by x a few of them have to be looked at.
+    // `near`: the square of the distance that numbers of this size cannot tell from 0
+    let size = points.map(|p| p.x.abs().max(p.y.abs())).max() ?? 0
+    let near = 1e-13 * f64(size) * f64(size)
+    for i in 0..ring.len() { ring[i].bent = is_bent(ring, i, near) }
+    mut bent = (0..ring.len()).filter(|i| ring[i].bent).collect().sorted_by_key(|i| ring[i].at.x)
+    mut (left, alive, i) = (ring.len(), bent.len(), 0)
+    // Round after round: first only triangles that are no needles, when there is none every ear, and any corner when the ring crosses itself
+    mut (level, steps, cuts) = (0, 0, 0)
+    while left > 2 {
+        let (a, b, c) = (ring[ring[i].prev], ring[i], ring[ring[i].next])
+        let empty = a.at == b.at || b.at == c.at || c.at == a.at
+        steps += 1
+        if steps > left { level = if cuts > 0 { 0 } else { level + 1 }; steps = 0; cuts = 0 }
+        if !empty && level < 2 && !is_ear(ring, bent, a, b, c, if level == 0 { near } else { 0 }) { i = b.next; continue }
+        if a.point != b.point && b.point != c.point && c.point != a.point { out.push([a.point, b.point, c.point]) }
+        ring[b.prev].next = b.next
+        ring[b.next].prev = b.prev
+        if b.bent { alive -= 1; ring[i].bent = false }
+        for k in [b.prev, b.next] { if ring[k].bent && !is_bent(ring, k, near) { alive -= 1; ring[k].bent = false } }
+        if 2 * alive < bent.len() { bent.retain(|k| ring[k].bent) }
+        left -= 1
+        if level == 2 { level = 0; steps = 0 } else { cuts += 1 }
+        i = ring[b.next].next                                  // leaving one out gives rounder triangles than a fan
+    }
+    out
+}
+
+/// Where does c lie as seen on the way from a to b: 1 on the left, -1 on the right, 0 when its distance from the way squared is not above `near`
+fn side_of(a: Vec2, b: Vec2, c: Vec2, near: f64) -> int {
+    let (t, x, y) = (turns_left(a, b, c), f64(b.x) - f64(a.x), f64(b.y) - f64(a.y))
+    if t * t <= near * (x * x + y * y) { 0 } else if t > 0 { 1 } else { -1 }
+}
+
+fn is_bent(ring: [Node], i: int, near: f64) -> bool { side_of(ring[ring[i].next].at, ring[ring[i].prev].at, ring[i].at, near) <= 0 }
+
+/// Can the triangle a b c be cut off: it turns left and no other corner lies in it or on its sides
+fn is_ear(ring: [Node], bent: [int], a: Node, b: Node, c: Node, near: f64) -> bool {
+    if side_of(c.at, a.at, b.at, near) <= 0 { return false }
+    let (low, high) = (a.at.x.min(b.at.x).min(c.at.x), a.at.x.max(b.at.x).max(c.at.x))
+    for k in bent.partition_point(|k| ring[k].at.x < low)..bent.len() {
+        let n = ring[bent[k]]
+        if n.at.x > high { return true }
+        if n.bent && side_of(a.at, b.at, n.at, near) >= 0 && side_of(b.at, c.at, n.at, near) >= 0 && side_of(c.at, a.at, n.at, near) >= 0
+            && n.at != a.at && n.at != b.at && n.at != c.at { return false }
+    }
+    true
+}
+
+/// The corner of the ring of node 0 to which a line from the rightmost corner h of a hole crosses nothing
+fn visible(ring: [Node], h: int) -> int {
+    let p = ring[h].at
+    // The nearest side on the right. The area lies on its left, so it goes up
+    mut (side, hit, i) = (-1, f64.INFINITY, 0)
+    loop {
+        let (a, b) = (ring[i].at, ring[ring[i].next].at)
+        if a.y <= p.y <= b.y && a.y < b.y {
+            let x = f64(a.x) + (f64(p.y) - f64(a.y)) / (f64(b.y) - f64(a.y)) * (f64(b.x) - f64(a.x))
+            if f64(p.x) <= x < hit { hit = x; side = i }
+        }
+        i = ring[i].next
+        if i == 0 { break }
+    }
+    if side < 0 { return 0 }                                   // the hole lies outside
+    let (a, b) = (ring[side].at, ring[ring[side].next].at)
+    mut best = if p.y == a.y || (p.y != b.y && a.x > b.x) { side } else { int(ring[side].next) }
+    // Corners between p, the hit and the end of the side stand in the way: then the one nearest to the ray is the one that p sees
+    let slope = |q: Vec2| if q == p { 0.0 } else { (f64(q.y) - f64(p.y)).abs() / (f64(q.x) - f64(p.x)) }
+    let up = ring[best].at.y >= p.y
+    mut (steep, far) = (slope(ring[best].at), ring[best].at.x)
+    i = ring[side].next
+    while i != side {
+        let (o, q, n) = (ring[ring[i].prev].at, ring[i].at, ring[ring[i].next].at)
+        let between = p.x <= q.x && (q.y == p.y || (q.y > p.y) == up) && turns_left(a, b, q) >= 0
+        if between && turns_left(o, q, n) <= 0 && (turns_left(o, q, p) >= 0 || turns_left(q, n, p) >= 0) {
+            let s = slope(q)
+            if s < steep || (s == steep && q.x < far) { best = i; steep = s; far = q.x }
+        }
+        i = ring[i].next
+    }
+    best
+}
+
+// ---- places and edges -----------------------------------------------------------------------------------------------
+
+/// For each i below n the first j with the same key. Time n, also when somebody made the keys so that they fall on the same slots
+fn first_equal(n: int, key: fn(int) -> (u64, u64)) -> List<u32> {
+    let mask = max(2 * n, 1).next_power_of_two() - 1
+    mut table = [u32(0); mask + 1]                              // number + 1
+    mut out = List<u32>.with_capacity(n)
+    mut steps = 0
+    for i in 0..n {
+        let k = key(i)
+        let h = (k.0 *% 0x9e3779b97f4a7c15) ^ (k.1 *% 0xc2b2ae3d27d4eb4f)
+        mut at = int.wrapping((h ^ h >> 29) *% 0xbf58476d1ce4e5b9 >> 32) & mask
+        while table[at] != 0 && key(table[at] - 1) != k { at = (at + 1) & mask; steps += 1 }
+        if table[at] == 0 { table[at] = i + 1 }
+        out.push(table[at] - 1)
+        if steps > 8 * n + 1000 { return first_equal_sorted(n, key) }
+    }
+    out
+}
+
+fn first_equal_sorted(n: int, key: fn(int) -> (u64, u64)) -> List<u32> {
+    let order = (0..n).sorted_by_key(key)
+    mut out = [u32(0); n]
+    mut first = 0
+    for (k, i) in order.enumerate() {
+        if k == 0 || key(i) != key(first) { first = i }
+        out[i] = first
+    }
+    out
+}
+
+/// For each position the first one with the same numbers
+fn places(points: [Vec3]) -> List<u32> {
+    first_equal(points.len(), |i| {
+        let p = points[i] + Vec3.ZERO                           // makes 0.0 of -0.0
+        (u64(u32.from_bits(p.x)) | u64(u32.from_bits(p.y)) << 32, u64(u32.from_bits(p.z)))
+    })
+}
+
+/// For each position the first one that is not farther away than `within`, which itself stays where it is
+fn near_places(points: [Vec3], within: f32) -> List<u32> {
+    mut out = places(points)
+    if within == 0 { return out }
+    // Cells are twice as wide as the distance, so everything near lies in eight of them
+    let cell = |x: f32| f64(x) / (2 * f64(within))
+    let mask = max(2 * points.len(), 1).next_power_of_two() - 1
+    let slot = |x: f64, y: f64, z: f64| {
+        let h = (u64.from_bits(x) *% 0x9e3779b97f4a7c15) ^ (u64.from_bits(y + 0.0) *% 0xc2b2ae3d27d4eb4f) ^ (u64.from_bits(z + 0.0) *% 0x165667b19e3779f9)
+        int.wrapping((h ^ h >> 29) *% 0xbf58476d1ce4e5b9 >> 32) & mask
+    }
+    mut heads = [u32(0); mask + 1]                              // number + 1, the others of the slot by `next`
+    mut next = [u32(0); points.len()]
+    for (i, p) in points.enumerate() {
+        if out[i] != i { out[i] = out[out[i]]; continue }
+        let (x, y, z) = (cell(p.x), cell(p.y), cell(p.z))
+        mut best = i
+        for (a, b, c) in (0..2, 0..2, 0..2) {
+            mut j = heads[slot((x - 0.5).floor() + a, (y - 0.5).floor() + b, (z - 0.5).floor() + c)]
+            while j != 0 {
+                if points[j - 1].distance(p) <= within { best = best.min(j - 1) }
+                j = next[j - 1]
+            }
+        }
+        out[i] = best
+        if best == i {
+            let s = slot(x.floor() + 0.0, y.floor(), z.floor())
+            next[i] = heads[s]
+            heads[s] = i + 1
+        }
+    }
+    out
+}
+
+/// The triangles between places, without those that have two corners at one place
+fn corners(triangles: [[u32; 3]], at: [u32]) -> List<[u32; 3]> {
+    triangles.map(|t| [at[t[0]], at[t[1]], at[t[2]]]).filter(|t| t[0] != t[1] && t[1] != t[2] && t[2] != t[0]).collect()
+}
+
+/// Numbers in groups: those of group g are items[starts[g]..starts[g + 1]], in the order in which they came
+struct Groups { starts: List<u32>, items: List<u32> }
+impl Groups {
+    fn of(groups: int, n: int, group: fn(int) -> int, item: fn(int) -> int) -> Groups {
+        mut starts = [u32(0); groups + 2]
+        for i in 0..n { starts[group(i) + 2] += 1 }
+        for g in 2..groups + 2 { starts[g] += starts[g - 1] }
+        mut items = [u32(0); n]
+        for i in 0..n {
+            let end = mut starts[group(i) + 1]
+            items[end] = item(i)
+            end += 1
+        }
+        starts.pop()
+        Groups(starts, items)
+    }
+    fn get(self, g: int) -> [u32] { self.items[self.starts[g]..self.starts[g + 1]] }
+}
+
+/// The edges of triangles, each in the group of its smaller corner. Edge e goes from corner e % 3 of triangle e / 3 to the next one
+fn edges(triangles: [[u32; 3]], count: int) -> Groups {
+    Groups.of(count, 3 * triangles.len(), |e| start_of(triangles, e).min(end_of(triangles, e)), |e| e)
+}
+fn start_of(triangles: [[u32; 3]], e: int) -> int { triangles[e / 3][e % 3] }
+fn end_of(triangles: [[u32; 3]], e: int) -> int { triangles[e / 3][(e + 1) % 3] }
+
+/// The edges that have no opposite, from corner to corner: there the surface ends
+fn open_edges(triangles: [[u32; 3]], count: int) -> List<(int, int)> {
+    let all = edges(triangles, count)
+    mut out = List<(int, int)>()
+    mut surplus = [0; count]                                   // away from the smaller corner minus towards it, by the other corner
+    for a in 0..count {
+        for e in all.get(a) { let b = end_of(triangles, e); if b != a { surplus[b] += 1 } else { surplus[start_of(triangles, e)] -= 1 } }
+        for e in all.get(a) {
+            let b = start_of(triangles, e).max(end_of(triangles, e))
+            let n = surplus[b]
+            for _ in 0..n.abs() { out.push(if n > 0 { (a, b) } else { (b, a) }) }
+            surplus[b] = 0
+        }
+    }
+    out
+}
+
+/// The set of i: its smallest member. Shortens the way for the next question
+fn root(mut parent: [u32], i: int) -> int {
+    mut i = i
+    while parent[i] != i { parent[i] = parent[parent[i]]; i = parent[i] }
+    i
+}
+fn unite(mut parent: [u32], i: int, j: int) {
+    let (a, b) = (root(mut parent, i), root(mut parent, j))
+    if a < b { parent[b] = a } else { parent[a] = b }
+}
+
+/// (b - a) x (c - a): the normal times twice the area, without rounding errors that matter
+fn area_vector(a: Vec3, b: Vec3, c: Vec3) -> (f64, f64, f64) {
+    let (ux, uy, uz) = (f64(b.x) - f64(a.x), f64(b.y) - f64(a.y), f64(b.z) - f64(a.z))
+    let (vx, vy, vz) = (f64(c.x) - f64(a.x), f64(c.y) - f64(a.y), f64(c.z) - f64(a.z))
+    (uy * vz - uz * vy, uz * vx - ux * vz, ux * vy - uy * vx)
+}
+
+/// The normal of a triangle, ZERO when it has no area
+fn face_normal(a: Vec3, b: Vec3, c: Vec3) -> Vec3 {
+    let (x, y, z) = area_vector(a, b, c)
+    let n = (x * x + y * y + z * z).sqrt()
+    if n == 0 { Vec3.ZERO } else { Vec3(f32(x / n), f32(y / n), f32(z / n)) }
+}
+
+/// The positions that the triangles use, in their old order, and the triangles
+fn part(m: Mesh) -> Mesh {
+    mut number = [u32(0); m.positions.len()]
+    for t in m.triangles { for v in t { number[v] = 1 } }
+    mut out = Mesh([], [])
+    for v in 0..number.len() { if number[v] != 0 { out.take(m, v); number[v] = out.positions.len() } }
+    for t in m.triangles { out.triangles.push([number[t[0]] - 1, number[t[1]] - 1, number[t[2]] - 1]) }
+    out
+}
+
+// ---- measures and operations ----------------------------------------------------------------------------------------
+
+impl Mesh {
+    /// Appends position v of another mesh with what belongs to it
+    fn take(mut self, m: Mesh, v: int) {
+        self.positions.push(m.positions[v])
+        if !m.normals.is_empty() { self.normals.push(m.normals[v]) }
+        if !m.uvs.is_empty() { self.uvs.push(m.uvs[v]) }
+    }
+
+    /// Moved by v: ```geo.cube(1).translate(Vec3(2, 0, 0)).bounds().max.x == 2.5```
+    @alias("moved", "translated", "shift") pub fn translate(self, v: Vec3) -> Mesh {
+        mut m = self
+        for p in mut m.positions { p += v }
+        m
+    }
+    /// Turned about X, from Y to Z: ```geo.box(Vec3(2, 6, 2)).rotate_x(radians(90)).bounds().max.z.round() == 3```
+    @alias("rotateX") pub fn rotate_x(self, angle: f32) -> Mesh { self.rotate(Quat.from_axis_angle(Vec3.X, angle)) }
+    /// Turned about Y, from Z to X: ```geo.box(Vec3(2, 2, 6)).rotate_y(radians(90)).bounds().max.x.round() == 3```
+    @alias("rotateY") pub fn rotate_y(self, angle: f32) -> Mesh { self.rotate(Quat.from_axis_angle(Vec3.Y, angle)) }
+    /// Turned about Z, from X to Y: ```geo.box(Vec3(6, 2, 2)).rotate_z(radians(90)).bounds().max.y.round() == 3```
+    @alias("rotateZ") pub fn rotate_z(self, angle: f32) -> Mesh { self.rotate(Quat.from_axis_angle(Vec3.Z, angle)) }
+    /// Turned about the origin: ```geo.box(Vec3(1, 2, 3)).rotate(Quat.from_euler(yaw: radians(90))).bounds().size().distance(Vec3(3, 2, 1)) < 1e-6```
+    @alias("turned", "rotated") pub fn rotate(self, q: Quat) -> Mesh { self.transform(Affine3.rotation(q)) }
+    /// Larger or smaller along each axis; below 0 it mirrors and the faces still look outwards: ```geo.cube(1).scale(Vec3(-1, 2, 3)).volume() == 6```
+    @alias("scaled") pub fn scale(self, k: Vec3) -> Mesh { self.transform(Affine3.scale(k)) }
+    /// Every position through a map, normals and winding follow: ```geo.cube(1).transform(Affine3.translation(Vec3.Y)).centroid() == Vec3.Y```
+    @alias("placed", "transformed", "apply_transform") pub fn transform(self, a: Affine3) -> Mesh {
+        mut m = self
+        for p in mut m.positions { p = a.transform_point(p) }
+        let turn = a.normal_map()
+        for n in mut m.normals { n = (turn * n).normalize() }
+        if a.determinant() < 0 { for t in mut m.triangles { t = [t[0], t[2], t[1]] } }
+        m
+    }
+    /// Both meshes side by side, without joining what overlaps (that does `sdf`). Normals and uvs stay when both have them: ```geo.cube(1).merge(geo.cube(2)).triangles.len() == 24```
+    @alias("joined", "append", "combine") pub fn merge(self, o: Mesh) -> Mesh {
+        if self.positions.is_empty() { return o }
+        if o.positions.is_empty() { return self }
+        let n = self.positions.len()
+        mut m = self
+        if m.normals.is_empty() || o.normals.is_empty() { m.normals.clear() } else { m.normals.extend(o.normals) }
+        if m.uvs.is_empty() || o.uvs.is_empty() { m.uvs.clear() } else { m.uvs.extend(o.uvs) }
+        m.positions.extend(o.positions)
+        for [a, b, c] in o.triangles { m.triangles.push([a + n, b + n, c + n]) }
+        m
+    }
+    /// Inside out: ```geo.cube(1).flip().volume() == -1```
+    @alias("flipped", "flip_normals", "invert") pub fn flip(self) -> Mesh {
+        mut m = self
+        for t in mut m.triangles { t = [t[0], t[2], t[1]] }
+        for n in mut m.normals { n = -n }
+        m
+    }
+    /// Joins positions that are not farther apart than `within` with the first of them and drops triangles without a third corner. The result
+    /// has no normals and uvs, because a corner may have had several: ```geo.cube(1).weld().positions.len() == 8```
+    @alias("welded", "merge_vertices") pub fn weld(self, within: f32 = 1e-6) -> Mesh
+        requires within >= 0
+    {
+        part(Mesh(self.positions, corners(self.triangles, near_places(self.positions, within))))
+    }
+
+    /// Normals for light: smooth where faces meet at less than `crease`, one for each face at sharper edges, whose corners are stored more than once.
+    /// Large angles of a corner count more. 0 gives every face its own normal: ```geo.cube(1).weld().compute_normals().positions.len() == 24```
+    @alias("with_normals", "smooth_normals", "compute_vertex_normals") pub fn compute_normals(self, crease: f32 = radians(30)) -> Mesh {
+        let at = places(self.positions)
+        let n = self.triangles.len()
+        let between = self.triangles.map(|t| [at[t[0]], at[t[1]], at[t[2]]]).collect()
+        let face = self.triangles.map(|t| face_normal(self.positions[t[0]], self.positions[t[1]], self.positions[t[2]])).collect()
+        // Corners of two triangles at a flat edge belong to one round surface. Corner c is corner c % 3 of triangle c / 3, like the edges
+        mut parent: List<u32> = (0..3 * n).map(|c| u32(c)).collect()
+        let flat = crease.cos() + 1e-4
+        let all = edges(between, at.len())
+        mut count = [u32(0); at.len()]
+        mut other = [u32(0); at.len()]
+        for a in 0..at.len() {
+            let far = |e: int| start_of(between, e).max(end_of(between, e))
+            for e in all.get(a) { if far(e) != a { count[far(e)] += 1 } }
+            for e in all.get(a) {
+                let b = far(e)
+                if count[b] == 2 && other[b] == 0 { other[b] = e + 1 } else if count[b] == 2 {
+                    let f = int(other[b]) - 1
+                    if face[e / 3].dot(face[f / 3]) > flat {
+                        let (e2, f2) = (e / 3 * 3 + (e + 1) % 3, f / 3 * 3 + (f + 1) % 3)
+                        let same = start_of(between, e) == start_of(between, f)
+                        unite(mut parent, e, if same { f } else { f2 })
+                        unite(mut parent, e2, if same { f2 } else { f })
+                    }
+                }
+            }
+            for e in all.get(a) { count[far(e)] = 0; other[far(e)] = 0 }
+        }
+        mut sums = [Vec3.ZERO; 3 * n]
+        for c in 0..3 * n {
+            let t = self.triangles[c / 3]
+            let (p, q, r) = (self.positions[t[c % 3]], self.positions[t[(c + 1) % 3]], self.positions[t[(c + 2) % 3]])
+            sums[root(mut parent, c)] += face[c / 3] * (q - p).angle_between(r - p)
+        }
+        // One position for each surface at each corner; corners with different places in the picture stay apart
+        let key = if self.uvs.is_empty() { at } else {
+            first_equal(at.len(), |v| (u64(at[v]), u64(u32.from_bits(self.uvs[v].x)) | u64(u32.from_bits(self.uvs[v].y)) << 32))
+        }
+        let users = Groups.of(at.len(), 3 * n, |c| int(key[self.triangles[c / 3][c % 3]]), |c| c)
+        mut number = [u32(0); 3 * n]                           // of the new position for the surface with this root, + 1
+        mut m = Mesh([], self.triangles)
+        for v in 0..at.len() {
+            for c in users.get(v) {
+                let r = root(mut parent, c)
+                if number[r] == 0 {
+                    let up = sums[r].normalize()
+                    m.positions.push(self.positions[v])
+                    m.normals.push(if up == Vec3.ZERO { Vec3.Y } else { up })
+                    if !self.uvs.is_empty() { m.uvs.push(self.uvs[v]) }
+                    number[r] = m.positions.len()
+                }
+                m.triangles[c / 3][c % 3] = number[r] - 1
+            }
+            for c in users.get(v) { number[root(mut parent, c)] = 0 }
+        }
+        m
+    }
+
+    /// The parts that do not touch each other, in the order of their first triangles: ```geo.cube(1).merge(geo.cube(1).translate(Vec3(3, 0, 0))).components().len() == 2```
+    @alias("parts", "split_components", "connected_components") pub fn components(self) -> List<Mesh> {
+        let at = places(self.positions)
+        mut parent: List<u32> = (0..at.len()).map(|v| u32(v)).collect()
+        for t in self.triangles { unite(mut parent, at[t[0]], at[t[1]]); unite(mut parent, at[t[1]], at[t[2]]) }
+        mut number = [u32(0); at.len()]                        // of the part with this root, + 1
+        mut count = 0
+        for t in self.triangles { let r = root(mut parent, at[t[0]]); if number[r] == 0 { count += 1; number[r] = count } }
+        let of = (0..at.len()).map(|v| number[root(mut parent, at[v])]).collect()
+        let (points, faces) = (Groups.of(count + 1, at.len(), |v| int(of[v]), |v| v), Groups.of(count + 1, self.triangles.len(), |t| int(of[self.triangles[t][0]]), |t| t))
+        mut used = [false; at.len()]
+        for t in self.triangles { for v in t { used[v] = true } }
+        mut out = List<Mesh>.with_capacity(count)
+        for k in 1..=count {
+            mut m = Mesh([], [])
+            for v in points.get(k) { if used[v] { number[v] = m.positions.len(); m.take(self, v) } }
+            for t in faces.get(k) { let [a, b, c] = self.triangles[t]; m.triangles.push([number[a], number[b], number[c]]) }
+            out.push(m)
+        }
+        out
+    }
+
+    /// Lengths of the edges of the box around the mesh: ```geo.box(Vec3(1, 2, 3)).size() == Vec3(1, 2, 3)```
+    pub fn size(self) -> Vec3 { self.bounds().size() }
+    /// The smallest box around all positions: ```geo.sphere(2).bounds().max == Vec3(2, 2, 2)```
+    @alias("aabb", "bounding_box") pub fn bounds(self) -> Aabb { Aabb.from_points(self.positions) }
+    /// ```geo.cube(2).area() == 24```
+    @alias("surface_area") pub fn area(self) -> f64 {
+        mut twice = 0.0
+        for [a, b, c] in self.triangles {
+            let (x, y, z) = area_vector(self.positions[a], self.positions[b], self.positions[c])
+            twice += (x * x + y * y + z * z).sqrt()
+        }
+        twice / 2
+    }
+    /// What a closed mesh encloses, below 0 when it is inside out: ```geo.box(Vec3(1, 2, 3)).volume() == 6```
+    pub fn volume(self) -> f64 {
+        let o = self.positions.first() ?? return 0
+        mut six = 0.0
+        for [a, b, c] in self.triangles {
+            let p = self.positions[a]
+            let (x, y, z) = area_vector(p, self.positions[b], self.positions[c])
+            six += (f64(p.x) - f64(o.x)) * x + (f64(p.y) - f64(o.y)) * y + (f64(p.z) - f64(o.z)) * z
+        }
+        six / 6
+    }
+    /// The centre of mass, of the body or of the surface when that is open: ```geo.cube(1).translate(Vec3.X).centroid() == Vec3.X```
+    @alias("center_of_mass") pub fn centroid(self) -> Vec3 {
+        let o = self.positions.first() ?? return Vec3.ZERO
+        mut (body, bx, by, bz) = (0.0, 0.0, 0.0, 0.0)          // volumes and areas times the places of their middles
+        mut (skin, sx, sy, sz) = (0.0, 0.0, 0.0, 0.0)
+        mut (ex, ey, ez) = (0.0, 0.0, 0.0)                     // 0 when the surface is closed
+        for [a, b, c] in self.triangles {
+            let (p, q, r) = (self.positions[a], self.positions[b], self.positions[c])
+            let (x, y, z) = area_vector(p, q, r)
+            let v = (f64(p.x) - f64(o.x)) * x + (f64(p.y) - f64(o.y)) * y + (f64(p.z) - f64(o.z)) * z
+            let s = (x * x + y * y + z * z).sqrt()
+            let (mx, my, mz) = (f64(p.x) + f64(q.x) + f64(r.x) - 3 * f64(o.x), f64(p.y) + f64(q.y) + f64(r.y) - 3 * f64(o.y), f64(p.z) + f64(q.z) + f64(r.z) - 3 * f64(o.z))
+            body += v; bx += v * mx; by += v * my; bz += v * mz
+            skin += s; sx += s * mx; sy += s * my; sz += s * mz
+            ex += x; ey += y; ez += z
+        }
+        let open = (ex * ex + ey * ey + ez * ez).sqrt() > 1e-3 * skin
+        if skin == 0 { return self.bounds().center() }
+        let (k, x, y, z) = if open || body == 0 { (3 * skin, sx, sy, sz) } else { (4 * body, bx, by, bz) }
+        Vec3(f32(x / k + o.x), f32(y / k + o.y), f32(z / k + o.z))
+    }
+
+    /// Corners minus edges plus triangles: 2 for a ball, 0 for a ring, 2 less for every hole through a body: ```geo.sphere(1, segments: 8).euler_characteristic() == 2```
+    @alias("euler") pub fn euler_characteristic(self) -> int {
+        let faces = corners(self.triangles, places(self.positions))
+        let all = edges(faces, self.positions.len())
+        mut seen = [0; self.positions.len()]                   // the last smaller corner with an edge to this one, + 1
+        mut used = [false; self.positions.len()]
+        mut count = 0
+        for a in 0..self.positions.len() {
+            for e in all.get(a) {
+                let b = start_of(faces, e).max(end_of(faces, e))
+                if seen[b] != a + 1 { seen[b] = a + 1; count += 1 }
+                used[a] = true
+                used[b] = true
+            }
+        }
+        used.filter(|u| u).count() - count + faces.len()
+    }
+
+    /// Is the surface closed: every edge has its opposite equally often, equal positions are one corner: ```geo.cube(1).is_watertight() && !geo.disk(1).is_watertight()```
+    @alias("is_closed") pub fn is_watertight(self) -> bool {
+        open_edges(corners(self.triangles, places(self.positions)), self.positions.len()).is_empty()
+    }
+
+    /// What is wrong with a mesh that came from outside: one finding for each kind with its first place, the number of cases as `value`, and a
+    /// repair: ```geo.cube(1).flip().validate()[0].fix == "flip()"```
+    @alias("check") pub fn validate(self) -> List<Finding> {
+        mut out = List<Finding>()
+        let n = self.positions.len()
+        let finding = |rule: str, at: Vec3, count: int, text: str, fix: str| Finding(rule: rule, node: "", at: at, value: count, text: text, fix: fix)
+        if !self.normals.is_empty() && self.normals.len() != n { out.push(finding("lists", Vec3.ZERO, self.normals.len(), f"{self.normals.len()} normals for {n} positions", "compute_normals()")) }
+        if !self.uvs.is_empty() && self.uvs.len() != n { out.push(finding("lists", Vec3.ZERO, self.uvs.len(), f"{self.uvs.len()} uvs for {n} positions", "generate_uvs()")) }
+        let finite = self.positions.map(|p| p.is_finite()).collect()
+        let wild = finite.filter(|ok| !ok).count()
+        if wild > 0 { out.push(finding("finite", Vec3.ZERO, wild, f"{wild} positions have a number that is infinite or none, the first is {finite.position(|ok| !ok) ?? 0}", "leave out the triangles that use them")) }
+        let lost = self.triangles.filter(|t| t.any(|v| v >= n)).count()
+        if lost > 0 {
+            out.push(finding("index", Vec3.ZERO, lost, f"{lost} triangles name a position that does not exist: there are {n}", "leave out these triangles"))
+            return out
+        }
+        // Needles that are thinner than the numbers can say
+        mut (thin, place) = (0, Vec3.ZERO)
+        for [a, b, c] in self.triangles {
+            if !(finite[a] && finite[b] && finite[c]) { continue }
+            let (p, q, r) = (self.positions[a], self.positions[b], self.positions[c])
+            let (x, y, z) = area_vector(p, q, r)
+            let longest = p.distance(q).max(q.distance(r)).max(r.distance(p))
+            if (x * x + y * y + z * z).sqrt() <= 1e-7 * f64(longest) * longest { if thin == 0 { place = p }; thin += 1 }
+        }
+        if thin > 0 { out.push(finding("area", place, thin, f"{thin} triangles have no area", "weld()")) }
+        let open = open_edges(corners(self.triangles, places(self.positions)), n)
+        if let Some((a, b)) = open.first() {
+            // Corners that nearly meet are the most frequent reason
+            let size = self.bounds().size().length()
+            let gap = [1e-7, 1e-6, 1e-5, 1e-4].map(|k| f32(k) * size).find(|d| self.weld(d).is_watertight())
+            let fix = if let Some(d) = gap { f"weld(within: {d})" } else { "fill the holes, or turn the faces that look the other way" }
+            out.push(finding("open", self.positions[a].lerp(self.positions[b], 0.5), open.len(), f"{open.len()} edges have no neighbour: the surface is not closed", fix))
+        } else if wild == 0 && self.volume() < 0 {
+            out.push(finding("inside out", self.positions[0], 1, "all faces look inwards", "flip()"))
+        }
+        out
+    }
+
+    /// Cuts with a plane: what lies in front of it, where its normal points, and what lies behind. The parts of a closed mesh are closed:
+    /// ```geo.cube(2).split(Plane(Vec3.Y)).0.volume() == 4```
+    @alias("sliced", "cut_plane", "slice_plane") pub fn split(self, by: Plane) -> (Mesh, Mesh) {
+        let height = self.positions.map(|p| f64(by.normal.x) * p.x + f64(by.normal.y) * p.y + f64(by.normal.z) * p.z - by.offset).collect()
+        mut m = Mesh(self.positions, [], self.normals, self.uvs)
+        mut (front, behind) = (List<[u32; 3]>(), List<[u32; 3]>())
+        mut cuts = List<(int, int)>()                           // the edges that are cut, from front to behind; their points stand at the end of m
+        for t in self.triangles {
+            let d = [height[t[0]], height[t[1]], height[t[2]]]
+            let (over, under) = (d.any(|h| h > 0), d.any(|h| h < 0))
+            if over && under {
+                // Both sides get the corners on their side and the points where edges pass the plane, in order
+                mut (up, down) = (List<u32>(), List<u32>())
+                for k in 0..3 {
+                    let (a, b) = (t[k], t[(k + 1) % 3])
+                    if height[a] >= 0 { up.push(a) }
+                    if height[a] <= 0 { down.push(a) }
+                    if height[a] * height[b] < 0 {
+                        let (p, q) = if height[a] > 0 { (a, b) } else { (b, a) }
+                        up.push(self.positions.len() + cuts.len())
+                        down.push(self.positions.len() + cuts.len())
+                        cuts.push((p, q))
+                    }
+                }
+                for k in 2..up.len() { front.push([up[0], up[k - 1], up[k]]) }
+                for k in 2..down.len() { behind.push([down[0], down[k - 1], down[k]]) }
+            } else if over { front.push(t) } else if under { behind.push(t) } else {
+                // In the plane: the body lies behind the face
+                if face_normal(self.positions[t[0]], self.positions[t[1]], self.positions[t[2]]).dot(by.normal) > 0 { behind.push(t) } else { front.push(t) }
+            }
+        }
+        for (p, q) in cuts {
+            // From front to behind for both triangles at the edge, so that they get the same bits
+            let k = height[p] / (height[p] - height[q])
+            let (a, b) = (self.positions[p], self.positions[q])
+            let on = |x: f32, y: f32| f32(x + (f64(y) - f64(x)) * k)
+            m.positions.push(Vec3(on(a.x, b.x), on(a.y, b.y), on(a.z, b.z)))
+            if !m.normals.is_empty() { m.normals.push(self.normals[p].lerp(self.normals[q], f32(k)).normalize()) }
+            if !m.uvs.is_empty() { m.uvs.push(self.uvs[p].lerp(self.uvs[q], f32(k))) }
+        }
+        let caps = m.caps(front, by.normal, |v| v >= height.len() || height[v] == 0)
+        (m.capped(front, caps, -1, by.normal), m.capped(behind, caps, 1, by.normal))
+    }
+
+    /// The flat pieces that close `front`: their corners, places seen from the front, and triangles that face the front
+    fn caps(self, front: [[u32; 3]], normal: Vec3, in_plane: fn(int) -> bool) -> (List<Vec3>, List<Vec2>, List<[u32; 3]>) {
+        mut out = (List<Vec3>(), List<Vec2>(), List<[u32; 3]>())
+        let right = normal.any_orthogonal()
+        let up = normal.cross(right).normalize()
+        // On the cut the open edges of the front go around the area as seen from the front. A new point may have got the numbers of an
+        // old one beside the plane, so the place counts
+        let at = places(self.positions)
+        mut cut = [false; at.len()]
+        for v in 0..at.len() { if in_plane(v) { cut[at[v]] = true } }
+        let open = open_edges(corners(front, at), at.len()).filter(|e| cut[e.0] && cut[e.1]).collect()
+        let flat = |v: int| { let p = self.positions[v]; Vec2(p.dot(right), p.dot(up)) }
+        let loops = loops_of(open, at.len(), flat)
+        let shapes = loops.map(|l| l.map(|v| flat(v)).collect()).collect()
+        let areas = shapes.map(|s| twice_area(s)).collect()
+        for (k, l) in loops.enumerate() {
+            if areas[k] < 0 { continue }
+            // An outline with the holes for which it is the smallest one around them
+            mut points = shapes[k]
+            mut corners = l
+            mut starts = [0, l.len()]
+            for (h, hole) in loops.enumerate() {
+                if areas[h] >= 0 { continue }
+                let around = (0..loops.len()).filter(|o| areas[o] > 0 && encloses(shapes[o], shapes[h])).min_by_key(|o| areas[o])
+                if around == Some(k) || (around == None && k == (areas.position(|a| a >= 0) ?? 0)) { points.extend(shapes[h]); corners.extend(hole); starts.push(points.len()) }
+            }
+            let n = out.0.len()
+            for [a, b, c] in triangulate(points, starts) {
+                if corners[a] != corners[b] && corners[b] != corners[c] && corners[c] != corners[a] { out.2.push([a + n, b + n, c + n]) }
+            }
+            out.0.extend(corners.map(|v| self.positions[v]).collect())
+            out.1.extend(points)
+        }
+        out
+    }
+
+    /// Triangles of self with the flat pieces on them, turned round when `way` is -1
+    fn capped(self, triangles: [[u32; 3]], caps: (List<Vec3>, List<Vec2>, List<[u32; 3]>), way: int, normal: Vec3) -> Mesh {
+        mut m = part(Mesh(self.positions, triangles, self.normals, self.uvs))
+        let n = m.positions.len()
+        m.positions.extend(caps.0)
+        if !self.normals.is_empty() { m.normals.resize(n + caps.0.len(), normal.normalize() * way) }
+        if !self.uvs.is_empty() { m.uvs.extend(flat_uvs(caps.1)) }
+        for [a, b, c] in caps.2 { m.triangles.push(if way > 0 { [a + n, b + n, c + n] } else { [a + n, c + n, b + n] }) }
+        m
+    }
+}
+
+/// Closed ways along directed edges; edges that lead nowhere are left out. Where ways touch, the one that turns left most keeps them apart
+fn loops_of(edges: [(int, int)], count: int, flat: fn(int) -> Vec2) -> List<List<int>> {
+    let from = Groups.of(count, edges.len(), |e| edges[e].0, |e| e)
+    mut used = [false; edges.len()]
+    mut out = List<List<int>>()
+    for (first, (start, _)) in edges.enumerate() {
+        if used[first] { continue }
+        mut (way, e) = (List<int>(), first)
+        loop {
+            used[e] = true
+            let (a, b) = edges[e]
+            way.push(a)
+            if b == start { out.push(way); break }
+            let (p, q) = (flat(a), flat(b))
+            // The next edge: the first one clockwise from the way back
+            mut (next, best) = (-1, Vec2.ZERO)
+            for f in from.get(b) {
+                if used[f] { continue }
+                let r = flat(edges[f].1)
+                if next < 0 || comes_first(p - q, r - q, best - q) { next = f; best = r }
+            }
+            if next < 0 { break }
+            e = next
+        }
+    }
+    out
+}
+
+/// Turning clockwise from `back`, does a come before b?
+fn comes_first(back: Vec2, a: Vec2, b: Vec2) -> bool {
+    // 0: less than half a turn, 1: more
+    let half = |v: Vec2| if turns_left(Vec2.ZERO, back, v) < 0 { 0 } else { 1 }
+    if half(a) != half(b) { half(a) < half(b) } else { turns_left(Vec2.ZERO, a, b) < 0 }
+}
+
+/// Does the ring go around the other one: one of its corners decides that does not lie on the ring
+fn encloses(ring: [Vec2], other: [Vec2]) -> bool {
+    for p in other {
+        mut (inside, border) = (false, false)
+        for i in 0..ring.len() {
+            let (a, b) = (ring[i], ring[(i + 1) % ring.len()])
+            let side = turns_left(a, b, p)
+            if side == 0 && a.min(b).x <= p.x <= a.max(b).x && a.min(b).y <= p.y <= a.max(b).y { border = true }
+            if (a.y > p.y) != (b.y > p.y) && (side > 0) == (b.y > a.y) { inside = !inside }
+        }
+        if !border { return inside }
+    }
+    false
+}
+
+// ---- the second stage: fewer or more triangles, uvs, pieces for a graphics card, hulls, tubes ------------------------
+
+/// How a picture is wrapped around a mesh: from six sides, around the axis Y, or from the side of its largest view: ```geo.cube(1).generate_uvs(Cylinder).uvs.len() > 0```
+pub enum Unwrap { Box, Cylinder, Planar }
+
+/// Small pieces of a mesh. Piece i has `ranges[i]` = first vertex, vertices, first triangle, triangles: its triangles are three numbers of a
+/// byte each into its vertices, and these are numbers of positions: ```geo.cube(1).meshlets().ranges.len() == 1```
+pub struct Meshlets { pub vertices: List<u32>, pub triangles: List<u8>, pub ranges: List<[u32; 4]>, pub bounds: List<Aabb> }
+
+/// The squared distance to planes, summed up with their weights: p A p + 2 b p + c
+struct Quadric { xx: f64 = 0, xy: f64 = 0, xz: f64 = 0, yy: f64 = 0, yz: f64 = 0, zz: f64 = 0, x: f64 = 0, y: f64 = 0, z: f64 = 0, c: f64 = 0 }
+impl Quadric {
+    /// The plane through p with the normal n
+    fn of(n: (f64, f64, f64), p: Vec3, weight: f64) -> Quadric {
+        let (x, y, z) = n
+        let d = 0 - (x * p.x + y * p.y + z * p.z)
+        Quadric(weight * x * x, weight * x * y, weight * x * z, weight * y * y, weight * y * z, weight * z * z, weight * x * d, weight * y * d, weight * z * d, weight * d * d)
+    }
+    fn plus(self, o: Quadric) -> Quadric {
+        Quadric(self.xx + o.xx, self.xy + o.xy, self.xz + o.xz, self.yy + o.yy, self.yz + o.yz, self.zz + o.zz, self.x + o.x, self.y + o.y, self.z + o.z, self.c + o.c)
+    }
+    fn at(self, p: Vec3) -> f64 {
+        let (x, y, z) = (f64(p.x), f64(p.y), f64(p.z))
+        (self.xx * x + 2 * (self.xy * y + self.xz * z + self.x)) * x + (self.yy * y + 2 * (self.yz * z + self.y)) * y + (self.zz * z + 2 * self.z) * z + self.c
+    }
+    /// The place with the smallest sum, None when it is not one point
+    fn least(self) -> Vec3? {
+        let (a, b, c) = (self.yy * self.zz - self.yz * self.yz, self.yz * self.xz - self.xy * self.zz, self.xy * self.yz - self.yy * self.xz)
+        let det = self.xx * a + self.xy * b + self.xz * c
+        let size = self.xx + self.yy + self.zz
+        if !(det > 1e-10 * size * size * size) { return None }
+        let (d, e, f) = (self.xx * self.zz - self.xz * self.xz, self.xy * self.xz - self.xx * self.yz, self.xx * self.yy - self.xy * self.xy)
+        Some(Vec3(f32((0 - (a * self.x + b * self.y + c * self.z)) / det), f32((0 - (b * self.x + d * self.y + e * self.z)) / det), f32((0 - (c * self.x + e * self.y + f * self.z)) / det)))
+    }
+}
+
+impl Mesh {
+    /// Fewer triangles, with the shape kept as well as possible: flat parts lose the most, edges stay, a closed mesh stays closed, uvs go along. Down
+    /// to the part `keep`, or with `within` as far as no place moves by more than this distance: ```geo.cube(1).weld().subdivide(3).simplify(within: 1e-5).triangles.len() == 12```
+    @alias("simplified", "decimate") pub fn simplify(self, keep: f32 = 0.25, within: f32 = 0) -> Mesh
+        requires keep >= 0 && within >= 0
+    {
+        if self.triangles.is_empty() { return self }
+        let wanted = if within > 0 { 0 } else { int(f64(self.triangles.len()) * keep) }
+        mut thin = Thinner.of(self, within == 0)
+        if within > 0 {
+            // The cheapest first, so the flat parts have gone before the round ones begin
+            let most = f64(within) * within
+            for part in [1e-6, 1e-2, 0.2, 1.0] { while thin.round(most * part, 0, false) > 0 {} }
+        } else {
+            let size = f64(self.size().length())
+            mut limit = size * size * size * size * 1e-16
+            while thin.left > wanted && limit < size * size * size * size * 1e4 {
+                // The limit rises when a round has little left to do
+                if thin.round(limit, wanted, true) < thin.left / 20 { limit *= 2 }
+            }
+        }
+        let m = thin.mesh()
+        if self.normals.is_empty() { m } else { m.compute_normals() }
+    }
+
+    /// Four triangles for each one, `times` in a row; the shape stays, normals and uvs go along: ```geo.cube(1).subdivide(2).triangles.len() == 12 * 16```
+    @alias("subdivided") pub fn subdivide(self, times: int = 1) -> Mesh
+        requires times >= 0
+    {
+        mut m = self
+        for _ in 0..times {
+            let old = m.triangles
+            let ends = |e: int| { let (a, b) = (start_of(old, e), end_of(old, e)); (u64(a.min(b)), u64(a.max(b))) }
+            let first = first_equal(3 * old.len(), ends)
+            mut number = [u32(0); 3 * old.len()]
+            for e in 0..3 * old.len() {
+                if first[e] != e { continue }
+                number[e] = m.positions.len()
+                let (a, b) = (start_of(old, e), end_of(old, e))
+                m.positions.push((m.positions[a] + m.positions[b]) * 0.5)
+                if m.normals.len() > 0 { m.normals.push((m.normals[a] + m.normals[b]).normalize()) }
+                if m.uvs.len() > 0 { m.uvs.push((m.uvs[a] + m.uvs[b]) * 0.5) }
+            }
+            m.triangles = List<[u32; 3]>()
+            for (i, t) in old.enumerate() {
+                let (ab, bc, ca) = (number[first[3 * i]], number[first[3 * i + 1]], number[first[3 * i + 2]])
+                m.triangles.extend([[t[0], ab, ca], [t[1], bc, ab], [t[2], ca, bc], [ab, bc, ca]])
+            }
+        }
+        m
+    }
+
+    /// Places in a picture for every corner, the longest side of the mesh (or once around for Cylinder) goes from 0 to 1. Positions where two views
+    /// meet are doubled: ```geo.cube(2).weld().generate_uvs().positions.len() == 24```
+    @alias("with_uvs", "uv_project", "unwrap_uvs", "compute_uvs") pub fn generate_uvs(self, how: Unwrap = Box) -> Mesh {
+        let b = self.bounds()
+        let size = b.size()
+        let longest = size.x.max(size.y).max(size.z).max(f32.MIN_POSITIVE)
+        let thin = if size.y <= size.x && size.y <= size.z { 1 } else if size.x <= size.z { 0 } else { 2 }
+        let middle = b.center()
+        // Of every triangle the view: 2 * axis, + 1 from behind; 6 = around the axis
+        let view = |t: [u32; 3]| {
+            if how == Planar { return 2 * thin }
+            let n = face_normal(self.positions[t[0]], self.positions[t[1]], self.positions[t[2]])
+            let a = n.abs()
+            if how == Cylinder && a.y < 0.7072 { return 6 }
+            let axis = if a.y >= a.x && a.y >= a.z { 1 } else if a.x >= a.z { 0 } else { 2 }
+            2 * axis + (if n[axis] < 0 { 1 } else { 0 })
+        }
+        let round = |p: Vec3| f32(0.5 + f64(p.x - middle.x).atan2(f64(p.z - middle.z)) / (2 * PI))
+        mut keys = List<(u64, u64)>()
+        for t in self.triangles {
+            let w = view(t)
+            let turns = t.map(|v| round(self.positions[v])).collect()
+            let high = turns[0].max(turns[1]).max(turns[2])
+            // A triangle that lies across the seam goes on behind 1
+            for k in 0..3 { keys.push((u64(t[k]), u64(w * 2 + (if w == 6 && high - turns[k] > 0.5 { 1 } else { 0 })))) }
+        }
+        let first = first_equal(keys.len(), |i| keys[i])
+        mut number = [u32(0); keys.len()]
+        mut out = Mesh([], [])
+        for i in 0..keys.len() {
+            if first[i] != i { continue }
+            number[i] = out.positions.len()
+            let p = self.positions[int(keys[i].0)]
+            let q = (p - b.min) / longest
+            let r = (b.max - p) / longest
+            out.positions.push(p)
+            if self.normals.len() > 0 { out.normals.push(self.normals[int(keys[i].0)]) }
+            let w = int(keys[i].1)
+            out.uvs.push(match w / 2 {
+                0 => Vec2(r.z, r.y), 1 => Vec2(q.z, r.y), 2 => Vec2(q.x, q.z), 3 => Vec2(q.x, r.z), 4 => Vec2(q.x, r.y), 5 => Vec2(r.x, r.y)
+                _ => Vec2(round(p) + (if w % 2 == 1 { 1 } else { 0 }), r.y)
+            })
+        }
+        for i in 0..self.triangles.len() { out.triangles.push([number[first[3 * i]], number[first[3 * i + 1]], number[first[3 * i + 2]]]) }
+        out
+    }
+
+    /// Pieces of neighbours with at most so many vertices and triangles each, for mesh shaders: ```geo.sphere(1).meshlets().ranges.iter().all(|r| r[1] <= 64 && r[3] <= 126)```
+    @alias("build_meshlets") pub fn meshlets(self, vertices: int = 64, triangles: int = 126) -> Meshlets
+        requires 3 <= vertices <= 256 && triangles >= 1
+    {
+        let n = self.positions.len()
+        let around = Groups.of(n, 3 * self.triangles.len(), |c| int(self.triangles[c / 3][c % 3]), |c| c / 3)
+        mut out = Meshlets([], [], [], [])
+        mut used = [false; self.triangles.len()]
+        mut local = [-1; n]                                     // the number in the piece that is being made
+        mut next = 0
+        mut near = List<int>()                                  // triangles beside the piece
+        while true {
+            while next < used.len() && used[next] { next += 1 }
+            if next == used.len() { break }
+            let (first, start) = (out.vertices.len(), out.triangles.len() / 3)
+            mut count = 0
+            near.clear()
+            near.push(next)
+            while count < triangles {
+                // The triangle beside the piece that brings the fewest new vertices
+                mut best = (4, -1)
+                mut i = 0
+                while i < near.len() {
+                    if used[near[i]] { near.swap_remove(i); continue }
+                    let new = self.triangles[near[i]].iter().filter(|v| local[v] < 0).count()
+                    if new < best.0 { best = (new, near[i]) }
+                    i += 1
+                }
+                if best.1 < 0 {
+                    // Nothing touches the piece any more: go on with the next triangle, often it is near
+                    while next < used.len() && used[next] { next += 1 }
+                    if next == used.len() { break }
+                    best = (self.triangles[next].iter().filter(|v| local[v] < 0).count(), next)
+                }
+                if out.vertices.len() - first + best.0 > vertices { break }
+                used[best.1] = true
+                count += 1
+                for v in self.triangles[best.1] {
+                    if local[v] < 0 {
+                        local[v] = out.vertices.len() - first
+                        out.vertices.push(v)
+                        for t in around.get(int(v)) { if !used[t] { near.push(int(t)) } }
+                    }
+                    out.triangles.push(local[v])
+                }
+            }
+            out.ranges.push([first, out.vertices.len() - first, start, count])
+            out.bounds.push(Aabb.from_points(out.vertices[first..].map(|v| self.positions[v]).collect()))
+            for v in out.vertices[first..] { local[v] = -1 }
+        }
+        out
+    }
+}
+
+/// A mesh while edges become points. Corners at one place are one place here; `vertices` say which uv a corner has
+struct Thinner {
+    at: List<Vec3>, sums: List<Quadric>, open: List<bool>,       // of every place; open: the surface ends there
+    uvs: List<Vec2>,
+    places: List<[u32; 3]>, vertices: List<[u32; 3]>, there: List<bool>, left: int,
+    first: List<u32>, next: List<u32>,                           // the corners at a place as a chain, numbers + 1
+    calm: List<f64>,                                             // the cheapest edge at a place when it was seen last
+    mark: List<int>, marks: int = 0,
+    busy: List<int> = [], rounds: int = 0                        // the last round in which a place was joined
+}
+/// To join a place with `to`, at p, which is t along the edge; `rank` orders ways that cost the same
+struct Join { order: f64, rank: int, to: u32, p: Vec3, t: f32 }
+
+impl Thinner {
+    fn of(m: Mesh, by_area: bool) -> Thinner {
+        let place = places(m.positions)
+        // Equal uvs at one place are one vertex
+        let vertex = if m.uvs.is_empty() { place } else { first_equal(place.len(), |v| (u64(place[v]), u64(u32.from_bits(m.uvs[v].x)) | u64(u32.from_bits(m.uvs[v].y)) << 32)) }
+        let n = m.positions.len()
+        mut out = Thinner(m.positions, [Quadric(); n], [false; n], m.uvs, [], [], [], 0, [0; n], [], [-1.0; n], [0; n])
+        out.busy = [0; n]
+        for [a, b, c] in m.triangles {
+            let t = [place[a], place[b], place[c]]
+            if t[0] == t[1] || t[1] == t[2] || t[2] == t[0] { continue }
+            for v in t { out.next.push(out.first[v]); out.first[v] = out.next.len() }
+            out.places.push(t)
+            out.vertices.push([vertex[a], vertex[b], vertex[c]])
+            let p = m.positions[a]
+            let (x, y, z) = area_vector(p, m.positions[b], m.positions[c])
+            let l = (x * x + y * y + z * z).sqrt()
+            if l == 0 { continue }
+            // Without the area the sum of the squares is never less than the greatest of them, which bounds the distance
+            let q = Quadric.of((x / l, y / l, z / l), p, if by_area { l } else { 1 })
+            for v in t { out.sums[v] = out.sums[v].plus(q) }
+        }
+        out.left = out.places.len()
+        out.there = [true; out.left]
+        // Where the surface ends, two planes that meet in the edge hold the border in its line
+        for (a, b) in open_edges(out.places, n) {
+            let (p, q) = (out.at[a], out.at[b])
+            let d = (q - p).normalize()
+            let u = d.any_orthogonal()
+            let v = d.cross(u)
+            let w = if by_area { 10 * f64((q - p).length_squared()) } else { 1 }
+            let hold = Quadric.of((f64(u.x), f64(u.y), f64(u.z)), p, w).plus(Quadric.of((f64(v.x), f64(v.y), f64(v.z)), p, w))
+            for x in [a, b] { out.sums[x] = out.sums[x].plus(hold); out.open[x] = true }
+        }
+        out
+    }
+
+    /// Goes through all places once and joins each with a neighbour while that costs no more than the limit. How many triangles went.
+    /// `evenly`: a place takes part once in a round, so the triangles that are left get about the same size
+    fn round(mut self, limit: f64, wanted: int, evenly: bool) -> int {
+        let before = self.left
+        self.rounds += 1
+        for a in 0..self.at.len() {
+            if self.left <= wanted { break }
+            if self.first[a] == 0 || self.calm[a] > limit || (evenly && self.busy[a] == self.rounds) { continue }
+            mut tried = (-1.0, 0)
+            // The next cheapest one when a join would harm the surface
+            for _ in 0..40 {
+                let (best, least) = self.cheapest(a, tried, limit, evenly)
+                self.calm[a] = least
+                if best.rank < 0 { break }
+                if self.fits(a, int(best.to), best) { self.join(a, int(best.to), best); break }
+                tried = (best.order, best.rank)
+            }
+        }
+        before - self.left
+    }
+
+    /// The best edge from a behind `above` in order that costs no more than the limit (`rank` -1 when there is none), and the least cost of all
+    fn cheapest(self, a: int, above: (f64, int), limit: f64, evenly: bool) -> (Join, f64) {
+        mut best = Join(f64.INFINITY, -1, 0, Vec3.ZERO, 0)
+        mut least = f64.INFINITY
+        let p0 = self.at[a]
+        let mine = self.sums[a]
+        mut c = int(self.first[a])
+        while c > 0 {
+            let k = c - 1
+            c = int(self.next[k])
+            if !self.there[k / 3] { continue }
+            for b in [self.places[k / 3][(k + 1) % 3], self.places[k / 3][(k + 2) % 3]] {
+                let p1 = self.at[b]
+                let q = mine.plus(self.sums[b])
+                // Short edges first where everything is flat
+                let short = 1e-10 * f64((p1 - p0).length_squared()) * (mine.xx + mine.yy + mine.zz)
+                let middle = p0.lerp(p1, 0.5)
+                let best_place = q.least() ?? middle
+                let free = if best_place.distance(middle) < 2 * p0.distance(p1) { best_place } else { middle }
+                // The uv of the nearest point of the edge goes with it
+                let along = ((free - p0).dot(p1 - p0) / (p1 - p0).length_squared()).clamp(0.01, 0.99)
+                for (i, (t, p)) in [(f32(0), p0), (f32(1), p1), (along, free)].enumerate() {
+                    let cost = q.at(p).max(0)
+                    least = least.min(cost)
+                    if cost > limit || (evenly && self.busy[b] == self.rounds) { continue }
+                    let (order, rank) = (cost + short, 4 * int(b) + i)
+                    if (order, rank) > above && (best.rank < 0 || (order, rank) < (best.order, best.rank)) { best = Join(order, rank, b, p, t) }
+                }
+            }
+        }
+        (best, least)
+    }
+
+    /// Whether the surface stays a surface when b is joined to a: no touching, no triangle turned over, no seam of the picture torn
+    fn fits(mut self, a: int, b: int, j: Join) -> bool {
+        // The corners beside both ends belong to the triangles at the edge and to no others
+        self.marks += 2
+        let (seen, twice) = (self.marks, self.marks + 1)
+        mut (at_edge, common) = (0, 0)
+        mut pairs = [(u32(0), u32(0)); 2]                        // the vertices at a and b in the triangles at the edge
+        mut c = int(self.first[a])
+        while c > 0 {
+            let k = c - 1
+            c = int(self.next[k])
+            if !self.there[k / 3] { continue }
+            let t = self.places[k / 3]
+            for v in t { if self.mark[v] != seen { self.mark[v] = seen } }
+            if let Some(i) = t.iter().position(|v| v == b) {
+                if at_edge == 2 { return false }
+                pairs[at_edge] = (self.vertices[k / 3][k % 3], self.vertices[k / 3][i])
+                at_edge += 1
+            }
+        }
+        c = int(self.first[b])
+        while c > 0 {
+            let k = c - 1
+            c = int(self.next[k])
+            if !self.there[k / 3] { continue }
+            for v in self.places[k / 3] { if v != a && v != b && self.mark[v] == seen { self.mark[v] = twice; common += 1 } }
+        }
+        if common != at_edge || at_edge == 0 || (at_edge == 2 && self.open[a] && self.open[b]) { return false }
+        // The end of an open surface may only move along itself
+        if at_edge == 2 && ((self.open[a] && j.t != 0) || (self.open[b] && j.t != 1)) { return false }
+        if at_edge == 1 { pairs[1] = pairs[0] }
+        if !self.uvs.is_empty() {
+            // Two vertices at one end and one at the other: the one is right for both sides
+            let (one, other) = (pairs[0].0 == pairs[1].0, pairs[0].1 == pairs[1].1)
+            if one != other && j.t != (if one { 0 } else { 1 }) { return false }
+            if (j.t != 0 && !self.has_only(a, pairs[0].0, pairs[1].0)) || (j.t != 1 && !self.has_only(b, pairs[0].1, pairs[1].1)) { return false }
+        }
+        self.stays(a, b, j, pairs) && self.stays(b, a, j, pairs)
+    }
+    /// Whether all corners at a place have one of these two vertices
+    fn has_only(self, a: int, v: u32, w: u32) -> bool {
+        mut c = int(self.first[a])
+        while c > 0 {
+            let k = c - 1
+            c = int(self.next[k])
+            if self.there[k / 3] && self.vertices[k / 3][k % 3] != v && self.vertices[k / 3][k % 3] != w { return false }
+        }
+        true
+    }
+    /// The uv of a vertex at one of the ends after the join
+    fn uv_of(self, v: u32, j: Join, pairs: [(u32, u32); 2]) -> Vec2 {
+        for (x, y) in pairs { if v == x || v == y { return self.uvs[x].lerp(self.uvs[y], j.t) } }
+        self.uvs[v]
+    }
+    /// Whether the triangles at a, but not at b, look the same way with a at its new place, in space and in the picture
+    fn stays(self, a: int, b: int, j: Join, pairs: [(u32, u32); 2]) -> bool {
+        mut c = int(self.first[a])
+        while c > 0 {
+            let k = c - 1
+            c = int(self.next[k])
+            let t = self.places[k / 3]
+            if !self.there[k / 3] || t[0] == b || t[1] == b || t[2] == b { continue }
+            let (p, q) = (self.at[t[(k + 1) % 3]], self.at[t[(k + 2) % 3]])
+            let (old, new) = (face_normal(self.at[a], p, q), face_normal(j.p, p, q))
+            if old.dot(new) < 0.5 { return false }
+            // No needles without height: rounding decides where these look
+            let (height, was) = (flatness(j.p, p, q), flatness(self.at[a], p, q))
+            if height < 1e-4 && height < was { return false }
+            if self.uvs.is_empty() { continue }
+            let w = self.vertices[k / 3]
+            let (y, z) = (self.uvs[w[(k + 1) % 3]], self.uvs[w[(k + 2) % 3]])
+            if turn_of_uvs(self.uvs[w[k % 3]], y, z) * turn_of_uvs(self.uv_of(w[k % 3], j, pairs), y, z) < 0 { return false }
+        }
+        true
+    }
+
+    /// b becomes a
+    fn join(mut self, a: int, b: int, j: Join) {
+        mut pairs = [(u32(a), u32(b)); 2]
+        mut n = 0
+        mut c = int(self.first[a])
+        while c > 0 && !self.uvs.is_empty() {
+            let k = c - 1
+            c = int(self.next[k])
+            if !self.there[k / 3] { continue }
+            for i in 0..3 {
+                if self.places[k / 3][i] == b && n < 2 {
+                    if n == 0 { pairs[1] = (self.vertices[k / 3][k % 3], self.vertices[k / 3][i]) }
+                    pairs[n] = (self.vertices[k / 3][k % 3], self.vertices[k / 3][i])
+                    n += 1
+                }
+            }
+        }
+        let news = [if n > 0 { self.uv_of(pairs[0].0, j, pairs) } else { Vec2.ZERO }, if n > 0 { self.uv_of(pairs[1].0, j, pairs) } else { Vec2.ZERO }]
+        // One chain of the corners that are left
+        mut chain: u32 = 0
+        for end in [a, b] {
+            c = int(self.first[end])
+            while c > 0 {
+                let k = c - 1
+                c = int(self.next[k])
+                if !self.there[k / 3] { continue }
+                let t = self.places[k / 3]
+                let other = if end == a { b } else { a }
+                if t[0] == other || t[1] == other || t[2] == other { self.there[k / 3] = false; self.left -= 1; continue }
+                self.places[k / 3][k % 3] = a
+                if self.uvs.is_empty() { self.vertices[k / 3][k % 3] = a } else if end == b {
+                    for (x, y) in pairs { if self.vertices[k / 3][k % 3] == y { self.vertices[k / 3][k % 3] = x; break } }
+                }
+                self.next[k] = chain
+                chain = k + 1
+                for v in t { self.calm[v] = -1; self.busy[v] = self.rounds }
+            }
+        }
+        self.first[a] = chain
+        self.first[b] = 0
+        self.at[a] = j.p
+        self.sums[a] = self.sums[a].plus(self.sums[b])
+        self.open[a] = self.open[a] || self.open[b]
+        self.calm[a] = -1
+        if n > 0 { for i in 0..2 { self.uvs[pairs[i].0] = news[i] } }
+    }
+
+    /// What is left, numbers without gaps
+    fn mesh(self) -> Mesh {
+        mut number = [u32(0); self.at.len()]
+        mut m = Mesh([], [])
+        for i in 0..self.places.len() {
+            if !self.there[i] { continue }
+            mut t = self.vertices[i]
+            for k in 0..3 {
+                let v = t[k]
+                if number[v] == 0 {
+                    m.positions.push(self.at[self.places[i][k]])
+                    if !self.uvs.is_empty() { m.uvs.push(self.uvs[v]) }
+                    number[v] = m.positions.len()
+                }
+                t[k] = number[v] - 1
+            }
+            m.triangles.push(t)
+        }
+        m
+    }
+}
+/// Twice the area over the square of the longest side
+fn flatness(a: Vec3, b: Vec3, c: Vec3) -> f32 { (b - a).cross(c - a).length() / (b - a).length_squared().max((c - a).length_squared()).max((c - b).length_squared()) }
+fn turn_of_uvs(a: Vec2, b: Vec2, c: Vec2) -> f32 { (b.x - a.x) * (c.y - a.y) - (b.y - a.y) * (c.x - a.x) }
+
+/// The smallest convex body around points, exact to a millionth of its size; empty when all of them lie in one plane: ```geo.convex_hull(geo.cube(2).positions).volume() == 8```
+@alias("hull") pub fn convex_hull(points: [Vec3]) -> Mesh {
+    let b = Aabb.from_points(points.iter().filter(|p| p.is_finite()).collect())
+    let s = b.size()
+    let longest = f64(s.x.max(s.y).max(s.z))
+    if !(longest > 0) { return Mesh([], []) }
+    // On a grid of 2^19 steps every decision is exact in whole numbers of 64 bits
+    let k = 524288.0 / longest
+    let whole = |x: f32, low: f32| int(((f64(x) - low) * k).round())
+    mut (at, from) = (List<[int; 3]>(), List<u32>())
+    let near = points.map(|p| if p.is_finite() { [whole(p.x, b.min.x), whole(p.y, b.min.y), whole(p.z, b.min.z)] } else { [-1, 0, 0] }).collect()
+    let first = first_equal(near.len(), |i| (u64((near[i][0] + 1) << 20) + u64(near[i][1]), u64(near[i][2])))
+    for i in 0..near.len() { if first[i] == i && near[i][0] >= 0 { at.push(near[i]); from.push(i) } }
+    let start = four_corners(at) ?? return Mesh([], [])
+    mut hull = Hull(at, [], [])
+    let [a, b2, c, d] = start
+    // Neighbour i of a face lies behind the edge from its corner i to the next one
+    hull.faces.extend([Wall([a, b2, c], [3, 2, 1]), Wall([a, c, d], [0, 2, 3]), Wall([c, b2, d], [0, 3, 1]), Wall([a, d, b2], [1, 2, 0])])
+    for i in 0..at.len() { if i != a && i != b2 && i != c && i != d { hull.give(i, [0, 1, 2, 3]) } }
+    mut f = 0
+    while f < hull.faces.len() {
+        if hull.faces[f].alive && hull.faces[f].outside.len() > 0 { hull.add(f) } else { f += 1 }
+    }
+    // The corners of the hull, with their own numbers again
+    mut number = [-1; at.len()]
+    mut m = Mesh([], [])
+    for s in hull.faces {
+        if !s.alive { continue }
+        mut t = [u32(0); 3]
+        for i in 0..3 {
+            let v = s.corners[i]
+            if number[v] < 0 { number[v] = m.positions.len(); m.positions.push(points[from[v]]) }
+            t[i] = number[v]
+        }
+        m.triangles.push(t)
+    }
+    m
+}
+/// A face of a hull: its corners, the faces behind its edges, the points in front of it with the farthest one last
+struct Wall { corners: [int; 3], beside: [int; 3], alive: bool = true, outside: List<int> = [], seen: int = 0 }
+struct Hull { at: List<[int; 3]>, faces: List<Wall>, seen: List<int> }
+
+/// Six times the volume of the body with corners a b c d, above 0 when d lies in front of a b c
+fn volume_of(a: [int; 3], b: [int; 3], c: [int; 3], d: [int; 3]) -> int {
+    let (ux, uy, uz) = (b[0] - a[0], b[1] - a[1], b[2] - a[2])
+    let (vx, vy, vz) = (c[0] - a[0], c[1] - a[1], c[2] - a[2])
+    (uy * vz - uz * vy) * (d[0] - a[0]) + (uz * vx - ux * vz) * (d[1] - a[1]) + (ux * vy - uy * vx) * (d[2] - a[2])
+}
+/// Four points that do not lie in one plane, d behind a b c
+fn four_corners(at: [[int; 3]]) -> [int; 4]? {
+    if at.len() < 4 { return None }
+    mut a = 0
+    for i in 0..at.len() { if at[i][0] < at[a][0] { a = i } }
+    let far = |i: int, j: int| (0..3).map(|k| (at[i][k] - at[j][k]) * (at[i][k] - at[j][k])).sum()
+    mut b = a
+    for i in 0..at.len() { if far(i, a) > far(b, a) { b = i } }
+    let area = |i: int| {
+        let u = [at[b][0] - at[a][0], at[b][1] - at[a][1], at[b][2] - at[a][2]]
+        let v = [at[i][0] - at[a][0], at[i][1] - at[a][1], at[i][2] - at[a][2]]
+        let (x, y, z) = (f64(u[1] * v[2] - u[2] * v[1]), f64(u[2] * v[0] - u[0] * v[2]), f64(u[0] * v[1] - u[1] * v[0]))
+        x * x + y * y + z * z
+    }
+    mut c = a
+    mut most = 0.0
+    for i in 0..at.len() { let w = area(i); if w > most { most = w; c = i } }
+    if c == a { return None }
+    mut d = a
+    for i in 0..at.len() { if volume_of(at[a], at[b], at[c], at[i]).abs() > volume_of(at[a], at[b], at[c], at[d]).abs() { d = i } }
+    let v = volume_of(at[a], at[b], at[c], at[d])
+    if v == 0 { None } else if v < 0 { Some([a, b, c, d]) } else { Some([a, c, b, d]) }
+}
+impl Hull {
+    fn height(self, f: int, p: int) -> int {
+        let c = self.faces[f].corners
+        volume_of(self.at[c[0]], self.at[c[1]], self.at[c[2]], self.at[p])
+    }
+    /// Point p goes to the first of these faces that it lies in front of; points inside are forgotten
+    fn give(mut self, p: int, faces: [int]) {
+        for f in faces {
+            let h = self.height(f, p)
+            if h <= 0 { continue }
+            let last = self.faces[f].outside.last()
+            self.faces[f].outside.push(p)
+            if let Some(l) = last { if self.height(f, l) > h { let n = self.faces[f].outside.len(); self.faces[f].outside.swap(n - 1, n - 2) } }
+            return
+        }
+    }
+    /// The farthest point of a face becomes a corner: all faces that it sees go, and the edge around them is joined to it
+    fn add(mut self, f: int) {
+        let p = self.faces[f].outside[^1]
+        self.seen.push(p)
+        let round = self.seen.len()
+        mut gone = [f]
+        self.faces[f].seen = round
+        mut rim = List<(int, int, int, int)>()                  // corner, next corner, the face behind and its edge
+        mut i = 0
+        while i < gone.len() {
+            let g = gone[i]
+            i += 1
+            for e in 0..3 {
+                let o = self.faces[g].beside[e]
+                if self.faces[o].seen == round { continue }
+                if self.height(o, p) > 0 { self.faces[o].seen = round; gone.push(o); continue }
+                let edge = self.faces[o].beside.iter().position(|x| x == g) ?? 0
+                rim.push((self.faces[g].corners[e], self.faces[g].corners[(e + 1) % 3], o, edge))
+            }
+        }
+        // Around the rim every corner leads to the next one
+        let base = self.faces.len()
+        mut made = List<int>()
+        mut leaves = Map<int, int>()                             // the new face that begins at a corner
+        for (k, r) in rim.enumerate() { leaves[r.0] = base + k; made.push(base + k) }
+        for (a, b, o, edge) in rim {
+            self.faces.push(Wall([a, b, p], [o, leaves[b], 0]))
+            self.faces[o].beside[edge] = self.faces.len() - 1
+        }
+        for k in 0..rim.len() { let after = leaves[rim[k].1]; self.faces[after].beside[2] = base + k }
+        for g in gone {
+            let points = self.faces[g].outside
+            self.faces[g].alive = false
+            self.faces[g].outside = []
+            for q in points { if q != p { self.give(q, made) } }
+        }
+    }
+}
+
+/// An outline that moves along a path. It looks along the path as `extrude` looks along Z, is not twisted, and corners of the path are mitred: ```geo.sweep(geo.rect(Vec2(1, 1)), [Vec3.ZERO, Vec3(0, 0, 3)]).volume().round() == 3```
+pub fn sweep(outline: [Vec2], path: [Vec3], closed: bool = false) -> Mesh {
+    let (points, starts) = rings(outline, [])
+    mut way = List<Vec3>()
+    for p in path { if way.is_empty() || way[^1] != p { way.push(p) } }
+    while closed && way.len() > 1 && way[^1] == way[0] { way.pop() }
+    let n = way.len()
+    if points.is_empty() || n < 2 || (closed && n < 3) { return Mesh([], []) }
+    let steps = if closed { n } else { n - 1 }
+    let ways = (0..steps).map(|i| (way[(i + 1) % n] - way[i]).normalize()).collect()
+    // The frame turns with the path on the shortest way; around a closed path it comes back turned, and every step takes its share back
+    mut turns = [Quat.from_rotation_arc(Vec3.Z, ways[0])]
+    for i in 1..steps { turns.push((Quat.from_rotation_arc(ways[i - 1], ways[i]) * turns[i - 1]).normalize()) }
+    mut twist: f32 = 0
+    if closed {
+        let back = Quat.from_rotation_arc(ways[steps - 1], ways[0]) * turns[steps - 1]
+        let (x, x0, y0) = (back * Vec3.X, turns[0] * Vec3.X, turns[0] * Vec3.Y)
+        twist = -(x.dot(y0).atan2(x.dot(x0)))
+    }
+    let place = |i: int, step: int, p: Vec2| {
+        // The outline in the frame of a step, moved along it to the plane that halves the corner of the path
+        let a = twist * f32(i) / f32(steps)
+        let q = Vec2(p.x * a.cos() - p.y * a.sin(), p.x * a.sin() + p.y * a.cos())
+        let v = turns[step] * Vec3(q.x, q.y, 0)
+        if !closed && (i == 0 || i == steps) { return way[i % n] + v }
+        let (before, after) = (ways[(i + steps - 1) % steps], ways[i % steps])
+        let sum = before + after
+        // Where the path turns back the mitre would have no end
+        if sum.length_squared() < 0.06 { return way[i % n] + v }
+        let normal = sum.normalize()
+        way[i % n] + v - ways[step] * (v.dot(normal) / ways[step].dot(normal))
+    }
+    let total = ways.enumerate().map(|(i, _)| way[(i + 1) % n].distance(way[i])).sum()
+    mut m = Mesh([], [])
+    let ribs = sides(points)
+    let k = ribs.len()
+    mut along: f32 = 0
+    mut old = 0
+    for i in 0..=steps {
+        if i > 0 { along += way[i % n].distance(way[i - 1]) }
+        let (before, after) = ((i + steps - 1) % steps, i % steps)
+        let end = i == 0 || i == steps
+        let sharp = end || ways[before].dot(ways[after]) < 0.8661
+        // At a sharp corner both parts have vertices of their own
+        for part in 0..2 {
+            if (part == 0 && (i == 0 || !sharp)) || (part == 1 && i == steps) { continue }
+            old = m.positions.len()
+            let row = old
+            for r in ribs {
+                // The same numbers for both parts and around a closed path, so nothing opens between them
+                m.positions.push(if closed && i == steps { m.positions[m.positions.len() - row] } else { place(i, if i == 0 { 0 } else { before }, r.at) })
+                let a = twist * f32(i) / f32(steps)
+                let q = Vec3(r.normal.x * a.cos() - r.normal.y * a.sin(), r.normal.x * a.sin() + r.normal.y * a.cos(), 0)
+                m.normals.push(if sharp { turns[if part == 0 { before } else { after }] * q } else { (turns[before] * q + turns[after] * q).normalize() })
+                m.uvs.push(Vec2(1 - r.v, along / total))
+            }
+            // Between the last two rows
+            if old >= k && !(part == 1 && sharp) { quads(mut m, ribs, old - k, old) }
+        }
+    }
+    if !closed {
+        let uvs = flat_uvs(points)
+        for i in [steps, 0] {
+            let base = m.positions.len()
+            let out = if i == 0 { -ways[0] } else { ways[steps - 1] }
+            for (p, uv) in points.zip(uvs) {
+                m.positions.push(place(i, if i == 0 { 0 } else { steps - 1 }, p))
+                m.normals.push(out)
+                m.uvs.push(if i == 0 { Vec2(1 - uv.x, uv.y) } else { uv })
+            }
+            for [a, b, c] in triangulate(points, starts) { m.triangles.push(if i == 0 { [base + a, base + c, base + b] } else { [base + a, base + b, base + c] }) }
+        }
+    }
+    m
+}
+/// Two triangles for every side of an outline between two rows of its ribs
+fn quads(mut m: Mesh, ribs: [Rib], below: int, above: int) {
+    for j in 1..ribs.len() {
+        if ribs[j].starts { continue }
+        m.triangles.extend([[below + j - 1, below + j, above + j], [below + j - 1, above + j, above + j - 1]])
+    }
+}

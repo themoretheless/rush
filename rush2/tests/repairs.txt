@@ -1,0 +1,22 @@
+tests/lang/foreign/def_with_colon.rush:3 E0133 a body stands in braces: `fn twice(a: int) -> int {`, and `}` below its last line | try: def twice(a: int) -> int { | then E0112 this `{` is never closed
+tests/lang/foreign/deque_pop.rush:6 E0206 `Deque<int>` has no method `pop` | try: print(q.pow()) | then E0206 `Deque<int>` has no method `pow`
+tests/lang/foreign/print_with_format.rush:8 N507 `println!(…)` is written `print(f"{a} {b}")` | fix: println!("{:.2}|{:>5}|", x, n) | still there
+tests/lang/lexical/hard_keyword_as_name.rush:4 E0110 an expression is missing here, found `=` | try: let match ? = 1 | then E0111 `{` is missing before the arms, found `=`
+tests/lang/lexical/hard_keyword_as_name.rush:4 E0343 a pattern needs a value to take apart | try: let =  match = 1 | then E0120 a pattern is missing here, found `=`
+tests/lang/lexical/name_with_other_letter.rush:4 N401 `größe` is never read | try: let _größe = 1 | then E0101 a name is made of the letters a to z, digits and _; this one has ö
+tests/lang/lexical/unit_and_constants.rush:11 N404 there is no value to keep: `()` gives nothing | try: let () | then E0343 a pattern needs a value to take apart
+tests/lang/limits/brackets_too_deep.rush:4 E0130 this is nested deeper than 900 levels | try: let x = (((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((( | still there
+tests/lang/limits/brackets_too_deep.rush:3 E0130 this is nested deeper than 900 levels | try: fn main() let part = { | still there
+tests/lang/structs/position_with_name_of_another.rush:10 N405 `width` is given for the part `height`, and another part has its name | try: print(Size(height, width: width)) | then E0316 `width` is given twice
+tests/lang/syntax/assignment_is_no_value.rush:5 E0114 a comma or `)` is missing before `=` | try: let b = (a, = 2) | then E0110 an expression is missing here, found `=`
+tests/lang/syntax/is_pattern_binds_nothing.rush:5 E0322 `is` only asks; `x` would have no value when the answer is no | try: print(let Some(x) = n) | then E0110 `let` is a statement; an expression is expected here
+tests/lang/syntax/let_else_must_leave.rush:5 E0344 the block of `let ... else` must leave: behind it the names of the pattern would have no value | try: let Some(x) = xs.first() else { print("none") return } | then E0115 a new statement begins on a new line
+tests/lang/syntax/unused_call_without_effect.rush:5 E0327 `trim` changes nothing, and nobody uses its result | try: s = s.trim() | then E0404 `s` never changes: it was declared with `let`
+tests/lang/tasks/select_after_a_time.rush:7 E0115 the statement should end before `{` | try: select | then E0201 `x` is not known here
+tests/lang/tasks/select_what_is_ready.rush:9 E0115 the statement should end before `{` | try: select | then E0201 `x` is not known here
+tests/lang/traits/two_traits_fit.rush:10 E0203 `name` of `A` can mean several functions | try: print(Left.name(A())()) | then E0317 `Left.name(A())` is a `str` and cannot be called
+tests/lang/traits/two_traits_fit.rush:10 E0203 `name` of `A` can mean several functions | try: print(Right.name(A())()) | then E0317 `Right.name(A())` is a `str` and cannot be called
+tests/lang/values/field_of_a_loop_variable.rush:6 E0404 `p` never changes: it was declared with `let` | fix: for p in mut ps { p.x = 3 } | then E0404 `ps` is changed by this call, but it was declared with `let`
+tests/models/c14.rush:13 E0206 `add_light` has no parameter `power` | try: s.add_light(Vec3(3, 5, 4), 800.0) | then E0314 `add_light` takes 1 argument, here are 2
+tests/models/c17.rush:40 E0308 expected `str`, found `[u8]` | try: if req.method == "POST" { return Ok(json.stringify(create_note(db, str.from_utf8(req.body)?)?)) } | then E0326 the error `Error` does not become an `ApiError` by itself
+tests/models/d14.rush:27 E0206 `sun` has no parameter `intensity` | try: s.add_light("sun", Light.sun(direction: Vec3(-0.5, -1.0, -0.6), 3.0)) | then E0316 `dir` is given twice

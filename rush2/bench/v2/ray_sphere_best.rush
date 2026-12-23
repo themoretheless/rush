@@ -1,0 +1,80 @@
+// The same scene with the spheres in columns: eight discriminants a pass, one test of the mask for the misses.
+// args: seed n w
+
+/// Upper 31 bits of a 64-bit linear congruential generator, the same in every implementation.
+struct Rng(u64)
+
+impl Rng {
+    fn next(mut self) -> int {
+        self.0 = self.0 *% 6364136223846793005 +% 1442695040888963407
+        int(self.0 >> 33)
+    }
+}
+
+struct V3 { x: f64, y: f64, z: f64 }
+
+impl V3 {
+    fn dot(self, o: V3) -> f64 { self.x * o.x + self.y * o.y + self.z * o.z }
+    fn unit(self) -> V3 {
+        let k = 1.0 / self.dot(self).sqrt()
+        V3(self.x * k, self.y * k, self.z * k)
+    }
+}
+
+/// `c` is the square of the distance to the center less the square of the radius.
+struct Sphere { x: f64, y: f64, z: f64, c: f64 }
+
+fn shade(d: V3, s: Soa<Sphere>, light: V3) -> f64
+    requires s.len() % 8 == 0
+{
+    mut best = f64.INFINITY
+    mut hit = 0
+    for i in (0..s.len()).step_by(8) {
+        let x = f64x8.load(s.x, i)
+        let y = f64x8.load(s.y, i)
+        let z = f64x8.load(s.z, i)
+        let c = f64x8.load(s.c, i)
+        let b = fma(z, f64x8.splat(d.z), fma(y, f64x8.splat(d.y), x * d.x))
+        let disc = b * b - c
+        let maybe = disc >= 0.0
+        if !maybe.any() { continue }
+        for l in 0..8 {
+            if maybe[l] {
+                let t = b[l] - disc[l].sqrt()
+                if 1e-6 < t < best {
+                    best = t
+                    hit = i + l
+                }
+            }
+        }
+    }
+    if best == f64.INFINITY { return 0.0 }
+    let n = V3(d.x * best - s.x[hit], d.y * best - s.y[hit], d.z * best - s.z[hit]).unit()
+    n.dot(light).max(0.0) + 0.1
+}
+
+fn main() ! Error {
+    let args = env.args()
+    let seed = u64.parse(args[0])?
+    let n = int.parse(args[1])?
+    let w = int.parse(args[2])?
+    mut rng = Rng(seed)
+    let r = |scale| ((rng.next() & 0xffff) / 32768.0 - 1.0) * scale
+    mut spheres = Soa<Sphere>()
+    for _ in 0..n {
+        let (x, y, z) = (r(6.0), r(6.0), r(4.0) + 12.0)
+        let radius = r(0.5) + 1.0
+        spheres.push(Sphere(x, y, z, x * x + y * y + z * z - radius * radius))
+    }
+    // Unused lanes keep an infinite constant term and can never be hit.
+    while spheres.len() % 8 != 0 { spheres.push(Sphere(0, 0, 0, f64.INFINITY)) }
+    let light = V3(1, 1, -2).unit()
+    mut total = 0.0
+    for y in 0..w {
+        for x in 0..w {
+            let d = V3(f64(x) / w - 0.5, f64(y) / w - 0.5, 1.0).unit()
+            total += shade(d, spheres, light)
+        }
+    }
+    print(int(total * 1e6))
+}

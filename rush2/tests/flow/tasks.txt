@@ -1,0 +1,143 @@
+# a task makes text in a list of its owner
+fn fill(mut out: List<String>, n: String) {
+    out.push(n) // grow R0, copy R0
+    out.push(fmt(n)) // grow R0, new R0
+}
+fn main() {
+    mut xs: List<String> = ["ab"] // new F0 x2
+    task t = fill(mut xs, "abc") // new F0
+    join t
+    xs.push("abcd") // grow F0, new F0
+    print(xs)
+}
+
+# the result of a task sees its argument
+fn head(xs: List<String>) -> str {
+    return xs[0][..]
+}
+fn main() {
+    mut xs: List<String> = ["ab", "abc"] // new F0 x3
+    mut s: str = "abcd"
+    task t = head(xs) // copy F0
+    xs[0] += "abcd" // grow F0
+    xs.clear()
+    s = join t
+    xs.push("abc") // grow F0, new F0
+    print(s)
+}
+
+# a snapshot made before the start, the source changes while the task runs
+fn look(v: str) {
+    print(v)
+}
+fn main() {
+    mut s: String = "abcd" // new F0
+    let v: str = s[..]
+    spawn look(v)
+    s += "ab" // append F0
+    s = "abc" // new F0
+    s += "abcd" // grow F0
+    print(s)
+}
+
+# tasks of a loop that outlive the round
+fn look(v: str) {
+    print(v)
+}
+fn main() {
+    let n: int = 3
+    scope {
+        while ? {
+            let s: String = fmt(n) // new F0
+            spawn look(s[..])
+        }
+    }
+}
+
+# error: the owner uses the list while the task changes it
+fn fill(mut out: List<String>) {
+    out.push("abc") // grow R0, new R0
+}
+fn main() {
+    mut xs: List<String> = ["ab"] // new F0 x2
+    task t = fill(mut xs)
+    print(xs) // error 2
+    join t
+}
+
+# error: two rounds start tasks that change one list
+fn fill(mut out: List<String>) {
+    out.push("abc") // grow R0, new R0
+}
+fn main() {
+    mut xs: List<String> = ["ab"] // new F0 x2, error 2 x2
+    scope {
+        while ? {
+            spawn fill(mut xs) // error 1
+        }
+    }
+    print(xs)
+}
+
+# rounds of a parallel loop make text for places outside
+fn main() {
+    mut xs: List<String> = ["ab", "abc", "abcd"] // new F0 x4
+    let n: int = 3
+    par for x in mut xs {
+        x += "abc" // grow F0
+        x = fmt(n) // new F0, give
+        x += "abcd" // grow F0
+    }
+    xs.push("a") // grow F0, new F0
+    print(xs)
+}
+
+# a view made before the loop, read by the rounds, while they change something else
+fn main() {
+    mut xs: List<String> = ["ab", "abc", "abcd"] // new F0 x4
+    let s: String = "abcd" // new F0
+    let v: str = s[..]
+    let old: str = xs[0][..]
+    par for x in mut xs {
+        x += v // append F0
+        print(old)
+        print(v)
+    }
+    print(xs)
+}
+
+# a round starts tasks and calls
+fn add(mut to: String, s: str) {
+    to += s // grow R0
+}
+fn main() {
+    mut xs: List<List<String>> = [["ab"], ["abc"], []] // new F0 x5
+    par for x in mut xs {
+        x.push("abcd") // grow F0, new F0
+        task t = add(mut x[0], "ab")
+        join t
+        add(mut x[0], "abc")
+    }
+    print(xs)
+}
+
+# error: a task changes a variable that ends before the task is awaited
+fn fill(mut out: List<String>) {
+    out.push("abc") // grow R0, new R0
+}
+fn main() {
+    if ? {
+        mut xs: List<String> = ["ab"] // new F0 x2
+        spawn fill(mut xs) // error 2
+    }
+}
+
+# error: the list changes while an alias to one of its numbers is used
+fn main() {
+    mut xs: List<int> = [4] // new F0
+    for p in mut xs {
+        xs.push(0) // grow F0, error 2
+        print(p)
+    }
+}
+

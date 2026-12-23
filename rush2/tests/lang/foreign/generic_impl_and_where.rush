@@ -1,0 +1,13 @@
+//! spec: 1.4 impl<T> S<T> { and where T: Ord are canonical
+//! expect:
+//! | 4
+//! | b
+struct S<T> { x: T }
+impl<T> S<T> {
+    fn get(self) -> T { self.x }
+}
+fn larger<T>(a: T, b: T) -> T where T: Ord { if a < b { b } else { a } }
+fn main() {
+    print(S(x: 4).get())
+    print(larger("a", "b"))
+}

@@ -1,0 +1,21 @@
+//! spec: 6.1 from 16 rounds on the values go into 32 lanes that are joined 16, 8, 4, 2, 1
+//! expect:
+//! | 0.0
+//! | 14.0
+//! | 14.0
+//! | 18.0
+//! | 28.0
+//! | 30.0
+//! | 30.0
+//! | 62.0
+fn total(xs: [f64]) -> f64 {
+    mut s = 0.0
+    for x in xs { s += x }
+    s
+}
+fn main() {
+    let big = 1e16                              // big + 1.0 is big again, big + 2.0 is not
+    mut xs = [1.0; 64]
+    xs[0] = big
+    for n in [15, 16, 17, 20, 31, 32, 33, 64] { print(total(xs[..n]) - big) }
+}

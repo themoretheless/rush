@@ -1,0 +1,10 @@
+sum of a run | proved | head i = 0, s = 0 ; { i < len(a) ; want 0 <= i < len(a) ; next i = i + 1, s = s + a[i] } ; done ; i >= len(a) |- i == len(a)
+sum of a run, counted | proved | head i = 0 ; { i != len(a) ; want 0 <= i < len(a) ; next i = i + 1 } ; done ; i == len(a) |- i >= 0
+binary search | proved | head lo = 0, hi = len(xs) ; { lo < hi ; let mid = lo + (hi - lo) / 2 ; want 0 <= mid < len(xs) ; { xs[mid] < key ; next lo = mid + 1 } ; { xs[mid] >= key ; next hi = mid } } ; done ; lo >= hi |- 0 <= lo <= len(xs)
+two pointers | proved | head i = 0, j = len(a) - 1 ; { i < j ; want 0 <= i < len(a) ; want 0 <= j < len(a) ; next i = i + 1, j = j - 1 } ; done |- j < len(a)
+merge | proved | len(c) == len(a) + len(b) ; head i = 0, j = 0, k = 0 ; { i < len(a) && j < len(b) ; want 0 <= k < len(c) ; { a[i] <= b[j] ; next i = i + 1, k = k + 1 } ; { a[i] > b[j] ; next j = j + 1, k = k + 1 } } ; done |- k == i + j
+partition | proved | len(a) > 0 ; head i = 0, store = 0 ; { i < len(a) ; want 0 <= store < len(a) ; { a[i] < pv ; next i = i + 1, store = store + 1 } ; { a[i] >= pv ; next i = i + 1 } } ; done |- store <= len(a)
+chunks of 4 | proved | head i = 0 ; { i + 4 <= len(a) ; want 0 <= i && i + 3 < len(a) ; next i = i + 4 } ; done ; let rest = i ; head k = rest ; { k < len(a) ; want 0 <= k < len(a) ; next k = k + 1 } ; done |- 0 <= k <= len(a)
+sum of bytes | proved | run a 0..255 ; len(a) <= 1000000 ; head i = 0, s = 0 ; { i < len(a) ; want 0 <= s + a[i] < 4294967296 ; next i = i + 1, s = s + a[i] } ; done |- true
+matrix | proved | h >= 0 ; w >= 0 ; len(m) == h * w ; head y = 0 ; { y < h ; head x = 0 ; { x < w ; want 0 <= y * w + x < len(m) ; next x = x + 1 } ; done ; x >= w ; next y = y + 1 } ; done |- y >= 0
+wrong limit | refuted | head i = 0 ; { i <= len(a) ; want 0 <= i < len(a) ; next i = i + 1 } ; done |- true

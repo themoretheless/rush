@@ -1,0 +1,25 @@
+// The ring of a channel is made by whoever uses it first. When that is a task that ends, the ring stays: it belongs to the channel
+static USED = Atomic(0)
+fn waste() -> int { mut xs = List<List<int>>(); for i in 0..200 { xs.push([i, i, i, i, i, i, i, i]) }; USED.fetch_add(xs.len()); xs.len() }
+struct Two { c: Channel<int>, d: Channel<bool> }
+fn made(n: int) -> Channel<int> { let c = Channel<int>(n); let t = spawn { for i in 0..n { c.send(i * i) } }; t.join(); c }
+fn main() {
+    for room in [1, 5, 100] {
+        let c = Channel<int>(room)
+        let t = spawn { for i in 0..room { c.send(i + 1) } }
+        t.join()
+        let w = spawn waste()
+        mut sum = w.join() * 0
+        for i in 0..room { sum += c.recv() ?? -1000 }
+        print(f"{room}: {sum} {c.len()} {c.try_recv() ?? -1}")
+    }
+    let two = Two(Channel(3), Channel(80))
+    (spawn { two.c.close(); two.d.send(true); two.d.send(false) }).join()
+    let w = waste()
+    print(f"{two.c.recv() ?? -7} {two.d.recv() ?? false} {two.d.recv() ?? true} {w}")
+    let m = made(70)
+    let v = waste()
+    mut sum = 0
+    for i in 0..70 { sum += m.recv() ?? -1000 }
+    print(f"{sum} {v}")
+}

@@ -1,0 +1,18 @@
+//! Module crypto of the library, written by tests/check/mklib.py from spec/api
+pub struct Secret<T> { hidden: T? = None }
+@alias("sha2_256") pub fn sha256(data: [u8]) -> [u8; 32] { panic("") }
+@alias("sha2_512") pub fn sha512(data: [u8]) -> [u8; 64] { panic("") }
+pub fn blake3(data: [u8]) -> [u8; 32] { panic("") }
+@alias("hmac") pub fn hmac_sha256(key: Secret<[u8]>, data: [u8]) -> [u8; 32] { panic("") }
+@alias("hkdf") pub fn hkdf_sha256(key: Secret<[u8]>, salt: [u8], info: [u8], len: int) -> Secret<[u8]> { panic("") }
+@alias("argon2") pub fn argon2id(password: Secret<str>, salt: [u8], memory: int = 64 * MIB, rounds: int = 3) -> [u8; 32] { panic("") }
+@alias("aes_gcm_seal") pub fn aes_gcm_encrypt(key: Secret<[u8]>, nonce: [u8], data: [u8], with: [u8] = []) -> List<u8> { panic("") }
+@alias("aes_gcm_open") pub fn aes_gcm_decrypt(key: Secret<[u8]>, nonce: [u8], data: [u8], with: [u8] = []) -> List<u8> ! Error { panic("") }
+@alias("chacha20_poly1305_seal") pub fn chacha20_poly1305_encrypt(key: Secret<[u8]>, nonce: [u8], data: [u8], with: [u8] = []) -> List<u8> { panic("") }
+@alias("chacha20_poly1305_open") pub fn chacha20_poly1305_decrypt(key: Secret<[u8]>, nonce: [u8], data: [u8], with: [u8] = []) -> List<u8> ! Error { panic("") }
+pub fn x25519(secret: Secret<[u8]>, public: [u8]) -> Secret<[u8]> ! Error { panic("") }
+pub fn x25519_public(secret: Secret<[u8]>) -> [u8; 32] { panic("") }
+pub fn ed25519_public(seed: Secret<[u8]>) -> [u8; 32] { panic("") }
+@alias("sign_ed25519") pub fn ed25519_sign(seed: Secret<[u8]>, data: [u8]) -> [u8; 64] { panic("") }
+@alias("verify_ed25519") pub fn ed25519_verify(public: [u8], data: [u8], signature: [u8]) -> bool { panic("") }
+@alias("ct_eq", "compare_digest", "const_time_eq") pub fn constant_time_eq(a: [u8], b: [u8]) -> bool { panic("") }

@@ -1,0 +1,125 @@
+//! What the compiler takes from Rush 1, written in Rush: buffers, texts as bytes, the arguments of the program, files, C functions.
+//! tools/self.py puts this file into the library in the place of host1.r when the compiler compiles itself.
+//!
+//! A buffer is an address and a length, as in Rush 1: a copy shows the same elements. Its memory lives as long as the program.
+//! The `copy` of its own says that a buffer owns its elements: without it a structure with an address only lends what somebody else has
+//! (docs/flow.md, bare addresses), and everything made with a `mut` host would keep the host lent.
+
+@trusted("docs/runtime.md") extern fn rt_region_own() -> Region uses none
+
+/// Numbers side by side, 0 at first
+@trusted("docs/self.md") pub struct i64_buf { p: Ptr<int>, n: int }
+/// Bytes side by side. An element is an `int`, so that `b[i] << 8` keeps its digits
+@trusted("docs/self.md") pub struct u8_buf { p: Ptr<u8>, n: int }
+
+pub fn i64_new(n: int) -> i64_buf {
+    let p = mem.alloc<int>(rt_region_own(), n)
+    mem.fill(p, 0, n)
+    i64_buf(p: p, n: n)
+}
+pub fn u8_new(n: int) -> u8_buf {
+    let p = mem.alloc<u8>(rt_region_own(), n)
+    mem.fill(p, 0, n)
+    u8_buf(p: p, n: n)
+}
+
+impl i64_buf { pub fn len(self) -> int { self.n } }
+impl u8_buf { pub fn len(self) -> int { self.n } }
+impl Copy for i64_buf { fn copy(self) -> i64_buf { i64_buf(p: self.p, n: self.n) } }
+impl Copy for u8_buf { fn copy(self) -> u8_buf { u8_buf(p: self.p, n: self.n) } }
+impl Index<int, int> for i64_buf { @inline fn index(self, i: int) -> int { mem.run(self.p, self.n)[i] } }
+impl IndexMut<int, int> for i64_buf { @inline fn index_mut(mut self, i: int) -> mut int { if i < 0 || i >= self.n { panic("index outside of a buffer") } ; mut p = self.p ; return mut p.at(i) } }
+impl Index<int, int> for u8_buf { @inline fn index(self, i: int) -> int { int(mem.run(self.p, self.n)[i]) } }
+impl IndexMut<int, int> for u8_buf {
+    fn index_mut(mut self, i: int) -> mut int { panic("a byte is changed as a whole") }
+    @inline fn index_set(mut self, i: int, v: int) { if i < 0 || i >= self.n { panic("index outside of a buffer") } ; self.p.store(i, u8.wrapping(v)) }
+}
+
+pub trait Buffer { fn copy_in(mut self, at: int, from: Self, start: int, n: int) }
+fn fits(at: int, n: int, size: int) { if at < 0 || n < 0 || at > size || n > size - at { panic("a copy leaves its buffer") } }
+impl Buffer for i64_buf { fn copy_in(mut self, at: int, from: i64_buf, start: int, n: int) { fits(at, n, self.n) ; fits(start, n, from.n) ; mem.shift(self.p.add(at), from.p.add(start), n) } }
+impl Buffer for u8_buf { fn copy_in(mut self, at: int, from: u8_buf, start: int, n: int) { fits(at, n, self.n) ; fits(start, n, from.n) ; mem.shift(self.p.add(at), from.p.add(start), n) } }
+pub fn buf_copy<B: Buffer>(mut to: B, at: int, from: B, start: int, n: int) { to.copy_in(at, from, start, n) }
+
+/// How much larger a full table becomes
+pub fn wider_size(n: int) -> int { n * 2 }
+/// A larger buffer with the first `used` elements of b, 0 behind them; b must not be used any more, its memory goes back
+pub fn ints_wider(b: i64_buf, used: int, n: int) -> i64_buf {
+    let (p, cap) = mem.grow((rt_region_own(), true), b.p, used, b.n, n - used)
+    mem.fill(p.add(used), 0, cap - used)
+    i64_buf(p: p, n: cap)
+}
+pub fn bytes_wider(b: u8_buf, used: int, n: int) -> u8_buf {
+    let (p, cap) = mem.grow((rt_region_own(), true), b.p, used, b.n, n - used)
+    mem.fill(p.add(used), 0, cap - used)
+    u8_buf(p: p, n: cap)
+}
+
+/// b[i], with i computed before b is looked at
+@inline pub fn at_late<B: Index<int, int>>(i: int, b: B) -> int { b[i] }
+
+@inline pub fn irange(a: int, b: int) -> Range { a..b }
+@inline pub fn str_at(s: str, i: int) -> int { int(s.byte_at(i)) }
+
+// ---- memory by its address --------------------------------------------------------------------------------------------------
+fn to_int<T>(p: Ptr<T>) -> int { mut x = p ; Ptr.of(mut x).cast<int>().load(0) }
+fn to_ptr(a: int) -> Ptr<u8> { mut x = a ; Ptr.of(mut x).cast<Ptr<u8>>().load(0) }
+pub fn host_addr(b: u8_buf) -> int { to_int(b.p) }
+pub fn host_addr_i(b: i64_buf) -> int { to_int(b.p) }
+
+// The routines of tools/host_arm64.S take the address of a buffer, whose first word is the address of its elements.
+// They read and write those elements too, which @reads and @writes could not say, so nothing is promised here
+@trusted("docs/self.md") extern fn rt_ext_0100(v: Ptr<i64_buf>) -> int uses term
+@trusted("docs/self.md") extern fn rt_ext_0002(v: Ptr<i64_buf>) -> int uses fs.read, fs.write, net, proc, env, time, term
+@trusted("docs/self.md") extern fn rt_ext_0003(name: Ptr<u8_buf>) -> int uses none
+@trusted("docs/runtime.md") @reads(name) extern fn rt_symbol(name: Ptr<u8>, n: int) -> Ptr<u8> uses none
+@trusted("docs/self.md") extern fn rt_ext_0004(v: Ptr<i64_buf>) -> int uses term
+@trusted("docs/self.md") extern fn rt_ext_0005(v: Ptr<i64_buf>) -> int uses none
+@trusted("docs/self.md") extern fn rt_ext_0101(b: Ptr<u8_buf>, v: Ptr<i64_buf>) -> int uses term
+
+/// SHA-256 of every page of an area, see host1.r
+pub fn host_sha256(v: i64_buf) -> int { mut x = v ; rt_ext_0100(Ptr.of(mut x)) }
+/// v[0] = address, v[1..8] = integer arguments; the results stand in v[9], v[10], v[11]
+pub fn host_call(mut v: i64_buf) -> int { mut x = v ; rt_ext_0002(Ptr.of(mut x)) }
+/// Address of a C function or 0. The name ends with a zero byte. The routines of the runtime stand in a table of its own, and this use of it
+/// brings all of them into the program: the compiler runs programs in its own process
+pub fn host_find(name: u8_buf) -> int {
+    mut n = 0
+    while n < name.n && name.p.load(n) != 0 { n += 1 }
+    let own = to_int(rt_symbol(name.p, n))
+    if own != 0 { return own }
+    mut x = name
+    rt_ext_0003(Ptr.of(mut x))
+}
+/// A buffer with these bytes
+pub fn u8_from(b: [u8]) -> u8_buf {
+    let to = u8_new(b.len())
+    mem.copy(to.p, mem.ptr(b), b.len())
+    to
+}
+pub fn host_copy(v: i64_buf) -> int { mut x = v ; rt_ext_0004(Ptr.of(mut x)) }
+pub fn host_float(v: i64_buf) -> int { mut x = v ; rt_ext_0005(Ptr.of(mut x)) }
+
+/// Lets a buffer show other memory: v[0] = its address, v[1] = number of elements; what it showed before stands in v afterwards
+pub fn host_window(mut b: u8_buf, v: i64_buf) -> int { mut x = v ; rt_ext_0101(Ptr.of(mut b), Ptr.of(mut x)) }
+pub fn host_window_i(mut b: i64_buf, v: i64_buf) -> int { mut x = v ; rt_ext_0101(Ptr.of(mut b).cast<u8_buf>(), Ptr.of(mut x)) }
+
+// ---- files and arguments ----------------------------------------------------------------------------------------------------
+@trusted("docs/system.md") @writes(to) extern fn rt_fd_read(fd: int, to: Ptr<u8>, n: int) -> int uses term
+@trusted("docs/system.md") @reads(from) extern fn rt_fd_write(fd: int, from: Ptr<u8>, n: int) -> int uses term
+@trusted("docs/system.md") extern fn rt_fd_close(fd: int) -> int uses term
+@trusted("docs/system.md") @reads(path) extern fn rt_any_open(path: Ptr<u8>, n: int, how: int, bits: int) -> int uses fs.read, fs.write
+@trusted("docs/runtime.md") extern fn rt_argc() -> int uses none
+@trusted("docs/runtime.md") extern fn rt_argv(i: int) -> Ptr<u8> uses none
+
+pub fn io_write(fd: int, b: u8_buf, at: int, n: int) -> int { fits(at, n, b.n) ; rt_fd_write(fd, b.p.add(at), n) }
+pub fn io_read(fd: int, b: u8_buf, at: int, n: int) -> int { fits(at, n, b.n) ; rt_fd_read(fd, b.p.add(at), n) }
+pub fn io_open(path: str, how: int) -> int { rt_any_open(mem.ptr(path.bytes()), path.len(), if how == 0 { 1 } else { 14 }, 420) }
+pub fn io_close(fd: int) -> int { rt_fd_close(fd) }
+pub fn io_argc() -> int { rt_argc() - 1 }
+pub fn io_arg(i: int) -> str {
+    let p = rt_argv(i + 1)
+    mut n = 0
+    while p.load(n) != 0 { n += 1 }
+    mem.text(p, n)
+}

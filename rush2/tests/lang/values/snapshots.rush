@@ -1,0 +1,16 @@
+//! spec: 3.1 every stored state is a value of its own
+//! expect:
+//! | State(at: 0, path: [0])
+//! | State(at: 1, path: [0, 1])
+//! | State(at: 3, path: [0, 1, 3])
+struct State { at: int, path: List<int> }
+fn main() {
+    mut s = State(at: 0, path: [])
+    mut all: List<State> = []
+    for i in 0..3 {
+        s.at += i
+        s.path.push(s.at)
+        all.push(s)
+    }
+    for a in all { print(a) }
+}

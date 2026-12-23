@@ -1,0 +1,118 @@
+; Two-dimensional convolution with a 3 x 3 kernel, channels summed
+; kernel @convolution$gpu 30 20 1
+; buf a f32 2112 rand 127 -4 4
+; env 0 ptr a 0
+; env 8 i64 2112
+; buf w f32 27 rand 128 -4 4
+; env 16 ptr w 0
+; env 24 i64 27
+; buf o f32 600 zero
+; env 32 ptr o 0
+; env 40 i64 600
+; env 48 i64 32
+; env 56 i64 22
+func @convolution$gpu(i64, i64, i64, i64) -> () {
+b0:
+  %0 = param.i64 0
+  %1 = param.i64 1
+  %2 = param.i64 2
+  %3 = param.i64 3
+  %4 = const.f32 0
+  %5 = load.i64 %3[48]
+  %6 = load.i64 %3[56]
+  %7 = const.i64 0
+  %8 = const.i64 3
+  jmp b1
+b1:
+  %9 = phi.f32 [b0 %4] [b3 %62]
+  %10 = phi.i64 [b0 %7] [b3 %65]
+  %11 = icmp.lt.i64 %10, %8
+  br %11, b2, b4
+b2:
+  %12 = const.i64 0
+  %13 = const.i64 3
+  jmp b5
+b3:
+  %62 = phi.f32 [b8 %59]
+  %63 = phi.i64 [b8 %60]
+  %64 = const.i64 1
+  %65 = add.i64 %63, %64
+  jmp b1
+b4:
+  %66 = phi.f32 [b1 %9]
+  %67 = phi.i64 [b1 %10]
+  %68 = const.i64 30
+  %69 = mul.i64 %1, %68
+  %70 = add.i64 %69, %0
+  %71 = load.i64 %3[40]
+  chkidx %70, %71, site 3
+  %72 = load.i64 %3[32]
+  store.f32 %66, %72[%70*4]
+  ret
+b5:
+  %14 = phi.f32 [b2 %9] [b7 %54]
+  %15 = phi.i64 [b2 %10] [b7 %55]
+  %16 = phi.i64 [b2 %12] [b7 %58]
+  %17 = icmp.lt.i64 %16, %13
+  br %17, b6, b8
+b6:
+  %18 = const.i64 0
+  %19 = const.i64 3
+  jmp b9
+b7:
+  %54 = phi.f32 [b12 %50]
+  %55 = phi.i64 [b12 %51]
+  %56 = phi.i64 [b12 %52]
+  %57 = const.i64 1
+  %58 = add.i64 %56, %57
+  jmp b5
+b8:
+  %59 = phi.f32 [b5 %14]
+  %60 = phi.i64 [b5 %15]
+  %61 = phi.i64 [b5 %16]
+  jmp b3
+b9:
+  %20 = phi.f32 [b6 %14] [b11 %44]
+  %21 = phi.i64 [b6 %15] [b11 %45]
+  %22 = phi.i64 [b6 %16] [b11 %46]
+  %23 = phi.i64 [b6 %18] [b11 %49]
+  %24 = icmp.lt.i64 %23, %19
+  br %24, b10, b12
+b10:
+  %25 = mul.i64 %10, %6
+  %26 = add.i64 %25, %1
+  %27 = add.i64 %26, %16
+  %28 = mul.i64 %27, %5
+  %29 = add.i64 %28, %0
+  %30 = add.i64 %29, %23
+  %31 = load.i64 %3[8]
+  chkidx %30, %31, site 1
+  %32 = load.i64 %3[0]
+  %33 = load.f32 %32[%30*4]
+  %34 = const.i64 3
+  %35 = mul.i64 %10, %34
+  %36 = add.i64 %35, %16
+  %37 = const.i64 3
+  %38 = mul.i64 %36, %37
+  %39 = add.i64 %38, %23
+  %40 = load.i64 %3[24]
+  chkidx %39, %40, site 2
+  %41 = load.i64 %3[16]
+  %42 = load.f32 %41[%39*4]
+  %43 = fma.f32 %33, %42, %20
+  jmp b11
+b11:
+  %44 = phi.f32 [b10 %43]
+  %45 = phi.i64 [b10 %21]
+  %46 = phi.i64 [b10 %22]
+  %47 = phi.i64 [b10 %23]
+  %48 = const.i64 1
+  %49 = add.i64 %47, %48
+  jmp b9
+b12:
+  %50 = phi.f32 [b9 %20]
+  %51 = phi.i64 [b9 %21]
+  %52 = phi.i64 [b9 %22]
+  %53 = phi.i64 [b9 %23]
+  jmp b7
+}

@@ -1,0 +1,17 @@
+// A constant is accepted where a type parameter with a bound for numbers is wanted: with a point for `T: Float`, without one for
+// `T: Num` too. It is converted when T is known. std/math.rush consists of such functions. Expected: no message, status 0.
+// Found: E0312 "`*` is not defined for T and {float}", E0308 "expected T, found {float}"; tests/check/lib hides it.
+trait Real: Float { fn twice(self) -> Self { self * 2.0 } }
+impl Real for f32 { }
+impl Real for f64 { }
+fn half<T: Float>(x: T) -> T { x * 0.5 }
+fn next<T: Num>(x: T) -> T { x + 1 }
+fn root_or_zero<T: Real>(x: T) -> T { if x > 0.0 { x.twice() } else { 0.0 } }
+fn main() {
+    let h: f32 = half(3.0)
+    assert h == 1.5
+    assert next(3) == 4
+    assert next(0.5) == 1.5
+    assert root_or_zero(-1.0) == 0.0
+    assert root_or_zero(1.25) == 2.5
+}

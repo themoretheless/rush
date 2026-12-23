@@ -1,0 +1,28 @@
+//! Module civil of the library, written by tests/check/mklib.py from spec/api
+pub enum Weekday { Monday, Tuesday, Wednesday, Thursday, Friday, Saturday, Sunday }
+pub struct Date { pub year: int, pub month: int, pub day: int }
+impl Date {
+    @alias("of", "from_ymd") pub fn new(year: int, month: int, day: int) -> Date ! Error { panic("") }
+    @alias("from_iso", "fromisoformat") pub fn parse(text: str) -> Date ! Error { panic("") }
+    pub fn weekday(self) -> Weekday { panic("") }
+    pub fn add_days(self, n: int) -> Date { panic("") }
+    pub fn add_months(self, n: int) -> Date { panic("") }
+    pub fn days_since(self, o: Date) -> int { panic("") }
+    pub fn at(self, hour: int, minute: int = 0, second: int = 0, offset: int = 0) -> DateTime { panic("") }
+}
+pub struct DateTime { pub year: int, pub month: int, pub day: int, pub hour: int = 0, pub minute: int = 0, pub second: int = 0, pub nanos: int = 0, pub offset: int = 0 }
+impl DateTime {
+    @alias("from_iso", "fromisoformat", "from_rfc3339") pub fn parse(text: str) -> DateTime ! Error { panic("") }
+    @alias("strptime", "parse_from_str") pub fn read(text: str, pattern: str) -> DateTime ! Error { panic("") }
+    @alias("strftime") pub fn format(self, pattern: str) -> String { panic("") }
+    @alias("from_timestamp", "fromtimestamp") pub fn from_unix(seconds: int, nanos: int = 0, offset: int = 0) -> DateTime { panic("") }
+    @alias("timestamp") pub fn unix(self) -> int { panic("") }
+    pub fn date(self) -> Date { panic("") }
+}
+pub struct Zone { pub name: String }
+impl Zone {
+    pub fn utc() -> Zone { panic("") }
+    pub fn fixed(seconds: int) -> Zone { panic("") }
+    pub fn at(self, unix: int, nanos: int = 0) -> DateTime { panic("") }
+    pub fn unix(self, clock: DateTime) -> int { panic("") }
+}

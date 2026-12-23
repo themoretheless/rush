@@ -1,0 +1,911 @@
+//! Regular expressions in linear time: the time of a search is proportional to the text, whatever the pattern is, so patterns and texts may
+//! come from strangers. That excludes references to groups and looking around, which are an error.
+//!
+//! What is understood: `. [a-z] [^a-z] \d \w \s \D \W \S \n \t \xHH \u{HHHH}`, `^ $ \A \z \b \B`, `( ) (?: ) (?P<name> )`, `| * + ? {2,5}` and the
+//! same with `?` behind it, which takes as little as possible, `(?i) (?m) (?s)`. `\d \w \s \b` know the letters of ASCII; `$` is the end of the
+//! text, with `(?m)` of each line. Among several matches at the leftmost place the one that a search from left to right finds counts, as in
+//! Perl, Python and Rust.
+//!
+//! How it works: the pattern becomes a program of small steps, and sets of places in it become the states of a table with one row for each and
+//! one column for each kind of byte (`RegexDfa`). One pass over the text finds the end of a match, a second one from there backwards its start; only
+//! then, and only for patterns with groups, the program itself runs over the match to find these.
+
+/// A pattern that is ready for use. `re("[a-z]+")` makes one from a constant while compiling, `Regex.new(text)` one from any text
+pub struct Regex {
+    pattern: str, groups: int, forward: RegexDfa, backward: RegexDfa
+    /// Every match begins with this text; `whole`: and is nothing else
+    prefix: String, whole: bool
+}
+
+/// `text` is text[start..end]; `groups` has what each pair of brackets has found, the first one at 0, and None where it had no part
+pub struct Match { pub start: int, pub end: int, pub text: str, pub groups: List<str?> }
+
+/// A pattern that is a constant. A mistake in it is an error of the compiler: ```re("[0-9]+").find("tea 42").unwrap().text == "42"```
+@comptime @prelude pub fn re(pattern: str, ignore_case: bool = false) -> Regex {
+    match compiled(pattern, ignore_case) { Ok(r) => r, Err(e) => panic(e.text) }
+}
+
+impl Regex {
+    /// A pattern that is only known now: ```Regex.new("a|b")?.is_match("xb") && Regex.new("(a").err().unwrap().text == "regex: a `(` that nothing closes at 0"```
+    @alias("compile", "parse") pub fn new(pattern: str, ignore_case: bool = false) -> Regex ! Error notrap {
+        // A mistake in here is an error of kind Trap, not the end of the task
+        attempt { compiled(pattern, ignore_case)? }
+    }
+
+    /// Is there a match anywhere? `^` and `$` in the pattern ask for the whole text: ```re("^[a-z]+$").is_match("abc") && !re("^[a-z]+$").is_match("ab1")```
+    @alias("matches", "test") pub fn is_match(self, text: str) -> bool {
+        if self.whole { return text.contains(self.prefix) }
+        self.end_of(text, 0, true) >= 0
+    }
+
+    /// The leftmost match:
+    ///
+    /// ```
+    /// let m = re(r"(\w+)@(\w+)\.org").find("to me@site.org").unwrap()
+    /// assert m.start == 3 && m.text == "me@site.org" && m.groups == [Some("me"), Some("site")]
+    /// ```
+    @alias("search", "first_match") pub fn find(self, text: str) -> Match? { self.find_from(text, 0) }
+
+    /// All matches from left to right that do not overlap: ```re("[a-z]+").find_all("ab 12 c").map(|m| m.start).collect().join(" ") == "0 6"```
+    @alias("find_iter", "findall") pub fn find_all(self, text: str) -> List<Match> {
+        mut out: List<Match> = []
+        mut from = 0
+        while from <= text.len() {
+            let Some(m) = self.find_from(text, from) else { break }
+            from = if m.end > m.start { m.end } else { after_char(text, m.end) }
+            out.push(m)
+        }
+        out
+    }
+
+    /// Each match becomes `by`, in which `$1` or `${1}` is the first group, `$0` the match and `$$` a dollar: ```re(r"(\w+) (\w+)").replace_all("ab cd", "$2 $1") == "cd ab"```
+    @alias("sub", "gsub") pub fn replace_all(self, text: str, by: str) -> String {
+        mut out = String.with_capacity(text.len())
+        mut from = 0
+        for m in self.find_all(text) {
+            out += text[from..m.start]
+            put_groups(m, by, mut out)
+            from = m.end
+        }
+        out += text[from..]
+        out
+    }
+
+    /// The parts between the matches: ```re(r"\s*,\s*").split("a , b,c") == ["a", "b", "c"]```
+    pub fn split(self, text: str) -> List<str> {
+        mut out: List<str> = []
+        mut from = 0
+        for m in self.find_all(text) { out.push(text[from..m.start]); from = m.end }
+        out.push(text[from..])
+        out
+    }
+
+    fn find_from(self, text: str, from: int) -> Match? {
+        if self.whole {
+            let at = from + text[from..].find(self.prefix)?
+            return Some(self.found(text, at, at + self.prefix.len()))
+        }
+        let end = self.end_of(text, from, false)
+        if end < 0 { return None }
+        Some(self.found(text, self.backward.scan(text.bytes(), end, from, "", false), end))
+    }
+
+    fn end_of(self, text: str, from: int, any: bool) -> int { self.forward.scan(text.bytes(), from, text.len(), self.prefix, any) }
+
+    fn found(self, text: str, start: int, end: int) -> Match {
+        mut groups: List<str?> = []
+        if self.groups > 0 {
+            let at = places(self.forward, text.bytes(), start, end, self.groups)
+            for g in 0..self.groups { groups.push(if at[2 * g] >= 0 && at[2 * g + 1] >= 0 { Some(text[at[2 * g]..at[2 * g + 1]]) } else { None }) }
+        }
+        Match(start, end, text[start..end], groups)
+    }
+}
+fn compiled(pattern: str, ignore_case: bool) -> Regex ! Error {
+    mut p = RegexParser(pattern, pattern.bytes(), flags: RegexFlags(ignore_case))
+    let tree = p.either()?
+    if p.at < p.b.len() { return Err(p.wrong("a `)` without its `(`", p.at)) }
+    let forward = RegexDfa.new(tree, false)?
+    let backward = RegexDfa.new(tree, true)?
+    mut prefix = ""
+    let whole = literal(tree, mut prefix)
+    Regex(pattern, p.groups, forward, backward, prefix, whole)
+}
+
+impl Show for Regex { fn show(self, mut w: String) { w += self.pattern } }
+
+fn after_char(text: str, i: int) -> int {
+    mut k = i + 1
+    while k < text.len() && text.byte_at(k) & 0xc0 == 0x80 { k += 1 }
+    k
+}
+
+fn put_groups(m: Match, by: str, mut out: String) {
+    let b = by.bytes()
+    mut (i, from) = (0, 0)
+    while i < b.len() {
+        if b[i] != '$' { i += 1; continue }
+        out += by[from..i]
+        let brace = i + 1 < b.len() && b[i + 1] == '{'
+        mut k = i + 1 + int(brace)
+        let first = k
+        while k < b.len() && k < first + 4 && b[k].is_digit() { k += 1 }
+        if i + 1 < b.len() && b[i + 1] == '$' { out += '$'; i += 2 }
+        else if k > first && (!brace || k < b.len() && b[k] == '}') {
+            let g = int.parse(by[first..k]).ok() ?? 0
+            if g == 0 { out += m.text } else if g <= m.groups.len() { out += m.groups[g - 1] ?? "" }
+            i = k + int(brace)
+        } else { out += '$'; i += 1 }
+        from = i
+    }
+    out += by[from..]
+}
+
+// ---- the pattern as a tree -------------------------------------------------------------------------------------------
+
+/// `ranges`: characters from a to b, rising and apart. `Repeat`: `most` is -1 without a limit
+enum RegexTree { Empty, Set(ranges: List<(int, int)>), Look(what: int), Join(parts: List<RegexTree>), Either(parts: List<RegexTree>), Repeat(of: List<RegexTree>, least: int, most: int, greedy: bool), Group(of: List<RegexTree>, index: int) }
+
+const TEXT_START = 0
+const TEXT_END = 1
+const LINE_START = 2
+const LINE_END = 3
+const WORD_BORDER = 4
+const NO_BORDER = 5
+
+struct RegexFlags { ignore_case: bool = false, lines: bool = false, dot_all: bool = false }
+struct RegexParser { pattern: str, b: [u8], at: int = 0, groups: int = 0, depth: int = 0, flags: RegexFlags = RegexFlags() }
+
+const DIGITS_SET: [(int, int)] = [(0x30, 0x39)]
+const WORD_SET: [(int, int)] = [(0x30, 0x39), (0x41, 0x5a), (0x5f, 0x5f), (0x61, 0x7a)]
+const SPACE_SET: [(int, int)] = [(9, 13), (32, 32)]
+const LAST_CHAR = 0x10_ffff
+
+impl RegexParser {
+    fn wrong(self, what: str, at: int) -> Error { Error(f"regex: {what} at {at}", Format) }
+    fn peek(self) -> u8 { if self.at < self.b.len() { self.b[self.at] } else { 0 } }
+    fn next_is(self, s: str) -> bool { self.b[self.at..].starts_with(s.bytes()) }
+
+    fn either(mut self) -> RegexTree ! Error {
+        mut parts: List<RegexTree> = []
+        loop {
+            parts.push(self.join()?)
+            if !self.next_is("|") { break }
+            self.at += 1
+        }
+        if parts.len() == 1 { parts[0] } else { RegexTree.Either(parts) }
+    }
+
+    fn join(mut self) -> RegexTree ! Error {
+        mut parts: List<RegexTree> = []
+        while self.at < self.b.len() && self.peek() != '|' && self.peek() != ')' {
+            let from = self.at
+            let atom = self.atom()?
+            parts.push(self.repeated(atom, from)?)
+        }
+        if parts.is_empty() { RegexTree.Empty } else if parts.len() == 1 { parts[0] } else { RegexTree.Join(parts) }
+    }
+
+    fn repeated(mut self, atom: RegexTree, from: int) -> RegexTree ! Error {
+        let c = self.peek()
+        mut (least, most) = (0, -1)
+        if c == '*' { self.at += 1 }
+        else if c == '+' { least = 1; self.at += 1 }
+        else if c == '?' { most = 1; self.at += 1 }
+        else if c == '{' {
+            let start = self.at
+            let Some((a, b)) = self.counts() else { self.at = start; return Err(self.wrong("a `{` that is no `{2}`, `{2,}` or `{2,5}`; the character is `\\{`", start)) }
+            if b >= 0 && a > b || a > 1000 || b > 1000 { return Err(self.wrong("a repetition from more to less, or more than 1000 times", start)) }
+            least = a
+            most = b
+        } else { return Ok(atom) }
+        let greedy = self.peek() != '?'
+        if !greedy { self.at += 1 }
+        let next = self.peek()
+        if next == '*' || next == '+' || next == '?' || next == '{' { return Err(self.wrong("a repetition of a repetition", self.at)) }
+        RegexTree.Repeat([atom], least, most, greedy)
+    }
+
+    /// `{2}`, `{2,}`, `{2,5}`
+    fn counts(mut self) -> (int, int)? {
+        self.at += 1
+        let a = self.count()?
+        mut b = a
+        if self.peek() == ',' {
+            self.at += 1
+            b = if self.peek() == '}' { -1 } else { self.count()? }
+        }
+        if self.peek() != '}' { return None }
+        self.at += 1
+        Some((a, b))
+    }
+
+    fn count(mut self) -> int? {
+        let from = self.at
+        while self.peek().is_digit() && self.at < from + 9 { self.at += 1 }
+        int.parse(self.pattern[from..self.at]).ok()
+    }
+
+    fn atom(mut self) -> RegexTree ! Error {
+        let from = self.at
+        let c = self.peek()
+        if c == '(' { return self.group() }
+        if c == '[' { return Ok(RegexTree.Set(self.class()?)) }
+        if c == '*' || c == '+' || c == '?' { return Err(self.wrong("a repetition of nothing", from)) }
+        if c == '\\' { return self.escape() }
+        self.at += 1
+        if c == '.' { return Ok(RegexTree.Set(if self.flags.dot_all { [(0, LAST_CHAR)] } else { [(0, 9), (11, LAST_CHAR)] })) }
+        if c == '^' { return Ok(RegexTree.Look(if self.flags.lines { LINE_START } else { TEXT_START })) }
+        if c == '$' { return Ok(RegexTree.Look(if self.flags.lines { LINE_END } else { TEXT_END })) }
+        self.at = from
+        let x = self.char()
+        Ok(self.one(x))
+    }
+
+    fn char(mut self) -> int {
+        let to = after_char(self.pattern, self.at)
+        let part = self.pattern[self.at..to]
+        self.at = to
+        for c in part.chars() { return int(c) }
+        0
+    }
+
+    fn one(self, c: int) -> RegexTree { RegexTree.Set(self.folded([(c, c)])) }
+
+    /// With `(?i)` the other forms of each letter are in the set too
+    fn folded(self, ranges: List<(int, int)>) -> List<(int, int)> {
+        if !self.flags.ignore_case { return tidy(ranges) }
+        mut out = ranges
+        for (a, b) in ranges {
+            for x in a..=b {
+                if 0xd800 <= x < 0xe000 { continue }
+                let c = char(x)
+                for y in [int(c.to_lowercase()), int(c.to_uppercase()), int(c.to_uppercase().to_lowercase())] { if y != x { out.push((y, y)) } }
+            }
+        }
+        tidy(out)
+    }
+
+    fn group(mut self) -> RegexTree ! Error {
+        let from = self.at
+        let old = self.flags
+        self.at += 1
+        self.depth += 1
+        if self.depth > 100 { return Err(self.wrong("more than 100 groups in each other", from)) }
+        mut index = -1
+        if self.next_is("?") {
+            if self.next_is("?P<") || self.next_is("?<") && !self.next_is("?<=") && !self.next_is("?<!") {
+                self.at += if self.next_is("?P<") { 3 } else { 2 }
+                let name = self.at
+                while self.peek().is_alphanumeric() || self.peek() == '_' { self.at += 1 }
+                if self.at == name || self.peek() != '>' { return Err(self.wrong("a name of a group is letters, digits and `_` between `<` and `>`", name)) }
+                self.at += 1
+                index = self.groups
+            } else if self.next_is("?=") || self.next_is("?!") || self.next_is("?<") {
+                return Err(self.wrong("looking around needs more than linear time; match more and take a group", from))
+            } else {
+                self.at += 1
+                mut on = true
+                loop {
+                    let c = self.peek()
+                    self.at += 1
+                    if c == '-' { on = false } else if c == 'i' { self.flags.ignore_case = on } else if c == 'm' { self.flags.lines = on } else if c == 's' { self.flags.dot_all = on }
+                    else if c == ':' { break }
+                    else if c == ')' {
+                        // `(?i)` counts up to the end of the group around it
+                        self.depth -= 1
+                        return Ok(RegexTree.Empty)
+                    } else { return Err(self.wrong("an unknown letter behind `(?`", self.at - 1)) }
+                }
+            }
+        } else { index = self.groups }
+        if index >= 0 { self.groups += 1 }
+        let tree = self.either()?
+        if self.peek() != ')' { return Err(self.wrong("a `(` that nothing closes", from)) }
+        self.at += 1
+        self.depth -= 1
+        self.flags = old
+        if index >= 0 { RegexTree.Group([tree], index) } else { tree }
+    }
+
+    fn escape(mut self) -> RegexTree ! Error {
+        let from = self.at
+        let c: u8 = if from + 1 < self.b.len() { self.b[from + 1] } else { 0 }
+        let look = match char(c) { 'A' => TEXT_START, 'z' => TEXT_END, 'b' => WORD_BORDER, 'B' => NO_BORDER, _ => -1 }
+        if look >= 0 { self.at += 2; return Ok(RegexTree.Look(look)) }
+        if c.is_digit() && c != '0' { return Err(self.wrong("a reference to a group needs more than linear time", from)) }
+        Ok(RegexTree.Set(self.escaped()?))
+    }
+
+    /// `\` and what stands behind it as a set of characters
+    fn escaped(mut self) -> List<(int, int)> ! Error {
+        let from = self.at
+        let c: u8 = if from + 1 < self.b.len() { self.b[from + 1] } else { return Err(self.wrong("a `\\` at the end", from)) }
+        self.at += 2
+        match char(c) {
+            'd' => return Ok(DIGITS_SET[..])
+            'w' => return Ok(WORD_SET[..])
+            's' => return Ok(SPACE_SET[..])
+            'D' => return Ok(all_but(DIGITS_SET))
+            'W' => return Ok(all_but(WORD_SET))
+            'S' => return Ok(all_but(SPACE_SET))
+            _ => {}
+        }
+        let x = match char(c) {
+            'n' => 10
+            't' => 9
+            'r' => 13
+            'f' => 12
+            'v' => 11
+            'a' => 7
+            'e' => 27
+            '0' => 0
+            'x' | 'u' => self.hex(if c == 'x' { 2 } else { 4 })?
+            _ => {
+                if c.is_alphanumeric() { return Err(self.wrong(f"an unknown `\\{char(c)}`", from)) }
+                self.at = from + 1
+                self.char()
+            }
+        }
+        self.folded([(x, x)])
+    }
+
+    /// Two or four digits, or any number of them in braces
+    fn hex(mut self, size: int) -> int ! Error {
+        let from = self.at
+        let brace = self.peek() == '{'
+        if brace { self.at += 1 }
+        mut (x, n) = (0, 0)
+        while n < (if brace { 6 } else { size }) {
+            let Some(d) = self.peek().to_digit(radix: 16) else { break }
+            x = x * 16 + d
+            n += 1
+            self.at += 1
+        }
+        if brace { if self.peek() != '}' || n == 0 { return Err(self.wrong("digits between braces expected", from)) }; self.at += 1 }
+        else if n < size { return Err(self.wrong(f"{size} hexadecimal digits expected", from)) }
+        if x > LAST_CHAR || 0xd800 <= x < 0xe000 { return Err(self.wrong("no such character", from)) }
+        x
+    }
+
+    /// `[a-z_]`
+    fn class(mut self) -> List<(int, int)> ! Error {
+        let from = self.at
+        self.at += 1
+        let but = self.peek() == '^'
+        if but { self.at += 1 }
+        mut out: List<(int, int)> = []
+        mut first = true
+        loop {
+            if self.at >= self.b.len() { return Err(self.wrong("a `[` that nothing closes", from)) }
+            if self.peek() == ']' && !first { self.at += 1; break }
+            first = false
+            let start = self.at
+            if self.next_is("[:") {
+                let Some(set) = self.named_class() else { return Err(self.wrong("an unknown class; `[` in a class is `\\[`", start)) }
+                out.extend(set)
+                continue
+            }
+            let one = self.member()?
+            if self.next_is("-") && self.at + 1 < self.b.len() && self.b[self.at + 1] != ']' {
+                self.at += 1
+                let to = self.member()?
+                if one.len() != 1 || to.len() != 1 || one[0].0 != one[0].1 || to[0].0 != to[0].1 || one[0].0 > to[0].0 { return Err(self.wrong("a range from a larger to a smaller character, or of a set", start)) }
+                out.push((one[0].0, to[0].0))
+            } else { out.extend(one) }
+        }
+        let set = self.folded(out)
+        if but { all_but(set) } else { set }
+    }
+
+    fn member(mut self) -> List<(int, int)> ! Error {
+        if self.peek() == '\\' {
+            // The other forms of a letter come at the end of the class
+            let fold = self.flags.ignore_case
+            self.flags.ignore_case = false
+            let set = if self.next_is("\\b") { self.at += 2; [(8, 8)] } else { self.escaped()? }
+            self.flags.ignore_case = fold
+            return Ok(set)
+        }
+        let c = self.char()
+        Ok([(c, c)])
+    }
+
+    fn named_class(mut self) -> List<(int, int)>? {
+        let end = self.pattern[self.at..].find(":]")?
+        let set: List<(int, int)> = match self.pattern[self.at + 2..self.at + end] {
+            "alpha" => [(0x41, 0x5a), (0x61, 0x7a)]
+            "digit" => [(0x30, 0x39)]
+            "alnum" => [(0x30, 0x39), (0x41, 0x5a), (0x61, 0x7a)]
+            "upper" => [(0x41, 0x5a)]
+            "lower" => [(0x61, 0x7a)]
+            "space" => [(9, 13), (32, 32)]
+            "punct" => [(0x21, 0x2f), (0x3a, 0x40), (0x5b, 0x60), (0x7b, 0x7e)]
+            "xdigit" => [(0x30, 0x39), (0x41, 0x46), (0x61, 0x66)]
+            _ => return None
+        }
+        self.at += end + 2
+        Some(set)
+    }
+}
+
+/// The ranges in their order, without overlaps
+fn tidy(ranges: List<(int, int)>) -> List<(int, int)> {
+    if ranges.len() < 2 { return ranges }
+    mut out: List<(int, int)> = []
+    for (a, b) in ranges.sorted() {
+        let n = out.len()
+        if n > 0 && a <= out[n - 1].1 + 1 { out[n - 1] = (out[n - 1].0, out[n - 1].1.max(b)) } else { out.push((a, b)) }
+    }
+    out
+}
+
+fn all_but(ranges: [(int, int)]) -> List<(int, int)> {
+    mut out: List<(int, int)> = []
+    mut from = 0
+    for (a, b) in ranges { if a > from { out.push((from, a - 1)) }; from = b + 1 }
+    if from <= LAST_CHAR { out.push((from, LAST_CHAR)) }
+    out
+}
+
+/// The text that every match begins with goes to the end of `out`; true when the whole tree is that text
+fn literal(t: RegexTree, mut out: String) -> bool {
+    match t {
+        Set(ranges) => {
+            if ranges.len() != 1 || ranges[0].0 != ranges[0].1 { return false }
+            out += char(ranges[0].0)
+            true
+        }
+        Join(parts) => { for p in parts { if !literal(p, mut out) { return false } }; true }
+        _ => false
+    }
+}
+
+// ---- the program -----------------------------------------------------------------------------------------------------
+
+/// One step. Take: a byte of set a, then `next`. Split: first `next`, then a. Look: goes on when a holds here. Save: this is place a of the groups
+enum RegexKind { Take, Split, Look, Save, Done }
+struct RegexStep { kind: RegexKind, next: int = 0, a: int = 0 }
+
+const MOST_STEPS = 20_000
+
+/// `back`: reads from the end to the start
+struct RegexProgram { steps: List<RegexStep> = [], sets: List<List<u64>> = [], back: bool = false, looks: bool = false }
+
+impl RegexProgram {
+    fn add(mut self, s: RegexStep) -> int { self.steps.push(s); self.steps.len() - 1 }
+
+    fn set_of(mut self, set: List<u64>) -> int {
+        for (i, s) in self.sets.enumerate() { if s[0] == set[0] && s[1] == set[1] && s[2] == set[2] && s[3] == set[3] { return i } }
+        self.sets.push(set)
+        self.sets.len() - 1
+    }
+
+    /// The steps for the tree; gives the first one. Behind it the program goes on at `next`
+    fn emit(mut self, t: RegexTree, next: int) -> int {
+        if self.steps.len() > MOST_STEPS { return next }
+        match t {
+            Empty => next
+            Set(ranges) => self.emit_set(ranges, next)
+            Look(what) => { self.looks = true; self.add(RegexStep(RegexKind.Look, next, what)) }
+            Join(parts) => {
+                mut to = next
+                for i in 0..parts.len() { to = self.emit(parts[if self.back { i } else { parts.len() - 1 - i }], to) }
+                to
+            }
+            Either(parts) => {
+                mut to = self.emit(parts[parts.len() - 1], next)
+                for i in 1..parts.len() { let first = self.emit(parts[parts.len() - 1 - i], next); to = self.add(RegexStep(RegexKind.Split, first, to)) }
+                to
+            }
+            Group(of, index) => {
+                if self.back { return self.emit(of[0], next) }
+                let end = self.add(RegexStep(RegexKind.Save, next, 2 * index + 1))
+                let start = self.emit(of[0], end)
+                self.add(RegexStep(RegexKind.Save, start, 2 * index))
+            }
+            Repeat(of, least, most, greedy) => {
+                mut to = next
+                if most < 0 {
+                    // The last one that must be there is the one that comes again
+                    let again = self.add(RegexStep(RegexKind.Split))
+                    let body = self.emit(of[0], again)
+                    self.steps[again] = if greedy { RegexStep(RegexKind.Split, body, next) } else { RegexStep(RegexKind.Split, next, body) }
+                    to = if least > 0 { body } else { again }
+                } else {
+                    for _ in least..most {
+                        let body = self.emit(of[0], to)
+                        to = if greedy { self.add(RegexStep(RegexKind.Split, body, next)) } else { self.add(RegexStep(RegexKind.Split, next, body)) }
+                    }
+                }
+                for _ in 0..(if most < 0 { (least - 1).max(0) } else { least }) { to = self.emit(of[0], to) }
+                to
+            }
+        }
+    }
+
+    /// Characters become their bytes: those of ASCII one set, all others runs of two to four sets
+    fn emit_set(mut self, ranges: [(int, int)], next: int) -> int {
+        mut ascii: List<u64> = [0, 0, 0, 0]
+        mut to = -1
+        mut todo: List<(int, int)> = []
+        for (a, b) in ranges {
+            for x in a..=b.min(127) { ascii[x >> 6] |= u64(1) << (x & 63) }
+            if b > 127 { todo.push((a.max(128), b)) }
+        }
+        while let Some((a, b)) = todo.pop() {
+            if a > b { continue }
+            // Halves of pairs are no characters
+            if a <= 0xdfff && b >= 0xd800 { todo.push((a, 0xd7ff)); todo.push((0xe000, b)); continue }
+            let border = if a <= 0x7ff { 0x7ff } else if a <= 0xffff { 0xffff } else { LAST_CHAR }
+            if b > border { todo.push((a, border)); todo.push((border + 1, b)); continue }
+            // Parts whose last bytes run over all values, so that each byte is a range of its own
+            mut cut = -1
+            for i in 1..4 {
+                let low = (1 << 6 * i) - 1
+                if cut < 0 && a >> 6 * i != b >> 6 * i {
+                    if a & low != 0 { cut = a | low } else if b & low != low { cut = (b & ~low) - 1 }
+                }
+            }
+            if cut >= 0 { todo.push((a, cut)); todo.push((cut + 1, b)); continue }
+            mut (x, y) = (f"{char(a)}", f"{char(b)}")
+            mut first = next
+            for i in 0..x.len() {
+                let k = if self.back { i } else { x.len() - 1 - i }
+                mut set: List<u64> = [0, 0, 0, 0]
+                for v in int(x.byte_at(k))..=int(y.byte_at(k)) { set[v >> 6] |= u64(1) << (v & 63) }
+                let s = self.set_of(set)
+                first = self.add(RegexStep(RegexKind.Take, first, s))
+            }
+            to = if to < 0 { first } else { self.add(RegexStep(RegexKind.Split, first, to)) }
+        }
+        if ascii[0] | ascii[1] != 0 || to < 0 {
+            let s = self.set_of(ascii)
+            let one = self.add(RegexStep(RegexKind.Take, next, s))
+            to = if to < 0 { one } else { self.add(RegexStep(RegexKind.Split, one, to)) }
+        }
+        to
+    }
+}
+
+fn has(set: [u64], b: int) -> bool noalloc { set[b >> 6] >> (b & 63) & 1 == 1 }
+
+// What a Look asks: what stands on both sides of a place
+const NOTHING = 0
+const LINE = 1
+const WORD = 2
+const OTHER = 3
+const INNER = 4                                                   // a byte inside of a character
+
+fn kind_of_byte(b: int) -> int { if b < 0 { NOTHING } else if b == 10 { LINE } else if has(WORD_BITS, b) { WORD } else if b & 0xc0 == 0x80 { INNER } else { OTHER } }
+const WORD_BITS: [u64; 4] = [0x3ff_0000_0000_0000, 0x7ff_fffe_87ff_fffe, 0, 0]
+
+fn holds(what: int, before: int, after: int) -> bool {
+    if after == INNER { false }
+    else if what == TEXT_START { before == NOTHING }
+    else if what == TEXT_END { after == NOTHING }
+    else if what == LINE_START { before == NOTHING || before == LINE }
+    else if what == LINE_END { after == NOTHING || after == LINE }
+    else { ((before == WORD) != (after == WORD)) == (what == WORD_BORDER) }
+}
+
+// ---- the table -------------------------------------------------------------------------------------------------------
+
+/// Bytes that no set tells apart share a column (`column`, the last one is the end of the text). A state is a list of steps in the order of their
+/// rank, with the kind of the byte before it as last element; -1 in it begins a new match at every place. State 0 finds nothing any more.
+/// `table[state * columns + column]` is twice the row of the next state (its number times `columns`), plus one when a match has ended in front of
+/// this byte; -1: nobody was there yet. `stays`: bytes with which state 1, the usual start, goes to itself.
+/// `wide`: the same table with a column for every byte, for few states: 256 times the next state plus the match, so each byte costs one load; `ends`:
+/// whether a match has ended when the text ends in a state
+struct RegexDfa { program: RegexProgram, start: int, column: List<int>, columns: int, sample: List<int>, table: List<int>, states: List<List<int>>, numbers: Map<List<int>, int>, stays: List<bool> = [], wide: List<u16> = [], ends: List<bool> = [], full: bool = false }
+
+/// Up to here the table is filled when the pattern is made. Larger ones are filled while they search, anew for each search, and are emptied when
+/// they have reached MOST_STATES
+const EARLY_STATES = 300
+const MOST_STATES = 2000
+const WIDE_STATES = 128
+
+impl RegexDfa {
+    fn new(tree: RegexTree, back: bool) -> RegexDfa ! Error {
+        mut p = RegexProgram(back: back)
+        let done = p.add(RegexStep(RegexKind.Done))
+        let start = p.emit(tree, done)
+        if p.steps.len() > MOST_STEPS { return Err(Error("regex: the pattern is too large", TooBig)) }
+        mut column: List<int> = [0; 257]
+        mut columns = 1
+        mut sets = p.sets
+        if p.looks { sets.push([1 << 10, 0, 0, 0]); sets.push(WORD_BITS[..]); sets.push([0, 0, ~u64(0), 0]) }
+        for set in sets {
+            // Each column that has bytes inside and outside of the set becomes two
+            mut (inside, outside) = (List<int>(), List<int>())
+            for c in 0..columns { inside.push(-1); outside.push(-1) }
+            let old = columns
+            mut next: List<int> = [0; 256]
+            for b in 0..256 {
+                let c = column[b]
+                if has(set, b) { inside[c] = b } else { outside[c] = b }
+            }
+            mut moved: List<int> = [-1; old]
+            for c in 0..old { if inside[c] >= 0 && outside[c] >= 0 { moved[c] = columns; columns += 1 } }
+            for b in 0..256 { let c = column[b]; next[b] = if has(set, b) && moved[c] >= 0 { moved[c] } else { c } }
+            for b in 0..256 { column[b] = next[b] }
+        }
+        column[256] = columns
+        columns += 1
+        mut sample: List<int> = [-1; columns]
+        for b in 0..256 { sample[column[b]] = b }
+        sample[columns - 1] = -1
+        mut d = RegexDfa(p, start, column, columns, sample, [], [], {})
+        d.empty()
+        // The places where a search may begin, then every state that can be reached from there
+        for k in [NOTHING, LINE, WORD, OTHER, INNER] { d.first(k) }
+        mut s = 0
+        while s < d.states.len() && d.states.len() <= EARLY_STATES {
+            for c in 0..columns { if d.table[s * columns + c] < 0 { d.fill(s, c) } }
+            s += 1
+        }
+        d.full = s == d.states.len()
+        if d.full {
+            d.stays = (0..256).map(|b| d.table[columns + column[b]] == 2 * columns).collect()
+            // A loop of its own pays only when few bytes leave the state
+            if d.stays.filter(|x| !x).count() > 16 { d.stays = [] }
+        }
+        if d.full && d.states.len() <= WIDE_STATES {
+            for s in 0..d.states.len() {
+                for b in 0..256 { let e = d.table[s * columns + column[b]]; d.wide.push(u16((e >> 1) / columns * 256 + (e & 1))) }
+                d.ends.push(d.table[s * columns + columns - 1] & 1 == 1)
+            }
+        }
+        // What nobody needs any more; a table that is not full begins again
+        if d.full { d.states = []; d.numbers = {} } else { d.empty() }
+        d
+    }
+
+    fn empty(mut self) {
+        self.table = []
+        self.states = []
+        self.numbers = {}
+        self.state([NOTHING])
+    }
+
+    /// The number of a state
+    fn state(mut self, steps: List<int>) -> int {
+        if let Some(s) = self.numbers.get(steps) { return s }
+        let n = self.states.len()
+        self.numbers.insert(steps, n)
+        self.states.push(steps)
+        for _ in 0..self.columns { self.table.push(if n == 0 { 0 } else { -1 }) }
+        n
+    }
+
+    /// The state in which a search begins behind a byte of this kind
+    fn first(mut self, kind: int) -> int { self.state([if self.program.back { self.start } else { -1 }, if self.program.looks { kind } else { OTHER }]) }
+
+    /// Where state s goes with a byte of column c
+    fn fill(mut self, s: int, c: int) {
+        let b = self.sample[c]
+        let steps = self.states[s]
+        let kind = steps[steps.len() - 1]
+        let here = kind_of_byte(b)
+        let (before, after) = if self.program.back { (here, kind) } else { (kind, here) }
+        mut seen: List<bool> = [false; self.program.steps.len()]
+        mut into: List<bool> = [false; self.program.steps.len()]
+        mut next: List<int> = []
+        mut matched = false
+        mut todo: List<int> = []
+        for i in 0..steps.len() - 1 {
+            let fresh = steps[i] < 0
+            todo.push(if fresh { self.start } else { steps[i] })
+            while let Some(p) = todo.pop() {
+                if seen[p] { continue }
+                seen[p] = true
+                let step = self.program.steps[p]
+                if step.kind == RegexKind.Split { todo.push(step.a); todo.push(step.next) }
+                else if step.kind == RegexKind.Save { todo.push(step.next) }
+                else if step.kind == RegexKind.Look { if holds(step.a, before, after) { todo.push(step.next) } }
+                else if step.kind == RegexKind.Done {
+                    matched = true
+                    // Forwards the first way counts and those of a lower rank end; backwards the longest one is wanted
+                    if !self.program.back { todo.clear(); break }
+                } else if b >= 0 && !into[step.next] && has(self.program.sets[step.a], b) { into[step.next] = true; next.push(step.next) }
+            }
+            if matched && !self.program.back { break }
+            if fresh { next.push(-1) }
+        }
+        let to = if next.is_empty() || b < 0 { 0 } else { next.push(if self.program.looks { here } else { OTHER }); self.state(next) }
+        self.table[s * self.columns + c] = 2 * to * self.columns + int(matched)
+    }
+
+    /// Goes from byte `from` to `to`, forwards or backwards, and gives the last place where a match has ended, -1 without any. `any`: the first one
+    fn scan(self, b: [u8], from: int, to: int, prefix: str, any: bool) -> int {
+        let i = if self.program.back { from - 1 } else { from }
+        let beside = if self.program.back { if from < b.len() { int(b[from]) } else { -1 } } else if from > 0 { int(b[from - 1]) } else { -1 }
+        let kind = kind_of_byte(beside)
+        if self.full {
+            // The first states are those behind the kinds of bytes, one when nobody asks
+            let s = if self.program.looks { 1 + kind } else { 1 }
+            if !self.ends.is_empty() {
+                return if self.program.back { backwards(self.wide, self.ends, b, from, to, s) } else { forwards(self.wide, self.ends, self.stays, b, i, s, if self.program.looks { "" } else { prefix }, any) }
+            }
+            let (last, _, _) = self.run(b, i, to, s * self.columns, -1, prefix, any)
+            return last
+        }
+        mut d = self
+        mut (last, at, s) = (-1, i, d.first(kind) * self.columns)
+        loop {
+            (last, at, s) = d.run(b, at, to, s, last, prefix, any)
+            if s < 0 { return last }
+            // A place in the table that nobody has filled
+            if d.states.len() > MOST_STATES {
+                let steps = d.states[s / self.columns]
+                d.empty()
+                s = d.state(steps) * self.columns
+            }
+            d.fill(s / self.columns, d.column[if at < b.len() && at >= 0 { int(b[at]) } else { 256 }])
+        }
+    }
+
+    /// `state` is a row of the table. Runs until the end, or until the table has a gap: then the place and the state there are told, otherwise the state is -1
+    fn run(self, b: [u8], from: int, to: int, state: int, found: int, prefix: str, any: bool) -> (int, int, int) {
+        let columns = self.columns
+        mut (s, last) = (state, found)
+        if self.program.back {
+            mut i = from
+            loop {
+                let e = self.table[s + (if i >= 0 { self.column[b[i]] } else { columns - 1 })]
+                if e < 0 { return (last, i, s) }
+                if e & 1 == 1 { last = i + 1 }
+                s = e >> 1
+                if s == 0 || i < to { return (last, i, -1) }
+                i -= 1
+            }
+        }
+        mut i = from
+        // Between two matches nothing but the prefix can begin one
+        let jump = !prefix.is_empty() && !self.program.looks
+        let skip = !self.stays.is_empty()
+        while i < to {
+            if s != columns {}
+            else if skip && !jump {
+                while i < to && self.stays[b[i]] { i += 1 }
+                if i == to { break }
+            } else if jump {
+                let Some(k) = place_of(b, i, prefix) else { return (last, i, -1) }
+                i = k
+            }
+            let e = self.table[s + self.column[b[i]]]
+            if e < 0 { return (last, i, s) }
+            if e & 1 == 1 { last = i; if any { return (last, i, -1) } }
+            s = e >> 1
+            if s == 0 { return (last, i, -1) }
+            i += 1
+        }
+        let e = self.table[s + columns - 1]
+        if e < 0 { return (last, i, s) }
+        (if e & 1 == 1 { i } else { last }, i, -1)
+    }
+}
+
+/// The runs over the wide table; `state` is a number
+fn forwards(wide: [u16], ends: [bool], stays: [bool], b: [u8], from: int, state: int, prefix: str, any: bool) -> int {
+    mut (s, last, i) = (state * 256, -1, from)
+    let idle = if prefix.is_empty() && stays.is_empty() { -1 } else { 256 }
+    while i < b.len() {
+        if s == idle {
+            // Nothing has begun: to the next place where something can
+            if prefix.is_empty() { while i < b.len() && stays[b[i]] { i += 1 } }
+            else { i = place_of(b, i, prefix) ?? return last }
+            if i >= b.len() { break }
+        }
+        let e = int(wide[s + b[i]])
+        if e & 1 == 1 { last = i; if any { return last } }
+        s = e & 0xff00
+        if s == 0 { return last }
+        i += 1
+    }
+    if ends[s >> 8] { b.len() } else { last }
+}
+
+fn backwards(wide: [u16], ends: [bool], b: [u8], from: int, to: int, state: int) -> int {
+    mut (s, last, i) = (state * 256, -1, from - 1)
+    while i >= 0 {
+        let e = int(wide[s + b[i]])
+        if e & 1 == 1 { last = i + 1 }
+        s = e & 0xff00
+        if s == 0 || i < to { return last }
+        i -= 1
+    }
+    if ends[s >> 8] { 0 } else { last }
+}
+
+/// Where `part` stands in b from byte i on: the search of the texts, which looks at many places at once
+@trusted("the search compares bytes, whether they are characters or not")
+fn place_of(b: [u8], i: int, part: str) -> int? {
+    match mem.text(mem.ptr(b).add(i), b.len() - i).find(part) { Some(k) => Some(i + k), None => None }
+}
+
+// ---- groups ----------------------------------------------------------------------------------------------------------
+
+/// The places of all groups of the match from `start` to `end`: the program runs with one way for each step at most (Pike 1987), the ways in the order of their
+/// rank, each with the places it has seen
+fn places(d: RegexDfa, b: [u8], start: int, end: int, groups: int) -> List<int> {
+    let steps = d.program.steps
+    let slots = 2 * groups
+    mut found: List<int> = [-1; slots]
+    mut (now, next) = (RegexWays(), RegexWays())
+    now.at = [-1; steps.len() * slots]
+    next.at = [-1; steps.len() * slots]
+    now.seen = [-1; steps.len()]
+    next.seen = [-1; steps.len()]
+    now.follow(steps, d.start, found, b, start)
+    for i in start..=end {
+        next.list.clear()
+        for p in now.list {
+            let step = steps[p]
+            let mine = now.at[p * slots..(p + 1) * slots]
+            if step.kind == RegexKind.Done {
+                // The match ends at `end`: a shorter way of a higher rank would have ended the search there
+                if i == end { found = mine; break }
+            } else if i < end && has(d.program.sets[step.a], int(b[i])) { next.follow(steps, step.next, mine, b, i + 1) }
+        }
+        (now, next) = (next, now)
+    }
+    found
+}
+
+/// `list`: the steps that wait for a byte, `at`: the places of the groups for each of them, `seen`: the byte at which a step was reached last
+struct RegexWays { list: List<int> = [], at: List<int> = [], seen: List<int> = [] }
+
+impl RegexWays {
+    /// Follows a way from step p up to the steps that take a byte
+    fn follow(mut self, steps: [RegexStep], p: int, places: [int], b: [u8], i: int) {
+        let slots = places.len()
+        mut now = places
+        // A step, or a place of a group that gets its old value back: -1 - slot
+        mut todo = [(p, 0)]
+        while let Some((q, old)) = todo.pop() {
+            if q < 0 { now[-1 - q] = old; continue }
+            if self.seen[q] == i { continue }
+            self.seen[q] = i
+            let step = steps[q]
+            if step.kind == RegexKind.Split { todo.push((step.a, 0)); todo.push((step.next, 0)) }
+            else if step.kind == RegexKind.Save {
+                todo.push((-1 - step.a, now[step.a]))
+                now[step.a] = i
+                todo.push((step.next, 0))
+            } else if step.kind == RegexKind.Look {
+                if holds(step.a, kind_of_byte(if i > 0 { int(b[i - 1]) } else { -1 }), kind_of_byte(if i < b.len() { int(b[i]) } else { -1 })) { todo.push((step.next, 0)) }
+            } else {
+                self.list.push(q)
+                for k in 0..slots { self.at[q * slots + k] = now[k] }
+            }
+        }
+    }
+}
+
+test "leftmost, and the first way counts" {
+    for (p, t, want) in [("a|ab", "xab", "a"), ("ab|a", "xab", "ab"), ("a*?b", "aab", "aab"), ("(?:a|ab)(?:c|bcd)", "abcd", "abcd"), ("a{2,3}", "aaaa", "aaa"), ("a{2,3}?", "aaaa", "aa"), ("[^a-c]+", "abxyzc", "xyz"), ("(?i)straße", "STRAßE", "STRAßE"),
+                         (r"\bfoo\b", "afoo foo", "foo"), ("(?m)^b$", "a\nb\nc", "b"), ("x*", "abc", ""), ("é+", "aéé", "éé"), (r"[\u{1F600}-\u{1F64F}]", "a😃", "😃"), (".", "\né", "é"), ("(?s).", "\né", "\n")] {
+        let m = Regex.new(p)?.find(t)
+        assert m.is_some() && m.unwrap().text == want, p
+    }
+    assert !Regex.new("^b")?.is_match("ab") && Regex.new("b$")?.is_match("ab") && !Regex.new("a.c")?.is_match("a\nc")
+}
+
+test "groups" {
+    let m = Regex.new(r"(\d+)-(?:(\d+)|(x))(y)?")?.find("tel 12-x").unwrap()
+    assert m.groups[0] == Some("12") && m.groups[1] == None && m.groups[2] == Some("x") && m.groups[3] == None && m.start == 4
+    assert Regex.new("(a)|b")?.replace_all("abc", "<$1$$${0}$9>") == "<a$a><$b>c"
+    assert Regex.new("")?.split("ab").len() == 4 && Regex.new("a*")?.replace_all("baac", "-") == "-b--c-"
+}
+
+test "patterns that are wrong" {
+    for p in ["(", ")", "a**", "*", "[", "[z-a]", "a{3,2}", "a{", r"\1", "(?=a)", "(?<!a)", r"\q", "(?P<>a)", r"\x4", "[[:foo:]]", "(?z)a", "\\", "a{1001}", "((((a{1000}){1000}){1000}){1000})", "(?i"] { assert Regex.new(p).is_err(), p }
+}
+
+test "time and memory stay in proportion" {
+    // The states of this one would be 2^20; a search that goes back would need 2^30 steps
+    let r = Regex.new("[ab]*a[ab]{20}c")?
+    assert !r.is_match("ab".repeat(5000)) && r.is_match("ab".repeat(50) + "b".repeat(20) + "a" + "b".repeat(20) + "c")
+    assert !Regex.new("(a*)*b")?.is_match("a".repeat(10_000)) && Regex.new("(x+x+)+y")?.find("x".repeat(5000)).is_none()
+}

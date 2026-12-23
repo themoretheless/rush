@@ -1,0 +1,42 @@
+//! Mandelbrot, 1280 x 800, on the GPU and on the threads of the processor: the same bits, and the time of both
+
+fn rounds(cx: f32, cy: f32) -> int {
+    mut x: f32 = 0.0
+    mut y: f32 = 0.0
+    mut n = 0
+    while n < 1000 && x * x + y * y < 4.0 {
+        let t = x * x - y * y + cx
+        y = 2.0 * x * y + cy
+        x = t
+        n += 1
+    }
+    n
+}
+
+fn shade(n: int) -> Rgba8 {
+    if n == 1000 { return Rgba8(0, 0, 0) }
+    Rgba8(u8(n * 9 & 255), u8(n * 5 & 255), u8(n * 3 & 255))
+}
+
+fn main() ! Error {
+    let (w, h) = (1280, 800)
+    mut a = Image.new(w, h, Rgba8(1, 1, 1))
+    mut b = Image.new(w, h, Rgba8(2, 2, 2))
+    for k in 0..3 {
+        let t0 = time.now()
+        par(gpu: always) for (y, x) in (0..h, 0..w) {
+            a[y, x] = shade(rounds(f32(x) / 1280.0 * 3.2 - 2.3, f32(y) / 800.0 * 2.0 - 1.0))
+        }
+        let t1 = time.now()
+        par for (y, x) in (0..h, 0..w) {
+            b[y, x] = shade(rounds(f32(x) / 1280.0 * 3.2 - 2.3, f32(y) / 800.0 * 2.0 - 1.0))
+        }
+        let t2 = time.now()
+        eprint(f"GPU {(t1 - t0).as_millis():.2} ms, threads {(t2 - t1).as_millis():.2} ms")
+    }
+    mut wrong = 0
+    for y in 0..h { for x in 0..w { if a[y, x] != b[y, x] { wrong += 1 } } }
+    let s = gpu.stats()
+    print(f"{wrong} wrong, {s.launches} launches")
+    if env.args().len() > 0 { fs.write_bytes(env.args()[0], png.encode(a))? }
+}

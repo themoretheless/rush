@@ -1,0 +1,19 @@
+//! spec: 7.1 Partial: finish takes defaults and names the first field that is missing
+//! expect:
+//! | P(x: 1, y: 1, z: 9)
+//! | something is missing
+struct P { x: int, y: int, z: int = 9 }
+fn build(all: bool) -> P ! Error {
+    mut p = Partial<P>()
+    for f in fields_of<P>() {
+        if f.name == "x" || all && f.name == "y" { p.set(f, 1) }
+    }
+    p.finish()?
+}
+fn main() {
+    print(build(true) ?? P(0, 0))
+    match build(false) {
+        Ok(_) => print("ready")
+        Err(_) => print("something is missing")
+    }
+}

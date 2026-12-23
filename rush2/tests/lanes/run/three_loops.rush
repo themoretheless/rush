@@ -1,0 +1,141 @@
+// Products of matrices written as three loops: the kernel has the bits of the loops, `strict` and odd bounds keep the loops
+fn hidden(x: int) -> int { if x > 0 { x } else { hidden(x + 1) } }
+fn make_f32(m: int, n: int, by: int) -> Tensor<f32, [_, _]> { let r[i in 0..m, j in 0..n] = f32((i * 37 + j * 101 + by) % 2017 - 1000) / 7.0; r }
+fn same_f32(a: Tensor<f32, [_, _]>, b: Tensor<f32, [_, _]>) -> bool { a.shape == b.shape && all[i, j](u32.from_bits(a[i, j]) == u32.from_bits(b[i, j])) }
+fn sums_f32(a: Tensor<f32, [_, _]>, b: Tensor<f32, [_, _]>, m: int, n: int, l: int) -> Tensor<f32, [_, _]> {
+    mut c = make_f32(m + 1, n + 2, 5)
+    for i in 0..m {
+        for j in 0..n {
+            mut s: f32 = 0.0
+            for k in 0..l { s += a[i, k] * b[k, j] }
+            c[i, j] = s
+        }
+    }
+    c
+}
+fn slow_f32(a: Tensor<f32, [_, _]>, b: Tensor<f32, [_, _]>, m: int, n: int, l: int, add: bool) -> Tensor<f32, [_, _]> {
+    mut c = make_f32(m + 1, n + 2, 5)
+    for i in 0..m {
+        for j in 0..n {
+            mut s: f32 = if add { c[i, j] } else { 0.0 }
+            strict for k in 0..l { s += a[i, k] * b[k, j] }
+            c[i, j] = s
+        }
+    }
+    c
+}
+fn add_ijk_f32(a: Tensor<f32, [_, _]>, b: Tensor<f32, [_, _]>, m: int, n: int, l: int) -> Tensor<f32, [_, _]> {
+    mut c = make_f32(m + 1, n + 2, 5)
+    for i in 0..m { for j in 0..n { for k in 0..l { c[i, j] += b[k, j] * a[i, k] } } }
+    c
+}
+fn add_ikj_f32(a: Tensor<f32, [_, _]>, b: Tensor<f32, [_, _]>, m: int, n: int, l: int) -> Tensor<f32, [_, _]> {
+    mut c = make_f32(m + 1, n + 2, 5)
+    for i in 0..m { for k in 0..l { for j in 0..n { c[i, j] += b[k, j] * a[i, k] } } }
+    c
+}
+fn add_jik_f32(a: Tensor<f32, [_, _]>, b: Tensor<f32, [_, _]>, m: int, n: int, l: int) -> Tensor<f32, [_, _]> {
+    mut c = make_f32(m + 1, n + 2, 5)
+    for j in 0..n { for i in 0..m { for k in 0..l { c[i, j] += b[k, j] * a[i, k] } } }
+    c
+}
+fn add_jki_f32(a: Tensor<f32, [_, _]>, b: Tensor<f32, [_, _]>, m: int, n: int, l: int) -> Tensor<f32, [_, _]> {
+    mut c = make_f32(m + 1, n + 2, 5)
+    for j in 0..n { for k in 0..l { for i in 0..m { c[i, j] += b[k, j] * a[i, k] } } }
+    c
+}
+fn add_kij_f32(a: Tensor<f32, [_, _]>, b: Tensor<f32, [_, _]>, m: int, n: int, l: int) -> Tensor<f32, [_, _]> {
+    mut c = make_f32(m + 1, n + 2, 5)
+    for k in 0..l { for i in 0..m { for j in 0..n { c[i, j] += b[k, j] * a[i, k] } } }
+    c
+}
+fn add_kji_f32(a: Tensor<f32, [_, _]>, b: Tensor<f32, [_, _]>, m: int, n: int, l: int) -> Tensor<f32, [_, _]> {
+    mut c = make_f32(m + 1, n + 2, 5)
+    for k in 0..l { for j in 0..n { for i in 0..m { c[i, j] += b[k, j] * a[i, k] } } }
+    c
+}
+fn make_f64(m: int, n: int, by: int) -> Tensor<f64, [_, _]> { let r[i in 0..m, j in 0..n] = f64((i * 37 + j * 101 + by) % 2017 - 1000) / 7.0; r }
+fn same_f64(a: Tensor<f64, [_, _]>, b: Tensor<f64, [_, _]>) -> bool { a.shape == b.shape && all[i, j](u64.from_bits(a[i, j]) == u64.from_bits(b[i, j])) }
+fn sums_f64(a: Tensor<f64, [_, _]>, b: Tensor<f64, [_, _]>, m: int, n: int, l: int) -> Tensor<f64, [_, _]> {
+    mut c = make_f64(m + 1, n + 2, 5)
+    for i in 0..m {
+        for j in 0..n {
+            mut s: f64 = 0.0
+            for k in 0..l { s += a[i, k] * b[k, j] }
+            c[i, j] = s
+        }
+    }
+    c
+}
+fn slow_f64(a: Tensor<f64, [_, _]>, b: Tensor<f64, [_, _]>, m: int, n: int, l: int, add: bool) -> Tensor<f64, [_, _]> {
+    mut c = make_f64(m + 1, n + 2, 5)
+    for i in 0..m {
+        for j in 0..n {
+            mut s: f64 = if add { c[i, j] } else { 0.0 }
+            strict for k in 0..l { s += a[i, k] * b[k, j] }
+            c[i, j] = s
+        }
+    }
+    c
+}
+fn add_ijk_f64(a: Tensor<f64, [_, _]>, b: Tensor<f64, [_, _]>, m: int, n: int, l: int) -> Tensor<f64, [_, _]> {
+    mut c = make_f64(m + 1, n + 2, 5)
+    for i in 0..m { for j in 0..n { for k in 0..l { c[i, j] += b[k, j] * a[i, k] } } }
+    c
+}
+fn add_ikj_f64(a: Tensor<f64, [_, _]>, b: Tensor<f64, [_, _]>, m: int, n: int, l: int) -> Tensor<f64, [_, _]> {
+    mut c = make_f64(m + 1, n + 2, 5)
+    for i in 0..m { for k in 0..l { for j in 0..n { c[i, j] += b[k, j] * a[i, k] } } }
+    c
+}
+fn add_jik_f64(a: Tensor<f64, [_, _]>, b: Tensor<f64, [_, _]>, m: int, n: int, l: int) -> Tensor<f64, [_, _]> {
+    mut c = make_f64(m + 1, n + 2, 5)
+    for j in 0..n { for i in 0..m { for k in 0..l { c[i, j] += b[k, j] * a[i, k] } } }
+    c
+}
+fn add_jki_f64(a: Tensor<f64, [_, _]>, b: Tensor<f64, [_, _]>, m: int, n: int, l: int) -> Tensor<f64, [_, _]> {
+    mut c = make_f64(m + 1, n + 2, 5)
+    for j in 0..n { for k in 0..l { for i in 0..m { c[i, j] += b[k, j] * a[i, k] } } }
+    c
+}
+fn add_kij_f64(a: Tensor<f64, [_, _]>, b: Tensor<f64, [_, _]>, m: int, n: int, l: int) -> Tensor<f64, [_, _]> {
+    mut c = make_f64(m + 1, n + 2, 5)
+    for k in 0..l { for i in 0..m { for j in 0..n { c[i, j] += b[k, j] * a[i, k] } } }
+    c
+}
+fn add_kji_f64(a: Tensor<f64, [_, _]>, b: Tensor<f64, [_, _]>, m: int, n: int, l: int) -> Tensor<f64, [_, _]> {
+    mut c = make_f64(m + 1, n + 2, 5)
+    for k in 0..l { for j in 0..n { for i in 0..m { c[i, j] += b[k, j] * a[i, k] } } }
+    c
+}
+fn power(mut c: Tensor<f64, [_, _]>, a: Tensor<f64, [_, _]>, n: int) { for i in 0..n { for j in 0..n { for k in 0..n { c[i, j] += c[i, k] * a[k, j] } } } }
+fn main() {
+    let one = hidden(-2)
+    mut good = 0
+    for (m, l, n) in [(1, 1, 1), (3, 9, 9), (4, 4, 4), (5, 7, 6), (16, 16, 16), (17, 33, 21), (40, 5, 64)] {
+        let (m, l, n) = (m * one, l * one, n * one)
+        let (a_f32, b_f32) = (make_f32(m + 2, l + 3, 1), make_f32(l, n + 1, 2))
+        if same_f32(sums_f32(a_f32, b_f32, m, n, l), slow_f32(a_f32, b_f32, m, n, l, false)) { good += 1 }
+        if same_f32(add_ijk_f32(a_f32, b_f32, m, n, l), slow_f32(a_f32, b_f32, m, n, l, true)) { good += 1 }
+        if same_f32(add_ikj_f32(a_f32, b_f32, m, n, l), slow_f32(a_f32, b_f32, m, n, l, true)) { good += 1 }
+        if same_f32(add_jik_f32(a_f32, b_f32, m, n, l), slow_f32(a_f32, b_f32, m, n, l, true)) { good += 1 }
+        if same_f32(add_jki_f32(a_f32, b_f32, m, n, l), slow_f32(a_f32, b_f32, m, n, l, true)) { good += 1 }
+        if same_f32(add_kij_f32(a_f32, b_f32, m, n, l), slow_f32(a_f32, b_f32, m, n, l, true)) { good += 1 }
+        if same_f32(add_kji_f32(a_f32, b_f32, m, n, l), slow_f32(a_f32, b_f32, m, n, l, true)) { good += 1 }
+        let (a_f64, b_f64) = (make_f64(m + 2, l + 3, 1), make_f64(l, n + 1, 2))
+        if same_f64(sums_f64(a_f64, b_f64, m, n, l), slow_f64(a_f64, b_f64, m, n, l, false)) { good += 1 }
+        if same_f64(add_ijk_f64(a_f64, b_f64, m, n, l), slow_f64(a_f64, b_f64, m, n, l, true)) { good += 1 }
+        if same_f64(add_ikj_f64(a_f64, b_f64, m, n, l), slow_f64(a_f64, b_f64, m, n, l, true)) { good += 1 }
+        if same_f64(add_jik_f64(a_f64, b_f64, m, n, l), slow_f64(a_f64, b_f64, m, n, l, true)) { good += 1 }
+        if same_f64(add_jki_f64(a_f64, b_f64, m, n, l), slow_f64(a_f64, b_f64, m, n, l, true)) { good += 1 }
+        if same_f64(add_kij_f64(a_f64, b_f64, m, n, l), slow_f64(a_f64, b_f64, m, n, l, true)) { good += 1 }
+        if same_f64(add_kji_f64(a_f64, b_f64, m, n, l), slow_f64(a_f64, b_f64, m, n, l, true)) { good += 1 }
+    }
+    print(good)
+    mut c = make_f64(6, 6, 3)
+    let a = make_f64(6, 6, 4)
+    power(mut c, a, 6)
+    mut d = make_f64(6, 6, 3)
+    for i in 0..6 { for j in 0..6 { strict for k in 0..6 { d[i, j] += d[i, k] * a[k, j] } } }
+    print(same_f64(c, d))
+}

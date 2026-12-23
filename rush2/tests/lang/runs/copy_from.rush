@@ -1,0 +1,12 @@
+//! spec: 9.3 copy_from takes the elements of a run of the same length
+//! expect:
+//! | [1, 2, 3]
+//! trap: slice at 11
+fn main() {
+    mut xs = [0, 0, 0]
+    let ys = [1, 2, 3]
+    xs.copy_from(ys)
+    print(xs)
+    let k = int.parse("2") ?? 0
+    xs.copy_from(ys[..k])
+}

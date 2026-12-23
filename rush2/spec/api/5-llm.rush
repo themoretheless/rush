@@ -1,0 +1,113 @@
+// The library, part 6: model files, tokens, language models, conversations, tool servers.
+// module weights: layer 3. The numbers of a model file, seen where they lie
+enum Kind { F32, F16, BF16, I32, I8, Q8_0, Q6_K, Q5_K, Q4_K, Q4_0, MXFP4, Other(int) }      // Other: the number of a kind in GGUF that 6.4 does not know
+struct Weight { name: str, kind: Kind, shape: [int], data: [u8] } // a view: nothing is read or copied
+impl Weight {
+    fn matvec(self, x: [f32], mut out: [f32]) noalloc             // [2] on the GPU: par(gpu)
+    fn row(self, i: int, mut out: [f32]) noalloc                  // one row as f32: the vector of a token
+    fn to_tensor<s>(self) -> Tensor<f32, s> ! Error               // a copy as f32; Err when the rank or a number in s differs
+    fn view<K, s>(self) -> Tensor<K, s> ! Error                   // the numbers where they lie: w.view<q4_k, [_, _]>()?; Err when kind or shape differ
+}
+struct Weights                                                    // a view of the file, or made by hand: Weights(), add, set_metadata
+impl Weights {
+    fn get(self, name: str) -> Weight?                            // an option, because the file is not trusted
+    fn tensors(self) -> [Weight]
+    fn metadata(self, key: str) -> Json?
+    fn add<K, s>(mut self, name: str, x: Tensor<K, s>)            // out.add(t.name, x.quantize<q8_0>())
+    fn set_metadata(mut self, key: str, value: Json)
+}
+// module gguf: layer 3
+fn decode(data: [u8]) -> Weights ! Error                          // gguf.decode(fs.mmap("model.gguf")?)?
+fn encode(w: Weights) -> List<u8>
+// module safetensors: layer 3
+fn decode(data: [u8]) -> Weights ! Error
+fn encode<X>(x: X) -> List<u8>                                    // the tensors that nn.named_parameters finds
+fn load_into<X>(w: Weights, mut x: X) ! Error                     // the way back; Err names the first tensor that is missing or has another shape
+// module tools: layer 3, no effects of its own
+struct Tool { name: str, doc: str, input: Json, call: dyn fn(Json) -> Json ! Error }      // input: JSON Schema
+fn tool<F>(f: F) -> Tool                                          // known without a module; name, documentation, schema and reader come from the declaration of f
+
+// module token: layer 3
+enum Role { System, User, Assistant, Tool }
+struct Message { role: Role, text: str = "", calls: List<Call> = [], results: List<CallResult> = [], opaque: [u8] = [] }      // opaque: parts of a hosted model that go back unchanged
+struct Call { id: str, name: str, input: Json }
+struct CallResult { id: str, text: str, failed: bool = false }
+struct Tokenizer
+struct Decoder
+impl Tokenizer {
+    fn from_gguf(w: Weights) -> Tokenizer ! Error
+    fn from_json(text: str) -> Tokenizer ! Error                  // tokenizer.json
+    fn train(text: str, vocabulary: int = 4096, special: [str] = []) -> Tokenizer      // bytes and merges; the first special token ends an answer
+    fn to_gguf(self, mut w: Weights)                              // into the metadata of a model file, as from_gguf reads it
+    fn len(self) -> int                                           // number of tokens
+    fn encode(self, text: str) -> List<int>                       // never gives a special token
+    fn decode(self, ids: [int]) -> String
+    fn decoder(self) -> Decoder
+    fn count(self, text: str) -> int
+    fn special(self, name: str) -> int?
+    fn apply_chat_template(self, messages: [Message], tools: [Tool] = []) -> List<int> ! Error      // the template of the model; the only source of special tokens
+}
+impl Decoder { fn push(mut self, id: int) -> str }                // holds back a character that is not complete
+
+// module llm: layer 5
+struct Plan { context: int, sessions: int, device: Device, mapped: int, copied: int, cache: int, scratch: int, total: int }      // bytes; print shows a table
+struct Model { tokenizer: Tokenizer, context: int }               // read only; storing it copies an address
+struct Session                                                    // the cache of one conversation
+struct Checkpoint
+struct Choice { index: int, probabilities: List<f32> }
+struct Sampler { temperature: f32? = None, top_k: int? = None, top_p: f32? = None, min_p: f32? = None, repeat_penalty: f32 = 1, seed: int = 0, bias: Map<int, f32> = Map(), grammar: Grammar? = None }      // None: what the model file recommends, else greedy
+struct Grammar
+fn plan(w: Weights, context: int = 8192, sessions: int = 1, memory: int? = None, device: Device = Auto, repack: bool = false) -> Plan ! Error      // Err says what would fit; repack (stage 2): panels in own memory, faster, costs a copy
+fn load(w: Weights, plan: Plan? = None) -> Model ! Error          // None: llm.plan(w)
+fn benchmark(m: Model) -> Speed                                   // [2] prompt and answer, and the limit that the memory sets
+struct Speed { prompt: f64, answer: f64, bytes_per_token: int, share_of_bandwidth: f64 }      // [2]
+impl Model {
+    fn session(self) -> Session
+    fn embed(self, text: str) -> Tensor<f32, [_]> ! Error         // [2] length 1
+    fn choose(self, text: str, options: [str]) -> Choice ! Error  // [2] reads the numbers, writes nothing
+}
+impl Session {
+    fn feed(mut self, ids: [int]) -> [f32] ! Error                // numbers for the next token; Err: the context is full
+    fn next(mut self, how: Sampler = Sampler()) -> int? ! Error   // chooses one and feeds it; None: the answer is complete. A grammar begins after the last feed
+    fn position(self) -> int
+    fn checkpoint(self) -> Checkpoint
+    fn rollback(mut self, to: Checkpoint)
+    fn fork(self) -> Session                                      // [2] shares the cache until it changes
+    fn save(self) -> List<u8>                                     // [2] a small GGUF file; it contains the text of the conversation
+    fn load(m: Model, data: [u8]) -> Session ! Error              // [2] the way back, for the same model
+}
+impl Grammar {
+    fn of<T>() -> Grammar                                         // only what json.parse<T> accepts
+    fn from_schema(j: Json) -> Grammar ! Error
+    fn one_of(options: [str]) -> Grammar
+}
+fn generate<T>(mut s: Session, prompt: str, max_tokens: int = 2000) -> T ! Error
+
+// conversations: the same for a file and for a hosted model
+enum Event { Text(str), Thinking(str), Called(Call), Answered(CallResult), Stopped(StopReason) }
+enum StopReason { End, MaxTokens, Refused, MaxRounds, Timeout, Other(str) }
+struct Limits { max_tokens: int = 4096, max_rounds: int = 32, timeout: Duration = Duration.from_mins(10) }      // of one send
+struct Reply { text: str, stop_reason: StopReason, input_tokens: int, output_tokens: int }
+trait Speaker { fn turn(mut self, messages: [Message], tools: [Tool], how: Sampler, limits: Limits, on: fn(Event)) -> (Message, Reply) ! Error }
+struct Chat<S> { speaker: S, messages: List<Message> = [], tools: List<Tool> = [], sampler: Sampler = Sampler(), limits: Limits = Limits() }
+fn chat<S: Speaker>(speaker: S, system: str = "", tools: List<Tool> = [], sampler: Sampler = Sampler(), limits: Limits = Limits()) -> Chat<S>
+impl<S: Speaker> Chat<S> {
+    fn send(mut self, text: str, on: fn(Event) = |e| {}) -> Reply ! Error      // asks, runs the tools, asks again until the model ends
+    fn ask<T>(mut self, text: str) -> T ! Error                   // the answer as a value: a grammar for a file, a schema for a hosted model
+}
+enum Api { Messages, Responses, Completions }
+struct Remote
+fn remote(api: Api, model: str, key: Secret<str>, url: str = "", extra: Json? = None) -> Remote      // moves the key; "": the usual address; extra: fields added to every request
+impl Speaker for Session { fn turn(mut self, messages: [Message], tools: [Tool], how: Sampler, limits: Limits, on: fn(Event)) -> (Message, Reply) ! Error }
+impl Speaker for Remote { fn turn(mut self, messages: [Message], tools: [Tool], how: Sampler, limits: Limits, on: fn(Event)) -> (Message, Reply) ! Error }
+
+// module eval: layer 5 [2]
+fn perplexity(m: Model, ids: [int]) -> f64 ! Error
+fn kl_divergence(a: Model, b: Model, ids: [int]) -> f64 ! Error   // mean over the positions
+fn agreement(a: Model, b: Model, prompts: [str], steps: int = 128) -> f64 ! Error      // share of greedy steps that are equal
+
+// module mcp: layer 5. The servers that the user has allowed are modules in it: mcp.github.list_issues(…); connect and serve cannot be names of servers
+struct Server
+fn connect(target: str) -> Server ! Error                         // a URL or a command line; for servers known only at run time
+fn serve(tools: List<Tool>) ! Error                               // the same as rush mcp serve
+impl Server { fn tools(self) -> List<Tool> ! Error  fn call(self, name: str, input: Json) -> Json ! Error }

@@ -1,0 +1,37 @@
+// Shortest text that reads back as the same f64, one per line, into a reused text.
+// args: seed n reps
+
+/// Upper 31 bits of a 64-bit linear congruential generator, the same in every implementation.
+struct Rng(u64)
+
+impl Rng {
+    fn next(mut self) -> int {
+        self.0 = self.0 *% 6364136223846793005 +% 1442695040888963407
+        int(self.0 >> 33)
+    }
+}
+
+fn format_all(xs: [f64], mut out: String) {
+    out.clear()
+    for x in xs { out += f"{x}\n" }
+}
+
+fn main() ! Error {
+    let args = env.args()
+    let seed = u64.parse(args[0])?
+    let n = int.parse(args[1])?
+    let reps = int.parse(args[2])?
+    mut rng = Rng(seed)
+    // 1.0 to 1001.0 with a random fraction: 15 to 17 digits, never an exponent.
+    mut xs = (0..n).map(|_| rng.next() / 2147483648.0 * 1000.0 + 1.0).collect()
+    mut out = ""
+    mut h = 0
+    for r in 0..reps {
+        format_all(xs, mut out)
+        h = h *% 31 +% out.len()
+        h = out.bytes().step_by(61).fold(h, |h, b| h *% 31 +% b)
+        let part = (h & 0xffffff) * 0.0001      // with a name it is rounded, as in the other languages
+        xs[r % n] = part + 1.0
+    }
+    print(h)
+}

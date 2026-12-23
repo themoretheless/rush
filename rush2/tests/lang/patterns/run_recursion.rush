@@ -1,0 +1,14 @@
+//! spec: 1.2 [first, ..rest] in a recursion
+//! expect:
+//! | 10
+//! | true false true
+fn sum(xs: [int]) -> int {
+    match xs { [] => 0, [x, ..rest] => x + sum(rest) }
+}
+fn ends(xs: [int]) -> bool {
+    match xs { [a, .., b] => a == b, _ => true }
+}
+fn main() {
+    print(sum([1, 2, 3, 4]))
+    print(f"{ends([1, 2, 1])} {ends([1, 2])} {ends([7])}")
+}

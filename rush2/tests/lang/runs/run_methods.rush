@@ -1,0 +1,22 @@
+//! spec: 9.3 is_empty first last get contains binary_search starts_with reverse fill swap
+//! expect:
+//! | false Some(5) Some(8) Some(8) None None
+//! | true false
+//! | Some(1) None
+//! | true false true
+//! | [8, 6, 7, 5]
+//! | [5, 7, 6, 8]
+//! | [1, 1, 1, 1]
+fn main() {
+    mut xs = [5, 6, 7, 8]
+    print(f"{xs.is_empty()} {xs.first()} {xs.last()} {xs.get(3)} {xs.get(4)} {xs.get(-1)}")
+    print(f"{xs.contains(7)} {xs.contains(9)}")
+    print(f"{xs.binary_search(6)} {xs.binary_search(9)}")
+    print(f"{xs.starts_with([5, 6])} {xs.starts_with([6])} {xs.starts_with([])}")
+    xs.swap(0, 3)
+    print(xs)
+    xs.reverse()
+    print(xs)
+    xs.fill(1)
+    print(xs)
+}

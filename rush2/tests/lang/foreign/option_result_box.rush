@@ -1,0 +1,19 @@
+//! spec: 1.4 Option<T>, Result<T, E>, Box<T> -> T?, T ! E, T
+//! expect:
+//! | Some(4)
+//! | None
+//! | 3
+//! | 2
+//! fixed: 10: fn half(n: int) -> int? { if n % 2 == 0 { Some(n / 2) } else { None } }
+//! fixed: 11: fn check(n: int) -> int ! Error { if n > 0 { Ok(n) } else { Err("low") } }
+//! fixed: 12: struct Node { value: int, next: Node? }
+fn half(n: int) -> Option<int> { if n % 2 == 0 { Some(n / 2) } else { None } }
+fn check(n: int) -> Result<int, Error> { if n > 0 { Ok(n) } else { Err("low") } }
+struct Node { value: int, next: Option<Box<Node>> }
+fn main() {
+    print(half(8))
+    print(half(7))
+    print(check(3) ?? 0)
+    let list = Node(value: 1, next: Node(value: 2, next: None))
+    print(list.next.unwrap().value)
+}

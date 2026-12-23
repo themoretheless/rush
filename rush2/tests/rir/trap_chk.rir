@@ -1,0 +1,24 @@
+; chk passes for every number but 0, the upper half of the register does not count
+; out: 1
+; out: -256
+; out: 2147483648
+; trap: 12
+func @f(i64) -> (i64) noinline {
+b0:
+  %0 = param.i64 0
+  %1 = trunc.i32 %0
+  chk %1, site 12
+  ret %0
+}
+func @main() -> (i64) {
+b0:
+  %1 = call.i64 @f(1)
+  callx @rt_test_print(%1)
+  %2 = call.i64 @f(-256)
+  callx @rt_test_print(%2)
+  %3 = call.i64 @f(2147483648)
+  callx @rt_test_print(%3)
+  %4 = call.i64 @f(4294967296)
+  callx @rt_test_print(%4)
+  ret 0
+}

@@ -1,0 +1,20 @@
+//! spec: 9.3 a map with many entries keeps the order of insertion, also when entries are removed
+//! expect:
+//! | 1000
+//! | 0 2997
+//! | Some(3009)
+fn main() {
+    mut m = Map<int, int>()
+    for i in 0..3000 { m[i * 7919 % 3001] = i }
+    for i in 0..3000 { if i % 3 != 0 { m.remove(i * 7919 % 3001) } }
+    print(m.len())
+    mut last = -1
+    mut wrong = 0
+    for (k, i) in m {
+        if i <= last || k != i * 7919 % 3001 || i % 3 != 0 { wrong += 1 }
+        last = i
+    }
+    print(f"{wrong} {last}")
+    for i in 3000..3010 { m[i * 7919 % 3001] = i }
+    print(m.values().last())
+}

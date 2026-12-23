@@ -1,0 +1,62 @@
+> open
+  open 0
+> kernel cube 32 3
+  kernel 0
+> block a 1M
+> log
+  | cuInit
+  | cuDevicePrimaryCtxRetain
+  | cuStreamCreate
+  | cuMemAlloc 10240
+  | cuMemHostAlloc 10240
+  | cuMemcpyHtoDAsync 10240 pageable
+  | cuModuleLoadDataEx
+> go cube 100000 100000 1 1 a:3:4 1 1 1
+  launch 0
+> wait 1
+  ended 0
+> go cube 70000 70000 3 1 a:3:4 1 1 1
+  launch 0
+> wait 1
+  ended 0
+> go cube 2147483647 2 3 1 a:3:4 1 1 1
+  launch 0
+> wait 1
+  ended 0
+> go cube 2147483647 5 1 1 a:3:4 1 1 1
+  launch 0
+> wait 1
+  ended 0
+> log
+  | cuMemAlloc 1048576
+  | cuMemcpyHtoDAsync 4 pageable
+  | cuLaunchKernelEx cube$gpu grid 3125 1 1 block 32 8 1 of 100000 100000 1 0 0 0
+  | cuMemcpyDtoHAsync 40 pinned
+  | cuLaunchKernelEx cube$gpu grid 3125 5368 1 block 32 8 1 of 100000 100000 1 0 8 0
+  | cuLaunchKernelEx cube$gpu grid 3125 5368 1 block 32 8 1 of 100000 100000 1 0 42952 0
+  | cuLaunchKernelEx cube$gpu grid 3125 1763 1 block 32 8 1 of 100000 100000 1 0 85896 0
+  | cuMemcpyDtoHAsync 120 pinned
+  | cuMemcpyDtoHAsync 4 pageable
+  | cuMemcpyHtoDAsync 4 pageable
+  | cuLaunchKernelEx cube$gpu grid 2188 7669 1 block 32 8 1 of 70000 70000 3 0 0 0
+  | cuLaunchKernelEx cube$gpu grid 2188 1081 1 block 32 8 1 of 70000 70000 3 0 61352 0
+  | cuLaunchKernelEx cube$gpu grid 2188 7669 1 block 32 8 1 of 70000 70000 3 0 0 1
+  | cuLaunchKernelEx cube$gpu grid 2188 1081 1 block 32 8 1 of 70000 70000 3 0 61352 1
+  | cuLaunchKernelEx cube$gpu grid 2188 7669 1 block 32 8 1 of 70000 70000 3 0 0 2
+  | cuLaunchKernelEx cube$gpu grid 2188 1081 1 block 32 8 1 of 70000 70000 3 0 61352 2
+  | cuMemcpyDtoHAsync 240 pinned
+  | cuStreamSynchronize -> 0
+  | cuMemcpyDtoHAsync 4 pageable
+  | cuMemcpyHtoDAsync 4 pageable
+  | cuLaunchKernelEx cube$gpu grid 67108864 1 1 block 32 2 1 of 2147483647 2 3 0 0 0
+  | cuLaunchKernelEx cube$gpu grid 67108864 1 1 block 32 2 1 of 2147483647 2 3 0 0 1
+  | cuLaunchKernelEx cube$gpu grid 67108864 1 1 block 32 2 1 of 2147483647 2 3 0 0 2
+  | cuMemcpyDtoHAsync 120 pinned
+  | cuMemcpyDtoHAsync 4 pageable
+  | cuMemcpyHtoDAsync 4 pageable
+  | cuLaunchKernelEx cube$gpu grid 67108864 1 1 block 32 2 1 of 2147483647 5 1 0 0 0
+  | cuLaunchKernelEx cube$gpu grid 67108864 1 1 block 32 2 1 of 2147483647 5 1 0 2 0
+  | cuLaunchKernelEx cube$gpu grid 67108864 1 1 block 32 2 1 of 2147483647 5 1 0 4 0
+  | cuMemcpyDtoHAsync 120 pinned
+  | cuMemcpyDtoHAsync 4 pageable
+> close

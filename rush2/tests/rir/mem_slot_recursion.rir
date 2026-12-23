@@ -1,0 +1,59 @@
+; every call has its own slots, and a slot in a loop is the same area in every round
+; out: 398652
+; expect: 5460
+func @walk(i64, i64) -> (i64) noinline {
+b0:
+  %0 = param.i64 0
+  %1 = param.i64 1
+  %2 = slot.i64 16 align 8
+  store.i64 %0, %2[0]
+  store.i64 %1, %2[8]
+  %3 = icmp.eq.i64 %0, 0
+  br %3, b1, b2
+b1:
+  jmp b3
+b3:
+  %4 = phi.i64 [b1 %2] [b4 %5]
+  %6 = phi.i64 [b1 0] [b4 %8]
+  %5 = load.i64 %4[8]
+  %7 = load.i64 %4[0]
+  %9 = mul.i64 %6, 3
+  %8 = add.i64 %9, %7
+  %10 = icmp.eq.i64 %5, 0
+  br %10, b5, b4
+b4:
+  jmp b3
+b5:
+  ret %8
+b2:
+  %11 = sub.i64 %0, 1
+  %12 = call.i64 @walk(%11, %2)
+  %13 = load.i64 %2[0]
+  %14 = add.i64 %12, %13
+  ret %14
+}
+func @main() -> (i64) {
+b0:
+  %1 = call.i64 @walk(12, 0)
+  callx @rt_test_print(%1)
+  jmp b1
+b1:
+  %2 = phi.i64 [b0 0] [b3 %8]
+  %3 = phi.i64 [b0 0] [b3 %9]
+  %4 = slot.i64 8 align 8
+  %5 = icmp.eq.i64 %2, 0
+  br %5, b2, b3
+b2:
+  store.i64 5, %4[0]
+  jmp b3
+b3:
+  %6 = load.i64 %4[0]
+  %7 = mul.i64 %6, 3
+  store.i64 %7, %4[0]
+  %8 = add.i64 %2, 1
+  %9 = add.i64 %3, %7
+  %10 = icmp.lt.i64 %8, 6
+  br %10, b1, b4
+b4:
+  ret %9
+}

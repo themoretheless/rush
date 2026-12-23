@@ -1,0 +1,33 @@
+// A chain with a name that calls functions of the program: walked where it is used when they only compute, stored where it is declared when they act
+struct Ball { at: f64, size: f64 }
+impl Ball {
+    fn hit(self, x: f64) -> f64? { let d = (self.at - x).abs(); if d > self.size { return None }; if d.is_nan() { None } else { Some(d) } }
+    fn told(self, x: f64) -> f64? { print(f"told {self.at}"); self.hit(x) }
+}
+struct Odd { n: int }
+impl Add for Odd { fn add(self, o: Odd) -> Odd { Odd(self.n + o.n) } }
+static SEEN = Atomic(0)
+fn counted(x: int) -> int { SEEN.fetch_add(1); x + 1 }
+fn through(x: int) -> int { if x > 100 { through(x - 100) } else { counted(x) } }
+fn half(x: int) -> int { if x > 100 { half(x - 100) } else { x / 2 } }
+fn main() {
+    let balls = [Ball(1.0, 3.0), Ball(9.0, 1.0), Ball(4.0, 2.0)]
+    let hits = balls.filter_map(|b| b.hit(3.5).map(|d| (d, b)))
+    print("quiet")
+    match hits.min_by(|a, b| a.0 < b.0) { Some((d, b)) => print(f"{d} {b.at}"), None => print("none") }
+    let loud = balls.filter_map(|b| b.told(3.5))
+    print("behind")
+    print(loud.sum())
+    let n = [1, 2, 3].map(counted)
+    print(SEEN.load())
+    print(n.sum())
+    let m = [1, 2, 3].map(|x| through(x))
+    print(SEEN.load())
+    print(m.sum())
+    let h = [10, 20, 300].map(half)
+    print(h.sum())
+    let first = [10, 20, 300].map(half)
+    print(first.first())
+    let odd = [1, 2].map(|x| (Odd(x) + Odd(half(x))).n)
+    print(odd.sum())
+}

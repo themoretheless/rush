@@ -1,0 +1,9 @@
+; misuse: reading 16 bytes at offset 8 of slot
+func @main() -> (i64) {
+b0:
+  %1 = slot.i64 16 align 16
+  mfill %1, 1, 16
+  %2 = load.v %1[8]
+  %3 = vext.i64.2d %2, 0
+  ret %3
+}

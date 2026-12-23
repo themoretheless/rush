@@ -1,0 +1,13 @@
+//! spec: 1.4 f[int](x), Map[str, int]() -> f<int>(x), Map<str, int>()
+//! expect:
+//! | 8
+//! | {"a": 1}
+//! fixed: 9:         print(twice<int>(4))
+//! fixed: 10:         mut m = Map<str, int>()
+fn twice<T: Num>(x: T) -> T { x + x }
+fn main() {
+    print(twice[int](4))
+    mut m = Map[str, int]()
+    m["a"] = 1
+    print(m)
+}

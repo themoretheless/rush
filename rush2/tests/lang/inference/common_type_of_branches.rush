@@ -1,0 +1,20 @@
+//! spec: 2.6 the arms of if and match and the values of break get their common type
+//! expect:
+//! | 257
+//! | 257
+//! | 257
+fn main() {
+    let byte: u8 = 7
+    let n = "abc".len() * 100
+    let a = if n > 1 { byte } else { n }
+    print(a +% 250)
+    let b = match n { 300 => byte, _ => n }
+    print(b +% 250)
+    mut i = 0
+    let c = loop {
+        i += 1
+        if i == 3 { break byte }
+        if i > 5 { break n }
+    }
+    print(c +% 250)
+}

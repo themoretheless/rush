@@ -1,0 +1,98 @@
+; eight integers and eight floating point numbers come back at once, not all of them are used
+; out: 7
+; out: 4059600000000000
+; out: -5
+; out: c059000000000000
+; out: 405a600000000000
+; out: 607
+; out: 7
+; out: 7
+; out: 807
+; out: 3
+; out: c059000000000000
+; out: 1207
+; out: 405c600000000000
+; out: 1407
+; out: 15
+; out: 7
+; expect: 609
+func @f(i64, f64) -> (i64, f64, i32, f32, i64, f64, i64, v, i64, f64, i32, f32, i64, f64, i64, v) noinline {
+b0:
+  %0 = param.i64 0
+  %1 = param.f64 1
+  %2 = add.i64 %0, 0
+  %3 = const.f64 0x3ff8000000000000
+  %4 = fadd.f64 %3, %1
+  %5 = trunc.i32 %0
+  %6 = const.i32 2
+  %7 = sub.i32 %6, %5
+  %8 = fcut.f32 %1
+  %9 = fneg.f32 %8
+  %10 = add.i64 %0, 400
+  %11 = const.f64 0x4016000000000000
+  %12 = fadd.f64 %11, %1
+  %13 = add.i64 %0, 600
+  %14 = vsplat.v.2d %0
+  %15 = vins.v.2d %14, 7, 0
+  %16 = add.i64 %0, 800
+  %17 = const.f64 0x4023000000000000
+  %18 = fadd.f64 %17, %1
+  %19 = trunc.i32 %0
+  %20 = const.i32 10
+  %21 = sub.i32 %20, %19
+  %22 = fcut.f32 %1
+  %23 = fneg.f32 %22
+  %24 = add.i64 %0, 1200
+  %25 = const.f64 0x402b000000000000
+  %26 = fadd.f64 %25, %1
+  %27 = add.i64 %0, 1400
+  %28 = vsplat.v.2d %0
+  %29 = vins.v.2d %28, 15, 0
+  ret %2, %4, %7, %9, %10, %12, %13, %15, %16, %18, %21, %23, %24, %26, %27, %29
+}
+func @main() -> (i64) {
+b0:
+  %99 = const.f64 0x4059000000000000
+  %100 = call.i64 @f(7, %99)
+  %101 = proj.f64 %100, 1
+  %102 = proj.i32 %100, 2
+  %103 = proj.f32 %100, 3
+  %105 = proj.f64 %100, 5
+  %106 = proj.i64 %100, 6
+  %107 = proj.v %100, 7
+  %108 = proj.i64 %100, 8
+  %110 = proj.i32 %100, 10
+  %111 = proj.f32 %100, 11
+  %112 = proj.i64 %100, 12
+  %113 = proj.f64 %100, 13
+  %114 = proj.i64 %100, 14
+  %115 = proj.v %100, 15
+  callx @rt_test_print(%100)
+  callx @rt_test_print_f64(%101)
+  %202 = sext.i64 %102
+  callx @rt_test_print(%202)
+  %203 = fext.f64 %103
+  callx @rt_test_print_f64(%203)
+  callx @rt_test_print_f64(%105)
+  callx @rt_test_print(%106)
+  %207 = vext.i64.2d %107, 0
+  %307 = vext.i64.2d %107, 1
+  callx @rt_test_print(%207)
+  callx @rt_test_print(%307)
+  callx @rt_test_print(%108)
+  %210 = sext.i64 %110
+  callx @rt_test_print(%210)
+  %211 = fext.f64 %111
+  callx @rt_test_print_f64(%211)
+  callx @rt_test_print(%112)
+  callx @rt_test_print_f64(%113)
+  callx @rt_test_print(%114)
+  %215 = vext.i64.2d %115, 0
+  %315 = vext.i64.2d %115, 1
+  callx @rt_test_print(%215)
+  callx @rt_test_print(%315)
+  call @f(1, %99)
+  %400 = call.i64 @f(2, %99)
+  %401 = add.i64 %400, %106
+  ret %401
+}

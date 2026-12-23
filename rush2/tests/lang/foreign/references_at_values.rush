@@ -1,0 +1,17 @@
+//! spec: 1.4 &x, &mut x, *x -> x, mut x, x
+//! expect:
+//! | 6
+//! | 11
+//! fixed: 13:     print(sum(xs))
+//! fixed: 14:     twice(mut n)
+//! fixed: 15:     let y = n + 1
+fn sum(xs: [int]) -> int { xs.sum() }
+fn twice(mut n: int) { n *= 2 }
+fn main() {
+    let xs = [1, 2, 3]
+    mut n = 5
+    print(sum(&xs))
+    twice(&mut n)
+    let y = *n + 1
+    print(y)
+}

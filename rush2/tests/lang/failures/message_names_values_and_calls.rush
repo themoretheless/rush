@@ -1,0 +1,13 @@
+//! spec: 4.1 the message names the place, the values involved and the calls that led there
+//! expect:
+//! trap: index at 7: 12
+//! stderr: pick
+//! stderr: report
+fn pick(xs: [int], at: int) -> int {
+    xs[at]
+}
+fn report(xs: [int], at: int) -> int { pick(xs, at) + 1 }
+fn main() {
+    let k = int.parse("12") ?? 0
+    print(report([1, 2, 3], k))
+}

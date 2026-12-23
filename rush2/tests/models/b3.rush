@@ -1,0 +1,109 @@
+struct CalcError { pos: int, message: str }
+
+struct Parser {
+    text: str,
+    vars: Map<str, f64>,
+    pos: int = 0,
+}
+
+impl Parser {
+    fn peek(mut self) -> u8? {
+        while self.pos < self.text.len() && self.text.byte(self.pos) == u8(' ') {
+            self.pos += 1
+        }
+        if self.pos < self.text.len() { Some(self.text.byte(self.pos)) } else { None }
+    }
+
+    fn eat(mut self, c: char) -> bool {
+        if self.peek() != Some(u8(c)) { return false }
+        self.pos += 1
+        true
+    }
+
+    fn fail(self, message: str) -> CalcError {
+        CalcError(pos: self.pos, message: message)
+    }
+
+    fn expr(mut self) -> f64 ! CalcError {
+        mut value = self.term()?
+        loop {
+            if self.eat('+') { value += self.term()? }
+            else if self.eat('-') { value -= self.term()? }
+            else { break }
+        }
+        value
+    }
+
+    fn term(mut self) -> f64 ! CalcError {
+        mut value = self.factor()?
+        loop {
+            if self.eat('*') {
+                value *= self.factor()?
+            } else if self.eat('/') {
+                let at = self.pos - 1
+                let divisor = self.factor()?
+                if divisor == 0.0 { return Err(CalcError(pos: at, message: "division by zero")) }
+                value /= divisor
+            } else {
+                break
+            }
+        }
+        value
+    }
+
+    fn factor(mut self) -> f64 ! CalcError {
+        if self.eat('-') { return Ok(-self.factor()?) }
+        if self.eat('(') {
+            let value = self.expr()?
+            if !self.eat(')') { return Err(self.fail("expected ')'")) }
+            return Ok(value)
+        }
+        let Some(first) = self.peek() else { return Err(self.fail("unexpected end")) }
+        let start = self.pos
+        if is_digit(first) {
+            while self.pos < self.text.len() && (is_digit(self.text.byte(self.pos)) || self.text.byte(self.pos) == u8('.')) {
+                self.pos += 1
+            }
+            match f64.parse(self.text[start..self.pos]) {
+                Ok(n) => Ok(n),
+                Err(_) => Err(CalcError(pos: start, message: "bad number")),
+            }
+        } else if is_letter(first) {
+            while self.pos < self.text.len() && (is_letter(self.text.byte(self.pos)) || is_digit(self.text.byte(self.pos))) {
+                self.pos += 1
+            }
+            let name = self.text[start..self.pos]
+            match self.vars.get(name) {
+                Some(v) => Ok(v),
+                None => Err(CalcError(pos: start, message: f"unknown variable {name}")),
+            }
+        } else {
+            Err(self.fail("expected a value"))
+        }
+    }
+}
+
+fn is_digit(b: u8) -> bool { b >= u8('0') && b <= u8('9') }
+
+fn is_letter(b: u8) -> bool {
+    (b >= u8('a') && b <= u8('z')) || (b >= u8('A') && b <= u8('Z')) || b == u8('_')
+}
+
+fn evaluate(text: str, vars: Map<str, f64>) -> f64 ! CalcError {
+    mut parser = Parser(text: text, vars: vars)
+    let value = parser.expr()?
+    if parser.peek() != None { return Err(parser.fail("unexpected input")) }
+    value
+}
+
+fn main() {
+    mut vars = Map<str, f64>()
+    vars["x"] = 4.0
+    vars["rate"] = 0.5
+    for input in ["1 + 2 * 3", "-(x - 10) / rate", "2 * (3 + y)", "1 / (x - 4)", "(1 + 2", "3 4"] {
+        match evaluate(input, vars) {
+            Ok(v) => print(f"{input} = {v}"),
+            Err(e) => print(f"{input}: {e.message} at {e.pos}"),
+        }
+    }
+}

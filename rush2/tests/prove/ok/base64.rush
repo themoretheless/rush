@@ -1,0 +1,53 @@
+//! Bytes as letters: base64 and hexadecimal digits
+
+const LETTERS = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/"
+const DIGITS = b"0123456789abcdef"
+
+fn encode(src: [u8]) -> List<u8> {
+    mut out = List.with_capacity((src.len() + 2) / 3 * 4)
+    mut i = 0
+    while i + 3 <= src.len() {
+        let v = u32(src[i]) << 16 | u32(src[i + 1]) << 8 | u32(src[i + 2])
+        out.push(LETTERS[int(v >> 18)])
+        out.push(LETTERS[int(v >> 12 & 63)])
+        out.push(LETTERS[int(v >> 6 & 63)])
+        out.push(LETTERS[int(v & 63)])
+        i += 3
+    }
+    if i + 1 == src.len() {
+        let v = u32(src[i]) << 16
+        out.push(LETTERS[int(v >> 18)])
+        out.push(LETTERS[int(v >> 12 & 63)])
+    } else if i + 2 == src.len() {
+        let v = u32(src[i]) << 16 | u32(src[i + 1]) << 8
+        out.push(LETTERS[int(v >> 18)])
+        out.push(LETTERS[int(v >> 12 & 63)])
+        out.push(LETTERS[int(v >> 6 & 63)])
+    }
+    out
+}
+
+fn encode_into(src: [u8], mut out: [u8])
+    requires out.len() == src.len() / 3 * 4 && src.len() % 3 == 0
+{
+    mut i = 0
+    mut o = 0
+    while i < src.len() {
+        let v = u32(src[i]) << 16 | u32(src[i + 1]) << 8 | u32(src[i + 2])
+        out[o] = LETTERS[int(v >> 18)]
+        out[o + 1] = LETTERS[int(v >> 12 & 63)]
+        out[o + 2] = LETTERS[int(v >> 6 & 63)]
+        out[o + 3] = LETTERS[int(v & 63)]
+        i += 3
+        o += 4
+    }
+}
+
+fn hex(src: [u8], mut out: [u8])
+    requires out.len() == 2 * src.len()
+{
+    for (i, b) in src.enumerate() {
+        out[2 * i] = DIGITS[int(b >> 4)]
+        out[2 * i + 1] = DIGITS[int(b & 15)]
+    }
+}

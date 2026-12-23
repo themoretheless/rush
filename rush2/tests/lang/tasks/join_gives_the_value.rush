@@ -1,0 +1,9 @@
+//! spec: 5.3 spawn starts a task, join takes its value
+//! expect:
+//! | 24
+fn square(x: int) -> int { x * x }
+fn main() {
+    let a = spawn square(7)
+    let b = spawn square(5)
+    print(a.join() - b.join())
+}

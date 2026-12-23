@@ -1,0 +1,24 @@
+// `mut c` in the head of a loop for every container, and what belongs to it
+fn main() {
+    mut d = Deque.from([1, 2, 3])
+    d.push_front(0)
+    d.pop_back()
+    for x in mut d { x += 10 }
+    for x in mut d.rev().take(1) { x = 0 }
+    print(d)
+    mut m = SortedMap<int, int>()
+    for i in 0..1000 { m.insert(i * 7 % 1000, i) }
+    for (k, v) in mut m { v = k * 2 }
+    assert m.all(|e| e.1 == 2 * e.0)
+    print(m.len(), end: "\n")
+    mut p = Pool<int>()
+    let hs = (0..5).map(|i| p.insert(i)).collect()
+    p.remove(hs[1])
+    for (h, v) in mut p { v = h.index() * 100 }
+    print(p)
+    p.clear()
+    print(p.is_empty() && !p.contains(hs[0]))
+    print(p.insert(9).index())
+    print((1..4).map(|x| x * x).sorted_by(|a, b| a > b), end: "\n")
+    print((1..4).first())
+}

@@ -1,0 +1,16 @@
+//! spec: 1.4 P => for … -> P => { for … }
+//! expect:
+//! | 0
+//! | 1
+//! | none
+//! fixed: 9:                 Some(n) => { for i in 0..n { print(i) } }
+fn show(x: int?) {
+    match x {
+        Some(n) => for i in 0..n { print(i) }
+        None => print("none")
+    }
+}
+fn main() {
+    show(Some(2))
+    show(None)
+}

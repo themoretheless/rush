@@ -1,0 +1,15 @@
+//! spec: 2.5 the elements of a chain with a name are stored where it is declared when one of its closures changes a variable
+//! expect:
+//! | 38
+//! | Some(21)
+//! | 3
+fn main() {
+    mut n = 0
+    let c = [5, 6, 7].map(|x| {
+        n += 1
+        x * n
+    })
+    print(c.sum())
+    print(c.max())
+    print(n)
+}

@@ -1,0 +1,17 @@
+//! spec: 1.4 throw e, raise e -> return Err(e)
+//! expect:
+//! | true
+//! | true
+//! | 5
+//! fixed: 9:     if n < 0 { return Err("negative") }
+//! fixed: 10:     if n > 9 { return Err("large") }
+fn check(n: int) -> int ! Error {
+    if n < 0 { throw "negative" }
+    if n > 9 { raise "large" }
+    n
+}
+fn main() {
+    print(check(-1).is_err())
+    print(check(10).is_err())
+    print(check(5) ?? 0)
+}

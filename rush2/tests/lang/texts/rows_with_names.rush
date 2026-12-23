@@ -1,0 +1,9 @@
+//! spec: 9.3 the names of the first row are the fields; quotes hold the separator
+//! expect:
+//! | [Row(name: "a,b", size: 3), Row(name: "c", size: 4)]
+//! | [["x", "y;z"]]
+struct Row { name: str, size: int }
+fn main() ! Error {
+    print(csv.parse<Row>("size,name\n3,\"a,b\"\n4,c\n")?)
+    print(csv.rows("x;\"y;z\"\n", sep: ';')?)
+}

@@ -1,0 +1,66 @@
+// The phone stand of tests/models/d13.rush from solid to STL: one closed body with a slot and two screw holes, not wider than its parts
+struct Stand {
+    width: f64 = 80.0,
+    depth: f64 = 100.0,
+    plate: f64 = 6.0,
+    back_height: f64 = 90.0,
+    tilt_deg: f64 = 20.0,
+    corner: f64 = 8.0,
+    cable: f64 = 14.0,
+    screw: f64 = 4.5,
+}
+
+fn base_plate(d: Stand) -> Sdf {
+    let r = d.corner
+    mut p = sdf.box(Vec3(d.width - 2.0 * r, d.plate, d.depth) * geom.MM)
+        .union(sdf.box(Vec3(d.width, d.plate, d.depth - 2.0 * r) * geom.MM))
+    for sx in [-1.0, 1.0] {
+        for sz in [-1.0, 1.0] {
+            let at = Vec3(sx * (d.width / 2.0 - r), 0.0, sz * (d.depth / 2.0 - r))
+            p = p.union(sdf.cylinder(r * geom.MM, d.plate * geom.MM).translate(at * geom.MM))
+        }
+    }
+    p.translate(Vec3(0.0, d.plate / 2.0, 0.0) * geom.MM)
+}
+
+fn phone_stand(d: Stand) -> Sdf
+    requires d.width > 2.0 * d.corner
+    requires d.cable < d.width / 2.0
+{
+    let back = sdf.box(Vec3(d.width, d.back_height, d.plate) * geom.MM)
+        .translate(Vec3(0.0, d.back_height / 2.0, 0.0) * geom.MM)
+        .rotate_x(-d.tilt_deg * PI / 180.0)
+        .translate(Vec3(0.0, d.plate - 1.0, -25.0) * geom.MM)
+    let lip = sdf.box(Vec3(d.width, 12.0, 6.0) * geom.MM)
+        .translate(Vec3(0.0, d.plate + 4.0, -5.0) * geom.MM)
+    let slot = sdf.box(Vec3(d.cable, 40.0, 24.0) * geom.MM)
+        .translate(Vec3(0.0, d.plate, -9.0) * geom.MM)
+
+    mut stand = base_plate(d)
+        .union(back, fillet: 3 * geom.MM)
+        .union(lip, fillet: 1.5 * geom.MM)
+        .subtract(slot)
+
+    for x in [-28.0, 28.0] {
+        let hole = sdf.cylinder(d.screw / 2.0 * geom.MM, 20 * geom.MM)
+            .translate(Vec3(x, d.plate / 2.0, 30.0) * geom.MM)
+        let head = sdf.cylinder(d.screw * geom.MM, 6 * geom.MM)
+            .translate(Vec3(x, d.plate, 30.0) * geom.MM)
+        stand = stand.subtract(hole).subtract(head)
+    }
+    stand
+}
+
+fn main() ! Error {
+    let mesh = phone_stand(Stand()).to_mesh(cell: 0.5 * geom.MM)?
+    let size = mesh.bounds().size()
+    print(f"volume {mesh.volume() * 1000000.0:.1} cm3")
+    print(f"size {size.x / geom.MM:.1} x {size.y / geom.MM:.1} x {size.z / geom.MM:.1} mm")
+
+    print(f"closed {mesh.is_watertight()} parts {mesh.components().len()} euler {mesh.euler_characteristic()} triangles {mesh.triangles.len()}")
+    assert mesh.is_watertight() && mesh.components().len() == 1 && mesh.euler_characteristic() == -4
+    assert (size - Vec3(80, 90.596, 108.572) * geom.MM).length() < 0.03 * geom.MM && (mesh.volume() * 1e6 - 92.3).abs() < 0.1
+    assert mesh.triangles.len() < 10000
+    let back = stl.decode(stl.encode(mesh))?
+    assert back.is_watertight() && back.triangles.len() == mesh.triangles.len()
+}

@@ -1,0 +1,117 @@
+//! Values between given points: straight lines, a smooth cubic curve through all points, and curves by control points.
+
+/// The value at x on the straight lines through the points (xs[i], ys[i]); xs rises. Outside of xs the value of the nearest end.
+/// ```let (xs, ys) = ([0.0, 1.0, 3.0], [0.0, 10.0, 30.0]); interp.linear(xs, ys, 2.0) == 20.0```
+@alias("interp1d", "piecewise_linear")
+pub fn linear<T: Real>(xs: [T], ys: [T], x: T) -> T noalloc
+    requires xs.len() == ys.len() && xs.len() > 0
+{
+    let last = xs.len() - 1
+    if x <= xs[0] { return ys[0] }
+    if x >= xs[last] { return ys[last] }
+    if x.is_nan() { return x }
+    let i = place(xs, x)
+    let t = (x - xs[i]) / (xs[i + 1] - xs[i])
+    ys[i] * (1.0 - t) + ys[i + 1] * t
+}
+
+/// The curve through all points (xs[i], ys[i]) whose pieces are cubic and whose slope and curvature do not jump; at the ends the two
+/// outer pieces are one polynomial, so a cubic function is met exactly. Two points give a line, three a parabola. Err when xs does
+/// not rise, holds a number that is not finite, or has not as many numbers as ys.
+/// ```let (xs, ys) = ([0.0, 1.0, 2.0, 3.0], [0.0, 1.0, 8.0, 27.0]); (interp.cubic(xs, ys).unwrap().at(1.5) - 3.375).abs() < 1e-14```
+@alias("cubic_spline", "spline")
+pub fn cubic<T: Real>(xs: [T], ys: [T]) -> Spline<T> ! Error {
+    let n = xs.len()
+    if n != ys.len() { return Err(f"{n} places have {ys.len()} values") }
+    if n < 2 { return Err("a curve needs two points or more") }
+    for i in 0..n { if !xs[i].is_finite() || i > 0 && !(xs[i] > xs[i - 1]) { return Err(f"the places do not rise at number {i}") } }
+    // The slopes m solve three equations in a row each: low m[i - 1] + mid m[i] + high m[i + 1] = right
+    mut m = [T(0.0); n]
+    mut h = [T(0.0); n]                                  // width and rise of piece i
+    mut r = [T(0.0); n]
+    for i in 0..n - 1 {
+        h[i] = xs[i + 1] - xs[i]
+        r[i] = (ys[i + 1] - ys[i]) / h[i]
+    }
+    if n == 2 { m[0] = r[0]; m[1] = r[0] }
+    if n == 3 {
+        let bend = (r[1] - r[0]) / (h[0] + h[1])
+        m[0] = r[0] - bend * h[0]
+        m[1] = r[0] + bend * h[0]
+        m[2] = r[1] + bend * h[1]
+    }
+    if n > 3 {
+        mut c = [T(0.0); n]                              // `high` after the elimination
+        let (d, e) = (h[0] + h[1], h[n - 2] + h[n - 3])
+        c[0] = d / h[1]
+        m[0] = ((h[0] + 2.0 * d) * h[1] * r[0] + h[0] * h[0] * r[1]) / d / h[1]
+        for i in 1..n - 1 {
+            let mid = 2.0 * (h[i - 1] + h[i]) - h[i] * c[i - 1]
+            c[i] = h[i - 1] / mid
+            let right = 3.0 * (h[i] * r[i - 1] + h[i - 1] * r[i])
+            m[i] = (right - h[i] * m[i - 1]) / mid
+        }
+        let right = (h[n - 2] * h[n - 2] * r[n - 3] + (2.0 * e + h[n - 2]) * h[n - 3] * r[n - 2]) / e
+        m[n - 1] = (right - e * m[n - 2]) / (h[n - 3] - e * c[n - 2])
+        for i in (0..n - 1).rev() { m[i] -= c[i] * m[i + 1] }
+    }
+    Spline(xs: List<T>.from(xs), ys: List<T>.from(ys), slopes: m)
+}
+
+/// A curve that `cubic` made: its points and its slope in each of them. ```let (xs, ys) = ([0.0, 1.0], [0.0, 2.0]); interp.cubic(xs, ys).unwrap().slopes[0] == 2.0```
+@prelude
+pub struct Spline<T> { pub xs: List<T>, pub ys: List<T>, pub slopes: List<T> }
+
+impl<T: Real> Spline<T> {
+    /// The value at x; outside of the points the outer pieces go on. ```let (xs, ys) = ([0.0, 1.0], [0.0, 2.0]); interp.cubic(xs, ys).unwrap().at(0.5) == 1.0```
+    pub fn at(self, x: T) -> T noalloc {
+        let i = place(self.xs, x)
+        let h = self.xs[i + 1] - self.xs[i]
+        hermite(self.ys[i], self.slopes[i] * h, self.ys[i + 1], self.slopes[i + 1] * h, (x - self.xs[i]) / h)
+    }
+
+    /// The slope at x. ```let (xs, ys) = ([0.0, 1.0], [0.0, 2.0]); interp.cubic(xs, ys).unwrap().slope(0.5) == 2.0```
+    @alias("derivative")
+    pub fn slope(self, x: T) -> T noalloc {
+        let i = place(self.xs, x)
+        let h = self.xs[i + 1] - self.xs[i]
+        let t = (x - self.xs[i]) / h
+        let rise = (self.ys[i + 1] - self.ys[i]) / h
+        let (a, b) = (self.slopes[i], self.slopes[i + 1])
+        // a + t (2 (3 rise - 2 a - b) + 3 t (a + b - 2 rise))
+        let first = 2.0 * (3.0 * rise - 2.0 * a - b)
+        let second = 3.0 * (a + b - 2.0 * rise)
+        a + t * (first + t * second)
+    }
+}
+
+/// The cubic curve from a to b, t from 0 to 1, that leaves a with the slope da and reaches b with the slope db.
+/// ```interp.hermite(1.0, 0.0, 3.0, 0.0, 0.5) == 2.0```
+pub fn hermite<T: Real>(a: T, da: T, b: T, db: T, t: T) -> T noalloc {
+    let d = b - a
+    let first = 3.0 * d - 2.0 * da - db
+    let second = da + db - 2.0 * d
+    a + t * (da + t * (first + t * second))
+}
+
+/// The point t, from 0 to 1, of the Bezier curve with these control points: it begins in the first and ends in the last one.
+/// One number for each point; for points of a plane call it for x and for y. ```let ps = [0.0, 1.0, 1.0, 0.0]; interp.bezier(ps, 0.5) == 0.75```
+@alias("de_casteljau")
+pub fn bezier<T: Real>(points: [T], t: T) -> T
+    requires points.len() > 0
+{
+    mut p = List<T>.from(points)
+    for left in (1..p.len()).rev() { for i in 0..left { p[i] = p[i] * (1.0 - t) + p[i + 1] * t } }
+    p[0]
+}
+
+/// The i with xs[i] <= x < xs[i + 1], and the first or last piece outside of xs or for NaN
+fn place<T: Real>(xs: [T], x: T) -> int noalloc {
+    mut low = 0
+    mut high = xs.len() - 1
+    while high - low > 1 {
+        let mid = (low + high) / 2
+        if xs[mid] <= x { low = mid } else { high = mid }
+    }
+    low
+}

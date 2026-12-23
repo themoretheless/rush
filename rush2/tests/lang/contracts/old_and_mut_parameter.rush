@@ -1,0 +1,28 @@
+//! spec: 4.2 in ensures a mut parameter has its value at the return, old(e) is the value of e at the entry
+//! expect:
+//! | 5
+//! | [1, 2, 3]
+//! | -3
+fn drop_last(mut xs: List<int>, n: int) -> int
+    requires 0 <= n && n <= xs.len()
+    ensures xs.len() == old(xs.len()) - n
+    ensures result == old(xs.len())
+{
+    let before = xs.len()
+    for _ in 0..n { xs.pop() }
+    before
+}
+fn add(mut total: int, x: int)
+    ensures total == old(total) + x
+{
+    total += x
+}
+fn main() {
+    mut xs = [1, 2, 3, 4, 5]
+    print(drop_last(mut xs, 2))
+    print(xs)
+    mut t = 10
+    add(mut t, 7)
+    add(mut t, -20)
+    print(t)
+}

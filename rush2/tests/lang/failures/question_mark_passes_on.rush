@@ -1,0 +1,21 @@
+//! spec: 4.1 ? passes an error on to the caller of the function
+//! expect:
+//! | Ok(4)
+//! | true
+//! | true
+//! | division by zero
+fn ratio(a: str, b: str) -> int ! Error {
+    let x = int.parse(a)?
+    let y = int.parse(b)?
+    if y == 0 { return Err("division by zero") }
+    x / y
+}
+fn main() {
+    print(ratio("20", "5"))
+    print(ratio("x", "5").is_err())
+    print(ratio("20", "").is_err())
+    match ratio("7", "0") {
+        Ok(q) => print(q)
+        Err(e) => print(e.text)
+    }
+}

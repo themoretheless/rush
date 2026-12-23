@@ -1,0 +1,9 @@
+; needs: strict
+; misuse: which were never written
+func @main() -> (i64) {
+b0:
+  %1 = slot.i64 48 align 16
+  store.i64 0, %1[0]
+  callx @rt_region_free(%1)
+  ret 0
+}

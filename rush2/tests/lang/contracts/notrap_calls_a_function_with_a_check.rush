@@ -1,0 +1,9 @@
+//! spec: 4.2 notrap holds in everything that is called
+//! error: E06 at 7:5
+fn sum(a: int, b: int) -> int { a + b }
+fn twice(a: int) -> int
+    notrap
+{
+    sum(a, a)
+}
+fn main() { print(twice(2)) }

@@ -1,0 +1,7 @@
+ 
+//! The caller reads xs[s.at] without a test because the invariant is tested here
+struct Place { at: int, len: int
+    invariant 0 <= at < len
+    fn step(mut self) { self.at += 1 }    //~ kept invariant
+}
+fn read(xs: [int], p: Place) -> int { if p.len > xs.len() { return 0 } ; xs[p.at] }

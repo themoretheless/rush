@@ -1,0 +1,17 @@
+//! spec: 2.2 a [T] where a List<T> is wanted makes a new value
+//! expect:
+//! | [1, 2, 3]
+//! | [1, 2]
+//! | [1, 2, 4]
+struct Bag { items: List<int> }
+fn fill(xs: [int]) -> Bag { Bag(items: xs) }
+fn main() {
+    let xs = [1, 2]
+    mut bag = fill(xs)
+    bag.items.push(3)
+    print(bag.items)
+    print(xs)
+    bag.items = xs
+    bag.items.push(4)
+    print(bag.items)
+}

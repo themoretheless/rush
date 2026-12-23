@@ -1,0 +1,565 @@
+; i64: products inside sums, products that wrap in front of a division
+; f0: add.i64(c, mul.i64(a, b))
+; out: -2465395958572223651
+; out: -1
+; out: -9223372036854775805
+; out: 0
+; out: -46
+; out: 122406567985
+; out: -9223372036854775744
+; f2: sub.i64(c, mul.i64(a, b))
+; out: 2465395958572223805
+; out: 1
+; out: -9223372036854775805
+; out: 0
+; out: 44
+; out: -118111600689
+; out: -9223372036854775744
+; f3: sub.i64(mul.i64(a, b), c)
+; out: -2465395958572223805
+; out: -1
+; out: 9223372036854775805
+; out: 0
+; out: -44
+; out: 118111600689
+; out: 9223372036854775744
+; f4: neg.i64(mul.i64(a, b))
+; out: 2465395958572223728
+; out: -9223372036854775807
+; out: -9223372036854775808
+; out: 0
+; out: 45
+; out: -120259084337
+; out: -9223372036854775808
+; f6: mul.i64(neg.i64(a), b)
+; out: 2465395958572223728
+; out: -9223372036854775807
+; out: -9223372036854775808
+; out: 0
+; out: 45
+; out: -120259084337
+; out: -9223372036854775808
+; f7: add.i64(mul.i64(a, b), mul.i64(b, c))
+; out: 1387923914602660387
+; out: -1
+; out: 9223372036854775805
+; out: 0
+; out: -50
+; out: 135291469873
+; out: -9223372036854775808
+; f8: add.i64(mul.i64(a, 12), b)
+; out: -3853319873174884321
+; out: -11
+; out: -1
+; out: 0
+; out: -103
+; out: 111669149787
+; out: -9223372036854775772
+; f9: mul.i64(add.i64(a, 1), b)
+; out: -3613193367603040273
+; out: -9223372036854775808
+; out: 9223372036854775807
+; out: 0
+; out: -40
+; out: 128849018936
+; out: 0
+; f10: sub.i64(mul.i64(a, b), a)
+; out: -3777164426036014048
+; out: 0
+; out: 0
+; out: 0
+; out: -36
+; out: 111669149738
+; out: 9223372036854775805
+; f11: mul.i64(mul.i64(a, 6), 7)
+; out: -245956587649461408
+; out: -42
+; out: 0
+; out: 0
+; out: -378
+; out: 360777253158
+; out: 126
+; f13: mul.i64(shl.i64(a, 3), 5)
+; out: -2869493522577042048
+; out: -40
+; out: 0
+; out: 0
+; out: -360
+; out: 343597383960
+; out: 120
+; f14: sdiv.i64(mul.i64(a, 8), 8)
+; out: -994074541749903632
+; out: -1
+; out: 0
+; out: 0
+; out: -9
+; out: 8589934599
+; out: 3
+; f15: udiv.i64(mul.i64(a, 4), 4)
+; out: 1311768467463790320
+; out: 4611686018427387903
+; out: 0
+; out: 0
+; out: 4611686018427387895
+; out: 8589934599
+; out: 3
+; f16: sdiv.i64(shl.i64(a, 3), 8)
+; out: -994074541749903632
+; out: -1
+; out: 0
+; out: 0
+; out: -9
+; out: 8589934599
+; out: 3
+; f17: sdiv.i64(mul.i64(a, b), b)
+; out: 2
+; out: 9223372036854775807
+; out: -9223372036854775808
+; out: 0
+; out: -9
+; out: 13
+; out: 1
+; f18: mul.i64(sdiv.i64(a, b), b)
+; out: 1147797409030816545
+; out: 9223372036854775807
+; out: -9223372036854775808
+; out: 0
+; out: -5
+; out: 8589934599
+; out: 0
+; f19: mul.i64(sdiv.i64(a, 8), 8)
+; out: 1311768467463790320
+; out: 9223372036854775800
+; out: -9223372036854775808
+; out: 0
+; out: -8
+; out: 8589934592
+; out: 0
+; f20: sub.i64(a, mul.i64(sdiv.i64(a, b), b))
+; out: 163971058432973775
+; out: 0
+; out: 0
+; out: 0
+; out: -4
+; out: 0
+; out: 3
+; f21: srem.i64(a, b)
+; out: 163971058432973775
+; out: 0
+; out: 0
+; out: 0
+; out: -4
+; out: 0
+; out: 3
+; f22: add.i64(sdiv.i64(a, b), srem.i64(a, b))
+; out: 163971058432973774
+; out: 9223372036854775807
+; out: -9223372036854775808
+; out: 0
+; out: -5
+; out: 1
+; out: 3
+; f23: sdiv.i64(sdiv.i64(a, 3), 5)
+; out: 87451231164252688
+; out: 614891469123651720
+; out: -614891469123651720
+; out: 0
+; out: 0
+; out: 572662306
+; out: 0
+; f24: udiv.i64(udiv.i64(a, 3), 5)
+; out: 87451231164252688
+; out: 614891469123651720
+; out: 614891469123651720
+; out: 0
+; out: 1229782938247303440
+; out: 572662306
+; out: 0
+; f25: srem.i64(srem.i64(a, 12), 4)
+; out: 0
+; out: 3
+; out: 0
+; out: 0
+; out: -1
+; out: 3
+; out: 3
+; f26: sdiv.i64(neg.i64(a), 3)
+; out: -437256155821263440
+; out: -3074457345618258602
+; out: -3074457345618258602
+; out: 0
+; out: 3
+; out: -2863311533
+; out: -1
+; f27: sdiv.i64(a, neg.i64(b))
+; out: 1
+; out: -9223372036854775807
+; out: -9223372036854775808
+; out: 0
+; out: 1
+; out: -1
+; out: 0
+; f28: srem.i64(a, neg.i64(b))
+; out: 163971058432973775
+; out: 0
+; out: 0
+; out: 0
+; out: -4
+; out: 0
+; out: 3
+; expect: 182
+data @t0 align 16 x"f0debc9a78563412dfbc9a78563412f04d00000000000000ffffffffffffff7f010000000000000000000000000000800000000000000080ffffffffffffffff0300000000000000000000000000000000000000000000000000000000000000f7ffffffffffffff0500000000000000ffffffffffffffff070000000200000007000000020000000000008000000000030000000000000000000000000000804000000000000000"
+data @t1 align 16 x"f0debc9a78563412dfbc9a78563412f0ffffffffffffff7f01000000000000000000000000000080ffffffffffffffff00000000000000000000000000000000f7ffffffffffffff05000000000000000700000002000000070000000200000003000000000000000000000000000080"
+data @t2 align 16 x"f0debc9a78563412ffffffffffffff7f00000000000000800000000000000000f7ffffffffffffff07000000020000000300000000000000"
+func @f0(i64, i64, i64) -> (i64) noinline {
+b0:
+  %0 = param.i64 0
+  %1 = param.i64 1
+  %2 = param.i64 2
+  %10 = mul.i64 %0, %1
+  %9 = add.i64 %2, %10
+  ret %9
+}
+func @each_i64_i64_i64_to_i64(i64, i64, i64) -> () noinline {
+b0:
+  %0 = param.i64 0
+  %1 = param.i64 1
+  %2 = param.i64 2
+  jmp b1
+b1:
+  %3 = phi.i64 [b0 0] [b1 %5]
+  %4 = phi.i64 [b0 %1] [b1 %6]
+  %7 = phi.i64 [b0 0] [b1 %8]
+  %20 = load.i64 %4[0] ro
+  %21 = load.i64 %4[8] ro
+  %22 = load.i64 %4[16] ro
+  %9 = callp.i64(%0, %20, %21, %22)
+  callx @rt_test_print(%9)
+  %8 = add.i64 %7, 1
+  %5 = add.i64 %3, 1
+  %6 = add.i64 %4, 24
+  %12 = icmp.lt.i64 %5, %2
+  br %12, b1, b2
+b2:
+  ret
+}
+func @f2(i64, i64, i64) -> (i64) noinline {
+b0:
+  %0 = param.i64 0
+  %1 = param.i64 1
+  %2 = param.i64 2
+  %10 = mul.i64 %0, %1
+  %9 = sub.i64 %2, %10
+  ret %9
+}
+func @f3(i64, i64, i64) -> (i64) noinline {
+b0:
+  %0 = param.i64 0
+  %1 = param.i64 1
+  %2 = param.i64 2
+  %10 = mul.i64 %0, %1
+  %9 = sub.i64 %10, %2
+  ret %9
+}
+func @f4(i64, i64) -> (i64) noinline {
+b0:
+  %0 = param.i64 0
+  %1 = param.i64 1
+  %10 = mul.i64 %0, %1
+  %9 = neg.i64 %10
+  ret %9
+}
+func @each_i64_i64_to_i64(i64, i64, i64) -> () noinline {
+b0:
+  %0 = param.i64 0
+  %1 = param.i64 1
+  %2 = param.i64 2
+  jmp b1
+b1:
+  %3 = phi.i64 [b0 0] [b1 %5]
+  %4 = phi.i64 [b0 %1] [b1 %6]
+  %7 = phi.i64 [b0 0] [b1 %8]
+  %20 = load.i64 %4[0] ro
+  %21 = load.i64 %4[8] ro
+  %9 = callp.i64(%0, %20, %21)
+  callx @rt_test_print(%9)
+  %8 = add.i64 %7, 1
+  %5 = add.i64 %3, 1
+  %6 = add.i64 %4, 16
+  %12 = icmp.lt.i64 %5, %2
+  br %12, b1, b2
+b2:
+  ret
+}
+func @f6(i64, i64) -> (i64) noinline {
+b0:
+  %0 = param.i64 0
+  %1 = param.i64 1
+  %10 = neg.i64 %0
+  %9 = mul.i64 %10, %1
+  ret %9
+}
+func @f7(i64, i64, i64) -> (i64) noinline {
+b0:
+  %0 = param.i64 0
+  %1 = param.i64 1
+  %2 = param.i64 2
+  %10 = mul.i64 %0, %1
+  %11 = mul.i64 %1, %2
+  %9 = add.i64 %10, %11
+  ret %9
+}
+func @f8(i64, i64) -> (i64) noinline {
+b0:
+  %0 = param.i64 0
+  %1 = param.i64 1
+  %10 = mul.i64 %0, 12
+  %9 = add.i64 %10, %1
+  ret %9
+}
+func @f9(i64, i64) -> (i64) noinline {
+b0:
+  %0 = param.i64 0
+  %1 = param.i64 1
+  %10 = add.i64 %0, 1
+  %9 = mul.i64 %10, %1
+  ret %9
+}
+func @f10(i64, i64) -> (i64) noinline {
+b0:
+  %0 = param.i64 0
+  %1 = param.i64 1
+  %10 = mul.i64 %0, %1
+  %9 = sub.i64 %10, %0
+  ret %9
+}
+func @f11(i64) -> (i64) noinline {
+b0:
+  %0 = param.i64 0
+  %10 = mul.i64 %0, 6
+  %9 = mul.i64 %10, 7
+  ret %9
+}
+func @each_i64_to_i64(i64, i64, i64) -> () noinline {
+b0:
+  %0 = param.i64 0
+  %1 = param.i64 1
+  %2 = param.i64 2
+  jmp b1
+b1:
+  %3 = phi.i64 [b0 0] [b1 %5]
+  %4 = phi.i64 [b0 %1] [b1 %6]
+  %7 = phi.i64 [b0 0] [b1 %8]
+  %20 = load.i64 %4[0] ro
+  %9 = callp.i64(%0, %20)
+  callx @rt_test_print(%9)
+  %8 = add.i64 %7, 1
+  %5 = add.i64 %3, 1
+  %6 = add.i64 %4, 8
+  %12 = icmp.lt.i64 %5, %2
+  br %12, b1, b2
+b2:
+  ret
+}
+func @f13(i64) -> (i64) noinline {
+b0:
+  %0 = param.i64 0
+  %10 = shl.i64 %0, 3
+  %9 = mul.i64 %10, 5
+  ret %9
+}
+func @f14(i64) -> (i64) noinline {
+b0:
+  %0 = param.i64 0
+  %10 = mul.i64 %0, 8
+  %9 = sdiv.i64 %10, 8
+  ret %9
+}
+func @f15(i64) -> (i64) noinline {
+b0:
+  %0 = param.i64 0
+  %10 = mul.i64 %0, 4
+  %9 = udiv.i64 %10, 4
+  ret %9
+}
+func @f16(i64) -> (i64) noinline {
+b0:
+  %0 = param.i64 0
+  %10 = shl.i64 %0, 3
+  %9 = sdiv.i64 %10, 8
+  ret %9
+}
+func @f17(i64, i64) -> (i64) noinline {
+b0:
+  %0 = param.i64 0
+  %1 = param.i64 1
+  %10 = mul.i64 %0, %1
+  %9 = sdiv.i64 %10, %1
+  ret %9
+}
+func @f18(i64, i64) -> (i64) noinline {
+b0:
+  %0 = param.i64 0
+  %1 = param.i64 1
+  %10 = sdiv.i64 %0, %1
+  %9 = mul.i64 %10, %1
+  ret %9
+}
+func @f19(i64) -> (i64) noinline {
+b0:
+  %0 = param.i64 0
+  %10 = sdiv.i64 %0, 8
+  %9 = mul.i64 %10, 8
+  ret %9
+}
+func @f20(i64, i64) -> (i64) noinline {
+b0:
+  %0 = param.i64 0
+  %1 = param.i64 1
+  %10 = sdiv.i64 %0, %1
+  %11 = mul.i64 %10, %1
+  %9 = sub.i64 %0, %11
+  ret %9
+}
+func @f21(i64, i64) -> (i64) noinline {
+b0:
+  %0 = param.i64 0
+  %1 = param.i64 1
+  %9 = srem.i64 %0, %1
+  ret %9
+}
+func @f22(i64, i64) -> (i64) noinline {
+b0:
+  %0 = param.i64 0
+  %1 = param.i64 1
+  %10 = sdiv.i64 %0, %1
+  %11 = srem.i64 %0, %1
+  %9 = add.i64 %10, %11
+  ret %9
+}
+func @f23(i64) -> (i64) noinline {
+b0:
+  %0 = param.i64 0
+  %10 = sdiv.i64 %0, 3
+  %9 = sdiv.i64 %10, 5
+  ret %9
+}
+func @f24(i64) -> (i64) noinline {
+b0:
+  %0 = param.i64 0
+  %10 = udiv.i64 %0, 3
+  %9 = udiv.i64 %10, 5
+  ret %9
+}
+func @f25(i64) -> (i64) noinline {
+b0:
+  %0 = param.i64 0
+  %10 = srem.i64 %0, 12
+  %9 = srem.i64 %10, 4
+  ret %9
+}
+func @f26(i64) -> (i64) noinline {
+b0:
+  %0 = param.i64 0
+  %10 = neg.i64 %0
+  %9 = sdiv.i64 %10, 3
+  ret %9
+}
+func @f27(i64, i64) -> (i64) noinline {
+b0:
+  %0 = param.i64 0
+  %1 = param.i64 1
+  %10 = neg.i64 %1
+  %9 = sdiv.i64 %0, %10
+  ret %9
+}
+func @f28(i64, i64) -> (i64) noinline {
+b0:
+  %0 = param.i64 0
+  %1 = param.i64 1
+  %10 = neg.i64 %1
+  %9 = srem.i64 %0, %10
+  ret %9
+}
+func @main() -> (i64) {
+b0:
+  %101 = addr.i64 @f0
+  %102 = addr.i64 @t0
+  call @each_i64_i64_i64_to_i64(%101, %102, 7)
+  %103 = addr.i64 @f2
+  %104 = addr.i64 @t0
+  call @each_i64_i64_i64_to_i64(%103, %104, 7)
+  %105 = addr.i64 @f3
+  %106 = addr.i64 @t0
+  call @each_i64_i64_i64_to_i64(%105, %106, 7)
+  %107 = addr.i64 @f4
+  %108 = addr.i64 @t1
+  call @each_i64_i64_to_i64(%107, %108, 7)
+  %109 = addr.i64 @f6
+  %110 = addr.i64 @t1
+  call @each_i64_i64_to_i64(%109, %110, 7)
+  %111 = addr.i64 @f7
+  %112 = addr.i64 @t0
+  call @each_i64_i64_i64_to_i64(%111, %112, 7)
+  %113 = addr.i64 @f8
+  %114 = addr.i64 @t1
+  call @each_i64_i64_to_i64(%113, %114, 7)
+  %115 = addr.i64 @f9
+  %116 = addr.i64 @t1
+  call @each_i64_i64_to_i64(%115, %116, 7)
+  %117 = addr.i64 @f10
+  %118 = addr.i64 @t1
+  call @each_i64_i64_to_i64(%117, %118, 7)
+  %119 = addr.i64 @f11
+  %120 = addr.i64 @t2
+  call @each_i64_to_i64(%119, %120, 7)
+  %121 = addr.i64 @f13
+  %122 = addr.i64 @t2
+  call @each_i64_to_i64(%121, %122, 7)
+  %123 = addr.i64 @f14
+  %124 = addr.i64 @t2
+  call @each_i64_to_i64(%123, %124, 7)
+  %125 = addr.i64 @f15
+  %126 = addr.i64 @t2
+  call @each_i64_to_i64(%125, %126, 7)
+  %127 = addr.i64 @f16
+  %128 = addr.i64 @t2
+  call @each_i64_to_i64(%127, %128, 7)
+  %129 = addr.i64 @f17
+  %130 = addr.i64 @t1
+  call @each_i64_i64_to_i64(%129, %130, 7)
+  %131 = addr.i64 @f18
+  %132 = addr.i64 @t1
+  call @each_i64_i64_to_i64(%131, %132, 7)
+  %133 = addr.i64 @f19
+  %134 = addr.i64 @t2
+  call @each_i64_to_i64(%133, %134, 7)
+  %135 = addr.i64 @f20
+  %136 = addr.i64 @t1
+  call @each_i64_i64_to_i64(%135, %136, 7)
+  %137 = addr.i64 @f21
+  %138 = addr.i64 @t1
+  call @each_i64_i64_to_i64(%137, %138, 7)
+  %139 = addr.i64 @f22
+  %140 = addr.i64 @t1
+  call @each_i64_i64_to_i64(%139, %140, 7)
+  %141 = addr.i64 @f23
+  %142 = addr.i64 @t2
+  call @each_i64_to_i64(%141, %142, 7)
+  %143 = addr.i64 @f24
+  %144 = addr.i64 @t2
+  call @each_i64_to_i64(%143, %144, 7)
+  %145 = addr.i64 @f25
+  %146 = addr.i64 @t2
+  call @each_i64_to_i64(%145, %146, 7)
+  %147 = addr.i64 @f26
+  %148 = addr.i64 @t2
+  call @each_i64_to_i64(%147, %148, 7)
+  %149 = addr.i64 @f27
+  %150 = addr.i64 @t1
+  call @each_i64_i64_to_i64(%149, %150, 7)
+  %151 = addr.i64 @f28
+  %152 = addr.i64 @t1
+  call @each_i64_i64_to_i64(%151, %152, 7)
+  ret 182
+}

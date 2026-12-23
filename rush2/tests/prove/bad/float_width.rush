@@ -1,0 +1,11 @@
+//! The same operation in f64 and in f32 is not the same number
+fn pick(xs: [int; 3], n: int) -> int {
+    if n < 0 || n > 16777217 { return 0 }
+    let a = f64(n)
+    let b = f64(f32(n))
+    if a == b { return xs[0] }
+    assert false    //~ kept assert
+    0
+}
+fn edge(x: f64) -> int { if x >= 9.3e18 { return int(x) } ; 0 }    //~ refuted convert
+fn both(xs: [int; 3], n: int) -> int { if 0 <= n <= 16777217 { return xs[(int(f64(n)) - int(f32(n))) * 5] } ; 0 }    //~ kept index, kept overflow, kept convert

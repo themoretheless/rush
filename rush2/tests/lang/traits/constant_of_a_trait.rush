@@ -1,0 +1,20 @@
+//! spec: 1.2 a trait may hold constants
+//! expect:
+//! | 4
+//! | m
+//! | m
+trait Unit2 {
+    const NAME: str
+    fn get(self) -> int
+}
+struct Meter { v: int }
+impl Unit2 for Meter {
+    const NAME = "m"
+    fn get(self) -> int { self.v }
+}
+fn show<T: Unit2>(x: T) -> str { T.NAME }
+fn main() {
+    print(Meter(3).get() + 1)
+    print(Meter.NAME)
+    print(show(Meter(1)))
+}

@@ -1,0 +1,53 @@
+//! First pieces of the library, for tests of the compiler
+@lang("eq") pub trait Eq { fn eq(self, other: Self) -> bool }
+@lang("ord") pub trait Ord { fn cmp(self, other: Self) -> Ordering }
+@lang("ordering") pub enum Ordering { Less = -1, Equal, Greater }
+@lang("hash") pub trait Hash { fn hash(self, mut h: Hasher) }
+pub struct Hasher { state: u64 }
+@lang("show") pub trait Show { fn show(self, mut w: String) }
+@lang("default") pub trait Default { fn default() -> Self }
+@lang("copy") pub trait Copy { fn copy(self) -> Self }
+@lang("add") pub trait Add<R, O> { fn add(self, other: R) -> O }
+@lang("mul") pub trait Mul<R, O> { fn mul(self, other: R) -> O }
+@lang("from") pub trait From<T> { fn from(x: T) -> Self }
+@lang("option") pub enum Option<T> { Some(value: T), None }
+@lang("result") pub enum Result<T, E> { Ok(value: T), Err(error: E) }
+@lang("list") pub struct List<T> { ptr: Ptr<T>, len: int, cap: int }
+@lang("string") pub struct String { ptr: Ptr<u8>, len: int, cap: int }
+pub struct Map<K, V> { keys: List<K>, values: List<V> }
+@lang("iter") pub trait Iter<T> {
+    fn next(mut self) -> T?
+    fn map<U>(self, f: fn(T) -> U) -> Mapped<Self, T, U> { Mapped(self, f) }
+    fn count(self) -> int { 0 }
+}
+@lang("seq") pub trait Seq<T> {
+    fn len(self) -> int
+    fn at(self, i: int) -> T
+    fn iter(self) -> Cursor<Self, T> { Cursor(self, 0) }
+}
+pub struct Cursor<S, T> { seq: S, at: int }
+impl<S: Seq<T>, T> Iter<T> for Cursor<S, T> { fn next(mut self) -> T? { None } }
+pub struct Mapped<S, T, U> { src: S, f: fn(T) -> U }
+impl<S: Iter<T>, T, U> Iter<U> for Mapped<S, T, U> { fn next(mut self) -> U? { None } }
+impl<T> Seq<T> for [T] {
+    @builtin("len") extern fn len(self) -> int
+    fn at(self, i: int) -> T { self[i] }
+}
+impl<T> List<T> {
+    pub fn new() -> List<T> { List(Ptr.empty<T>(), 0, 0) }
+    @alias("add", "append", "push_back")
+    pub fn push(mut self, x: T) { }
+    pub fn pop(mut self) -> T? { None }
+}
+impl<T> [T] {
+    pub fn first(self) -> T? { None }
+    pub fn contains(self, x: T) -> bool { false }
+}
+impl<T> mut [T] { pub fn sort(self) { } }
+impl str { pub fn trim(self) -> str { self }
+    pub fn chars(self) -> int { 0 } }
+impl String { pub fn push(mut self, c: char) { } }
+impl<T> Option<T> { pub fn is_some(self) -> bool { true } }
+impl int { pub fn abs(self) -> int { self } }
+@lang("resource") trait Resource { }
+impl<T: Resource> T { @builtin("close") pub extern fn close(self) -> int }

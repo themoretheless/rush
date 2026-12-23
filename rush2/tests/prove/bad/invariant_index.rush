@@ -1,0 +1,9 @@
+ 
+//! The author's invariant is false at the end: a test in every round, a fact behind it
+fn f(xs: [int]) -> int {
+    mut i = 0
+    while i < xs.len()
+        invariant i < xs.len()    //~ kept invariant
+    { i += 1 }
+    xs[i]
+}

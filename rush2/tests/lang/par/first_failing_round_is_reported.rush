@@ -1,0 +1,16 @@
+//! spec: 5.2 if rounds fail, the one with the smallest number is reported, behind the text of the rounds before it and its own
+//! expect:
+//! | 0
+//! | 1
+//! | 2
+//! | 3
+//! trap: division at 13
+fn main() {
+    let zs = [1, 2, 5, int.parse("0") ?? 1, 1, 1, 1, int.parse("1") ?? 9]
+    let xs = [1, 2]
+    par for i in 0..8 {
+        print(i)
+        let q = 10 / zs[i]
+        if i == 7 { print(xs[q]) }
+    }
+}

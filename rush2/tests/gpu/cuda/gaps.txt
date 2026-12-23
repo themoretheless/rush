@@ -1,0 +1,52 @@
+# what counts as present on the card, and what does not
+# FAKECUDA world=linux
+open
+kernel fill 16 1
+kernel copy 16 1
+block a 1M
+block b 1M
+set a 0 300 1 0
+go copy 100 1 1 1 a:1:400 b:4:400
+go copy 100 1 1 1 a:1:400:800 b:4:400:800
+# the task may change the gap between the two pieces before it launches again
+set a 100 100 5 0
+log
+go copy 300 1 1 1 a:1:1200 b:4:1200
+log
+wait 1
+sum b 0 100
+sum b 100 100
+sum b 200 100
+# what a launch wrote is what the next one reads, nothing is copied between them
+go fill 300 1 1 1 a:4:1200 2
+go copy 300 1 1 1 a:1:1200 b:4:1200
+go copy 100 1 1 1 b:1:400:400 a:2:400:400
+log
+wait 1
+log
+show a 98 5
+show a 198 4
+show b 98 4
+# overwritten and read by the same launch: it has to be copied
+set a 0 10 7 0
+go copy 10 1 1 1 a:4:40 a:1:40
+wait 1
+show a 0 10
+# memory outside of blocks: pieces that overlap in one launch, and one that overlaps an old piece
+raw c 4096
+set c 0 1000 3 1
+go copy 100 1 1 1 c:1:400:4 c:2:400:204
+wait 1
+show c 0 4
+show c 50 4
+show c 149 4
+go copy 10 1 1 1 c:1:40:40 c:2:40:400
+go copy 10 1 1 1 c:1:400:60 c:2:40:2000
+log
+wait 1
+show c 100 3
+show c 500 3
+drop a
+drop b
+close
+count

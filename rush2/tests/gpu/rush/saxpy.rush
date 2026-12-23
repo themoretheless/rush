@@ -1,0 +1,12 @@
+fn saxpy(a: f32, xs: [f32], mut ys: [f32]) {
+    par(gpu) for i in 0..xs.len() {
+        ys[i] = a * xs[i] + ys[i]
+    }
+}
+
+fn main() {
+    mut ys: [f32; 100] = [1.0; 100]
+    let xs: [f32; 100] = [2.0; 100]
+    saxpy(3.0, xs, mut ys)
+    print(ys[99])
+}

@@ -1,0 +1,8 @@
+; misuse: writing 2 bytes at offset 7 of slot
+func @main() -> (i64) {
+b0:
+  %1 = slot.i64 8 align 8
+  store.i64 5, %1[0]
+  store.i16 1, %1[7]
+  ret 0
+}

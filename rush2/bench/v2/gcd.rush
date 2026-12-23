@@ -1,0 +1,26 @@
+// Euclid's algorithm over pairs of 31-bit numbers: integer division latency.
+// args: seed n
+
+/// Upper 31 bits of a 64-bit linear congruential generator, the same in every implementation.
+struct Rng(u64)
+
+impl Rng {
+    fn next(mut self) -> int {
+        self.0 = self.0 *% 6364136223846793005 +% 1442695040888963407
+        int(self.0 >> 33)
+    }
+}
+
+fn gcd(a: int, b: int) -> int {
+    mut (a, b) = (a, b)
+    while b != 0 { (a, b) = (b, a % b) }
+    a
+}
+
+fn main() ! Error {
+    let args = env.args()
+    let seed = u64.parse(args[0])?
+    let n = int.parse(args[1])?
+    mut rng = Rng(seed)
+    print((0..n).map(|_| gcd(rng.next(), rng.next())).sum())
+}

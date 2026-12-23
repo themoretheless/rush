@@ -1,0 +1,55 @@
+// Dense f32 matrix times vector: both vectors are matrices with one column, sizes are read from the shapes.
+// args: seed n reps
+
+/// Upper 31 bits of a 64-bit linear congruential generator, the same in every implementation.
+struct Rng(u64)
+
+impl Rng {
+    fn next(mut self) -> int {
+        self.0 = self.0 *% 6364136223846793005 +% 1442695040888963407
+        int(self.0 >> 33)
+    }
+}
+
+fn mat_vec(w: Tensor<f32, [_, _]>, x: Tensor<f32, [_, _]>) -> Tensor<f32, [_, _]> {
+    let rows = w.shape[0]
+    let cols = w.shape[1]
+    mut y = Tensor<f32, [_, _]>.zeros([rows, 1])
+    for i in 0..rows {
+        mut sum = 0.0
+        for j in 0..cols {
+            sum += w[i, j] * x[j, 0]
+        }
+        y[i, 0] = sum
+    }
+    y
+}
+
+fn main() ! Error {
+    let args = env.args()
+    let seed = u64.parse(args[0])?
+    let n = int.parse(args[1])?
+    let reps = int.parse(args[2])?
+    mut rng = Rng(seed)
+    mut w = Tensor<f32, [_, _]>.zeros([n, n])
+    for i in 0..n {
+        for j in 0..n {
+            w[i, j] = f32(rng.next() & 7)
+        }
+    }
+    mut x = Tensor<f32, [_, _]>.zeros([n, 1])
+    for i in 0..n {
+        x[i, 0] = f32(rng.next() & 7)
+    }
+    mut h = 0
+    for r in 0..reps {
+        let y = mat_vec(w, x)
+        mut i = 0
+        while i < n {
+            h = h *% 31 +% int(y[i, 0])
+            i += 17
+        }
+        x[r % n, 0] = f32(h & 7)
+    }
+    print(h)
+}

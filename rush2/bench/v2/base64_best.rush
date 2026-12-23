@@ -1,0 +1,61 @@
+// Sixteen symbols from twelve bytes a step: bytes to the lanes of their groups, four shifts and masks, one look-up.
+// args: seed n reps
+
+/// Upper 31 bits of a 64-bit linear congruential generator, the same in every implementation.
+struct Rng(u64)
+
+impl Rng {
+    fn next(mut self) -> int {
+        self.0 = self.0 *% 6364136223846793005 +% 1442695040888963407
+        int(self.0 >> 33)
+    }
+}
+
+const ALPHABET = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/"
+const TABLE = u8x64.from(ALPHABET)
+
+/// Three bytes of every group in the order of a little-endian number, a zero above them.
+const GROUPS = u8x16.from([2, 1, 0, 255, 5, 4, 3, 255, 8, 7, 6, 255, 11, 10, 9, 255])
+
+fn symbol(v: u32) -> u8 { ALPHABET[v & 63] }
+
+fn encode(src: [u8], mut out: List<u8>) {
+    out.resize((src.len() + 2) / 3 * 4, 0)
+    mut i = 0
+    mut o = 0
+    // A step reads sixteen bytes and uses twelve
+    while i + 16 <= src.len() {
+        let bytes = u8x16.load(src, i)
+        let v = u32x4.from_bits(bytes.table_lookup(GROUPS))
+        let index = (v >> 18) | (v >> 4 & 0x3f00) | (v << 10 & 0x3f_0000) | (v << 24 & 0x3f00_0000)
+        TABLE.table_lookup(u8x16.from_bits(index)).store(mut out, o)
+        i += 12
+        o += 16
+    }
+    for g in src[i..].chunks(3) {
+        let v = u32(g[0]) << 16 | u32(g.get(1) ?? 0) << 8 | u32(g.get(2) ?? 0)
+        out[o] = symbol(v >> 18)
+        out[o + 1] = symbol(v >> 12)
+        out[o + 2] = if g.len() > 1 { symbol(v >> 6) } else { '=' }
+        out[o + 3] = if g.len() > 2 { symbol(v) } else { '=' }
+        o += 4
+    }
+}
+
+fn main() ! Error {
+    let args = env.args()
+    let seed = u64.parse(args[0])?
+    let n = int.parse(args[1])?
+    let reps = int.parse(args[2])?
+    mut rng = Rng(seed)
+    mut data = (0..n).map(|_| u8.wrapping(rng.next())).collect()
+    mut out = List<u8>()
+    mut h = 0
+    for r in 0..reps {
+        encode(data, mut out)
+        h = out.step_by(61).fold(h, |h, b| h *% 31 +% b)
+        h = h *% 31 +% (out[^1] * 7 + out[^2])
+        data[r % n] = u8.wrapping(h)
+    }
+    print(h)
+}

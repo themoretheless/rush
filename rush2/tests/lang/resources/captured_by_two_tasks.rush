@@ -1,0 +1,10 @@
+//! spec: 3.4 rule M: a resource belongs to one task: a second one that uses it is E0402
+//! error: E0402 at 7:29?
+fn put(mut f: File, s: str) { f.write(s) }
+fn main() ! Error {
+    mut f = fs.create(path.join(fs.temp_dir()?, "a.txt"))?
+    let a = spawn { mut g = f; g.write("a") }
+    let b = spawn { mut g = f; g.write("b") }
+    a.join()
+    b.join()
+}

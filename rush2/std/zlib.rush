@@ -1,0 +1,37 @@
+//! zlib streams (RFC 1950): deflate with two bytes in front and a sum behind. PNG, PDF, git and many protocols use them
+
+/// Packs `data` as one stream: ```zlib.decompress(zlib.compress(b"to be or not to be"))? == b"to be or not to be"```
+@alias("write", "encode", "deflate") pub fn compress(data: [u8]) -> List<u8> {
+    mut out = List<u8>()
+    deflate.zlib(data, mut out)
+    out
+}
+
+/// What a zlib stream holds. Every damage that its sum shows is an error, and so are bytes behind the end; more than `max` bytes are `TooBig`:
+/// ```zlib.decompress(b"\x78\x9c\x4b\x04\x00\x00\x62\x00\x62")? == b"a"```
+@alias("read", "decode", "inflate") pub fn decompress(data: [u8], max: int = 256 * MIB) -> List<u8> ! Error notrap {
+    attempt { read(data, max)? }
+}
+
+fn read(data: [u8], max: int) -> List<u8> ! Error {
+    mut out = List<u8>()
+    let end = inflate.zlib(data, mut out, max)?
+    if end != data.len() { return Err(Error("zlib: bytes behind the end of the stream", Format)) }
+    out
+}
+
+test "all sizes of blocks" {
+    // Text that repeats, a run, noise that does not get shorter
+    for n in [0, 1, 7, 8, 9, 300, 65019, 65535, 65536, 140000] {
+        mut x: u32 = 1
+        mut data = List<u8>()
+        for i in 0..n {
+            x = x *% 1664525 +% 1013904223
+            data.push(if i < 50000 { b"the quick brown fox "[i % 20] } else if i < 80000 { 7 } else { u8.wrapping(x >> 24) })
+        }
+        let packed = zlib.compress(data)
+        assert packed.len() < data.len() + 32
+        assert zlib.decompress(packed, max: n)? == data
+        if n > 0 { assert zlib.decompress(packed, max: n - 1).err().unwrap().kind == TooBig }
+    }
+}

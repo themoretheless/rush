@@ -1,0 +1,182 @@
+//! CBOR (RFC 8949): JSON in bytes, with whole numbers up to 64 bits, floats and bytes as they are in memory. The rules for types are those of
+//! JSON; `[u8]` is a string of bytes, maps whose keys are no texts are lists of pairs. Undefined is `None`; tags are skipped, the value behind them counts.
+//!
+//! Both directions go through the text of JSON, so NaN and the infinities become `None` when they are written.
+
+/// ```
+/// struct Pose { id: int, at: [f64], raw: List<u8> }
+/// let p = Pose(-500, [1.5, 0.1], [1, 2])
+/// assert cbor.decode<Pose>(cbor.encode(p))? == p && cbor.decode(b"\x82\x01\x61a")?[1].as_str() == Some("a")
+/// assert cbor.decode<Pose>(b"\xa1\x62id\x61x").err().unwrap().text == "id: expected a number, got \"x\""
+/// ```
+@alias("loads", "from_slice") pub fn decode<T = Json>(data: [u8], depth: int = 128) -> T ! Error notrap {
+    // A mistake in here is an error of kind Trap, not the end of the task
+    attempt { read_data<T>(data, depth)? }
+}
+
+fn read_data<T>(data: [u8], depth: int) -> T ! Error {
+    mut r = CborReader(Reader(data))
+    r.value(depth)?
+    if !r.data.remaining().is_empty() { return Err(r.wrong("bytes behind the value")) }
+    match json.parse<T>(r.out, depth: int.MAX) {
+        Ok(x) => Ok(x)
+        Err(e) => Err(Error((e.text.rsplit_once(" (line ") ?? (e.text, "")).0, Format))
+    }
+}
+
+/// ```cbor.encode({"a": [1, -500]}) == b"\xa1\x61a\x82\x01\x39\x01\xf3" && cbor.encode(1.5) == b"\xf9\x3e\x00"```
+@alias("dumps", "to_vec") pub fn encode<T>(x: T) -> List<u8> {
+    mut w = JsonWriter("", raw: true)
+    x.write_json(mut w)
+    mut out: List<u8> = []
+    write_cbor(json.parse(w.out, depth: int.MAX).unwrap(), mut out)
+    out
+}
+
+struct CborReader { data: Reader, out: String = "" }
+
+impl CborReader {
+    fn wrong(self, what: str) -> Error { Error(f"cbor: {what} at byte {self.data.at}", Format) }
+
+    /// The number behind the first byte; -1: the end comes later, marked by a byte of its own
+    fn size(mut self, low: int) -> u64? ! Error {
+        if low < 24 { return Ok(Some(u64(low))) }
+        match low {
+            24 => Ok(Some(u64(self.data.read_be<u8>()?)))
+            25 => Ok(Some(u64(self.data.read_be<u16>()?)))
+            26 => Ok(Some(u64(self.data.read_be<u32>()?)))
+            27 => Ok(Some(self.data.read_be<u64>()?))
+            31 => Ok(None)
+            _ => Err(self.wrong("a size that does not exist"))
+        }
+    }
+
+    fn at_end(mut self) -> bool {
+        let end = self.data.remaining().first() == Some(0xff)
+        self.data.at += int(end)
+        end
+    }
+
+    /// Text or bytes, in one piece or in several
+    fn bytes(mut self, major: int, size: u64?) -> List<u8> ! Error {
+        mut out: List<u8> = []
+        if let Some(n) = size {
+            if n > u64(self.data.remaining().len()) { return Err(self.wrong("the data ends inside of a text")) }
+            out.extend(self.data.take(int(n))?)
+            return Ok(out)
+        }
+        while !self.at_end() {
+            let b = int(self.data.read_be<u8>()?)
+            let Some(n) = self.size(b & 31)? else { return Err(self.wrong("a piece without a size")) }
+            if b >> 5 != major || n > u64(self.data.remaining().len()) { return Err(self.wrong("a piece that does not fit")) }
+            out.extend(self.data.take(int(n))?)
+        }
+        out
+    }
+
+    fn text(mut self, size: u64?) -> String ! Error {
+        match str.from_utf8(self.bytes(3, size)?) { Ok(s) => Ok(s), Err(_) => Err(self.wrong("a text that is no UTF-8")) }
+    }
+
+    fn value(mut self, depth: int) -> () ! Error {
+        if depth < 0 { return Err(self.wrong("too many lists and maps in each other")) }
+        mut b = int(self.data.read_be<u8>()?)
+        while b >> 5 == 6 { self.size(b & 31)?; b = int(self.data.read_be<u8>()?) }
+        let major = b >> 5
+        if major == 7 { return self.simple(b & 31) }
+        let size = self.size(b & 31)?
+        if major < 2 {
+            let Some(n) = size else { return Err(self.wrong("a number without a size")) }
+            // -1 - n, and n may be all of 64 bits
+            if major == 0 { self.out += f"{n}" } else if n == u64.MAX { self.out += "-18446744073709551616" } else { self.out += f"-{n + 1}" }
+        } else if major == 2 { let xs = self.bytes(2, size)?; self.out += json.stringify(xs) }
+        else if major == 3 { let s = self.text(size)?; self.out += json.stringify(s) }
+        else { self.many(major == 5, size, depth)? }
+    }
+
+    fn simple(mut self, low: int) -> () ! Error {
+        self.out += match low {
+            20 => "false"
+            21 => "true"
+            22 | 23 => "null"
+            25 => json.stringify(f64(self.data.read_be<f16>()?))
+            26 => json.stringify(f64(self.data.read_be<f32>()?))
+            27 => json.stringify(self.data.read_be<f64>()?)
+            _ => return Err(self.wrong("a value that nobody has defined"))
+        }
+    }
+
+    /// A list, or a map: an object when its first key is a text, otherwise a list of pairs
+    fn many(mut self, pairs: bool, size: u64?, depth: int) -> () ! Error {
+        let named = pairs && (self.data.remaining().first() ?? 0x60) >> 5 == 3 || pairs && (size == Some(0) || self.data.remaining().first() == Some(0xff))
+        self.out += if named { '{' } else { '[' }
+        mut n: u64 = 0
+        loop {
+            if let Some(most) = size { if n == most { break } } else if self.at_end() { break }
+            if n > 0 { self.out += ',' }
+            n += 1
+            if named {
+                let b = int(self.data.read_be<u8>()?)
+                if b >> 5 != 3 { return Err(self.wrong("a map with texts and other keys")) }
+                let size = self.size(b & 31)?
+                let s = self.text(size)?
+                self.out += json.stringify(s)
+                self.out += ':'
+            } else if pairs { self.out += '['; self.value(depth - 1)?; self.out += ',' }
+            self.value(depth - 1)?
+            if pairs && !named { self.out += ']' }
+        }
+        self.out += if named { '}' } else { ']' }
+    }
+}
+
+fn write_size(major: int, n: u64, mut out: List<u8>) {
+    let top = major << 5
+    if n < 24 { out.push(u8(top + int(n))) }
+    else if n < 0x100 { out.push(u8(top + 24)); out.push_be(u8(n)) }
+    else if n < 0x1_0000 { out.push(u8(top + 25)); out.push_be(u16(n)) }
+    else if n < 0x1_0000_0000 { out.push(u8(top + 26)); out.push_be(u32(n)) }
+    else { out.push(u8(top + 27)); out.push_be(n) }
+}
+
+fn write_cbor(j: Json, mut out: List<u8>) {
+    if let Some(s) = j.as_str() {
+        if let Some(b) = s.strip_prefix("\0") {
+            if let Ok(xs) = base64.decode(b) { write_size(2, u64(xs.len()), mut out); return out.extend(xs) }
+        }
+        write_size(3, u64(s.len()), mut out)
+        out.extend(s.bytes())
+    } else if let Some(b) = j.as_bool() { out.push(if b { 0xf5 } else { 0xf4 }) }
+    else if let Some(xs) = j.as_array() {
+        write_size(4, u64(xs.len()), mut out)
+        for x in xs { write_cbor(x, mut out) }
+    } else if let Some(x) = j.as_f64() { write_number(f"{j}", x, mut out) }
+    else if j.is_null() { out.push(0xf6) }
+    else {
+        write_size(5, u64(j.len()), mut out)
+        for (k, v) in j.items() { write_size(3, u64(k.len()), mut out); out.extend(k.bytes()); write_cbor(v, mut out) }
+    }
+}
+
+/// Whole numbers of 64 bits as such, floats in the smallest form that keeps the value
+fn write_number(text: str, x: f64, mut out: List<u8>) {
+    let minus = text.starts_with("-")
+    if let Ok(n) = decimal.parse_u64(text.strip_prefix("-") ?? text, u64.MAX) {
+        if !minus || n > 0 { return write_size(int(minus), if minus { n - 1 } else { n }, mut out) }
+        return out.push(0)
+    }
+    if f64(f16(x)) == x { out.push(0xf9); out.push_be(f16(x)) }
+    else if f64(f32(x)) == x { out.push(0xfa); out.push_be(f32(x)) }
+    else { out.push(0xfb); out.push_be(x) }
+}
+
+test "the examples of RFC 8949" {
+    for (hexes, text) in [("00", "0"), ("17", "23"), ("1818", "24"), ("1903e8", "1000"), ("1b000000e8d4a51000", "1000000000000"), ("1bffffffffffffffff", "18446744073709551615"), ("3bffffffffffffffff", "-18446744073709551616"),
+                          ("20", "-1"), ("3903e7", "-1000"), ("f93c00", "1.0"), ("fb3ff199999999999a", "1.1"), ("f97bff", "65504.0"), ("fa47c35000", "100000.0"), ("f90001", "5.960464477539063e-8"), ("f97c00", "null"), ("f7", "null"), ("c11a514b67b0", "1363896240"),
+                          ("4401020304", "\"AQIDBA==\""), ("62225c", "\"\\\"\\\\\""), ("63e6b0b4", "\"水\""), ("8301820203820405", "[1,[2,3],[4,5]]"), ("a26161016162820203", "{\"a\":1,\"b\":[2,3]}"), ("a201020304", "[[1,2],[3,4]]"),
+                          ("5f42010243030405ff", "\"AQIDBAU=\""), ("7f657374726561646d696e67ff", "\"streaming\""), ("9f018202039f0405ffff", "[1,[2,3],[4,5]]"), ("bf61610161629f0203ffff", "{\"a\":1,\"b\":[2,3]}"), ("9fff", "[]"), ("a0", "{}")] {
+        assert f"{decode(hex.decode(hexes)?)?}" == text, hexes
+    }
+    for bad in ["", "18", "1c", "61", "62c328", "81", "a161", "ff", "5f6161ff", "7f4161ff", "1f", "f800", "9f", "bf6161ff", "0000", "9bffffffffffffffff", "5bffffffffffffffff", "a2616101616102", "a261610101"] { assert decode(hex.decode(bad)?).is_err(), bad }
+    assert decode([0x81; 200]).is_err()
+}

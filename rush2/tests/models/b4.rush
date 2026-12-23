@@ -1,0 +1,66 @@
+enum BankError {
+    UnknownAccount(name: str),
+    DuplicateAccount(name: str),
+    InvalidAmount(amount: int),
+    Insufficient(name: str, balance: int, needed: int),
+}
+
+struct Bank {
+    balances: Map<str, int> = Map<str, int>(),
+}
+
+impl Bank {
+    fn open(mut self, name: str) -> () ! BankError {
+        if self.balances.get(name) != None { return Err(DuplicateAccount(name)) }
+        self.balances[name] = 0
+        Ok(())
+    }
+
+    fn balance(self, name: str) -> int ! BankError {
+        match self.balances.get(name) {
+            Some(b) => Ok(b),
+            None => Err(UnknownAccount(name)),
+        }
+    }
+
+    fn deposit(mut self, name: str, amount: int) -> () ! BankError {
+        if amount <= 0 { return Err(InvalidAmount(amount)) }
+        let current = self.balance(name)?
+        self.balances[name] = current + amount
+        Ok(())
+    }
+
+    fn withdraw(mut self, name: str, amount: int) -> () ! BankError {
+        if amount <= 0 { return Err(InvalidAmount(amount)) }
+        let current = self.balance(name)?
+        if current < amount { return Err(Insufficient(name, current, amount)) }
+        self.balances[name] = current - amount
+        Ok(())
+    }
+
+    // Works on a copy and commits only when both steps succeed.
+    fn transfer(mut self, from: str, to: str, amount: int) -> () ! BankError {
+        mut draft = self
+        draft.withdraw(from, amount)?
+        draft.deposit(to, amount)?
+        self = draft
+        Ok(())
+    }
+}
+
+fn main() ! BankError {
+    mut bank = Bank()
+    bank.open("ann")?
+    bank.open("bob")?
+    bank.deposit("ann", 100)?
+    bank.transfer("ann", "bob", 30)?
+    for (from, to, amount) in [("ann", "eve", 10), ("bob", "ann", 500), ("ann", "bob", -5)] {
+        match bank.transfer(from, to, amount) {
+            Ok(_) => print("done"),
+            Err(e) => print(f"rejected: {e}"),
+        }
+    }
+    assert bank.balance("ann")? == 70
+    assert bank.balance("bob")? == 30
+    print(f"ann {bank.balance("ann")?}, bob {bank.balance("bob")?}")
+}

@@ -1,0 +1,21 @@
+//! spec: 1.3, 1.5 behind match mut place the names are second names for the parts of the place
+//! expect:
+//! | Node(value: 5, left: Some(Node(value: 3, left: Some(Node(value: 1, left: None)))))
+//! | Node(value: 5, left: None)
+struct Node { value: int, left: Node? = None }
+fn insert(mut n: Node, v: int) {
+    if v < n.value {
+        match mut n.left {
+            Some(l) => insert(mut l, v)
+            None => n.left = Some(Node(v))
+        }
+    }
+}
+fn main() {
+    mut t = Node(5)
+    let before = t
+    insert(mut t, 3)
+    insert(mut t, 1)
+    print(t)
+    print(before)
+}

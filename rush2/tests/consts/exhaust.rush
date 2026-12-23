@@ -1,0 +1,20 @@
+enum Color { Red, Green, Blue }
+fn next(c: Color) -> Color { match c { Red => Green, Green => Blue, Blue => Red } }
+fn average(a: u8, b: u8) -> u8 { (a & b) +% ((a ^ b) >> 1) }
+fn swapped<T: Eq>(a: T, b: T) -> bool { (a == b) == (b == a) }
+fn half(n: int) -> int {
+    assert forall i in 0..100: half2(i) * 2 <= i by exhaust
+    half2(n)
+}
+fn half2(n: int) -> int { n / 2 }
+const H = half(9)
+fn main() -> int {
+    assert forall a: u8, b: u8: int(average(a, b)) == (int(a) + int(b)) / 2 by exhaust
+    assert forall c: bool, d: bool: !(c && d) == (!c || !d) by exhaust
+    assert forall x: i8: int(x) * int(x) >= 0 by exhaust
+    assert forall c: Color: next(next(next(c))) == c by exhaust
+    assert forall c: Color: exists d: Color: next(d) == c by exhaust
+    assert forall i in 0..=20, x: bool: swapped(i, 3) || x by exhaust
+    out(H)
+    0
+}

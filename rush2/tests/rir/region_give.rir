@@ -1,0 +1,76 @@
+; rt_region_give: the last piece can be taken again at once, others do not disturb what is still in use
+; needs: region
+; out: 1
+; out: 19900
+; out: 217020518514230019
+; out: 217020518514230019
+; out: 0
+; expect: 19900
+func @take(i64, i64) -> (i64) noinline {
+b0:
+  %0 = param.i64 0
+  %1 = param.i64 1
+  %2 = load.i64 %0[0]
+  %3 = load.i64 %0[8]
+  %4 = add.i64 %2, %1
+  %5 = icmp.ule.i64 %4, %3
+  br %5, b1, b2
+b1:
+  %6 = add.i64 %2, %1
+  store.i64 %6, %0[0]
+  jmp b3
+b2:
+  %7 = callx.i64 @rt_region_more(%0, %1, 16) keeps
+  jmp b3
+b3:
+  %8 = phi.i64 [b1 %2] [b2 %7]
+  ret %8
+}
+func @main() -> (i64) {
+b0:
+  %0 = slot.i64 48 align 16
+  mfill %0, 0, 48
+  %1 = call.i64 @take(%0, 64)
+  %2 = call.i64 @take(%0, 64)
+  mfill %1, 1, 64
+  mfill %2, 2, 64
+  callx @rt_region_give(%0, %2, 60)
+  %3 = call.i64 @take(%0, 64)
+  %4 = icmp.eq.i64 %3, %2
+  %5 = sext.i64 %4
+  callx @rt_test_print(%5)
+  mfill %3, 3, 64
+  callx @rt_region_give(%0, %1, 64)
+  jmp b1
+b1:
+  %6 = phi.i64 [b0 0] [b4 %12]
+  %7 = phi.i64 [b0 0] [b4 %15]
+  %8 = icmp.ge.i64 %7, 200
+  br %8, b5, b2
+b2:
+  %9 = call.i64 @take(%0, 48)
+  mfill %9, %7, 48
+  %10 = srem.i64 %7, 48
+  %11 = load.u8 %9[%10*1+0]
+  %12 = add.i64 %6, %11
+  %13 = srem.i64 %7, 3
+  %14 = icmp.eq.i64 %13, 0
+  br %14, b3, b4
+b3:
+  callx @rt_region_give(%0, %9, 48)
+  jmp b4
+b4:
+  %15 = add.i64 %7, 1
+  jmp b1
+b5:
+  callx @rt_test_print(%6)
+  %16 = load.i64 %3[56]
+  callx @rt_test_print(%16)
+  callx @rt_region_give(%0, %3, 0)
+  %17 = load.i64 %3[0]
+  callx @rt_test_print(%17)
+  callx @rt_region_free(%0)
+  %18 = load.i64 %0[32]
+  callx @rt_test_print(%18)
+  ret %6
+}

@@ -1,0 +1,76 @@
+struct Ring {
+    slots: List<int>
+    head: int
+    len: int
+}
+
+impl Ring {
+    fn new(cap: int) -> Ring
+        requires cap > 0
+    {
+        mut slots = List<int>()
+        for i in 0..cap {
+            slots.push(0)
+        }
+        Ring(slots: slots, head: 0, len: 0)
+    }
+
+    fn cap(self) -> int {
+        self.slots.len()
+    }
+
+    fn push(mut self, x: int) -> bool
+        ensures self.len >= 0 && self.len <= self.cap()
+    {
+        if self.len == self.cap() { return false }
+        let tail = (self.head + self.len) % self.cap()
+        self.slots[tail] = x
+        self.len += 1
+        true
+    }
+
+    fn pop(mut self) -> int?
+        ensures self.len >= 0 && self.len <= self.cap()
+    {
+        if self.len == 0 { return None }
+        let x = self.slots[self.head]
+        self.head = (self.head + 1) % self.cap()
+        self.len -= 1
+        Some(x)
+    }
+}
+
+test "fifo order matches a list model" for xs: [int] {
+    mut r = Ring.new(4)
+    mut model = List<int>()
+    for x in xs {
+        if x % 3 == 0 {
+            let got = r.pop()
+            if model.len() == 0 {
+                assert got == None, "pop of an empty ring must be None"
+            } else {
+                assert got == Some(model[0]), "pop must return the oldest item"
+                model.remove(0)
+            }
+        } else if r.push(x) {
+            model.push(x)
+        }
+        assert r.len == model.len(), "length must match the model"
+    }
+}
+
+fn main() {
+    mut r = Ring.new(3)
+    print(r.push(10))
+    print(r.push(20))
+    print(r.push(30))
+    print(r.push(40))
+    print(r.pop())
+    print(r.push(40))
+    loop {
+        match r.pop() {
+            Some(x) => print(x),
+            None => break,
+        }
+    }
+}

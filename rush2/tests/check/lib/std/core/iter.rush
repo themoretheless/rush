@@ -1,0 +1,102 @@
+//! Sequences and their adaptors
+@lang("iter") pub trait Iter<T> {
+    fn next(mut self) -> T?
+    fn iter(self) -> Self { self }
+    fn map<U>(self, f: fn(T) -> U) -> Mapped<Self, T, U> { Mapped(self, f) }
+    fn filter(self, f: fn(T) -> bool) -> Filtered<Self, T> { Filtered(self, f) }
+    fn filter_map<U>(self, f: fn(T) -> U?) -> FilterMapped<Self, T, U> { FilterMapped(self, f) }
+    fn flat_map<S, U, J: Iter<U>>(self, f: fn(T) -> S) -> Flat<Self, T, S, J, U> where S: Walk<U, J> { Flat(self, f) }
+    fn enumerate(self) -> Numbered<Self> { Numbered(self, 0) }
+    fn zip<B, U, J: Iter<U>>(self, other: B) -> Zipped<Self, J> where B: Walk<U, J> { Zipped(self, other.walk()) }
+    fn windows(self, n: int) -> Chain<[T]> { panic("") }
+    fn chunks(self, n: int) -> Chain<[T]> { panic("") }
+    fn flatten<U, J: Iter<U>>(self) -> Chain<U> where T: Walk<U, J> { panic("") }
+    fn chain<B, J: Iter<T>>(self, other: B) -> Chained<Self, J> where B: Walk<T, J> { Chained(self, other.walk()) }
+    fn take(self, n: int) -> Taken<Self> { Taken(self, n) }
+    fn skip(self, n: int) -> Taken<Self> { Taken(self, n) }
+    fn step_by(self, n: int) -> Taken<Self> { Taken(self, n) }
+    fn take_while(self, f: fn(T) -> bool) -> Filtered<Self, T> { Filtered(self, f) }
+    fn skip_while(self, f: fn(T) -> bool) -> Filtered<Self, T> { Filtered(self, f) }
+    fn inspect(self, f: fn(T)) -> Self { self }
+    fn scan<A>(self, a: A, f: fn(A, T) -> A) -> Scanned<Self, A, T> { Scanned(self, a, f) }
+    fn rev(self) -> Taken<Self> { Taken(self, 0) }
+    fn peekable(self) -> Self { self }
+    fn dedup(self) -> Taken<Self> { Taken(self, 0) }
+    @alias("to_vec", "toList", "toArray") fn collect<C: Gather<T>>(self) -> C { panic("") }
+    fn count(self) -> int { 0 }
+    fn sum(self) -> T { panic("") }
+    fn sum_strict(self) -> T { panic("") }
+    fn sum_exact(self) -> T { panic("") }
+    fn product(self) -> T { panic("") }
+    fn mean(self) -> f64 { 0.0 }
+    fn min(self) -> T? { None }
+    fn max(self) -> T? { None }
+    fn min_by<R: Order>(self, f: fn(T, T) -> R) -> T? { None }
+    fn max_by<R: Order>(self, f: fn(T, T) -> R) -> T? { None }
+    fn min_by_key<K: Ord>(self, f: fn(T) -> K) -> T? { None }
+    fn max_by_key<K: Ord>(self, f: fn(T) -> K) -> T? { None }
+    @alias("every") fn all(self, f: fn(T) -> bool) -> bool { true }
+    @alias("some") fn any(self, f: fn(T) -> bool) -> bool { true }
+    fn find(self, f: fn(T) -> bool) -> T? { None }
+    fn position(self, f: fn(T) -> bool) -> int? { None }
+    fn first(self) -> T? { None }
+    fn last(self) -> T? { None }
+    fn nth(self, n: int) -> T? { None }
+    fn peek(self) -> T? { None }
+    @alias("reduce_with", "inject") fn fold<A>(self, start: A, f: fn(A, T) -> A) -> A { start }
+    fn reduce(self, f: fn(T, T) -> T) -> T? { None }
+    @alias("forEach", "each") fn for_each(self, f: fn(T)) { }
+    fn sorted(self) -> List<T> { panic("") }
+    fn sorted_by<R: Order>(self, f: fn(T, T) -> R) -> List<T> { panic("") }
+    fn sorted_by_key<K: Ord>(self, f: fn(T) -> K) -> List<T> { panic("") }
+    fn join(self, by: str) -> String { panic("") }
+    fn unzip<A, B>(self) -> (List<A>, List<B>) where Self: Iter<(A, B)> { panic("") }
+    fn contains(self, v: T) -> bool { true }
+    fn to_map<K, V>(self) -> Map<K, V> where Self: Iter<(K, V)> { panic("") }
+    fn partition(self, f: fn(T) -> bool) -> (List<T>, List<T>) { panic("") }
+    fn group_by<K>(self, f: fn(T) -> K) -> Map<K, List<T>> { panic("") }
+}
+@lang("seq") pub trait Seq<T> {
+    fn len(self) -> int
+    fn at(self, i: int) -> T
+    fn iter(self) -> Cursor<Self, T> { Cursor(self, 0) }
+}
+@lang("cursor") pub struct Cursor<S, T> { seq: S, at: int }
+impl<S: Seq<T>, T> Iter<T> for Cursor<S, T> { fn next(mut self) -> T? { None } }
+struct Mapped<S, T, U> { src: S, f: fn(T) -> U }
+impl<S: Iter<T>, T, U> Iter<U> for Mapped<S, T, U> { fn next(mut self) -> U? { None } }
+struct Filtered<S, T> { src: S, f: fn(T) -> bool }
+impl<S: Iter<T>, T> Iter<T> for Filtered<S, T> { fn next(mut self) -> T? { None } }
+struct FilterMapped<S, T, U> { src: S, f: fn(T) -> U? }
+impl<S: Iter<T>, T, U> Iter<U> for FilterMapped<S, T, U> { fn next(mut self) -> U? { None } }
+pub trait Walk<T, I> { fn walk(self) -> I }
+impl<S: Seq<T>, T> Walk<T, Cursor<S, T>> for S { fn walk(self) -> Cursor<S, T> { Cursor(self, 0) } }
+impl<I: Iter<T>, T> Walk<T, I> for I { fn walk(self) -> I { self } }
+struct Flat<S, T, R, J, U> { src: S, f: fn(T) -> R, now: J? = None }
+impl<S: Iter<T>, T, R: Walk<U, J>, J: Iter<U>, U> Iter<U> for Flat<S, T, R, J, U> { fn next(mut self) -> U? { None } }
+struct Numbered<S> { src: S, at: int }
+impl<S: Iter<T>, T> Iter<(int, T)> for Numbered<S> { fn next(mut self) -> (int, T)? { None } }
+struct Zipped<A, B> { a: A, b: B }
+impl<A: Iter<T>, B: Iter<U>, T, U> Iter<(T, U)> for Zipped<A, B> { fn next(mut self) -> (T, U)? { None } }
+struct Chained<A, B> { a: A, b: B }
+impl<A: Iter<T>, B: Iter<T>, T> Iter<T> for Chained<A, B> { fn next(mut self) -> T? { None } }
+struct Taken<S> { src: S, n: int }
+impl<S: Iter<T>, T> Iter<T> for Taken<S> { fn next(mut self) -> T? { None } }
+struct Scanned<S, A, T> { src: S, state: A, f: fn(A, T) -> A }
+impl<S: Iter<T>, A, T> Iter<A> for Scanned<S, A, T> { fn next(mut self) -> A? { None } }
+impl<T, n> Seq<T> for [T; n] { fn len(self) -> int { n } fn at(self, i: int) -> T { self[i] } }
+impl<T> Seq<T> for [T] { fn len(self) -> int { 0 } fn at(self, i: int) -> T { self[i] } }
+/// What a function gives when it finds its elements one after the other
+pub struct Chain<T> { hidden: T? = None }
+impl<T> Iter<T> for Chain<T> { fn next(mut self) -> T? { None } }
+
+@lang("gather") pub trait Gather<T> { fn gather<I: Iter<T>>(it: I) -> Self }
+impl<T> Gather<T> for List<T> { fn gather<I: Iter<T>>(it: I) -> List<T> { panic("") } }
+impl<T> Gather<T> for Set<T> { fn gather<I: Iter<T>>(it: I) -> Set<T> { panic("") } }
+impl<K, V> Gather<(K, V)> for Map<K, V> { fn gather<I: Iter<(K, V)>>(it: I) -> Map<K, V> { panic("") } }
+impl<T> Gather<T> for Deque<T> { fn gather<I: Iter<T>>(it: I) -> Deque<T> { panic("") } }
+impl<T> Gather<T> for SortedSet<T> { fn gather<I: Iter<T>>(it: I) -> SortedSet<T> { panic("") } }
+impl<K, V> Gather<(K, V)> for SortedMap<K, V> { fn gather<I: Iter<(K, V)>>(it: I) -> SortedMap<K, V> { panic("") } }
+impl Gather<char> for String { fn gather<I: Iter<char>>(it: I) -> String { panic("") } }
+impl Gather<str> for String { fn gather<I: Iter<str>>(it: I) -> String { panic("") } }
+impl<T, E> Gather<T ! E> for List<T> ! E { fn gather<I: Iter<T ! E>>(it: I) -> List<T> ! E { panic("") } }

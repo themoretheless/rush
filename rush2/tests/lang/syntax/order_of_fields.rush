@@ -1,0 +1,14 @@
+//! spec: 1.2 evaluation is left to right: the fields as they are written, not as they are declared
+//! expect:
+//! | 2
+//! | 1
+//! | P(a: 1, b: 2)
+struct P { a: int, b: int }
+fn v(n: int) -> int {
+    print(n)
+    n
+}
+fn main() {
+    let p = P(b: v(2), a: v(1))
+    print(p)
+}

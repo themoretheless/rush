@@ -1,0 +1,16 @@
+//! spec: 3.4 rule M: whoever only looks at a resource does not take it, also in a loop and through an if
+//! expect:
+//! | 9
+//! | 1
+struct Box { t: Task<int>, k: int }
+fn looks(t: Task<int>, k: int) -> int { if t.is_finished() { k } else { k } }
+fn filled() -> Channel<int> { let c = Channel<int>(3); c.send(1); c }
+fn main() {
+    mut all = List<Box>()
+    for i in 0..3 { all.push(Box(spawn i, i)) }
+    mut sum = 0
+    for x in all { sum += x.k + looks(x.t, 1) }
+    for x in all { sum += x.t.join() }
+    print(sum)
+    print(filled().recv() ?? 0)
+}

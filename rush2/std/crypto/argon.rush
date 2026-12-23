@@ -1,0 +1,110 @@
+//! Argon2id (RFC 9106) with one lane. Internal: `crypto` is the module to use
+
+/// A hash of any length out of BLAKE2b
+fn long_hash(data: [u8], mut out: [u8]) noalloc {
+    mut h = Blake2b.new(out.len().min(64))
+    h.update(u32(out.len()).to_le_bytes())
+    h.update(data)
+    mut v = h.finish()
+    if out.len() <= 64 { out[..] = v[0..out.len()]; return }
+    // Half of each hash, the next one is that of the whole
+    mut at = 0
+    while out.len() - at > 64 {
+        out[at..at + 32] = v[0..32]
+        at += 32
+        mut h = Blake2b.new((out.len() - at).min(64))
+        h.update(v)
+        v = h.finish()
+    }
+    let n = out.len() - at
+    out[at..] = v[0..n]
+}
+
+/// A step of BLAKE2b with products, so that it needs a multiplier
+@inline fn mix_products(mut v: [u64; 128], a: int, b: int, c: int, d: int) noalloc {
+    let sum = |x: u64, y: u64| x +% y +% 2 *% (x & 0xffff_ffff) *% (y & 0xffff_ffff)
+    v[a] = sum(v[a], v[b])
+    v[d] = (v[d] ^ v[a]).rotate_right(32)
+    v[c] = sum(v[c], v[d])
+    v[b] = (v[b] ^ v[c]).rotate_right(24)
+    v[a] = sum(v[a], v[b])
+    v[d] = (v[d] ^ v[a]).rotate_right(16)
+    v[c] = sum(v[c], v[d])
+    v[b] = (v[b] ^ v[c]).rotate_right(63)
+}
+
+/// A round over 16 numbers: the pairs that begin at `from`, `step` apart
+@inline fn round(mut v: [u64; 128], from: int, step: int) noalloc {
+    let at = |i: int| from + i / 2 * step + i % 2
+    for i in 0..4 { mix_products(mut v, at(i), at(i + 4), at(i + 8), at(i + 12)) }
+    for i in 0..4 { mix_products(mut v, at(i), at((i + 1) % 4 + 4), at((i + 2) % 4 + 8), at((i + 3) % 4 + 12)) }
+}
+
+/// Block x xor block y, stirred by rows and columns, goes to block `to`; from the second pass on what was there is added
+@variable_time("RFC 9106: the places of the blocks come from the password")
+fn stir(mut blocks: [u64], x: int, y: int, to: int, add: bool) noalloc {
+    mut v: [u64; 128] = [0; 128]
+    for i in 0..128 { v[i] = blocks[128 * x + i] ^ blocks[128 * y + i] }
+    let before = v
+    for i in 0..8 { round(mut v, 16 * i, 2) }
+    for i in 0..8 { round(mut v, 2 * i, 16) }
+    for i in 0..128 { blocks[128 * to + i] = v[i] ^ before[i] ^ (if add { blocks[128 * to + i] } else { 0 }) }
+}
+
+/// kib: blocks of 1024 bytes, at least 8
+@variable_time("RFC 9106: the places of the blocks come from the password")
+fn argon(password: [u8], salt: [u8], kib: int, rounds: int) -> [u8; 32] {
+    mut h = Blake2b.new(64)
+    for x in [1, 32, kib, rounds, 0x13, 2, password.len()] { h.update(u32(x).to_le_bytes()) }
+    h.update(password)
+    h.update(u32(salt.len()).to_le_bytes())
+    h.update(salt)
+    h.update([0, 0, 0, 0, 0, 0, 0, 0])                           // neither another secret nor other data
+    mut seed: [u8; 72] = [0; 72]
+    seed[0..64] = h.finish()
+
+    let part = kib / 4                                           // a pass has four parts
+    let count = 4 * part
+    // Behind the blocks three more: zeros, the input for the places that do not depend on the password, and these
+    mut blocks: List<u64> = [0; 128 * (count + 3)]
+    mut bytes: [u8; 1024] = [0; 1024]
+    for i in 0..2 {
+        seed[64..68] = u32(i).to_le_bytes()
+        long_hash(seed, mut bytes)
+        for k in 0..128 { blocks[128 * i + k] = u64.from_le_bytes(bytes[8 * k..8 * k + 8]) }
+    }
+    let (zero, input, places) = (count, count + 1, count + 2)
+    for pass in 0..rounds {
+        for quarter in 0..4 {
+            let open = pass == 0 && quarter < 2                  // independent of the password, against who watches the memory
+            if open {
+                for k in 0..128 { blocks[128 * input + k] = 0 }
+                for (k, x) in [pass, 0, quarter, count, rounds, 2].enumerate() { blocks[128 * input + k] = u64(x) }
+            }
+            for i in 0..part {
+                if open && (i % 128 == 0) {
+                    blocks[128 * input + 6] += 1
+                    stir(mut blocks, zero, input, places, false)
+                    stir(mut blocks, zero, places, places, false)
+                }
+                if pass == 0 && quarter == 0 && i < 2 { continue }
+                let at = quarter * part + i
+                let last = if at == 0 { count - 1 } else { at - 1 }
+                let r = if open { blocks[128 * places + i % 128] } else { blocks[128 * last] }
+                // One of the blocks that are finished and not the last one; later ones are more likely
+                let area = if pass == 0 { at - 1 } else { count - part + i - 1 }
+                let low = r & 0xffff_ffff
+                let back = area - 1 - int((u64(area) *% (low *% low >> 32)) >> 32)
+                let first = if pass == 0 || quarter == 3 { 0 } else { (quarter + 1) * part }
+                stir(mut blocks, last, (first + back) % count, at, pass > 0)
+            }
+        }
+    }
+    for k in 0..128 { bytes[8 * k..8 * k + 8] = blocks[128 * (count - 1) + k].to_le_bytes() }
+    mut out: [u8; 32] = [0; 32]
+    long_hash(bytes, mut out)
+    crypto.rt_wipe(mem.ptr(blocks).cast<u8>(), 8 * blocks.len())
+    crypto.rt_wipe(mem.ptr(bytes), 1024)
+    crypto.rt_wipe(mem.ptr(seed), 72)
+    out
+}

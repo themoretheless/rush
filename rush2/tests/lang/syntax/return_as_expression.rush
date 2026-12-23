@@ -1,0 +1,18 @@
+//! spec: 1.2 return is an expression of type never and fits everywhere
+//! expect:
+//! | Ok(6)
+//! | Ok(100)
+//! | true
+fn price(m: Map<str, int>, name: str) -> int ! Error {
+    let p = m.get(name) ?? return Err(f"no {name}")
+    let q = if p > 100 { return 100 } else { p }
+    q + 1
+}
+fn main() {
+    mut m = Map<str, int>()
+    m["tea"] = 5
+    m["gold"] = 5000
+    print(price(m, "tea"))
+    print(price(m, "gold"))
+    print(price(m, "salt").is_err())
+}

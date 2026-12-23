@@ -1,0 +1,12 @@
+//! spec: 6.1 the numbers of 16 and more blocks are added in lanes again
+//! expect:
+//! | 14.0
+//! | 0.0
+fn main() {
+    let big = 1e16
+    mut xs = [0.0; 262144]
+    for i in 0..16 { xs[i * 16384] = 1.0 }
+    xs[0] = big
+    print(xs.sum() - big)
+    print(xs[..245760].sum() - big)             // 15 blocks: in order
+}

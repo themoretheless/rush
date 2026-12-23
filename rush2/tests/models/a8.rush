@@ -1,0 +1,40 @@
+trait Shape {
+    fn area(self) -> f64
+    fn name(self) -> str
+}
+
+struct Circle { r: f64 }
+struct Rect { w: f64, h: f64 }
+struct Triangle { base: f64, height: f64 }
+
+impl Shape for Circle {
+    fn area(self) -> f64 { PI * self.r * self.r }
+    fn name(self) -> str { "circle" }
+}
+
+impl Shape for Rect {
+    fn area(self) -> f64 { self.w * self.h }
+    fn name(self) -> str { "rect" }
+}
+
+impl Shape for Triangle {
+    fn area(self) -> f64 { 0.5 * self.base * self.height }
+    fn name(self) -> str { "triangle" }
+}
+
+fn main() {
+    mut shapes: List<dyn Shape> = List()
+    shapes.push(Circle(r: 1.5))
+    shapes.push(Rect(w: 2.0, h: 4.0))
+    shapes.push(Triangle(base: 3.0, height: 5.0))
+    shapes.push(Circle(r: 0.5))
+    shapes.push(Rect(w: 1.0, h: 1.0))
+    shapes.sort_by(|a, b| a.area() < b.area())
+    print("shape        area")
+    print("-----------------")
+    for s in shapes {
+        print(f"{s.name():<12} {s.area():>8.3}")
+    }
+    let total = shapes.map(|s| s.area()).sum()
+    print(f"total        {total:>8.3}")
+}

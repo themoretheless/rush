@@ -1,0 +1,8 @@
+; misuse: a call through an address that is not a function of this module
+data @a align 8 zero 24
+func @main() -> (i64) {
+b0:
+  %1 = addr.i64 @a
+  %2 = callp.i64(%1, 5)
+  ret %2
+}

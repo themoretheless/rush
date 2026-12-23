@@ -1,0 +1,20 @@
+//! spec: 1.2 impl for an enum
+//! expect:
+//! | Green
+//! | Yellow
+//! | Red
+//! | Green
+enum Light { Red, Yellow, Green }
+impl Light {
+    fn next(self) -> Light {
+        match self { Red => Green, Green => Yellow, Yellow => Red }
+    }
+    fn go(mut self) { self = self.next() }
+}
+fn main() {
+    mut l = Red
+    for _ in 0..4 {
+        l.go()
+        print(l)
+    }
+}

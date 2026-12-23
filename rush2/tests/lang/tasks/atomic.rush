@@ -1,0 +1,19 @@
+//! spec: 5.3 the operations of an Atomic give the value before
+//! expect:
+//! | 5
+//! | 8
+//! | 7
+//! | true
+//! | false
+//! | 1
+//! | 9
+fn main() {
+    let n = Atomic(5)
+    print(n.fetch_add(3))
+    print(n.fetch_sub(1))
+    print(n.fetch_max(20))
+    print(n.compare_exchange(20, 1))
+    print(n.compare_exchange(20, 2))
+    print(n.swap(9))
+    print(n.load())
+}

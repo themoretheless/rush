@@ -1,0 +1,11 @@
+//! spec: 9.3 an unknown name is ignored unless strict, a name twice is always an Err
+//! expect:
+//! | true
+//! | false
+//! | false
+struct P { x: int }
+fn main() {
+    print(json.parse<P>("{\"x\": 1, \"y\": 2}").is_ok())
+    print(json.parse<P>("{\"x\": 1, \"y\": 2}", strict: true).is_ok())
+    print(json.parse<P>("{\"x\": 1, \"x\": 1}").is_ok())
+}

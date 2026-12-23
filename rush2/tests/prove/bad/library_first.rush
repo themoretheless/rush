@@ -1,0 +1,3 @@
+//! The first call of a library function whose body nobody has checked yet: it has to be the only one in the file
+fn made(k: int) -> List<int> { mut out = List<int>() ; for i in 0..k { out.push(i) } ; out }
+fn f() { let e = made(2) ; assert e.map(|x| x).fold(0, |a, x| a + 1) == 0 }    //~ refuted assert

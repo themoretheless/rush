@@ -1,0 +1,22 @@
+//! Work at the same time: `spawn` starts one task, `task.join` runs two things and waits for both.
+
+@trusted("docs/runtime.md") extern fn rt_yield() uses waits
+
+/// Runs both at the same time and gives both results.
+///
+/// ```
+/// assert task.join(|| 6 * 7, || "text".len()) == (42, 4)
+/// ```
+pub fn join<A, B>(a: fn() -> A, b: fn() -> B) -> (A, B) uses shared, waits {
+    let other = spawn b()
+    let x = a()
+    (x, other.join())
+}
+
+/// Lets other tasks run first, in a loop that waits for something and finds nothing to do.
+///
+/// ```
+/// let t = spawn 1
+/// while !t.is_finished() { task.yield_now() }
+/// ```
+pub fn yield_now() uses waits { rt_yield() }

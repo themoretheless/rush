@@ -1,0 +1,336 @@
+; Blank bits on their way through memory, calls and phis: tests/interp/blank.r. Masks are whole bytes here.
+func @exact_i64(i64) -> () {
+b0:
+  %0 = param.i64 0
+  %1 = slot.i64 32 align 8
+  store.i64 %0, %1[8]
+  %2 = load.i64 %1[8] any
+  ret
+}
+func @exact_v(v) -> () {
+b0:
+  %0 = param.v 0
+  %1 = slot.i64 32 align 8
+  store.v %0, %1[7]
+  %2 = load.v %1[7] any
+  ret
+}
+func @exact_v_part(v) -> () {
+b0:
+  %0 = param.v 0
+  %1 = slot.i64 32 align 8
+  store.v %0, %1[7]
+  %2 = load.i64 %1[12] any
+  ret
+}
+func @exact_parts_of_v(i64, i64) -> () {
+b0:
+  %0 = param.i64 0
+  %3 = param.i64 1
+  %1 = slot.i64 32 align 8
+  store.i64 %0, %1[0]
+  store.i64 %3, %1[8]
+  %2 = load.v %1[0] any
+  ret
+}
+func @exact_narrow_u8(i64) -> () {
+b0:
+  %0 = param.i64 0
+  %1 = slot.i64 32 align 8
+  store.i64 %0, %1[0]
+  %2 = load.u8 %1[3] any
+  ret
+}
+func @exact_narrow_i8(i64) -> () {
+b0:
+  %0 = param.i64 0
+  %1 = slot.i64 32 align 8
+  store.i64 %0, %1[0]
+  %2 = load.i8 %1[3] any
+  ret
+}
+func @exact_narrow_u16(i64) -> () {
+b0:
+  %0 = param.i64 0
+  %1 = slot.i64 32 align 8
+  store.i64 %0, %1[0]
+  %2 = load.u16.i32 %1[5] any
+  ret
+}
+func @exact_narrow_i16(i32) -> () {
+b0:
+  %0 = param.i32 0
+  %1 = slot.i64 32 align 8
+  store.u32 %0, %1[0]
+  %2 = load.i16 %1[2] any
+  ret
+}
+func @exact_narrow_u32(i64) -> () {
+b0:
+  %0 = param.i64 0
+  %1 = slot.i64 32 align 8
+  store.i64 %0, %1[0]
+  %2 = load.u32 %1[4] any
+  ret
+}
+func @exact_narrow_i32(i64) -> () {
+b0:
+  %0 = param.i64 0
+  %1 = slot.i64 32 align 8
+  store.i64 %0, %1[0]
+  %2 = load.i32 %1[4] any
+  ret
+}
+func @exact_u32_as_i32(i32) -> () {
+b0:
+  %0 = param.i32 0
+  %1 = slot.i64 32 align 8
+  store.u32 %0, %1[0]
+  %2 = load.u32.i32 %1[0] any
+  ret
+}
+func @exact_f32(f32) -> () {
+b0:
+  %0 = param.f32 0
+  %1 = slot.i64 32 align 8
+  store.f32 %0, %1[4]
+  %2 = load.f32 %1[4] any
+  ret
+}
+func @exact_f64_as_i64(f64) -> () {
+b0:
+  %0 = param.f64 0
+  %1 = slot.i64 32 align 8
+  store.f64 %0, %1[0]
+  %2 = load.i64 %1[0] any
+  ret
+}
+func @exact_low_byte_kept(i64) -> () {
+b0:
+  %0 = param.i64 0
+  %1 = slot.i64 32 align 8
+  store.i64 -1, %1[0]
+  store.u8 %0, %1[2]
+  %2 = load.i64 %1[0]  any
+  ret
+}
+func @some_f16(f32) -> () {
+b0:
+  %0 = param.f32 0
+  %1 = slot.i64 32 align 8
+  store.f16 %0, %1[4]
+  %2 = load.f16 %1[4] any
+  ret
+}
+func @some_bf16(f32) -> () {
+b0:
+  %0 = param.f32 0
+  %1 = slot.i64 32 align 8
+  store.bf16 %0, %1[4]
+  %2 = load.bf16 %1[4] any
+  ret
+}
+func @some_f16_out(i64) -> () {
+b0:
+  %0 = param.i64 0
+  %1 = slot.i64 32 align 8
+  store.i64 %0, %1[0]
+  %2 = load.f16 %1[6] any
+  ret
+}
+func @exact_index(i64, i64) -> () {
+b0:
+  %0 = param.i64 0
+  %3 = param.i64 1
+  %1 = slot.i64 64 align 8
+  %4 = and.i64 %3, 0
+  %5 = or.i64 %4, 3
+  store.i64 %0, %1[%5*8+16]
+  %2 = load.i64 %1[%5*8+16] any
+  ret
+}
+func @exact_copy(i64, i64) -> () {
+b0:
+  %0 = param.i64 0
+  %3 = param.i64 1
+  %1 = slot.i64 64 align 8
+  store.i64 %0, %1[0]
+  store.i64 %3, %1[8]
+  %4 = add.i64 %1, 21
+  %5 = add.i64 %1, 5
+  mcopy %4, %5, 9
+  %2 = load.i64 %1[22] any
+  ret
+}
+func @exact_copy_overlap(i64, i64) -> () {
+b0:
+  %0 = param.i64 0
+  %3 = param.i64 1
+  %1 = slot.i64 64 align 8
+  store.i64 %0, %1[0]
+  store.i64 %3, %1[8]
+  %4 = add.i64 %1, 3
+  mcopy %4, %1, 16
+  %2 = load.v %1[3] any
+  ret
+}
+func @exact_fill(i64) -> () {
+b0:
+  %0 = param.i64 0
+  %1 = slot.i64 64 align 8
+  store.i64 0, %1[0]
+  %3 = add.i64 %1, 3
+  mfill %3, %0, 11
+  %2 = load.i64 %1[4] any
+  ret
+}
+func @no_split(i64, v, f32) -> (f32, i64, v) {
+b0:
+  %0 = param.i64 0
+  %1 = param.v 1
+  %2 = param.f32 2
+  %3 = xor.i64 %0, 85
+  ret %2, %3, %1
+}
+func @exact_call_first(i64, v, f32) -> () {
+b0:
+  %0 = param.i64 0
+  %1 = param.v 1
+  %2 = param.f32 2
+  %3 = call.f32 @no_split(%0, %1, %2)
+  ret
+}
+func @exact_call_second(i64, v, f32) -> () {
+b0:
+  %0 = param.i64 0
+  %1 = param.v 1
+  %2 = param.f32 2
+  %3 = call.f32 @no_split(%0, %1, %2)
+  %4 = proj.i64 %3, 1
+  ret
+}
+func @exact_call_third(i64, v, f32) -> () {
+b0:
+  %0 = param.i64 0
+  %1 = param.v 1
+  %2 = param.f32 2
+  %3 = call.f32 @no_split(%0, %1, %2)
+  %4 = proj.i64 %3, 1
+  %5 = proj.v %3, 2
+  ret
+}
+func @exact_call_through(i64, v, f32) -> () {
+b0:
+  %0 = param.i64 0
+  %1 = param.v 1
+  %2 = param.f32 2
+  %6 = addr.i64 @no_split
+  %3 = callp.f32(%6, %0, %1, %2)
+  %4 = proj.i64 %3, 1
+  %5 = proj.v %3, 2
+  ret
+}
+func @some_c(f64, f64) -> () {
+b0:
+  %0 = param.f64 0
+  %1 = param.f64 1
+  %2 = callx.f64 @atan2(%0, %1) pure
+  ret
+}
+; Every call begins with a clean frame: what the first one has left does not count
+func @no_wide(i64, i64, i64, i64) -> (i64) {
+b0:
+  %0 = param.i64 0
+  %1 = param.i64 1
+  %2 = param.i64 2
+  %3 = param.i64 3
+  %4 = xor.i64 %0, %1
+  %5 = xor.i64 %2, %3
+  %6 = xor.i64 %4, %5
+  ret %6
+}
+func @no_known() -> (i64) {
+b0:
+  %1 = slot.i64 16 align 8
+  store.i64 3, %1[0]
+  %2 = load.i64 %1[0]
+  %3 = addr.i64 @no_known
+  %4 = addr.i64 @no_known
+  %5 = sub.i64 %3, %4
+  %6 = add.i64 %2, %5
+  %7 = add.i64 %6, 77
+  ret %7
+}
+func @exact_clean_frame(i64) -> () {
+b0:
+  %0 = param.i64 0
+  %1 = call.i64 @no_wide(%0, %0, %0, 1)
+  %2 = call.i64 @no_known()
+  %3 = and.i64 %1, 0
+  %4 = add.i64 %2, %3
+  ret
+}
+; Values that change places in a loop, all of them at once
+func @exact_rotate(i64, i64, i64) -> () {
+b0:
+  %0 = param.i64 0
+  %1 = param.i64 1
+  %2 = param.i64 2
+  jmp b1
+b1:
+  %3 = phi.i64 [b0 0] [b1 %7]
+  %4 = phi.i64 [b0 %0] [b1 %5]
+  %5 = phi.i64 [b0 %1] [b1 %6]
+  %6 = phi.i64 [b0 %2] [b1 %4]
+  %7 = add.i64 %3, 1
+  %8 = icmp.lt.i64 %7, 5
+  br %8, b1, b2
+b2:
+  %9 = xor.i64 %5, 0
+  ret
+}
+func @exact_swap(v, v) -> () {
+b0:
+  %0 = param.v 0
+  %1 = param.v 1
+  jmp b1
+b1:
+  %3 = phi.i64 [b0 0] [b1 %7]
+  %4 = phi.v [b0 %0] [b1 %5]
+  %5 = phi.v [b0 %1] [b1 %4]
+  %7 = add.i64 %3, 1
+  %8 = icmp.lt.i64 %7, 4
+  br %8, b1, b2
+b2:
+  %9 = vnot.v.16b %5
+  ret
+}
+; A known 0 on one side of a condition
+func @exact_both(i64) -> () {
+b0:
+  %0 = param.i64 0
+  %1 = icmp.lt.i64 %0, 9
+  %2 = and.i32 %1, 0
+  br %2, b1, b2
+b1:
+  jmp b2
+b2:
+  %3 = phi.i64 [b0 1] [b1 2]
+  %4 = add.i64 %3, 0
+  ret
+}
+func @exact_either(i64) -> () {
+b0:
+  %0 = param.i64 0
+  %1 = or.i64 %0, 4
+  %2 = icmp.ne.i64 %1, 0
+  chk %2, site 0
+  %3 = trunc.i32 %1
+  br %3, b1, b2
+b1:
+  jmp b2
+b2:
+  %4 = phi.i64 [b0 1] [b1 2]
+  %5 = add.i64 %4, 0
+  ret
+}

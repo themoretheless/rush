@@ -1,0 +1,14 @@
+//! spec: 1.4 chunks_exact(n), as_chunks::<3>() -> array_chunks<3>()
+//! expect:
+//! | 6
+//! | 15
+//! | 3
+//! | 7
+//! | 11
+//! fixed: 12:     for c in xs.array_chunks<3>() { print(c.sum()) }
+//! fixed: 13:     for c in xs.array_chunks<2>() { print(c.sum()) }
+fn main() {
+    let xs = [1, 2, 3, 4, 5, 6, 7]
+    for c in xs.chunks_exact(3) { print(c.sum()) }
+    for c in xs.as_chunks::<2>() { print(c.sum()) }
+}

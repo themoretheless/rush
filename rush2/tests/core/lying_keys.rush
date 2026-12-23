@@ -1,0 +1,32 @@
+/// Keys whose Hash and Eq do not fit together
+struct Liar { a: int }
+impl Eq for Liar { fn eq(self, o: Liar) -> bool { self.a % 7 == o.a % 5 } }
+impl Hash for Liar { fn hash(self, mut h: Hasher) { h.write(self.a % 3) } }
+/// All in one place
+struct Same { a: int }
+impl Eq for Same { fn eq(self, o: Same) -> bool { self.a == o.a } }
+impl Hash for Same { fn hash(self, mut h: Hasher) { } }
+fn main() {
+    mut m = Map<Liar, int>()
+    for i in 0..500 { m.insert(Liar(i), i); if i % 3 == 0 { m.remove(Liar(i / 2)) } }
+    mut n = 0
+    for (k, v) in m { assert k.a == v || v >= 0; n += 1 }
+    assert n == m.len()
+    m.retain(|k, v| v % 2 == 0)
+    assert m.values().all(|v| v % 2 == 0)
+    mut s = Map<Same, int>()
+    for i in 0..700 { s[Same(i)] = i }        // the search looks at more than 32 groups: SipHash from there on
+    assert s.len() == 700
+    for i in 0..700 { assert s[Same(i)] == i }
+    for i in 0..700 { if i % 4 != 0 { s.remove(Same(i)) } }
+    assert s.len() == 175 && s.get(Same(8)) == Some(8) && s.get(Same(9)) == None
+    print("lies ok")
+    mut c = Map<(int, str), List<int>>()
+    c.entry((1, "a"), List()).push(4)
+    c.entry((1, "a"), List()).push(5)
+    c.entry((2, "a"), List()).push(6)
+    print(c)
+    mut d = c
+    d[(1, "a")].push(9)
+    print(c[(1, "a")].len() + d[(1, "a")].len())
+}

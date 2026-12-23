@@ -1,0 +1,22 @@
+//! spec: 3.9 Pool owns objects, a handle names one
+//! expect:
+//! | ababa
+//! | false true
+//! | c
+struct Node { name: str, next: Handle<Node>? }
+fn main() {
+    mut pool = Pool<Node>()
+    let a = pool.insert(Node("a", None))
+    let b = pool.insert(Node("b", Some(a)))
+    pool[a].next = Some(b)
+    mut at = a
+    mut path = ""
+    for _ in 0..5 {
+        path += pool[at].name
+        at = pool[at].next.unwrap()
+    }
+    print(path)
+    print(f"{a == b} {a == a}")
+    pool[b].name = "c"
+    print(pool.get(b).unwrap().name)
+}

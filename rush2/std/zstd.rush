@@ -1,0 +1,824 @@
+//! Zstandard (RFC 8878): packs better than gzip and is several times faster in both directions.
+//!
+//! A frame has blocks of up to 128 KiB. A block has its literals, bytes packed with one Huffman code, and its sequences: so many literals,
+//! then a match of this length at this distance. The three numbers of a sequence are packed with the states of three tables (FSE): a state
+//! says which symbol it is and how many bits lead to the next one. The streams of bits are written from their end and read backwards.
+
+const BLOCK = 128 * KIB
+const ROOM = BLOCK + 32                                          // literals of a block, copied 16 at a time
+const CUT = Error("zstd: the data ends too early", Format)
+const WRONG = Error("zstd: the data is damaged", Format)
+
+// The smallest number for each code of a number of literals and of a length, and how many bits are added to it
+const MANY_EXTRA: [u8; 36] = [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1, 1, 1, 1, 2, 2, 3, 3, 4, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16]
+const LONG_EXTRA: [u8; 53] = [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+    1, 1, 1, 1, 2, 2, 3, 3, 4, 4, 5, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16]
+const MANY_BASE: [int; 36] = bases(MANY_EXTRA, 0)
+const LONG_BASE: [int; 53] = bases(LONG_EXTRA, 3)
+fn bases(extra: [u8], first: int) -> List<int> {
+    mut r = List<int>()
+    mut x = first
+    for e in extra { r.push(x); x += 1 << e }
+    r
+}
+
+// How often each code occurs when a block does not say it, in 64, 32 and 64 parts; -1 is less than one part
+const MANY_USUAL: [i16; 36] = [4, 3, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 1, 1, 1, 2, 2, 2, 2, 2, 2, 2, 2, 2, 3, 2, 1, 1, 1, 1, 1, -1, -1, -1, -1]
+const FAR_USUAL: [i16; 29] = [1, 1, 1, 1, 1, 1, 2, 2, 2, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, -1, -1, -1, -1, -1]
+const LONG_USUAL: [i16; 53] = [1, 4, 3, 2, 2, 2, 2, 2, 2, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1,
+    -1, -1, -1, -1, -1, -1, -1]
+
+// The odd numbers of XXH64
+const P1: u64 = 0x9e37_79b1_85eb_ca87
+const P2: u64 = 0xc2b2_ae3d_27d4_eb4f
+const P3: u64 = 0x1656_67b1_9e37_79f9
+const P4: u64 = 0x85eb_ca77_c2b2_ae63
+const P5: u64 = 0x27d4_eb2f_1656_67c5
+
+/// The sum that may stand behind a frame: XXH64 with seed 0
+fn sum_of(data: [u8]) -> u64 noalloc {
+    let round = |a: u64, x: u64| (a +% x *% P2).rotate_left(31) *% P1
+    let word = |i: int| u64.from_le_bytes(data[i..i + 8])
+    mut h = P5
+    mut at = 0
+    if data.len() >= 32 {
+        mut v: [u64; 4] = [P1 +% P2, P2, 0, 0 -% P1]
+        while at + 32 <= data.len() {
+            for i in 0..4 { v[i] = round(v[i], word(at + 8 * i)) }
+            at += 32
+        }
+        h = v[0].rotate_left(1) +% v[1].rotate_left(7) +% v[2].rotate_left(12) +% v[3].rotate_left(18)
+        for x in v { h = (h ^ round(0, x)) *% P1 +% P4 }
+    }
+    h = h +% u64(data.len())
+    while at + 8 <= data.len() { h = (h ^ round(0, word(at))).rotate_left(27) *% P1 +% P4; at += 8 }
+    if at + 4 <= data.len() { h = (h ^ u64(u32.from_le_bytes(data[at..at + 4])) *% P1).rotate_left(23) *% P2 +% P3; at += 4 }
+    for b in data[at..] { h = (h ^ u64(b) *% P5).rotate_left(11) *% P1 }
+    h = (h ^ h >> 33) *% P2
+    h = (h ^ h >> 29) *% P3
+    h ^ h >> 32
+}
+
+// ---- tables of states
+
+/// 1 << log states. A state stands for a symbol; the next one is `next` plus the number in the following `bits` bits
+struct State { next: u16, bits: u8, symbol: u8 }
+struct States { log: int = 0, list: [State; 512] = [State(0, 0, 0); 512] }
+
+/// Divides the states among the symbols; `parts` add up to 1 << log
+fn states_of(parts: [i16], log: int) -> States ! Error noalloc {
+    mut t = States(log)
+    let size = 1 << log
+    mut top = size
+    mut next: [int; 256] = [0; 256]
+    for (s, n) in parts.enumerate() {
+        if n < 0 { top -= 1; t.list[top].symbol = u8(s) }
+        next[s] = int(n).abs()
+    }
+    mut at = 0
+    for (s, n) in parts.enumerate() {
+        for _ in 0..n {
+            t.list[at].symbol = u8(s)
+            at = (at + size / 2 + size / 8 + 3) & (size - 1)
+            while at >= top { at = (at + size / 2 + size / 8 + 3) & (size - 1) }
+        }
+    }
+    if at != 0 { return Err(WRONG) }
+    for i in 0..size {
+        let s = t.list[i].symbol
+        let bits = log - next[s].ilog2()
+        t.list[i].bits = u8(bits)
+        t.list[i].next = u16((next[s] << bits) - size)
+        next[s] += 1
+    }
+    t
+}
+
+/// The parts of the symbols from the head of a table, the logarithm of their sum, and how many bytes the head has
+fn read_parts(data: [u8], most: int, mut parts: [i16; 256]) -> (int, int) ! Error noalloc {
+    mut at = 0                                                   // in bits
+    // n bits from the bit `at` on. The place is a parameter, because a closure sees a variable as it was when it was made
+    let bits = |at: int, n: int| {
+        mut x = 0
+        for i in 0..4 { if at / 8 + i < data.len() { x |= int(data[at / 8 + i]) << 8 * i } }
+        x >> (at & 7) & ((1 << n) - 1)
+    }
+    let log = bits(0, 4) + 5
+    at = 4
+    if log > most { return Err(WRONG) }
+    mut left = 1 << log                                          // parts that nobody has yet
+    mut s = 0
+    while left > 0 {
+        if s > 255 { return Err(WRONG) }
+        // A number up to left + 1; the small ones have one bit less
+        let n = (left + 1).ilog2() + 1
+        let short = (1 << n) - 1 - (left + 1)
+        mut x = bits(at, n)
+        if x & ((1 << (n - 1)) - 1) < short { x &= (1 << (n - 1)) - 1; at += n - 1 }
+        else { if x >= 1 << (n - 1) { x -= short }; at += n }
+        parts[s] = i16(x - 1)
+        s += 1
+        left -= (x - 1).abs()
+        if x == 1 {
+            loop {
+                let zeros = bits(at, 2)
+                at += 2
+                s += zeros
+                if zeros < 3 { break }
+                if s > 255 { return Err(WRONG) }
+            }
+        }
+        if at > 8 * data.len() { return Err(CUT) }
+    }
+    if left < 0 { return Err(WRONG) }
+    (log, (at + 7) / 8)
+}
+
+// ---- reading
+
+/// Bits from the end of the data to its beginning: `left` of them, the next one is the highest of `hold`
+struct Backwards { data: [u8], left: int, hold: u64 = 0 }
+impl Backwards {
+    /// The highest bit that is set only says where the stream ends
+    fn new(data: [u8]) -> Backwards ! Error noalloc {
+        let last = data.last() ?? 0
+        if last == 0 { return Err(WRONG) }
+        mut r = Backwards(data, 8 * data.len() - 8 + last.ilog2())
+        r.fill()
+        r
+    }
+    /// At least 57 bits. In front of the beginning are zeros; then `left` falls below 0
+    @inline fn fill(mut self) noalloc {
+        if self.left >= 64 {
+            let end = (self.left + 7) >> 3
+            self.hold = u64.from_le_bytes(self.data[end - 8..end]) << (-self.left & 7)
+        } else { self.last_bits() }
+    }
+    fn last_bits(mut self) noalloc {
+        self.hold = 0
+        if self.left <= 0 { return }
+        for i in 0..(self.left + 7) / 8 { self.hold |= u64(self.data[i]) << 8 * i }
+        self.hold <<= 64 - self.left
+    }
+    /// n bits, 0 to 56
+    @inline fn take(mut self, n: int) -> int noalloc {
+        let x = int(self.hold >> 1 >> (63 - n))
+        self.hold <<= n
+        self.left -= n
+        x
+    }
+    @inline fn step(mut self, t: States, mut state: int) noalloc {
+        let e = t.list[state & 511]
+        state = int(e.next) + self.take(int(e.bits))
+    }
+}
+
+/// What lasts from block to block of a frame
+struct Frame {
+    literals: List<u8> = [0; ROOM]
+    huffman: [u16; 2048] = [0; 2048]                             // symbol << 8 | bits
+    log: int = 0                                                 // bits of its index, 0: there is no code yet
+    many: States? = None
+    far: States? = None
+    lengths: States? = None
+    distances: [int; 3] = [1, 4, 8]                              // the last three
+}
+
+/// What zstd frames hold, one behind the other; sums are checked. More than `max` bytes are `TooBig`, dictionaries `Unsupported`:
+/// ```zstd.decompress(b"\x28\xb5\x2f\xfd\x20\x02\x11\x00\x00hi")? == b"hi"```
+@alias("read", "decode") pub fn decompress(data: [u8], max: int = 256 * MIB) -> List<u8> ! Error notrap {
+    attempt { read(data, max)? }
+}
+
+fn read(data: [u8], max: int) -> List<u8> ! Error {
+    mut out = List<u8>()
+    mut to = 0
+    mut r = Reader(data)
+    if data.is_empty() { return Err(CUT) }
+    while r.at < data.len() {
+        let magic = r.read_le<u32>()?
+        if magic >> 4 == 0x184d2a5 { let n = int(r.read_le<u32>()?); r.take(n)?; continue }          // for others
+        if magic != 0xfd2fb528 { return Err(Error("zstd: this is no zstd frame", Format)) }
+        to = read_frame(mut r, mut out, to, max)?
+    }
+    out.truncate(to)
+    out
+}
+
+fn number(bytes: [u8]) -> int { mut x = 0; for (i, b) in bytes.enumerate() { x |= int(b) << 8 * i }; x }
+
+fn read_frame(mut r: Reader, mut out: List<u8>, start: int, max: int) -> int ! Error {
+    let head = int(r.read_be<u8>()?)
+    if head & 8 != 0 { return Err(Error("zstd: a frame of a later version", Unsupported)) }
+    mut window = 0
+    if head & 32 == 0 {
+        let w = int(r.read_be<u8>()?)
+        window = (1 << (10 + (w >> 3))) / 8 * (8 + (w & 7))
+    }
+    if number(r.take([0, 1, 2, 4][head & 3])?) != 0 { return Err(Error("zstd: it needs a dictionary", Unsupported)) }
+    let field = r.take(if head >> 6 == 0 { head >> 5 & 1 } else { 1 << (head >> 6) })?
+    let known = !field.is_empty()
+    let size = u64(number(field[0..field.len().min(4)])) + (if field.len() == 8 { u64.from_le_bytes(field) >> 32 << 32 } else { 0 }) + (if field.len() == 2 { 256 } else { 0 })
+    if known && size > u64(max - start) { return Err(too_big(max)) }
+    if head & 32 != 0 { window = int(size) }
+    let most = BLOCK.min(window)
+
+    mut f = Frame()
+    mut to = start
+    loop {
+        let b = number(r.take(3)?)
+        let n = b >> 3
+        match b >> 1 & 3 {
+            0 | 1 => {
+                if n > most { return Err(WRONG) }
+                if n > max - to { return Err(too_big(max)) }
+                if to + n > out.len() { out.resize(to + n, 0) }
+                if b >> 1 & 3 == 0 { out[to..to + n] = r.take(n)? } else { out[to..to + n].fill(r.read_be<u8>()?) }
+                to += n
+            }
+            2 => {
+                if n > most { return Err(WRONG) }
+                to = read_block(r.take(n)?, mut f, mut out, start, to, max, most)?
+            }
+            _ => return Err(WRONG)
+        }
+        if b & 1 == 1 { break }
+    }
+    if known && u64(to - start) != size { return Err(Error("zstd: the length of the data is wrong", Format)) }
+    if head & 4 != 0 && r.read_le<u32>()? != u32.wrapping(sum_of(out[start..to])) { return Err(Error("zstd: the sum of the data is wrong", Format)) }
+    to
+}
+
+fn too_big(max: int) -> Error { Error(f"zstd: more than {max} bytes unpacked", TooBig) }
+
+fn read_block(data: [u8], mut f: Frame, mut out: List<u8>, start: int, first_to: int, max: int, most: int) -> int ! Error {
+    if data.len() < 2 { return Err(CUT) }
+    let (count, used) = read_literals(data, mut f, most)?
+    mut r = Reader(data, used)
+    mut n = int(r.read_be<u8>()?)
+    if n == 255 { n = int(r.read_le<u16>()?) + 0x7f00 }
+    else if n > 127 { n = (n - 128) << 8 | r.read_be<u8>()? }
+    mut to = first_to
+    // Copies write up to 32 bytes too many
+    let room = most.min(max - to)
+    if out.len() < to + room + 64 { out.resize(to + room + 64, 0) }
+    mut taken = 0
+    if n > 0 {
+        let modes = int(r.read_be<u8>()?)
+        if modes & 3 != 0 { return Err(WRONG) }
+        read_states(mut r, modes >> 6, MANY_USUAL, 6, 9, 36, mut f.many)?
+        read_states(mut r, modes >> 4 & 3, FAR_USUAL, 5, 8, 32, mut f.far)?
+        read_states(mut r, modes >> 2 & 3, LONG_USUAL, 6, 9, 53, mut f.lengths)?
+        mut bits = Backwards.new(r.remaining())?
+        let (many, far, long) = (f.many.unwrap(), f.far.unwrap(), f.lengths.unwrap())
+        mut (a, b, c) = (bits.take(many.log), bits.take(far.log), bits.take(long.log))
+        mut (d0, d1, d2) = (f.distances[0], f.distances[1], f.distances[2])
+        let end = to + room
+        for i in 0..n {
+            bits.fill()
+            let (x, y, z) = (many.list[a & 511].symbol, far.list[b & 511].symbol, long.list[c & 511].symbol)
+            let v = (1 << y) + bits.take(int(y))
+            if y > 24 { bits.fill() }
+            let length = LONG_BASE[z] + bits.take(int(LONG_EXTRA[z]))
+            let literals = MANY_BASE[x] + bits.take(int(MANY_EXTRA[x]))
+            // 1 to 3 is one of the last three distances; without literals the last one makes no sense, so the numbers mean the next one
+            if v > 3 { (d0, d1, d2) = (v - 3, d0, d1) }
+            else {
+                match v - 1 + (if literals == 0 { 1 } else { 0 }) {
+                    0 => {}
+                    1 => (d0, d1) = (d1, d0)
+                    2 => (d0, d1, d2) = (d2, d0, d1)
+                    _ => (d0, d1, d2) = (d0 - 1, d0, d1)
+                }
+            }
+            if literals > count - taken || literals + length > end - to { return Err(if literals + length > max - to { too_big(max) } else { WRONG }) }
+            // Most have few literals
+            u8x16.load(f.literals, taken).store(mut out, to)
+            if literals > 16 { out[to..to + literals] = f.literals[taken..taken + literals] }
+            taken += literals
+            to += literals
+            if d0 > to - start || d0 == 0 { return Err(Error("zstd: a distance beyond the beginning", Format)) }
+            inflate.repeat(mut out, to, d0, length)
+            to += length
+            if i + 1 < n {
+                bits.fill()
+                bits.step(many, mut a)
+                bits.step(long, mut c)
+                bits.step(far, mut b)
+            }
+        }
+        if bits.left != 0 { return Err(WRONG) }
+        f.distances = [d0, d1, d2]
+    } else if r.at != data.len() { return Err(WRONG) }
+    let rest = count - taken
+    if rest > max - to { return Err(too_big(max)) }
+    if rest > first_to + room - to { return Err(WRONG) }
+    out[to..to + rest] = f.literals[taken..count]
+    to + rest
+}
+
+/// One of the three tables: the usual one, a single symbol, a new one, or that of the block before
+fn read_states(mut r: Reader, mode: int, usual: [i16], usual_log: int, most: int, symbols: int, mut table: States?) ! Error {
+    match mode {
+        0 => table = Some(states_of(usual, usual_log)?)
+        1 => {
+            let s = r.read_be<u8>()?
+            if s >= symbols { return Err(WRONG) }
+            mut t = States(0)
+            t.list[0].symbol = s
+            table = Some(t)
+        }
+        2 => {
+            mut parts: [i16; 256] = [0; 256]
+            let (log, size) = read_parts(r.remaining(), most, mut parts)?
+            if parts[symbols..].any(|p| p != 0) { return Err(WRONG) }
+            r.take(size)?
+            table = Some(states_of(parts[0..symbols], log)?)
+        }
+        _ => { if table.is_none() { return Err(WRONG) } }
+    }
+}
+
+/// Puts the literals of a block into `f.literals`; gives their number and the bytes that they take in the block
+fn read_literals(data: [u8], mut f: Frame, most: int) -> (int, int) ! Error {
+    let (kind, form) = (int(data[0] & 3), int(data[0] >> 2 & 3))
+    if kind < 2 {
+        let size = if form == 1 { 2 } else if form == 3 { 3 } else { 1 }
+        if data.len() < size { return Err(CUT) }
+        let n = number(data[0..size]) >> (if size == 1 { 3 } else { 4 })
+        if n > most { return Err(WRONG) }
+        if kind == 1 {
+            if data.len() <= size { return Err(CUT) }
+            f.literals[0..n].fill(data[size])
+            return Ok((n, size + 1))
+        }
+        if n > data.len() - size { return Err(CUT) }
+        f.literals[0..n] = data[size..size + n]
+        return Ok((n, size + n))
+    }
+    let size = if form < 2 { 3 } else { form + 2 }
+    if data.len() < size { return Err(CUT) }
+    let width = if form < 2 { 10 } else { 4 * form + 6 }
+    let sizes = number(data[0..size]) >> 4
+    let (n, packed) = (sizes & ((1 << width) - 1), sizes >> width)
+    if n > most || n == 0 { return Err(WRONG) }
+    if packed > data.len() - size { return Err(CUT) }
+    mut body = data[size..size + packed]
+    if kind == 2 { body = body[read_huffman(body, mut f)?..] }
+    else if f.log == 0 { return Err(WRONG) }
+    if form == 0 { read_stream(Backwards.new(body)?, f.huffman, f.log, mut f.literals[0..n])?; return Ok((n, size + packed)) }
+    // Four streams of the same number of bytes, except the last one; the lengths of three stand in front
+    if body.len() < 10 || n < 6 { return Err(WRONG) }
+    let part = (n + 3) / 4
+    if 3 * part > n { return Err(WRONG) }
+    mut from = 6
+    mut four: [Backwards; 4] = [Backwards([], 0); 4]
+    for i in 0..4 {
+        let k = if i < 3 { int(u16.from_le_bytes(body[2 * i..2 * i + 2])) } else { body.len() - from }
+        if k > body.len() - from { return Err(CUT) }
+        four[i] = Backwards.new(body[from..from + k])?
+        from += k
+    }
+    // All four at the same time, since none waits for the others
+    let rounds = (n - 3 * part) / 5
+    for i in 0..rounds { for k in 0..4 { five(mut four[k], f.huffman, 64 - f.log, mut f.literals, k * part + 5 * i) } }
+    for k in 0..4 { read_stream(four[k], f.huffman, f.log, mut f.literals[k * part + 5 * rounds..if k < 3 { (k + 1) * part } else { n }])? }
+    (n, size + packed)
+}
+
+/// Five codes have at most 55 bits
+@inline fn five(mut bits: Backwards, table: [u16; 2048], shift: int, mut out: [u8], to: int) noalloc {
+    mut (hold, left) = (bits.hold, bits.left)
+    for i in 0..5 {
+        let e = table[int(hold >> shift) & 2047]
+        out[to + i] = u8(e >> 8)
+        hold <<= e & 15
+        left -= int(e & 15)
+    }
+    bits.left = left
+    bits.fill()
+}
+
+fn read_stream(stream: Backwards, table: [u16; 2048], log: int, mut out: [u8]) ! Error noalloc {
+    mut bits = stream
+    let shift = 64 - log
+    mut to = 0
+    while to + 5 <= out.len() { five(mut bits, table, shift, mut out, to); to += 5 }
+    while to < out.len() {
+        let e = table[int(bits.hold >> shift) & 2047]
+        out[to] = u8(e >> 8)
+        bits.take(int(e & 15))
+        to += 1
+    }
+    if bits.left != 0 { return Err(WRONG) }
+}
+
+/// The code for the literals; gives the bytes it takes. A symbol of weight w > 0 has 1 << (w - 1) places in the table
+fn read_huffman(data: [u8], mut f: Frame) -> int ! Error {
+    if data.is_empty() { return Err(CUT) }
+    let head = int(data[0])
+    mut weights: [u8; 256] = [0; 256]
+    mut n = 0
+    let size = if head < 128 { head } else { (head - 126) / 2 }
+    if size > data.len() - 1 { return Err(CUT) }
+    let body = data[1..1 + size]
+    if head >= 128 {
+        n = head - 127
+        for i in 0..n { weights[i] = if i % 2 == 0 { body[i / 2] >> 4 } else { body[i / 2] & 15 } }
+    } else {
+        // Two states by turns, until there are no bits for the next one
+        mut parts: [i16; 256] = [0; 256]
+        let (log, used) = read_parts(body, 6, mut parts)?
+        let t = states_of(parts, log)?
+        if used > size { return Err(CUT) }
+        mut bits = Backwards.new(body[used..])?
+        mut (a, b) = (bits.take(log), bits.take(log))
+        if bits.left < 0 { return Err(WRONG) }
+        loop {
+            if n > 253 { return Err(WRONG) }
+            weights[n] = t.list[a & 511].symbol
+            bits.fill()
+            bits.step(t, mut a)
+            n += 1
+            (a, b) = (b, a)
+            if bits.left < 0 { weights[n] = t.list[a & 511].symbol; n += 1; break }
+        }
+    }
+    if weights[0..n].any(|w| w > 11) { return Err(WRONG) }
+    // The last weight is not written: it fills the table
+    let sum = weights[0..n].map(|w| (1 << w) >> 1).sum()
+    if sum == 0 { return Err(WRONG) }
+    let log = sum.ilog2() + 1
+    let rest = (1 << log) - sum
+    if log > 11 || !rest.is_power_of_two() { return Err(WRONG) }
+    weights[n] = u8(rest.ilog2() + 1)
+    let ones = weights[0..n + 1].filter(|w| w == 1).count()
+    if ones < 2 || ones % 2 != 0 { return Err(WRONG) }
+    mut at = 0
+    for w in 1..=log {
+        for s in 0..n + 1 {
+            if weights[s] == w {
+                f.huffman[at..at + (1 << (w - 1))].fill(u16(s << 8 | (log + 1 - w)))
+                at += 1 << (w - 1)
+            }
+        }
+    }
+    f.log = log
+    1 + size
+}
+
+// ---- writing
+
+const FAR = 2 * MIB                                              // the greatest distance
+struct Sequence { literals: int, length: int, far: int }         // far: 1 to 3 for one of the last distances, otherwise the distance + 3
+
+/// Packs `data` as one frame with a sum. There is one way of packing for all levels: ```zstd.decompress(zstd.compress(b"to be or not to be"))? == b"to be or not to be"```
+@alias("write", "encode") pub fn compress(data: [u8], level: int = 3) -> List<u8> {
+    let _ = level
+    mut out: List<u8> = [0x28, 0xb5, 0x2f, 0xfd]
+    // The length in 8 bytes, a sum; the window reaches over everything or 2 MiB
+    out.extend([0xc4, (21 - 10) << 3])
+    out.extend(data.len().to_le_bytes())
+    let bits = ((data.len() + 1).ilog2() + 1).clamp(8, 17)
+    mut near: List<u32> = [0; 1 << bits]                         // the last place of the same 5 bytes and of the same 8
+    mut wide: List<u32> = [0; 1 << bits]
+    mut last: [int; 3] = [1, 4, 8]
+    mut at = 0
+    loop {
+        let end = data.len().min(at + BLOCK)
+        let block = data[at..end]
+        let final = if end == data.len() { 1 } else { 0 }
+        mut sequences = List<Sequence>()
+        mut literals = List<u8>.with_capacity(block.len())
+        mut now: [int; 3] = last
+        divide(data, at, end, mut near, mut wide, 64 - bits, mut now, mut sequences, mut literals)
+        let head = |kind: int, n: int| (final | kind << 1 | n << 3).to_le_bytes()
+        if block.len() > 3 && block.all(|b| b == block[0]) {
+            out.extend(head(1, block.len())[0..3])
+            out.push(block[0])
+        } else {
+            let start = out.len()
+            out.extend([0, 0, 0])
+            write_literals(literals, mut out)
+            write_sequences(sequences, mut out)
+            let n = out.len() - start - 3
+            if n < block.len() { out[start..start + 3] = head(2, n)[0..3]; last = now }
+            else { out.truncate(start); out.extend(head(0, block.len())[0..3]); out.extend(block) }
+        }
+        at = end
+        if final == 1 { break }
+    }
+    out.extend(u32.wrapping(sum_of(data)).to_le_bytes())
+    out
+}
+
+@inline fn slot(x: u64, shift: int) -> int noalloc { int((x *% 0x9e37_79b9_7f4a_7c15) >> shift) }
+
+/// Divides a block into sequences and the literals between the matches
+fn divide(data: [u8], from: int, end: int, mut near: [u32], mut wide: [u32], shift: int, mut last: [int; 3], mut sequences: List<Sequence>, mut literals: List<u8>) {
+    let word = |i: int| u64.from_le_bytes(data[i..i + 8])
+    let safe = end - 9
+    mut begin = from
+    mut at = from
+    while at < safe {
+        let x = word(at)
+        let (i, k) = (slot(x, shift), slot(x << 24, shift))
+        let (far, close) = (int(wide[i]), int(near[k]))
+        wide[i] = u32.wrapping(at)
+        near[k] = u32.wrapping(at)
+        mut (place, start) = (-1, at)
+        // The last distance once more, one byte further on; then eight equal bytes, then five
+        if at + 1 >= last[0] && u32.wrapping(word(at + 1 - last[0])) == u32.wrapping(x >> 8) { place = at + 1 - last[0]; start = at + 1 }
+        else if far < at && at - far <= FAR && word(far) == x { place = far }
+        else if close < at && at - close <= FAR && (word(close) ^ x) << 24 == 0 {
+            place = close
+            // Perhaps eight begin at the next place
+            let y = word(at + 1)
+            let j = slot(y, shift)
+            let next = int(wide[j])
+            wide[j] = u32.wrapping(at + 1)
+            if next < at + 1 && at + 1 - next <= FAR && word(next) == y { place = next; start = at + 1 }
+        }
+        if place < 0 { at += 1 + ((at - begin) >> 8).min(64); continue }
+        mut length = equal_bytes(data, place, start, end - start)
+        while start > begin && place > 0 && data[start - 1] == data[place - 1] { start -= 1; place -= 1; length += 1 }
+        let many = start - begin
+        literals.extend(data[begin..start])
+        sequences.push(Sequence(many, length, short_far(start - place, many, mut last)))
+        at = start + length
+        begin = at
+        for i in [start + 2, at - 2] {
+            if i < safe {
+                let x = word(i)
+                wide[slot(x, shift)] = u32.wrapping(i)
+                near[slot(x << 24, shift)] = u32.wrapping(i)
+            }
+        }
+    }
+    literals.extend(data[begin..end])
+}
+
+/// How many bytes from a and b on are the same, at most `most`
+fn equal_bytes(data: [u8], a: int, b: int, most: int) -> int noalloc {
+    mut n = 0
+    while n + 8 <= most {
+        let x = u64.from_le_bytes(data[a + n..a + n + 8]) ^ u64.from_le_bytes(data[b + n..b + n + 8])
+        if x != 0 { return n + x.trailing_zeros() / 8 }
+        n += 8
+    }
+    while n < most && data[a + n] == data[b + n] { n += 1 }
+    n
+}
+
+/// The number that stands for a distance, and the new last three
+fn short_far(d: int, literals: int, mut last: [int; 3]) -> int noalloc {
+    let shift = if literals == 0 { 1 } else { 0 }
+    if d == last[0] && shift == 0 { return 1 }
+    if d == last[1] { last = [d, last[0], last[2]]; return 2 - shift }
+    if d == last[2] { last = [d, last[0], last[1]]; return 3 - shift }
+    if shift == 1 && d == last[0] - 1 { last = [d, last[0], last[1]]; return 3 }
+    last = [d, last[0], last[1]]
+    d + 3
+}
+
+/// Collects bits behind each other, the first is the lowest
+struct Forwards { out: List<u8> = [], hold: u64 = 0, have: int = 0 }
+impl Forwards {
+    /// n bits, 0 to 32
+    @inline fn put(mut self, x: int, n: int) {
+        self.hold |= u64(x) << self.have
+        self.have += n
+        if self.have >= 32 { self.out.extend(u32.wrapping(self.hold).to_le_bytes()); self.hold >>= 32; self.have -= 32 }
+    }
+    /// The bits as bytes; for a stream that is read backwards a last bit 1 says where it ends
+    fn done(mut self, backwards: bool) -> List<u8> {
+        if backwards { self.put(1, 1) }
+        while self.have > 0 { self.out.push(u8.wrapping(self.hold)); self.hold >>= 8; self.have -= 8 }
+        self.out
+    }
+}
+
+fn write_literals(data: [u8], mut out: List<u8>) {
+    let n = data.len()
+    let short = |kind: int| {
+        if n < 32 { out.push(u8(kind | n << 3)) }
+        else if n < 4096 { out.extend((kind | 4 | n << 4).to_le_bytes()[0..2]) }
+        else { out.extend((kind | 12 | n << 4).to_le_bytes()[0..3]) }
+    }
+    if n > 3 && data.all(|b| b == data[0]) { short(1); out.push(data[0]); return }
+    if n >= 64 {
+        mut table: [u32; 1024] = [0; 1024]
+        deflate.count(data, mut table)
+        mut counts: [u32; 256] = [0; 256]
+        for i in 0..256 { counts[i] = table[i] + table[256 + i] + table[512 + i] + table[768 + i] }
+        let lengths = deflate.code_lengths(counts, 11)
+        mut packed = write_weights(lengths)
+        let codes = codes_of(lengths)
+        let form = if n < 256 { 0 } else if n < 1024 { 1 } else if n < 16384 { 2 } else { 3 }
+        if form == 0 { packed.extend(write_stream(data, codes)) }
+        else {
+            let part = (n + 3) / 4
+            let start = packed.len()
+            packed.extend([0, 0, 0, 0, 0, 0])
+            for i in 0..4 {
+                let s = write_stream(data[i * part..if i < 3 { (i + 1) * part } else { n }], codes)
+                if i < 3 { packed[start + 2 * i..start + 2 * i + 2] = u16.wrapping(s.len()).to_le_bytes() }
+                packed.extend(s)
+            }
+        }
+        if packed.len() + 4 < n - n / 64 && (form > 1 || packed.len() < 1024) {
+            let width = if form < 2 { 10 } else { 4 * form + 6 }
+            out.extend((2 | form << 2 | n << 4 | packed.len() << (4 + width)).to_le_bytes()[0..if form < 2 { 3 } else { form + 2 }])
+            out.extend(packed)
+            return
+        }
+    }
+    short(0)
+    out.extend(data)
+}
+
+/// The codes in the order of the table of the reader, with their number of bits from bit 16 on
+fn codes_of(lengths: [u8]) -> [u32; 256] noalloc {
+    let log = lengths.fold(0, |a, b| a.max(b))
+    mut codes: [u32; 256] = [0; 256]
+    mut at = 0
+    for b in (1..=log).rev() {
+        for s in 0..256 { if lengths[s] == b { codes[s] = u32(at >> (log - b) | b << 16); at += 1 << (log - b) } }
+    }
+    codes
+}
+
+fn write_stream(data: [u8], codes: [u32; 256]) -> List<u8> {
+    mut w = Forwards(List<u8>.with_capacity(data.len() + 8))
+    for b in data.rev() { let e = codes[b]; w.put(int(e & 0xffff), int(e >> 16)) }
+    w.done(true)
+}
+
+fn write_weights(lengths: [u8]) -> List<u8> {
+    let log = lengths.fold(0, |a, b| a.max(b))
+    // The last one is not written
+    let n = 255 - (lengths[0..256].rev().position(|b| b > 0) ?? 0)
+    let weights = lengths[0..n].map(|b| if b == 0 { u8(0) } else { u8(log + 1 - b) }).collect()
+    // With two states by turns, when this is possible and shorter
+    mut counts: [int; 12] = [0; 12]
+    for w in weights { counts[w] += 1 }
+    if n > 3 && counts.filter(|c| c > 0).count() > 1 && counts.any(|c| c > 1) {
+        let table = Packer.new(counts, 6)
+        mut w = Forwards()
+        // The reader begins with the first one; whoever writes begins at the end
+        mut state = [-1, -1]
+        for i in (0..n).rev() { table.put(mut w, mut state[i & 1], int(weights[i])) }
+        w.put(state[1], table.log)
+        w.put(state[0], table.log)
+        let bits = w.done(true)
+        let size = table.head.len() + bits.len()
+        if size < 128 && (n > 128 || size < (n + 1) / 2) {
+            mut out: List<u8> = [u8(size)]
+            out.extend(table.head)
+            out.extend(bits)
+            return out
+        }
+    }
+    if n > 128 { return [0; BLOCK] }                             // cannot be written, so the literals stay as they are
+    mut out: List<u8> = [u8(127 + n)]
+    for two in weights.chunks(2) { out.push(two[0] << 4 | (two.get(1) ?? 0)) }
+    out
+}
+
+/// The table of states from the side of the writer. A symbol with p parts has p states; the one before a state x is found by the bits
+/// of x + size, shifted until it is below 2 * p, and the bits that fall out are written
+struct Packer { log: int, head: List<u8>, parts: [i16; 64], first: [int; 64], states: [u16; 512] }
+impl Packer {
+    /// Parts in proportion to the counts, but at least one for all that occur
+    fn new(counts: [int], most: int) -> Packer {
+        let total = counts.sum()
+        let used = counts.filter(|c| c > 0).count()
+        let log = ((total.max(2) - 1).ilog2() - 1).max(used.ilog2() + 1).clamp(5, most)
+        let size = 1 << log
+        mut parts: [i16; 64] = [0; 64]
+        mut left = size
+        for (s, c) in counts.enumerate() { if c > 0 { parts[s] = i16((c * size / total).max(1)); left -= int(parts[s]) } }
+        // The largest take or give what is left
+        while left != 0 {
+            mut big = 0
+            for s in 0..64 { if parts[s] > parts[big] { big = s } }
+            let step = if left > 0 { left } else { left.max(-(parts[big] / 4).max(1)) }
+            parts[big] = i16(parts[big] + step)
+            left -= step
+        }
+        let symbols = counts.len() - (counts.rev().position(|c| c > 0) ?? 0)
+        Packer.from(parts, log, write_parts(parts[0..symbols], log))
+    }
+    fn from(parts: [i16; 64], log: int, head: List<u8>) -> Packer {
+        let t = states_of(parts, log).unwrap()
+        mut p = Packer(log, head, parts, [0; 64], [0; 512])
+        mut next: [int; 64] = [0; 64]
+        mut at = 0
+        for s in 0..64 { p.first[s] = at; next[s] = at; at += int(parts[s]).abs() }
+        for i in 0..1 << log { let s = t.list[i].symbol; p.states[next[s]] = u16(i); next[s] += 1 }
+        p
+    }
+    /// From the state that follows (-1: none) to one for the symbol s
+    @inline fn put(self, mut w: Forwards, mut state: int, s: int) {
+        if state < 0 { state = int(self.states[self.first[s]]); return }
+        let p = int(self.parts[s]).abs()
+        let x = state + (1 << self.log)
+        mut n = self.log - p.ilog2()
+        if x >> n < p { n -= 1 }
+        w.put(x & ((1 << n) - 1), n)
+        state = int(self.states[self.first[s] + (x >> n) - p])
+    }
+}
+
+fn write_parts(parts: [i16], log: int) -> List<u8> {
+    mut w = Forwards()
+    w.put(log - 5, 4)
+    mut left = 1 << log
+    mut s = 0
+    while left > 0 {
+        let x = parts[s] + 1
+        let n = (left + 1).ilog2() + 1
+        let short = (1 << n) - 1 - (left + 1)
+        if x < short { w.put(x, n - 1) } else { w.put(if x >= 1 << (n - 1) { x + short } else { x }, n) }
+        left -= int(parts[s]).abs()
+        s += 1
+        if x == 1 {
+            mut zeros = parts[s..].position(|p| p != 0) ?? 0
+            s += zeros
+            while zeros >= 3 { w.put(3, 2); zeros -= 3 }
+            w.put(zeros, 2)
+        }
+    }
+    w.done(false)
+}
+
+fn many_code(x: int) -> int noalloc { if x < 64 { int(MANY_CODES[x]) } else { x.ilog2() + 19 } }
+fn long_code(x: int) -> int noalloc { if x < 131 { int(LONG_CODES[x]) } else { (x - 3).ilog2() + 36 } }
+const MANY_CODES: [u8; 64] = codes_below(MANY_BASE, 64)
+const LONG_CODES: [u8; 131] = codes_below(LONG_BASE, 131)
+fn codes_below(base: [int], n: int) -> List<u8> { (0..n).map(|x| u8(base.filter(|b| b <= x).count().max(1) - 1)).collect() }
+
+fn write_sequences(list: [Sequence], mut out: List<u8>) {
+    let n = list.len()
+    if n < 128 { out.push(u8(n)) } else if n < 0x7f00 { out.extend([u8((n >> 8) + 128), u8(n & 255)]) } else { out.push(255); out.extend(u16(n - 0x7f00).to_le_bytes()) }
+    if n == 0 { return }
+    mut many: [int; 36] = [0; 36]
+    mut far: [int; 32] = [0; 32]
+    mut long: [int; 53] = [0; 53]
+    for s in list { many[many_code(s.literals)] += 1; far[s.far.ilog2()] += 1; long[long_code(s.length)] += 1 }
+    // Tables of its own from some number of sequences on
+    let own = n >= 64
+    let single = |c: [int]| c.filter(|x| x > 0).count() == 1
+    let mode = |c: [int]| if single(c) { 1 } else if own { 2 } else { 0 }
+    out.push(u8(mode(many) << 6 | mode(far) << 4 | mode(long) << 2))
+    let a = table_for(many, mode(many), MANY_USUAL, 6, 9)
+    let b = table_for(far, mode(far), FAR_USUAL, 5, 8)
+    let c = table_for(long, mode(long), LONG_USUAL, 6, 9)
+    out.extend(a.head)
+    out.extend(b.head)
+    out.extend(c.head)
+    mut w = Forwards()
+    mut (x, y, z) = (-1, -1, -1)
+    for s in list.rev() {
+        let (i, j, k) = (many_code(s.literals), s.far.ilog2(), long_code(s.length))
+        b.put(mut w, mut y, j)
+        c.put(mut w, mut z, k)
+        a.put(mut w, mut x, i)
+        w.put(s.literals - MANY_BASE[i], int(MANY_EXTRA[i]))
+        w.put(s.length - LONG_BASE[k], int(LONG_EXTRA[k]))
+        w.put(s.far - (1 << j), j)
+    }
+    w.put(z, c.log)
+    w.put(y, b.log)
+    w.put(x, a.log)
+    out.extend(w.done(true))
+}
+
+fn table_for(counts: [int], mode: int, usual: [i16], usual_log: int, most: int) -> Packer {
+    if mode == 2 { return Packer.new(counts, most) }
+    mut parts: [i16; 64] = [0; 64]
+    if mode == 0 { parts[0..usual.len()] = usual; return Packer.from(parts, usual_log, []) }
+    let s = counts.position(|c| c > 0).unwrap()
+    parts[s] = 1
+    mut first: [int; 64] = [0; 64]
+    first[s] = 0
+    Packer(0, [u8(s)], parts, first, [0; 512])
+}
+
+test "frames, sums and limits" {
+    // The sum of nothing, from the description of XXH64
+    assert sum_of(b"") == 0xef46_db37_51d8_e999 && sum_of(b"abc") == 0x44bc_2cf5_ad77_0999
+    mut x: u32 = 1
+    mut data = List<u8>()
+    for i in 0..200000 {
+        x = x *% 1664525 +% 1013904223
+        data.push(if i < 90000 { b"the quick brown fox "[(i + i / 700) % 20] } else if i < 120000 { u8(x >> 30) } else { u8.wrapping(x >> 24) })
+    }
+    for n in [0, 1, 5, 63, 64, 300, 5000, 131072, 131073, 200000] {
+        mut packed = zstd.compress(data[0..n])
+        assert zstd.decompress(packed, max: n)? == data[0..n]
+        if n > 0 { assert zstd.decompress(packed, max: n - 1).err().unwrap().kind == TooBig }
+        packed[packed.len() - 1] ^= 1
+        assert zstd.decompress(packed).is_err()
+    }
+}

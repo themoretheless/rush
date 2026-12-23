@@ -1,0 +1,11 @@
+// Eight small pictures as a film; apng.py reads it by the specification
+
+fn main() ! Error {
+    mut frames = List<Image<Rgba8>>()
+    for i in 0..8 {
+        mut f = Image.new(120, 60, Rgba8(20, 30, 40))
+        f.draw_circle(10 + 14 * i, 30, 8, Color.hex("#ffb040"))
+        frames.push(f)
+    }
+    fs.write_bytes("build/blocks/film.apng", png.animate(frames, fps: 10))?
+}

@@ -1,0 +1,16 @@
+//! spec: 2.4 dyn fn can be stored; it owns copies of what it uses
+//! expect:
+//! | 11 21
+//! | 6
+//! | 1000
+fn counter(start: int) -> dyn fn(int) -> int { |k| start + k }
+fn main() {
+    let a = counter(10)
+    let b = counter(20)
+    print(f"{a(1)} {b(1)}")
+    mut n = 5
+    let f: dyn fn(int) -> int = |x| x + n
+    n = 1000
+    print(f(1))
+    print(n)
+}

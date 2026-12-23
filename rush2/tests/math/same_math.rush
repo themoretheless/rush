@@ -1,0 +1,148 @@
+// Numbers from every function of std/math, for f32 and f64: one number at a time, and in loops that become vector code. The C
+// translation, the reference model and the machine code have to give the same bits. The points: special values, and values from
+// all sizes made of bits.
+
+pub fn numbers() -> List<u64> {
+    mut out = List<u64>()
+    mut (a, b) = (List<f64>(), List<f64>())
+    mut (c, d) = (List<f32>(), List<f32>())
+    for x in [0.0, 1.0, 0.5, 2.0, 0.875, 1e-3, 1e-9, 3.0, 10.0, 88.5, 104.0, 710.0, 746.0, 1e5, 1e10, 1e22, 1e38, f64.INFINITY, f64.NAN] {
+        a.push(x)
+        a.push(-x)
+        c.push(f32(x))
+        c.push(-f32(x))
+    }
+    mut rng = Rng(seed: 11)
+    for i in 0..26 {
+        a.push(rng.normal() * 4.0)
+        c.push(rng.normal_f32() * 4.0)
+        a.push(f64.from_bits(rng.u64()))
+        c.push(f32.from_bits(u32.wrapping(rng.u64())))
+    }
+    for i in 0..a.len() {
+        b.push(a[(i * 7 + 3) % a.len()])
+        d.push(c[(i * 7 + 3) % c.len()])
+    }
+    all(mut out, a, b)
+    all(mut out, c, d)
+    out
+}
+
+fn all<T: Real>(mut out: List<u64>, xs: [T], ys: [T]) {
+    let n = xs.len()
+    mut r = [T(0.0); n]
+    for x in xs { add(mut out, math.exp(x)) }
+    for i in 0..n { r[i] = xs[i].exp() }
+    for x in r { add(mut out, x) }
+    for x in xs { add(mut out, math.exp2(x)) }
+    for i in 0..n { r[i] = xs[i].exp2() }
+    for x in r { add(mut out, x) }
+    for x in xs { add(mut out, math.exp_m1(x)) }
+    for i in 0..n { r[i] = xs[i].exp_m1() }
+    for x in r { add(mut out, x) }
+    for x in xs { add(mut out, math.ln(x)) }
+    for i in 0..n { r[i] = xs[i].ln() }
+    for x in r { add(mut out, x) }
+    for x in xs { add(mut out, math.log2(x)) }
+    for i in 0..n { r[i] = xs[i].log2() }
+    for x in r { add(mut out, x) }
+    for x in xs { add(mut out, math.log10(x)) }
+    for i in 0..n { r[i] = xs[i].log10() }
+    for x in r { add(mut out, x) }
+    for x in xs { add(mut out, math.ln_1p(x)) }
+    for i in 0..n { r[i] = xs[i].ln_1p() }
+    for x in r { add(mut out, x) }
+    for x in xs { add(mut out, math.sin(x)) }
+    for i in 0..n { r[i] = xs[i].sin() }
+    for x in r { add(mut out, x) }
+    for x in xs { add(mut out, math.cos(x)) }
+    for i in 0..n { r[i] = xs[i].cos() }
+    for x in r { add(mut out, x) }
+    for x in xs { add(mut out, math.tan(x)) }
+    for i in 0..n { r[i] = xs[i].tan() }
+    for x in r { add(mut out, x) }
+    for x in xs { add(mut out, math.asin(x)) }
+    for i in 0..n { r[i] = xs[i].asin() }
+    for x in r { add(mut out, x) }
+    for x in xs { add(mut out, math.acos(x)) }
+    for i in 0..n { r[i] = xs[i].acos() }
+    for x in r { add(mut out, x) }
+    for x in xs { add(mut out, math.atan(x)) }
+    for i in 0..n { r[i] = xs[i].atan() }
+    for x in r { add(mut out, x) }
+    for x in xs { add(mut out, math.sinh(x)) }
+    for i in 0..n { r[i] = xs[i].sinh() }
+    for x in r { add(mut out, x) }
+    for x in xs { add(mut out, math.cosh(x)) }
+    for i in 0..n { r[i] = xs[i].cosh() }
+    for x in r { add(mut out, x) }
+    for x in xs { add(mut out, math.tanh(x)) }
+    for i in 0..n { r[i] = xs[i].tanh() }
+    for x in r { add(mut out, x) }
+    for x in xs { add(mut out, math.cbrt(x)) }
+    for i in 0..n { r[i] = xs[i].cbrt() }
+    for x in r { add(mut out, x) }
+    for x in xs { add(mut out, math.sqrt(x)) }
+    for i in 0..n { r[i] = xs[i].sqrt() }
+    for x in r { add(mut out, x) }
+    for x in xs { add(mut out, math.rsqrt(x)) }
+    for i in 0..n { r[i] = math.rsqrt(xs[i]) }
+    for x in r { add(mut out, x) }
+    for x in xs { add(mut out, math.floor(x)) }
+    for i in 0..n { r[i] = xs[i].floor() }
+    for x in r { add(mut out, x) }
+    for x in xs { add(mut out, math.ceil(x)) }
+    for i in 0..n { r[i] = xs[i].ceil() }
+    for x in r { add(mut out, x) }
+    for x in xs { add(mut out, math.round(x)) }
+    for i in 0..n { r[i] = xs[i].round() }
+    for x in r { add(mut out, x) }
+    for x in xs { add(mut out, math.round_ties_even(x)) }
+    for i in 0..n { r[i] = xs[i].round_ties_even() }
+    for x in r { add(mut out, x) }
+    for x in xs { add(mut out, math.signum(x)) }
+    for i in 0..n { r[i] = xs[i].signum() }
+    for x in r { add(mut out, x) }
+    for x in xs { add(mut out, math.trunc(x)) }
+    for i in 0..n { r[i] = xs[i].trunc() }
+    for x in r { add(mut out, x) }
+    for x in xs { add(mut out, math.fract(x)) }
+    for i in 0..n { r[i] = xs[i].fract() }
+    for x in r { add(mut out, x) }
+    for x in xs { add(mut out, math.erf(x)) }
+    for i in 0..n { r[i] = xs[i].erf() }
+    for x in r { add(mut out, x) }
+    for x in xs { add(mut out, math.gamma(x)) }
+    for i in 0..n { r[i] = xs[i].gamma() }
+    for x in r { add(mut out, x) }
+    for x in xs { add(mut out, math.sigmoid(x)) }
+    for i in 0..n { r[i] = xs[i].sigmoid() }
+    for x in r { add(mut out, x) }
+    for x in xs { add(mut out, math.silu(x)) }
+    for i in 0..n { r[i] = xs[i].silu() }
+    for x in r { add(mut out, x) }
+    for x in xs { add(mut out, math.gelu(x)) }
+    for i in 0..n { r[i] = xs[i].gelu() }
+    for x in r { add(mut out, x) }
+    for x in xs { add(mut out, math.softplus(x)) }
+    for i in 0..n { r[i] = xs[i].softplus() }
+    for x in r { add(mut out, x) }
+    for i in 0..n { add(mut out, math.pow(xs[i], ys[i])) }
+    for i in 0..n { r[i] = xs[i].pow(ys[i]) }
+    for x in r { add(mut out, x) }
+    for i in 0..n { add(mut out, math.atan2(xs[i], ys[i])) }
+    for i in 0..n { r[i] = xs[i].atan2(ys[i]) }
+    for x in r { add(mut out, x) }
+    for i in 0..n { add(mut out, math.hypot(xs[i], ys[i])) }
+    for i in 0..n { r[i] = xs[i].hypot(ys[i]) }
+    for x in r { add(mut out, x) }
+    for i in 0..n { add(mut out, math.copysign(xs[i], ys[i])) }
+    for i in 0..n { r[i] = xs[i].copysign(ys[i]) }
+    for x in r { add(mut out, x) }
+    for i in 0..n { add(mut out, math.rem(xs[i], ys[i])) }
+    for i in 0..n { r[i] = xs[i].rem(ys[i]) }
+    for x in r { add(mut out, x) }
+}
+
+/// NaN has many forms, and the language does not say which one a calculation gives
+fn add<T: Real>(mut out: List<u64>, x: T) { out.push(if x.is_nan() { 1 } else { u64.from_bits(f64(x)) }) }

@@ -1,0 +1,37 @@
+struct Note { id: int = 0, text: str, done: bool = false }
+
+fn open_notes(file: str) -> Db ! Error {
+    let db = sql.open(file)?
+    db.execute("create table if not exists notes (id integer primary key, text text not null, done integer not null)")?
+    db
+}
+
+fn handle(db: Db, req: Request) -> Response ! Error {
+    match (req.method, req.path_segments()) {
+        (Get, ["notes"]) => http.json(db.query<Note>("select id, text, done from notes order by id")?)
+        (Get, ["notes", id]) => match db.query_one<Note>(f"select id, text, done from notes where id = {id}")? {
+            Some(note) => http.json(note)
+            None => http.text("no such note", status: 404)
+        }
+        (Post, ["notes"]) => {
+            let note = req.json<Note>()?
+            http.json(db.query_one<Note>(f"insert into notes (text, done) values ({note.text}, {note.done}) returning id, text, done")?, status: 201)
+        }
+        _ => http.text("not found", status: 404)
+    }
+}
+
+fn main() ! Error {
+    let db = open_notes("notes.db")?
+    let addr = "127.0.0.1:8080"
+    log.info(f"listening on {addr}")
+    http.serve(addr, |req| handle(db, req))?
+}
+
+test "a note comes back, whatever is in it" for text: str {
+    let db = open_notes(":memory:")?
+    let made = handle(db, Request(method: Post, url: "/notes", body: json.stringify(Note(text: text))))?
+    assert made.status == 201
+    let got = handle(db, Request(url: "/notes"))?
+    assert got.json<List<Note>>()? == [Note(id: 1, text: text)]
+}

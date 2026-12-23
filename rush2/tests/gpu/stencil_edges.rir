@@ -1,0 +1,89 @@
+; Nine points, indices clamped at the borders
+; kernel @stencil_edges$gpu 64 32 1
+; buf a f32 2048 rand 106 -100 100
+; env 0 ptr a 0
+; env 8 i64 2048
+; buf b f32 2048 zero
+; env 16 ptr b 0
+; env 24 i64 2048
+; env 32 i64 64
+; env 40 i64 32
+func @stencil_edges$gpu(i64, i64, i64, i64) -> () {
+b0:
+  %0 = param.i64 0
+  %1 = param.i64 1
+  %2 = param.i64 2
+  %3 = param.i64 3
+  %4 = load.i64 %3[32]
+  %5 = load.i64 %3[40]
+  %6 = const.f32 0
+  %7 = const.i64 -1
+  %8 = const.i64 2
+  jmp b1
+b1:
+  %9 = phi.f32 [b0 %6] [b3 %44]
+  %10 = phi.i64 [b0 %7] [b3 %47]
+  %11 = icmp.lt.i64 %10, %8
+  br %11, b2, b4
+b2:
+  %12 = const.i64 -1
+  %13 = const.i64 2
+  jmp b5
+b3:
+  %44 = phi.f32 [b8 %41]
+  %45 = phi.i64 [b8 %42]
+  %46 = const.i64 1
+  %47 = add.i64 %45, %46
+  jmp b1
+b4:
+  %48 = phi.f32 [b1 %9]
+  %49 = phi.i64 [b1 %10]
+  %50 = const.f32 1038323257
+  %51 = fmul.f32 %48, %50
+  %52 = mul.i64 %1, %4
+  %53 = add.i64 %52, %0
+  %54 = load.i64 %3[24]
+  chkidx %53, %54, site 2
+  %55 = load.i64 %3[16]
+  store.f32 %51, %55[%53*4]
+  ret
+b5:
+  %14 = phi.f32 [b2 %9] [b7 %36]
+  %15 = phi.i64 [b2 %10] [b7 %37]
+  %16 = phi.i64 [b2 %12] [b7 %40]
+  %17 = icmp.lt.i64 %16, %13
+  br %17, b6, b8
+b6:
+  %18 = add.i64 %1, %10
+  %19 = const.i64 1
+  %20 = sub.i64 %5, %19
+  %21 = smin.i64 %18, %20
+  %22 = const.i64 0
+  %23 = smax.i64 %21, %22
+  %24 = add.i64 %0, %16
+  %25 = const.i64 1
+  %26 = sub.i64 %4, %25
+  %27 = smin.i64 %24, %26
+  %28 = const.i64 0
+  %29 = smax.i64 %27, %28
+  %30 = mul.i64 %23, %4
+  %31 = add.i64 %30, %29
+  %32 = load.i64 %3[8]
+  chkidx %31, %32, site 1
+  %33 = load.i64 %3[0]
+  %34 = load.f32 %33[%31*4]
+  %35 = fadd.f32 %14, %34
+  jmp b7
+b7:
+  %36 = phi.f32 [b6 %35]
+  %37 = phi.i64 [b6 %15]
+  %38 = phi.i64 [b6 %16]
+  %39 = const.i64 1
+  %40 = add.i64 %38, %39
+  jmp b5
+b8:
+  %41 = phi.f32 [b5 %14]
+  %42 = phi.i64 [b5 %15]
+  %43 = phi.i64 [b5 %16]
+  jmp b3
+}

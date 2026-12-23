@@ -1,0 +1,19 @@
+//! spec: 3.1, 3.5 what a function stores is a value: the variable of the caller may change later
+//! expect:
+//! | [[1, 2], [100, 2]]
+//! | [[1, 7], [100, 2]]
+//! | []
+struct Store { rows: List<List<int>> }
+fn keep(mut s: Store, row: List<int>) { s.rows.push(row) }
+fn main() {
+    mut s = Store(rows: [])
+    mut row = [1, 2]
+    keep(mut s, row)
+    row[0] = 100
+    keep(mut s, row)
+    row.clear()
+    print(s.rows)
+    s.rows[0][1] = 7
+    print(s.rows)
+    print(row)
+}

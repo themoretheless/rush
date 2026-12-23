@@ -1,0 +1,17 @@
+//! spec: 2.3 == exists for every type whose parts have it
+//! expect:
+//! | true
+//! | false
+//! | false
+fn main() {
+    mut a = Map<str, int>()
+    a["x"] = 1
+    a["y"] = 2
+    mut b = a
+    print(a == b)
+    b["y"] = 3
+    print(a == b)
+    b["y"] = 2
+    b["z"] = 1
+    print(a == b)
+}

@@ -1,0 +1,12 @@
+//! spec: 7.1 the loop over the fields of a type has their names, numbers and values
+//! expect:
+//! | 0 name a false
+//! | 1 size 3 false
+//! | 2 open true true
+struct P { name: str, size: int, open: bool = true }
+fn main() {
+    let p = P("a", 3)
+    for f in fields_of<P>() {
+        print(f"{f.index} {f.name} {f.get(p)} {f.has_default}")
+    }
+}

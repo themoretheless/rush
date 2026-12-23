@@ -1,0 +1,55 @@
+# launches of several tasks, kept memory, blocks that go
+# FAKECUDA world=linux
+open
+name
+kernel fill 16 1
+kernel inc 8 1
+kernel copy 16 1
+kernel fill 16 1
+log
+block a 4M
+block b 4M
+raw c 4096
+go fill 1000 1 1 1 a:2:4000 3
+go inc 1000 1 1 1 a:3:4000
+go copy 1000 1 1 1 a:1:4000 b:4:4000
+# nothing has reached the host yet
+show a 0 4
+wait 1
+show a 0 4
+sum a 0 1000
+show b 996 5
+log
+wait 1
+log
+# two tasks: the first wait ends the batch, the other task has nothing left to wait for
+go fill 256 1 1 1 a:4:1024 1
+go fill 256 1 1 2 b:4:1024 2
+wait 2
+sum b 0 256
+sum a 0 256
+wait 1
+log
+# memory outside of blocks
+set c 0 100 5 1
+go inc 100 1 1 1 c:3:400
+wait 1
+show c 0 3
+# kept memory is copied once
+set b 0 100 7 0
+keep b 400
+go copy 100 1 1 1 b:1:400 a:4:400
+wait 1
+go copy 100 1 1 1 b:1:200 a:4:200
+wait 1
+go copy 50 1 1 1 b:1:200:200 a:4:200:400
+wait 1
+show a 98 4
+log
+drop b
+drop a
+log
+count
+close
+log
+count

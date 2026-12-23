@@ -1,0 +1,196 @@
+; between i32 and i64
+; out: 0
+; out: 1
+; out: -1
+; out: 2
+; out: 7
+; out: -128
+; out: 255
+; out: 32767
+; out: 65536
+; out: 305419896
+; out: -559038737
+; out: 2147483647
+; out: -2147483648
+; out: -2147483647
+; out: 0
+; out: 1
+; out: 4294967295
+; out: 2
+; out: 7
+; out: 4294967168
+; out: 255
+; out: 32767
+; out: 65536
+; out: 305419896
+; out: 3735928559
+; out: 2147483647
+; out: 2147483648
+; out: 2147483649
+; out: 0
+; out: 1
+; out: -1
+; out: 2
+; out: 7
+; out: -128
+; out: 65535
+; out: -2147483648
+; out: 2147483647
+; out: 0
+; out: -1698898192
+; out: 1985229329
+; out: -1
+; out: 0
+; out: 1
+; expect: 43
+func @sext(i32) -> (i64) noinline {
+b0:
+  %0 = param.i32 0
+  %9 = sext.i64 %0
+  ret %9
+}
+func @zext(i32) -> (i64) noinline {
+b0:
+  %0 = param.i32 0
+  %9 = zext.i64 %0
+  ret %9
+}
+func @trunc(i64) -> (i32) noinline {
+b0:
+  %0 = param.i64 0
+  %9 = trunc.i32 %0
+  ret %9
+}
+func @main() -> (i64) {
+b0:
+  %1 = const.i32 0
+  %2 = call.i64 @sext(%1)
+  callx @rt_test_print(%2)
+  %3 = const.i32 1
+  %4 = call.i64 @sext(%3)
+  callx @rt_test_print(%4)
+  %5 = const.i32 -1
+  %6 = call.i64 @sext(%5)
+  callx @rt_test_print(%6)
+  %7 = const.i32 2
+  %8 = call.i64 @sext(%7)
+  callx @rt_test_print(%8)
+  %9 = const.i32 7
+  %10 = call.i64 @sext(%9)
+  callx @rt_test_print(%10)
+  %11 = const.i32 -128
+  %12 = call.i64 @sext(%11)
+  callx @rt_test_print(%12)
+  %13 = const.i32 255
+  %14 = call.i64 @sext(%13)
+  callx @rt_test_print(%14)
+  %15 = const.i32 32767
+  %16 = call.i64 @sext(%15)
+  callx @rt_test_print(%16)
+  %17 = const.i32 65536
+  %18 = call.i64 @sext(%17)
+  callx @rt_test_print(%18)
+  %19 = const.i32 305419896
+  %20 = call.i64 @sext(%19)
+  callx @rt_test_print(%20)
+  %21 = const.i32 -559038737
+  %22 = call.i64 @sext(%21)
+  callx @rt_test_print(%22)
+  %23 = const.i32 2147483647
+  %24 = call.i64 @sext(%23)
+  callx @rt_test_print(%24)
+  %25 = const.i32 -2147483648
+  %26 = call.i64 @sext(%25)
+  callx @rt_test_print(%26)
+  %27 = const.i32 -2147483647
+  %28 = call.i64 @sext(%27)
+  callx @rt_test_print(%28)
+  %29 = const.i32 0
+  %30 = call.i64 @zext(%29)
+  callx @rt_test_print(%30)
+  %31 = const.i32 1
+  %32 = call.i64 @zext(%31)
+  callx @rt_test_print(%32)
+  %33 = const.i32 -1
+  %34 = call.i64 @zext(%33)
+  callx @rt_test_print(%34)
+  %35 = const.i32 2
+  %36 = call.i64 @zext(%35)
+  callx @rt_test_print(%36)
+  %37 = const.i32 7
+  %38 = call.i64 @zext(%37)
+  callx @rt_test_print(%38)
+  %39 = const.i32 -128
+  %40 = call.i64 @zext(%39)
+  callx @rt_test_print(%40)
+  %41 = const.i32 255
+  %42 = call.i64 @zext(%41)
+  callx @rt_test_print(%42)
+  %43 = const.i32 32767
+  %44 = call.i64 @zext(%43)
+  callx @rt_test_print(%44)
+  %45 = const.i32 65536
+  %46 = call.i64 @zext(%45)
+  callx @rt_test_print(%46)
+  %47 = const.i32 305419896
+  %48 = call.i64 @zext(%47)
+  callx @rt_test_print(%48)
+  %49 = const.i32 -559038737
+  %50 = call.i64 @zext(%49)
+  callx @rt_test_print(%50)
+  %51 = const.i32 2147483647
+  %52 = call.i64 @zext(%51)
+  callx @rt_test_print(%52)
+  %53 = const.i32 -2147483648
+  %54 = call.i64 @zext(%53)
+  callx @rt_test_print(%54)
+  %55 = const.i32 -2147483647
+  %56 = call.i64 @zext(%55)
+  callx @rt_test_print(%56)
+  %57 = call.i32 @trunc(0)
+  %58 = sext.i64 %57
+  callx @rt_test_print(%58)
+  %59 = call.i32 @trunc(1)
+  %60 = sext.i64 %59
+  callx @rt_test_print(%60)
+  %61 = call.i32 @trunc(-1)
+  %62 = sext.i64 %61
+  callx @rt_test_print(%62)
+  %63 = call.i32 @trunc(2)
+  %64 = sext.i64 %63
+  callx @rt_test_print(%64)
+  %65 = call.i32 @trunc(7)
+  %66 = sext.i64 %65
+  callx @rt_test_print(%66)
+  %67 = call.i32 @trunc(-128)
+  %68 = sext.i64 %67
+  callx @rt_test_print(%68)
+  %69 = call.i32 @trunc(65535)
+  %70 = sext.i64 %69
+  callx @rt_test_print(%70)
+  %71 = call.i32 @trunc(2147483648)
+  %72 = sext.i64 %71
+  callx @rt_test_print(%72)
+  %73 = call.i32 @trunc(-2147483649)
+  %74 = sext.i64 %73
+  callx @rt_test_print(%74)
+  %75 = call.i32 @trunc(4294967296)
+  %76 = sext.i64 %75
+  callx @rt_test_print(%76)
+  %77 = call.i32 @trunc(1311768467463790320)
+  %78 = sext.i64 %77
+  callx @rt_test_print(%78)
+  %79 = call.i32 @trunc(-81985529216486895)
+  %80 = sext.i64 %79
+  callx @rt_test_print(%80)
+  %81 = call.i32 @trunc(9223372036854775807)
+  %82 = sext.i64 %81
+  callx @rt_test_print(%82)
+  %83 = call.i32 @trunc(-9223372036854775808)
+  %84 = sext.i64 %83
+  callx @rt_test_print(%84)
+  %85 = call.i32 @trunc(-9223372036854775807)
+  %86 = sext.i64 %85
+  callx @rt_test_print(%86)
+  ret 43
+}

@@ -1,0 +1,10 @@
+//! spec: 2.2, 9.3 texts are ordered by their bytes
+//! expect:
+//! | B a aa b z é
+//! | [3, 1, 2, 0, 5, 4]
+fn main() {
+    mut m = SortedMap<str, int>()
+    for (i, w) in ["b", "a", "aa", "B", "é", "z"].enumerate() { m[w] = i }
+    print(m.keys().join(" "))
+    print(m.values().collect())
+}

@@ -1,0 +1,18 @@
+//! spec: 2.1 rule 3: +| -| *| saturate in the type of the operands
+//! expect:
+//! | 255 0 255 20
+//! | 127 -128 -128 127
+//! | 9223372036854775807
+//! | -9223372036854775808
+//! | 9223372036854775807
+fn main() {
+    let a: u8 = 250
+    let b: u8 = 10
+    print(f"{a +| b} {b -| a} {a *| b} {b +| b}")
+    let c: i8 = 100
+    let d: i8 = -100
+    print(f"{c +| c} {d -| c} {c *| d} {d *| d}")
+    print(int.MAX +| 1)
+    print(int.MIN -| 1)
+    print(int.MIN *| -1)
+}

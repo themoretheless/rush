@@ -1,0 +1,17 @@
+deep: ok
+append: ok
+create: ok
+one file with a right of its own: ok
+beside it: Denied cannot write `one/two/other.txt`: this needs the right fs.write:one/two/other.txt; start the program with --allow fs.write:one/two/other.txt; with `uses fs.write("one/two/other.txt")` as its first line it asks in a terminal
+outside: Denied cannot write `other/x.txt`: this needs the right fs.write:other/x.txt; start the program with --allow fs.write:other/x.txt; with `uses fs.write("other/x.txt")` as its first line it asks in a terminal
+no way behind a dot: Denied cannot write `out/.git/hooks/x`: this needs the right fs.write:out/.git/hooks/x; start the program with --allow fs.write:out/.git/hooks/x; with `uses fs.write("out/.git/hooks/x")` as its first line it asks in a terminal
+up and down: Denied cannot write `out/../other/x.txt`: this needs the right fs.write:other/x.txt; start the program with --allow fs.write:other/x.txt; with `uses fs.write("other/x.txt")` as its first line it asks in a terminal
+ln: ok
+through a link: Denied cannot write `out/link/new/x.txt`: this needs the right fs.write:new/x.txt; start the program with --allow fs.write:new/x.txt; with `uses fs.write("new/x.txt")` as its first line it asks in a terminal
+a file on the way: NotAFolder cannot write `out/a/b/c.txt/x`: a part of the path is a file, not a folder
+reading makes nothing: NotFound cannot read `out/none/x`: there is no folder `$ROOT/work/out/none`
+./one/two/only.txt 1 true
+./out/a/b/c.txt 1 true
+./out/a/d/e.txt 1 true
+./out/f/g.txt 0 true
+true true true false 1

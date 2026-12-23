@@ -1,0 +1,23 @@
+//! Sums of the first elements, and the sum of a piece from two of them
+
+fn prefix(xs: [int]) -> List<int> {
+    mut out = [0; xs.len() + 1]
+    for i in 0..xs.len() { out[i + 1] = out[i] +% xs[i] }
+    out
+}
+
+fn piece(sums: [int], a: int, b: int) -> int
+    requires 0 <= a <= b < sums.len()
+{
+    sums[b] -% sums[a]
+}
+
+fn running(mut xs: [int]) {
+    for i in 1..xs.len() { xs[i] = xs[i] +% xs[i - 1] }
+}
+
+fn suffix(xs: [int]) -> List<int> {
+    mut out = [0; xs.len() + 1]
+    for i in (0..xs.len()).rev() { out[i] = out[i + 1] +% xs[i] }
+    out
+}

@@ -1,0 +1,9 @@
+; misuse: of a chunk of a region with 4096 bytes
+func @main() -> (i64) {
+b0:
+  %1 = slot.i64 48 align 16
+  mfill %1, 0, 48
+  %2 = callx.i64 @rt_region_more(%1, 64, 16)
+  store.i64 1, %2[4096]
+  ret 0
+}

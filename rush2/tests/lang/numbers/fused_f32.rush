@@ -1,0 +1,12 @@
+//! spec: 2.1 rule 5: a + or - with exactly one side written as a product rounds once, f32 too
+//! expect:
+//! | 1.0
+//! | 0.0
+fn main() {
+    let one: f32 = 1
+    let a = one + one / 8192                    // a * a is 1 + 2^-12 + 2^-26
+    let c = a * a
+    print((a * a - c) * 67108864)
+    let p = a * a
+    print(p - c)
+}

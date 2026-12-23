@@ -1,0 +1,17 @@
+//! spec: 1.2 evaluation is left to right: the index of the place, then the value
+//! expect:
+//! | 1
+//! | 5
+//! | 2
+//! | 6
+//! | [0, 5, 6]
+fn v(n: int) -> int {
+    print(n)
+    n
+}
+fn main() {
+    mut xs = [0, 0, 0]
+    xs[v(1)] = v(5)
+    xs[v(2)] += v(6)
+    print(xs)
+}

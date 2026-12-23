@@ -1,0 +1,21 @@
+//! spec: 2.4, 10.4 with IndexMut the element is a place: it and its fields change, the copy made before does not
+//! expect:
+//! | pot (8, 7) lid (0, 5)
+//! | cup (0, 0) (0, 0)
+struct Item { name: str, at: (int, int) = (0, 0) }
+struct Shelf { items: List<Item> }
+impl Index<int, Item> for Shelf {
+    fn index(self, key: int) -> Item { self.items[key] }
+}
+impl IndexMut<int, Item> for Shelf {
+    fn index_mut(mut self, key: int) -> mut Item { self.items[key] }
+}
+fn main() {
+    mut s = Shelf(items: [Item("cup"), Item("lid")])
+    let before = s
+    s[1].at.1 = 5
+    s[0] = Item("pot", at: (7, 7))
+    s[0].at.0 += 1
+    print(f"{s[0].name} {s[0].at} {s[1].name} {s[1].at}")
+    print(f"{before[0].name} {before[0].at} {before[1].at}")
+}

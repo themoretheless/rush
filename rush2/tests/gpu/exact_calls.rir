@@ -1,0 +1,74 @@
+; The functions of C that may be called, because every machine computes them exactly
+; kernel @exact_calls$gpu 400 1 1
+; buf a f32 400 edge 143
+; env 0 ptr a 0
+; env 8 i64 400
+; buf b f32 400 edge 144
+; env 16 ptr b 0
+; env 24 i64 400
+; buf o f32 3200 zero
+; env 32 ptr o 0
+; env 40 i64 3200
+func @exact_calls$gpu(i64, i64, i64, i64) -> () {
+b0:
+  %0 = param.i64 0
+  %1 = param.i64 1
+  %2 = param.i64 2
+  %3 = param.i64 3
+  %4 = load.i64 %3[0]
+  %5 = load.f32 %4[%0*4]
+  %6 = load.i64 %3[16]
+  %7 = load.f32 %6[%0*4]
+  %8 = callx.f32 @sqrtf (%5) pure
+  %9 = callx.f32 @floorf (%5) pure
+  %10 = callx.f32 @ceilf (%5) pure
+  %11 = callx.f32 @truncf (%5) pure
+  %12 = callx.f32 @roundf (%5) pure
+  %13 = const.f32 1056964608
+  %14 = fmul.f32 %7, %13
+  %15 = callx.f32 @roundf (%14) pure
+  %16 = callx.f32 @fminf (%5, %7) pure
+  %17 = callx.f32 @fmaxf (%5, %7) pure
+  %18 = const.i64 8
+  %19 = mul.i64 %0, %18
+  %20 = const.i64 0
+  %21 = add.i64 %19, %20
+  %22 = load.i64 %3[32]
+  store.f32 %8, %22[%21*4]
+  %23 = const.i64 8
+  %24 = mul.i64 %0, %23
+  %25 = const.i64 1
+  %26 = add.i64 %24, %25
+  store.f32 %9, %22[%26*4]
+  %27 = const.i64 8
+  %28 = mul.i64 %0, %27
+  %29 = const.i64 2
+  %30 = add.i64 %28, %29
+  store.f32 %10, %22[%30*4]
+  %31 = const.i64 8
+  %32 = mul.i64 %0, %31
+  %33 = const.i64 3
+  %34 = add.i64 %32, %33
+  store.f32 %11, %22[%34*4]
+  %35 = const.i64 8
+  %36 = mul.i64 %0, %35
+  %37 = const.i64 4
+  %38 = add.i64 %36, %37
+  store.f32 %12, %22[%38*4]
+  %39 = const.i64 8
+  %40 = mul.i64 %0, %39
+  %41 = const.i64 5
+  %42 = add.i64 %40, %41
+  store.f32 %15, %22[%42*4]
+  %43 = const.i64 8
+  %44 = mul.i64 %0, %43
+  %45 = const.i64 6
+  %46 = add.i64 %44, %45
+  store.f32 %16, %22[%46*4]
+  %47 = const.i64 8
+  %48 = mul.i64 %0, %47
+  %49 = const.i64 7
+  %50 = add.i64 %48, %49
+  store.f32 %17, %22[%50*4]
+  ret
+}

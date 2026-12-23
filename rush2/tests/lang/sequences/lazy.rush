@@ -1,0 +1,21 @@
+//! spec: 2.5 chains are lazy: each element goes through the whole chain, and only as many as needed
+//! expect:
+//! | map 1
+//! | filter 10
+//! | map 2
+//! | filter 20
+//! | [20]
+fn main() {
+    let r = [1, 2, 3, 4]
+        .map(|x| {
+            print(f"map {x}")
+            x * 10
+        })
+        .filter(|x| {
+            print(f"filter {x}")
+            x > 10
+        })
+        .take(1)
+        .collect()
+    print(r)
+}

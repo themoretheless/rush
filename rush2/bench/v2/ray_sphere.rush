@@ -1,0 +1,70 @@
+// Nearest hit of w x w camera rays against n spheres, Lambert shading: small vector structs by value.
+// args: seed n w
+
+/// Upper 31 bits of a 64-bit linear congruential generator, the same in every implementation.
+struct Rng(u64)
+
+impl Rng {
+    fn next(mut self) -> int {
+        self.0 = self.0 *% 6364136223846793005 +% 1442695040888963407
+        int(self.0 >> 33)
+    }
+}
+
+/// The library's Vec3 is made of f32; this one is its f64 twin.
+struct V3 { x: f64, y: f64, z: f64 }
+
+impl Add for V3 {
+    fn add(self, o: V3) -> V3 { V3(self.x + o.x, self.y + o.y, self.z + o.z) }
+}
+impl Sub for V3 {
+    fn sub(self, o: V3) -> V3 { V3(self.x - o.x, self.y - o.y, self.z - o.z) }
+}
+impl Mul<f64> for V3 {
+    fn mul(self, k: f64) -> V3 { V3(self.x * k, self.y * k, self.z * k) }
+}
+impl V3 {
+    fn dot(self, o: V3) -> f64 { self.x * o.x + self.y * o.y + self.z * o.z }
+    fn unit(self) -> V3 { self * (1.0 / self.dot(self).sqrt()) }
+}
+
+struct Sphere { center: V3, radius: f64 }
+
+impl Sphere {
+    /// Distance along the unit ray from the origin to the first hit.
+    fn hit(self, dir: V3) -> f64? {
+        let b = self.center.dot(dir)
+        let c = self.center.dot(self.center) - self.radius * self.radius
+        let disc = b * b - c
+        if disc < 0.0 { return None }
+        let t = b - disc.sqrt()
+        if t > 1e-6 { Some(t) } else { None }
+    }
+}
+
+fn shade(dir: V3, spheres: [Sphere], light: V3) -> f64 {
+    let hits = spheres.filter_map(|s| s.hit(dir).map(|t| (t, s)))
+    match hits.min_by(|a, b| a.0 < b.0) {
+        Some((t, s)) => (dir * t - s.center).unit().dot(light).max(0.0) + 0.1,
+        None => 0.0,
+    }
+}
+
+fn main() ! Error {
+    let args = env.args()
+    let seed = u64.parse(args[0])?
+    let n = int.parse(args[1])?
+    let w = int.parse(args[2])?
+    mut rng = Rng(seed)
+    let c = |scale| ((rng.next() & 0xffff) / 32768.0 - 1.0) * scale
+    let spheres = (0..n).map(|_| Sphere(center: V3(c(6.0), c(6.0), c(4.0) + 12.0), radius: c(0.5) + 1.0)).collect()
+    let light = V3(1, 1, -2).unit()
+    mut total = 0.0
+    for y in 0..w {
+        for x in 0..w {
+            let dir = V3(f64(x) / w - 0.5, f64(y) / w - 0.5, 1.0).unit()
+            total += shade(dir, spheres, light)
+        }
+    }
+    print(int(total * 1e6))
+}

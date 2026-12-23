@@ -1,0 +1,88 @@
+struct Args {
+    /// Folder to search; a small sample folder is made when omitted
+    dir: str = "",
+    /// Smallest file size in bytes
+    min_size: int = 1,
+    /// File endings to include, comma separated, such as ".txt,.md"
+    ext: str = "",
+    /// Where to write the JSON report
+    report: str = "dups.json",
+}
+
+struct File { path: str, size: int }
+struct Group { size: int, sha256: str, files: List<str> }
+struct Report { root: str, wasted: int, groups: List<Group> }
+
+fn make_sample(root: str) ! Error {
+    fs.create_dir_all(f"{root}/sub")?
+    fs.write_text(f"{root}/a.txt", "the same words\n")?
+    fs.write_text(f"{root}/sub/b.txt", "the same words\n")?
+    fs.write_text(f"{root}/c.txt", "other words!!!\n")?
+    fs.write_text(f"{root}/d.md", "-".repeat(100))?
+    fs.write_text(f"{root}/sub/e.md", "-".repeat(100))?
+}
+
+fn wanted(path: str, endings: [str]) -> bool {
+    endings.is_empty() || endings.any(|e| path.to_lowercase().ends_with(e))
+}
+
+fn digest(path: str) -> str {
+    match fs.read_bytes(path) {
+        Ok(bytes) => hash.sha256(bytes).hex(),
+        Err(e) => {
+            print(f"skipped {path}: {e}")
+            ""
+        }
+    }
+}
+
+fn find(root: str, min_size: int, endings: [str]) -> List<Group> ! Error {
+    mut by_size = Map<int, List<File>>()
+    for entry in fs.walk(root)? {
+        if entry.is_file && entry.size >= min_size && wanted(entry.path, endings) {
+            by_size.entry(entry.size, List<File>()).push(File(path: entry.path, size: entry.size))
+        }
+    }
+    mut candidates = List<File>()
+    for (_, files) in by_size {
+        if files.len() > 1 {
+            for f in files { candidates.push(f) }
+        }
+    }
+    mut hashes = [""; candidates.len()]
+    par for i in 0..candidates.len() { hashes[i] = digest(candidates[i].path) }
+    mut by_hash = Map<str, Group>()
+    for (f, h) in candidates.zip(hashes) {
+        if !h.is_empty() {
+            by_hash.entry(h, Group(size: f.size, sha256: h, files: List<str>())).files.push(f.path)
+        }
+    }
+    mut groups = List<Group>()
+    for (_, g) in by_hash {
+        if g.files.len() > 1 {
+            mut sorted = g
+            sorted.files.sort()
+            groups.push(sorted)
+        }
+    }
+    groups.sort_by_key(|g| (-g.size, g.sha256))
+    groups
+}
+
+fn main() ! Error {
+    mut args = cli.parse<Args>()
+    if args.dir.is_empty() {
+        args.dir = "dups_sample"
+        make_sample(args.dir)?
+    }
+    let endings = args.ext.to_lowercase().split(',').map(|e| e.trim()).filter(|e| !e.is_empty()).collect()
+    let groups = find(args.dir, args.min_size, endings)?
+    for g in groups {
+        print(f"{g.files.len()} files of {g.size} bytes, sha256 {g.sha256[0..12]}")
+        for path in g.files { print(f"    {path}") }
+    }
+    let wasted = groups.map(|g| g.size * (g.files.len() - 1)).sum()
+    print(f"{groups.len()} groups, {wasted} bytes can be freed")
+    fs.write_text(args.report, json.stringify(Report(root: args.dir, wasted: wasted, groups: groups)))?
+    print(f"report written to {args.report}")
+}

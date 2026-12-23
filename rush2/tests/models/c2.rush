@@ -1,0 +1,47 @@
+struct Interval { lo: int, hi: int }
+
+fn merge(items: [Interval]) -> List<Interval> {
+    mut sorted = List<Interval>()
+    for i in items { sorted.push(i) }
+    sorted.sort_by_key(|i| i.lo)
+    mut out = List<Interval>()
+    for i in sorted {
+        let n = out.len()
+        if n > 0 && i.lo <= out[n - 1].hi {
+            out[n - 1].hi = out[n - 1].hi.max(i.hi)
+        } else {
+            out.push(i)
+        }
+    }
+    out
+}
+
+fn insert(merged: [Interval], item: Interval) -> List<Interval> {
+    mut all = List<Interval>()
+    for i in merged { all.push(i) }
+    all.push(item)
+    merge(all)
+}
+
+fn covered(items: [Interval]) -> int {
+    merge(items).map(|i| i.hi - i.lo).sum()
+}
+
+fn show(items: [Interval]) {
+    for i in items { print(f"[{i.lo}, {i.hi}]") }
+}
+
+fn main() {
+    let input = [Interval(lo: 8, hi: 10), Interval(lo: 1, hi: 3), Interval(lo: 2, hi: 6),
+                 Interval(lo: 15, hi: 18), Interval(lo: 17, hi: 20)]
+    let merged = merge(input)
+    show(merged)
+    print(f"covered {covered(input)}")
+
+    let more = insert(merged, Interval(lo: 5, hi: 16))
+    show(more)
+    print(f"covered after insert {covered(more)}")
+
+    print(f"covered by nothing {covered(List<Interval>())}")
+    print(f"touching pieces {covered([Interval(lo: 0, hi: 2), Interval(lo: 2, hi: 4)])}")
+}

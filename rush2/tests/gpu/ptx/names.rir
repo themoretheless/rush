@@ -1,0 +1,13 @@
+; A name that begins with a digit and has a dot in it, which PTX does not know
+; kernel @2nd.half$gpu 10 1 1
+; buf o i32 10 zero
+; env 0 ptr o 0
+func @2nd.half$gpu(i64, i64, i64, i64) -> () {
+b0:
+  %0 = param.i64 0
+  %3 = param.i64 3
+  %4 = load.i64 %3[0]
+  %5 = trunc.i32 %0
+  store.i32 %5, %4[%0*4]
+  ret
+}

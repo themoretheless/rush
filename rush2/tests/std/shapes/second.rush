@@ -1,0 +1,97 @@
+// The second stage: simplify, subdivide, uvs, meshlets, hull, sweep
+// Not taken from the library: twice the area as a direction
+fn normal_of(a: Vec3, b: Vec3, c: Vec3) -> Vec3 { (b - a).cross(c - a).normalize() }
+/// The area that the triangles have in the picture
+fn picture(m: Mesh) -> f64 { m.triangles.map(|t| { let (a, b, c) = (m.uvs[t[0]], m.uvs[t[1]], m.uvs[t[2]]); f64(((b.x - a.x) * (c.y - a.y) - (b.y - a.y) * (c.x - a.x)).abs()) * 0.5 }).sum() }
+fn main() {
+    // Simplify: closed, near the shape, all volumes nearly kept
+    let plate = geo.extrude(geo.circle(2, segments: 64), 1, holes: [geo.circle(0.7, segments: 32)])
+    for (name, m, keep) in [("ball", geo.sphere(1, segments: 64), 0.1), ("plate", plate, 0.5), ("cube", geo.cube(2).subdivide(4), 0.01), ("ring", geo.torus(2, 0.5), 0.2), ("flat", geo.plane(Vec2(2, 2)).subdivide(4), 0.01)] {
+        let s = m.simplify(f32(keep))
+        let tree = Bvh.build(m)
+        let off = s.positions.map(|p| tree.closest_point(p).map(|h| h.t) ?? 9).max() ?? 9
+        print(f"simplify {name}: {m.triangles.len()} to {s.triangles.len()}, volume {m.volume():.4} {s.volume():.4}, area {m.area():.4} {s.area():.4}, vertices off by {off:.5}, normals {s.normals.len() == s.positions.len()}")
+        assert s.triangles.len() <= int(f64(m.triangles.len()) * keep) + 12, name
+        if name != "flat" { assert s.is_watertight() && s.euler_characteristic() == m.euler_characteristic(), name; assert (s.volume() / m.volume() - 1).abs() < 0.03, name } else { assert (s.area() - m.area()).abs() < 1e-5, name }
+        assert off < 0.035, name
+        let t = m.subdivide(1)
+        assert t.triangles.len() == 4 * m.triangles.len() && (t.volume() - m.volume()).abs() < 1e-5 && t.is_watertight() == m.is_watertight(), name
+    }
+    // With uvs: on a flat grid a point of the picture stays at its place of the mesh, seams stay closed
+    for (name, m) in [("grid", geo.plane(Vec2(2, 2)).subdivide(4)), ("cube", geo.cube(2).subdivide(3)), ("ball", geo.sphere(1, segments: 48)), ("cylinder", geo.cylinder(1, 2, segments: 48).subdivide(1))] {
+        let s = m.simplify(within: 0.01)
+        print(f"with uvs {name}: {m.triangles.len()} to {s.triangles.len()}, closed {s.is_watertight()}, area of the picture {picture(m):.5} {picture(s):.5}")
+        assert s.uvs.len() == s.positions.len() && s.triangles.len() * 3 < m.triangles.len() * 2 && s.is_watertight() == m.is_watertight(), name
+        assert (picture(m) - picture(s)).abs() < 0.02 * picture(m), name
+        if name == "grid" { for (p, t) in s.positions.zip(s.uvs) { assert (p.x * 0.5 + 0.5 - t.x).abs() < 1e-5 && (p.z * 0.5 + 0.5 - t.y).abs() < 1e-5 } }
+        let tree = Bvh.build(m)
+        for p in s.positions { assert (tree.closest_point(p, within: 0.0101)).is_some(), name }
+    }
+    // uvs: every triangle keeps its winding and lies in the picture; around the axis nothing is wound back
+    for (name, m) in [("ball", geo.sphere(1)), ("plate", plate), ("cylinder", geo.cylinder(1, 3))] {
+        for how in [Unwrap.Box, Unwrap.Cylinder, Unwrap.Planar] {
+            let u = m.weld().generate_uvs(how)
+            assert u.uvs.len() == u.positions.len() && u.is_watertight() && (u.volume() - m.volume()).abs() < 1e-5
+            for t in u.triangles {
+                let (a, b, c) = (u.uvs[t[0]], u.uvs[t[1]], u.uvs[t[2]])
+                for p in [a, b, c] { assert p.y >= -1e-6 && p.y <= 1.000001 && p.x >= -1e-6 && p.x <= (if how == Unwrap.Cylinder { 2 } else { 1.000001 }), name }
+                if name == "ball" && how == Unwrap.Cylinder { assert (b.x - a.x).abs() < 0.8 }
+                // v grows downwards, so a face that is seen from the front turns clockwise
+                let turn = (b.x - a.x) * (c.y - a.y) - (b.y - a.y) * (c.x - a.x)
+                if how == Unwrap.Box { assert turn < 1e-7, f"{name} {turn}" }
+            }
+        }
+    }
+    let ball = geo.sphere(1, segments: 64)
+    let l = ball.meshlets()
+    mut seen = List<[u32; 3]>()
+    for r in l.ranges {
+        assert r[1] <= 64 && r[3] <= 126 && r[3] > 0
+        for t in int(r[2])..int(r[2] + r[3]) { let v = |k: int| l.vertices[int(r[0]) + int(l.triangles[3 * t + k])]; seen.push([v(0), v(1), v(2)]) }
+    }
+    seen.sort()
+    mut all = ball.triangles
+    all.sort()
+    assert seen == all
+    print(f"meshlets: {l.ranges.len()} for {all.len()} triangles, {f64(all.len()) / l.ranges.len():.1} each")
+    // Hulls: closed, convex, every point inside, only corners of the points; against the number of corners by brute force
+    mut r = Rng(9)
+    for round in 0..300 {
+        let n = r.range(4..80)
+        let points = (0..n).map(|_| match round % 5 {
+            0 => Vec3(r.f32(), r.f32(), r.f32())
+            1 => Vec3(f32(r.range(0..4)), f32(r.range(0..4)), f32(r.range(0..4)))
+            2 => Vec3(r.normal_f32(), r.normal_f32(), r.normal_f32()).normalize()
+            3 => Vec3(f32(r.range(0..3)), r.f32() * 1e-4, f32(r.range(0..3)))
+            _ => { let a = f32(r.range(0..12)) * 0.5235988; Vec3(a.cos(), f32(r.range(0..2)), a.sin()) }
+        }).collect()
+        let h = geo.convex_hull(points)
+        if h.triangles.is_empty() { assert round % 5 == 1 || round % 5 == 3 || n < 30, f"{round} {n}"; continue }
+        assert h.is_watertight() && h.euler_characteristic() == 2 && h.volume() > 0, f"{round}"
+        for t in h.triangles {
+            let (a, b, c) = (h.positions[t[0]], h.positions[t[1]], h.positions[t[2]])
+            // Corners are rounded to a millionth of the size, 3 at most: six volumes of a point in front of a face stay below that times an area
+            let normal = (b - a).cross(c - a)
+            for p in points { assert (p - a).dot(normal) < 1e-4, f"{round} {(p - a).dot(normal)}" }
+        }
+    }
+    assert geo.convex_hull([Vec3.X, Vec3.Y, Vec3.Z, Vec3.ZERO]).triangles.len() == 4
+    assert geo.convex_hull([Vec3.X, Vec3.Y, Vec3.ZERO, Vec3(1, 1, 0)]).triangles.is_empty()
+    let many = geo.convex_hull((0..20000).map(|_| Vec3(r.normal_f32(), r.normal_f32(), r.normal_f32()).normalize()).collect())
+    print(f"hull of 20000 points on a ball: {many.positions.len()} corners, volume {many.volume():.5}")
+    assert many.is_watertight() && many.positions.len() > 19000
+    // Sweeps: a bar with mitres has area times length of the middle line; a ring by Pappus
+    let bar = geo.sweep(geo.rect(Vec2(0.4, 0.2)), [Vec3(0, 0, 0), Vec3(0, 0, 3), Vec3(2, 0, 3), Vec3(2, 2, 3), Vec3(2, 2, 5)])
+    print(f"bar: volume {bar.volume():.6} closed {bar.is_watertight()} euler {bar.euler_characteristic()}")
+    assert bar.is_watertight() && (bar.volume() - 0.08 * 9).abs() < 1e-5 && bar.euler_characteristic() == 2
+    let circle = (0..200).map(|i| { let a = f32(i) * 0.031415927; Vec3(2 * a.cos(), 0.0, 2 * a.sin()) }).collect()
+    let ring = geo.sweep(geo.circle(0.3, segments: 48), circle, closed: true)
+    print(f"ring: volume {ring.volume():.5}, exact {2 * PI * PI * 2 * 0.09:.5}, closed {ring.is_watertight()} euler {ring.euler_characteristic()}")
+    assert ring.is_watertight() && ring.euler_characteristic() == 0 && (ring.volume() / (2 * PI * PI * 2 * 0.09) - 1).abs() < 0.005
+    // A closed path that is no plane curve comes back turned
+    let knot = (0..300).map(|i| { let a = f32(i) * 0.020943951; Vec3((2 * a).cos() * (2 + (3 * a).cos()), (3 * a).sin(), (2 * a).sin() * (2 + (3 * a).cos())) }).collect()
+    let tube = geo.sweep(geo.rect(Vec2(0.4, 0.2)), knot, closed: true)
+    print(f"knot: volume {tube.volume():.5} closed {tube.is_watertight()} euler {tube.euler_characteristic()} parts {tube.components().len()}")
+    assert tube.is_watertight() && tube.euler_characteristic() == 0
+    for m in [bar, ring, tube] { for t in m.triangles { let n = normal_of(m.positions[t[0]], m.positions[t[1]], m.positions[t[2]]); for v in t { assert n == Vec3.ZERO || n.dot(m.normals[v]) > 0.7 } } }
+}

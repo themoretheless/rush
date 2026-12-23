@@ -1,0 +1,17 @@
+//! spec: 3.1 a function may change a copy of self and return it
+//! expect:
+//! | ["all"] ["all", "red", "big"] ["all", "blue"]
+struct Query { parts: List<str> }
+impl Query {
+    fn with(self, p: str) -> Query {
+        mut q = self
+        q.parts.push(p)
+        q
+    }
+}
+fn main() {
+    let base = Query(parts: ["all"])
+    let a = base.with("red").with("big")
+    let b = base.with("blue")
+    print(f"{base.parts} {a.parts} {b.parts}")
+}

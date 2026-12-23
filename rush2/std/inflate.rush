@@ -1,0 +1,392 @@
+//! Deflate (RFC 1951), the reading half: what lies in gzip, zlib, PNG and zip files. Internal: `gzip` and `zlib` are the modules to use.
+//!
+//! The stream is a sequence of bits. A block has two sets of codes: one for bytes and lengths, one for distances; the shorter the
+//! more frequent. The next bits are the index of a table whose entry tells what they begin with; codes that are longer than the index
+//! go on in a second table behind it.
+
+// An entry of the tables. Bits 0 to 5: how many bits it uses up, the code and what follows it. Bits 8 to 11: how many of them are the code.
+// From bit 16 on: the smallest length or distance, to which the bits behind the code are added; or the byte; or where the second table begins
+const BYTE: u32 = 0x8000_0000
+const SPECIAL: u32 = 0x8000                                      // neither a byte nor a length nor a distance:
+const SECOND: u32 = 0x4000                                       // go on in the second table; bits 8 to 11 are the bits of its index
+const END: u32 = 0x2000                                          // the end of the block; without SECOND and END: no such code
+const FIRST = 11                                                 // bits of the index for bytes and lengths, and for distances
+const FIRST_FAR = 8
+
+// What a match and three bytes may write behind the place where they begin, rounded up: copies go in steps of 16 bytes
+const SLACK = 320
+
+const NAMES: [u32; 288] = name_table()
+const FAR_NAMES: [u32; 32] = far_table()
+const LENGTH_NAMES: [u32; 19] = (0..19).map(|i| u32(i) << 16).collect()
+const FIXED: [u32; 4096] = fixed_table()
+const FIXED_FAR: [u32; 512] = fixed_far_table()
+
+// What stands for the 288 codes of bytes and lengths, without the length of the code itself
+fn name_table() -> [u32; 288] {
+    mut t: [u32; 288] = [SPECIAL; 288]
+    for i in 0..256 { t[i] = BYTE | u32(i) << 16 }
+    t[256] = SPECIAL | END
+    mut base = 3
+    for i in 0..28 {
+        let extra = if i < 8 { 0 } else { i / 4 - 1 }
+        t[257 + i] = u32(base << 16 | extra)
+        base += 1 << extra
+    }
+    t[285] = 258 << 16
+    t
+}
+
+fn far_table() -> [u32; 32] {
+    mut t: [u32; 32] = [SPECIAL; 32]
+    mut base = 1
+    for i in 0..30 {
+        let extra = if i < 4 { 0 } else { i / 2 - 1 }
+        t[i] = u32(base << 16 | extra)
+        base += 1 << extra
+    }
+    t
+}
+
+fn fixed_table() -> [u32; 4096] {
+    mut t: [u32; 4096] = [0; 4096]
+    let bits = (0..288).map(|i| if i < 144 { u8(8) } else if i < 256 { 9 } else if i < 280 { 7 } else { 8 }).collect()
+    build(mut t, bits, NAMES, FIRST)
+    t
+}
+
+fn fixed_far_table() -> [u32; 512] {
+    mut t: [u32; 512] = [0; 512]
+    build(mut t, [5; 32], FAR_NAMES, FIRST_FAR)
+    t
+}
+
+/// Fills a table from the number of bits of each code; `first`: bits of its index. False when no such set of codes exists
+fn build(mut table: [u32], bits: [u8], names: [u32], first: int) -> bool noalloc {
+    mut count: [int; 17] = [0; 17]
+    for b in bits { count[b & 15] += 1 }
+    count[0] = 0
+    // All codes together fill 2^15 places; a single code of one bit may leave half of them empty, no code at all everything
+    mut left = 1
+    for b in 1..16 {
+        left = 2 * left - count[b]
+        if left < 0 { return false }
+    }
+    let codes = count.sum()
+    if left > 0 && !(codes == 0 || codes == 1 && count[1] == 1) { return false }
+    if left > 0 { table[0..1 << first].fill(SPECIAL) }
+    // The codes in their order: by length, then by number
+    mut place: [int; 17] = [0; 17]
+    for b in 1..16 { place[b + 1] = place[b] + count[b] }
+    mut sorted: [u16; 320] = [0; 320]
+    for (i, b) in bits.enumerate() {
+        if b > 0 { sorted[place[b & 15]] = u16(i); place[b & 15] += 1 }
+    }
+    // The table for b bits is that for b - 1 bits twice, plus the codes of b bits
+    mut code = 0
+    mut next = 0
+    for b in 1..first + 1 {
+        let half = 1 << (b - 1)
+        table[half..2 * half] = table[0..half]
+        for _ in 0..count[b] {
+            table[code] = names[sorted[next]] + u32(b * 0x101)
+            next += 1
+            code = after(code, b)
+        }
+    }
+    // Longer codes: those with the same first bits share a table, large enough for the longest of them
+    mut end = 1 << first
+    mut begin = 0
+    mut before = -1                                              // the first bits its codes have in common
+    for b in first + 1..16 {
+        for k in 0..count[b] {
+            let front = code & ((1 << first) - 1)
+            if front != before {
+                before = front
+                begin = end
+                mut size = b - first
+                mut space = (1 << size) - (count[b] - k)
+                while space > 0 && first + size < 15 { size += 1; space = 2 * space - count[first + size] }
+                end = begin + (1 << size)
+                if end > table.len() { return false }
+                table[front] = u32(begin << 16) | SPECIAL | SECOND | u32(size << 8 | first)
+            }
+            let entry = names[sorted[next]] + u32((b - first) * 0x101)
+            for i in (begin + (code >> first)..end).step_by(1 << (b - first)) { table[i] = entry }
+            next += 1
+            code = after(code, b)
+        }
+    }
+    true
+}
+
+/// The code of b bits that follows. The first bit of a code is the lowest bit of the number, because the stream begins with it; so one is
+/// added at the other end: the ones there become zeros and the first zero a one. Behind the last code stands 0
+fn after(code: int, b: int) -> int noalloc {
+    let zeros = code ^ ((1 << b) - 1)
+    if zeros == 0 { return 0 }
+    let one = 1 << zeros.ilog2()
+    (code & (one - 1)) | one
+}
+
+/// The input: `hold` has at least `have` bits that were read and not used, the next one is the lowest
+struct Bits { data: [u8], at: int, hold: u64 = 0, have: int = 0 }
+impl Bits {
+    /// At least 56 bits, or all that are left
+    fn fill(mut self) noalloc {
+        while self.have < 56 && self.at < self.data.len() {
+            self.hold |= u64(self.data[self.at]) << self.have
+            self.at += 1
+            self.have += 8
+        }
+    }
+    fn take(mut self, n: int) -> int ! Error noalloc {
+        if n > self.have { return Err(CUT) }
+        let x = self.low(n)
+        self.hold >>= n
+        self.have -= n
+        x
+    }
+    /// At least 56 bits, when the input has 8 bytes more. All 64 bits of `hold` are filled then, also those that do not count yet
+    @inline fn fill_fast(mut self) noalloc {
+        self.hold |= u64.from_le_bytes(self.data[self.at..self.at + 8]) << (self.have & 63)
+        self.at += (63 - self.have) >> 3
+        self.have |= 56
+    }
+    /// The next n bits, n < 63
+    @inline fn low(self, n: int) -> int noalloc { int(self.hold & ((u64(1) << n) - 1)) }
+    /// What the entry of a table says: its number, plus the bits behind the code; the bits are used up
+    @inline fn value(mut self, e: u32) -> int noalloc {
+        let x = int(e >> 16) + (self.low(e & 63) >> (e >> 8 & 15))
+        self.drop(e & 63)
+        x
+    }
+    @inline fn drop(mut self, n: int) noalloc { self.hold >>= n; self.have -= n }
+}
+
+const CUT = Error("deflate: the data ends too early", Format)
+const NO_CODE = Error("deflate: bits that are no code", Format)
+const BAD_CODES = Error("deflate: impossible lengths of codes", Format)
+const TOO_FAR = Error("deflate: a distance beyond the beginning", Format)
+
+/// Unpacks the stream that begins at `from` and puts what it holds behind `out`, which may become `max` bytes long; gives the position behind
+/// the stream. After an error `out` holds some of the data
+pub fn inflate(data: [u8], from: int, mut out: List<u8>, max: int) -> int ! Error {
+    let start = out.len()
+    mut to = start
+    mut bits = Bits(data, from)
+    mut table: [u32; 4096] = [0; 4096]
+    mut far: [u32; 512] = [0; 512]
+    loop {
+        bits.fill()
+        let head = bits.take(3)?
+        match head >> 1 {
+            0 => to = stored(mut bits, mut out, to, max)?,
+            1 => to = codes(mut bits, mut out, start, to, max, FIXED, FIXED_FAR)?,
+            2 => {
+                read_tables(mut bits, mut table, mut far)?
+                to = codes(mut bits, mut out, start, to, max, table, far)?
+            }
+            _ => return Err(Error("deflate: a block of an unknown kind", Format)),
+        }
+        if head & 1 == 1 { break }
+    }
+    out.truncate(to)
+    bits.at - bits.have / 8
+}
+
+/// The same for a zlib stream (RFC 1950) at the beginning of `data`: two bytes in front of deflate, a sum behind it
+pub fn zlib(data: [u8], mut out: List<u8>, max: int) -> int ! Error {
+    if data.len() < 6 { return Err(Error("zlib: the data ends too early", Format)) }
+    let (method, flags) = (int(data[0]), int(data[1]))
+    if method & 15 != 8 || method > 0x7f || (method << 8 | flags) % 31 != 0 { return Err(Error("zlib: this is no zlib stream", Format)) }
+    if flags & 32 != 0 { return Err(Error("zlib: it needs a dictionary", Unsupported)) }
+    let start = out.len()
+    let end = inflate(data, 2, mut out, max)?
+    if data.len() - end < 4 { return Err(Error("zlib: the data ends too early", Format)) }
+    if checksum.adler32(out[start..]) != u32.from_be_bytes(data[end..end + 4]) { return Err(Error("zlib: the sum of the data is wrong", Format)) }
+    end + 4
+}
+
+/// Bytes as they are, from the next full byte on
+fn stored(mut bits: Bits, mut out: List<u8>, to: int, max: int) -> int ! Error {
+    let at = bits.at - bits.have / 8
+    let data = bits.data
+    if data.len() - at < 4 { return Err(CUT) }
+    let n = int(u16.from_le_bytes(data[at..at + 2]))
+    if n + int(u16.from_le_bytes(data[at + 2..at + 4])) != 0xffff { return Err(Error("deflate: the length of a stored block and its check differ", Format)) }
+    if n > data.len() - at - 4 { return Err(CUT) }
+    if n > max - to { return Err(too_big(max)) }
+    if to + n > out.len() { out.resize(to + n, 0) }
+    out[to..to + n] = data[at + 4..at + 4 + n]
+    bits = Bits(data, at + 4 + n)
+    to + n
+}
+
+fn too_big(max: int) -> Error { Error(f"deflate: more than {max} bytes unpacked", TooBig) }
+
+/// The lengths of the codes of a block are packed with codes of their own
+fn read_tables(mut bits: Bits, mut table: [u32; 4096], mut far: [u32; 512]) ! Error {
+    let near_count = bits.take(5)? + 257
+    let far_count = bits.take(5)? + 1
+    let count = bits.take(4)? + 4
+    if near_count > 286 || far_count > 30 { return Err(BAD_CODES) }
+    mut first: [u8; 19] = [0; 19]
+    bits.fill()
+    for i in [16, 17, 18, 0, 8, 7, 9, 6, 10, 5, 11, 4, 12, 3, 13, 2, 14, 1, 15].take(count) {
+        if bits.have < 3 { bits.fill() }
+        first[i] = u8(bits.take(3)?)
+    }
+    mut small: [u32; 128] = [0; 128]
+    if first.map(|b| if b > 0 { 128 >> b } else { 0 }).sum() != 128 || !build(mut small, first, LENGTH_NAMES, 7) { return Err(BAD_CODES) }
+    mut lengths: [u8; 320] = [0; 320]
+    let all = near_count + far_count
+    mut n = 0
+    while n < all {
+        if bits.have < 14 { bits.fill() }
+        let e = small[bits.low(7)]
+        bits.take(int(e & 15))?
+        let x = int(e >> 16)
+        if x < 16 { lengths[n] = u8(x); n += 1; continue }
+        if x == 16 && n == 0 { return Err(BAD_CODES) }
+        let times = match x { 16 => 3 + bits.take(2)?, 17 => 3 + bits.take(3)?, _ => 11 + bits.take(7)? }
+        if times > all - n { return Err(BAD_CODES) }
+        lengths[n..n + times].fill(if x == 16 { lengths[n - 1] } else { 0 })
+        n += times
+    }
+    if lengths[256] == 0 { return Err(Error("deflate: a block without an end", Format)) }
+    if !build(mut table, lengths[0..near_count], NAMES, FIRST) || !build(mut far, lengths[near_count..all], FAR_NAMES, FIRST_FAR) { return Err(BAD_CODES) }
+}
+
+// Distances below 16: 16 bytes in which the first ones are repeated, and how many of them a further copy may skip
+const REPEATED: [u8; 256] = repeated_table()
+const STEPS: [int; 16] = [16, 16, 16, 15, 16, 15, 12, 14, 16, 9, 10, 11, 12, 13, 14, 15]
+fn repeated_table() -> [u8; 256] {
+    mut t: [u8; 256] = [0; 256]
+    for d in 1..16 { for i in 0..16 { t[16 * d + i] = u8(i % d) } }
+    t
+}
+
+/// Copies `length` bytes from `distance` before `to`; what is written there is read again when the distance is shorter. Up to 32 bytes
+/// more are written, too many that is
+@inline fn repeat(mut out: [u8], to: int, distance: int, length: int) noalloc {
+    let end = to + length
+    mut at = to
+    if distance >= 16 {
+        // Two steps without a question: few matches are longer
+        u8x16.load(out, at - distance).store(mut out, at)
+        u8x16.load(out, at - distance + 16).store(mut out, at + 16)
+        at += 32
+        while at < end { u8x16.load(out, at - distance).store(mut out, at); at += 16 }
+    } else {
+        let v = u8x16.load(out, at - distance).table_lookup(u8x16.load(REPEATED, 16 * distance))
+        let step = STEPS[distance]
+        while at < end { v.store(mut out, at); at += step }
+    }
+}
+
+/// The bytes, lengths and distances of a block up to its end; gives the new end of the output
+fn codes(mut bits: Bits, mut out: List<u8>, start: int, first_to: int, max: int, table: [u32; 4096], far: [u32; 512]) -> int ! Error {
+    mut to = first_to
+    loop {
+        // As long as neither end is near, nothing but the codes has to be tested. A round begins with 56 bits and the entry for the first of
+        // them; the entry for the next round is looked up before new bits come in, so nobody waits for these
+        let safe_from = bits.data.len() - 16
+        let safe_to = out.len() - SLACK
+        let here = mut out[..]
+        mut b = bits
+        mut state = Running
+        if b.at <= safe_from { b.fill_fast() }
+        mut e = table[b.low(FIRST)]
+        while b.at <= safe_from && to <= safe_to {
+            if e >= BYTE {
+                // Up to three bytes with short codes
+                here[to] = u8.wrapping(e >> 16)
+                to += 1
+                b.drop(e & 63)
+                e = table[b.low(FIRST)]
+                if e >= BYTE {
+                    here[to] = u8.wrapping(e >> 16)
+                    to += 1
+                    b.drop(e & 63)
+                    e = table[b.low(FIRST)]
+                    if e >= BYTE {
+                        here[to] = u8.wrapping(e >> 16)
+                        to += 1
+                        b.drop(e & 63)
+                        e = table[b.low(FIRST)]
+                        b.fill_fast()
+                        continue
+                    }
+                }
+            }
+            // At least 34 bits are left, a length needs at most 20
+            if e & SPECIAL != 0 {
+                if e & SECOND != 0 {
+                    b.drop(FIRST)
+                    e = table[(int(e >> 16) + b.low(e >> 8 & 15)) & 4095]
+                    if e >= BYTE {
+                        here[to] = u8.wrapping(e >> 16)
+                        to += 1
+                        b.drop(e & 63)
+                        e = table[b.low(FIRST)]
+                        b.fill_fast()
+                        continue
+                    }
+                }
+                if e & SPECIAL != 0 { state = if e & END != 0 { Done } else { NoCode }; b.drop(e & 63); break }
+            }
+            let length = b.value(e)
+            mut d = far[b.low(FIRST_FAR)]
+            // 21 or 28 bits for the distance and 11 for the next index; one bit more than `have` is always there
+            if b.have < 31 { b.fill_fast() }
+            if d & SPECIAL != 0 {
+                if d & SECOND == 0 { state = NoCode; break }
+                if b.have < 38 { b.fill_fast() }
+                b.drop(FIRST_FAR)
+                d = far[(int(d >> 16) + b.low(d >> 8 & 15)) & 511]
+                if d & SPECIAL != 0 { state = NoCode; break }
+            }
+            let distance = b.value(d)
+            if distance > to - start { state = TooFar; break }
+            e = table[b.low(FIRST)]
+            b.fill_fast()
+            repeat(mut here, to, distance, length)
+            to += length
+        }
+        bits = b
+        match state {
+            Done => return if to > max { Err(too_big(max)) } else { to },
+            NoCode => return Err(NO_CODE),
+            TooFar => return Err(TOO_FAR),
+            Running => {}
+        }
+        if to > max { return Err(too_big(max)) }
+        if to > safe_to { out.resize(max.min(to + 128 * KIB) + SLACK, 0) }
+
+        // One code with every test
+        bits.fill()
+        e = table[bits.low(FIRST)]
+        if e < BYTE && e & SECOND != 0 {
+            bits.take(FIRST)?
+            e = table[(int(e >> 16) + bits.low(e >> 8 & 15)) & 4095]
+        }
+        if e & SPECIAL != 0 && e & END == 0 && e < BYTE { return Err(if bits.have < 15 { CUT } else { NO_CODE }) }
+        let x = int(e >> 16) + (bits.take(e & 63)? >> (e >> 8 & 15))
+        if e >= BYTE { out[to] = u8(x & 255); to += 1; continue }
+        if e & END != 0 && e & SPECIAL != 0 { return if to > max { Err(too_big(max)) } else { to } }
+        bits.fill()
+        mut d = far[bits.low(FIRST_FAR)]
+        if d & SECOND != 0 && d & SPECIAL != 0 {
+            bits.take(FIRST_FAR)?
+            d = far[(int(d >> 16) + bits.low(d >> 8 & 15)) & 511]
+        }
+        if d & SPECIAL != 0 { return Err(if bits.have < 15 { CUT } else { NO_CODE }) }
+        let distance = int(d >> 16) + (bits.take(d & 63)? >> (d >> 8 & 15))
+        if distance > to - start { return Err(TOO_FAR) }
+        for i in to..to + x { out[i] = out[i - distance] }
+        to += x
+    }
+}
+
+enum State { Running, Done, NoCode, TooFar }

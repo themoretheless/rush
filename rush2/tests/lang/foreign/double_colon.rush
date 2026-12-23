@@ -1,0 +1,20 @@
+//! spec: 1.4 Type::new(), Shape::Circle(1.0), a::b -> with a point
+//! expect:
+//! | 1.5
+//! fixed: 17:     let s = Shape.new()
+//! fixed: 18:     let c = Shape.Circle(1.5)
+//! fixed: 12:         Shape.Circle(r) => r
+//! fixed: 13:         Shape.Empty => 0.0
+enum Shape { Circle(r: f64), Empty }
+impl Shape { fn new() -> Shape { Empty } }
+fn size(s: Shape) -> f64 {
+    match s {
+        Shape::Circle(r) => r
+        Shape::Empty => 0.0
+    }
+}
+fn main() {
+    let s = Shape::new()
+    let c = Shape::Circle(1.5)
+    print(size(s) + size(c))
+}

@@ -1,0 +1,348 @@
+; records of regions: nobody takes memory (it can go), memory that is only written (as well), memory that is read, passed on, mixed with another place, or kept
+; out: 45
+; out: 285
+; out: 0
+; out: 45
+; out: 70
+; out: 45
+; out: 55
+; out: 45
+; expect: 0
+func @idle(i64) -> (i64) noinline {
+b0:
+  %0 = param.i64 0
+  %1 = slot.i64 48 align 16
+  store.i64 0, %1[+0]
+  store.i64 0, %1[+8]
+  store.i64 0, %1[+16]
+  store.i64 0, %1[+24]
+  store.i64 0, %1[+32]
+  store.i64 0, %1[+40]
+  jmp b1
+b1:
+  %2 = phi.i64 [b0 0] [b4 %6]
+  %3 = phi.i64 [b0 0] [b4 %7]
+  %4 = icmp.ge.i64 %3, %0
+  br %4, b5, b2
+b2:
+  %6 = add.i64 %2, %3
+  %7 = add.i64 %3, 1
+  %8 = load.i64 %1[+16]
+  %9 = icmp.ne.i64 %8, 0
+  br %9, b3, b4
+b3:
+  callx @rt_region_reset(%1)
+  jmp b4
+b4:
+  jmp b1
+b5:
+  %10 = load.i64 %1[+16]
+  %11 = icmp.ne.i64 %10, 0
+  br %11, b6, b7
+b6:
+  callx @rt_region_free(%1)
+  jmp b7
+b7:
+  ret %2
+}
+func @used(i64) -> (i64) noinline {
+b10:
+  %20 = param.i64 0
+  %21 = slot.i64 48 align 16
+  store.i64 0, %21[+0]
+  store.i64 0, %21[+8]
+  store.i64 0, %21[+16]
+  store.i64 0, %21[+24]
+  store.i64 0, %21[+32]
+  store.i64 0, %21[+40]
+  jmp b11
+b11:
+  %22 = phi.i64 [b10 0] [b12 %26]
+  %23 = phi.i64 [b10 0] [b12 %27]
+  %24 = icmp.ge.i64 %23, %20
+  br %24, b13, b12
+b12:
+  %25 = callx.i64 @rt_region_more(%21, 16, 16)
+  %28 = mul.i64 %23, %23
+  store.i64 %28, %25[+0]
+  %29 = load.i64 %25[+0]
+  %26 = add.i64 %22, %29
+  %27 = add.i64 %23, 1
+  callx @rt_region_reset(%21)
+  jmp b11
+b13:
+  callx @rt_region_free(%21)
+  ret %22
+}
+func @seen() -> (i64) noinline {
+b20:
+  %40 = slot.i64 48 align 16
+  %41 = slot.i64 16 align 16
+  store.i64 0, %40[+16]
+  store.i64 %40, %41[+0]
+  %42 = load.i64 %41[+0]
+  store.i64 7, %42[+24]
+  %43 = load.i64 %40[+24]
+  %44 = sub.i64 %43, 7
+  ret %44
+}
+func @look(i64) -> (i64) noinline {
+b90:
+  %90 = param.i64 0
+  %91 = load.i64 %90[+0]
+  ret %91
+}
+func @written(i64, i64) -> (i64) noinline {
+b100:
+  %98 = param.i64 0
+  %99 = param.i64 1
+  %100 = slot.i64 48 align 16
+  store.i64 0, %100[+0]
+  store.i64 0, %100[+8]
+  store.i64 0, %100[+16]
+  store.i64 0, %100[+24]
+  store.i64 0, %100[+32]
+  store.i64 0, %100[+40]
+  jmp b101
+b101:
+  %120 = phi.i64 [b100 0] [b106 %130]
+  %121 = phi.i64 [b100 0] [b106 %131]
+  %101 = load.i64 %100[+0]
+  %102 = add.i64 %101, 16
+  %103 = load.i64 %100[+8]
+  %104 = icmp.ugt.i64 %102, %103
+  br %104, b102, b103
+b103:
+  store.i64 %102, %100[+0]
+  jmp b104
+b102:
+  %105 = callx.i64 @rt_region_more(%100, 16, 16)
+  jmp b104
+b104:
+  %106 = phi.i64 [b103 %101] [b102 %105]
+  store.i64 %121, %106[+0]
+  mcopy %106, %99, 8
+  %130 = add.i64 %120, %121
+  %131 = add.i64 %121, 1
+  %132 = load.i64 %100[+16]
+  %133 = icmp.ne.i64 %132, 0
+  br %133, b105, b106
+b105:
+  callx @rt_region_reset(%100)
+  jmp b106
+b106:
+  %134 = icmp.lt.i64 %131, %98
+  br %134, b101, b107
+b107:
+  callx @rt_region_free(%100)
+  ret %130
+}
+func @read(i64, i64) -> (i64) noinline {
+b100:
+  %98 = param.i64 0
+  %99 = param.i64 1
+  %100 = slot.i64 48 align 16
+  store.i64 0, %100[+0]
+  store.i64 0, %100[+8]
+  store.i64 0, %100[+16]
+  store.i64 0, %100[+24]
+  store.i64 0, %100[+32]
+  store.i64 0, %100[+40]
+  jmp b101
+b101:
+  %120 = phi.i64 [b100 0] [b106 %130]
+  %121 = phi.i64 [b100 0] [b106 %131]
+  %101 = load.i64 %100[+0]
+  %102 = add.i64 %101, 16
+  %103 = load.i64 %100[+8]
+  %104 = icmp.ugt.i64 %102, %103
+  br %104, b102, b103
+b103:
+  store.i64 %102, %100[+0]
+  jmp b104
+b102:
+  %105 = callx.i64 @rt_region_more(%100, 16, 16)
+  jmp b104
+b104:
+  %106 = phi.i64 [b103 %101] [b102 %105]
+  store.i64 %121, %106[+0]
+  mcopy %106, %99, 8
+  %107 = load.i64 %106[+0]
+  %130 = add.i64 %120, %107
+  %131 = add.i64 %121, 1
+  %132 = load.i64 %100[+16]
+  %133 = icmp.ne.i64 %132, 0
+  br %133, b105, b106
+b105:
+  callx @rt_region_reset(%100)
+  jmp b106
+b106:
+  %134 = icmp.lt.i64 %131, %98
+  br %134, b101, b107
+b107:
+  callx @rt_region_free(%100)
+  ret %130
+}
+func @passed(i64, i64) -> (i64) noinline {
+b100:
+  %98 = param.i64 0
+  %99 = param.i64 1
+  %100 = slot.i64 48 align 16
+  store.i64 0, %100[+0]
+  store.i64 0, %100[+8]
+  store.i64 0, %100[+16]
+  store.i64 0, %100[+24]
+  store.i64 0, %100[+32]
+  store.i64 0, %100[+40]
+  jmp b101
+b101:
+  %120 = phi.i64 [b100 0] [b106 %130]
+  %121 = phi.i64 [b100 0] [b106 %131]
+  %101 = load.i64 %100[+0]
+  %102 = add.i64 %101, 16
+  %103 = load.i64 %100[+8]
+  %104 = icmp.ugt.i64 %102, %103
+  br %104, b102, b103
+b103:
+  store.i64 %102, %100[+0]
+  jmp b104
+b102:
+  %105 = callx.i64 @rt_region_more(%100, 16, 16)
+  jmp b104
+b104:
+  %106 = phi.i64 [b103 %101] [b102 %105]
+  store.i64 %121, %106[+0]
+  %107 = call.i64 @look(%106)
+  %130 = add.i64 %120, %107
+  %131 = add.i64 %121, 1
+  %132 = load.i64 %100[+16]
+  %133 = icmp.ne.i64 %132, 0
+  br %133, b105, b106
+b105:
+  callx @rt_region_reset(%100)
+  jmp b106
+b106:
+  %134 = icmp.lt.i64 %131, %98
+  br %134, b101, b107
+b107:
+  callx @rt_region_free(%100)
+  ret %130
+}
+func @mixed(i64, i64) -> (i64) noinline {
+b100:
+  %98 = param.i64 0
+  %99 = param.i64 1
+  %100 = slot.i64 48 align 16
+  store.i64 0, %100[+0]
+  store.i64 0, %100[+8]
+  store.i64 0, %100[+16]
+  store.i64 0, %100[+24]
+  store.i64 0, %100[+32]
+  store.i64 0, %100[+40]
+  jmp b101
+b101:
+  %120 = phi.i64 [b100 0] [b106 %130]
+  %121 = phi.i64 [b100 0] [b106 %131]
+  %101 = load.i64 %100[+0]
+  %102 = add.i64 %101, 16
+  %103 = load.i64 %100[+8]
+  %104 = icmp.ugt.i64 %102, %103
+  br %104, b102, b103
+b103:
+  store.i64 %102, %100[+0]
+  jmp b104
+b102:
+  %105 = callx.i64 @rt_region_more(%100, 16, 16)
+  jmp b104
+b104:
+  %106 = phi.i64 [b103 %101] [b102 %105]
+  store.i64 %121, %106[+0]
+  %108 = and.i64 %121, 1
+  %109 = icmp.eq.i64 %108, 0
+  %110 = select.i64 %109, %106, %99
+  %107 = load.i64 %110[+0]
+  %130 = add.i64 %120, %107
+  %131 = add.i64 %121, 1
+  %132 = load.i64 %100[+16]
+  %133 = icmp.ne.i64 %132, 0
+  br %133, b105, b106
+b105:
+  callx @rt_region_reset(%100)
+  jmp b106
+b106:
+  %134 = icmp.lt.i64 %131, %98
+  br %134, b101, b107
+b107:
+  callx @rt_region_free(%100)
+  ret %130
+}
+func @kept(i64, i64) -> (i64) noinline {
+b100:
+  %98 = param.i64 0
+  %99 = param.i64 1
+  %100 = slot.i64 48 align 16
+  store.i64 0, %100[+0]
+  store.i64 0, %100[+8]
+  store.i64 0, %100[+16]
+  store.i64 0, %100[+24]
+  store.i64 0, %100[+32]
+  store.i64 0, %100[+40]
+  jmp b101
+b101:
+  %120 = phi.i64 [b100 0] [b106 %130]
+  %121 = phi.i64 [b100 0] [b106 %131]
+  %101 = load.i64 %100[+0]
+  %102 = add.i64 %101, 16
+  %103 = load.i64 %100[+8]
+  %104 = icmp.ugt.i64 %102, %103
+  br %104, b102, b103
+b103:
+  store.i64 %102, %100[+0]
+  jmp b104
+b102:
+  %105 = callx.i64 @rt_region_more(%100, 16, 16)
+  jmp b104
+b104:
+  %106 = phi.i64 [b103 %101] [b102 %105]
+  store.i64 %121, %106[+0]
+  store.i64 %106, %99[+8]
+  %111 = load.i64 %99[+8]
+  %107 = load.i64 %111[+0]
+  %130 = add.i64 %120, %107
+  %131 = add.i64 %121, 1
+  %132 = load.i64 %100[+16]
+  %133 = icmp.ne.i64 %132, 0
+  br %133, b105, b106
+b105:
+  callx @rt_region_reset(%100)
+  jmp b106
+b106:
+  %134 = icmp.lt.i64 %131, %98
+  br %134, b101, b107
+b107:
+  callx @rt_region_free(%100)
+  ret %130
+}
+func @main() -> (i64) {
+b30:
+  %50 = call.i64 @idle(10)
+  callx @rt_test_print(%50)
+  %51 = call.i64 @used(10)
+  callx @rt_test_print(%51)
+  %52 = call.i64 @seen()
+  callx @rt_test_print(%52)
+  %60 = slot.i64 16 align 16
+  store.i64 7, %60[+0]
+  store.i64 0, %60[+8]
+  %61 = call.i64 @written(10, %60)
+  callx @rt_test_print(%61)
+  %62 = call.i64 @read(10, %60)
+  callx @rt_test_print(%62)
+  %63 = call.i64 @passed(10, %60)
+  callx @rt_test_print(%63)
+  %64 = call.i64 @mixed(10, %60)
+  callx @rt_test_print(%64)
+  %65 = call.i64 @kept(10, %60)
+  callx @rt_test_print(%65)
+  ret 0
+}

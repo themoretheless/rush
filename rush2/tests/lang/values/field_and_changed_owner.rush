@@ -1,0 +1,12 @@
+//! spec: 3.4 a part of a structure and the structure itself, changed, as arguments of one call
+//! expect:
+//! | Page(lines: ["a", "b", "a", "b"], count: 4)
+struct Page { lines: List<str>, count: int }
+fn add_all(mut p: Page, more: [str]) {
+    for l in more { p.lines.push(l); p.count += 1 }
+}
+fn main() {
+    mut p = Page(["a", "b"], 2)
+    add_all(mut p, p.lines)
+    print(p)
+}

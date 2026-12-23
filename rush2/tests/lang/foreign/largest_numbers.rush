@@ -1,0 +1,19 @@
+//! spec: 1.4 int.max, INT64_MAX, i64::MAX -> int.MAX; math.inf, float("inf") -> f64.INFINITY
+//! expect:
+//! | 9223372036854775807
+//! | 9223372036854775807
+//! | 9223372036854775807
+//! | true
+//! | true
+//! fixed: 14:     print(int.MAX)
+//! fixed: 15:     print(int.MAX)
+//! fixed: 16:     print(int.MAX)
+//! fixed: 17:     print(1e300 < f64.INFINITY)
+//! fixed: 18:     print(1e300 < f64.INFINITY)
+fn main() {
+    print(int.max)
+    print(INT64_MAX)
+    print(i64::MAX)
+    print(1e300 < math.inf)
+    print(1e300 < float("inf"))
+}

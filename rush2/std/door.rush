@@ -1,0 +1,882 @@
+//! The door: files, folders, connections, programs and variables are opened here and nowhere else. What a program wants to
+//! open is compared with what it may open at the moment of opening (spec 5.1). Contract: docs/system.md, sections 3 and 4
+
+/// Who decides
+enum DoorWay {
+    Everything                           // an executable: whatever its user may do
+    Compares                             // a program that a person started with rights: this module compares
+    Asks                                 // a cell or a test: a server opens and sends the descriptor
+}
+
+@cold fn way() -> DoorWay {
+    if sys.channel_is() { return Asks }
+    if sys.rights_text() == b"all" { Everything } else { Compares }
+}
+
+// ---- what may be opened ------------------------------------------------------------------------------------------------------
+
+/// The rights of the process, and those in the `uses` of every function around the code that runs. Each group has to cover
+/// what is opened; no groups = everything
+struct DoorHeld { places: Places, process: bool, groups: List<List<List<u8>>> }
+
+@cold fn held() -> DoorHeld {
+    let text = str.from_utf8(sys.rights_text()) ?? ""
+    let bounds = sys.bounds()
+    mut l = DoorHeld(Places([], [], []), text != "all", [])
+    if l.process {
+        mut own = List<List<u8>>()
+        for line in text.lines() {
+            if let Some(x) = line.strip_prefix("allow ") { own.push(if x.starts_with("proc:") { settled(List.from(x.bytes())) } else { List.from(x.bytes()) }) }
+            else if let Some(x) = line.strip_prefix("home ") { l.places.home = x.bytes() }
+            else if let Some(x) = line.strip_prefix("root ") { l.places.root = x.bytes() }
+            else if let Some(x) = line.strip_prefix("conf ") { l.places.conf = x.bytes() }
+        }
+        mut private = ""
+        if sys.private_dir(mut private, false) > 0 {
+            own.push(f"fs.read:{private}/".bytes())
+            own.push(f"fs.write:{private}/".bytes())
+        }
+        l.groups.push(own)
+    } else if !bounds.is_empty() {
+        // An executable has no project: what its functions are bound to begins at its working directory
+        mut here = ""
+        sys.here(mut here)
+        l.places.root = here.bytes()
+        l.places.home = sys.env_bytes("HOME") ?? b""
+    }
+    for bound in bounds {
+        mut group = List<List<u8>>()
+        for right in bound {
+            mut form = List<u8>()
+            mut advice = List<u8>()
+            if rights.right_norm(l.places, right.bytes(), 0, right.len(), true, mut form, mut advice) { group.push(settled(form)) }
+        }
+        l.groups.push(group)
+    }
+    l
+}
+
+/// A right of source as it is compared: its path without links, a program with its path
+@cold fn settled(right: List<u8>) -> List<u8> {
+    let text = str.from_utf8(right) ?? ""
+    let Some((kind, what)) = text.split_once(":") else { return right }
+    mut real = ""
+    if kind == "proc" && !what.starts_with("/") {
+        return if sys.program_find(what, mut real) > 0 { f"proc:{real}".bytes() } else { right }
+    }
+    if kind != "fs.read" && kind != "fs.write" { return right }
+    let folder = what.ends_with("/")
+    if sys.real_path(if folder { what[..what.len() - 1] } else { what }, mut real) < 0 { return right }
+    f"{kind}:{real}{if folder { "/" } else { "" }}".bytes()
+}
+
+impl DoorHeld {
+    @cold fn is_open(self) -> bool { self.groups.is_empty() }
+
+    /// Number of the first group that does not cover the wish, None = nothing is missing
+    @cold fn missing(self, wish: str) -> int? {
+        for (i, group) in self.groups.enumerate() {
+            if !group.any(|r| rights.right_covers(r, wish.bytes())) { return Some(i) }
+        }
+        None
+    }
+
+    /// The error for a wish that group i does not cover, with what helps
+    @cold fn denied(self, i: int, wish: str, doing: str, name: str) -> Error {
+        let want = shown(self.places, wish.bytes())
+        if self.process && i == 0 {
+            // A folder without `/` at its end is the name of a file
+            for r in self.groups[0] {
+                if wish.bytes().starts_with(r) && wish.len() > r.len() && wish.byte_at(r.len()) == '/' && wish.starts_with("fs.") {
+                    let given = shown(self.places, r)
+                    return sys.refuse(Denied, doing, name, f"the right {given} is for a file of this name", f"with a slash, {given}/, it covers what is in the folder")
+                }
+            }
+            return sys.refuse(Denied, doing, name, f"this needs the right {want}", f"start the program with --allow {quoted(want)}; with `uses {in_source(want)}` as its first line it asks in a terminal")
+        }
+        let names = self.groups[i].take(4).map(|r| in_source(shown(self.places, r))).join(", ")
+        let bound = if names.is_empty() { "none" } else { names }
+        sys.refuse(Denied, doing, name, f"a function around it has `uses {bound}`, which does not cover {in_source(want)}")
+    }
+
+    /// The path the system reports for something: every group covers it, and it is no place that rights never cover
+    @cold fn check(self, kind: str, real: str, doing: str, name: str) ! Error {
+        let wish = f"{kind}:{real}"
+        if let Some(i) = self.missing(wish) { return Err(self.denied(i, wish, doing, name)) }
+        if !self.process { return }
+        let never = rights.place_never(self.places, real.bytes(), 0, real.len(), kind == "fs.write")
+        // A right without a path, which only a person can give, covers everything but the file of the rights
+        if never == 1 || never > 1 && !self.groups[0].contains(kind.bytes()) {
+            return Err(sys.refuse(Denied, doing, name, rights.place_why(never)))
+        }
+    }
+}
+
+/// `fs.read:data/` as the source writes it: `fs.read("data/")`
+@cold fn in_source(right: str) -> String {
+    let (kind, place) = right.split_once(":") ?? (right, "")
+    if place.is_empty() { return kind }
+    let (host, port) = if kind == "net" || kind == "listen" { place.rsplit_once(":") ?? (if kind == "net" { (place, "") } else { ("", place) }) } else { (place, "") }
+    if host.is_empty() { return f"{kind}({port})" }
+    let text = host.replace("\\", "\\\\").replace("\"", "\\\"")
+    if port.is_empty() { f"{kind}(\"{text}\")" } else { f"{kind}(\"{text}\", {port})" }
+}
+
+test "rights as the source writes them" {
+    for (right, want) in [("fs.read:data/", "fs.read(\"data/\")"), ("net:a.org", "net(\"a.org\")"), ("net:a.org:81", "net(\"a.org\", 81)"), ("listen:8080", "listen(8080)"), ("listen:0.0.0.0:80", "listen(\"0.0.0.0\", 80)"), ("net", "net")] {
+        assert in_source(right) == want, in_source(right)
+    }
+}
+
+/// A right as people write it
+@cold fn shown(places: Places, right: [u8]) -> String {
+    mut out = List<u8>()
+    rights.put_right(places, right, 0, right.len(), mut out)
+    str.from_utf8(out) ?? ""
+}
+
+/// An argument for a shell: in quotes when it has a sign that means something there
+@cold fn quoted(s: str) -> String {
+    let plain = s.bytes().all(|c| c.is_alphanumeric() || b"-_./:~@%+,[]".contains(c))
+    if plain { s } else { f"'{s.replace("'", "'\\''")}'" }
+}
+
+// ---- questions to the server -----------------------------------------------------------------------------------------------------
+
+/// The fields of an answer behind `ok`, and the descriptors that came with it
+struct DoorAnswer { fields: List<String>, fds: List<SysFd> }
+
+/// The question: the bounds that hold, then the operation and its arguments
+@cold fn question(fields: [str], doing: str, name: str) -> List<u8> ! Error {
+    mut q = List<u8>()
+    for bound in sys.bounds() {
+        q.extend(f"+{bound.len()}".bytes())
+        q.push(0)
+        for right in bound { q.extend(right.bytes()); q.push(0) }
+    }
+    for (i, f) in fields.enumerate() {
+        if f.contains("\0") { return Err(sys.refuse(BadName, doing, name, "a name cannot contain a zero byte")) }
+        if i > 0 { q.push(0) }
+        q.extend(f.bytes())
+    }
+    q
+}
+
+/// Asks the server that opens things for this process, and waits when the answer comes later
+@cold fn ask(fields: [str], doing: str, name: str, deadline: int = sys.FOREVER) -> DoorAnswer ! Error {
+    let q = question(fields, doing, name)?
+    mut a = DoorReply([], [-1, -1, -1, -1])
+    sys.done(sys.ask(q, mut a), doing, name)?
+    let first = reply(a, doing, name)?
+    if first.fields.len() > 0 && first.fields[0] == "later" && first.fds.len() > 0 {
+        sys.done(sys.answer_wait(first.fds[0].n, deadline, mut a), doing, name)?
+        return reply(a, doing, name)
+    }
+    first
+}
+
+@cold fn reply(a: DoorReply, doing: str, name: str) -> DoorAnswer ! Error {
+    // The descriptors get an owner first, so that they are closed on every way out
+    let fds = a.fds.filter(|n| n >= 0).map(|n| SysFd(n)).collect()
+    mut parts = List<String>()
+    mut from = 0
+    for i in 0..=a.text.len() {
+        if i == a.text.len() || a.text[i] == 0 {
+            parts.push(str.from_utf8_lossy(a.text[from..i]))
+            from = i + 1
+        }
+    }
+    if parts[0] == "ok" { return DoorAnswer(parts[1..], fds) }
+    if parts[0] == "later" { return DoorAnswer(parts, fds) }
+    let why = if parts.len() > 1 { parts[1] } else { "" }
+    let code = if parts.len() > 2 { int.parse(parts[2]) ?? 0 } else { 0 }
+    let kind = match parts[0] {
+        "Denied" | "Link" | "Never" => Denied
+        "Kind" => NotAFile
+        "Invalid" => BadName
+        "NotFound" => NotFound
+        "Exists" => if code == 66 { NotEmpty } else { Exists }
+        "Closed" => Closed
+        "Limit" => TooBig
+        _ => sys.kind_of(code)
+    }
+    Err(sys.refuse(kind, doing, name, why, code: code))
+}
+
+/// An answer that has to bring a descriptor
+@cold fn asked_fd(fields: [str], doing: str, name: str, deadline: int = sys.FOREVER) -> SysFd ! Error {
+    mut r = ask(fields, doing, name, deadline)?
+    if r.fds.is_empty() { return Err(sys.fault(-1009, doing, name)) }
+    r.fds.remove(0)
+}
+
+// ---- places ------------------------------------------------------------------------------------------------------------------------
+
+/// The path as the system takes it: only `~/` is not known there
+@cold fn natural(text: str, doing: str) -> String ! Error {
+    if text.is_empty() { return Err(sys.refuse(BadName, doing, why: "the path is empty")) }
+    if text.contains("\0") { return Err(sys.refuse(BadName, doing, text, "a path cannot contain a zero byte")) }
+    if text != "~" && !text.starts_with("~/") { return Ok(text) }
+    let home = sys.env_bytes("HOME").and_then(|h| str.from_utf8(h).ok()) ?? ""
+    if home.is_empty() { return Err(sys.refuse(NotFound, doing, text, "HOME is not set, so `~` means nothing")) }
+    Ok(home + text[1..])
+}
+
+/// From the root, without `.`, `..` and double slashes. `..` is taken back in the text; what is opened later is compared under
+/// the path the system reports
+@cold fn absolute(l: DoorHeld, text: str, doing: str) -> String ! Error {
+    let home = str.from_utf8(l.places.home) ?? ""
+    let p = if !home.is_empty() && (text == "~" || text.starts_with("~/")) { home + text[1..] } else { natural(text, doing)? }
+    if p.starts_with("/") { return Ok(path.normalize(p)) }
+    mut here = ""
+    sys.done(sys.here(mut here), doing, text)?
+    Ok(path.normalize(f"{here}/{p}"))
+}
+
+@cold fn real(p: str) -> String {
+    mut out = ""
+    if sys.real_path(p, mut out) < 0 { p } else { out }
+}
+
+/// A name in an open folder. What is done to it stays in this folder, whatever others do to the path meanwhile
+struct DoorSpot { folder: SysFd, name: String, path: String }
+
+@cold fn no_folder(n: int, kind: str, folder: str, text: str, doing: str) -> Error {
+    if n != -2 { return sys.fault(n, doing, text) }
+    let why = f"there is no folder `{folder}`"
+    sys.refuse(NotFound, doing, text, why, if kind == "fs.write" { "fs.create_dir makes it" } else { "" })
+}
+
+/// Opens a folder and makes those on the way to it that are missing, one by one. Without `free` no link is followed
+@cold fn way_to(folder: str, free: bool, text: str, doing: str) -> SysFd ! Error {
+    let n = if free { sys.any_open(folder, sys.FOLDER, 0) } else { sys.path_open(-1, folder, sys.FOLDER) }
+    let up = path.parent(folder)
+    // A path has 1024 bytes at most, so this is not deep
+    if n != -2 || up == folder { return opened(n, doing, text) }
+    let above = way_to(up, free, text, doing)?
+    let name = path.file_name(folder)
+    let made = sys.name_make(above.n, name, 0o777)
+    // Somebody else may have made it meanwhile: what it is now shows when it is opened
+    if made < 0 && made != -17 { return Err(sys.fault(made, doing, text)) }
+    opened(sys.name_open(above.n, name, sys.FOLDER | if free { 0 } else { sys.LAST_LINK }, 0), doing, text)
+}
+
+/// Opens the folder of a path and compares the place under the name the system has for it. kind: fs.read or fs.write. `make`: missing folders
+/// on the way are made, when the rights cover the whole path
+@cold fn spot(l: DoorHeld, kind: str, text: str, doing: str, make: bool = false) -> DoorSpot ! Error {
+    if l.is_open() {
+        let p = natural(text, doing)?
+        let name = path.file_name(p)
+        let up = path.parent(p)
+        let n = sys.any_open(up, sys.FOLDER, 0)
+        if n == -2 && make { return Ok(DoorSpot(way_to(up, true, text, doing)?, name, p)) }
+        if n < 0 { return Err(no_folder(n, kind, up, text, doing)) }
+        return Ok(DoorSpot(SysFd(n), name, p))
+    }
+    mut at = absolute(l, text, doing)?
+    if let Some(i) = l.missing(f"{kind}:{at}") {
+        // A link on the way may lead to a place that is covered. The answer is the same whether something is there or not
+        let other = path.join(real(path.parent(at)), path.file_name(at))
+        if l.missing(f"{kind}:{other}").is_some() { return Err(l.denied(i, f"{kind}:{at}", doing, text)) }
+        at = other
+    }
+    mut n = sys.path_open(-1, path.parent(at), sys.FOLDER)
+    if n == -62 {
+        at = path.join(real(path.parent(at)), path.file_name(at))
+        n = sys.path_open(-1, path.parent(at), sys.FOLDER)
+    }
+    if n < 0 && !(n == -2 && make) { return Err(no_folder(n, kind, path.parent(at), text, doing)) }
+    let folder = if n < 0 { way_to(path.parent(at), false, text, doing)? } else { SysFd(n) }
+    mut seen = ""
+    sys.done(sys.fd_path(folder.n, mut seen), doing, text)?
+    let found = path.join(seen, path.file_name(at))
+    l.check(kind, found, doing, text)?
+    Ok(DoorSpot(folder, path.file_name(at), found))
+}
+
+/// A link that stands where nothing may be opened can lead to a place that is covered. Then that place is meant
+@cold fn led(l: DoorHeld, kind: str, text: str, doing: str) -> String ! Error {
+    let at = absolute(l, text, doing)?
+    if l.missing(f"{kind}:{at}") is None { return Ok(text) }
+    let to = real(at)
+    Ok(if l.missing(f"{kind}:{to}") is None { to } else { text })
+}
+
+/// Opens what the text names, below a folder that was compared. A link at the end is followed when it leads to a place that is
+/// covered as well
+@cold fn named(l: DoorHeld, kind: str, text: str, how: int, doing: str) -> SysFd ! Error {
+    mut at = led(l, kind, text, doing)?
+    for _ in 0..8 {
+        let s = spot(l, kind, at, doing, make: how & sys.CREATE != 0)?
+        let n = if s.path == "/" { sys.path_open(-1, "/", how) } else { sys.name_open(s.folder.n, s.name, how, 0o666) }
+        if n >= 0 {
+            let fd = SysFd(n)
+            // The disk may know the name with other letters
+            mut seen = ""
+            sys.done(sys.fd_path(n, mut seen), doing, text)?
+            if seen != s.path { l.check(kind, seen, doing, text)? }
+            return Ok(fd)
+        }
+        let to = real(s.path)
+        if n != -62 || to == s.path { return Err(sys.fault(n, doing, text)) }
+        at = to
+    }
+    Err(sys.fault(-62, doing, text))
+}
+
+// ---- files ---------------------------------------------------------------------------------------------------------------------------
+
+@cold fn opened(n: int, doing: str, name: str) -> SysFd ! Error {
+    if n < 0 { Err(sys.fault(n, doing, name)) } else { Ok(SysFd(n)) }
+}
+
+/// A file or a folder that exists, to read
+@cold fn open_read(text: str, folder: bool, doing: str) -> SysFd ! Error {
+    let how = if folder { sys.READ | sys.FOLDER } else { sys.READ }
+    let w = way()
+    if w == Asks { return asked_fd(["open", "r", text], doing, text) }
+    let l = held()
+    if l.is_open() { return opened(sys.any_open(natural(text, doing)?, how, 0), doing, text) }
+    named(l, "fs.read", text, how, doing)
+}
+
+/// A file to write. mode: `w` make or empty it, `a` append, `x` it must not exist, `u` change one that exists
+@cold fn open_write(text: str, mode: str, doing: str) -> SysFd ! Error {
+    if way() == Asks { return asked_fd(["open", mode, text], doing, text) }
+    let how = match mode {
+        "a" => sys.WRITE | sys.APPEND | sys.CREATE
+        "x" => sys.WRITE | sys.CREATE | sys.NEW
+        "u" => sys.READ | sys.WRITE
+        _ => sys.WRITE | sys.CREATE
+    }
+    let l = held()
+    if l.is_open() {
+        let p = natural(text, doing)?
+        let all = if mode == "w" { how | sys.CUT } else { how }
+        let n = sys.any_open(p, all, 0o666)
+        if n != -2 || mode == "u" { return opened(n, doing, text) }
+        way_to(path.parent(p), true, text, doing)?
+        return opened(sys.any_open(p, all, 0o666), doing, text)
+    }
+    let fd = named(l, "fs.write", text, how, doing)?
+    // It is emptied when it is known what was opened
+    if mode == "w" { sys.done(sys.fd_cut(fd.n, 0), doing, text)? }
+    fd
+}
+
+/// What a file is. follow = false: a link at the end is looked at itself
+@cold fn info(text: str, follow: bool, doing: str) -> RawInfo ! Error {
+    mut out = RawInfo()
+    if way() == Asks {
+        let r = ask(["stat", text], doing, text)?
+        let n = |i: int| if i < r.fields.len() { int.parse(r.fields[i]) ?? 0 } else { 0 }
+        out.kind = kind_letter(r.fields[0])
+        out.size = n(1)
+        out.modified = n(2)
+        out.created = n(3)
+        out.mode = n(4)
+        out.id = n(5)
+        out.links = n(6)
+        return Ok(out)
+    }
+    let l = held()
+    if l.is_open() {
+        sys.done(sys.any_info(natural(text, doing)?, mut out, follow), doing, text)?
+        return Ok(out)
+    }
+    mut at = if follow { led(l, "fs.read", text, doing)? } else { text }
+    for _ in 0..8 {
+        let s = spot(l, "fs.read", at, doing)?
+        let r = if s.path == "/" { sys.fd_info(s.folder.n, mut out) } else { sys.name_info(s.folder.n, s.name, mut out) }
+        sys.done(r, doing, text)?
+        if out.kind != LINK || !follow { return Ok(out) }
+        let to = real(s.path)
+        if to == s.path { return Err(sys.fault(-2, doing, text)) }
+        at = to
+    }
+    Err(sys.fault(-62, doing, text))
+}
+
+const OTHER = 0                          // what a file is: FILE_* of sys.inc
+const PLAIN = 1
+const FOLDER = 2
+const LINK = 3
+const PIPE = 4
+const SOCKET = 5
+const DEVICE = 6
+
+@cold fn kind_letter(s: str) -> int { match s { "f" => PLAIN, "d" => FOLDER, "l" => LINK, _ => OTHER } }
+
+/// One entry of a folder
+struct RawEntry { kind: int, size: int, modified: int, name: String }
+
+/// What a folder contains, in the order of the disk. Names that begin with a dot are left out where no right writes them
+@cold fn entries(text: str, doing: str) -> List<RawEntry> ! Error {
+    mut out = List<RawEntry>()
+    if way() == Asks {
+        for f in ask(["list", text], doing, text)?.fields {
+            let (kind, a) = f.split_once(" ") ?? continue
+            let (size, b) = a.split_once(" ") ?? continue
+            let (modified, name) = b.split_once(" ") ?? continue
+            out.push(RawEntry(kind_letter(kind), int.parse(size) ?? 0, int.parse(modified) ?? 0, name))
+        }
+        return Ok(out)
+    }
+    let l = held()
+    let fd = if l.is_open() { opened(sys.any_open(natural(text, doing)?, sys.READ | sys.FOLDER, 0), doing, text)? }
+        else { named(l, "fs.read", text, sys.READ | sys.FOLDER, doing)? }
+    mut at = ""
+    if !l.is_open() { sys.done(sys.fd_path(fd.n, mut at), doing, text)? }
+    mut area = List<u8>()
+    loop {
+        let n = sys.dir_read(fd.n, mut area, 1 << 16)
+        sys.done(n, doing, text)?
+        if n == 0 { return Ok(out) }
+        mut p = 0
+        for _ in 0..n {
+            let bytes = sys.word(area, p + 32)
+            // A name that is not UTF-8 cannot be written in a program, so it is not told either
+            if let Ok(name) = str.from_utf8(area[p + 40..p + 40 + bytes]) {
+                if l.is_open() || !name.starts_with(".") || l.missing(f"fs.read:{path.join(at, name)}") is None {
+                    out.push(RawEntry(sys.word(area, p), sys.word(area, p + 8), sys.word(area, p + 16), name))
+                }
+            }
+            p += 40 + (bytes + 7) / 8 * 8
+        }
+    }
+}
+
+/// The file without a name that has the content of this one now, whatever happens to it later. None: this disk cannot do it
+@cold fn clone(text: str, doing: str) -> SysFd? ! Error {
+    if way() == Asks {
+        return match asked_fd(["map", text], doing, text) {
+            Ok(fd) => Ok(Some(fd))
+            Err(e) => if e.kind == Unsupported { Ok(None) } else { Err(e) }
+        }
+    }
+    let fd = open_read(text, false, doing)?
+    let n = sys.file_clone(fd.n)
+    if n == -18 || n == -45 { return Ok(None) }
+    Ok(Some(opened(n, doing, text)?))
+}
+
+/// A new file beside the one that is meant. `commit` gives it the name in one step: whoever reads sees the old content or the
+/// new one. `drop` takes it away
+struct DoorFile {
+    file: SysFd
+    doing: str
+    name: String
+    spot: DoorSpot?                          // None: the server knows it by its number
+    beside: String                       // name of the new file, or that number; empty = there is none, the file itself is written
+}
+
+/// source: a file whose content the new one gets at once, where the disk can do that; then `cloned` is true
+@cold fn fresh(text: str, doing: str, mut cloned: bool, source: int = -1) -> DoorFile ! Error {
+    cloned = false
+    if way() == Asks {
+        mut r = ask(["replace", text], doing, text)?
+        if r.fds.is_empty() || r.fields.is_empty() { return Err(sys.fault(-1009, doing, text)) }
+        return Ok(DoorFile(r.fds.remove(0), doing, text, None, r.fields[0]))
+    }
+    let l = held()
+    mut at = if l.is_open() { text } else { led(l, "fs.write", text, doing)? }
+    mut old = RawInfo()
+    for _ in 0..8 {
+        let s = spot(l, "fs.write", at, doing, make: true)?
+        if s.name.is_empty() || s.name == "." || s.name == ".." { return Err(sys.fault(-21, doing, text)) }
+        old = RawInfo()
+        let r = sys.name_info(s.folder.n, s.name, mut old)
+        if r < 0 && r != -2 { return Err(sys.fault(r, doing, text)) }
+        if old.kind == LINK {
+            let to = real(s.path)
+            if to == s.path { return Err(sys.fault(-62, doing, text)) }
+            at = to
+            continue
+        }
+        if r == 0 && old.kind != PLAIN {
+            // A device or a pipe is written as it is, as every other program does it; nothing can take its place
+            if l.is_open() && old.kind != FOLDER { return Ok(DoorFile(open_write(text, "a", doing)?, doing, text, None, "")) }
+            return Err(sys.fault(if old.kind == FOLDER { -21 } else { -1007 }, doing, text))
+        }
+        let beside = f".rush-{sys.random_name()}"
+        let bits = if r == 0 { old.mode & 0o777 } else { 0o666 }
+        if source >= 0 && sys.name_clone(source, s.folder.n, beside) == 0 {
+            let n = sys.name_open(s.folder.n, beside, sys.READ | sys.WRITE, 0)
+            if n >= 0 { cloned = true; return Ok(DoorFile(SysFd(n), doing, text, Some(s), beside)) }
+            sys.name_remove(s.folder.n, beside, 0)
+        }
+        let n = sys.name_open(s.folder.n, beside, sys.WRITE | sys.CREATE | sys.NEW, bits)
+        if n >= 0 {
+            if r == 0 { sys.fd_mode(n, bits) }
+            return Ok(DoorFile(SysFd(n), doing, text, Some(s), beside))
+        }
+        // The folder takes no new files, but the file itself may be writable
+        if r == 0 && (n == -13 || n == -1) { return Ok(DoorFile(open_write(text, "w", doing)?, doing, text, None, "")) }
+        return Err(sys.fault(n, doing, text))
+    }
+    Err(sys.fault(-62, doing, text))
+}
+
+impl DoorFile {
+    @cold fn put(self, data: [u8]) ! Error { sys.done(sys.fd_write(self.file.n, data), self.doing, self.name) }
+
+    /// The content reaches the disk before the name does, so a power cut leaves the old file or the new one
+    @cold fn commit(self) ! Error {
+        if self.beside.is_empty() { return }
+        sys.fd_sync(self.file.n, 0)
+        if let Some(s) = self.spot {
+            let r = sys.name_rename(s.folder.n, self.beside, s.folder.n, s.name, 0)
+            if r < 0 {
+                sys.name_remove(s.folder.n, self.beside, 0)
+                return Err(sys.fault(r, self.doing, self.name))
+            }
+        } else { ask(["commit", self.beside], self.doing, self.name)? }
+    }
+
+    @cold fn drop(self) {
+        if self.beside.is_empty() { return }
+        if let Some(s) = self.spot { sys.name_remove(s.folder.n, self.beside, 0) } else { ask(["drop", self.beside], self.doing, self.name).ignore() }
+    }
+}
+
+/// The real path of a file that the library of the system opens by itself, after the rights were compared; false: only reading is allowed.
+/// The folder of a new one is made
+@cold fn place(text: str, doing: str) -> (String, bool) ! Error {
+    let l = held()
+    if l.is_open() {
+        let p = natural(text, doing)?
+        way_to(path.parent(p), true, text, doing)?
+        return Ok((path.join(real(path.parent(p)), path.file_name(p)), true))
+    }
+    let r = spot(l, "fs.read", text, doing)?
+    match spot(l, "fs.write", text, doing, make: true) {
+        Ok(s) => Ok((s.path, true))
+        Err(e) => if e.kind == Denied { Ok((r.path, false)) } else { Err(e) }
+    }
+}
+
+/// Makes one folder. false: it is there already
+@cold fn make_dir(text: str, doing: str) -> bool ! Error {
+    if way() == Asks {
+        return match ask(["mkdir", text], doing, text) {
+            Ok(_) => Ok(true)
+            Err(e) => if e.kind == Exists { Ok(false) } else { Err(e) }
+        }
+    }
+    let s = spot(held(), "fs.write", text, doing)?
+    let r = if s.path == "/" || s.name.is_empty() || s.name == "." || s.name == ".." { -17 } else { sys.name_make(s.folder.n, s.name, 0o777) }
+    if r == -17 { return Ok(false) }
+    sys.done(r, doing, text)?
+    true
+}
+
+/// Removes one file, one link, or one empty folder
+@cold fn remove(text: str, doing: str) ! Error {
+    if way() == Asks { ask(["remove", text], doing, text)?; return }
+    let s = spot(held(), "fs.write", text, doing)?
+    mut i = RawInfo()
+    sys.done(sys.name_info(s.folder.n, s.name, mut i), doing, text)?
+    same_letters(s, i, doing, text)?
+    sys.done(sys.name_remove(s.folder.n, s.name, if i.kind == FOLDER { 1 } else { 0 }), doing, text)
+}
+
+/// On most disks `.GIT` is `.git`: a name that exists is compared as the disk writes it, before it is removed or changed
+@cold fn same_letters(s: DoorSpot, i: RawInfo, doing: str, text: str) ! Error {
+    let l = held()
+    if l.is_open() || i.kind != PLAIN && i.kind != FOLDER { return }
+    let n = sys.name_open(s.folder.n, s.name, if i.kind == FOLDER { sys.FOLDER } else { sys.READ | sys.ANY }, 0)
+    if n < 0 { return }
+    let fd = SysFd(n)
+    mut seen = ""
+    if sys.fd_path(n, mut seen) > 0 && seen != s.path { return l.check("fs.write", seen, doing, text) }
+}
+
+/// Gives a file or a folder another name; a file that has it already is replaced in one step
+@cold fn rename(from: str, to: str, doing: str) ! Error {
+    if way() == Asks { ask(["rename", from, to], doing, from)?; return }
+    let l = held()
+    let a = spot(l, "fs.write", from, doing)?
+    let b = spot(l, "fs.write", to, doing)?
+    mut i = RawInfo()
+    sys.done(sys.name_info(a.folder.n, a.name, mut i), doing, from)?
+    same_letters(a, i, doing, from)?
+    // A folder takes everything below with it: the right has to be one for a folder
+    if i.kind == FOLDER && !l.is_open() { l.check("fs.write", f"{a.path}/x", doing, from)? }
+    sys.done(sys.name_rename(a.folder.n, a.name, b.folder.n, b.name, 0), doing, from)
+}
+
+/// The folder of this program alone; it goes away with everything in it when the program ends
+@cold fn temp(doing: str) -> String ! Error {
+    if way() == Asks {
+        let r = ask(["temp"], doing, "")?
+        return if r.fields.is_empty() { Err(sys.fault(-1009, doing)) } else { Ok(r.fields[0]) }
+    }
+    mut out = ""
+    sys.done(sys.private_dir(mut out, true), doing)?
+    Ok(out)
+}
+
+// ---- variables and programs --------------------------------------------------------------------------------------------------------------
+
+@cold fn variable(name: str) -> [u8] ! Error {
+    let doing = "read the variable"
+    if name.is_empty() || name.contains("=") || name.contains("\0") { return Err(sys.fault(-22, doing, name)) }
+    if way() == Asks {
+        let r = ask(["env", name], doing, name)?
+        return if r.fields.is_empty() { Err(sys.fault(-2, doing, name)) } else { Ok(r.fields[0].bytes()) }
+    }
+    let l = held()
+    let wish = f"env:{name}"
+    if let Some(i) = l.missing(wish) { return Err(l.denied(i, wish, doing, name)) }
+    sys.env_bytes(name).ok_or(sys.refuse(NotFound, doing, name, "it is not set"))
+}
+
+/// The path of a program that may be started. A name without `/` is looked for in PATH
+@cold fn program(name: str, doing: str) -> String ! Error {
+    let l = held()
+    mut at = name
+    if name.contains("/") {
+        if !l.is_open() { at = absolute(l, name, doing)? }
+        else if !name.starts_with("/") {
+            mut here = ""
+            sys.here(mut here)
+            at = f"{here}/{natural(name, doing)?}"
+        }
+    }
+    mut found = ""
+    let r = sys.program_find(at, mut found)
+    let wish = f"proc:{if r < 0 { name } else { found }}"
+    if let Some(i) = l.missing(wish) { return Err(l.denied(i, wish, doing, name)) }
+    if r < 0 {
+        if r == -13 { return Err(not_program(doing, name)) }
+        let why = if r == -2 && !name.contains("/") { "there is no program with this name in PATH" } else { "" }
+        return Err(sys.refuse(sys.kind_of(-r), doing, name, why, code: -r))
+    }
+    Ok(found)
+}
+
+/// A program that was started: something can be read from `end` as soon as it has ended. pipes: to its input, from its output, from its
+/// errors, or none
+struct DoorRunning { process: SysProcess, end: SysFd, ended: Mutex<int>, pipes: List<SysFd> }
+
+/// Starts a program. Without pipes it writes where this process writes, and what it reads is empty
+@cold fn start(name: str, args: [str], dir: str, pipes: bool, doing: str) -> DoorRunning ! Error {
+    let from = if dir == "." { "" } else { natural(dir, doing)? }
+    if args.any(|a| a.contains("\0")) { return Err(sys.refuse(BadName, doing, name, "an argument cannot contain a zero byte")) }
+    if way() == Asks {
+        // The server starts it, always with pipes, and tells its end in a message
+        mut q = ["spawn", name, from]
+        q.extend(args)
+        mut a = ask(q, doing, name)?
+        let Some(number) = a.fields.first().and_then(|t| int.parse(t).ok()) else { return Err(sys.fault(-1009, doing, name)) }
+        let process = SysProcess(number | sys.OF_SERVER)
+        if a.fds.len() != 4 { return Err(sys.fault(-1009, doing, name)) }
+        for f in a.fds { sys.done(sys.fd_adopt(f.n), doing, name)? }
+        let end = a.fds.remove(3)
+        return Ok(DoorRunning(process, end, Mutex(-1), a.fds))
+    }
+    let at = program(name, doing)?
+    mut place: SysFd? = None
+    mut to = -1
+    if !from.is_empty() {
+        to = sys.any_open(from, sys.FOLDER, 0)
+        if to < 0 { return Err(sys.fault(to, f"{doing} `{name}` in", dir)) }
+        place = Some(SysFd(to))
+    }
+    if !pipes {
+        sys.out_flush()                      // what stands there before the program was started comes first
+        let process = started(sys.proc_start(at, args, None, to, sys.NOTHING, sys.OURS, sys.OURS), doing, name)?
+        let end = watched(process, doing, name)?
+        return Ok(DoorRunning(process, end, Mutex(-1), []))
+    }
+    let (its_input, input) = pipe(doing, name)?
+    let (output, its_output) = pipe(doing, name)?
+    let (errors, its_errors) = pipe(doing, name)?
+    for f in [input.n, output.n, errors.n] { sys.done(sys.fd_adopt(f), doing, name)? }
+    let process = started(sys.proc_start(at, args, None, to, its_input.n, its_output.n, its_errors.n), doing, name)?
+    let end = watched(process, doing, name)?
+    Ok(DoorRunning(process, end, Mutex(-1), [input, output, errors]))
+}
+
+@cold fn not_program(doing: str, name: str) -> Error { sys.refuse(Denied, doing, name, "this file may not be executed", "`chmod +x` makes it a program") }
+
+@cold fn started(id: int, doing: str, name: str) -> SysProcess ! Error {
+    if id == -13 { return Err(not_program(doing, name)) }
+    sys.done(id, doing, name)?
+    Ok(SysProcess(id))
+}
+
+@cold fn watched(p: SysProcess, doing: str, name: str) -> SysFd ! Error {
+    let n = sys.proc_watch(p.id)
+    sys.done(n, doing, name)?
+    Ok(SysFd(n))
+}
+
+/// The end to read from and the end to write to
+@cold fn pipe(doing: str, name: str) -> (SysFd, SysFd) ! Error {
+    mut ends = (0, 0)
+    sys.done(sys.pipe(mut ends), doing, name)?
+    Ok((SysFd(ends.0), SysFd(ends.1)))
+}
+
+impl DoorRunning {
+    /// Its status, sys.SIGNALLED + the signal that ended it, or minus an error. It may be asked again
+    @cold fn wait(self, deadline: int) -> int {
+        if self.process.id & sys.OF_SERVER == 0 { return sys.proc_wait(self.process.id, deadline) }
+        self.ended.lock(|mut e| {
+            if e < 0 { e = told(self.end.n, deadline) }
+            e
+        })
+    }
+}
+
+/// The message of the server about the end of a program: `ok`, `exit` or `signal`, the number
+@cold fn told(fd: int, deadline: int) -> int {
+    mut a = DoorReply([], [-1, -1, -1, -1])
+    let r = sys.answer_wait(fd, deadline, mut a)
+    if r < 0 { return r }
+    let parts = str.from_utf8_lossy(a.text).split("\0").collect()
+    if parts.len() < 3 || parts[0] != "ok" { return -1009 }
+    (int.parse(parts[2]) ?? 1) + if parts[1] == "signal" { sys.SIGNALLED } else { 0 }
+}
+
+// ---- the network ---------------------------------------------------------------------------------------------------------------------------
+
+/// Host and port in the form of rights: small letters, an address with colons in brackets
+@cold fn host_form(host: str, port: int, doing: str) -> String ! Error {
+    if port < 1 || port > 65535 { return Err(sys.refuse(BadName, doing, f"{host}:{port}", "a port is a number from 1 to 65535")) }
+    let bare = host.contains(":") && !host.starts_with("[")
+    let text = if bare { f"[{host}]:{port}" } else { f"{host}:{port}" }
+    mut out = List<u8>()
+    mut advice = List<u8>()
+    if !rights.host_port(text.bytes(), 0, text.len(), false, 0, mut out, mut advice) {
+        return Err(sys.refuse(BadName, doing, f"{host}:{port}", str.from_utf8(advice) ?? ""))
+    }
+    Ok(str.from_utf8(out) ?? "")
+}
+
+/// Is this an address, or `localhost`, and no name that somebody else decides about?
+@cold fn is_fixed(host: str) -> bool {
+    mut out = List<u8>()
+    let inner = host.strip_prefix("[").and_then(|h| h.strip_suffix("]")) ?? host
+    host == "localhost" || rights.ip4_read(host.bytes(), 0, host.len(), mut out) || rights.ip6_read(inner.bytes(), 0, inner.len(), mut out)
+}
+
+/// The addresses of a machine that a connection may go to: looked up after the right was found, and each of them public, unless
+/// the right names this machine itself
+@cold fn addresses(host: str, port: int, deadline: int, doing: str) -> List<RawAddr> ! Error {
+    let l = held()
+    let place = host_form(host, port, doing)?
+    let name = place[..place.rfind(":") ?? 0]
+    mut home = l.is_open() || is_fixed(name)
+    if let Some(i) = l.missing(f"net:{place}") {
+        // A machine of the own network has to be named as one
+        if l.missing(f"net:{place}:local").is_some() { return Err(l.denied(i, f"net:{place}", doing, place)) }
+        home = true
+    }
+    mut found = List<RawAddr>()
+    let bare = name.strip_prefix("[").and_then(|h| h.strip_suffix("]")) ?? name
+    sys.done(sys.net_lookup(bare, mut found, deadline), doing, place)?
+    for mut a in mut found {
+        a.port = port
+        if name == "localhost" && !is_own(a) || !home && !rights.ip_public(a.host, 0, if a.family == 4 { 4 } else { 16 }) {
+            let why = f"the name leads to {addr_text(a)}, which is not a public address"
+            return Err(sys.refuse(Denied, doing, place, why, f"--allow net:{place}:local permits it"))
+        }
+    }
+    found
+}
+
+@cold fn is_own(a: RawAddr) -> bool {
+    if a.family == 4 { a.host[0] == 127 } else { a.host[..15].all(|b| b == 0) && a.host[15] == 1 }
+}
+
+/// 93.184.215.14 or 2606:2800::1
+@cold fn addr_text(a: RawAddr) -> String {
+    if a.family == 4 { return f"{a.host[0]}.{a.host[1]}.{a.host[2]}.{a.host[3]}" }
+    // The longest row of zeros, two at least, becomes ::
+    let w = (0..8).map(|i| int(a.host[i * 2]) << 8 | int(a.host[i * 2 + 1])).collect()
+    mut from = 8
+    mut most = 1
+    for i in 0..8 {
+        mut n = 0
+        while i + n < 8 && w[i + n] == 0 { n += 1 }
+        if n > most { from = i; most = n }
+    }
+    mut out = ""
+    mut i = 0
+    while i < 8 {
+        if i == from { out += "::"; i += most; continue }
+        if !out.is_empty() && !out.ends_with(":") { out += ":" }
+        out += f"{w[i]:x}"
+        i += 1
+    }
+    out
+}
+
+/// A connection to a machine
+@cold fn connect(host: str, port: int, deadline: int, doing: str) -> SysFd ! Error {
+    if way() == Asks { return asked_fd(["connect", host, f"{port}"], doing, f"{host}:{port}", deadline) }
+    let found = addresses(host, port, deadline, doing)?
+    mut last = -1002
+    for (i, a) in found.enumerate() {
+        let s = sys.net_socket(a.family, 1)
+        if s < 0 { return Err(sys.fault(s, doing, f"{host}:{port}")) }
+        let fd = SysFd(s)
+        // An address that does not answer must not use up the time of the others
+        let now = sys.now()
+        let until = if deadline == sys.FOREVER { deadline } else { now + (deadline - now).max(0) / (found.len() - i) }
+        last = sys.net_connect(s, a, until)
+        if last >= 0 { return Ok(fd) }
+        if last == -89 { break }
+    }
+    Err(sys.fault(last, doing, f"{host}:{port}"))
+}
+
+/// The open text of a protected connection
+@cold fn connect_tls(host: str, port: int, deadline: int, doing: str) -> SysFd ! Error {
+    if way() == Asks { return asked_fd(["tls", host, f"{port}"], doing, f"{host}:{port}", deadline) }
+    let found = addresses(host, port, deadline, doing)?
+    opened(sys.tls_open(host, port, found, deadline), doing, f"{host}:{port}")
+}
+
+/// A socket at which others can connect
+@cold fn listen(address: str, port: int, doing: str) -> SysFd ! Error {
+    let name = f"{address}:{port}"
+    if way() == Asks { return asked_fd(["listen", address, f"{port}"], doing, name) }
+    let l = held()
+    // Port 0 lets the system choose one: the right has to cover them all
+    let host = if address == "localhost" { "127.0.0.1" } else { address }
+    let place = host_form(host, port.max(1), doing)?
+    let wish = if port == 0 { f"listen:{host}:0" } else { f"listen:{place}" }
+    if let Some(i) = l.missing(wish) { return Err(l.denied(i, wish, doing, name)) }
+    let a = addr_read(host).ok_or(sys.refuse(BadName, doing, name, "a server listens at an address of this machine, such as 127.0.0.1, 0.0.0.0 or [::1]"))?
+    let s = opened(sys.net_socket(a.family, 1), doing, name)?
+    sys.done(sys.net_option(s.n, OPTION_AGAIN, 1), doing, name)?
+    sys.done(sys.net_bind(s.n, RawAddr(..a, port: port)), doing, name)?
+    sys.done(sys.net_listen(s.n, 1024), doing, name)?
+    s
+}
+
+const OPTION_AGAIN = 2                   // OPTION_* of sysnet.S: a port can be used again at once
+
+/// An address from its text
+@cold fn addr_read(host: str) -> RawAddr? {
+    let inner = host.strip_prefix("[").and_then(|h| h.strip_suffix("]")) ?? host
+    mut b = List<u8>()
+    let v4 = rights.ip4_read(host.bytes(), 0, host.len(), mut b)
+    if !v4 && !rights.ip6_read(inner.bytes(), 0, inner.len(), mut b) { return None }
+    mut a = RawAddr(family: if v4 { 4 } else { 6 })
+    for (i, x) in b.enumerate() { a.host[i] = x }
+    Some(a)
+}
+
+test "the text of an address" {
+    let show = |s: str| addr_read(s).map(|a| addr_text(a))
+    assert show("127.0.0.1") == Some("127.0.0.1")
+    assert show("[::1]") == Some("::1")
+    assert show("2606:2800:0:0:1:0:0:1") == Some("2606:2800::1:0:0:1")
+    assert show("::") == Some("::")
+    assert show("fe80::") == Some("fe80::")
+    assert show("0x7f.1") == None
+}

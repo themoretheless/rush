@@ -1,0 +1,79 @@
+fn numerals() -> [(int, str)] {
+    [(1000, "M"), (900, "CM"), (500, "D"), (400, "CD"), (100, "C"), (90, "XC"),
+     (50, "L"), (40, "XL"), (10, "X"), (9, "IX"), (5, "V"), (4, "IV"), (1, "I")]
+}
+
+fn to_roman(n: int) -> String ! Error {
+    if n < 1 || n > 3999 {
+        return Err(f"{n} is outside 1..3999")
+    }
+    mut rest = n
+    mut out = ""
+    for (value, symbol) in numerals() {
+        while rest >= value {
+            out += symbol
+            rest -= value
+        }
+    }
+    out
+}
+
+fn digit(c: char) -> int ! Error {
+    match c {
+        'I' => 1,
+        'V' => 5,
+        'X' => 10,
+        'L' => 50,
+        'C' => 100,
+        'D' => 500,
+        'M' => 1000,
+        _ => Err(f"'{c}' is not a Roman digit"),
+    }
+}
+
+fn from_roman(s: str) -> int ! Error {
+    if s.is_empty() {
+        return Err("empty numeral")
+    }
+    mut total = 0
+    mut previous = 0
+    for c in s.chars().rev() {
+        let value = digit(c)?
+        if value < previous {
+            total -= value
+        } else {
+            total += value
+            previous = value
+        }
+    }
+    if total < 1 || total > 3999 {
+        return Err(f"'{s}' is outside 1..3999")
+    }
+    let canonical = to_roman(total)?
+    if canonical != s {
+        return Err(f"'{s}' is malformed, {total} is written {canonical}")
+    }
+    total
+}
+
+fn main() ! Error {
+    for n in [1, 4, 14, 90, 1987, 2024, 3999] {
+        let r = to_roman(n)?
+        print(f"{n:>4} {r:<12} {from_roman(r)?:>4}")
+    }
+    for n in 1..4000 {
+        assert from_roman(to_roman(n)?)? == n, "round trip"
+    }
+    for bad in ["", "IIII", "IC", "ABC", "MMMM"] {
+        match from_roman(bad) {
+            Ok(n) => print(f"'{bad}' gave {n}"),
+            Err(e) => print(f"error: {e}"),
+        }
+    }
+    for n in [0, 4000] {
+        match to_roman(n) {
+            Ok(r) => print(r),
+            Err(e) => print(f"error: {e}"),
+        }
+    }
+}

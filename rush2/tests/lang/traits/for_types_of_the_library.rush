@@ -1,0 +1,21 @@
+//! spec: 2.4 an impl may stand anywhere in the program for any type
+//! expect:
+//! | 10
+//! | abab
+//! | [1, 2, 1, 2]
+trait Double { fn double(self) -> Self }
+impl Double for int { fn double(self) -> int { self * 2 } }
+impl Double for str { fn double(self) -> str { self + self } }
+impl<T> Double for List<T> {
+    fn double(self) -> List<T> {
+        mut out = self
+        out.extend(self)
+        out
+    }
+}
+fn main() {
+    print(5.double())
+    print("ab".double())
+    let xs: List<int> = [1, 2]
+    print(xs.double())
+}

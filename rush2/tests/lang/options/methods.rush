@@ -1,0 +1,22 @@
+//! spec: 2.3 methods of T?
+//! expect:
+//! | true false false true
+//! | Some(40)
+//! | None
+//! | Some("big")
+//! | None
+//! | Some(4) None
+//! | 4 4
+//! | Ok(4) Err("none")
+fn main() {
+    let a: int? = 4
+    let b: int? = None
+    print(f"{a.is_some()} {a.is_none()} {b.is_some()} {b.is_none()}")
+    print(a.map(|x| x * 10))
+    print(b.map(|x| x * 10))
+    print(a.and_then(|x| if x > 3 { Some("big") } else { None }))
+    print(a.and_then(|x| if x > 9 { Some("big") } else { None }))
+    print(f"{a.filter(|x| x > 3)} {a.filter(|x| x > 5)}")
+    print(f"{a.unwrap()} {a.expect("there is one")}")
+    print(f"{a.ok_or("none")} {b.ok_or("none")}")
+}

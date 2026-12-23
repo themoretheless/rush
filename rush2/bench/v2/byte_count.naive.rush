@@ -1,0 +1,42 @@
+// How many newline bytes a buffer holds: `while` with an index and a counter.
+// args: seed n reps
+
+/// Upper 31 bits of a 64-bit linear congruential generator, the same in every implementation.
+struct Rng(u64)
+
+impl Rng {
+    fn next(mut self) -> int {
+        self.0 = self.0 *% 6364136223846793005 +% 1442695040888963407
+        int(self.0 >> 33)
+    }
+}
+
+fn count_lines(data: [u8]) -> int {
+    mut count = 0
+    mut i = 0
+    while i < data.len() {
+        if data[i] == '\n' {
+            count = count + 1
+        }
+        i = i + 1
+    }
+    count
+}
+
+fn main() ! Error {
+    let args = env.args()
+    let seed = u64.parse(args[0])?
+    let n = int.parse(args[1])?
+    let reps = int.parse(args[2])?
+    mut rng = Rng(seed)
+    mut data = List<u8>()
+    for _ in 0..n {
+        data.push(u8(rng.next() % 96 + 10))
+    }
+    mut h = 0
+    for r in 0..reps {
+        h = h *% 31 +% count_lines(data)
+        data[r % n] = u8(h & 15)
+    }
+    print(h)
+}

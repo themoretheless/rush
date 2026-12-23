@@ -1,0 +1,407 @@
+//! Text: `str` looks at valid UTF-8, `String` grows. Positions and lengths count bytes
+
+impl Eq for str { }
+impl Eq for String { }
+impl Ord for str {
+    fn cmp(self, other: str) -> Ordering {
+        let (m, n) = (self.len(), other.len())
+        let c = mem.order(mem.text_ptr(self), mem.text_ptr(other), if m < n { m } else { n })
+        if c < 0 { Less } else if c > 0 { Greater } else { m.cmp(n) }
+    }
+}
+impl Ord for String { fn cmp(self, other: String) -> Ordering { let s: str = self; s.cmp(other) } }
+
+impl str {
+    /// Bytes as text, when they are valid UTF-8: ```str.from_utf8([104, 105]) == Ok("hi")```
+    pub fn from_utf8(bytes: [u8]) -> str ! Error {
+        let i = valid(mem.ptr(bytes), 0, bytes.len())
+        if i < bytes.len() { Err(Error(f"no text in UTF-8: byte {i} does not belong there", Format)) } else { Ok(mem.text(mem.ptr(bytes), bytes.len())) }
+    }
+    /// The same, but what is wrong becomes U+FFFD: ```str.from_utf8_lossy([97, 255]) == "a\u{fffd}"```
+    pub fn from_utf8_lossy(bytes: [u8]) -> str {
+        let (p, n) = (mem.ptr(bytes), bytes.len())
+        mut i = valid(p, 0, n)
+        if i == n { return mem.text(p, n) }
+        mut (out, from) = (String.with_capacity(n +% 8), 0)
+        while i < n {
+            out += mem.text(p.add(from), i -% from)
+            out += '\u{fffd}'
+            from = i +% wrong(p, i, n)
+            i = valid(p, from, n)
+        }
+        out += mem.text(p.add(from), n -% from)
+        out
+    }
+    /// Its bytes: ```"é".len() == 2```
+    @builtin("text_len") @alias("size", "length") pub extern fn len(self) -> int
+    /// ```"".is_empty()```
+    @alias("empty") pub fn is_empty(self) -> bool { self.len() == 0 }
+    /// Byte i, which must exist: ```"abc".byte_at(1) == 98```
+    @alias("byte") pub fn byte_at(self, i: int) -> u8 { self.bytes()[i] }
+    /// All bytes, without copying: ```"ab".bytes() == [97, 98]```
+    @alias("as_bytes") pub fn bytes(self) -> [u8] { mem.run(mem.text_ptr(self), self.len()) }
+    /// The characters one after the other: ```"aé".chars().count() == 2```
+    pub fn chars(self) -> Chars { Chars(self) }
+    /// The part `s[from..to]`, but it never fails: positions move to the next smaller valid one: ```"héllo".slice(0, 2) == "h" && "abc".slice(1) == "bc"```
+    @alias("substring", "cut") pub fn slice(self, from: int, to: int = int.MAX) -> str { let (a, b) = (border(self, from), border(self, to)); if a < b { part(self, a, b) } else { "" } }
+
+    /// The position of the first place where s stands: ```"banana".find("an") == Some(1)```
+    @alias("index_of") pub fn find(self, s: str) -> int? { let i = search(self, s, 0); if i < 0 { None } else { Some(i) } }
+    /// The position of the last one: ```"banana".rfind("an") == Some(3)```
+    @alias("last_index_of") pub fn rfind(self, s: str) -> int? { let i = search_back(self, s); if i < 0 { None } else { Some(i) } }
+    /// ```"banana".contains("nan")```
+    @alias("includes") pub fn contains(self, s: str) -> bool { search(self, s, 0) >= 0 }
+    /// ```"main.rush".starts_with("main") && "main.rush".ends_with(".rush")```
+    @alias("startswith", "has_prefix") pub fn starts_with(self, s: str) -> bool { stands(self, s, 0) }
+    @alias("endswith", "has_suffix") pub fn ends_with(self, s: str) -> bool { stands(self, s, self.len() - s.len()) }
+    /// The text without s at its start, at its end, if it stands there: ```"v1.2".strip_prefix("v") == Some("1.2") && "a.md".strip_suffix(".md") == Some("a")```
+    @alias("remove_prefix", "removeprefix", "trim_prefix") pub fn strip_prefix(self, s: str) -> str? { if stands(self, s, 0) { Some(part(self, s.len(), self.len())) } else { None } }
+    @alias("remove_suffix", "removesuffix", "trim_suffix") pub fn strip_suffix(self, s: str) -> str? { let n = self.len() - s.len(); if stands(self, s, n) { Some(part(self, 0, n)) } else { None } }
+
+    /// The parts between the places where `sep` stands: ```"a,b,,c".split(",").collect() == ["a", "b", "", "c"]```
+    pub fn split(self, sep: str) -> Split { assert !sep.is_empty(), "split needs a text to split at; .chars() gives the characters"; Split(self, sep) }
+    /// What stands before and behind the first, the last `sep`: ```"a=b=c".split_once("=") == Some(("a", "b=c")) && "a.b.c".rsplit_once(".") == Some(("a.b", "c"))```
+    @alias("partition_once") pub fn split_once(self, sep: str) -> (str, str)? { around(self, sep, search(self, sep, 0)) }
+    pub fn rsplit_once(self, sep: str) -> (str, str)? { around(self, sep, search_back(self, sep)) }
+    /// The lines without their ends; an end behind the last line begins no other one: ```"a\nb\n".lines().collect() == ["a", "b"]```
+    @alias("split_lines", "splitlines") pub fn lines(self) -> Lines { Lines(self) }
+    /// The parts between white space: ```" a  b\n".split_whitespace().collect() == ["a", "b"]```
+    @alias("words", "fields", "split_ascii_whitespace") pub fn split_whitespace(self) -> Words { Words(self) }
+
+    /// Without the white space at both ends, at the start, at the end: ```" a b\n".trim() == "a b"```
+    @alias("strip", "trimmed") pub fn trim(self) -> str { self.trim_start().trim_end() }
+    @alias("lstrip", "trim_left") pub fn trim_start(self) -> str {
+        mut i = 0
+        while i < self.len() { let (c, n) = decode(self, i); if !c.is_whitespace() { break }; i = i +% n }
+        part(self, i, self.len())
+    }
+    @alias("rstrip", "trim_right") pub fn trim_end(self) -> str {
+        mut i = self.len()
+        while i > 0 { let (c, n) = decode_back(self, i); if !c.is_whitespace() { break }; i = i -% n }
+        part(self, 0, i)
+    }
+
+    /// Every `old` becomes `new`: ```"banana".replace("an", "-") == "b--a"```
+    @alias("replace_all") pub fn replace(self, old: str, new: str) -> String {
+        assert !old.is_empty(), "replace needs a text to look for"
+        mut (out, from) = (String(), 0)
+        loop {
+            let i = search(self, old, from)
+            if i < 0 { break }
+            out += part(self, from, i)
+            out += new
+            from = i +% old.len()
+        }
+        out += part(self, from, self.len())
+        out
+    }
+    /// The text n times: ```"ab".repeat(3) == "ababab"```
+    pub fn repeat(self, n: int) -> String {
+        let size = self.len()
+        if u64.from_bits(n) > u64(mem.LARGEST / size.max(1)) { mem.stop(13, "no text has this size") }
+        mut out = String.with_capacity(n *% size)
+        for _ in 0..n { out += self }
+        out
+    }
+    /// In capital, in small letters: ```"abc é".to_uppercase() == "ABC É" && "Straße".to_lowercase() == "straße"```
+    @alias("to_upper", "upper", "uppercase") pub fn to_uppercase(self) -> String {
+        mut out = String.with_capacity(self.len())
+        for c in self.chars() { if c == 'ß' { out += "SS" } else { out += c.to_uppercase() } }
+        out
+    }
+    @alias("to_lower", "lower", "lowercase") pub fn to_lowercase(self) -> String {
+        mut out = String.with_capacity(self.len())
+        for c in self.chars() { out += c.to_lowercase() }
+        out
+    }
+}
+
+/// What takes text: a String, a file, standard output. To make one, write `write`
+pub trait Writer {
+    /// Appends s: ```mut w = ""; w.write("a"); w == "a"```
+    @alias("write_str", "print", "push_str", "append") fn write(mut self, s: str)
+    /// Appends s and the end of the line: ```mut w = ""; w.writeln("a"); w == "a\n"```
+    @alias("write_line", "line", "println") fn writeln(mut self, s: str = "") { self.write(s); self.write("\n") }
+    /// Appends n blanks: ```mut w = "a"; w.write_spaces(2); w == "a  "```
+    @alias("pad", "spaces") fn write_spaces(mut self, n: int) { for _ in 0..n { self.write(" ") } }
+}
+
+/// Text that grows; `s += t` appends a text or a character: ```mut s = "a"; s += "b"; s += 'c'; s == "abc"```
+@lang("string") pub struct String { ptr: Ptr<u8> = Ptr.empty(), len: int = 0, cap: int = 0 }
+impl String {
+    /// ```String.new().is_empty()```
+    pub fn new() -> String { String() }
+    /// An empty text with room for n bytes: ```String.with_capacity(9).len() == 0```
+    pub fn with_capacity(n: int) -> String { mut s = String(); s.reserve(n); s }
+    /// A String with the text s; `let t: String = s` does the same: ```String.from("a").len() == 1```
+    pub fn from(s: str) -> String { s }
+    /// Its bytes: ```String.from("é").len() == 2```
+    @inline pub fn len(self) -> int ensures result >= 0 { self.len }
+    /// Appends a character: ```mut s = "a"; s.push('b'); s == "ab"```
+    @inline @alias("append_char", "push_char") pub fn push(mut self, c: char) { self += c }
+    /// Takes the last character out: ```mut s = "aé"; s.pop() == Some('é') && s == "a"```
+    pub fn pop(mut self) -> char? {
+        if self.len == 0 { return None }
+        let (c, n) = decode_back(self, self.len)
+        self.len = self.len -% n
+        mem.touch(mut self)
+        Some(c)
+    }
+    /// Puts s in front of byte i, which may not be inside a character: ```mut t = "ad"; t.insert(1, "bc"); t == "abcd"```
+    pub fn insert(mut self, i: int, s: str) {
+        if u64.from_bits(i) > u64.from_bits(self.len) || inside(self, i) { mem.stop(10, f"{i} is no border between characters in a text of {self.len} bytes") }
+        let new: String = s                                                  // s may be a part of this text
+        let n = new.len
+        self.reserve(n)
+        let p = self.ptr.add(i)
+        mem.shift(p.add(n), p, self.len -% i)
+        mem.copy(p, new.ptr, n)
+        self.len = self.len +% n
+        mem.touch(mut self)
+    }
+    /// Keeps the first n bytes, or all when there are fewer; n may not be inside a character: ```mut s = "abc"; s.truncate(1); s == "a"```
+    pub fn truncate(mut self, n: int) requires n >= 0 {
+        if n >= self.len { return }
+        if inside(self, n) { mem.stop(10, f"{n} is inside of a character") }
+        self.len = n
+        mem.touch(mut self)
+    }
+    /// Removes everything, the room stays: ```mut s = "abc"; s.clear(); s == ""```
+    pub fn clear(mut self) { self.truncate(0) }
+    /// Makes room for more bytes: ```mut s = "a"; s.reserve(100); s == "a"```
+    @inline pub fn reserve(mut self, extra: int) {
+        if mem.fit<u8>(extra) > self.cap -% self.len { (self.ptr, self.cap) = mem.grow(mem.region_of(mut self), self.ptr, self.len, self.cap, extra) }
+    }
+}
+impl Writer for String {
+    @inline fn write(mut self, s: str) { self += s }
+    fn writeln(mut self, s: str = "") { self += s; self += '\n' }
+    fn write_spaces(mut self, n: int) { self.reserve(n.max(0)); for _ in 0..n { self += ' ' } }
+}
+impl Gather<char> for String { fn gather<I: Iter<char>>(it: I) -> String { mut s = String(); for c in it { s += c } s } }
+impl Gather<str> for String { fn gather<I: Iter<str>>(it: I) -> String { mut s = String(); for t in it { s += t } s } }
+
+// ---- sequences of characters, parts, lines, words ----------------------------------------------------------------------------------
+/// The characters of a text, see `str.chars`
+struct Chars { s: str, i: int = 0 }
+impl Chars {
+    /// The last one first: ```"abc".chars().rev().join() == "cba"```
+    @alias("reverse", "reversed") pub fn rev(self) -> CharsBack { CharsBack(self.s, self.i) }
+}
+impl Iter<char> for Chars {
+    fn next(mut self) -> char? {
+        if self.i >= self.s.len() { return None }
+        let (c, n) = decode(self.s, self.i)
+        self.i = self.i +% n
+        Some(c)
+    }
+    /// Bytes that begin a character
+    fn count(self) -> int { mut n = 0; for b in self.s.bytes()[self.i..] { n += int(b & 0xc0 != 0x80) } n }
+}
+struct CharsBack { s: str, from: int, to: int = -1 }
+impl Iter<char> for CharsBack {
+    fn next(mut self) -> char? {
+        if self.to < 0 { self.to = self.s.len() }
+        if self.to <= self.from { return None }
+        let (c, n) = decode_back(self.s, self.to)
+        self.to = self.to -% n
+        Some(c)
+    }
+}
+struct Split { s: str, sep: str, i: int = 0 }
+impl Iter<str> for Split {
+    fn next(mut self) -> str? {
+        if self.i > self.s.len() { return None }
+        let from = self.i
+        let at = search(self.s, self.sep, from)
+        let to = if at < 0 { self.s.len() } else { at }
+        self.i = to +% self.sep.len()
+        Some(part(self.s, from, to))
+    }
+}
+pub struct Lines { s: str, i: int = 0 }
+impl Iter<str> for Lines {
+    fn next(mut self) -> str? {
+        if self.i >= self.s.len() { return None }
+        let from = self.i
+        let at = find_byte(self.s, '\n', from)
+        let to = if at < 0 { self.s.len() } else { at }
+        self.i = to +% 1
+        // The end of a line may be \r\n
+        Some(part(self.s, from, if at > from && self.s.byte_at(at - 1) == '\r' { at -% 1 } else { to }))
+    }
+}
+struct Words { s: str, i: int = 0 }
+impl Iter<str> for Words {
+    fn next(mut self) -> str? {
+        // No second name for the text: without the memory analysis that would be a copy for every word
+        mut i = self.i
+        while i < self.s.len() { let (c, n) = decode(self.s, i); if !c.is_whitespace() { break }; i = i +% n }
+        let from = i
+        while i < self.s.len() {
+            i = plain_end(self.s, i)
+            if i == self.s.len() { break }
+            let (c, n) = decode(self.s, i)
+            if c.is_whitespace() { break }
+            i = i +% n
+        }
+        self.i = i
+        if from < i { Some(part(self.s, from, i)) } else { None }
+    }
+}
+
+// ---- the work on bytes ----------------------------------------------------------------------------------------------------------------
+/// Bytes a to b, which are known to be borders of characters
+@inline fn part(s: str, a: int, b: int) -> str { mem.text_part(s, a, b -% a) }
+/// What stands before and behind position i of sep, nothing when i is -1
+fn around(s: str, sep: str, i: int) -> (str, str)? { if i < 0 { None } else { Some((part(s, 0, i), part(s, i +% sep.len(), s.len()))) } }
+/// Does q stand at position i?
+fn stands(s: str, q: str, i: int) -> bool { 0 <= i && i <= s.len() - q.len() && mem.same(mem.text_ptr(s).add(i), mem.text_ptr(q), q.len()) }
+/// The first position from i on whose byte is no sign of ASCII above the blank; eight bytes at a time, without a jump for each
+@inline fn plain_end(s: str, i: int) -> int {
+    let p = mem.text_ptr(s)
+    mut i = i
+    while i +% 8 <= s.len() {
+        let w = mem.word(p, i)
+        let other = ~((w & 0x7f7f_7f7f_7f7f_7f7f) +% 0x5f5f_5f5f_5f5f_5f5f) | w
+        let stop = other & 0x8080_8080_8080_8080
+        if stop != 0 { return i +% (stop.trailing_zeros() >> 3) }
+        i = i +% 8
+    }
+    while i < s.len() && p.load(i) -% 0x21 < 0x5f { i = i +% 1 }
+    i
+}
+/// Is position i between two bytes of one character?
+@inline fn inside(s: str, i: int) -> bool { 0 < i && i < s.len() && mem.text_ptr(s).load(i) & 0xc0 == 0x80 }
+/// The nearest border of a character at or below i
+fn border(s: str, i: int) -> int { mut k = i.clamp(0, s.len()); while inside(s, k) { k = k -% 1 } k }
+/// The character that begins at i, and its bytes
+@inline fn decode(s: str, i: int) -> (char, int) {
+    let p = mem.text_ptr(s).add(i)
+    let a = u32(p.load(0))
+    if a < 0x80 { (mem.char_of(a), 1) } else { decode_long(p, a) }
+}
+fn decode_long(p: Ptr<u8>, a: u32) -> (char, int) {
+    let b = u32(p.load(1) & 0x3f)
+    if a < 0xe0 { return (mem.char_of((a & 0x1f) << 6 | b), 2) }
+    let c = b << 6 | u32(p.load(2) & 0x3f)
+    if a < 0xf0 { return (mem.char_of((a & 0xf) << 12 | c), 3) }
+    (mem.char_of((a & 7) << 18 | c << 6 | u32(p.load(3) & 0x3f)), 4)
+}
+/// The character that ends in front of i, and its bytes
+fn decode_back(s: str, i: int) -> (char, int) { let from = border(s, i - 1); decode(s, from) }
+
+const ONES: u64 = 0x0101_0101_0101_0101
+const TOPS: u64 = 0x8080_8080_8080_8080
+/// The top bit of every byte that is 0; above the lowest of them there may be wrong ones
+@inline fn zeros(x: u64) -> u64 { (x -% ONES) & ~x & TOPS }
+/// The first place of a byte from position i on, -1 = nowhere
+fn find_byte(s: str, b: u8, i: int) -> int {
+    let (p, n, all) = (mem.text_ptr(s), s.len(), ONES *% u64(b))
+    mut k = i
+    while k <= n -% 8 { let z = zeros(mem.word(p, k) ^ all); if z != 0 { return k +% z.trailing_zeros() / 8 }; k = k +% 8 }
+    while k < n { if p.load(k) == b { return k }; k = k +% 1 }
+    -1
+}
+/// The first place of q from position i on, -1 = nowhere. Eight positions at once are looked at for the first and the last byte of q. Places that are
+/// wrong all the same cost time; when they have cost more than the way so far, a search takes over that never looks back
+fn search(s: str, q: str, i: int) -> int {
+    let (n, m) = (s.len(), q.len())
+    if m == 0 { return if i <= n { i } else { -1 } }
+    if m == 1 { return find_byte(s, q.byte_at(0), i) }
+    let (p, r) = (mem.text_ptr(s), mem.text_ptr(q))
+    let (first, last) = (ONES *% u64(r.load(0)), ONES *% u64(r.load(m -% 1)))
+    mut (k, spent) = (i, 0)
+    while k <= n -% m -% 7 {
+        mut z = zeros(mem.word(p, k) ^ first) & zeros(mem.word(p, k +% m -% 1) ^ last)
+        while z != 0 {
+            let at = k +% z.trailing_zeros() / 8
+            if mem.same(p.add(at), r, m) { return at }
+            z = z & (z -% 1)
+            spent = spent +% m
+        }
+        k = k +% 8
+        if spent > 1024 +% 4 *% (k -% i) { return two_way(p, n, r, m, k) }
+    }
+    while k <= n -% m { if p.load(k) == r.load(0) && mem.same(p.add(k), r, m) { return k }; k = k +% 1 }
+    -1
+}
+/// The same for the last place: near the end for short texts, otherwise the last one of all
+fn search_back(s: str, q: str) -> int {
+    let (p, r, m) = (mem.text_ptr(s), mem.text_ptr(q), q.len())
+    mut k = s.len() - m
+    if m <= 32 { while k >= 0 { if mem.same(p.add(k), r, m) { return k }; k = k -% 1 } return -1 }
+    mut last = -1
+    loop { let i = search(s, q, last + 1); if i < 0 { return last }; last = i }
+}
+/// Search by Crochemore and Perrin: q is cut at a place from which on a wrong byte allows the longest step
+fn two_way(p: Ptr<u8>, n: int, q: Ptr<u8>, m: int, i: int) -> int {
+    let (a, pa) = suffix(q, m, false)
+    let (b, pb) = suffix(q, m, true)
+    let cut = a.max(b) +% 1
+    mut step = if a >= b { pa } else { pb }
+    let again = cut +% step <= m && mem.same(q, q.add(step), cut)          // q repeats itself: what fitted once need not be read again
+    if !again { step = (cut -% 1).max(m -% cut) +% 1 }
+    mut (at, known) = (i, 0)
+    while at <= n -% m {
+        mut k = cut.max(known)
+        while k < m && q.load(k) == p.load(at +% k) { k = k +% 1 }
+        if k < m { at = at +% (k -% cut +% 1); known = 0 } else {
+            k = cut
+            while k > known && q.load(k -% 1) == p.load(at +% k -% 1) { k = k -% 1 }
+            if k <= known { return at }
+            at = at +% step
+            known = if again { m -% step } else { 0 }
+        }
+    }
+    -1
+}
+/// The position in front of the greatest suffix of q, or of the smallest one, and its period
+fn suffix(q: Ptr<u8>, m: int, small: bool) -> (int, int) {
+    mut (i, j, k, period) = (-1, 0, 1, 1)
+    while j +% k < m {
+        let (a, b) = (q.load(i +% k), q.load(j +% k))
+        if a == b { if k == period { j = j +% period; k = 1 } else { k = k +% 1 } }
+        else if (a > b) != small { j = j +% k; k = 1; period = j -% i }
+        else { i = j; j = j +% 1; k = 1; period = 1 }
+    }
+    (i, period)
+}
+/// The position of the first byte from i on that does not belong to a text in UTF-8, n when there is none
+fn valid(p: Ptr<u8>, i: int, n: int) -> int {
+    mut i = i
+    loop {
+        while i <= n -% 8 && mem.word(p, i) & TOPS == 0 { i = i +% 8 }
+        while i < n && p.load(i) < 0x80 { i = i +% 1 }
+        if i == n { return n }
+        // Whole characters of 2, 3 and 4 bytes with one test for each length; everything else is looked at byte by byte
+        while i <= n -% 4 {
+            let w = mem.half(p, i)
+            if w & 0xc0e0 == 0x80c0 && w & 0x1e != 0 { i = i +% 2 }
+            else if w & 0xc0_c0f0 == 0x80_80e0 && w & 0x200f != 0 && w & 0x200f != 0x200d { i = i +% 3 }
+            else if w & 0xc0c0_c0f8 == 0x8080_80f0 && w & 0x3007 != 0 && (w & 4 == 0 || w & 0x3003 == 0) { i = i +% 4 }
+            else { break }
+        }
+        if i == n { return n }
+        if p.load(i) < 0x80 { continue }
+        let more = follow(p, i, n)
+        if more <= 0 { return i }
+        i = i +% more +% 1
+    }
+}
+/// How many bytes follow the first byte of a character, a number from 1 to 3. When one of them is wrong: minus how many of them were right
+fn follow(p: Ptr<u8>, i: int, n: int) -> int {
+    let a = p.load(i)
+    // No form longer than needed, no surrogates, nothing above 0x10ffff: the range of the first byte behind
+    let more = if a < 0xc2 { 0 } else if a < 0xe0 { 1 } else if a < 0xf0 { 2 } else if a < 0xf5 { 3 } else { 0 }
+    let lo: u8 = if a == 0xe0 { 0xa0 } else if a == 0xf0 { 0x90 } else { 0x80 }
+    let hi: u8 = if a == 0xed { 0x9f } else if a == 0xf4 { 0x8f } else { 0xbf }
+    for k in 1..more + 1 {
+        if i +% k >= n { return 1 -% k }
+        let b = p.load(i +% k)
+        if b < (if k == 1 { lo } else { 0x80 }) || b > (if k == 1 { hi } else { 0xbf }) { return 1 -% k }
+    }
+    more
+}
+/// The bytes that become one U+FFFD: the longest beginning of a character, at least one
+fn wrong(p: Ptr<u8>, i: int, n: int) -> int { 1 -% follow(p, i, n) }

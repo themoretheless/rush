@@ -1,0 +1,61 @@
+; entries of resources: the value lies at offset 0, a resource is closed once, the result of the function comes back, -1 stays
+; needs: region
+; out: 7
+; out: 7
+; out: 70
+; out: -1
+; out: 0
+; out: -100
+; out: 6
+; out: -200
+; out: 8
+; out: 5
+; out: 0
+; expect: 58
+func @closes(i64) -> (i64) noinline {
+b0:
+  %0 = param.i64 0
+  callx @rt_test_print(%0)
+  %1 = mul.i64 %0, 10
+  ret %1
+}
+func @quiet(i64) -> () noinline {
+b0:
+  %0 = param.i64 0
+  %1 = sub.i64 0, %0
+  callx @rt_test_print(%1)
+  ret
+}
+func @main() -> (i64) {
+b0:
+  %0 = slot.i64 48 align 16
+  mfill %0, 0, 48
+  %1 = addr.i64 @closes
+  %2 = callx.i64 @rt_region_close(%0, %1, 5)
+  %3 = addr.i64 @closes
+  %4 = callx.i64 @rt_region_close(%0, %3, 6)
+  %5 = addr.i64 @closes
+  %6 = callx.i64 @rt_region_close(%0, %5, 7)
+  %7 = addr.i64 @closes
+  %8 = callx.i64 @rt_region_close(%0, %7, 8)
+  %9 = load.i64 %6[0]
+  callx @rt_test_print(%9)
+  %10 = callx.i64 @rt_entry_close(%6)
+  callx @rt_test_print(%10)
+  %11 = load.i64 %6[0]
+  callx @rt_test_print(%11)
+  %12 = callx.i64 @rt_entry_close(%6)
+  callx @rt_test_print(%12)
+  callx @rt_test_print(-100)
+  callx @rt_entry_end(%4)
+  callx @rt_entry_end(%6)
+  callx @rt_test_print(-200)
+  %13 = load.i64 %2[0]
+  %14 = mul.i64 %13, 10
+  %15 = load.i64 %8[0]
+  %16 = add.i64 %14, %15
+  callx @rt_region_free(%0)
+  %17 = load.i64 %0[24]
+  callx @rt_test_print(%17)
+  ret %16
+}

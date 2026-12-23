@@ -1,0 +1,29 @@
+; Three axes, the order of the rounds
+; kernel @grid$gpu 40 5 3
+; buf o i64 600 zero
+; env 0 ptr o 0
+; env 8 i64 600
+func @grid$gpu(i64, i64, i64, i64) -> () {
+b0:
+  %0 = param.i64 0
+  %1 = param.i64 1
+  %2 = param.i64 2
+  %3 = param.i64 3
+  %4 = const.i64 1000
+  %5 = mul.i64 %1, %4
+  %6 = add.i64 %0, %5
+  %7 = const.i64 1000000
+  %8 = mul.i64 %2, %7
+  %9 = add.i64 %6, %8
+  %10 = const.i64 5
+  %11 = mul.i64 %2, %10
+  %12 = add.i64 %11, %1
+  %13 = const.i64 40
+  %14 = mul.i64 %12, %13
+  %15 = add.i64 %14, %0
+  %16 = load.i64 %3[8]
+  chkidx %15, %16, site 1
+  %17 = load.i64 %3[0]
+  store.i64 %9, %17[%15*8]
+  ret
+}

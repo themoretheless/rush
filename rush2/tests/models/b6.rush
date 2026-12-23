@@ -1,0 +1,64 @@
+struct Edge { to: str, weight: int }
+
+struct ParseError { line: int, message: str }
+
+fn parse(text: str) -> Map<str, List<Edge>> ! ParseError {
+    mut graph = Map<str, List<Edge>>()
+    for (i, line) in text.lines().enumerate() {
+        if line.trim() == "" { continue }
+        let parts = line.split(" ").filter(|p| p != "").collect()
+        if parts.len() != 3 {
+            return Err(ParseError(line: i + 1, message: "expected: from to weight"))
+        }
+        let weight = match int.parse(parts[2]) {
+            Ok(w) => w,
+            Err(_) => return Err(ParseError(line: i + 1, message: "bad weight")),
+        }
+        if weight < 0 {
+            return Err(ParseError(line: i + 1, message: "negative weight"))
+        }
+        graph.entry(parts[0], []).push(Edge(to: parts[1], weight: weight))
+        graph.entry(parts[1], []).push(Edge(to: parts[0], weight: weight))
+    }
+    graph
+}
+
+fn shortest(graph: Map<str, List<Edge>>, start: str) -> Map<str, int> {
+    mut dist = Map<str, int>()
+    mut queue = Heap<(int, str)>()
+    dist[start] = 0
+    queue.push((0, start))
+    while let Some((d, node)) = queue.pop() {
+        if d > dist[node] { continue }
+        let Some(edges) = graph.get(node) else { continue }
+        for e in edges {
+            let candidate = d + e.weight
+            if candidate < (dist.get(e.to) ?? int.max) {
+                dist[e.to] = candidate
+                queue.push((candidate, e.to))
+            }
+        }
+    }
+    dist
+}
+
+fn main() {
+    let input = "a b 5\nb c 2\na c 9\nc d 1\nb d 7\ne f 3"
+    match parse(input) {
+        Ok(graph) => {
+            let dist = shortest(graph, "a")
+            mut names = List<str>()
+            for (name, _) in graph {
+                names.push(name)
+            }
+            names.sort()
+            for name in names {
+                match dist.get(name) {
+                    Some(d) => print(f"{name}: {d}"),
+                    None => print(f"{name}: unreachable"),
+                }
+            }
+        }
+        Err(e) => print(f"line {e.line}: {e.message}"),
+    }
+}

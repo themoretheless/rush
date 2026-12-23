@@ -1,0 +1,21 @@
+//! spec: 2.5 mut it = s.chars() can be moved by hand: it.next(), it.peek()
+//! expect:
+//! | 12
+//! | Some('+')
+//! | Some('3')
+//! | None
+//! | None
+fn main() {
+    mut it = "12+3".chars()
+    mut n = 0
+    while let Some(c) = it.peek() {
+        if !c.is_digit() { break }
+        n = n * 10 + int(c) - int('0')
+        it.next()
+    }
+    print(n)
+    print(it.next())
+    print(it.next())
+    print(it.next())
+    print(it.peek())
+}

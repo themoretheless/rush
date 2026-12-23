@@ -1,0 +1,12 @@
+//! spec: 1.5 behind if let P = mut place the names are second names for the parts of the place
+//! expect:
+//! | Circle(r: 11) Circle(r: 1) Some([5])
+enum Shape { Circle(r: int), Empty }
+fn main() {
+    mut a = Circle(1)
+    let b = a
+    if let Circle(r) = mut a { r += 10 }
+    mut o = Some([1])
+    if let Some(xs) = mut o { xs[0] = 5 }
+    print(f"{a} {b} {o}")
+}

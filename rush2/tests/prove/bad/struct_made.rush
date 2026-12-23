@@ -1,0 +1,5 @@
+ 
+struct Span { from: int, to: int
+    invariant 0 <= from <= to }
+fn make(a: int, b: int) -> Span { Span(a, b) }    //~ kept invariant
+fn wrong() -> Span { Span(4, 1) }    //~ refuted invariant

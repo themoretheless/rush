@@ -1,0 +1,17 @@
+//! spec: 1.2 postfix binds tighter than prefix: -x.abs() is -(x.abs())
+//! expect:
+//! | -3
+//! | -4
+//! | -6
+//! | true
+struct P { v: int }
+fn main() {
+    let x = -3
+    print(-x.abs())
+    let p = P(v: 4)
+    print(-p.v)
+    let xs = [5, 6]
+    print(-xs[1])
+    let ok = [1]
+    print(!ok.is_empty())
+}

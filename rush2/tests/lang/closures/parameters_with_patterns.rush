@@ -1,0 +1,16 @@
+//! spec: 1.2 the parameters of a closure are patterns, with types where one wants
+//! expect:
+//! | ["a1", "b2"]
+//! | 12
+//! | 7
+//! | any
+fn main() {
+    let ps = [(1, "a"), (2, "b")]
+    print(ps.map(|(n, s)| f"{s}{n}").collect())
+    let f = |a: int, b: int| a * 10 + b
+    print(f(1, 2))
+    let g = || 7
+    print(g())
+    let h = |_| "any"
+    print(h(1))
+}

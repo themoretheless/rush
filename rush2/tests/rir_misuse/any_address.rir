@@ -1,0 +1,15 @@
+; An address is made from a part that nobody has written
+; needs: strict
+; misuse: this depends on bytes that were never written
+func @main() -> (i64) {
+b0:
+  %1 = slot.i64 16 align 8
+  store.i64 0, %1[0]
+  %2 = load.i64 %1[8] any
+  %3 = and.i64 %2, 0
+  %4 = or.i64 %3, %1
+  %5 = load.i64 %4[0]
+  %6 = and.i64 %2, 8
+  %7 = load.i64 %1[%6]
+  ret %7
+}

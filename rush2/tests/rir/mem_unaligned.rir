@@ -1,0 +1,44 @@
+; loads and stores of every width at odd addresses
+; out: 144964032628459537
+; out: 1229765281401013510
+; out: -1091628783
+; out: 57005
+; out: -544184954921299
+; out: 1229782937977881348
+; out: 1230009011062903057
+; out: 400921fb54442d18
+; out: 4001243f60000000
+; expect: 4912609230110920977
+func @main() -> (i64) {
+b0:
+  %0 = slot.i64 80 align 16
+  mfill %0, 17, 80
+  store.i64 72623859790382856, %0[1]
+  %1 = load.i64 %0[0]
+  callx @rt_test_print(%1)
+  %2 = load.i64 %0[3]
+  callx @rt_test_print(%2)
+  store.i32 -559038737, %0[15]
+  %3 = load.i32 %0[13]
+  callx @rt_test_print(%3)
+  %4 = load.u16 %0[17]
+  callx @rt_test_print(%4)
+  store.i16 -2, %0[23]
+  %5 = load.i64 %0[17]
+  callx @rt_test_print(%5)
+  %6 = load.v %0[5]
+  store.v %6, %0[37]
+  %7 = load.i64 %0[37]
+  %8 = load.i64 %0[45]
+  callx @rt_test_print(%7)
+  callx @rt_test_print(%8)
+  %9 = const.f64 0x400921fb54442d18
+  store.f64 %9, %0[61]
+  %10 = load.f64 %0[61]
+  callx @rt_test_print_f64(%10)
+  %11 = load.f32 %0[65]
+  %12 = fext.f64 %11
+  callx @rt_test_print_f64(%12)
+  %13 = load.i64 %0[56]
+  ret %13
+}

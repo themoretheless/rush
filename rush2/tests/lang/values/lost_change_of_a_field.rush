@@ -1,0 +1,9 @@
+//! spec: 3.4 rule C: a mut copy of a field that is changed and never read afterwards is an error E0403
+//! error: E0403 at 7:5
+struct Box3 { items: List<int> }
+fn main() {
+    mut b = Box3(items: [1])
+    mut items = b.items
+    items.push(2)
+    print(b)
+}

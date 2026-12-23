@@ -1,0 +1,42 @@
+/// Makes one picture of all photos in a folder.
+struct Args {
+    /// folder with the photos
+    dir: str
+    out: str = "sheet.png"
+    /// width of each photo in pixels
+    width: int = 320
+    exposure: f32 = 0.2
+}
+
+fn main() ! Error {
+    let a = cli.parse<Args>()
+    mut thumbs = List<Image<Rgba8>>()
+    for e in fs.read_dir(a.dir)? {
+        let img = match path.extension(e.name) {
+            "jpg" | "jpeg" => jpeg.decode(fs.mmap(e.path)?)?
+            "png" => png.decode(fs.mmap(e.path)?)?
+            _ => continue
+        }
+        mut t = img.resize(a.width, a.width * img.height() / img.width()).adjust(exposure: a.exposure).sharpen()
+        t.draw_text(8, 8, e.name, Color.WHITE)
+        thumbs.push(t)
+    }
+    let heights = thumbs.chunks(4).map(|row| row.map(|t| t.height()).max() ?? 0).collect()
+    mut sheet = Image.new(4 * a.width, heights.sum(), fill: Color.BLACK.to_srgb8())
+    mut y = 0
+    for (r, row) in thumbs.chunks(4).enumerate() {
+        for (c, t) in row.enumerate() { sheet.blit(t, c * a.width, y) }
+        y += heights[r]
+    }
+    fs.write_bytes(a.out, png.encode(sheet))?
+}
+
+/// How strong the edges are (Sobel).
+fn edges(img: Image<Rgba8>) -> Image<f32> {
+    let g = img.grayscale()
+    let (h, w) = (img.height(), img.width())
+    par let dx[y in 0..h - 2, x in 0..w - 2] = g[y, x + 2] + 2 * g[y + 1, x + 2] + g[y + 2, x + 2] - g[y, x] - 2 * g[y + 1, x] - g[y + 2, x]
+    par let dy[y in 0..h - 2, x in 0..w - 2] = g[y + 2, x] + 2 * g[y + 2, x + 1] + g[y + 2, x + 2] - g[y, x] - 2 * g[y, x + 1] - g[y, x + 2]
+    par let e[y, x] = (dx[y, x] * dx[y, x] + dy[y, x] * dy[y, x]).sqrt() / 4
+    e
+}

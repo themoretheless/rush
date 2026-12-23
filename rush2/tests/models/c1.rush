@@ -1,0 +1,86 @@
+enum RomanError { OutOfRange(n: int), BadChar(c: char, pos: int), Empty, NotStandard(text: str, expected: str) }
+
+fn symbols() -> [(int, str)] {
+    [(1000, "M"), (900, "CM"), (500, "D"), (400, "CD"), (100, "C"), (90, "XC"),
+     (50, "L"), (40, "XL"), (10, "X"), (9, "IX"), (5, "V"), (4, "IV"), (1, "I")]
+}
+
+fn to_roman(n: int) -> String ! RomanError {
+    if n < 1 || n > 3999 { return Err(OutOfRange(n)) }
+    mut rest = n
+    mut out = ""
+    for (value, sym) in symbols() {
+        while rest >= value {
+            out += sym
+            rest -= value
+        }
+    }
+    out
+}
+
+fn digit(c: char, pos: int) -> int ! RomanError {
+    match c {
+        'I' => 1, 'V' => 5, 'X' => 10, 'L' => 50,
+        'C' => 100, 'D' => 500, 'M' => 1000,
+        _ => return Err(BadChar(c, pos)),
+    }
+}
+
+fn from_roman(text: str) -> int ! RomanError {
+    if text.len() == 0 { return Err(Empty) }
+    mut values = List<int>()
+    for (i, c) in text.chars().enumerate() {
+        values.push(digit(c, i + 1)?)
+    }
+    mut total = 0
+    for i in 0..values.len() {
+        if i + 1 < values.len() && values[i] < values[i + 1] {
+            total -= values[i]
+        } else {
+            total += values[i]
+        }
+    }
+    let canonical = to_roman(total)?
+    if canonical != text { return Err(NotStandard(text, canonical)) }
+    total
+}
+
+fn describe(e: RomanError) -> str {
+    match e {
+        OutOfRange(n) => f"{n} is outside 1 to 3999",
+        BadChar(c, pos) => f"'{c}' at position {pos} is not a Roman digit",
+        Empty => "the text is empty",
+        NotStandard(text, expected) => f"{text} is not standard form, write {expected}",
+    }
+}
+
+fn round_trip(n: int) -> int ! RomanError {
+    let text = to_roman(n)?
+    from_roman(text)
+}
+
+fn main() {
+    mut checked = 0
+    for n in 1..4000 {
+        match round_trip(n) {
+            Ok(back) => {
+                assert back == n, f"{n} came back as {back}"
+                checked += 1
+            }
+            Err(e) => print(describe(e)),
+        }
+    }
+    print(f"{checked} numbers survive a round trip")
+    for n in [1994, 3999, 0, 4000] {
+        match to_roman(n) {
+            Ok(text) => print(f"{n} = {text}"),
+            Err(e) => print(describe(e)),
+        }
+    }
+    for text in ["MCMXCIV", "IIII", "IC", "", "MMMM", "XQ"] {
+        match from_roman(text) {
+            Ok(n) => print(f"{text} = {n}"),
+            Err(e) => print(describe(e)),
+        }
+    }
+}

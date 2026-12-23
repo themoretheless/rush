@@ -1,0 +1,55 @@
+// Eight interleaved searches without jumps: the loads of different queries overlap in time.
+// args: seed n queries
+
+/// Upper 31 bits of a 64-bit linear congruential generator, the same in every implementation.
+struct Rng(u64)
+
+impl Rng {
+    fn next(mut self) -> int {
+        self.0 = self.0 *% 6364136223846793005 +% 1442695040888963407
+        int(self.0 >> 33)
+    }
+}
+
+const LANES = 8
+
+fn find_all(sorted: [int], mut rng: Rng, queries: int) -> int
+    requires sorted.len() > 0
+{
+    mut h = 0
+    mut left = queries
+    while left > 0 {
+        let lanes = left.min(LANES)
+        mut keys: [int; LANES] = [0; LANES]
+        for l in 0..lanes { keys[l] = rng.next() }
+        mut base: [int; LANES] = [0; LANES]
+        mut size = sorted.len()
+        while size > 1
+            invariant forall l in 0..LANES: 0 <= base[l] && base[l] + size <= sorted.len()
+        {
+            let half = size / 2
+            for l in 0..LANES {
+                if sorted[base[l] + half - 1] < keys[l] { base[l] += half }
+            }
+            size -= half
+        }
+        for l in 0..lanes {
+            // base is the first index not below the key, except for a key above everything
+            let i = if sorted[base[l]] < keys[l] { base[l] + 1 } else { base[l] }
+            h += if sorted.get(i) == keys[l] { 2 * i } else { i }
+        }
+        left -= lanes
+    }
+    h
+}
+
+fn main() ! Error {
+    let args = env.args()
+    let seed = u64.parse(args[0])?
+    let n = int.parse(args[1])?
+    let queries = int.parse(args[2])?
+    mut rng = Rng(seed)
+    let gap = (1 << 31) / n
+    let sorted = (0..n).map(|i| i * gap + rng.next() % gap).collect()
+    print(find_all(sorted, mut rng, queries))
+}

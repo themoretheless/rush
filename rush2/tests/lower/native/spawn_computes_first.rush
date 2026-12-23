@@ -1,0 +1,18 @@
+struct Src { f: File, name: String }
+impl Src { fn label(self) -> str { self.name } }
+fn show(what: str, n: int) -> String { f"{what}{n}" }
+fn pay(xs: List<int>, k: int) -> int { xs.sum() * k }
+fn next(mut n: int) -> int { n += 1; n }
+fn main() ! Error {
+    let s = Src(fs.open("FILE")?, "file")
+    let all = (0..5).map(|i| spawn show(f"{s.label()}:", i * i)).collect()
+    for t in all { print(t.join()) }
+    print(s.f.len())
+    mut n = 0
+    mut tasks = List<Task<int>>()
+    for i in 0..3 { tasks.push(spawn pay([n + i, i], n + 1)); n += 1 }
+    mut sum = 0
+    for t in tasks { sum += t.join() }
+    print(f"{n} {sum}")
+    spawn show(s.label(), 1)
+}

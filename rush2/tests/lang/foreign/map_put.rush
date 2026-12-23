@@ -1,0 +1,14 @@
+//! spec: 1.4 m.entry(k, d) = v, m.set(k, v), m.put(k, v) -> m[k] = v
+//! expect:
+//! | a3
+//! | b2
+//! fixed: 10:     m["a"] = 1
+//! fixed: 11:     m["b"] = 2
+//! fixed: 12:     m["a"] = 3
+fn main() {
+    mut m = Map<str, int>()
+    m.entry("a", 0) = 1
+    m.set("b", 2)
+    m.put("a", 3)
+    for (k, v) in m { print(f"{k}{v}") }
+}

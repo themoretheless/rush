@@ -1,0 +1,43 @@
+; Assertions: a comparison gives its operands to the message, other conditions do not
+; kernel @trap_chk$gpu 500 1 1
+; buf a i32 500 rand 96 0 60
+; env 0 ptr a 0
+; env 8 i64 500
+; buf o i32 500 zero
+; env 16 ptr o 0
+; env 24 i64 500
+func @trap_chk$gpu(i64, i64, i64, i64) -> () {
+b0:
+  %0 = param.i64 0
+  %1 = param.i64 1
+  %2 = param.i64 2
+  %3 = param.i64 3
+  %4 = load.i64 %3[0]
+  %5 = load.i32.i32 %4[%0*4]
+  %6 = const.i32 60
+  %7 = icmp.lt.i32 %5, %6
+  chk %7, site 1
+  %8 = const.i32 1
+  %9 = xor.i32 %5, %8
+  %10 = const.i32 100
+  %11 = icmp.ule.i32 %9, %10
+  chk %11, site 2
+  %12 = const.i64 300
+  %13 = icmp.gt.i64 %0, %12
+  br %13, b1, b2
+b1:
+  %14 = const.i32 32
+  %15 = and.i32 %5, %14
+  %16 = const.i32 32
+  %17 = xor.i32 %15, %16
+  chk %17, site 3
+  jmp b3
+b2:
+  jmp b3
+b3:
+  %18 = load.i64 %3[24]
+  chkidx %0, %18, site 4
+  %19 = load.i64 %3[16]
+  store.i32 %5, %19[%0*4]
+  ret
+}

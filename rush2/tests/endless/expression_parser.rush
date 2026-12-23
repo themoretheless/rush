@@ -1,0 +1,61 @@
+enum Expr { Num(f64), X, Add(Expr, Expr), Sub(Expr, Expr), Mul(Expr, Expr) }
+
+fn peek(s: str, mut pos: int) -> u8 {
+    while pos < s.len() && s.byte_at(pos) == ' ' { pos += 1 }
+    if pos < s.len() { s.byte_at(pos) } else { 0 }
+}
+
+fn sum(s: str, mut pos: int) -> Expr ! Error {
+    mut e = product(s, mut pos)?
+    loop {
+        let c = peek(s, mut pos)
+        if c == '+' {
+            pos += 1
+            let r = product(s, mut pos)?
+            e = Add(e, r)
+        } else if c == '-' {
+            pos += 1
+            let r = product(s, mut pos)?
+            e = Sub(e, r)
+        } else {
+            break
+        }
+    }
+    e
+}
+
+fn product(s: str, mut pos: int) -> Expr ! Error {
+    mut e = atom(s, mut pos)?
+    while peek(s, mut pos) == '*' {
+        pos += 1
+        let r = atom(s, mut pos)?
+        e = Mul(e, r)
+    }
+    e
+}
+
+fn atom(s: str, mut pos: int) -> Expr ! Error {
+    let c = peek(s, mut pos)
+    if c == 'x' {
+        pos += 1
+        return Ok(X)
+    }
+    if c == '(' {
+        pos += 1
+        let e = sum(s, mut pos)?
+        if peek(s, mut pos) != ')' { return Err("expected )") }
+        pos += 1
+        return Ok(e)
+    }
+    if c >= '0' && c <= '9' {
+        mut v = 0
+        while pos < s.len() && s.byte_at(pos) >= '0' && s.byte_at(pos) <= '9' {
+            v = v * 10 + int(s.byte_at(pos) - '0')
+            pos += 1
+        }
+        return Ok(Num(f64(v)))
+    }
+    Err(f"unexpected character at {pos}")
+}
+
+print("ok")

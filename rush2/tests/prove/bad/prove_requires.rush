@@ -1,0 +1,6 @@
+ 
+prove fn at(xs: [int], i: int) -> int
+    requires 0 <= i < xs.len()
+{ xs[i] }
+fn use1(xs: [int], i: int) -> int { at(xs, i) }    //~ open requires
+fn use2(xs: [int], i: int) -> int { if 0 <= i < xs.len() { at(xs, i) } else { 0 } }

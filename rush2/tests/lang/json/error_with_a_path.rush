@@ -1,0 +1,12 @@
+//! spec: 9.3 errors name the path
+//! expect:
+//! | true
+//! open: text of errors
+struct Item { price: int }
+struct Order { items: List<Item> }
+fn main() {
+    match json.parse<Order>("{\"items\": [{\"price\": 1}, {\"price\": \"x\"}]}") {
+        Ok(_) => print("read")
+        Err(e) => print(e.to_string().contains("items[1].price"))
+    }
+}

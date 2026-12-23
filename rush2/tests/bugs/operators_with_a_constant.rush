@@ -1,0 +1,13 @@
+// A type with two forms of an operator: a whole number, constant or variable, goes to the one that takes a float.
+// So does a constant with a point.
+struct V { x: f32 }
+impl Mul for V { fn mul(self, o: V) -> V { V(self.x * o.x) } }
+impl Mul<f32> for V { fn mul(self, k: f32) -> V { V(self.x * k) } }
+fn main() {
+    let a = V(3)
+    let i = 4
+    let (p, q, r) = (a * 2, a * i, a * 0.5)
+    print(p.x)                                                  // 6.0
+    print(q.x)                                                  // 12.0
+    print(r.x)                                                  // 1.5
+}

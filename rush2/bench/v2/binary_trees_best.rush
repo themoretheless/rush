@@ -1,0 +1,35 @@
+// The same trees in one list of index pairs that keeps its capacity.
+// args: seed depth reps
+
+/// Places of the children, 0 = none: place 0 of the list is never a child.
+struct Node { left: u32, right: u32 }
+
+fn build(mut nodes: List<Node>, depth: int) -> u32
+    requires depth >= 0
+{
+    mut node = Node(0, 0)
+    if depth > 0 { node = Node(build(mut nodes, depth - 1), build(mut nodes, depth - 1)) }
+    nodes.push(node)
+    u32(nodes.len() - 1)
+}
+
+fn count(nodes: [Node], at: int) -> int {
+    let node = nodes[at]
+    if node.left == 0 { 1 } else { 1 + count(nodes, node.left) + count(nodes, node.right) }
+}
+
+fn main() ! Error {
+    let args = env.args()
+    let seed = int.parse(args[0])?
+    let depth = int.parse(args[1])?
+    let reps = int.parse(args[2])?
+    mut nodes = List<Node>.with_capacity(2 << depth)
+    mut h = seed
+    for _ in 0..reps {
+        nodes.clear()
+        nodes.push(Node(0, 0))
+        let root = build(mut nodes, depth - (h & 1))
+        h = h *% 31 +% count(nodes, root)
+    }
+    print(h)
+}

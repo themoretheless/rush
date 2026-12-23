@@ -1,0 +1,9 @@
+struct Span { from: int, to: int
+    invariant 0 <= from && from <= to  //! fails
+}
+fn make(a: int, b: int) -> Span { Span(a, b) }
+fn main() -> int {
+    out(make(1, 4).to)  //> 4
+    out(make(4, 1).to)
+    0
+}

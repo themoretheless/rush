@@ -1,0 +1,7 @@
+//! spec: 2.4 a closure given to spawn owns copies; changing an outer variable in it is an error
+//! error: E0 at 5:13
+fn main() {
+    mut n = 0
+    spawn { n += 1 }
+    print(n)
+}

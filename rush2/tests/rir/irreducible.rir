@@ -1,0 +1,53 @@
+; a loop that is entered in the middle or at the top
+; out: 48508
+; out: 54508
+; out: 51517
+; out: 60518
+; out: 63564
+; out: 69538
+; out: 75567
+; out: 81505
+; out: 87502
+; out: 93351
+; out: 93097
+; out: 102097
+; expect: 0
+func @f(i64) -> (i64) noinline {
+b0:
+  %0 = param.i64 0
+  %1 = and.i64 %0, 1
+  %2 = trunc.i32 %1
+  br %2, b1, b2
+b1:
+  %3 = phi.i64 [b0 %0] [b2 %8]
+  %4 = phi.i64 [b0 1] [b2 %9]
+  %5 = add.i64 %4, %3
+  %6 = icmp.gt.i64 %5, 500
+  br %6, b3, b2
+b2:
+  %7 = phi.i64 [b0 100] [b1 %5]
+  %10 = phi.i64 [b0 %0] [b1 %3]
+  %8 = add.i64 %10, 3
+  %9 = xor.i64 %7, 5
+  %11 = icmp.gt.i64 %8, 90
+  br %11, b3, b1
+b3:
+  %12 = phi.i64 [b1 %5] [b2 %9]
+  %13 = phi.i64 [b1 %3] [b2 %8]
+  %14 = mul.i64 %13, 1000
+  %15 = add.i64 %14, %12
+  ret %15
+}
+func @main() -> (i64) {
+b0:
+  jmp b1
+b1:
+  %1 = phi.i64 [b0 0] [b1 %3]
+  %2 = call.i64 @f(%1)
+  callx @rt_test_print(%2)
+  %3 = add.i64 %1, 9
+  %4 = icmp.lt.i64 %3, 100
+  br %4, b1, b2
+b2:
+  ret 0
+}

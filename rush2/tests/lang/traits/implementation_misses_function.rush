@@ -1,0 +1,8 @@
+//! spec: 2.4 an implementation holds every function of the trait that has no body
+//! error: E03 at 5:1: label
+trait Area { fn area(self) -> int; fn label(self) -> str }
+struct Sq { a: int }
+impl Area for Sq { fn area(self) -> int { self.a * self.a } }
+fn main() {
+    print(Sq(2).area())
+}

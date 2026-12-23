@@ -1,0 +1,11 @@
+//! spec: 5.3 [2] timeout(d) runs when nothing came
+//! expect:
+//! | late
+//! open: stage 2
+fn main() {
+    let a = Channel<int>(1)
+    select {
+        x = a.recv() => print(x)
+        timeout(Duration.from_millis(5)) => print("late")
+    }
+}

@@ -1,0 +1,12 @@
+fn odd(n: int) -> int {
+    mut k = 0
+    for x in (0..n).iter().filter(|x| x % 2 == 1)
+        invariant k < 9  //! fails
+    { k += x }
+    k
+}
+fn main() -> int {
+    out(odd(5))  //> 4
+    out(odd(6))
+    0
+}

@@ -1,0 +1,18 @@
+//! spec: 1.3 a call without the mut gets it by itself when the type owns memory (List, String, Map)
+//! expect:
+//! | [1, 2, 4] hey! {"n": 1}
+//! fixed: 12:     add(mut xs)
+//! fixed: 14:     close(mut s)
+//! fixed: 16:     count(mut m)
+fn add(mut xs: List<int>) { xs.push(4) }
+fn close(mut s: String) { s += "!" }
+fn count(mut m: Map<str, int>) { m["n"] = 1 }
+fn main() {
+    mut xs = [1, 2]
+    add(xs)
+    mut s = "hey"
+    close(s)
+    mut m: Map<str, int> = {}
+    count(m)
+    print(f"{xs} {s} {m}")
+}

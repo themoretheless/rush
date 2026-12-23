@@ -1,0 +1,7 @@
+fn main() ! Error {
+    let p = "NEW"
+    if true { mut f = fs.create(p)?; f.write("text") }
+    print(fs.read_text(p)?)
+    for i in 0..3 { mut g = fs.create(p)?; g.write(f"round {i}") }
+    print(fs.read_text(p)?)
+}

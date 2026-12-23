@@ -1,0 +1,41 @@
+// Normals, welding, parts, middles and validate, against values by hand
+fn rules(m: Mesh) -> List<str> { m.validate().map(|f| f.rule).collect() }
+fn main() {
+    // A cube has six flat sides: every corner three normals, along the axes; a ball none but its own directions
+    let cube = geo.cube(2).weld()
+    assert cube.positions.len() == 8 && cube.normals.is_empty()
+    let sharp = cube.compute_normals()
+    assert sharp.positions.len() == 24 && sharp.is_watertight()
+    for (p, n) in sharp.positions.zip(sharp.normals) { assert n.abs().dot(Vec3.ONE) == 1 && p.dot(n) == 1 }
+    let ball = geo.sphere(1, segments: 32).weld().compute_normals()
+    for (p, n) in ball.positions.zip(ball.normals) { assert p.dot(n) > 0.999, f"{p} {n}" }
+    assert ball.positions.len() == geo.sphere(1, segments: 32).weld().positions.len()
+    // Two cubes that touch in a corner are one part by positions, apart they are two
+    let two = geo.cube(1).merge(geo.cube(1).translate(Vec3(3, 0, 0)))
+    let parts = two.components()
+    assert parts.len() == 2 && parts[1].centroid().distance(Vec3(3, 0, 0)) < 1e-6 && parts[0].volume() == 1
+    assert geo.cube(1).merge(geo.cube(1).translate(Vec3.ONE)).components().len() == 1
+    // Middle of mass of a cone: a quarter of the height above the base
+    assert geo.cone(1, 4, segments: 64).centroid().distance(Vec3(0, -1, 0)) < 1e-5
+    // weld with a distance
+    let near = Mesh([Vec3.ZERO, Vec3.X, Vec3.Y, Vec3(1.0001, 0, 0), Vec3(1, 1, 0), Vec3(0, 1.0001, 0)], [[0, 1, 2], [3, 4, 5]])
+    assert !near.is_watertight() && near.weld().positions.len() == 6 && near.weld(0.001).positions.len() == 4
+    // validate names what is wrong
+    assert rules(geo.cube(1)).is_empty()
+    let open = Mesh(cube.positions, cube.triangles[1..])
+    let turned = Mesh(cube.positions, cube.triangles.map(|t| [t[0], t[2], t[1]]).collect())
+    let flat = Mesh(cube.positions, cube.triangles.iter().chain([[0, 0, 1]]).collect())
+    let far = Mesh([Vec3(f32.NAN, 0, 0), Vec3.X, Vec3.Y], [[0, 1, 2]])
+    let wild = Mesh([Vec3.X, Vec3.Y], [[0, 1, 7]])
+    for (name, m) in [("open", open), ("turned", turned), ("flat", flat), ("not a number", far), ("no such position", wild)] {
+        let found = m.validate()
+        assert !found.is_empty(), name
+        for f in found { assert f.text.len() > 10 && f.fix.len() > 5, name }
+        print(f"{name}: {found[0].rule}: {found[0].text}; {found[0].fix}")
+    }
+    // An empty mesh is nothing, everywhere
+    let none = Mesh([], [])
+    assert none.volume() == 0 && none.area() == 0 && none.components().is_empty() && none.weld() == none && none.bounds().size() == Vec3.ZERO
+    assert none.simplify().triangles.is_empty() && none.subdivide().triangles.is_empty() && none.generate_uvs().uvs.is_empty() && none.meshlets().ranges.is_empty()
+    assert Bvh.build(none).raycast(Ray(Vec3.ZERO, Vec3.X)).is_none() && stl.decode(stl.encode(none)).is_ok()
+}

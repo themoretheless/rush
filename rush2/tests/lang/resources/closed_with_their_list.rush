@@ -1,0 +1,17 @@
+//! spec: 3.3 a resource closes when its container ends
+//! expect:
+//! | file 0
+//! | file 1
+//! | file 2
+fn main() ! Error {
+    let dir = fs.temp_dir()?
+    if true {
+        mut fs_open = List<File>()
+        for i in 0..3 {
+            mut f = fs.create(path.join(dir, f"{i}.txt"))?
+            f.write(f"file {i}")
+            fs_open.push(f)
+        }
+    }
+    for i in 0..3 { print(fs.read_text(path.join(dir, f"{i}.txt"))?) }
+}

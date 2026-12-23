@@ -1,0 +1,54 @@
+; needs: math
+; functions of C with floating point arguments, at points where the result is exact
+; out: 0000000000000000
+; out: 3ff0000000000000
+; out: 3ff0000000000000
+; out: 0000000000000000
+; out: 4090000000000000
+; out: 0000000000000000
+; out: 3ff8000000000000
+; out: 40900e0000000000
+; expect: 0
+func @main() -> (i64) {
+b0:
+  %0 = const.f64 0
+  %1 = const.f64 0x3ff0000000000000
+  %2 = const.f64 0x4000000000000000
+  %3 = const.f64 0x4024000000000000
+  %4 = const.f64 0x401e000000000000
+  %5 = callx.f64 @sin(%0) pure
+  callx @rt_test_print_f64(%5)
+  %6 = callx.f64 @cos(%0) pure
+  callx @rt_test_print_f64(%6)
+  %7 = callx.f64 @exp(%0) pure
+  callx @rt_test_print_f64(%7)
+  %8 = callx.f64 @log(%1) pure
+  callx @rt_test_print_f64(%8)
+  %9 = callx.f64 @pow(%2, %3) pure
+  callx @rt_test_print_f64(%9)
+  %10 = callx.f64 @atan2(%0, %1) pure
+  callx @rt_test_print_f64(%10)
+  %11 = callx.f64 @fmod(%4, %2) pure
+  callx @rt_test_print_f64(%11)
+  %12 = const.f32 0
+  %13 = const.f32 0x3f800000
+  %14 = const.f32 0x40000000
+  %15 = const.f32 0x41200000
+  %16 = const.f32 0x40f00000
+  %17 = callx.f32 @sinf(%12) pure
+  %18 = callx.f32 @cosf(%12) pure
+  %19 = callx.f32 @expf(%12) pure
+  %20 = callx.f32 @logf(%13) pure
+  %21 = callx.f32 @powf(%14, %15) pure
+  %22 = callx.f32 @atan2f(%12, %13) pure
+  %23 = callx.f32 @fmodf(%16, %14) pure
+  %24 = fadd.f32 %17, %18
+  %25 = fadd.f32 %24, %19
+  %26 = fadd.f32 %25, %20
+  %27 = fadd.f32 %26, %21
+  %28 = fadd.f32 %27, %22
+  %29 = fadd.f32 %28, %23
+  %30 = fext.f64 %29
+  callx @rt_test_print_f64(%30)
+  ret 0
+}

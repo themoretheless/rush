@@ -1,0 +1,12 @@
+//! spec: 6.2 + on integers is exact or the task ends
+//! expect:
+//! | -2147483648
+//! trap: addition at 10
+fn main() {
+    let big = i32(int.parse("2147483647") ?? 0)
+    let v = i32x4.splat(big)
+    let w = v +% i32x4.splat(1)
+    print(w[3])
+    let x = v + 1
+    print(x[0])
+}

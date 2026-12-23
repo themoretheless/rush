@@ -1,0 +1,54 @@
+//! What is known about the GPU. Work goes there with `par(gpu) for`, a loop of the language; nothing here is needed for it.
+
+/// Where a function works that can do it in both places: ```render.path_trace(scene, camera, on: Gpu)```. Auto: where it is faster
+pub enum Device { Auto, Cpu, Gpu }
+
+/// A GPU. `unified`: it works in the memory of the processor, nothing is copied. `working_set`: bytes that kernels can use at the same time
+pub struct GpuInfo { pub name: str, pub memory: int, pub unified: bool, pub working_set: int }
+
+/// What `par(gpu)` did in this program. A loop that ran on the processor, because it was small, is not in it. `busy` is the time
+/// the GPU worked; it is known a moment after the end of a loop. `memory`: bytes the GPU can reach now
+pub struct GpuStats { pub launches: int, pub rounds: int, pub bytes_copied: int, pub busy: Duration, pub memory: int }
+
+/// The GPUs of this computer, the one that `par(gpu)` uses first.
+///
+/// ```
+/// for g in gpu.devices() { print(f"{g.name}: {g.working_set / GIB} GiB") }
+/// ```
+@alias("list")
+pub fn devices() -> List<GpuInfo> uses gpu {
+    // The locked process of a cell does not reach the GPU
+    if sys.channel_is() { return [] }
+    mut w: [int; 7] = [0; 7]
+    if !sys.gpu_info(mut w) { return [] }
+    [GpuInfo(name: sys.gpu_name(), memory: w[6], unified: w[2] == 1, working_set: w[1])]
+}
+
+/// Is there a GPU that `par(gpu)` can use? Without one the loops run on the processor and give the same bits.
+///
+/// ```
+/// assert gpu.is_available() == !gpu.devices().is_empty()
+/// ```
+@alias("available")
+pub fn is_available() -> bool uses gpu { !sys.channel_is() && sys.gpu_open() }
+
+/// Counted since the beginning of the program.
+///
+/// ```
+/// let before = gpu.stats()
+/// assert gpu.stats().launches >= before.launches
+/// ```
+@alias("counters")
+pub fn stats() -> GpuStats uses gpu {
+    mut w: [int; 5] = [0; 5]
+    sys.gpu_stats(mut w)
+    GpuStats(launches: w[0], rounds: w[1], bytes_copied: w[2], busy: Duration.from_nanos(w[3]), memory: w[4])
+}
+
+/// Says that nobody changes `x` any more, so that a card with memory of its own keeps its copy (weights of a model). With one memory for
+/// both, as on Apple devices, there is nothing to do.
+///
+/// ```
+/// gpu.keep([1.0, 2.0])
+/// ```
+pub fn keep<T>(x: T) uses gpu { }

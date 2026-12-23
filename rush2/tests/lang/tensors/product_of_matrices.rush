@@ -1,0 +1,12 @@
+//! spec: 6.4 let c[i, j] = sum[k](…); matmul is the same
+//! expect:
+//! | 19.0 22.0 43.0 50.0
+//! | true
+fn main() {
+    let a: Tensor<f32, [2, 2]> = Tensor.from([[1, 2], [3, 4]])
+    let b: Tensor<f32, [2, 2]> = Tensor.from([[5, 6], [7, 8]])
+    let c[i, j] = sum[k](a[i, k] * b[k, j])
+    print(f"{c[0, 0]} {c[0, 1]} {c[1, 0]} {c[1, 1]}")
+    let d = a.matmul(b)
+    print(d[1, 1] == c[1, 1])
+}

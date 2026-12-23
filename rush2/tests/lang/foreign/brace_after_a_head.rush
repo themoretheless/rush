@@ -1,0 +1,15 @@
+//! spec: 1.4 in the head of if, while, for, match a { always opens the body
+//! expect:
+//! | body
+//! | three
+//! | a
+//! | b
+const LIMIT = 3
+const NAMES = ["a", "b"]
+fn main() {
+    mut n = 1
+    while n < LIMIT { n += 1 }
+    if n == LIMIT { print("body") }
+    match LIMIT { 3 => print("three"), _ => print("other") }
+    for x in NAMES { print(x) }
+}

@@ -1,0 +1,11 @@
+//! spec: 4.3 the caller of a prove fn must prove its requires, or test it
+//! error: E06 at 10:11
+prove fn middle(xs: [int]) -> int
+    requires xs.len() > 0
+{
+    xs[xs.len() / 2]
+}
+fn main() {
+    let xs = [4, 8, 15].filter(|x| x > 5).collect()
+    print(middle(xs))
+}

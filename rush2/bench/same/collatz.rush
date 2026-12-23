@@ -1,0 +1,20 @@
+// The algorithm of v1/collatz.r line by line: sums wrap around, as they do there.
+// args: seed n
+fn longest(first: int, n: int) -> int {
+    mut best = 0
+    mut start = 0
+    for x0 in first..first + n {
+        mut x = x0
+        mut steps = 0
+        while x != 1 {
+            if x & 1 == 0 { x = x >> 1 } else { x = 3 *% x +% 1 }
+            steps = steps +% 1
+        }
+        if steps > best { best = steps; start = x0 }
+    }
+    best * 1000000000 + start
+}
+fn main() ! Error {
+    let args = env.args()
+    print(longest(int.parse(args[0])? % 1000 + 1, int.parse(args[1])?))
+}

@@ -1,0 +1,13 @@
+//! spec: 3.1, 6.4 a tensor is a value: a change of the copy does not touch the original
+//! expect:
+//! | 5.0 7.0
+//! | 6.0 0.0
+fn main() {
+    mut a = Tensor<f32, [2, 2]>.zeros([2, 2])
+    a[0, 1] = 5
+    mut b = a
+    b[0, 1] += 1
+    a[1, 1] = 7
+    print(f"{a[0, 1]} {a[1, 1]}")
+    print(f"{b[0, 1]} {b[1, 1]}")
+}

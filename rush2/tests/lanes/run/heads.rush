@@ -1,0 +1,24 @@
+// Loops read address and sizes of a tensor once; whatever gives the variable another tensor inside of the loop still counts
+fn grid(m: int, n: int, by: int) -> Tensor<int, [_, _]> { let t[i in 0..m, j in 0..n] = (i * 10 + j) * by; t }
+fn turn(mut a: Tensor<int, [_, _]>, mut b: Tensor<int, [_, _]>) { for i in 0..4 { a[0, 0] += 1; if i % 2 == 0 { swap(mut a, mut b) } } }
+fn main() {
+    mut a = grid(3, 3, 1)
+    mut b = grid(3, 3, 100)
+    mut sum = 0
+    for k in 0..4 {
+        for i in 0..a.shape[0] { for j in 0..a.shape[1] { sum += a[i, j] * (k + 1); a[i, j] += 1 } }
+        swap(mut a, mut b)
+    }
+    print(sum)
+    for k in 0..3 { a = grid(3, 3, k); sum += a[k, 1] }
+    print(sum)
+    mut c = grid(4, 4, 1)
+    let change = || { c = grid(4, 4, 5) }
+    for k in 0..2 { if k == 0 { change() } else { sum += c[3, 3] } }
+    print(sum)
+    turn(mut a, mut b)
+    print(f"{a[0, 0]} {b[0, 0]} {a.shape} {b.shape}")
+    let t[i, j] = a[i, j] + a[i, j]
+    for i in 0..5 { if i >= 1 && i < t.shape[0] { sum += t[i, 0] } }
+    print(sum)
+}

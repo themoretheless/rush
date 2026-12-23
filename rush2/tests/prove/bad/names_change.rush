@@ -1,0 +1,16 @@
+//! Second names: what they write is written behind them
+fn rows(mut g: List<List<int>>, n: int) -> int {
+    if g.len() < 2 || g[0].len() != 3 { return 0 }
+    for i in 0..n { for row in mut g[0..2] { row.pop() } }
+    g[0][2]    //~ kept index
+}
+fn pattern(n: int, xs: [int; 2]) -> int {
+    mut g: (int, int)? = Some((0, 0))
+    for i in 0..n { if let Some(a) = mut g { a.0 = 5 } }
+    match g { Some(p) => xs[p.0], None => 0 }    //~ kept index
+}
+fn counted(xs: [int; 2]) -> int {
+    mut ys = [0, 0]
+    for (i, y) in mut ys.enumerate() { y = 100 }
+    xs[ys[0]]    //~ kept index
+}

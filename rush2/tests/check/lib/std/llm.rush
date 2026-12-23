@@ -1,0 +1,52 @@
+//! Module llm of the library, written by tests/check/mklib.py from spec/api
+pub struct Plan { pub context: int, pub sessions: int, pub device: Device, pub mapped: int, pub copied: int, pub cache: int, pub scratch: int, pub total: int }
+pub struct Model { pub tokenizer: Tokenizer, pub context: int }
+pub struct Session { hidden: int = 0 }
+pub struct Checkpoint { hidden: int = 0 }
+pub struct Choice { pub index: int, pub probabilities: List<f32> }
+pub struct Sampler { pub temperature: f32? = None, pub top_k: int? = None, pub top_p: f32? = None, pub min_p: f32? = None, pub repeat_penalty: f32 = 1, pub seed: int = 0, pub bias: Map<int, f32> = Map(), pub grammar: Grammar? = None }
+pub struct Grammar { hidden: int = 0 }
+@alias("estimate_memory") pub fn plan(w: Weights, context: int = 8192, sessions: int = 1, memory: int? = None, device: Device = Auto, repack: bool = false) -> Plan ! Error { panic("") }
+pub fn load(w: Weights, plan: Plan? = None) -> Model ! Error { panic("") }
+@alias("bench") pub fn benchmark(m: Model) -> Speed { panic("") }
+pub struct Speed { pub prompt: f64, pub answer: f64, pub bytes_per_token: int, pub share_of_bandwidth: f64 }
+impl Model {
+    @alias("new_session") pub fn session(self) -> Session { panic("") }
+    @alias("embedding") pub fn embed(self, text: str) -> Tensor<f32, [_]> ! Error { panic("") }
+    @alias("decide", "classify") pub fn choose(self, text: str, options: [str]) -> Choice ! Error { panic("") }
+}
+impl Session {
+    @alias("prefill", "eval") pub fn feed(mut self, ids: [int]) -> [f32] ! Error { panic("") }
+    @alias("next_token", "sample") pub fn next(mut self, how: Sampler = Sampler()) -> int? ! Error { panic("") }
+    pub fn position(self) -> int { panic("") }
+    @alias("mark", "snapshot", "save_point") pub fn checkpoint(self) -> Checkpoint { panic("") }
+    @alias("rewind", "restore") pub fn rollback(mut self, to: Checkpoint) { }
+    pub fn fork(self) -> Session { panic("") }
+    pub fn save(self) -> List<u8> { panic("") }
+}
+impl Grammar {
+    @alias("from_type", "for_type") pub fn of<T>() -> Grammar { panic("") }
+    @alias("schema", "json_schema") pub fn from_schema(j: Json) -> Grammar ! Error { panic("") }
+    @alias("choice") pub fn one_of(options: [str]) -> Grammar { panic("") }
+}
+pub fn generate<T>(mut s: Session, prompt: str, max_tokens: int = 2000) -> T ! Error { panic("") }
+pub enum Event { Text(str), Thinking(str), Called(Call), Answered(CallResult), Stopped(StopReason) }
+pub enum StopReason { End, MaxTokens, Refused, MaxRounds, Timeout, Other(str) }
+pub struct Limits { pub max_tokens: int = 4096, pub max_rounds: int = 32, pub timeout: Duration = Duration.from_mins(10) }
+pub struct Reply { pub text: str, pub stop_reason: StopReason, pub input_tokens: int, pub output_tokens: int }
+pub trait Speaker { fn turn(mut self, messages: [Message], tools: [Tool], how: Sampler, limits: Limits, on: fn(Event)) -> (Message, Reply) ! Error }
+pub struct Chat<S> { pub speaker: S, pub messages: List<Message> = [], pub tools: List<Tool> = [], pub sampler: Sampler = Sampler(), pub limits: Limits = Limits() }
+pub fn chat<S: Speaker>(speaker: S, system: str = "", tools: List<Tool> = [], sampler: Sampler = Sampler(), limits: Limits = Limits()) -> Chat<S> { panic("") }
+impl<S: Speaker> Chat<S> {
+    pub fn send(mut self, text: str, on: fn(Event) = |e| {}) -> Reply ! Error { panic("") }
+    @alias("ask_for", "extract") pub fn ask<T>(mut self, text: str) -> T ! Error { panic("") }
+}
+pub enum Api { Messages, Responses, Completions }
+pub struct Remote { hidden: int = 0 }
+@alias("client", "hosted") pub fn remote(api: Api, model: str, key: Secret<str>, url: str = "", extra: Json? = None) -> Remote { panic("") }
+impl Speaker for Session {
+    fn turn(mut self, messages: [Message], tools: [Tool], how: Sampler, limits: Limits, on: fn(Event)) -> (Message, Reply) ! Error { panic("") }
+}
+impl Speaker for Remote {
+    fn turn(mut self, messages: [Message], tools: [Tool], how: Sampler, limits: Limits, on: fn(Event)) -> (Message, Reply) ! Error { panic("") }
+}

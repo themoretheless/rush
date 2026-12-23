@@ -1,0 +1,13 @@
+//! spec: 5.1 a redirect is a new opening for the rights
+//! expect:
+//! | true
+//! allow: listen:18440
+//! allow: net:127.0.0.1:18440
+fn main() ! Error {
+    let server = http.start("127.0.0.1:18440", |req| http.Response(status: 302, headers: {"location": "http://example.invalid/"}))?
+    match http.get("http://127.0.0.1:18440/") {
+        Ok(_) => print("followed")
+        Err(e) => print(e.kind == Denied)
+    }
+    server.stop()
+}

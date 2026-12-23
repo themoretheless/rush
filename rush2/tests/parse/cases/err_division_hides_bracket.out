@@ -1,0 +1,72 @@
+fn mid
+  param lo
+    type: type
+      name int
+  param hi
+    type: type
+      name int
+  param n
+    type: type
+      name int
+  result: type
+    name int
+  body: block
+    let
+      bind m
+      value: call
+        name min
+        arg: arg
+          binary +
+            name lo
+            name hi
+    for
+      bind i
+      in: range
+        from: int 0
+        to: name n
+      do: block
+        value: call
+          name print
+          arg: arg
+            name i
+    let
+      bind q
+      value: call
+        name foo
+        arg: arg
+          name a
+        arg: arg
+          name b
+    do
+      call
+        name print
+        arg: arg
+          call
+            name foo
+            arg: arg
+              name hi
+    value: name m
+---- messages
+error[E0112]: this `(` is never closed
+  --> err_division_hides_bracket.rush:2:16 in mid
+2 |     let m = min(lo + hi // 2, 3)
+                   ^
+  2:25 `//` begins a comment here, so the `)` behind it is not seen; `a / b` divides integers, `a.div_floor(b)` rounds down
+  try F1: let m = min(lo + hi / 2, 3)
+error[E0111]: `{` is missing before the body, found the end of the line
+  --> err_division_hides_bracket.rush:3:18 in mid
+3 |     for i in 0..n // 2 {
+                     ^
+  3:19 `//` begins a comment here, so the `{` behind it is not seen; `a / b` divides integers, `a.div_floor(b)` rounds down
+  try F2: for i in 0..n / 2 {
+error[E0113]: this `}` closes nothing
+  --> err_division_hides_bracket.rush:5:5 in mid
+5 |     }
+        ^
+  try F3: remove this line
+error[E0112]: this `(` is never closed
+  --> err_division_hides_bracket.rush:8:14 in mid
+8 |     print(foo(hi // 2))
+                 ^
+  8:18 `//` begins a comment here, so the `)` behind it is not seen; `a / b` divides integers, `a.div_floor(b)` rounds down
+  try F4: print(foo(hi / 2))

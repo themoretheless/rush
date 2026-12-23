@@ -1,0 +1,14 @@
+// Every length and every border against a plain count
+fn main() {
+    for n in 0..70 {
+        let xs = (0..n).map(|i| i / 3 * 2).collect()
+        for v in -1..50 {
+            assert xs.lower_bound(v) == xs.filter(|x| x < v).count()
+            assert xs.upper_bound(v) == xs.filter(|x| x <= v).count()
+            assert xs.partition_point(|x| x < v) == xs.lower_bound(v)
+            let found = xs.binary_search(v)
+            assert found == (if xs.contains(v) { Some(xs.lower_bound(v)) } else { None })
+        }
+    }
+    print("ok")
+}

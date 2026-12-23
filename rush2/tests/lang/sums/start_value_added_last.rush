@@ -1,0 +1,17 @@
+//! spec: 6.1 from 16 rounds on the variable takes the finished sum of the rounds
+//! expect:
+//! | 0.0
+//! | 16.0
+//! | -16.0
+fn main() {
+    let big = 1e16
+    mut a = big
+    for _ in 0..15 { a += 1.0 }
+    print(a - big)
+    mut b = big
+    for _ in 0..16 { b += 1.0 }
+    print(b - big)
+    mut c = big
+    for _ in 0..16 { c -= 1.0 }
+    print(c - big)
+}

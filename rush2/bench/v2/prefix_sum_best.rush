@@ -1,0 +1,53 @@
+// The same with four elements added up first: the running sum enters every output once, so the chain of
+// additions has one link for four elements.
+// args: seed n reps
+
+/// Upper 31 bits of a 64-bit linear congruential generator, the same in every implementation.
+struct Rng(u64)
+
+impl Rng {
+    fn next(mut self) -> int {
+        self.0 = self.0 *% 6364136223846793005 +% 1442695040888963407
+        int(self.0 >> 33)
+    }
+}
+
+fn prefix_sum(a: [int], mut out: [int])
+    requires a.len() == out.len()
+{
+    let whole = a.len() / 4
+    mut s = 0
+    for k in 0..whole {
+        let i = 4 * k
+        let one = a[i]
+        let two = one +% a[i + 1]
+        let three = two +% a[i + 2]
+        let four = three +% a[i + 3]
+        out[i] = s +% one
+        out[i + 1] = s +% two
+        out[i + 2] = s +% three
+        out[i + 3] = s +% four
+        s +%= four
+    }
+    for i in 4 * whole..a.len() {
+        s +%= a[i]
+        out[i] = s
+    }
+}
+
+fn main() ! Error {
+    let args = env.args()
+    let seed = u64.parse(args[0])?
+    let n = int.parse(args[1])?
+    let reps = int.parse(args[2])?
+    mut rng = Rng(seed)
+    mut a = (0..n).map(|_| rng.next()).collect()
+    mut out = [0; n]
+    mut h = 0
+    for r in 0..reps {
+        prefix_sum(a, mut out)
+        h = h *% 31 +% (out[^1] ^ out[r % n])
+        a[r % n] = h & 0xfffff
+    }
+    print(h)
+}

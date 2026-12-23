@@ -1,0 +1,21 @@
+// Rays against a search tree over triangles: a stack in the frame of the round, structures in structures
+fn main() {
+    let mesh = geo.sphere(1, segments: 24)
+    let tree = Bvh.build(mesh)
+    let n = 5000
+    mut a: List<f32> = [0.0; 5000]
+    mut b: List<f32> = [0.0; 5000]
+    par(gpu: always) for i in 0..n {
+        let r = Ray(Vec3(f32(i % 100) * 0.03 - 1.5, f32(i / 100) * 0.06 - 1.5, 5), Vec3(0, 0, -1))
+        a[i] = match tree.raycast(r) { Some(h) => h.t, None => -1 }
+    }
+    for i in 0..n {
+        let r = Ray(Vec3(f32(i % 100) * 0.03 - 1.5, f32(i / 100) * 0.06 - 1.5, 5), Vec3(0, 0, -1))
+        b[i] = match tree.raycast(r) { Some(h) => h.t, None => -1 }
+    }
+    mut wrong = 0
+    mut hits = 0
+    for i in 0..n { if a[i] != b[i] { wrong += 1 }; if b[i] > 0 { hits += 1 } }
+    assert hits > 1000
+    print(f"{wrong} wrong, {gpu.stats().launches} launches")
+}

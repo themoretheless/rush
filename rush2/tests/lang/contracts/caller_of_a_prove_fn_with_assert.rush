@@ -1,0 +1,17 @@
+//! spec: 4.3 an assert before the call is the test that the caller of a prove fn needs
+//! expect:
+//! | 15
+//! | 15
+prove fn middle(xs: [int]) -> int
+    requires xs.len() > 0
+{
+    xs[xs.len() / 2]
+}
+fn main() {
+    let xs = [4, 8, 15].filter(|x| x > 5).collect()
+    assert xs.len() > 0
+    print(middle(xs))
+    if let [_, ..rest] = xs {
+        if rest.len() > 0 { print(middle(rest)) }
+    }
+}

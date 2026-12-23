@@ -1,0 +1,15 @@
+// The start value of fold takes the whole number type that is wanted; one with a type of its own keeps it
+fn hash_of(s: str) -> u64 { s.bytes().fold(5381, |h, b| h *% 33 ^ b) }
+fn small(s: str) -> u8 { s.bytes().fold(0, |h, b| h ^ b) }
+fn main() {
+    print(hash_of("a longer text, so that the top bit is set"))
+    print(small("abc"))
+    let a: u32 = [1, 2, 3].fold(1 << 31, |h, x| h + u32(x))
+    print(a)
+    let b: u64 = [200, 100].fold(u8(1), |h, x| h ^ u8(x))
+    print(b)
+    let c = [1, 2, 3].fold(0, |h, x| h + x)
+    print(c)
+    let d: f64 = [1, 2].fold(0, |h, x| h + x)
+    print(d)
+}

@@ -1,0 +1,79 @@
+; The functions of C that a kernel may call: their results are exact
+; kernel @exact$gpu 3000 1 1
+; buf a f32 3000 edge 11
+; buf b f32 3000 edge 12
+; buf c f32 3000 edge 13
+; buf o f32 24000 zero
+; env 0 ptr a 0
+; env 8 ptr b 0
+; env 16 ptr c 0
+; env 24 ptr o 0
+func @exact$gpu(i64, i64, i64, i64) -> () {
+b0:
+  %0 = param.i64 0
+  %3 = param.i64 3
+  %4 = load.i64 %3[0]
+  %5 = load.i64 %3[8]
+  %6 = load.i64 %3[16]
+  %7 = load.i64 %3[24]
+  %8 = load.f32 %4[%0*4]
+  %9 = load.f32 %5[%0*4]
+  %10 = load.f32 %6[%0*4]
+  %11 = callx.f32 @sqrtf(%8) pure
+  %12 = callx.f32 @floorf(%8) pure
+  %13 = callx.f32 @ceilf(%8) pure
+  %14 = callx.f32 @truncf(%8) pure
+  %15 = callx.f32 @roundf(%8) pure
+  %16 = callx.f32 @fminf(%8, %9) pure
+  %17 = callx.f32 @fmaxf(%8, %9) pure
+  %18 = callx.f32 @fmaf(%8, %9, %10) pure
+  store.f32 %11, %7[%0*4]
+  store.f32 %12, %7[%0*4+12000]
+  store.f32 %13, %7[%0*4+24000]
+  store.f32 %14, %7[%0*4+36000]
+  store.f32 %15, %7[%0*4+48000]
+  store.f32 %16, %7[%0*4+60000]
+  store.f32 %17, %7[%0*4+72000]
+  store.f32 %18, %7[%0*4+84000]
+  ret
+}
+; the same in operations of RIR
+func @exact$ref(i64, i64, i64, i64) -> () {
+b0:
+  %0 = param.i64 0
+  %3 = param.i64 3
+  %4 = load.i64 %3[0]
+  %5 = load.i64 %3[8]
+  %6 = load.i64 %3[16]
+  %7 = load.i64 %3[24]
+  %8 = load.f32 %4[%0*4]
+  %9 = load.f32 %5[%0*4]
+  %10 = load.f32 %6[%0*4]
+  %11 = fsqrt.f32 %8
+  %12 = ffloor.f32 %8
+  %13 = fceil.f32 %8
+  %14 = ftrunc.f32 %8
+  %100 = ftrunc.f32 %8
+  %101 = fsub.f32 %8, %100
+  %102 = fabs.f32 %101
+  %103 = const.f32 1056964608
+  %104 = fcmp.ge.f32 %102, %103
+  %105 = bits.i32.f32 %8
+  %106 = and.i32 %105, -2147483648
+  %107 = or.i32 %106, 1065353216
+  %108 = bits.f32.i32 %107
+  %109 = fadd.f32 %100, %108
+  %110 = select.f32 %104, %109, %100
+  %16 = fmin.f32 %8, %9
+  %17 = fmax.f32 %8, %9
+  %18 = fma.f32 %8, %9, %10
+  store.f32 %11, %7[%0*4]
+  store.f32 %12, %7[%0*4+12000]
+  store.f32 %13, %7[%0*4+24000]
+  store.f32 %14, %7[%0*4+36000]
+  store.f32 %110, %7[%0*4+48000]
+  store.f32 %16, %7[%0*4+60000]
+  store.f32 %17, %7[%0*4+72000]
+  store.f32 %18, %7[%0*4+84000]
+  ret
+}

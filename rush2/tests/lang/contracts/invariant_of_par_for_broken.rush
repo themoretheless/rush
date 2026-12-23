@@ -1,0 +1,13 @@
+//! spec: 4.2 invariant at par for speaks about one round and is owed at its end
+//! expect:
+//! trap: contract at 8?
+fn main() {
+    let k = int.parse("70") ?? 0
+    mut out = [0; 100]
+    par for i in 0..100
+        invariant out[i] == i
+    {
+        out[i] = if i == k { 0 } else { i }
+    }
+    print("not reached")
+}

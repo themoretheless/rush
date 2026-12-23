@@ -1,0 +1,71 @@
+struct Rng { s: u64 }
+impl Rng {
+    fn next(mut self, n: int) -> int { self.s = self.s *% 6364136223846793005 +% 1442695040888963407; int(self.s >> 33) % n }
+}
+fn heaps(mut r: Rng) {
+    for n in [0, 1, 2, 3, 10, 100, 300] {
+        mut a = List<int>()
+        for _ in 0..n { a.push(r.next(50)) }
+        mut h = MinHeap.from(a)
+        mut g = MaxHeap<int>()
+        for x in a { g.push(x) }
+        let s = a.sorted()
+        assert h.len() == n && g.len() == n
+        for i in 0..n { assert h.peek() == Some(s[i]) && h.pop() == Some(s[i]) && g.pop() == Some(s[n - 1 - i]) }
+        assert h.pop() == None && g.is_empty()
+    }
+    mut q = MinHeap<(int, String)>()
+    for i in 0..50 { q.push((r.next(10), f"job {i}")) }
+    mut last = -1
+    mut count = 0
+    while let Some((k, name)) = q.pop() { assert k >= last && name.starts_with("job "); last = k; count += 1 }
+    assert count == 50
+    print("heaps ok")
+}
+fn deques(mut r: Rng) {
+    mut d = Deque<int>()
+    mut m = List<int>()
+    for step in 0..3000 {
+        let (what, v) = (r.next(6), r.next(1000))
+        if what < 2 { d.push_back(v); m.push(v) }
+        else if what < 4 { d.push_front(v); m.insert(0, v) }
+        else if what == 4 { assert d.pop_front() == (if m.is_empty() { None } else { Some(m.remove(0)) }) }
+        else { assert d.pop_back() == m.pop() }
+        assert d.len() == m.len() && d.front() == m.first() && d.back() == m.last()
+        if step % 50 == 0 { assert d.iter().collect() == m; for i in 0..m.len() { assert d[i] == m[i] && d.get(i) == Some(m[i]) }; assert d.get(m.len()) == None }
+    }
+    mut s = Deque<String>()
+    for i in 0..40 { s.push_back(f"b{i}"); s.push_front(f"f{i}") }
+    mut t = s
+    s[0] = "changed"
+    assert t[0] == "f39" && s[0] == "changed" && t.len() == 80
+    s.clear()
+    assert s.is_empty() && t[79] == "b39"
+    print(Deque.from([1, 2, 3]))
+    print("deques ok")
+}
+struct Node { name: String, next: Handle<Node>? }
+fn pools() {
+    mut p = Pool<Node>()
+    let a = p.insert(Node("a", None))
+    let b = p.insert(Node("b", Some(a)))
+    p[a].next = Some(b)
+    mut at = a
+    mut path = ""
+    for _ in 0..5 { path += p[at].name; at = p[at].next.unwrap() }
+    print(path)
+    assert p.remove(a) is Some(_) && p.get(a) is None && !p.contains(a) && p.len() == 1
+    let c = p.insert(Node("c", None))
+    assert p.get(a) is None && p[c].name == "c" && p.len() == 2
+    print(p.iter().map(|e| e.1.name).join(","))
+    mut n = 0
+    for (h, v) in p { assert p[h].name == v.name; n += 1 }
+    assert n == 2
+    print("pools ok")
+}
+fn main() {
+    mut r = Rng(5)
+    heaps(mut r)
+    deques(mut r)
+    pools()
+}

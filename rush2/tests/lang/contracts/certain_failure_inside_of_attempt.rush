@@ -1,0 +1,12 @@
+//! spec: 4.3 refuted: inside of attempt a check that fails in every run is no error, there the failure may be what is wanted
+//! expect:
+//! | true
+//! | true
+//! | 2
+fn main() {
+    let r = attempt { [1, 2, 3][5] }
+    print(r.is_err())
+    let q = attempt { 10 / 0 }
+    print(q.is_err())
+    print((attempt { 10 / 5 }) ?? 0)
+}

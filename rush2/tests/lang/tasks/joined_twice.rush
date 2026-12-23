@@ -1,0 +1,8 @@
+//! spec: 5.3 join takes the task: a second use is E0402
+//! error: E0402 at 7:11
+fn square(x: int) -> int { x * x }
+fn main() {
+    let a = spawn square(7)
+    print(a.join())
+    print(a.join())
+}

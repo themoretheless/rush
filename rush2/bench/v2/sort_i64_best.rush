@@ -1,0 +1,61 @@
+// Least-significant-digit radix sort, eleven bits a pass, passes with one bucket skipped.
+// args: seed n reps
+
+/// Upper 31 bits of a 64-bit linear congruential generator, the same in every implementation.
+struct Rng(u64)
+
+impl Rng {
+    fn next(mut self) -> int {
+        self.0 = self.0 *% 6364136223846793005 +% 1442695040888963407
+        int(self.0 >> 33)
+    }
+}
+
+const BITS = 11
+const PASSES = 6
+const BUCKETS = 1 << BITS
+const SIGN = u64(1) << 63
+
+/// The sign bit is flipped so that negative keys come first.
+fn digit(x: int, pass: int) -> int { int.wrapping((u64.wrapping(x) ^ SIGN) >> BITS * pass) & (BUCKETS - 1) }
+
+fn radix_sort(mut a: List<int>, mut spare: List<int>) {
+    spare.resize(a.len(), 0)
+    mut counts: [[int; BUCKETS]; PASSES] = [[0; BUCKETS]; PASSES]
+    for x in a {
+        for pass in 0..PASSES { counts[pass][digit(x, pass)] += 1 }
+    }
+    for pass in 0..PASSES {
+        let places = mut counts[pass]
+        if places.contains(a.len()) { continue }
+        mut at = 0
+        for p in mut places {
+            let size = p
+            p = at
+            at += size
+        }
+        for x in a {
+            let d = digit(x, pass)
+            spare[places[d]] = x
+            places[d] += 1
+        }
+        swap(mut a, mut spare)
+    }
+}
+
+fn main() ! Error {
+    let args = env.args()
+    let seed = u64.parse(args[0])?
+    let n = int.parse(args[1])?
+    let reps = int.parse(args[2])?
+    mut rng = Rng(seed)
+    mut spare = List<int>()
+    mut h = 0
+    for _ in 0..reps {
+        mut a = (0..n).map(|_| rng.next() << 31 ^ rng.next()).collect()
+        radix_sort(mut a, mut spare)
+        assert a.is_sorted()
+        h = a.step_by(997).fold(h, |h, x| h *% 31 +% x)
+    }
+    print(h)
+}

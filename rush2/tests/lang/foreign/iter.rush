@@ -1,0 +1,16 @@
+//! spec: 1.4 .iter(), .into_iter(), .copied(), .cloned() -> dropped
+//! expect:
+//! | 12
+//! | 1
+//! | 2
+//! | 3
+//! | Some(3)
+//! fixed: 13:     print(xs.map(|x| x * 2).sum())
+//! fixed: 14:     for x in xs { print(x) }
+//! fixed: 15:     print(xs.max())
+fn main() {
+    let xs = [1, 2, 3]
+    print(xs.iter().map(|x| x * 2).sum())
+    for x in xs.into_iter() { print(x) }
+    print(xs.iter().copied().cloned().max())
+}

@@ -1,0 +1,18 @@
+//! spec: 9.3 retain resize reserve with_capacity
+//! expect:
+//! | 0
+//! | [1, 2, 4, 5]
+//! | [1, 2, 4, 5, -1, -1]
+//! | [1]
+fn main() {
+    mut xs = List<int>.with_capacity(8)
+    print(xs.len())
+    for i in 0..6 { xs.push(i) }
+    xs.retain(|x| x % 3 != 0)
+    print(xs)
+    xs.resize(6, -1)
+    print(xs)
+    xs.resize(1, 0)
+    xs.reserve(100)
+    print(xs)
+}

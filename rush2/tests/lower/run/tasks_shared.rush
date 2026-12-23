@@ -1,0 +1,50 @@
+// Shared values whose contents were made by tasks that have ended since, and shared values that come out of tasks. Whatever a task leaves behind has to
+// lie in the region of the value or of the one who awaits it: the memory of the task is gone
+struct Row { name: String, parts: List<List<int>>, note: str? }
+struct Tree { v: int, kids: List<Tree> }
+enum Msg { Text(String), Many(List<str>), Stop }
+fn add(mut xs: List<Row>, k: int) { xs.push(Row(f"row {k}", [[k], [k, k * 2]], if k % 2 == 0 { Some(f"even {k}") } else { None })) }
+fn deeper(mut t: Tree, k: int) { t.kids.push(Tree(k, [Tree(k * 10, [])])); t.v += k }
+fn total(t: Tree) -> int { mut s = t.v; for k in t.kids { s += total(k) }; s }
+fn waste() -> int { mut xs = List<List<int>>(); for i in 0..60 { xs.push([i, i, i, i, i, i, i, i]) }; USED.fetch_add(xs.len()); xs.len() }
+fn use_memory() { USED.fetch_add(waste()) }
+static USED = Atomic(0)
+static LOG: Mutex<List<String>> = Mutex([])
+fn main() {
+    let rows = Mutex(List<Row>())
+    let tree = Mutex(Tree(1, []))
+    let text = Mutex(String())
+    for k in 0..6 {
+        let t = spawn {
+            rows.lock(|mut v| add(mut v, k))
+            tree.lock(|mut t| { deeper(mut t, k); if t.kids.len() > 2 { t.kids[0].kids.push(Tree(100, [])) } })
+            text.lock(|mut s| { s += f"<{k}>"; s.push('.') })
+            LOG.lock(|mut v| v.push(f"task {k}"))
+            rows.lock(|mut v| { v[0].name = f"first {k}"; v[0].parts[0].push(k); let r = mut v[0]; r.parts.push([k]) })
+        }
+        t.join()
+        use_memory()
+    }
+    print(rows.lock(|v| f"{v[0].name} {v[0].parts} {v[5].name} {v[5].parts} {v[4].note} {v.len()}"))
+    print(tree.lock(|t| total(t))); print(text.lock(|s| s)); print(LOG.lock(|v| f"{v}"))
+    // Messages of a task that has ended before they are read
+    let c = Channel<Msg>(50)
+    let sender = spawn { for i in 0..4 { c.send(Text(f"m{i}")); c.send(Many([f"a{i}", "b"])) }; c.send(Stop); c.close(); c.len() }
+    print(sender.join()); use_memory()
+    for m in c { match m { Text(s) => print(s), Many(l) => print(f"{l}"), Stop => print("stop") } }
+    // Made inside of a task, used outside, also by another one
+    let made = spawn { let m: Mutex<List<str>> = Mutex([f"x", f"y"]); m.lock(|mut v| v.push(f"z{waste()}")); (m, Atomic(5), Some(Channel<String>(3))) }
+    let (m, n, ch) = made.join()
+    use_memory()
+    m.lock(|mut v| v.push("more")); n.fetch_add(1)
+    print(f"{m.lock(|v| v)} {n.load()}")
+    if let Some(q) = ch { spawn { q.send(f"late {waste()}"); q.close() }; print(q.recv() ?? "nothing") }
+    scope { spawn m.lock(|mut v| { v.reverse(); v.push(f"in scope") }) }
+    use_memory()
+    print(m.lock(|v| f"{v}"))
+    let o = Once(|| [f"once", f"{waste()}"])
+    let first = spawn o.get().len()
+    print(first.join()); use_memory(); print(o.get())
+    rows.reset([]); let again = spawn rows.lock(|mut v| add(mut v, 9)); again.join(); use_memory()
+    print(rows.lock(|v| v[0].name))
+}

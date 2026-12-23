@@ -1,0 +1,23 @@
+// Operators on whole tensors, runs as tensors, tensors as runs
+fn hidden(x: int) -> int { if x > 0 { x } else { hidden(x + 1) } }
+fn bits(t: Tensor<f64, [_]>) -> u64 { mut h: u64 = 7; for x in t.flatten() { h = h *% 1000003 ^ u64.from_bits(x) }; h }
+fn second(x: Tensor<f64, [_]>) -> f64 { x[1] }
+fn main() {
+    let n = hidden(-5) + 20
+    let a[i in 0..n] = f64(i) / 3.0
+    let b[i in 0..n] = 1.0 / f64(i + 7)
+    let c = a * b + a - b * 0.1
+    let d[i] = a[i] * b[i] + a[i] - b[i] * 0.1
+    print(bits(c) == bits(d))
+    let e = 2.0 - a * a
+    let g[i] = 2.0 - a[i] * a[i]
+    print(bits(e) == bits(g))
+    print(bits(a * b * a) != bits(a + b))
+    print(second([1.5, 2.5, 3.5]))
+    let x: Tensor<f64, [2]> = [4.0, 8.0]
+    print(x.shape[0]); print(x[1])
+    let k[i in 0..3, j in 0..2] = i * 10 + j
+    let m = k * 2 - k / 3 % 4
+    print(m[2, 1]); print(m.shape[0]); print(m.shape[1])
+    print((k + k)[1, 1])
+}

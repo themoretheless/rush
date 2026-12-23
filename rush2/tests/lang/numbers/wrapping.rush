@@ -1,0 +1,26 @@
+//! spec: 2.1 rule 3: +% -% *% wrap in the type of the operands
+//! expect:
+//! | 4 16 196
+//! | -128 127 1
+//! | -2147483648
+//! | 18446744073709551615
+//! | -9223372036854775808
+//! | 9223372036854775807
+//! | -2
+fn main() {
+    let a: u8 = 250
+    let b: u8 = 10
+    print(f"{a +% b} {b -% a} {a *% b}")
+    let c: i8 = 127
+    let d: i8 = 1
+    let m: i8 = -2
+    print(f"{c +% d} {m -% c} {c *% c}")
+    let e: i32 = 65536
+    let f: i32 = 32768
+    print(e *% f)
+    let g: u64 = 0
+    print(g -% 1)
+    print(int.MAX +% 1)
+    print(int.MIN -% 1)
+    print(int.MAX *% 2)
+}

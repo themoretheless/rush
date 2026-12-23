@@ -1,0 +1,17 @@
+//! spec: 5.3 a started task owns what it gets along, also another task
+//! expect:
+//! | 41
+//! | 25
+//! | 100
+fn chain(n: int) -> int { let a = spawn n * 2; let b = spawn a.join() + 1; b.join() }
+struct Job { t: Task<int>, name: str }
+fn main() {
+    print(chain(20))
+    let j = Job(spawn 5 * 5, "five")
+    let k = spawn j.t.join()
+    print(k.join())
+    mut ts = List<Task<int>>()
+    for i in 0..5 { ts.push(spawn i * 10) }
+    let all = spawn { mut s = 0; for t in ts { s += t.join() }; s }
+    print(all.join())
+}

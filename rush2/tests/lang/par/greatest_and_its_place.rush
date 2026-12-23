@@ -1,0 +1,15 @@
+//! spec: 5.2, 6.1 the first of equal greatest elements, whatever round is ready first
+//! expect:
+//! | 100 30
+fn main() {
+    mut best = -1
+    mut at = -1
+    par for i in 0..200 {
+        let x = i * 37 % 101
+        if x > best {
+            best = x
+            at = i
+        }
+    }
+    print(f"{best} {at}")
+}

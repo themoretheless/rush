@@ -1,0 +1,106 @@
+; Distance of texts, a row of the table in a slot
+; kernel @levenshtein$gpu 30 1 1
+; buf a u8 360 rand 120 97 100
+; env 0 ptr a 0
+; env 8 i64 360
+; buf b u8 12 rand 121 97 100
+; env 16 ptr b 0
+; env 24 i64 12
+; buf o i32 30 zero
+; env 32 ptr o 0
+; env 40 i64 30
+func @levenshtein$gpu(i64, i64, i64, i64) -> () {
+b0:
+  %0 = param.i64 0
+  %1 = param.i64 1
+  %2 = param.i64 2
+  %3 = param.i64 3
+  %4 = slot.i64 52 align 4
+  %5 = const.i64 0
+  %6 = const.i64 13
+  jmp b1
+b1:
+  %7 = phi.i64 [b0 %5] [b3 %12]
+  %8 = icmp.lt.i64 %7, %6
+  br %8, b2, b4
+b2:
+  %9 = trunc.i32 %7
+  store.i32 %9, %4[%7*4+0]
+  jmp b3
+b3:
+  %10 = phi.i64 [b2 %7]
+  %11 = const.i64 1
+  %12 = add.i64 %10, %11
+  jmp b1
+b4:
+  %13 = phi.i64 [b1 %7]
+  %14 = const.i64 0
+  %15 = const.i64 12
+  jmp b5
+b5:
+  %16 = phi.i64 [b4 %14] [b7 %55]
+  %17 = icmp.lt.i64 %16, %15
+  br %17, b6, b8
+b6:
+  %18 = load.i32.i32 %4[0]
+  %19 = const.i64 1
+  %20 = add.i64 %16, %19
+  %21 = trunc.i32 %20
+  store.i32 %21, %4[0]
+  %22 = const.i64 0
+  %23 = const.i64 12
+  jmp b9
+b7:
+  %53 = phi.i64 [b12 %50]
+  %54 = const.i64 1
+  %55 = add.i64 %53, %54
+  jmp b5
+b8:
+  %56 = phi.i64 [b5 %16]
+  %57 = load.i32.i32 %4[48]
+  %58 = load.i64 %3[40]
+  chkidx %0, %58, site 3
+  %59 = load.i64 %3[32]
+  store.i32 %57, %59[%0*4]
+  ret
+b9:
+  %24 = phi.i64 [b6 %16] [b11 %45]
+  %25 = phi.i32 [b6 %18] [b11 %46]
+  %26 = phi.i64 [b6 %22] [b11 %49]
+  %27 = icmp.lt.i64 %26, %23
+  br %27, b10, b12
+b10:
+  %28 = load.i32.i32 %4[%26*4+4]
+  %29 = load.i32.i32 %4[%26*4+0]
+  %30 = const.i64 12
+  %31 = mul.i64 %0, %30
+  %32 = add.i64 %31, %16
+  %33 = load.i64 %3[8]
+  chkidx %32, %33, site 1
+  %34 = load.i64 %3[0]
+  %35 = load.u8 %34[%32*1]
+  %36 = load.i64 %3[24]
+  chkidx %26, %36, site 2
+  %37 = load.i64 %3[16]
+  %38 = load.u8 %37[%26*1]
+  %39 = icmp.ne.i64 %35, %38
+  %40 = add.i32 %25, %39
+  %41 = smin.i32 %28, %29
+  %42 = const.i32 1
+  %43 = add.i32 %41, %42
+  %44 = smin.i32 %40, %43
+  store.i32 %44, %4[%26*4+4]
+  jmp b11
+b11:
+  %45 = phi.i64 [b10 %24]
+  %46 = phi.i32 [b10 %28]
+  %47 = phi.i64 [b10 %26]
+  %48 = const.i64 1
+  %49 = add.i64 %47, %48
+  jmp b9
+b12:
+  %50 = phi.i64 [b9 %24]
+  %51 = phi.i32 [b9 %25]
+  %52 = phi.i64 [b9 %26]
+  jmp b7
+}

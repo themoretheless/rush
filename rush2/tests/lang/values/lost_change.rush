@@ -1,0 +1,9 @@
+//! spec: 3.4 rule C: a mut copy of an element that is changed and never read afterwards is an error E0403
+//! error: E0403 at 7:5
+struct P { x: int, y: int }
+fn main() {
+    mut ps = [P(1, 2), P(3, 4)]
+    mut p = ps[0]
+    p.x = 10
+    print(ps)
+}

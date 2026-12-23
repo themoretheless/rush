@@ -1,0 +1,111 @@
+enum Tok { Num(f64), Name(str), Op(char), Open, Close, End }
+struct Token { tok: Tok, pos: int }
+enum CalcError { BadChar(pos: int, ch: char), Unexpected(pos: int), UnknownVar(pos: int, name: str), DivZero(pos: int) }
+
+fn lex(src: str) -> List<Token> ! CalcError {
+    let cs: [char] = src.chars().collect()
+    mut out = List<Token>()
+    mut i = 0
+    while i < cs.len() {
+        let c = cs[i]
+        let pos = i
+        if c == ' ' {
+            i += 1
+        } else if c.is_digit() || c.is_alphabetic() {
+            mut text = ""
+            while i < cs.len() && (cs[i].is_alphanumeric() || cs[i] == '.') {
+                text += cs[i]
+                i += 1
+            }
+            if c.is_digit() {
+                let v = f64.parse(text) ?? return Err(CalcError.BadChar(pos: pos, ch: c))
+                out.push(Token(tok: Tok.Num(v), pos: pos))
+            } else {
+                out.push(Token(tok: Tok.Name(text), pos: pos))
+            }
+        } else {
+            let tok = match c {
+                '(' => Tok.Open,
+                ')' => Tok.Close,
+                '+' | '-' | '*' | '/' => Tok.Op(c),
+                _ => return Err(CalcError.BadChar(pos: pos, ch: c)),
+            }
+            out.push(Token(tok: tok, pos: pos))
+            i += 1
+        }
+    }
+    out.push(Token(tok: Tok.End, pos: cs.len()))
+    out
+}
+
+struct Parser { toks: List<Token>, env: Map<str, f64>, at: int = 0 }
+
+impl Parser {
+    fn expr(mut self) -> f64 ! CalcError {
+        mut v = self.term()?
+        loop {
+            match self.toks[self.at].tok {
+                Tok.Op('+') => { self.at += 1; v = v + self.term()? }
+                Tok.Op('-') => { self.at += 1; v = v - self.term()? }
+                _ => break,
+            }
+        }
+        v
+    }
+
+    fn term(mut self) -> f64 ! CalcError {
+        mut v = self.factor()?
+        loop {
+            match self.toks[self.at].tok {
+                Tok.Op('*') => { self.at += 1; v = v * self.factor()? }
+                Tok.Op('/') => {
+                    let pos = self.toks[self.at].pos
+                    self.at += 1
+                    let d = self.factor()?
+                    if d == 0.0 { return Err(CalcError.DivZero(pos: pos)) }
+                    v = v / d
+                }
+                _ => break,
+            }
+        }
+        v
+    }
+
+    fn factor(mut self) -> f64 ! CalcError {
+        let t = self.toks[self.at]
+        self.at += 1
+        match t.tok {
+            Tok.Num(v) => v,
+            Tok.Name(n) => match self.env.get(n) {
+                Some(v) => v,
+                None => return Err(CalcError.UnknownVar(pos: t.pos, name: n)),
+            },
+            Tok.Op('-') => -self.factor()?,
+            Tok.Open => {
+                let v = self.expr()?
+                if self.toks[self.at].tok != Tok.Close { return Err(CalcError.Unexpected(pos: self.toks[self.at].pos)) }
+                self.at += 1
+                v
+            }
+            _ => return Err(CalcError.Unexpected(pos: t.pos)),
+        }
+    }
+}
+
+fn eval(src: str, env: Map<str, f64>) -> f64 ! CalcError {
+    mut p = Parser(toks: lex(src)?, env: env)
+    let v = p.expr()?
+    if p.toks[p.at].tok != Tok.End { return Err(CalcError.Unexpected(pos: p.toks[p.at].pos)) }
+    v
+}
+
+fn main() {
+    mut env = Map<str, f64>()
+    env.entry("x", 0.0) = 2.5
+    for src in ["1 + 2 * 3", "-(x + 1) * 4", "10 / (x - 2.5)", "2 * y", "3 + $"] {
+        match eval(src, env) {
+            Ok(v) => print(f"{src} = {v}"),
+            Err(e) => print(f"{src}: {e}"),
+        }
+    }
+}

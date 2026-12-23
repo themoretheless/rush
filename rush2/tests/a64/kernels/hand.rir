@@ -1,0 +1,94 @@
+; Kernels that the translation from C cannot make: products of 128 bits. Written by hand, as an optimiser would leave them
+
+; r[i] = low half of a[i] * b + carry, carry = high half
+func @k_mul128(i64, i64, i64, i64) -> () export {
+b0:
+  %0 = param.i64 0
+  %1 = param.i64 1
+  %2 = param.i64 2
+  %3 = param.i64 3
+  %4 = icmp.gt.i64 %2, 0
+  br %4, b1, b2
+b1:
+  %10 = phi.i64 [b0 0] [b1 %20]
+  %11 = phi.i64 [b0 0] [b1 %18]
+  %12 = load.i64 %1[%10*8]
+  %13 = mul.i64 %12, %3
+  %14 = umulh.i64 %12, %3
+  %15 = add.i64 %13, %11
+  %16 = icmp.ult.i64 %15, %13
+  %17 = zext.i64 %16
+  %18 = add.i64 %14, %17
+  store.i64 %15, %0[%10*8]
+  %20 = add.i64 %10, 1
+  %21 = icmp.lt.i64 %20, %2
+  br %21, b1, b2
+b2:
+  %30 = phi.i64 [b0 0] [b1 %18]
+  store.i64 %30, %0[%2*8]
+  ret
+}
+
+; Sixteen bytes at a time through one product, then the rest
+func @k_hash8(i64, i64) -> (i64) export {
+b0:
+  %0 = param.i64 0
+  %1 = param.i64 1
+  %2 = xor.i64 %1, 2611923443488327891
+  %3 = icmp.ge.i64 %1, 16
+  br %3, b1, b2
+b1:
+  %10 = phi.i64 [b0 %0] [b1 %20]
+  %11 = phi.i64 [b0 %1] [b1 %21]
+  %12 = phi.i64 [b0 %2] [b1 %19]
+  %13 = load.i64 %10[0]
+  %14 = load.i64 %10[8]
+  %15 = xor.i64 %13, 1376283091369227076
+  %16 = xor.i64 %14, %12
+  %17 = mul.i64 %15, %16
+  %18 = umulh.i64 %15, %16
+  %19 = xor.i64 %17, %18
+  %20 = add.i64 %10, 16
+  %21 = add.i64 %11, -16
+  %22 = icmp.ugt.i64 %11, 31
+  br %22, b1, b2
+b2:
+  %30 = phi.i64 [b0 %0] [b1 %20]
+  %31 = phi.i64 [b0 %1] [b1 %21]
+  %32 = phi.i64 [b0 %2] [b1 %19]
+  %33 = icmp.ge.i64 %31, 8
+  br %33, b3, b4
+b3:
+  %40 = load.i64 %30[0]
+  %41 = load.i64 %30[%31*1-8]
+  jmp b8
+b4:
+  %50 = icmp.ge.i64 %31, 4
+  br %50, b5, b6
+b5:
+  %51 = load.u32 %30[0]
+  %52 = load.u32 %30[%31*1-4]
+  jmp b8
+b6:
+  %60 = icmp.gt.i64 %31, 0
+  br %60, b7, b8
+b7:
+  %61 = load.u8 %30[0]
+  %62 = shr.i64 %31, 1
+  %63 = load.u8 %30[%62*1]
+  %64 = load.u8 %30[%31*1-1]
+  %65 = shl.i64 %63, 8
+  %66 = or.i64 %65, %61
+  %67 = shl.i64 %64, 16
+  %68 = or.i64 %66, %67
+  jmp b8
+b8:
+  %70 = phi.i64 [b3 %40] [b5 %51] [b6 0] [b7 %68]
+  %71 = phi.i64 [b3 %41] [b5 %52] [b6 0] [b7 0]
+  %72 = xor.i64 %70, -6626703657320631856
+  %73 = xor.i64 %71, %32
+  %74 = mul.i64 %72, %73
+  %75 = umulh.i64 %72, %73
+  %76 = xor.i64 %74, %75
+  ret %76
+}

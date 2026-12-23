@@ -1,0 +1,13 @@
+//! spec: 4.3 open: a clause with a loop inside that is not proved is tested by rush test
+//! mode: test
+//! failed: negative
+fn total(xs: [int]) -> int
+    requires forall i in 0..xs.len(): xs[i] >= 0
+{
+    xs.sum()
+}
+test "positive" { assert total([1, 2]) == 3 }
+test "negative" {
+    let n = int.parse("-5") ?? 0
+    assert total([1, n, 2]) == -2
+}

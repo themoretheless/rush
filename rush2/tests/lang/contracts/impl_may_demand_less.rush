@@ -1,0 +1,24 @@
+//! spec: 4.3 an impl may demand less and promise more than the function of its trait
+//! expect:
+//! | 2
+//! | 14
+trait Source {
+    fn take(mut self, k: int) -> int
+        requires k > 5
+        ensures result >= 0
+}
+struct Numbers { at: int }
+impl Source for Numbers {
+    fn take(mut self, k: int) -> int
+        requires k > 0
+        ensures result >= 1
+    {
+        self.at += 1
+        self.at * k
+    }
+}
+fn main() {
+    mut n = Numbers(0)
+    print(n.take(2))
+    print(n.take(7))
+}

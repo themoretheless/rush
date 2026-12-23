@@ -1,0 +1,65 @@
+//! Numbers: the greatest common divisor, powers, the integer square root, closed forms
+
+fn gcd(a: int, b: int) -> int
+    requires a >= 0 && b >= 0
+    ensures result >= 0
+{
+    mut x = a
+    mut y = b
+    while y != 0 {
+        let r = x % y
+        x = y
+        y = r
+    }
+    x
+}
+
+fn power(base: int, n: int, m: int) -> int
+    requires 0 < m <= 1_000_000_007
+    requires n >= 0
+    ensures 0 <= result < m
+{
+    mut b = base.mod_floor(m)
+    mut e = n
+    mut r = 1 % m
+    while e > 0
+        invariant 0 <= r < m && 0 <= b < m && e >= 0
+    {
+        if e & 1 == 1 { r = r * b % m }
+        b = b * b % m
+        e = e >> 1
+    }
+    r
+}
+
+prove fn isqrt(n: int) -> int
+    requires 0 <= n <= 1_000_000_000_000
+    ensures result >= 0 && result * result <= n && n < (result + 1) * (result + 1)
+{
+    mut lo = 0
+    mut hi = 1_000_001
+    while lo + 1 < hi
+        invariant 0 <= lo && lo < hi && hi <= 1_000_001
+        invariant lo * lo <= n && n < hi * hi
+    {
+        let mid = (lo + hi) / 2
+        if mid * mid <= n { lo = mid } else { hi = mid }
+    }
+    lo
+}
+
+prove fn sum_to(n: int) -> int
+    requires 0 <= n <= 1_000_000
+    ensures result == n * (n + 1) / 2
+{
+    mut s = 0
+    for i in 0..n + 1 invariant s == i * (i - 1) / 2 { s += i }
+    s
+}
+
+fn digits(x: u64) -> int {
+    mut v = x
+    mut n = 1
+    while v >= 10 { v = v / 10 ; n += 1 }    //~ kept overflow
+    n
+}

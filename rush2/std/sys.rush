@@ -1,0 +1,755 @@
+//! What the modules of the system layer share: the calls of the runtime as safe functions, and the error they all give.
+//! This is the only file of the layer that works with addresses. Contract: docs/system.md
+//!
+//! A result below zero is minus the number of an error, `fault` makes an `Error` of it.
+
+// ---- memory that the system fills -------------------------------------------------------------------------------------
+
+/// Bytes that somebody else owns
+@layout(c)
+struct SysPiece { at: Ptr<u8>, n: int }
+
+fn no_piece() -> SysPiece { SysPiece(Ptr.empty<u8>(), 0) }
+
+@trusted("the routine that made the piece says how long it is and that it stays")
+fn piece(p: SysPiece) -> [u8] { mem.run(p.at, p.n) }
+
+/// Room for `most` bytes behind the elements of a list
+@trusted("memory behind the elements of a list belongs to the list")
+fn spare(mut out: List<u8>, most: int) -> Ptr<u8> { mem.room(mut out, most) }
+
+/// What a call has put there belongs to the list now; n below zero changes nothing
+@trusted("the call says how much it wrote")
+fn filled(mut out: List<u8>, n: int) -> int {
+    if n > 0 { mem.grew(mut out, n) }
+    n
+}
+
+/// Text from the system goes to the end of `out`. Names on some volumes are not UTF-8: EILSEQ
+fn text_filled(mut out: String, area: [u8], n: int) -> int {
+    if n < 0 { return n }
+    match str.from_utf8(area[..n]) {
+        Ok(s) => { out += s; n }
+        Err(_) => -92
+    }
+}
+
+// ---- errors ------------------------------------------------------------------------------------------------------------
+
+/// An error of the system layer: ```cannot DOING `NAME`: WHY; HELP```. An empty `why` is the usual reason of the kind.
+///
+/// ```
+/// assert f"{sys.refuse(NotFound, "read", "a.txt")}" == "cannot read `a.txt`: it does not exist"
+/// ```
+@cold fn refuse(kind: ErrorKind, doing: str, name: str = "", why: str = "", help: str = "", code: int = 0) -> Error {
+    mut w = f"cannot {doing}"
+    if !name.is_empty() {
+        w += " `"
+        put_visible(mut w, name, 300)
+        w += "`"
+    }
+    w += ": "
+    if why.is_empty() { put_reason(mut w, kind, code) } else { w += why }
+    if !help.is_empty() { w += f"; {help}" }
+    Error(w, kind)
+}
+
+@cold fn kind_of(code: int) -> ErrorKind {
+    match code {
+        1 | 13 | 30 | 107 | 1008 => Denied
+        2 | 49 | 1001 => NotFound
+        17 | 48 => Exists
+        6 | 21 | 62 | 1007 => NotAFile
+        20 => NotAFolder
+        66 => NotEmpty
+        22 | 63 | 92 => BadName
+        27 | 7 => TooBig
+        28 | 69 => NoSpace
+        32 | 54 | 57 | 1009 => Closed
+        61 => Refused
+        50 | 51 | 64 | 65 | 1002 => Unreachable
+        60 => Timeout
+        89 => Cancelled
+        1005 => NotTrusted
+        8 | 18 | 45 | 86 => Unsupported
+        _ => Other
+    }
+}
+
+@cold fn put_reason(mut w: String, kind: ErrorKind, code: int) {
+    let text = match code {
+        1 | 13 => "the system does not allow it to this user"
+        6 => "it is a pipe that nobody reads, or a device that is not there"
+        7 => "the arguments are too long"
+        8 => "the system cannot execute such a file; a script needs a first line like #!/bin/sh"
+        18 => "the two places are on different disks"
+        22 => "the system does not accept this value"
+        23 | 24 => "too many files are open"
+        27 => "it would be larger than the system allows"
+        30 => "this disk can only be read"
+        45 => "this disk or system cannot do it"
+        48 => "another program uses this port already"
+        49 => "this machine does not have the address"
+        62 => "it is a link, or links lead in a circle"
+        63 => "a name is longer than 255 bytes, or the path than 1023"
+        86 => "it is made for another kind of processor"
+        92 => "the name is not valid UTF-8"
+        107 => "`..` or a link leads out of the folder"
+        1001 => "there is no machine with this name"
+        1002 => "names of machines cannot be looked up now"
+        1008 => "the file has a second name (hard link), writing would change it there as well"
+        1009 => "the program that opens things for this one does not answer"
+        _ => match kind {
+            Denied => "there is no right for it"
+            NotFound => "it does not exist"
+            Exists => "it exists already"
+            NotAFile => "it is a folder, a pipe or a device, not a file"
+            NotAFolder => "a part of the path is a file, not a folder"
+            NotEmpty => "the folder is not empty"
+            BadName => "this is not a valid name"
+            Format => "the content is damaged"
+            TooBig => "it is larger than the limit"
+            NoSpace => "the disk is full"
+            Closed => "the other side has closed the connection"
+            Refused => "nobody listens there"
+            Unreachable => "there is no way to this machine now"
+            Timeout => "it took longer than the time limit"
+            Cancelled => "the task was asked to end"
+            NotTrusted => "the certificate of the other side is not accepted"
+            Unsupported => "this system cannot do it"
+            _ => ""
+        }
+    }
+    if text.is_empty() { put_system_text(mut w, code) } else { w += text }
+}
+
+/// The error for a result below zero
+@cold fn fault(code: int, doing: str, name: str = "", help: str = "") -> Error { refuse(kind_of(-code), doing, name, help: help, code: -code) }
+
+/// The result of a call that gives nothing but success
+fn done(code: int, doing: str, name: str = "") ! Error {
+    if code < 0 { return Err(fault(code, doing, name)) }
+}
+
+/// Appends text so that a person sees what is there: control characters and signs that change the direction or cannot be
+/// seen are written as `\u{…}`. At most `most` bytes of it.
+@cold fn put_visible(mut w: String, s: str, most: int) {
+    mut n = 0
+    for c in s.chars() {
+        n += c.len_utf8()
+        if n > most { w += "…"; return }
+        if is_hidden(c) { w += f"\\u{{{int(c):x}}}" } else { w += c }
+    }
+}
+
+/// Signs without a form of their own, or that turn the text around them
+fn is_hidden(c: char) -> bool {
+    let u = int(c)
+    u < 32 || 127 <= u <= 159 || u == 0xad || u == 0x61c || 0x200b <= u <= 0x200f || 0x2028 <= u <= 0x202e || 0x2060 <= u <= 0x206f || u == 0xfeff || 0xfff9 <= u <= 0xfffb || 0xe0000 <= u <= 0xe007f
+}
+
+@trusted("docs/system.md") @writes(out) extern fn rt_error_text(code: int, out: Ptr<u8>, room: int) -> int uses none
+
+@cold fn put_system_text(mut w: String, code: int) {
+    mut area: [u8; 256] = [0; 256]
+    let n = rt_error_text(code, Ptr.of(mut area[0]), 256)
+    if text_filled(mut w, area, n) <= 0 { w += f"error {code} of the system" }
+}
+
+// ---- descriptors ----------------------------------------------------------------------------------------------------------
+
+/// A descriptor of the system: closed when its owner goes away
+@resource("rt_fd_close") struct SysFd { n: int }
+
+/// A descriptor with a buffer for writing: what waits in it is written when it is closed
+@resource("rt_stream_close") struct SysStream { handle: int }
+
+const READ = 1
+const WRITE = 2
+const APPEND = 4
+const CREATE = 8
+const NEW = 16
+const CUT = 32
+const FOLDER = 64
+const LAST_LINK = 128                    // a link at the end is an error, not followed
+const ANY = 512                          // also pipes, devices, sockets, files with several names
+
+const FOREVER = int.MAX
+
+@trusted("docs/system.md") @writes(to) extern fn rt_fd_read(fd: int, to: Ptr<u8>, n: int) -> int uses none
+@trusted("docs/system.md") @reads(from) extern fn rt_fd_write(fd: int, from: Ptr<u8>, n: int) -> int uses none
+@trusted("docs/system.md") @writes(to) extern fn rt_fd_read_at(fd: int, to: Ptr<u8>, n: int, at: int) -> int uses none
+@trusted("docs/system.md") @reads(from) extern fn rt_fd_write_at(fd: int, from: Ptr<u8>, n: int, at: int) -> int uses none
+@trusted("docs/system.md") extern fn rt_fd_seek(fd: int, at: int, from: int) -> int uses none
+@trusted("docs/system.md") extern fn rt_fd_cut(fd: int, size: int) -> int uses none
+@trusted("docs/system.md") extern fn rt_fd_sync(fd: int, how: int) -> int uses none
+@trusted("docs/system.md") extern fn rt_fd_mode(fd: int, bits: int) -> int uses none
+@trusted("docs/system.md") @writes(out) extern fn rt_fd_info(fd: int, out: Ptr<RawInfo>) -> int uses none
+@trusted("docs/system.md") @writes(out) extern fn rt_fd_path(fd: int, out: Ptr<u8>, room: int) -> int uses none
+@trusted("docs/system.md") extern fn rt_fd_is_term(fd: int) -> int uses term
+@trusted("docs/system.md") extern fn rt_fd_limit(n: int) -> int uses none
+@trusted("docs/system.md") extern fn rt_fd_adopt(fd: int) -> int uses none
+@trusted("docs/system.md") @writes(out) extern fn rt_pipe(out: Ptr<RawEnds>) -> int uses none
+
+/// Appends what comes next, at most `most` bytes. 0 = the end
+fn fd_read(fd: int, mut out: List<u8>, most: int) -> int {
+    let n = rt_fd_read(fd, spare(mut out, most), most)
+    filled(mut out, n)
+}
+fn fd_read_at(fd: int, mut out: List<u8>, most: int, at: int) -> int {
+    let n = rt_fd_read_at(fd, spare(mut out, most), most, at)
+    filled(mut out, n)
+}
+/// Fills a run from the front. 0 = the end
+fn fd_fill(fd: int, mut into: [u8]) -> int { if into.is_empty() { 0 } else { rt_fd_read(fd, Ptr.of(mut into[0]), into.len()) } }
+fn fd_write(fd: int, data: [u8]) -> int { rt_fd_write(fd, mem.ptr(data), data.len()) }
+fn fd_write_at(fd: int, data: [u8], at: int) -> int { rt_fd_write_at(fd, mem.ptr(data), data.len(), at) }
+fn fd_seek(fd: int, at: int, from: int) -> int { rt_fd_seek(fd, at, from) }
+fn fd_cut(fd: int, size: int) -> int { rt_fd_cut(fd, size) }
+fn fd_sync(fd: int, how: int) -> int { rt_fd_sync(fd, how) }
+fn fd_mode(fd: int, bits: int) -> int { rt_fd_mode(fd, bits) }
+fn fd_is_term(fd: int) -> bool { rt_fd_is_term(fd) == 1 }
+fn fd_limit(n: int) -> int { rt_fd_limit(n) }
+fn fd_adopt(fd: int) -> int { rt_fd_adopt(fd) }
+
+/// What the system knows about a file: `INFO_*` of sys.inc
+@layout(c)
+struct RawInfo {
+    kind: int = 0, size: int = 0, modified: int = 0, accessed: int = 0, changed: int = 0, created: int = 0, id: int = 0
+    device: int = 0, links: int = 0, mode: int = 0, user: int = 0, group: int = 0, allocated: int = 0
+}
+
+fn fd_info(fd: int, mut out: RawInfo) -> int { rt_fd_info(fd, Ptr.of(mut out)) }
+
+fn fd_path(fd: int, mut out: String) -> int {
+    mut area: [u8; 1024] = [0; 1024]
+    let n = rt_fd_path(fd, Ptr.of(mut area[0]), 1024)
+    text_filled(mut out, area, n)
+}
+
+@layout(c)
+struct RawEnds { from: int = 0, to: int = 0 }
+
+/// The end to read from and the end to write to
+fn pipe(mut ends: (int, int)) -> int {
+    mut two = RawEnds()
+    let r = rt_pipe(Ptr.of(mut two))
+    ends = (two.from, two.to)
+    r
+}
+
+@trusted("docs/system.md") extern fn rt_stream_new(fd: int, room: int) -> int uses none
+@trusted("docs/system.md") @reads(from) extern fn rt_stream_put(stream: int, from: Ptr<u8>, n: int) -> int uses none
+@trusted("docs/system.md") extern fn rt_stream_flush(stream: int, told: int) -> int uses none
+@trusted("docs/system.md") extern fn rt_stream_fd(stream: int) -> int uses none
+
+fn stream_new(fd: int, room: int) -> int { rt_stream_new(fd, room) }
+fn stream_put(s: SysStream, data: [u8]) -> int { rt_stream_put(s.handle, mem.ptr(data), data.len()) }
+/// What waits goes to the system. The first error of the stream counts as told now: closing does not repeat it
+fn stream_flush(s: SysStream) -> int { rt_stream_flush(s.handle, 1) }
+/// The same without telling anybody
+fn stream_out(s: SysStream) { rt_stream_flush(s.handle, 0) }
+/// The descriptor, to read, to seek and to ask; the stream still owns it
+fn stream_fd(s: SysStream) -> int { rt_stream_fd(s.handle) }
+
+// ---- names and paths ---------------------------------------------------------------------------------------------------------
+
+@trusted("docs/system.md") @reads(name) extern fn rt_name_open(folder: int, name: Ptr<u8>, n: int, how: int, bits: int) -> int uses fs.read, fs.write
+@trusted("docs/system.md") @reads(name) @writes(out) extern fn rt_name_info(folder: int, name: Ptr<u8>, n: int, out: Ptr<RawInfo>) -> int uses fs.read
+@trusted("docs/system.md") @reads(name) extern fn rt_name_make(folder: int, name: Ptr<u8>, n: int, bits: int) -> int uses fs.write
+@trusted("docs/system.md") @reads(name) extern fn rt_name_remove(folder: int, name: Ptr<u8>, n: int, kind: int) -> int uses fs.write
+@trusted("docs/system.md") @reads(name, to) extern fn rt_name_rename(folder: int, name: Ptr<u8>, n: int, folder2: int, to: Ptr<u8>, n2: int, how: int) -> int uses fs.write
+@trusted("docs/system.md") @reads(name) extern fn rt_name_clone(fd: int, folder: int, name: Ptr<u8>, n: int) -> int uses fs.write
+@trusted("docs/system.md") @writes(out) extern fn rt_dir_read(fd: int, out: Ptr<u8>, room: int) -> int uses none
+@trusted("docs/system.md") @reads(path) extern fn rt_path_open(folder: int, path: Ptr<u8>, n: int, how: int) -> int uses fs.read, fs.write
+@trusted("docs/system.md") @reads(path) extern fn rt_any_open(path: Ptr<u8>, n: int, how: int, bits: int) -> int uses fs.read, fs.write
+@trusted("docs/system.md") @reads(path) @writes(out) extern fn rt_any_info(path: Ptr<u8>, n: int, out: Ptr<RawInfo>, follow: int) -> int uses fs.read
+@trusted("docs/system.md") @reads(path) @writes(out) extern fn rt_real_path(path: Ptr<u8>, n: int, out: Ptr<u8>, room: int) -> int uses fs.read
+@trusted("docs/system.md") @writes(out) extern fn rt_here(out: Ptr<u8>, room: int) -> int uses none
+@trusted("docs/system.md") extern fn rt_file_clone(fd: int) -> int uses none
+@trusted("docs/system.md") @writes(out) extern fn rt_file_map_into(region: Region, fd: int, n: int, out: Ptr<Ptr<u8>>) -> int uses none
+@trusted("docs/system.md") @writes(out) extern fn rt_private_dir(out: Ptr<u8>, room: int, make: int) -> int uses none
+
+fn name_open(folder: int, name: str, how: int, bits: int) -> int { rt_name_open(folder, mem.text_ptr(name), name.len(), how, bits) }
+fn name_info(folder: int, name: str, mut out: RawInfo) -> int { rt_name_info(folder, mem.text_ptr(name), name.len(), Ptr.of(mut out)) }
+fn name_make(folder: int, name: str, bits: int) -> int { rt_name_make(folder, mem.text_ptr(name), name.len(), bits) }
+fn name_remove(folder: int, name: str, kind: int) -> int { rt_name_remove(folder, mem.text_ptr(name), name.len(), kind) }
+fn name_rename(folder: int, name: str, folder2: int, to: str, how: int) -> int { rt_name_rename(folder, mem.text_ptr(name), name.len(), folder2, mem.text_ptr(to), to.len(), how) }
+fn name_clone(fd: int, folder: int, name: str) -> int { rt_name_clone(fd, folder, mem.text_ptr(name), name.len()) }
+fn path_open(folder: int, path: str, how: int) -> int { rt_path_open(folder, mem.text_ptr(path), path.len(), how) }
+fn any_open(path: str, how: int, bits: int) -> int { rt_any_open(mem.text_ptr(path), path.len(), how, bits) }
+fn any_info(path: str, mut out: RawInfo, follow: bool) -> int { rt_any_info(mem.text_ptr(path), path.len(), Ptr.of(mut out), if follow { 1 } else { 0 }) }
+fn file_clone(fd: int) -> int { rt_file_clone(fd) }
+
+/// Entries of a folder as `ENTRY_*` of sys.S, in the area of `size` bytes; their number, 0 = the end
+fn dir_read(fd: int, mut area: List<u8>, size: int) -> int {
+    area.clear()
+    let n = rt_dir_read(fd, spare(mut area, size), size)
+    filled(mut area, if n > 0 { size } else { 0 })
+    n
+}
+
+/// Eight bytes as a number, the lowest first
+fn word(d: [u8], at: int) -> int {
+    mut x = 0
+    for i in 0..8 { x |= int(d[at + i]) << i * 8 }
+    x
+}
+
+@cold fn real_path(path: str, mut out: String) -> int {
+    mut area: [u8; 1024] = [0; 1024]
+    let n = rt_real_path(mem.text_ptr(path), path.len(), Ptr.of(mut area[0]), 1024)
+    text_filled(mut out, area, n)
+}
+
+@cold fn here(mut out: String) -> int {
+    mut area: [u8; 1024] = [0; 1024]
+    let n = rt_here(Ptr.of(mut area[0]), 1024)
+    text_filled(mut out, area, n)
+}
+
+/// The folder for this process alone; make = false: only when there is one
+@cold fn private_dir(mut out: String, make: bool) -> int {
+    mut area: [u8; 1024] = [0; 1024]
+    let n = rt_private_dir(Ptr.of(mut area[0]), 1024, if make { 1 } else { 0 })
+    if n <= 0 { return n }
+    // the system names it through a link, rights are compared with real paths
+    real_path(str.from_utf8(area[..n]) ?? "", mut out)
+}
+
+/// The first n bytes of an open file as a run, and 0 or an error. The mapping lives as long as the run
+@trusted("rt_file_map_into enters the mapping in the region that holds the result")
+fn map_file(fd: int, n: int) -> ([u8], int) {
+    mut at = Ptr.empty<u8>()
+    mut out: [u8] = b""
+    let r = rt_file_map_into(mem.region_of(mut out).0, fd, n, Ptr.of(mut at))
+    if r == 0 { out = mem.run(at, n) }
+    (out, r)
+}
+
+// ---- the server and the rights ----------------------------------------------------------------------------------------------------
+
+@trusted("docs/system.md") @writes(out) extern fn rt_rights(out: Ptr<SysPiece>) -> int uses none
+@trusted("docs/system.md") extern fn rt_channel_is() -> int uses none
+@trusted("docs/system.md") @reads(question) @writes(answer) extern fn rt_ask(question: Ptr<u8>, n: int, kind: int, answer: Ptr<RawAnswer>) -> int uses fs.read, fs.write, net, listen, proc, env
+@trusted("docs/system.md") @writes(answer) extern fn rt_answer_wait(fd: int, deadline: int, answer: Ptr<RawAnswer>) -> int uses none
+@trusted("docs/system.md") extern fn rt_answer_drop(text: Ptr<u8>) -> int uses none
+
+@layout(c)
+struct RawAnswer { text: Ptr<u8> = Ptr.empty<u8>(), bytes: int = 0, kind: int = 0, a: int = -1, b: int = -1, c: int = -1, d: int = -1 }
+
+/// An answer of the server: its bytes and the descriptors that came with it, -1 = none
+struct DoorReply { text: List<u8>, fds: [int; 4] }
+
+/// What this process may open, as text: docs/system.md, section 3
+@cold fn rights_text() -> [u8] {
+    mut p = no_piece()
+    rt_rights(Ptr.of(mut p))
+    piece(p)                                  // the pages of the rights never change
+}
+
+@trusted("docs/system.md") @writes(out) extern fn rt_bound(record: int, i: int, out: Ptr<SysPiece>) -> int uses none
+
+/// The rights in the bounds that hold now, as their source writes them: one list for each function with `uses` around the code that runs
+@cold fn bounds() -> List<List<String>> {
+    mut out = List<List<String>>()
+    mut p = no_piece()
+    loop {
+        mut group = List<String>()
+        mut r = rt_bound(out.len(), 0, Ptr.of(mut p))
+        if r < 0 { return out }
+        while r == 1 {
+            group.push(str.from_utf8(piece(p)) ?? "")
+            r = rt_bound(out.len(), group.len(), Ptr.of(mut p))
+        }
+        out.push(group)
+    }
+}
+
+fn channel_is() -> bool { rt_channel_is() == 1 }
+
+fn answer_take(code: int, raw: RawAnswer, mut out: DoorReply) -> int {
+    if code < 0 { return code }
+    out.text.clear()
+    out.text.extend(piece(SysPiece(raw.text, raw.bytes)))
+    out.fds = [raw.a, raw.b, raw.c, raw.d]
+    rt_answer_drop(raw.text)
+}
+
+fn ask(question: [u8], mut out: DoorReply) -> int {
+    mut raw = RawAnswer()
+    answer_take(rt_ask(mem.ptr(question), question.len(), 'Q', Ptr.of(mut raw)), raw, mut out)
+}
+
+fn answer_wait(fd: int, deadline: int, mut out: DoorReply) -> int {
+    mut raw = RawAnswer()
+    answer_take(rt_answer_wait(fd, deadline, Ptr.of(mut raw)), raw, mut out)
+}
+
+// ---- time, random numbers, the machine ------------------------------------------------------------------------------------------------
+
+@trusted("docs/runtime.md") extern fn rt_now() -> int uses time
+@trusted("docs/runtime.md") extern fn rt_wall() -> int uses time
+@trusted("docs/system.md") extern fn rt_clock_cpu(which: int) -> int uses time
+@trusted("docs/runtime.md") @writes(to) extern fn rt_random(to: Ptr<u8>, n: int) uses entropy
+@trusted("docs/system.md") @reads(name) @writes(out) extern fn rt_zone_read(name: Ptr<u8>, n: int, out: Ptr<u8>, room: int) -> int uses time
+@trusted("docs/system.md") @writes(out) extern fn rt_zone_local(out: Ptr<u8>, room: int) -> int uses time
+@trusted("docs/runtime.md") extern fn rt_wait(address: Ptr<u32>, expected: u32, ns: int) -> int uses time
+
+fn now() -> int { rt_now() }
+/// The point of time ns nanoseconds from now, for calls with a deadline
+fn after(ns: int) -> int { rt_now() +| ns }
+fn wall() -> int { rt_wall() }
+fn clock_cpu(which: int) -> int { rt_clock_cpu(which) }
+fn random(mut to: List<u8>, n: int) { rt_random(spare(mut to, n), n); filled(mut to, n) }
+/// A name that nobody can know before
+fn random_name() -> String {
+    mut b = List<u8>()
+    random(mut b, 8)
+    f"{u64.from_le_bytes(b):016x}"
+}
+
+/// Sleeps; 2 = the task was asked to end
+fn sleep(ns: int) -> int {
+    mut word = u32(0)
+    let end = now() +| ns
+    loop {
+        let left = end - now()
+        if left <= 0 { return 0 }
+        if rt_wait(Ptr.of(mut word), 0, left) == 2 { return 2 }
+    }
+}
+
+@cold fn zone_read(name: str, mut out: List<u8>) -> int {
+    out.clear()
+    let n = rt_zone_read(mem.text_ptr(name), name.len(), spare(mut out, 65536), 65536)
+    filled(mut out, n)
+}
+
+@cold fn zone_local(mut out: String) -> int {
+    mut area: [u8; 1024] = [0; 1024]
+    let n = rt_zone_local(Ptr.of(mut area[0]), 1024)
+    text_filled(mut out, area, n)
+}
+
+// ---- variables, arguments, the terminal ---------------------------------------------------------------------------------------------------
+
+@trusted("docs/system.md") @reads(name) @writes(out) extern fn rt_env_text(name: Ptr<u8>, n: int, out: Ptr<SysPiece>) -> int uses env
+@trusted("docs/system.md") @writes(out) extern fn rt_env_at(i: int, out: Ptr<SysPiece>) -> int uses env
+@trusted("docs/runtime.md") extern fn rt_argc() -> int uses none
+@trusted("docs/runtime.md") extern fn rt_argv(i: int) -> Ptr<u8> uses none
+@trusted("docs/system.md") extern fn rt_term_size(fd: int) -> int uses term
+@trusted("docs/system.md") extern fn rt_term_raw(fd: int) -> int uses term
+@trusted("docs/runtime.md") @reads(from) extern fn rt_out(from: Ptr<u8>, n: int) uses term
+@trusted("docs/runtime.md") @reads(from) extern fn rt_err(from: Ptr<u8>, n: int) uses term
+@trusted("docs/runtime.md") extern fn rt_flush() -> int uses term
+@trusted("docs/runtime.md") @writes(to) extern fn rt_in(to: Ptr<u8>, n: int) -> int uses term
+
+/// Terminal in which keys come one by one, until it is closed
+@resource("rt_term_restore") struct RawTerm { handle: int }
+
+/// The bytes of a variable. The variables of a process never change: nothing in the library sets one
+fn env_bytes(name: str) -> [u8]? {
+    mut p = no_piece()
+    if rt_env_text(mem.text_ptr(name), name.len(), Ptr.of(mut p)) < 0 { None } else { Some(piece(p)) }
+}
+
+/// NAME=value at place i, None behind the last one
+fn env_at(i: int) -> [u8]? {
+    mut p = no_piece()
+    if rt_env_at(i, Ptr.of(mut p)) < 0 { None } else { Some(piece(p)) }
+}
+
+fn arg_count() -> int { rt_argc() }
+
+/// Bytes of an argument of the program
+@trusted("the arguments of a process never change; each ends with a zero byte")
+fn arg_bytes(i: int) -> [u8] {
+    let p = rt_argv(i)
+    mut n = 0
+    while p.load(n) != 0 { n += 1 }
+    piece(SysPiece(p, n))
+}
+
+fn term_size(fd: int) -> int { rt_term_size(fd) }
+fn term_raw(fd: int) -> int { rt_term_raw(fd) }
+fn out_bytes(data: [u8]) { rt_out(mem.ptr(data), data.len()) }
+fn err_bytes(data: [u8]) { rt_err(mem.ptr(data), data.len()) }
+fn out_flush() -> int { rt_flush() }
+/// Appends what comes next from standard input. 0 = its end
+fn in_read(mut to: List<u8>, most: int) -> int {
+    let n = rt_in(spare(mut to, most), most)
+    filled(mut to, n)
+}
+
+static NOTES = Atomic(0)
+
+/// A line on standard error about something that has no other way to a person; the first ten of a program
+@cold fn note(text: str) {
+    let n = NOTES.fetch_add(1)
+    if n < 10 { err_bytes(f"note: {text}\n".bytes()) } else if n == 10 { err_bytes(b"note: there are more notes like these\n") }
+}
+
+// ---- waiting --------------------------------------------------------------------------------------------------------------------------------
+
+const READY_READ = 1
+const READY_WRITE = 2
+const READY_END = 4
+const READY_ONCE = 8
+const READY_WAKE = 16
+const READY_SIGNAL = 32
+
+@trusted("docs/system.md") extern fn rt_fd_ready(fd: int, what: int, deadline: int) -> int uses none
+@trusted("docs/system.md") @writes(to) extern fn rt_io_read(fd: int, to: Ptr<u8>, n: int, deadline: int) -> int uses none
+@trusted("docs/system.md") @reads(from) extern fn rt_io_put(fd: int, from: Ptr<u8>, n: int) -> int uses none
+@trusted("docs/system.md") @reads(a, b) extern fn rt_io_write2(fd: int, a: Ptr<u8>, na: int, b: Ptr<u8>, nb: int, deadline: int) -> int uses none
+@trusted("docs/system.md") extern fn rt_queue_new() -> int uses none
+@trusted("docs/system.md") extern fn rt_queue_watch(queue: int, fd: int, what: int, token: int) -> int uses none
+@trusted("docs/system.md") extern fn rt_queue_forget(queue: int, fd: int, what: int) -> int uses none
+@trusted("docs/system.md") extern fn rt_queue_wake(queue: int) -> int uses none
+@trusted("docs/system.md") extern fn rt_queue_signal(queue: int, signal: int, token: int) -> int uses none
+@trusted("docs/system.md") @writes(out) extern fn rt_queue_wait(queue: int, out: Ptr<SysEvent>, most: int, deadline: int) -> int uses none
+
+/// Something a queue has seen: the number it was given, what happened (`READY_*`), how much, who
+@layout(c)
+struct SysEvent { token: int = 0, what: int = 0, count: int = 0, who: int = 0 }
+
+fn fd_ready(fd: int, what: int, deadline: int) -> int { rt_fd_ready(fd, what, deadline) }
+fn io_read(fd: int, mut out: List<u8>, most: int, deadline: int) -> int {
+    let n = rt_io_read(fd, spare(mut out, most), most, deadline)
+    filled(mut out, n)
+}
+/// Reads into memory that is there
+fn io_fill(fd: int, mut into: [u8], deadline: int) -> int { if into.is_empty() { 0 } else { rt_io_read(fd, Ptr.of(mut into[0]), into.len(), deadline) } }
+/// Writes what there is room for at this moment: bytes that went, -35 when there is none
+fn io_put(fd: int, data: [u8]) -> int { rt_io_put(fd, mem.ptr(data), data.len()) }
+fn io_write(fd: int, data: [u8], deadline: int) -> int { rt_io_write2(fd, mem.ptr(data), data.len(), mem.ptr(data), 0, deadline) }
+fn io_write2(fd: int, a: [u8], b: [u8], deadline: int) -> int { rt_io_write2(fd, mem.ptr(a), a.len(), mem.ptr(b), b.len(), deadline) }
+fn queue_new() -> int { rt_queue_new() }
+fn queue_watch(queue: int, fd: int, what: int, token: int) -> int { rt_queue_watch(queue, fd, what, token) }
+fn queue_forget(queue: int, fd: int, what: int) -> int { rt_queue_forget(queue, fd, what) }
+fn queue_wake(queue: int) -> int { rt_queue_wake(queue) }
+fn queue_signal(queue: int, signal: int, token: int) -> int { rt_queue_signal(queue, signal, token) }
+
+/// The next events, 1 to 64 of them
+fn queue_wait(queue: int, mut out: List<SysEvent>, deadline: int) -> int {
+    mut area: [SysEvent; 64] = [SysEvent(); 64]
+    let n = rt_queue_wait(queue, Ptr.of(mut area[0]), 64, deadline)
+    out.clear()
+    if n > 0 { out.extend(area[..n]) }
+    n
+}
+
+/// The end of a task that belongs to a value: closing it wakes the queue of the task and waits until the task has ended
+@resource("rt_bell_end") struct SysBell { at: int }
+@trusted("docs/system.md") extern fn rt_bell_new(queue: int) -> int uses none
+@trusted("docs/system.md") extern fn rt_bell_scope(bell: int) -> int uses none
+@trusted("docs/runtime.md") extern fn rt_scope_back(scope: int) -> int uses none
+fn scope_back(scope: int) { rt_scope_back(scope) }
+fn bell_new(queue: int) -> int { rt_bell_new(queue) }
+fn bell_scope(at: int) -> int { rt_bell_scope(at) }
+
+// ---- the network -------------------------------------------------------------------------------------------------------------------------------
+
+/// An address of the network: family 4 or 6, port, 4 or 16 bytes
+@layout(c)
+struct RawAddr { family: int = 0, port: int = 0, host: [u8; 16] = [u8(0); 16], scope: int = 0 }
+
+@trusted("docs/system.md") extern fn rt_net_socket(family: int, kind: int) -> int uses none
+@trusted("docs/system.md") @reads(addr) extern fn rt_net_connect(socket: int, addr: Ptr<RawAddr>, deadline: int) -> int uses net
+@trusted("docs/system.md") @reads(addr) extern fn rt_net_bind(socket: int, addr: Ptr<RawAddr>) -> int uses listen
+@trusted("docs/system.md") extern fn rt_net_listen(socket: int, waiting: int) -> int uses none
+@trusted("docs/system.md") @writes(addr) extern fn rt_net_accept(socket: int, addr: Ptr<RawAddr>, deadline: int) -> int uses none
+@trusted("docs/system.md") @reads(from, addr) extern fn rt_net_send_to(socket: int, from: Ptr<u8>, n: int, addr: Ptr<RawAddr>, deadline: int) -> int uses net
+@trusted("docs/system.md") @writes(to, addr) extern fn rt_net_read_from(socket: int, to: Ptr<u8>, n: int, addr: Ptr<RawAddr>, deadline: int) -> int uses none
+@trusted("docs/system.md") @writes(addr) extern fn rt_net_local(socket: int, addr: Ptr<RawAddr>) -> int uses none
+@trusted("docs/system.md") @writes(addr) extern fn rt_net_peer(socket: int, addr: Ptr<RawAddr>) -> int uses none
+@trusted("docs/system.md") extern fn rt_net_shut(socket: int, how: int) -> int uses none
+@trusted("docs/system.md") extern fn rt_net_option(socket: int, which: int, value: int) -> int uses none
+@trusted("docs/system.md") @reads(path) extern fn rt_net_unix(path: Ptr<u8>, n: int, waiting: int, deadline: int) -> int uses net, listen
+@trusted("docs/system.md") @reads(host) @writes(out) extern fn rt_net_lookup(host: Ptr<u8>, n: int, out: Ptr<RawAddr>, most: int, deadline: int) -> int uses net
+@trusted("docs/system.md") @reads(host, addrs) extern fn rt_tls_open(host: Ptr<u8>, n: int, port: int, addrs: Ptr<RawAddr>, count: int, deadline: int) -> int uses net
+
+fn net_socket(family: int, kind: int) -> int { rt_net_socket(family, kind) }
+fn net_connect(socket: int, addr: RawAddr, deadline: int) -> int { mut a = addr; rt_net_connect(socket, Ptr.of(mut a), deadline) }
+fn net_bind(socket: int, addr: RawAddr) -> int { mut a = addr; rt_net_bind(socket, Ptr.of(mut a)) }
+fn net_listen(socket: int, waiting: int) -> int { rt_net_listen(socket, waiting) }
+fn net_accept(socket: int, mut addr: RawAddr, deadline: int) -> int { rt_net_accept(socket, Ptr.of(mut addr), deadline) }
+fn net_send_to(socket: int, data: [u8], addr: RawAddr, deadline: int) -> int { mut a = addr; rt_net_send_to(socket, mem.ptr(data), data.len(), Ptr.of(mut a), deadline) }
+fn net_read_from(socket: int, mut out: List<u8>, most: int, mut addr: RawAddr, deadline: int) -> int {
+    let n = rt_net_read_from(socket, spare(mut out, most), most, Ptr.of(mut addr), deadline)
+    filled(mut out, n)
+}
+fn net_local(socket: int, mut addr: RawAddr) -> int { rt_net_local(socket, Ptr.of(mut addr)) }
+fn net_peer(socket: int, mut addr: RawAddr) -> int { rt_net_peer(socket, Ptr.of(mut addr)) }
+const NO_READING = 1                     // for net_shut; 3: both
+const NO_WRITING = 2
+fn net_shut(socket: int, how: int) -> int { rt_net_shut(socket, how) }
+fn net_option(socket: int, which: int, value: int) -> int { rt_net_option(socket, which, value) }
+fn net_unix(path: str, waiting: int, deadline: int) -> int { rt_net_unix(mem.text_ptr(path), path.len(), waiting, deadline) }
+
+/// Addresses of a machine, best first
+@cold fn net_lookup(host: str, mut out: List<RawAddr>, deadline: int) -> int {
+    mut area: [RawAddr; 32] = [RawAddr(); 32]
+    let n = rt_net_lookup(mem.text_ptr(host), host.len(), Ptr.of(mut area[0]), 32, deadline)
+    out.clear()
+    if n > 0 { out.extend(area[..n]) }
+    n
+}
+
+/// The open text of a protected connection to one of these addresses
+@cold fn tls_open(host: str, port: int, addrs: [RawAddr], deadline: int) -> int {
+    mut area: [RawAddr; 32] = [RawAddr(); 32]
+    let n = addrs.len().min(32)
+    for i in 0..n { area[i] = addrs[i] }
+    rt_tls_open(mem.text_ptr(host), host.len(), port, Ptr.of(mut area[0]), n, deadline)
+}
+
+// ---- heads of HTTP -------------------------------------------------------------------------------------------------------------------------------
+
+/// Where a header stands: beginning and end of the name, beginning and end of the value
+@layout(c)
+struct RawField { name: u32 = 0, name_end: u32 = 0, value: u32 = 0, value_end: u32 = 0 }
+
+const HEAD_MORE = -1                     // the end has not come yet
+const HEAD_LINE = -2                     // in a value: a control character, or a line end that is not CR LF
+const HEAD_NAME = -3                     // in a name: a sign it cannot have, a space, or no colon
+const HEAD_MANY = -4                     // more headers than there is room for
+
+@trusted("docs/system.md") @reads(text) @writes(out, place) extern fn rt_head_fields(text: Ptr<u8>, n: int, from: int, out: Ptr<RawField>, room: int, place: Ptr<int>) -> int uses none
+
+/// Finds the headers from `from` to the empty line. Gives how many there are, or HEAD_*. `place` is behind the empty line, or at what is wrong
+fn head_fields(data: [u8], from: int, mut out: [RawField], mut place: int) -> int {
+    rt_head_fields(mem.ptr(data), data.len(), from, Ptr.of(mut out[0]), out.len(), Ptr.of(mut place))
+}
+
+// ---- the SQLite of the system --------------------------------------------------------------------------------------------------------------------
+
+@resource("rt_sql_close") struct SqlFile { at: int }
+@resource("rt_sql_end") struct SqlStatement { at: int }
+
+@trusted("docs/system.md") extern fn rt_sql_load() -> int uses none
+@trusted("docs/system.md") extern fn rt_sql(function: int, a: int, b: int, c: int, d: int, e: int, f: int) -> int uses fs.read, fs.write
+@trusted("docs/system.md") @reads(path) @writes(out) extern fn rt_sql_open(path: Ptr<u8>, out: Ptr<int>, flags: int) -> int uses fs.read, fs.write
+@trusted("docs/system.md") @reads(text) @writes(out, next) extern fn rt_sql_prepare(db: int, text: Ptr<u8>, n: int, out: Ptr<int>, next: Ptr<Ptr<u8>>) -> int uses none
+@trusted("docs/system.md") @reads(from) extern fn rt_sql_bind(function: int, at: int, i: int, from: Ptr<u8>, n: int) -> int uses none
+@trusted("docs/system.md") @writes(out) extern fn rt_sql_text(function: int, a: int, b: int, out: Ptr<u8>, room: int) -> int uses none
+@trusted("docs/system.md") @writes(out) extern fn rt_sql_copy(function: int, a: int, b: int, out: Ptr<u8>, n: int) -> int uses none
+@trusted("docs/system.md") extern fn rt_scope_begin(scope: Ptr<u64>, deadline: int) uses none
+@trusted("docs/system.md") extern fn rt_scope_end(scope: Ptr<u64>) uses none
+@trusted("docs/system.md") extern fn rt_scope_inside(scope: int) -> int uses none
+
+fn sql_load() -> int { rt_sql_load() }
+fn sql(function: int, a: int, b: int = 0, c: int = 0, d: int = 0, e: int = 0, f: int = 0) -> int { rt_sql(function, a, b, c, d, e, f) }
+/// Opens a database; `out` is it, also after a failure
+@cold fn sql_open(path: str, flags: int, mut out: int) -> int { let name = path + "\0"; rt_sql_open(mem.text_ptr(name), Ptr.of(mut out), flags) }
+/// Prepares the command at `from`; `next` is where the following one begins. 0 in `out`: there was only a comment or nothing
+fn sql_prepare(db: int, text: str, from: int, mut out: int, mut next: int) -> int {
+    let start = mem.text_ptr(text)
+    mut behind = start
+    let r = rt_sql_prepare(db, start.add(from), text.len() - from, Ptr.of(mut out), Ptr.of(mut behind))
+    next = behind.minus(start)
+    r
+}
+fn sql_bind_bytes(function: int, at: int, i: int, data: [u8]) -> int { rt_sql_bind(function, at, i, mem.ptr(data), data.len()) }
+fn sql_text(function: int, a: int, b: int, mut out: String) {
+    mut area = [u8(0); 1024]
+    let n = rt_sql_text(function, a, b, Ptr.of(mut area[0]), 1024)
+    if n > 0 { out += str.from_utf8_lossy(area[..n.min(1024)]) }
+}
+fn sql_bytes(function: int, at: int, i: int, n: int) -> List<u8> {
+    mut out = List<u8>()
+    rt_sql_copy(function, at, i, spare(mut out, n), n)
+    filled(mut out, n)
+    out
+}
+@trusted("docs/system.md") extern fn rt_scope_number(scope: Ptr<u64>) -> int uses none
+fn scope_inside(scope: int) -> bool { rt_scope_inside(scope) == 1 }
+
+// ---- other programs ------------------------------------------------------------------------------------------------------------------------------
+
+/// A program that was started. When its owner goes away before it has ended it is killed, with all it started. `id` is what
+/// `proc_start` gave, or the number that the server gave with the bit OF_SERVER
+@resource("rt_proc_end") struct SysProcess { id: int }
+
+const OF_SERVER = 1 << 33
+
+@layout(c)
+struct SysStart {
+    program: str, args: Ptr<str>, arg_count: int, env: Ptr<str>, env_count: int
+    place: int, input: int, output: int, errors: int, how: int
+}
+
+@trusted("docs/system.md") @reads(name) @writes(out) extern fn rt_program_find(name: Ptr<u8>, n: int, out: Ptr<u8>, room: int) -> int uses none
+@trusted("docs/system.md") @reads(start) extern fn rt_proc_start(start: Ptr<SysStart>) -> int uses proc
+@trusted("docs/system.md") extern fn rt_proc_watch(id: int) -> int uses none
+@trusted("docs/system.md") extern fn rt_proc_wait(id: int, deadline: int) -> int uses none
+@trusted("docs/system.md") extern fn rt_proc_signal(id: int, signal: int) -> int uses none
+@trusted("docs/system.md") extern fn rt_proc_id() -> int uses none
+@trusted("docs/system.md") extern fn rt_proc_exit(status: int) -> never uses term
+
+const NOTHING = -1              // what a descriptor of the new program may be, besides one of ours
+const OURS = -2
+const JOINED = -3
+
+@cold fn program_find(name: str, mut out: String) -> int {
+    mut area: [u8; 1024] = [0; 1024]
+    let n = rt_program_find(mem.text_ptr(name), name.len(), Ptr.of(mut area[0]), 1024)
+    text_filled(mut out, area, n)
+}
+
+/// Starts the program at a path, as the leader of a group. env None = the variables of this process. place: an open folder or -1
+@cold fn proc_start(program: str, args: [str], env: List<str>?, place: int, input: int, output: int, errors: int) -> int {
+    let vars = env ?? []
+    mut s = SysStart(program, mem.ptr(args), args.len(), mem.ptr(vars), if env.is_some() { vars.len() } else { -1 }, place, input, output, errors, 1)
+    rt_proc_start(Ptr.of(mut s))
+}
+
+/// A descriptor that can be read from as soon as the program has ended
+fn proc_watch(id: int) -> int { rt_proc_watch(id) }
+/// Its status, or SIGNALLED and the number of the signal that ended it. It may be asked again
+fn proc_wait(id: int, deadline: int) -> int { rt_proc_wait(id, deadline) }
+fn proc_signal(id: int, signal: int) -> int { rt_proc_signal(id, signal) }
+const SIGNALLED = 256
+fn proc_id() -> int { rt_proc_id() }
+fn proc_exit(status: int) -> never { rt_proc_exit(status) }
+
+// ---- the GPU and windows -----------------------------------------------------------------------------------------------------------------------------
+
+@trusted("docs/gpu.md") extern fn rt_gpu_open() -> int uses gpu
+@trusted("docs/gpu.md") @writes(out) extern fn rt_gpu_name(out: Ptr<u8>, room: int) -> int uses gpu
+@trusted("docs/gpu.md") @writes(out) extern fn rt_gpu_info(out: Ptr<int>) -> int uses gpu
+@trusted("docs/gpu.md") @writes(out) extern fn rt_gpu_stats(out: Ptr<int>) uses gpu
+
+fn gpu_open() -> bool { rt_gpu_open() == 0 }
+fn gpu_name() -> str {
+    mut area: [u8; 64] = [0; 64]
+    let n = rt_gpu_name(Ptr.of(mut area[0]), 64)
+    str.from_utf8_lossy(area[..n.clamp(0, 64)])
+}
+/// Words of docs/gpu.md: address of the name, bytes in use at the same time, shared memory, threads of a group, maker, no 64-bit minimum, memory
+fn gpu_info(mut out: [int; 7]) -> bool { rt_gpu_info(Ptr.of(mut out[0])) == 0 }
+/// Launches, rounds, bytes copied, nanoseconds, bytes in reach
+fn gpu_stats(mut out: [int; 5]) { rt_gpu_stats(Ptr.of(mut out[0])) }
+
+@trusted("docs/gpu.md") @reads(title) extern fn rt_window_open(title: Ptr<u8>, n: int, width: int, height: int) -> int uses term
+@trusted("docs/gpu.md") @writes(out) extern fn rt_window_next(window: int, out: Ptr<int>) -> int uses term
+@trusted("docs/gpu.md") @writes(out) extern fn rt_window_text(window: int, out: Ptr<u8>, room: int) -> int uses term
+@trusted("docs/gpu.md") @reads(pixels) extern fn rt_window_present(window: int, pixels: Ptr<u8>, width: int, height: int) -> int uses term
+
+@resource("rt_window_close") struct RawWindow { handle: int }
+
+/// Above zero: a window. -1 = not the task of main, -2 = no GPU or no screen, -3 = too many windows
+fn window_open(title: str, width: int, height: int) -> int { rt_window_open(mem.text_ptr(title), title.len(), width, height) }
+/// Waits for the next frame and fills `out` with the words `FRAME_*` of runtime/arm64/window.S. False: the window is closed
+fn window_next(w: int, mut out: [int; 256]) -> bool { rt_window_next(w, Ptr.of(mut out[0])) == 1 }
+/// What was typed since the frame before
+fn window_text(w: int) -> str {
+    mut area: [u8; 256] = [0; 256]
+    let n = rt_window_text(w, Ptr.of(mut area[0]), 256)
+    str.from_utf8_lossy(area[..n.clamp(0, 256)])
+}
+@trusted("a pixel is four bytes: red, green, blue, alpha")
+fn window_present(w: int, pixels: [color.Rgba8], width: int, height: int) requires pixels.len() == width * height {
+    rt_window_present(w, mem.ptr(pixels).cast<u8>(), width, height)
+}

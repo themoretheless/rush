@@ -1,0 +1,140 @@
+; a resource is opened in every round: some are closed and end at once, some end with the round, some move out of the loop
+; needs: region
+; out: 990
+; out: 8927206306704593056
+; out: 1000
+; out: 8446554275393657972
+; out: 929978
+; expect: 1143050228414015886
+data @closed align 8 zero 16
+func @shut(i64) -> (i64) noinline {
+b0:
+  %0 = param.i64 0
+  %1 = addr.i64 @closed
+  %2 = load.i64 %1[0]
+  %3 = add.i64 %2, 1
+  store.i64 %3, %1[0]
+  %4 = load.i64 %1[8]
+  %5 = mul.i64 %4, 3
+  %6 = add.i64 %5, %0
+  store.i64 %6, %1[8]
+  %7 = srem.i64 %0, 3
+  ret %7
+}
+func @main() -> (i64) {
+b0:
+  %0 = slot.i64 48 align 16
+  mfill %0, 0, 48
+  %1 = slot.i64 48 align 16
+  mfill %1, 0, 48
+  %2 = addr.i64 @closed
+  %3 = load.i64 %2[0]
+  %4 = add.i64 %3, 0
+  %5 = addr.i64 @closed
+  %6 = load.i64 %5[0]
+  %7 = add.i64 %6, 7
+  %8 = addr.i64 @closed
+  %9 = load.i64 %8[0]
+  %10 = add.i64 %9, 14
+  %11 = addr.i64 @closed
+  %12 = load.i64 %11[0]
+  %13 = add.i64 %12, 21
+  %14 = addr.i64 @closed
+  %15 = load.i64 %14[0]
+  %16 = add.i64 %15, 28
+  %17 = addr.i64 @closed
+  %18 = load.i64 %17[0]
+  %19 = add.i64 %18, 35
+  %20 = addr.i64 @closed
+  %21 = load.i64 %20[0]
+  %22 = add.i64 %21, 42
+  %23 = addr.i64 @closed
+  %24 = load.i64 %23[0]
+  %25 = add.i64 %24, 49
+  %26 = addr.i64 @closed
+  %27 = load.i64 %26[0]
+  %28 = add.i64 %27, 56
+  %29 = addr.i64 @closed
+  %30 = load.i64 %29[0]
+  %31 = add.i64 %30, 63
+  %32 = addr.i64 @closed
+  %33 = load.i64 %32[0]
+  %34 = add.i64 %33, 70
+  %35 = addr.i64 @closed
+  %36 = load.i64 %35[0]
+  %37 = add.i64 %36, 77
+  jmp b1
+b1:
+  %38 = phi.i64 [b0 0] [b6 %58]
+  %39 = phi.i64 [b0 0] [b6 %59]
+  %40 = icmp.ge.i64 %39, 500
+  br %40, b7, b2
+b2:
+  %41 = addr.i64 @shut
+  %42 = callx.i64 @rt_region_close(%0, %41, %39)
+  %43 = mul.i64 %39, 2
+  %44 = addr.i64 @shut
+  %45 = callx.i64 @rt_region_close(%0, %44, %43)
+  %46 = mul.i64 %38, 5
+  %47 = load.i64 %42[0]
+  %48 = add.i64 %46, %47
+  %49 = srem.i64 %39, 4
+  %50 = icmp.eq.i64 %49, 1
+  br %50, b3, b4
+b3:
+  %51 = callx.i64 @rt_entry_close(%42)
+  %52 = add.i64 %48, %51
+  callx @rt_entry_end(%42)
+  jmp b4
+b4:
+  %53 = phi.i64 [b2 %48] [b3 %52]
+  %54 = srem.i64 %39, 50
+  %55 = icmp.eq.i64 %54, 3
+  br %55, b5, b6
+b5:
+  callx @rt_entry_move(%45, %1)
+  jmp b6
+b6:
+  callx @rt_region_reset(%0)
+  %56 = mul.i64 %13, %39
+  %57 = add.i64 %53, %56
+  %58 = add.i64 %57, %37
+  %59 = add.i64 %39, 1
+  jmp b1
+b7:
+  %60 = addr.i64 @closed
+  %61 = load.i64 %60[0]
+  callx @rt_test_print(%61)
+  %62 = load.i64 %60[8]
+  callx @rt_test_print(%62)
+  callx @rt_region_free(%0)
+  callx @rt_region_free(%1)
+  %63 = load.i64 %60[0]
+  callx @rt_test_print(%63)
+  %64 = load.i64 %60[8]
+  callx @rt_test_print(%64)
+  %65 = mul.i64 %4, 3
+  %66 = add.i64 %65, %7
+  %67 = mul.i64 %66, 3
+  %68 = add.i64 %67, %10
+  %69 = mul.i64 %68, 3
+  %70 = add.i64 %69, %13
+  %71 = mul.i64 %70, 3
+  %72 = add.i64 %71, %16
+  %73 = mul.i64 %72, 3
+  %74 = add.i64 %73, %19
+  %75 = mul.i64 %74, 3
+  %76 = add.i64 %75, %22
+  %77 = mul.i64 %76, 3
+  %78 = add.i64 %77, %25
+  %79 = mul.i64 %78, 3
+  %80 = add.i64 %79, %28
+  %81 = mul.i64 %80, 3
+  %82 = add.i64 %81, %31
+  %83 = mul.i64 %82, 3
+  %84 = add.i64 %83, %34
+  %85 = mul.i64 %84, 3
+  %86 = add.i64 %85, %37
+  callx @rt_test_print(%86)
+  ret %38
+}

@@ -1,0 +1,17 @@
+//! spec: 1.2 patterns of tuples; nested
+//! expect:
+//! | first
+//! | one b
+//! | 1 later
+//! | 2 later
+fn main() {
+    for p in [(0, "a"), (1, "b"), (1, "c"), (2, "d")] {
+        let s = match p {
+            (0, _) => "first"
+            (1, "b") => "one b"
+            (n, "c" | "d") => f"{n} later"
+            _ => "none"
+        }
+        print(s)
+    }
+}

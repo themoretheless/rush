@@ -1,0 +1,13 @@
+// Second names for different elements of one array or run
+fn main() {
+    mut xs = [1, 2, 3, 4]
+    let old = xs
+    for [a, b] in mut xs.array_chunks<2>() { let t = a; a = b * 10; b = t }
+    print(f"{xs} {old}")
+    if let [first, .., last] = mut xs { (first, last) = (last, first); last += 1 }
+    print(xs)
+    mut rows: List<List<int>> = [[1], [2], [3]]
+    let kept = rows
+    if let [p, q, r] = mut rows { p.push(q[0]); r.push(p[1]); q = [9] }
+    print(f"{rows} {kept}")
+}

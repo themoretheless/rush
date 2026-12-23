@@ -1,0 +1,25 @@
+; The order of the rounds counts, not that of one axis
+; kernel @trap_axes$gpu 100 4 3
+; buf a i32 1200 rand 99 0 200
+; env 0 ptr a 0
+; env 8 i64 1200
+func @trap_axes$gpu(i64, i64, i64, i64) -> () {
+b0:
+  %0 = param.i64 0
+  %1 = param.i64 1
+  %2 = param.i64 2
+  %3 = param.i64 3
+  %4 = const.i64 4
+  %5 = mul.i64 %2, %4
+  %6 = add.i64 %5, %1
+  %7 = const.i64 100
+  %8 = mul.i64 %6, %7
+  %9 = add.i64 %8, %0
+  %10 = load.i64 %3[8]
+  chkidx %9, %10, site 1
+  %11 = load.i64 %3[0]
+  %12 = load.i32 %11[%9*4]
+  %13 = const.i64 200
+  chkidx %12, %13, site 2
+  ret
+}

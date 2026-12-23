@@ -1,0 +1,10 @@
+//!
+fn far(port: int) ! Error uses net("a.org", 8080) { net.connect("a.org", port)? }
+fn same() ! Error uses net("a.org", 8080) { net.connect("a.org", 8080)? }
+fn web() ! Error uses net("a.org") { net.connect("a.org", 443)? }
+fn wrong() ! Error uses net("a.org") { net.connect("a.org", 8080)? }
+fn other() ! Error uses net("a.org", 8080) { net.connect("b.org", 8080)? }
+fn pass(h: str, p: int) ! Error { net.connect(h, p)? }
+fn deep() ! Error uses net("a.org", 80) { pass("a.org", 81)? }
+fn fine() ! Error uses net("a.org", 81) { pass("a.org", 81)? }
+fn main() { }

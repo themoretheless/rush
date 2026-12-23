@@ -1,0 +1,4 @@
+struct S { x: f32, y: f64 }
+fn sum<T>(v: T) -> f64 { mut n = 0; for f in fields_of<T>() { if f.get(v) > 0.5 { n += 1 } }; f64(n) }
+fn half() -> S ! Error { mut p = Partial<S>(); for f in fields_of<S>() { p.set(f, 0.5) }; p.finish() }
+fn main() -> int { if let Ok(s) = half() { out(int(s.y * 10.0) + int(s.x * 100.0)) }; out(int(sum((1.0, 0.25, 2.0)))); 0 }

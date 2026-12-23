@@ -1,0 +1,16 @@
+//! spec: 1.4 s.chars().peekable(), iter(xs) -> s.chars(), xs
+//! expect:
+//! | Some('a')
+//! | Some('a')
+//! | Some('b')
+//! | 1
+//! | 2
+//! fixed: 11:     mut it = "ab".chars()
+//! fixed: 15:     for x in [1, 2] { print(x) }
+fn main() {
+    let mut it = "ab".chars().peekable()
+    print(it.peek())
+    print(it.next())
+    print(it.next())
+    for x in iter([1, 2]) { print(x) }
+}

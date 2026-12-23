@@ -1,0 +1,6 @@
+status 1
+error[E0526]: `by exhaust` tries all cases while compiling, but `n` has its value only when the program runs
+  --> exhaust_open.rush:1:23 in f
+1 | fn f(n: int) -> int { assert forall a: u8: int(a) + n >= n by exhaust; n }
+                          ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  1:53 say it for all values, `forall n: u8: …`, or leave `by exhaust` out: then it is proved or tested here

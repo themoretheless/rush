@@ -1,0 +1,21 @@
+//! spec: 1.2 patterns inside of patterns
+//! expect:
+//! | Num(7)
+//! | Add(Num(2), Num(3))
+//! | Num(0)
+enum Expr { Num(int), Add(Expr, Expr), Mul(Expr, Expr) }
+fn tidy(e: Expr) -> Expr {
+    match e {
+        Add(Num(0), x) => tidy(x)
+        Add(x, Num(0)) => tidy(x)
+        Mul(Num(0), _) => Num(0)
+        Mul(Num(1), x) => tidy(x)
+        Add(a, b) => Add(tidy(a), tidy(b))
+        other => other
+    }
+}
+fn main() {
+    print(tidy(Add(Num(0), Mul(Num(1), Num(7)))))
+    print(tidy(Add(Num(2), Add(Num(3), Num(0)))))
+    print(tidy(Mul(Num(0), Num(5))))
+}

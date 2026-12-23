@@ -1,0 +1,22 @@
+//! spec: 4.1 attempt gives T ! Error: a broken promise becomes an error of kind Trap
+//! expect:
+//! | broken promise
+//! | 2
+//! | -1
+//! | Ok([7, 14, 21])
+//! | goes on
+fn main() {
+    let xs = [1, 2, 3]
+    let k = int.parse("7") ?? 0
+    let r = attempt { xs[k] }
+    match r {
+        Ok(x) => print(x)
+        Err(e) if e.kind == Trap => print("broken promise")
+        Err(_) => print("other")
+    }
+    print(attempt { xs[0] + 1 } ?? -1)
+    print((attempt { xs[k] + 1 }) ?? -1)
+    let list = attempt { xs.map(|x| x * k).collect() }
+    print(list)
+    print("goes on")
+}

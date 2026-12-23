@@ -1,0 +1,12 @@
+; The index of a store was never written
+; needs: strict
+; misuse: this depends on bytes that were never written
+func @main() -> (i64) {
+b0:
+  %1 = slot.i64 16 align 8
+  store.i64 0, %1[0]
+  %2 = load.i64 %1[8] any
+  %3 = and.i64 %2, 1
+  store.i64 5, %1[%3*8]
+  ret 0
+}

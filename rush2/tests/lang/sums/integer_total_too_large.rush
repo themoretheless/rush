@@ -1,0 +1,14 @@
+//! spec: 2.1 rule 1: a total that does not fit at the end of the loop ends the task (kind 2)
+//! expect:
+//! | 9223372036854775807
+//! trap: addition at 11?
+fn main() {
+    let big = int.parse("9223372036854775807") ?? 0
+    mut a = 0
+    for x in [big, 1, -1] { a += x }
+    print(a)
+    for x in [1, 0, 0] {
+        a += x
+    }
+    print(a)
+}

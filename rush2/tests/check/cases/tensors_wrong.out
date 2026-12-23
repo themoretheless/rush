@@ -1,0 +1,24 @@
+error[E0218]: nothing here says how many dimensions `_` stands for; a parameter does: `fn f<s>(x: Tensor<f32, s>) -> Tensor<f32, [_; s]>`
+  --> ../cases/tensors_wrong.rush:2:27 in open
+2 | fn open<T>(xs: [Tensor<T, _>]) -> int { xs.len() }
+                              ^
+error[E0308]: expected `Tensor<f64, [m, n]>`, found `Tensor<f64, [n, m]>`
+  --> ../cases/tensors_wrong.rush:3:65 in other
+3 | fn other<n, m>(t: Tensor<f64, [n, m]>) -> Tensor<f64, [m, n]> { t }
+                                                                    ^
+  wanted `Tensor<f64, [m, n]>`, found `Tensor<f64, [n, m]>`
+  3:43 the function returns `Tensor<f64, [m, n]>`
+  std/core/api.rush:2:28 struct Tensor<T, s> { items: List<T>, shape: Shape<s> }
+error[E0312]: `+` is not defined for `Tensor<f32, [2, 3]>` and `Tensor<f32, [2, 4]>`
+  --> ../cases/tensors_wrong.rush:4:67 in sizes
+4 | fn sizes(a: Tensor<f32, [2, 3]>, b: Tensor<f32, [2, 4]>) { print((a + b)[0, 0]) }
+                                                                      ^^^^^
+  wanted `Tensor<f32, [2, 3]>`, found `Tensor<f32, [2, 4]>`
+  std/core/base.rush:33:24 trait Add<R, O>
+error[E0308]: expected `Tensor<f32, [_]>`, found `Tensor<f32, [_, _]>`
+  --> ../cases/tensors_wrong.rush:5:56 in ranks
+5 | fn ranks(a: Tensor<f32, [_, _]>) -> Tensor<f32, [_]> { a }
+                                                           ^
+  wanted `Tensor<f32, [_]>`, found `Tensor<f32, [_, _]>`
+  5:37 the function returns `Tensor<f32, [_]>`
+  std/core/api.rush:2:28 struct Tensor<T, s> { items: List<T>, shape: Shape<s> }

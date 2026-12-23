@@ -1,0 +1,21 @@
+//! spec: 2.4 a function of a trait may have a body, which an implementation may replace
+//! expect:
+//! | 1.4 m2
+//! | a dot
+//! | 0.0
+trait Area {
+    fn area(self) -> f64
+    fn label(self) -> str { f"{self.area():.1} m2" }
+}
+struct Sq { a: f64 }
+struct Dot {}
+impl Area for Sq { fn area(self) -> f64 { self.a * self.a } }
+impl Area for Dot {
+    fn area(self) -> f64 { 0.0 }
+    fn label(self) -> str { "a dot" }
+}
+fn main() {
+    print(Sq(1.2).label())
+    print(Dot().label())
+    print(Dot().area())
+}

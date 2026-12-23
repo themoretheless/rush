@@ -1,0 +1,15 @@
+//! spec: 2.1, 8.1 an f64 where an f32 is wanted is rounded: the compiler writes f32(x)
+//! expect:
+//! | 0.1
+//! | false
+//! | 0.033333335
+//! fixed: 11:     let b: f32 = f32(a)
+//! fixed: 14:     print(third(f32(a)))
+fn third(x: f32) -> f32 { x / 3 }
+fn main() {
+    let a: f64 = 0.1
+    let b: f32 = a
+    print(b)
+    print(b == a)
+    print(third(a))
+}

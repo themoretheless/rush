@@ -1,0 +1,39 @@
+// Functions as types: Args<F>, F.name, F.doc, F.Result, f(..a)
+/// Multiplies two numbers.
+/// The second one has a default.
+fn scale(
+    /// what is multiplied
+    x: int,
+    by: int = 10) -> int { x * by }
+/// Says hello
+fn greet(name: str, loud: bool = false) -> str { if loud { f"HELLO {name}" } else { f"hello {name}" } }
+fn pick<T>(xs: List<T>, i: int = 0) -> T { xs[i] }
+fn fails(n: int) -> int ! Error { if n > 3 { Err(Error("too large")) } else { Ok(n) } }
+fn nothing() { print("nothing to do") }
+fn describe<F>(f: F) {
+    print(f"{F.name}: {F.doc}")
+    for p in fields_of<Args<F>>() { print(f"  {p.name}: {p.Type.name} {p.has_default} {p.doc}") }
+}
+fn call<F>(f: F, a: Args<F>) -> F.Result { f(..a) }
+fn twice<F>(f: F, a: Args<F>) -> F.Result { call(f, a); call(f, a) }
+fn first<F>(f: F) -> F.Result ! Error {
+    mut p = Partial<Args<F>>()
+    for q in fields_of<Args<F>>() { if q.index == 0 { p.set(q, 7) } }
+    let a = p.finish()?
+    Ok(f(..a))
+}
+fn main() {
+    describe(scale)
+    describe(greet)
+    describe(nothing)
+    let a = Args<scale>(x: 4)
+    print(scale(..a) + scale(..Args<scale>(x: 4, by: 3)))
+    print(a)
+    print(call(scale, a) + call(scale, Args<scale>(x: 1, by: 2)))
+    print(call(greet, Args<greet>(name: "you", loud: true)))
+    print(twice(greet, Args<greet>("two")))
+    print(pick(..Args<pick<str>>(xs: ["a", "b"], i: 1)))
+    print(call(fails, Args<fails>(9)) is Ok(_))
+    call(nothing, Args<nothing>())
+    print(first(scale) ?? 0)
+}

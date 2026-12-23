@@ -1,0 +1,41 @@
+; switches with no case, one case, two neighbours, and a value that is known
+; out: 15
+; out: 1
+; out: 2
+; out: 4
+; out: 19
+; expect: 0
+func @f(i64) -> (i64) noinline {
+b0:
+  %0 = param.i64 0
+  switch %0, b1
+b1:
+  switch %0, b2 [5 b8]
+b2:
+  switch %0, b3 [6 b8] [7 b9]
+b3:
+  switch 3, b9 [3 b4] [4 b8]
+b4:
+  %1 = phi.i64 [b3 11]
+  %2 = add.i64 %1, %0
+  ret %2
+b8:
+  %3 = phi.i64 [b1 1] [b2 2] [b3 3]
+  ret %3
+b9:
+  %4 = phi.i64 [b2 4] [b3 5]
+  ret %4
+}
+func @main() -> (i64) {
+b0:
+  jmp b1
+b1:
+  %1 = phi.i64 [b0 4] [b1 %3]
+  %2 = call.i64 @f(%1)
+  callx @rt_test_print(%2)
+  %3 = add.i64 %1, 1
+  %4 = icmp.lt.i64 %3, 9
+  br %4, b1, b2
+b2:
+  ret 0
+}

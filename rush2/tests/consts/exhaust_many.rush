@@ -1,0 +1,9 @@
+fn a() -> int { assert forall i in 0..9223372036854775807: i >= 0 by exhaust; 1 }
+fn b() -> int { assert forall i in -9223372036854775807..=9223372036854775807: i == i by exhaust; 1 }
+fn c() -> int { assert forall i in 0..5000, j in 0..5000: i + j == j + i by exhaust; 1 }
+fn d() -> int { assert forall i in 7..=3: i > 100 by exhaust; 1 }
+const A = a()
+const B = b()
+const C = c()
+const D = d()
+fn main() -> int { assert forall a: u16, b: u16: a == b || a != b by exhaust; 0 }

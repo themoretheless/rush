@@ -1,0 +1,7 @@
+//! spec: 3.4 rule M: a started task owns what it gets along, but only once
+//! error: E0402 at 5:32
+fn main() {
+    let a = spawn 7
+    let b = spawn { a.join() + a.join() }
+    print(b.join())
+}

@@ -1,0 +1,56 @@
+// bench/v1/ray_sphere.r line by line. args: seed n w
+struct Sphere { x: f64, y: f64, z: f64, r: f64 }
+fn render(spheres: [Sphere], n: int, w: int) -> f64 {
+    let k = 1.0 / (6.0).sqrt()
+    let (lx, ly, lz) = (k, k, -2.0 * k)
+    mut total = 0.0
+    for y in 0..w {
+        for x in 0..w {
+            mut dx = f64(x) / f64(w) - 0.5
+            mut dy = f64(y) / f64(w) - 0.5
+            mut dz = 1.0
+            let q = 1.0 / (dx * dx + dy * dy + dz * dz).sqrt()
+            dx = dx * q
+            dy = dy * q
+            dz = dz * q
+            mut best = 1.0e300
+            mut hit = -1
+            for i in 0..n {
+                let s = spheres[i]
+                let b = s.x * dx + s.y * dy + s.z * dz
+                let c = s.x * s.x + s.y * s.y + s.z * s.z - s.r * s.r
+                let disc = b * b - c
+                if disc >= 0.0 {
+                    let t = b - disc.sqrt()
+                    if t > 0.000001 && t < best { best = t; hit = i }
+                }
+            }
+            if hit >= 0 {
+                let s = spheres[hit]
+                let nx = dx * best - s.x
+                let ny = dy * best - s.y
+                let nz = dz * best - s.z
+                let u = 1.0 / (nx * nx + ny * ny + nz * nz).sqrt()
+                mut l = (nx * lx + ny * ly + nz * lz) * u
+                if l < 0.0 { l = 0.0 }
+                total += l + 0.1
+            }
+        }
+    }
+    total
+}
+fn main() ! Error {
+    let args = env.args()
+    mut s = int.parse(args[0])?
+    let n = int.parse(args[1])?
+    let w = int.parse(args[2])?
+    mut spheres = List<Sphere>()
+    for i in 0..n {
+        s = s *% 6364136223846793005 +% 1442695040888963407; let x = (f64((s >> 33) & 65535) / 32768.0 - 1.0) * 6.0
+        s = s *% 6364136223846793005 +% 1442695040888963407; let y = (f64((s >> 33) & 65535) / 32768.0 - 1.0) * 6.0
+        s = s *% 6364136223846793005 +% 1442695040888963407; let z = (f64((s >> 33) & 65535) / 32768.0 - 1.0) * 4.0 + 12.0
+        s = s *% 6364136223846793005 +% 1442695040888963407; let r = (f64((s >> 33) & 65535) / 32768.0 - 1.0) * 0.5 + 1.0
+        spheres.push(Sphere(x, y, z, r))
+    }
+    print(int(render(spheres, n, w) * 1000000.0))
+}

@@ -1,0 +1,15 @@
+// Maps as data of the program: with removed entries, changed as a copy, and behind a lock
+const M: Map<str, List<int>> = made()
+static S: Mutex<Map<int, str>> = Mutex({1: "a", 2: "b"})
+fn made() -> Map<str, List<int>> { mut m = Map<str, List<int>>(); for i in 0..40 { m[f"k{i}"] = [i, i * i] }; for i in 0..15 { m.remove(f"k{i}") }; m }
+fn main() {
+    print(M.len(), end: " "); print(M["k39"]); print(M.contains("k3")); print(M.keys().first())
+    mut c = M
+    c["new"] = [7]
+    c.remove("k20")
+    for i in 0..100 { c[f"x{i}"] = [i] }
+    print(c.len(), end: " "); print(c["k21"])
+    print(M.len())
+    for i in 3..50 { S.lock(|mut m| m.insert(i, f"n{i}")) }
+    print(S.lock(|m| (m.len(), m[1], m[49])))
+}

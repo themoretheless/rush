@@ -1,0 +1,14 @@
+//! spec: 3.6 different fields never overlap
+//! expect:
+//! | Pair(a: [1, 10, 11], b: [2, 20], n: 1)
+struct Pair { a: List<int>, b: List<int>, n: int }
+fn main() {
+    mut p = Pair(a: [1], b: [2], n: 0)
+    let x = mut p.a
+    let y = mut p.b
+    x.push(10)
+    y.push(20)
+    x.push(11)
+    p.n += 1
+    print(p)
+}

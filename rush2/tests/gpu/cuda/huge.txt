@@ -1,0 +1,16 @@
+# grids with more than 2^32 rounds; the kernels do not run
+# FAKECUDA world=linux dry=1
+open
+kernel cube 32 3
+block a 1M
+log
+go cube 100000 100000 1 1 a:3:4 1 1 1
+wait 1
+go cube 70000 70000 3 1 a:3:4 1 1 1
+wait 1
+go cube 2147483647 2 3 1 a:3:4 1 1 1
+wait 1
+go cube 2147483647 5 1 1 a:3:4 1 1 1
+wait 1
+log
+close

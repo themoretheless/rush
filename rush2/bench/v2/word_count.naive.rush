@@ -1,0 +1,64 @@
+// Split a text on spaces and count every word in a hash map: ask whether the word is there, then read, then write.
+// args: seed words reps
+
+/// Upper 31 bits of a 64-bit linear congruential generator, the same in every implementation.
+struct Rng(u64)
+
+impl Rng {
+    fn next(mut self) -> int {
+        self.0 = self.0 *% 6364136223846793005 +% 1442695040888963407
+        int(self.0 >> 33)
+    }
+}
+
+/// Words of 2 to 9 letters from a vocabulary of 4096; small numbers are drawn more often.
+fn random_text(mut rng: Rng, words: int) -> String {
+    let letters = "abcdefghijklmnopqrstuvwxyz"
+    mut out = ""
+    for _ in 0..words {
+        let first = rng.next() & 4095
+        let second = rng.next() & 4095
+        mut id = min(first, second)
+        let len = 2 + id % 8
+        for _ in 0..len {
+            let k = id % 26
+            out += letters[k..k + 1]
+            id = id * 7 + 5
+        }
+        out += " "
+    }
+    out
+}
+
+fn count_words(text: str) -> int {
+    mut counts = Map<str, int>()
+    for word in text.split(" ") {
+        if word.is_empty() {
+            continue
+        }
+        if counts.contains(word) {
+            counts[word] = counts[word] + 1
+        } else {
+            counts[word] = 1
+        }
+    }
+    mut result = counts.len() * 1_000_000
+    for (word, count) in counts {
+        result += count * count % 1009 * word.len()
+    }
+    result
+}
+
+fn main() ! Error {
+    let args = env.args()
+    let seed = u64.parse(args[0])?
+    let words = int.parse(args[1])?
+    let reps = int.parse(args[2])?
+    mut rng = Rng(seed)
+    let text = random_text(mut rng, words)
+    mut h = 0
+    for r in 0..reps {
+        h = h *% 31 +% count_words(text[0..text.len() - r])
+    }
+    print(h)
+}

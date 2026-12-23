@@ -1,0 +1,12 @@
+//! spec: 1.2 a default is evaluated for each call
+//! expect:
+//! | 7
+//! | 9
+//! | 11
+fn tick() -> int { 5 }
+fn add(a: int, mut_list: List<int> = List(), b: int = tick() + 1) -> int { a + b + mut_list.len() }
+fn main() {
+    print(add(1))
+    print(add(1, [1, 2]))
+    print(add(1, b: 10))
+}

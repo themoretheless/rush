@@ -1,0 +1,13 @@
+//! spec: 4.1 a Mutex whose holder failed is marked: the next use ends the task that tries, until reset gives it a new value
+//! expect:
+//! | true
+//! | true
+//! | 7
+fn main() {
+    let m = Mutex([1, 2])
+    let k = int.parse("5") ?? 0
+    print(attempt { m.lock(|mut v| v[k] = 1) }.is_err())
+    print(attempt { m.lock(|v| v.len()) }.is_err())
+    m.reset([7, 8])
+    print(m.lock(|v| v[0]))
+}

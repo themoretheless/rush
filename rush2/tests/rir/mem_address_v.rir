@@ -1,0 +1,844 @@
+; addresses of v: offsets that fit into an instruction and others, indexes with every scale
+; out: 1436307039526204688
+; out: 4257856359011343672
+; out: 1436307039526204688
+; out: 4257856359011343672
+; out: -4423246960357940033
+; out: -1529640046834938649
+; out: -1746660565349168668
+; out: 1219003942211825932
+; out: -7099833355349999638
+; out: -4206226441843710014
+; out: -1167939182644555285
+; out: 1725667730878511380
+; out: 1508647212364281361
+; out: -1506468585222742471
+; out: 1363966866688128015
+; out: 4185516186173266999
+; out: -1312619528320708631
+; out: 1580987385202358034
+; out: -4423246960357940033
+; out: -1529640046834938649
+; out: -4423246960357940033
+; out: -1529640046834938649
+; out: -82836590073405190
+; out: 2738712729411733539
+; out: 5198278605906340421
+; out: 2376253542831198829
+; out: 7657563007424236647
+; out: -7823235079435799152
+; out: -7823235079435799152
+; out: 7657563007424236647
+; out: -4423246960357940033
+; out: -1529640046834938649
+; out: 278864274116977920
+; out: 3100413593602116904
+; out: -4423246960357940033
+; out: -1529640046834938649
+; out: 3534454630630576942
+; out: 712905656090262358
+; out: 5993739032153736608
+; out: 8887344846159912312
+; out: 8887344846159912312
+; out: -6593540451370089056
+; out: 3534454630630597759
+; out: 712905656090262358
+; out: -950918664130325265
+; out: 1942688249392741399
+; out: -1529640046834938649
+; out: -4423246611106634561
+; out: -7316853873864229737
+; out: -4423246960357940033
+; out: -1529640046834938649
+; out: 5993739032138998975
+; out: -4423246960357940033
+; out: -1529640046834938649
+; out: 568224965469284612
+; out: 3389774284954423596
+; out: -4423246611106634561
+; out: -1529640046834938649
+; out: 2521409632097354783
+; out: 5342677476605783111
+; out: -878578491292248592
+; out: 2015028422230818072
+; out: 5342677476605783111
+; out: 2521409632097354783
+; out: 2304389113583124764
+; out: 5125938433068263748
+; out: 2051421314699125019
+; expect: 67
+data @area align 16 rw zero 78192
+func @byte(i64) -> (i64) noinline {
+b0:
+  %0 = param.i64 0
+  %1 = mul.i64 %0, 37
+  %2 = shr.i64 %0, 8
+  %3 = add.i64 %1, %2
+  %4 = and.i64 %3, 255
+  ret %4
+}
+func @fill(i64) -> () noinline {
+b0:
+  %0 = param.i64 0
+  jmp b1
+b1:
+  %1 = phi.i64 [b0 0] [b1 %3]
+  %2 = call.i64 @byte(%1)
+  store.u8 %2, %0[%1*1]
+  %3 = add.i64 %1, 1
+  %4 = icmp.lt.i64 %3, 78192
+  br %4, b1, b2
+b2:
+  ret
+}
+func @l0(i64, i64) -> (v) noinline {
+b0:
+  %0 = param.i64 0
+  %1 = param.i64 1
+  %9 = load.v %0[0]
+  ret %9
+}
+func @s0(v, i64, i64) -> () noinline {
+b0:
+  %8 = param.v 0
+  %0 = param.i64 1
+  %1 = param.i64 2
+  store.v %8, %0[0]
+  ret
+}
+func @l1(i64, i64) -> (v) noinline {
+b0:
+  %0 = param.i64 0
+  %1 = param.i64 1
+  %9 = load.v %0[16]
+  ret %9
+}
+func @s1(v, i64, i64) -> () noinline {
+b0:
+  %8 = param.v 0
+  %0 = param.i64 1
+  %1 = param.i64 2
+  store.v %8, %0[16]
+  ret
+}
+func @l2(i64, i64) -> (v) noinline {
+b0:
+  %0 = param.i64 0
+  %1 = param.i64 1
+  %9 = load.v %0[-16]
+  ret %9
+}
+func @s2(v, i64, i64) -> () noinline {
+b0:
+  %8 = param.v 0
+  %0 = param.i64 1
+  %1 = param.i64 2
+  store.v %8, %0[-16]
+  ret
+}
+func @l3(i64, i64) -> (v) noinline {
+b0:
+  %0 = param.i64 0
+  %1 = param.i64 1
+  %9 = load.v %0[1]
+  ret %9
+}
+func @s3(v, i64, i64) -> () noinline {
+b0:
+  %8 = param.v 0
+  %0 = param.i64 1
+  %1 = param.i64 2
+  store.v %8, %0[1]
+  ret
+}
+func @l4(i64, i64) -> (v) noinline {
+b0:
+  %0 = param.i64 0
+  %1 = param.i64 1
+  %9 = load.v %0[-1]
+  ret %9
+}
+func @s4(v, i64, i64) -> () noinline {
+b0:
+  %8 = param.v 0
+  %0 = param.i64 1
+  %1 = param.i64 2
+  store.v %8, %0[-1]
+  ret
+}
+func @l5(i64, i64) -> (v) noinline {
+b0:
+  %0 = param.i64 0
+  %1 = param.i64 1
+  %9 = load.v %0[255]
+  ret %9
+}
+func @s5(v, i64, i64) -> () noinline {
+b0:
+  %8 = param.v 0
+  %0 = param.i64 1
+  %1 = param.i64 2
+  store.v %8, %0[255]
+  ret
+}
+func @l6(i64, i64) -> (v) noinline {
+b0:
+  %0 = param.i64 0
+  %1 = param.i64 1
+  %9 = load.v %0[256]
+  ret %9
+}
+func @s6(v, i64, i64) -> () noinline {
+b0:
+  %8 = param.v 0
+  %0 = param.i64 1
+  %1 = param.i64 2
+  store.v %8, %0[256]
+  ret
+}
+func @l7(i64, i64) -> (v) noinline {
+b0:
+  %0 = param.i64 0
+  %1 = param.i64 1
+  %9 = load.v %0[-256]
+  ret %9
+}
+func @s7(v, i64, i64) -> () noinline {
+b0:
+  %8 = param.v 0
+  %0 = param.i64 1
+  %1 = param.i64 2
+  store.v %8, %0[-256]
+  ret
+}
+func @l8(i64, i64) -> (v) noinline {
+b0:
+  %0 = param.i64 0
+  %1 = param.i64 1
+  %9 = load.v %0[-257]
+  ret %9
+}
+func @s8(v, i64, i64) -> () noinline {
+b0:
+  %8 = param.v 0
+  %0 = param.i64 1
+  %1 = param.i64 2
+  store.v %8, %0[-257]
+  ret
+}
+func @l9(i64, i64) -> (v) noinline {
+b0:
+  %0 = param.i64 0
+  %1 = param.i64 1
+  %9 = load.v %0[65520]
+  ret %9
+}
+func @s9(v, i64, i64) -> () noinline {
+b0:
+  %8 = param.v 0
+  %0 = param.i64 1
+  %1 = param.i64 2
+  store.v %8, %0[65520]
+  ret
+}
+func @l10(i64, i64) -> (v) noinline {
+b0:
+  %0 = param.i64 0
+  %1 = param.i64 1
+  %9 = load.v %0[65536]
+  ret %9
+}
+func @s10(v, i64, i64) -> () noinline {
+b0:
+  %8 = param.v 0
+  %0 = param.i64 1
+  %1 = param.i64 2
+  store.v %8, %0[65536]
+  ret
+}
+func @l11(i64, i64) -> (v) noinline {
+b0:
+  %0 = param.i64 0
+  %1 = param.i64 1
+  %9 = load.v %0[4095]
+  ret %9
+}
+func @s11(v, i64, i64) -> () noinline {
+b0:
+  %8 = param.v 0
+  %0 = param.i64 1
+  %1 = param.i64 2
+  store.v %8, %0[4095]
+  ret
+}
+func @l12(i64, i64) -> (v) noinline {
+b0:
+  %0 = param.i64 0
+  %1 = param.i64 1
+  %9 = load.v %0[4097]
+  ret %9
+}
+func @s12(v, i64, i64) -> () noinline {
+b0:
+  %8 = param.v 0
+  %0 = param.i64 1
+  %1 = param.i64 2
+  store.v %8, %0[4097]
+  ret
+}
+func @l13(i64, i64) -> (v) noinline {
+b0:
+  %0 = param.i64 0
+  %1 = param.i64 1
+  %9 = load.v %0[32760]
+  ret %9
+}
+func @s13(v, i64, i64) -> () noinline {
+b0:
+  %8 = param.v 0
+  %0 = param.i64 1
+  %1 = param.i64 2
+  store.v %8, %0[32760]
+  ret
+}
+func @l14(i64, i64) -> (v) noinline {
+b0:
+  %0 = param.i64 0
+  %1 = param.i64 1
+  %9 = load.v %0[32768]
+  ret %9
+}
+func @s14(v, i64, i64) -> () noinline {
+b0:
+  %8 = param.v 0
+  %0 = param.i64 1
+  %1 = param.i64 2
+  store.v %8, %0[32768]
+  ret
+}
+func @l15(i64, i64) -> (v) noinline {
+b0:
+  %0 = param.i64 0
+  %1 = param.i64 1
+  %9 = load.v %0[65520]
+  ret %9
+}
+func @s15(v, i64, i64) -> () noinline {
+b0:
+  %8 = param.v 0
+  %0 = param.i64 1
+  %1 = param.i64 2
+  store.v %8, %0[65520]
+  ret
+}
+func @l16(i64, i64) -> (v) noinline {
+b0:
+  %0 = param.i64 0
+  %1 = param.i64 1
+  %9 = load.v %0[-4096]
+  ret %9
+}
+func @s16(v, i64, i64) -> () noinline {
+b0:
+  %8 = param.v 0
+  %0 = param.i64 1
+  %1 = param.i64 2
+  store.v %8, %0[-4096]
+  ret
+}
+func @l17(i64, i64) -> (v) noinline {
+b0:
+  %0 = param.i64 0
+  %1 = param.i64 1
+  %9 = load.v %0[16387]
+  ret %9
+}
+func @s17(v, i64, i64) -> () noinline {
+b0:
+  %8 = param.v 0
+  %0 = param.i64 1
+  %1 = param.i64 2
+  store.v %8, %0[16387]
+  ret
+}
+func @l18(i64, i64) -> (v) noinline {
+b0:
+  %0 = param.i64 0
+  %1 = param.i64 1
+  %9 = load.v %0[%1*1+0]
+  ret %9
+}
+func @s18(v, i64, i64) -> () noinline {
+b0:
+  %8 = param.v 0
+  %0 = param.i64 1
+  %1 = param.i64 2
+  store.v %8, %0[%1*1+0]
+  ret
+}
+func @l19(i64, i64) -> (v) noinline {
+b0:
+  %0 = param.i64 0
+  %1 = param.i64 1
+  %9 = load.v %0[%1*1+0]
+  ret %9
+}
+func @s19(v, i64, i64) -> () noinline {
+b0:
+  %8 = param.v 0
+  %0 = param.i64 1
+  %1 = param.i64 2
+  store.v %8, %0[%1*1+0]
+  ret
+}
+func @l20(i64, i64) -> (v) noinline {
+b0:
+  %0 = param.i64 0
+  %1 = param.i64 1
+  %9 = load.v %0[%1*1+16]
+  ret %9
+}
+func @s20(v, i64, i64) -> () noinline {
+b0:
+  %8 = param.v 0
+  %0 = param.i64 1
+  %1 = param.i64 2
+  store.v %8, %0[%1*1+16]
+  ret
+}
+func @l21(i64, i64) -> (v) noinline {
+b0:
+  %0 = param.i64 0
+  %1 = param.i64 1
+  %9 = load.v %0[%1*1+40]
+  ret %9
+}
+func @s21(v, i64, i64) -> () noinline {
+b0:
+  %8 = param.v 0
+  %0 = param.i64 1
+  %1 = param.i64 2
+  store.v %8, %0[%1*1+40]
+  ret
+}
+func @l22(i64, i64) -> (v) noinline {
+b0:
+  %0 = param.i64 0
+  %1 = param.i64 1
+  %9 = load.v %0[%1*1+40000]
+  ret %9
+}
+func @s22(v, i64, i64) -> () noinline {
+b0:
+  %8 = param.v 0
+  %0 = param.i64 1
+  %1 = param.i64 2
+  store.v %8, %0[%1*1+40000]
+  ret
+}
+func @l23(i64, i64) -> (v) noinline {
+b0:
+  %0 = param.i64 0
+  %1 = param.i64 1
+  %9 = load.v %0[%1*8+0]
+  ret %9
+}
+func @s23(v, i64, i64) -> () noinline {
+b0:
+  %8 = param.v 0
+  %0 = param.i64 1
+  %1 = param.i64 2
+  store.v %8, %0[%1*8+0]
+  ret
+}
+func @l24(i64, i64) -> (v) noinline {
+b0:
+  %0 = param.i64 0
+  %1 = param.i64 1
+  %9 = load.v %0[%1*8+0]
+  ret %9
+}
+func @s24(v, i64, i64) -> () noinline {
+b0:
+  %8 = param.v 0
+  %0 = param.i64 1
+  %1 = param.i64 2
+  store.v %8, %0[%1*8+0]
+  ret
+}
+func @l25(i64, i64) -> (v) noinline {
+b0:
+  %0 = param.i64 0
+  %1 = param.i64 1
+  %9 = load.v %0[%1*8+16]
+  ret %9
+}
+func @s25(v, i64, i64) -> () noinline {
+b0:
+  %8 = param.v 0
+  %0 = param.i64 1
+  %1 = param.i64 2
+  store.v %8, %0[%1*8+16]
+  ret
+}
+func @l26(i64, i64) -> (v) noinline {
+b0:
+  %0 = param.i64 0
+  %1 = param.i64 1
+  %9 = load.v %0[%1*8+40]
+  ret %9
+}
+func @s26(v, i64, i64) -> () noinline {
+b0:
+  %8 = param.v 0
+  %0 = param.i64 1
+  %1 = param.i64 2
+  store.v %8, %0[%1*8+40]
+  ret
+}
+func @l27(i64, i64) -> (v) noinline {
+b0:
+  %0 = param.i64 0
+  %1 = param.i64 1
+  %9 = load.v %0[%1*8+40000]
+  ret %9
+}
+func @s27(v, i64, i64) -> () noinline {
+b0:
+  %8 = param.v 0
+  %0 = param.i64 1
+  %1 = param.i64 2
+  store.v %8, %0[%1*8+40000]
+  ret
+}
+func @l28(i64, i64) -> (v) noinline {
+b0:
+  %0 = param.i64 0
+  %1 = param.i64 1
+  %9 = load.v %0[%1*16+0]
+  ret %9
+}
+func @s28(v, i64, i64) -> () noinline {
+b0:
+  %8 = param.v 0
+  %0 = param.i64 1
+  %1 = param.i64 2
+  store.v %8, %0[%1*16+0]
+  ret
+}
+func @l29(i64, i64) -> (v) noinline {
+b0:
+  %0 = param.i64 0
+  %1 = param.i64 1
+  %9 = load.v %0[%1*16+0]
+  ret %9
+}
+func @s29(v, i64, i64) -> () noinline {
+b0:
+  %8 = param.v 0
+  %0 = param.i64 1
+  %1 = param.i64 2
+  store.v %8, %0[%1*16+0]
+  ret
+}
+func @l30(i64, i64) -> (v) noinline {
+b0:
+  %0 = param.i64 0
+  %1 = param.i64 1
+  %9 = load.v %0[%1*16+16]
+  ret %9
+}
+func @s30(v, i64, i64) -> () noinline {
+b0:
+  %8 = param.v 0
+  %0 = param.i64 1
+  %1 = param.i64 2
+  store.v %8, %0[%1*16+16]
+  ret
+}
+func @l31(i64, i64) -> (v) noinline {
+b0:
+  %0 = param.i64 0
+  %1 = param.i64 1
+  %9 = load.v %0[%1*16+40]
+  ret %9
+}
+func @s31(v, i64, i64) -> () noinline {
+b0:
+  %8 = param.v 0
+  %0 = param.i64 1
+  %1 = param.i64 2
+  store.v %8, %0[%1*16+40]
+  ret
+}
+func @l32(i64, i64) -> (v) noinline {
+b0:
+  %0 = param.i64 0
+  %1 = param.i64 1
+  %9 = load.v %0[%1*16+40000]
+  ret %9
+}
+func @s32(v, i64, i64) -> () noinline {
+b0:
+  %8 = param.v 0
+  %0 = param.i64 1
+  %1 = param.i64 2
+  store.v %8, %0[%1*16+40000]
+  ret
+}
+func @sum(i64) -> (i64) noinline {
+b0:
+  %0 = param.i64 0
+  jmp b1
+b1:
+  %1 = phi.i64 [b0 0] [b1 %6]
+  %2 = phi.i64 [b0 7] [b1 %5]
+  %3 = load.u8 %0[%1*1]
+  %4 = mul.i64 %2, 31
+  %5 = add.i64 %4, %3
+  %6 = add.i64 %1, 1
+  %7 = icmp.lt.i64 %6, 78192
+  br %7, b1, b2
+b2:
+  ret %5
+}
+func @main() -> (i64) {
+b0:
+  %1 = addr.i64 @area
+  call @fill(%1)
+  %2 = add.i64 %1, 4096
+  %3 = call.v @l0(%2, 0)
+  %4 = vext.i64.2d %3, 0
+  callx @rt_test_print(%4)
+  %5 = vext.i64.2d %3, 1
+  callx @rt_test_print(%5)
+  %6 = add.i64 %2, 16
+  call @s0(%3, %6, 0)
+  %7 = call.v @l1(%2, 0)
+  %8 = vext.i64.2d %7, 0
+  callx @rt_test_print(%8)
+  %9 = vext.i64.2d %7, 1
+  callx @rt_test_print(%9)
+  %10 = add.i64 %2, 16
+  call @s1(%7, %10, 0)
+  %11 = call.v @l2(%2, 0)
+  %12 = vext.i64.2d %11, 0
+  callx @rt_test_print(%12)
+  %13 = vext.i64.2d %11, 1
+  callx @rt_test_print(%13)
+  %14 = add.i64 %2, 16
+  call @s2(%11, %14, 0)
+  %15 = call.v @l3(%2, 0)
+  %16 = vext.i64.2d %15, 0
+  callx @rt_test_print(%16)
+  %17 = vext.i64.2d %15, 1
+  callx @rt_test_print(%17)
+  %18 = add.i64 %2, 16
+  call @s3(%15, %18, 0)
+  %19 = call.v @l4(%2, 0)
+  %20 = vext.i64.2d %19, 0
+  callx @rt_test_print(%20)
+  %21 = vext.i64.2d %19, 1
+  callx @rt_test_print(%21)
+  %22 = add.i64 %2, 16
+  call @s4(%19, %22, 0)
+  %23 = call.v @l5(%2, 0)
+  %24 = vext.i64.2d %23, 0
+  callx @rt_test_print(%24)
+  %25 = vext.i64.2d %23, 1
+  callx @rt_test_print(%25)
+  %26 = add.i64 %2, 16
+  call @s5(%23, %26, 0)
+  %27 = call.v @l6(%2, 0)
+  %28 = vext.i64.2d %27, 0
+  callx @rt_test_print(%28)
+  %29 = vext.i64.2d %27, 1
+  callx @rt_test_print(%29)
+  %30 = add.i64 %2, 16
+  call @s6(%27, %30, 0)
+  %31 = call.v @l7(%2, 0)
+  %32 = vext.i64.2d %31, 0
+  callx @rt_test_print(%32)
+  %33 = vext.i64.2d %31, 1
+  callx @rt_test_print(%33)
+  %34 = add.i64 %2, 16
+  call @s7(%31, %34, 0)
+  %35 = call.v @l8(%2, 0)
+  %36 = vext.i64.2d %35, 0
+  callx @rt_test_print(%36)
+  %37 = vext.i64.2d %35, 1
+  callx @rt_test_print(%37)
+  %38 = add.i64 %2, 16
+  call @s8(%35, %38, 0)
+  %39 = call.v @l9(%2, 0)
+  %40 = vext.i64.2d %39, 0
+  callx @rt_test_print(%40)
+  %41 = vext.i64.2d %39, 1
+  callx @rt_test_print(%41)
+  %42 = add.i64 %2, 16
+  call @s9(%39, %42, 0)
+  %43 = call.v @l10(%2, 0)
+  %44 = vext.i64.2d %43, 0
+  callx @rt_test_print(%44)
+  %45 = vext.i64.2d %43, 1
+  callx @rt_test_print(%45)
+  %46 = add.i64 %2, 16
+  call @s10(%43, %46, 0)
+  %47 = call.v @l11(%2, 0)
+  %48 = vext.i64.2d %47, 0
+  callx @rt_test_print(%48)
+  %49 = vext.i64.2d %47, 1
+  callx @rt_test_print(%49)
+  %50 = add.i64 %2, 16
+  call @s11(%47, %50, 0)
+  %51 = call.v @l12(%2, 0)
+  %52 = vext.i64.2d %51, 0
+  callx @rt_test_print(%52)
+  %53 = vext.i64.2d %51, 1
+  callx @rt_test_print(%53)
+  %54 = add.i64 %2, 16
+  call @s12(%51, %54, 0)
+  %55 = call.v @l13(%2, 0)
+  %56 = vext.i64.2d %55, 0
+  callx @rt_test_print(%56)
+  %57 = vext.i64.2d %55, 1
+  callx @rt_test_print(%57)
+  %58 = add.i64 %2, 16
+  call @s13(%55, %58, 0)
+  %59 = call.v @l14(%2, 0)
+  %60 = vext.i64.2d %59, 0
+  callx @rt_test_print(%60)
+  %61 = vext.i64.2d %59, 1
+  callx @rt_test_print(%61)
+  %62 = add.i64 %2, 16
+  call @s14(%59, %62, 0)
+  %63 = call.v @l15(%2, 0)
+  %64 = vext.i64.2d %63, 0
+  callx @rt_test_print(%64)
+  %65 = vext.i64.2d %63, 1
+  callx @rt_test_print(%65)
+  %66 = add.i64 %2, 16
+  call @s15(%63, %66, 0)
+  %67 = call.v @l16(%2, 0)
+  %68 = vext.i64.2d %67, 0
+  callx @rt_test_print(%68)
+  %69 = vext.i64.2d %67, 1
+  callx @rt_test_print(%69)
+  %70 = add.i64 %2, 16
+  call @s16(%67, %70, 0)
+  %71 = call.v @l17(%2, 0)
+  %72 = vext.i64.2d %71, 0
+  callx @rt_test_print(%72)
+  %73 = vext.i64.2d %71, 1
+  callx @rt_test_print(%73)
+  %74 = add.i64 %2, 16
+  call @s17(%71, %74, 0)
+  %75 = call.v @l18(%2, 3)
+  %76 = vext.i64.2d %75, 0
+  callx @rt_test_print(%76)
+  %77 = vext.i64.2d %75, 1
+  callx @rt_test_print(%77)
+  %78 = add.i64 %2, 16
+  call @s18(%75, %78, 3)
+  %79 = call.v @l19(%2, -3)
+  %80 = vext.i64.2d %79, 0
+  callx @rt_test_print(%80)
+  %81 = vext.i64.2d %79, 1
+  callx @rt_test_print(%81)
+  %82 = add.i64 %2, 16
+  call @s19(%79, %82, -3)
+  %83 = call.v @l20(%2, 5)
+  %84 = vext.i64.2d %83, 0
+  callx @rt_test_print(%84)
+  %85 = vext.i64.2d %83, 1
+  callx @rt_test_print(%85)
+  %86 = add.i64 %2, 16
+  call @s20(%83, %86, 5)
+  %87 = call.v @l21(%2, -5)
+  %88 = vext.i64.2d %87, 0
+  callx @rt_test_print(%88)
+  %89 = vext.i64.2d %87, 1
+  callx @rt_test_print(%89)
+  %90 = add.i64 %2, 16
+  call @s21(%87, %90, -5)
+  %91 = call.v @l22(%2, 7)
+  %92 = vext.i64.2d %91, 0
+  callx @rt_test_print(%92)
+  %93 = vext.i64.2d %91, 1
+  callx @rt_test_print(%93)
+  %94 = add.i64 %2, 16
+  call @s22(%91, %94, 7)
+  %95 = call.v @l23(%2, 3)
+  %96 = vext.i64.2d %95, 0
+  callx @rt_test_print(%96)
+  %97 = vext.i64.2d %95, 1
+  callx @rt_test_print(%97)
+  %98 = add.i64 %2, 16
+  call @s23(%95, %98, 3)
+  %99 = call.v @l24(%2, -3)
+  %100 = vext.i64.2d %99, 0
+  callx @rt_test_print(%100)
+  %101 = vext.i64.2d %99, 1
+  callx @rt_test_print(%101)
+  %102 = add.i64 %2, 16
+  call @s24(%99, %102, -3)
+  %103 = call.v @l25(%2, 5)
+  %104 = vext.i64.2d %103, 0
+  callx @rt_test_print(%104)
+  %105 = vext.i64.2d %103, 1
+  callx @rt_test_print(%105)
+  %106 = add.i64 %2, 16
+  call @s25(%103, %106, 5)
+  %107 = call.v @l26(%2, -5)
+  %108 = vext.i64.2d %107, 0
+  callx @rt_test_print(%108)
+  %109 = vext.i64.2d %107, 1
+  callx @rt_test_print(%109)
+  %110 = add.i64 %2, 16
+  call @s26(%107, %110, -5)
+  %111 = call.v @l27(%2, 7)
+  %112 = vext.i64.2d %111, 0
+  callx @rt_test_print(%112)
+  %113 = vext.i64.2d %111, 1
+  callx @rt_test_print(%113)
+  %114 = add.i64 %2, 16
+  call @s27(%111, %114, 7)
+  %115 = call.v @l28(%2, 3)
+  %116 = vext.i64.2d %115, 0
+  callx @rt_test_print(%116)
+  %117 = vext.i64.2d %115, 1
+  callx @rt_test_print(%117)
+  %118 = add.i64 %2, 16
+  call @s28(%115, %118, 3)
+  %119 = call.v @l29(%2, -3)
+  %120 = vext.i64.2d %119, 0
+  callx @rt_test_print(%120)
+  %121 = vext.i64.2d %119, 1
+  callx @rt_test_print(%121)
+  %122 = add.i64 %2, 16
+  call @s29(%119, %122, -3)
+  %123 = call.v @l30(%2, 5)
+  %124 = vext.i64.2d %123, 0
+  callx @rt_test_print(%124)
+  %125 = vext.i64.2d %123, 1
+  callx @rt_test_print(%125)
+  %126 = add.i64 %2, 16
+  call @s30(%123, %126, 5)
+  %127 = call.v @l31(%2, -5)
+  %128 = vext.i64.2d %127, 0
+  callx @rt_test_print(%128)
+  %129 = vext.i64.2d %127, 1
+  callx @rt_test_print(%129)
+  %130 = add.i64 %2, 16
+  call @s31(%127, %130, -5)
+  %131 = call.v @l32(%2, 7)
+  %132 = vext.i64.2d %131, 0
+  callx @rt_test_print(%132)
+  %133 = vext.i64.2d %131, 1
+  callx @rt_test_print(%133)
+  %134 = add.i64 %2, 16
+  call @s32(%131, %134, 7)
+  %135 = call.i64 @sum(%1)
+  callx @rt_test_print(%135)
+  ret 67
+}

@@ -1,0 +1,113 @@
+> open
+  open 0
+> kernel fill 16 1
+  kernel 0
+> kernel copy 16 1
+  kernel 1
+> block a 1M
+> block b 1M
+> set a 0 300 1 0
+> go copy 100 1 1 1 a:1:400 b:4:400
+  launch 0
+> go copy 100 1 1 1 a:1:400:800 b:4:400:800
+  launch 0
+> set a 100 100 5 0
+> log
+  | cuInit
+  | cuDevicePrimaryCtxRetain
+  | cuStreamCreate
+  | cuMemAlloc 10240
+  | cuMemHostAlloc 10240
+  | cuMemcpyHtoDAsync 10240 pageable
+  | cuModuleLoadDataEx
+  | cuModuleLoadDataEx
+  | cuMemAlloc 1048576
+  | cuMemcpyHtoDAsync 400 pageable
+  | cuMemAlloc 1048576
+  | cuLaunchKernelEx copy$gpu grid 1 1 1 block 100 1 1 of 100 1 1 0 0 0
+  | cuMemcpyHtoDAsync 400 pageable
+  | cuLaunchKernelEx copy$gpu grid 1 1 1 block 100 1 1 of 100 1 1 0 0 0
+> go copy 300 1 1 1 a:1:1200 b:4:1200
+  launch 0
+> log
+  | cuMemcpyHtoDAsync 400 pageable
+  | cuLaunchKernelEx copy$gpu grid 2 1 1 block 256 1 1 of 300 1 1 0 0 0
+> wait 1
+  ended 0
+> sum b 0 100
+  200
+> sum b 100 100
+  600
+> sum b 200 100
+  200
+> go fill 300 1 1 1 a:4:1200 2
+  launch 0
+> go copy 300 1 1 1 a:1:1200 b:4:1200
+  launch 0
+> go copy 100 1 1 1 b:1:400:400 a:2:400:400
+  launch 0
+> log
+  | cuMemcpyDtoHAsync 1200 pageable
+  | cuLaunchKernelEx fill$gpu grid 2 1 1 block 256 1 1 of 300 1 1 0 0 0
+  | cuLaunchKernelEx copy$gpu grid 2 1 1 block 256 1 1 of 300 1 1 0 0 0
+  | cuLaunchKernelEx copy$gpu grid 1 1 1 block 100 1 1 of 100 1 1 0 0 0
+> wait 1
+  ended 0
+> log
+  | cuMemcpyDtoHAsync 1200 pageable
+  | cuMemcpyDtoHAsync 1200 pageable
+> show a 98 5
+ 196 198 202 204 206
+> show a 198 4
+ 398 400 400 402
+> show b 98 4
+ 197 199 201 203
+> set a 0 10 7 0
+> go copy 10 1 1 1 a:4:40 a:1:40
+  launch 0
+> wait 1
+  ended 0
+> show a 0 10
+ 8 8 8 8 8 8 8 8 8 8
+> raw c 4096
+> set c 0 1000 3 1
+> go copy 100 1 1 1 c:1:400:4 c:2:400:204
+  launch 0
+> wait 1
+  ended 0
+> show c 0 4
+ 3 4 5 6
+> show c 50 4
+ 53 5 6 7
+> show c 149 4
+ 103 104 154 155
+> go copy 10 1 1 1 c:1:40:40 c:2:40:400
+  launch 0
+> go copy 10 1 1 1 c:1:400:60 c:2:40:2000
+  launch 0
+> log
+  | cuMemcpyHtoDAsync 40 pageable
+  | cuLaunchKernelEx copy$gpu grid 1 1 1 block 10 1 1 of 10 1 1 0 0 0
+  | cuMemcpyDtoHAsync 40 pageable
+  | cuMemAlloc 1048576
+  | cuMemcpyHtoDAsync 600 pageable
+  | cuLaunchKernelEx copy$gpu grid 1 1 1 block 100 1 1 of 100 1 1 0 0 0
+  | cuMemcpyDtoHAsync 400 pageable
+  | cuMemcpyHtoDAsync 40 pageable
+  | cuMemcpyHtoDAsync 40 pageable
+  | cuLaunchKernelEx copy$gpu grid 1 1 1 block 10 1 1 of 10 1 1 0 0 0
+  | cuMemcpyDtoHAsync 40 pageable
+  | cuMemcpyHtoDAsync 400 pageable
+  | cuMemcpyHtoDAsync 40 pageable
+  | cuLaunchKernelEx copy$gpu grid 1 1 1 block 10 1 1 of 10 1 1 0 0 0
+> wait 1
+  ended 0
+> show c 100 3
+ 14 15 16
+> show c 500 3
+ 19 20 21
+> drop a
+> drop b
+> close
+> count
+  launches 10, bytes in 12600 out 4120, objects 0 0 0 0 0 0

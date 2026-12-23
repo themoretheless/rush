@@ -1,0 +1,12 @@
+//! spec: 3.1 a value taken out of a map does not change with the map
+//! expect:
+//! | [1] [1, 2] []
+fn main() {
+    mut m = Map<str, List<int>>()
+    m["a"] = [1]
+    let before = m["a"]
+    m["a"].push(2)
+    let after = m["a"]
+    m["a"] = []
+    print(f"{before} {after} {m["a"]}")
+}

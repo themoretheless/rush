@@ -1,0 +1,14 @@
+//! spec: 4.1 ? in the middle of an expression ends the function at once, what stands behind it is not evaluated
+//! expect:
+//! | say 1
+//! | say 2
+//! | two
+fn say(n: int) -> int ! Error {
+    print(f"say {n}")
+    if n == 2 { return Err("two") }
+    n
+}
+fn all() -> List<int> ! Error { [say(1)?, say(2)?, say(3)?] }
+fn main() {
+    if let Err(e) = all() { print(e.text) }
+}

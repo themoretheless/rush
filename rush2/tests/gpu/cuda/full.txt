@@ -1,0 +1,38 @@
+# the card has room for three blocks and the working memory of the launcher
+# FAKECUDA world=linux total=4M
+open
+kernel inc 8 1
+kernel copy 16 1
+block a 1M
+block b 1M
+block c 1M
+block d 2M
+block e 3M
+go inc 1000 1 1 1 a:3:4000
+go inc 1000 1 1 1 b:3:4000
+wait 1
+go inc 1000 1 1 1 c:3:4000
+wait 1
+log
+# twins that no launch uses go
+go inc 1000 1 1 1 d:3:4000
+wait 1
+log
+# too large for the card together with d: the memory of the host through the bus
+go inc 1000 1 1 1 d:3:4000
+go inc 1000 1 1 1 e:3:4000
+wait 1
+show e 0 3
+log
+go copy 1000 1 1 1 e:1:4000 a:4:4000
+wait 1
+show a 0 3
+log
+drop e
+drop d
+drop c
+drop b
+drop a
+count
+close
+count

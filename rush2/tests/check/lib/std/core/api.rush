@@ -1,0 +1,400 @@
+//! Module core of the library, written by tests/check/mklib.py from spec/api
+@lang("tensor") pub struct Tensor<T, s> { items: List<T>, pub shape: Shape<s> }
+pub const KIB = 1024
+pub const MIB = 1048576
+pub const GIB = 1073741824
+pub fn exit(status: int) -> never { panic("") }
+pub fn todo(text: str = "not written yet") -> never { panic("") }
+pub fn unreachable(text: str = "this place cannot be reached") -> never { panic("") }
+pub fn fma<T>(a: T, b: T, c: T) -> T { panic("") }
+impl<T: Num> T {
+    @alias("from_str", "try_parse") pub fn parse(text: str) -> T ! Error { panic("") }
+    @alias("bitcast", "transmute", "reinterpret") pub fn from_bits<U: Num>(x: U) -> T { panic("") }
+    pub fn abs(self) -> T { panic("") }
+    pub fn min(self, o: T) -> T { panic("") }
+    pub fn max(self, o: T) -> T { panic("") }
+    pub fn clamp(self, least: T, most: T) -> T { panic("") }
+    @alias("sgn") pub fn sign(self) -> T { panic("") }
+}
+impl<T: Int> T {
+    @alias("truncate", "wrap", "truncating", "wrapping_from") pub fn wrapping<U: Int>(x: U) -> T { panic("") }
+    @alias("saturate", "sat", "saturating_from") pub fn saturating<U: Num>(x: U) -> T { panic("") }
+    @alias("powi") pub fn pow(self, n: int) -> T { panic("") }
+    @alias("floor_div", "floordiv") pub fn div_floor(self, o: T) -> T { panic("") }
+    @alias("ceil_div") pub fn div_ceil(self, o: T) -> T { panic("") }
+    @alias("mod", "modulo", "floor_mod") pub fn mod_floor(self, o: T) -> T { panic("") }
+    pub fn rem_euclid(self, o: T) -> T { panic("") }
+    pub fn gcd(self, o: T) -> T { panic("") }
+    @alias("absdiff") pub fn abs_diff(self, o: T) -> T { panic("") }
+    @alias("log2", "floor_log2") pub fn ilog2(self) -> int { panic("") }
+    @alias("popcount", "bit_count", "popcnt") pub fn count_ones(self) -> int { panic("") }
+    @alias("clz", "nlz") pub fn leading_zeros(self) -> int { panic("") }
+    @alias("ctz", "ntz") pub fn trailing_zeros(self) -> int { panic("") }
+    @alias("rotl", "rol") pub fn rotate_left(self, n: int) -> T { panic("") }
+    @alias("rotr", "ror") pub fn rotate_right(self, n: int) -> T { panic("") }
+    @alias("byte_swap", "bswap", "byteswap", "reverse_bytes") pub fn swap_bytes(self) -> T { panic("") }
+    @alias("is_pow2", "is_power_of_2", "has_single_bit") pub fn is_power_of_two(self) -> bool { panic("") }
+    @alias("next_pow2", "bit_ceil") pub fn next_power_of_two(self) -> T { panic("") }
+    @alias("to_bytes_le", "to_le") pub fn to_le_bytes(self) -> [u8] { panic("") }
+    @alias("to_bytes_be", "to_be") pub fn to_be_bytes(self) -> [u8] { panic("") }
+    @alias("from_bytes_le", "from_le") pub fn from_le_bytes(b: [u8]) -> T { panic("") }
+    @alias("from_bytes_be", "from_be") pub fn from_be_bytes(b: [u8]) -> T { panic("") }
+}
+impl u64 {
+    @alias("mul_wide", "wide_mul", "mul_full") pub fn widening_mul(a: u64, b: u64) -> (u64, u64) { panic("") }
+    @alias("add_carry", "adc", "add_with_carry") pub fn carrying_add(a: u64, b: u64, carry: u64) -> (u64, u64) { panic("") }
+    @alias("sub_borrow", "sbb") pub fn borrowing_sub(a: u64, b: u64, borrow: u64) -> (u64, u64) { panic("") }
+}
+impl<T: Float> T {
+    pub fn sqrt(self) -> T { panic("") }
+    @alias("inv_sqrt", "inverse_sqrt", "recip_sqrt") pub fn rsqrt(self) -> T { panic("") }
+    pub fn cbrt(self) -> T { panic("") }
+    @alias("powf") pub fn pow(self, y: T) -> T { panic("") }
+    pub fn hypot(self, o: T) -> T { panic("") }
+    pub fn exp(self) -> T { panic("") }
+    pub fn exp2(self) -> T { panic("") }
+    @alias("expm1") pub fn exp_m1(self) -> T { panic("") }
+    @alias("log", "loge") pub fn ln(self) -> T { panic("") }
+    @alias("log1p") pub fn ln_1p(self) -> T { panic("") }
+    pub fn log2(self) -> T { panic("") }
+    pub fn log10(self) -> T { panic("") }
+    pub fn sin(self) -> T { panic("") }
+    pub fn cos(self) -> T { panic("") }
+    @alias("sincos") pub fn sin_cos(self) -> (T, T) { panic("") }
+    pub fn tan(self) -> T { panic("") }
+    pub fn asin(self) -> T { panic("") }
+    pub fn acos(self) -> T { panic("") }
+    pub fn atan(self) -> T { panic("") }
+    pub fn atan2(self, x: T) -> T { panic("") }
+    pub fn sinh(self) -> T { panic("") }
+    pub fn cosh(self) -> T { panic("") }
+    pub fn tanh(self) -> T { panic("") }
+    pub fn erf(self) -> T { panic("") }
+    pub fn gamma(self) -> T { panic("") }
+    pub fn sigmoid(self) -> T { panic("") }
+    @alias("swish") pub fn silu(self) -> T { panic("") }
+    pub fn gelu(self) -> T { panic("") }
+    pub fn softplus(self) -> T { panic("") }
+    pub fn floor(self) -> T { panic("") }
+    pub fn ceil(self) -> T { panic("") }
+    pub fn trunc(self) -> T { panic("") }
+    @alias("frac") pub fn fract(self) -> T { panic("") }
+    pub fn round(self) -> T { panic("") }
+    @alias("round_even", "rint", "roundeven") pub fn round_ties_even(self) -> T { panic("") }
+    pub fn signum(self) -> T { panic("") }
+    pub fn copysign(self, sign: T) -> T { panic("") }
+    @alias("mix") pub fn lerp(self, o: T, t: T) -> T { panic("") }
+    @alias("isnan") pub fn is_nan(self) -> bool { panic("") }
+    @alias("isfinite") pub fn is_finite(self) -> bool { panic("") }
+    @alias("isinf", "is_inf") pub fn is_infinite(self) -> bool { panic("") }
+    @alias("radians", "deg2rad") pub fn to_radians(self) -> T { panic("") }
+    @alias("degrees", "rad2deg") pub fn to_degrees(self) -> T { panic("") }
+}
+impl u8 {
+    @alias("is_ascii_digit", "isdigit") pub fn is_digit(self) -> bool { panic("") }
+    @alias("is_alpha", "isalpha", "is_letter", "is_ascii_alphabetic") pub fn is_alphabetic(self) -> bool { panic("") }
+    @alias("is_alnum", "isalnum", "is_ascii_alphanumeric") pub fn is_alphanumeric(self) -> bool { panic("") }
+    @alias("is_space", "isspace", "is_ascii_whitespace") pub fn is_whitespace(self) -> bool { panic("") }
+    @alias("is_punct", "is_ascii_punctuation", "ispunct") pub fn is_punctuation(self) -> bool { panic("") }
+    @alias("is_upper", "isupper", "is_ascii_uppercase") pub fn is_uppercase(self) -> bool { panic("") }
+    @alias("is_lower", "islower", "is_ascii_lowercase") pub fn is_lowercase(self) -> bool { panic("") }
+    @alias("to_upper", "upper", "toupper", "to_ascii_uppercase") pub fn to_uppercase(self) -> u8 { panic("") }
+    @alias("to_lower", "lower", "tolower", "to_ascii_lowercase") pub fn to_lowercase(self) -> u8 { panic("") }
+    @alias("digit") pub fn to_digit(self, radix: int = 10) -> int? { panic("") }
+}
+impl char {
+    @alias("is_ascii_digit", "isdigit") pub fn is_digit(self) -> bool { panic("") }
+    @alias("is_alpha", "isalpha", "is_letter") pub fn is_alphabetic(self) -> bool { panic("") }
+    @alias("is_alnum", "isalnum") pub fn is_alphanumeric(self) -> bool { panic("") }
+    @alias("is_space", "isspace") pub fn is_whitespace(self) -> bool { panic("") }
+    @alias("is_punct", "is_ascii_punctuation", "ispunct") pub fn is_punctuation(self) -> bool { panic("") }
+    @alias("is_upper", "isupper") pub fn is_uppercase(self) -> bool { panic("") }
+    @alias("is_lower", "islower") pub fn is_lowercase(self) -> bool { panic("") }
+    @alias("to_upper", "upper", "toupper", "to_ascii_uppercase") pub fn to_uppercase(self) -> char { panic("") }
+    @alias("to_lower", "lower", "tolower", "to_ascii_lowercase") pub fn to_lowercase(self) -> char { panic("") }
+    @alias("digit") pub fn to_digit(self, radix: int = 10) -> int? { panic("") }
+    @alias("utf8_len") pub fn len_utf8(self) -> int { panic("") }
+}
+impl str {
+    pub fn from_utf8(bytes: [u8]) -> str ! Error { panic("") }
+    pub fn from_utf8_lossy(bytes: [u8]) -> str { panic("") }
+    pub fn len(self) -> int { panic("") }
+    pub fn is_empty(self) -> bool { panic("") }
+    @alias("byte") pub fn byte_at(self, i: int) -> u8 { panic("") }
+    @alias("as_bytes") pub fn bytes(self) -> [u8] { panic("") }
+    pub fn chars(self) -> Chain<char> { panic("") }
+    @alias("substring", "cut") pub fn slice(self, from: int, to: int = int.MAX) -> str { panic("") }
+    @alias("split_lines", "splitlines") pub fn lines(self) -> Chain<str> { panic("") }
+    pub fn split(self, sep: str) -> Chain<str> { panic("") }
+    @alias("words", "fields", "split_ascii_whitespace") pub fn split_whitespace(self) -> Chain<str> { panic("") }
+    @alias("partition_once") pub fn split_once(self, sep: str) -> (str, str)? { panic("") }
+    pub fn rsplit_once(self, sep: str) -> (str, str)? { panic("") }
+    @alias("strip", "trimmed") pub fn trim(self) -> str { panic("") }
+    @alias("lstrip", "trim_left") pub fn trim_start(self) -> str { panic("") }
+    @alias("rstrip", "trim_right") pub fn trim_end(self) -> str { panic("") }
+    @alias("remove_prefix", "removeprefix", "trim_prefix") pub fn strip_prefix(self, s: str) -> str? { panic("") }
+    @alias("remove_suffix", "removesuffix", "trim_suffix") pub fn strip_suffix(self, s: str) -> str? { panic("") }
+    @alias("includes") pub fn contains(self, s: str) -> bool { panic("") }
+    @alias("startswith", "has_prefix") pub fn starts_with(self, s: str) -> bool { panic("") }
+    @alias("endswith", "has_suffix") pub fn ends_with(self, s: str) -> bool { panic("") }
+    @alias("index_of") pub fn find(self, s: str) -> int? { panic("") }
+    @alias("last_index_of") pub fn rfind(self, s: str) -> int? { panic("") }
+    pub fn replace(self, old: str, new: str) -> String { panic("") }
+    pub fn repeat(self, n: int) -> String { panic("") }
+    @alias("to_upper", "upper", "uppercase") pub fn to_uppercase(self) -> String { panic("") }
+    @alias("to_lower", "lower", "lowercase") pub fn to_lowercase(self) -> String { panic("") }
+}
+pub trait Writer { fn write(mut self, s: str)
+fn writeln(mut self, s: str = "")
+fn write_spaces(mut self, n: int) }
+impl Writer for String {
+    fn write(mut self, s: str) { }
+    fn writeln(mut self, s: str = "") { }
+    fn write_spaces(mut self, n: int) { }
+}
+@lang("string") pub struct String { data: List<u8> = [] }
+impl String {
+    pub fn with_capacity(n: int) -> String { panic("") }
+    @alias("append_char", "push_char") pub fn push(mut self, c: char) { }
+    pub fn pop(mut self) -> char? { panic("") }
+    pub fn insert(mut self, i: int, s: str) { }
+    pub fn truncate(mut self, n: int) { }
+    pub fn clear(mut self) { }
+    pub fn reserve(mut self, extra: int) { }
+}
+@lang("list") pub struct List<T> { data: Ptr<T> = Ptr.empty<T>(), n: int = 0 }
+impl<T> Seq<T> for List<T> { fn len(self) -> int { 0 } fn at(self, i: int) -> T { panic("") } }
+impl<T> List<T> {
+    pub fn new() -> List<T> { panic("") }
+    pub fn with_capacity(n: int) -> List<T> { panic("") }
+    pub fn from(xs: [T]) -> List<T> { panic("") }
+    @alias("append", "add") pub fn push(mut self, v: T) { }
+    pub fn pop(mut self) -> T? { panic("") }
+    @alias("extend_from_slice", "append_all", "add_all") pub fn extend(mut self, xs: [T]) { }
+    pub fn insert(mut self, i: int, v: T) { }
+    pub fn remove(mut self, i: int) -> T { panic("") }
+    pub fn swap_remove(mut self, i: int) -> T { panic("") }
+    @alias("shrink_to") pub fn truncate(mut self, n: int) { }
+    pub fn clear(mut self) { }
+    @alias("remove_if_not", "keep") pub fn retain(mut self, keep: fn(T) -> bool) { }
+    @alias("grow") pub fn reserve(mut self, extra: int) { }
+    pub fn resize(mut self, n: int, v: T) { }
+    pub fn sort(mut self) { }
+    pub fn sort_by<O: Order>(mut self, before: fn(T, T) -> O) { }
+    pub fn sort_by_key<K>(mut self, f: fn(T) -> K) { }
+    pub fn reverse(mut self) { }
+    pub fn swap(mut self, i: int, j: int) { }
+}
+@lang("map") pub struct Map<K, V> { keys: List<K> = [], values: List<V> = [] }
+impl<K, V> Seq<(K, V)> for Map<K, V> { fn len(self) -> int { 0 } fn at(self, i: int) -> (K, V) { panic("") } }
+impl<K, V> Index<K, V> for Map<K, V> { fn index(self, k: K) -> V { panic("") } }
+impl<K, V> IndexMut<K, V> for Map<K, V> { fn index_mut(mut self, k: K) -> mut V { panic("") } }
+impl<K, V> Map<K, V> {
+    pub fn new() -> Map<K, V> { panic("") }
+    pub fn from(pairs: [(K, V)]) -> Map<K, V> { panic("") }
+    pub fn get(self, k: K) -> V? { panic("") }
+    @alias("contains_key", "has", "has_key") pub fn contains(self, k: K) -> bool { panic("") }
+    pub fn len(self) -> int { panic("") }
+    pub fn is_empty(self) -> bool { panic("") }
+    @alias("get_or_insert", "setdefault") pub fn entry(mut self, k: K, or: V) -> mut V { panic("") }
+    @alias("put", "set") pub fn insert(mut self, k: K, v: V) -> V? { panic("") }
+    @alias("delete") pub fn remove(mut self, k: K) -> V? { panic("") }
+    pub fn clear(mut self) { }
+    pub fn retain(mut self, keep: fn(K, V) -> bool) { }
+    pub fn keys(self) -> Chain<K> { panic("") }
+    pub fn values(self) -> Chain<V> { panic("") }
+}
+@lang("set") pub struct Set<T> { keys: List<T> = [] }
+impl<T> Seq<T> for Set<T> { fn len(self) -> int { 0 } fn at(self, i: int) -> T { panic("") } }
+impl<T> Set<T> {
+    pub fn new() -> Set<T> { panic("") }
+    pub fn from(xs: [T]) -> Set<T> { panic("") }
+    @alias("add") pub fn insert(mut self, v: T) -> bool { panic("") }
+    @alias("delete", "discard") pub fn remove(mut self, v: T) -> bool { panic("") }
+    @alias("has") pub fn contains(self, v: T) -> bool { panic("") }
+    pub fn len(self) -> int { panic("") }
+    pub fn is_empty(self) -> bool { panic("") }
+    pub fn clear(mut self) { }
+    pub fn union(self, o: Set<T>) -> Set<T> { panic("") }
+    pub fn intersection(self, o: Set<T>) -> Set<T> { panic("") }
+    pub fn difference(self, o: Set<T>) -> Set<T> { panic("") }
+    pub fn is_subset(self, o: Set<T>) -> bool { panic("") }
+    pub fn sorted(self) -> List<T> { panic("") }
+}
+pub struct SortedMap<K, V> { keys: List<K> = [], values: List<V> = [] }
+impl<K, V> Seq<(K, V)> for SortedMap<K, V> { fn len(self) -> int { 0 } fn at(self, i: int) -> (K, V) { panic("") } }
+impl<K, V> Index<K, V> for SortedMap<K, V> { fn index(self, k: K) -> V { panic("") } }
+impl<K, V> IndexMut<K, V> for SortedMap<K, V> { fn index_mut(mut self, k: K) -> mut V { panic("") } }
+impl<K, V> SortedMap<K, V> {
+    pub fn from(pairs: [(K, V)]) -> SortedMap<K, V> { panic("") }
+    pub fn get(self, k: K) -> V? { panic("") }
+    pub fn entry(mut self, k: K, or: V) -> mut V { panic("") }
+    pub fn insert(mut self, k: K, v: V) -> V? { panic("") }
+    pub fn remove(mut self, k: K) -> V? { panic("") }
+    pub fn contains(self, k: K) -> bool { panic("") }
+    pub fn len(self) -> int { panic("") }
+    @alias("first_key_value") pub fn first(self) -> (K, V)? { panic("") }
+    @alias("last_key_value") pub fn last(self) -> (K, V)? { panic("") }
+    pub fn range(self, from: K, to: K) -> Chain<(K, V)> { panic("") }
+    pub fn keys(self) -> Chain<K> { panic("") }
+    pub fn values(self) -> Chain<V> { panic("") }
+}
+pub struct SortedSet<T> { keys: List<T> = [] }
+impl<T> Seq<T> for SortedSet<T> { fn len(self) -> int { 0 } fn at(self, i: int) -> T { panic("") } }
+impl<T> SortedSet<T> {
+    pub fn from(xs: [T]) -> SortedSet<T> { panic("") }
+    pub fn insert(mut self, v: T) -> bool { panic("") }
+    pub fn remove(mut self, v: T) -> bool { panic("") }
+    pub fn contains(self, v: T) -> bool { panic("") }
+    pub fn len(self) -> int { panic("") }
+    pub fn first(self) -> T? { panic("") }
+    pub fn last(self) -> T? { panic("") }
+    pub fn range(self, from: T, to: T) -> Chain<T> { panic("") }
+}
+pub struct Deque<T> { items: List<T> = [] }
+impl<T> Seq<T> for Deque<T> { fn len(self) -> int { 0 } fn at(self, i: int) -> T { panic("") } }
+impl<T> Index<int, T> for Deque<T> { fn index(self, k: int) -> T { panic("") } }
+impl<T> IndexMut<int, T> for Deque<T> { fn index_mut(mut self, k: int) -> mut T { panic("") } }
+impl<T> Deque<T> {
+    pub fn from(xs: [T]) -> Deque<T> { panic("") }
+    @alias("append", "push", "add", "enqueue") pub fn push_back(mut self, v: T) { }
+    @alias("append_left", "appendleft", "prepend") pub fn push_front(mut self, v: T) { }
+    @alias("pop_left", "popleft", "dequeue", "shift") pub fn pop_front(mut self) -> T? { panic("") }
+    pub fn pop_back(mut self) -> T? { panic("") }
+    @alias("first", "peek_front", "peek") pub fn front(self) -> T? { panic("") }
+    @alias("last", "peek_back") pub fn back(self) -> T? { panic("") }
+    pub fn get(self, i: int) -> T? { panic("") }
+    pub fn len(self) -> int { panic("") }
+    pub fn is_empty(self) -> bool { panic("") }
+    pub fn clear(mut self) { }
+}
+pub struct MinHeap<T> { items: List<T> = [] }
+impl<T> MinHeap<T> {
+    pub fn from(xs: [T]) -> MinHeap<T> { panic("") }
+    @alias("insert", "heappush", "add") pub fn push(mut self, v: T) { }
+    @alias("heappop", "extract_min", "pop_min") pub fn pop(mut self) -> T? { panic("") }
+    pub fn peek(self) -> T? { panic("") }
+    pub fn len(self) -> int { panic("") }
+    pub fn is_empty(self) -> bool { panic("") }
+    pub fn clear(mut self) { }
+}
+pub struct MaxHeap<T> { items: List<T> = [] }
+impl<T> MaxHeap<T> {
+    pub fn from(xs: [T]) -> MaxHeap<T> { panic("") }
+    @alias("insert", "add") pub fn push(mut self, v: T) { }
+    @alias("extract_max", "pop_max") pub fn pop(mut self) -> T? { panic("") }
+    pub fn peek(self) -> T? { panic("") }
+    pub fn len(self) -> int { panic("") }
+    pub fn is_empty(self) -> bool { panic("") }
+    pub fn clear(mut self) { }
+}
+pub struct Pool<T> { items: List<T> = [] }
+pub struct Handle<T> { n: int }
+impl<T> Index<Handle<T>, T> for Pool<T> { fn index(self, k: Handle<T>) -> T { panic("") } }
+impl<T> IndexMut<Handle<T>, T> for Pool<T> { fn index_mut(mut self, k: Handle<T>) -> mut T { panic("") } }
+impl<T> Pool<T> {
+    @alias("add", "alloc") pub fn insert(mut self, v: T) -> Handle<T> { panic("") }
+    pub fn get(self, h: Handle<T>) -> T? { panic("") }
+    pub fn contains(self, h: Handle<T>) -> bool { panic("") }
+    pub fn remove(mut self, h: Handle<T>) -> T? { panic("") }
+    pub fn len(self) -> int { panic("") }
+    @alias("items", "entries") pub fn iter(self) -> Chain<(Handle<T>, T)> { panic("") }
+}
+@lang("task") pub struct Task<T> { hidden: T? = None }
+impl<T> Task<T> {
+    @alias("wait", "result") pub fn join(self) -> T uses waits { panic("") }
+    @alias("is_done", "done") pub fn is_finished(self) -> bool { panic("") }
+    @alias("abort") pub fn cancel(self) { }
+}
+@lang("channel") pub struct Channel<T> { capacity: int = 0 }
+impl<T> Channel<T> {
+    @alias("put") pub fn send(self, v: T) uses shared, waits { }
+    pub fn try_send(self, v: T) -> bool uses shared { panic("") }
+    @alias("receive") pub fn recv(self) -> T? uses shared, waits { panic("") }
+    pub fn try_recv(self) -> T? uses shared { panic("") }
+    pub fn close(self) uses shared { }
+    pub fn len(self) -> int uses shared { panic("") }
+}
+@lang("mutex") pub struct Mutex<T> { value: T }
+impl<T> Mutex<T> { pub fn new(value: T) -> Mutex<T> uses shared { panic("") } }
+impl<T> Mutex<T> {
+    @alias("with", "with_lock") @no_wait pub fn lock<R>(self, f: fn(mut T) -> R) -> R uses shared, waits { panic("") }
+    pub fn reset(self, value: T) uses shared { }
+}
+@lang("atomic") pub struct Atomic<T> { value: T }
+impl<T> Atomic<T> { pub fn new(value: T) -> Atomic<T> uses shared { panic("") } }
+impl<T> Atomic<T> {
+    @alias("get") pub fn load(self) -> T uses shared { panic("") }
+    @alias("set") pub fn store(self, v: T) uses shared { }
+    @alias("exchange") pub fn swap(self, v: T) -> T uses shared { panic("") }
+    @alias("add") pub fn fetch_add(self, v: T) -> T uses shared { panic("") }
+    @alias("sub") pub fn fetch_sub(self, v: T) -> T uses shared { panic("") }
+    @alias("max") pub fn fetch_max(self, v: T) -> T uses shared { panic("") }
+    @alias("min") pub fn fetch_min(self, v: T) -> T uses shared { panic("") }
+    @alias("compare_and_swap", "cas", "compare_exchange_strong") pub fn compare_exchange(self, old: T, new: T) -> bool uses shared { panic("") }
+}
+@lang("once") pub struct Once<T> { make: fn() -> T }
+impl<T> Once<T> { pub fn new(make: fn() -> T) -> Once<T> uses shared { panic("") } }
+pub struct Duration { hidden: int = 0 }
+impl Duration {
+    @alias("seconds", "secs", "sec", "s", "from_secs_f64", "from_seconds") pub fn from_secs(x: f64) -> Duration { panic("") }
+    @alias("millis", "ms", "milliseconds", "from_ms") pub fn from_millis(x: f64) -> Duration { panic("") }
+    @alias("micros", "us", "microseconds") pub fn from_micros(x: f64) -> Duration { panic("") }
+    @alias("nanos", "ns", "nanoseconds") pub fn from_nanos(x: int) -> Duration { panic("") }
+    @alias("minutes", "mins", "from_minutes") pub fn from_mins(x: f64) -> Duration { panic("") }
+    @alias("hours") pub fn from_hours(x: f64) -> Duration { panic("") }
+    @alias("days") pub fn from_days(x: f64) -> Duration { panic("") }
+    pub fn parse(text: str) -> Duration ! Error { panic("") }
+    @alias("as_secs_f64", "total_seconds", "in_seconds", "to_secs") pub fn as_secs(self) -> f64 { panic("") }
+    @alias("as_ms", "total_milliseconds", "to_millis") pub fn as_millis(self) -> f64 { panic("") }
+    pub fn as_micros(self) -> f64 { panic("") }
+    @alias("to_nanos") pub fn as_nanos(self) -> int { panic("") }
+}
+@lang("template") pub struct Template { pub parts: [str], pub names: [str], pub values: [Value] }
+@lang("value") pub enum Value { Nothing, Bool(bool), Int(int), Float(f64), Text(str), Bytes([u8]), Json(str), Html(str) }
+impl<T, n> simd<T, n> {
+    pub fn splat(x: T) -> simd<T, n> { panic("") }
+    @alias("from_array", "new") pub fn from(xs: [T]) -> simd<T, n> { panic("") }
+    @alias("from_slice") pub fn load(xs: [T], i: int) -> simd<T, n> { panic("") }
+    @alias("write_to", "copy_to_slice") pub fn store(self, mut xs: [T], i: int) { }
+    @alias("reduce_sum", "reduce_add") pub fn sum(self) -> T { panic("") }
+    @alias("min_element", "hmin") pub fn reduce_min(self) -> T { panic("") }
+    @alias("max_element", "hmax") pub fn reduce_max(self) -> T { panic("") }
+    pub fn shuffle(self, o: simd<T, n>, lanes: [int]) -> simd<T, n> { panic("") }
+    @alias("swizzle", "lookup", "tbl", "table") pub fn table_lookup<m>(self, index: simd<u8, m>) -> simd<T, m> { panic("") }
+}
+pub struct Mask<n> { hidden: int = 0 }
+impl<n> Mask<n> {
+    pub fn any(self) -> bool { panic("") }
+    pub fn all(self) -> bool { panic("") }
+    @alias("count_true") pub fn count(self) -> int { panic("") }
+    @alias("first", "first_set") pub fn first_true(self) -> int? { panic("") }
+    @alias("blend") pub fn select<T>(self, a: simd<T, n>, b: simd<T, n>) -> simd<T, n> { panic("") }
+}
+/// What a type is as a value of a template. A type of your own prints itself or is Json; with an `impl` it decides itself:
+/// ```impl ToValue for UserId { fn to_value(self) -> Value { Int(self.number) } }```
+pub trait ToValue { fn to_value(self) -> Value }
+impl ToValue for Value { fn to_value(self) -> Value { self } }
+impl ToValue for bool { fn to_value(self) -> Value { Value.Bool(self) } }
+impl ToValue for i8 { fn to_value(self) -> Value { Value.Int(self) } }
+impl ToValue for i16 { fn to_value(self) -> Value { Value.Int(self) } }
+impl ToValue for i32 { fn to_value(self) -> Value { Value.Int(self) } }
+impl ToValue for int { fn to_value(self) -> Value { Value.Int(self) } }
+impl ToValue for u8 { fn to_value(self) -> Value { Value.Int(self) } }
+impl ToValue for u16 { fn to_value(self) -> Value { Value.Int(self) } }
+impl ToValue for u32 { fn to_value(self) -> Value { Value.Int(self) } }
+// Above the largest int the digits are kept as a text
+impl ToValue for u64 { fn to_value(self) -> Value { if self <= u64(int.MAX) { Value.Int(int(self)) } else { Value.Text(f"{self}") } } }
+impl ToValue for f16 { fn to_value(self) -> Value { Value.Float(self) } }
+impl ToValue for bf16 { fn to_value(self) -> Value { Value.Float(self) } }
+impl ToValue for f32 { fn to_value(self) -> Value { Value.Float(self) } }
+impl ToValue for f64 { fn to_value(self) -> Value { Value.Float(self) } }
+impl ToValue for str { fn to_value(self) -> Value { Value.Text(self) } }
+impl ToValue for String { fn to_value(self) -> Value { Value.Text(self) } }
+impl ToValue for char { fn to_value(self) -> Value { Value.Text(f"{self}") } }
+impl<T: ToValue> ToValue for T? { fn to_value(self) -> Value { match self { Some(x) => x.to_value(), None => Value.Nothing } } }
+
+// The compiler calls one of these for each value of an f-string that is a Template
+fn value_of<T: ToValue>(x: T) -> Value { x.to_value() }
+fn value_bytes(x: [u8]) -> Value { Value.Bytes(x) }
+fn value_shown<T>(x: T) -> Value { Value.Text(f"{x}") }

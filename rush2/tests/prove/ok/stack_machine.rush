@@ -1,0 +1,56 @@
+//! Runs a small program on a stack of fixed size
+
+enum Op { Push(int), Add, Mul, Dup, Swap, Drop, JumpIfZero(int), Halt }
+
+enum Fault { Empty, Full, BadJump, TooLong }
+
+fn run(code: [Op], limit: int) -> int ! Fault {
+    mut stack = [0; 256]
+    mut n = 0
+    mut pc = 0
+    for step in 0..limit {
+        if pc < 0 || pc >= code.len() { return Err(BadJump) }
+        match code[pc] {
+            Push(x) => {
+                if n == 256 { return Err(Full) }
+                stack[n] = x
+                n += 1
+            }
+            Add => {
+                if n < 2 { return Err(Empty) }
+                stack[n - 2] = stack[n - 2] +% stack[n - 1]
+                n -= 1
+            }
+            Mul => {
+                if n < 2 { return Err(Empty) }
+                stack[n - 2] = stack[n - 2] *% stack[n - 1]
+                n -= 1
+            }
+            Dup => {
+                if n == 0 { return Err(Empty) }
+                if n == 256 { return Err(Full) }
+                stack[n] = stack[n - 1]
+                n += 1
+            }
+            Swap => {
+                if n < 2 { return Err(Empty) }
+                stack.swap(n - 1, n - 2)
+            }
+            Drop => {
+                if n == 0 { return Err(Empty) }
+                n -= 1
+            }
+            JumpIfZero(to) => {
+                if n == 0 { return Err(Empty) }
+                n -= 1
+                if stack[n] == 0 {
+                    pc = to
+                    continue
+                }
+            }
+            Halt => { return if n == 0 { Err(Empty) } else { Ok(stack[n - 1]) } }
+        }
+        pc += 1
+    }
+    Err(TooLong)
+}

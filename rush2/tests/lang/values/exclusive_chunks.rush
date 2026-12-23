@@ -1,0 +1,11 @@
+//! spec: 3.6 for c in mut xs.chunks(n) gives disjoint runs
+//! expect:
+//! | [2, 3, 4, 7, 5]
+fn main() {
+    mut xs = [1, 2, 3, 4, 5]
+    for c in mut xs.chunks(2) {
+        c[0] = c.sum()
+        c.reverse()
+    }
+    print(xs)
+}

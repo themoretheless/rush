@@ -1,0 +1,19 @@
+//! spec: 4.3 an impl may not demand more than the function of its trait
+//! error: E06 at 10:9
+trait Store {
+    fn put(mut self, x: int)
+        requires x >= 0
+}
+struct Box1 { items: List<int> }
+impl Store for Box1 {
+    fn put(mut self, x: int)
+        requires x > 10
+    {
+        self.items.push(x)
+    }
+}
+fn main() {
+    mut b = Box1([])
+    b.put(11)
+    print(b.items)
+}

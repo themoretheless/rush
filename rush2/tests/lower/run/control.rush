@@ -1,0 +1,46 @@
+// Statements and what they give
+fn grade(n: int) -> int { if n > 90 { 1 } else if n > 80 { 2 } else { 3 } }
+fn first_big(xs: [int], limit: int) -> int {
+    for (i, x) in xs.enumerate() { if x > limit { return i } }
+    -1
+}
+fn labels() -> int {
+    mut n = 0
+    outer: for i in 0..10 {
+        for j in 0..10 {
+            if j == 5 { continue outer }
+            if i == 3 { break outer }
+            n += 1
+        }
+    }
+    n
+}
+fn pick(n: int) -> int {
+    match n {
+        0 => 10
+        1 | 2 => 20
+        3..=5 => 30
+        x if x > 100 => x
+        _ => -1
+    }
+}
+fn main() -> int {
+    out(grade(95)); out(grade(85)); out(grade(10))
+    out(first_big([1, 5, 9], 4))
+    out(first_big([1, 5, 9], 40))
+    out(labels())
+    for i in [0, 1, 2, 4, 6, 200] { out(pick(i)) }
+    let x = loop { break 7 }
+    out(x)
+    mut i = 10
+    while i > 0 { i -= 3 }
+    out(i)
+    let v = { let a = 2; let b = 3; a * b }
+    out(v)
+    let w = if x == 7 && v > 5 || false { 1 } else { 0 }
+    out(w)
+    if !(1 < x < 10) { out(0) } else { out(1) }
+    for (a, b) in (0..2, 0..3) { out(a * 10 + b) }
+    for k in (0..10).step_by(4) { out(k) }
+    0
+}

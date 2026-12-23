@@ -1,0 +1,11 @@
+//! spec: 2.4 the default of a type parameter counts when nothing says what it is
+//! expect:
+//! | [3] ["a"]
+struct Slot<T = int> { items: List<T> = [] }
+fn main() {
+    mut s = Slot()
+    s.items.push(3)
+    mut t = Slot<str>()
+    t.items.push("a")
+    print(f"{s.items} {t.items}")
+}

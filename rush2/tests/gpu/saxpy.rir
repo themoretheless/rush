@@ -1,0 +1,23 @@
+; y[i] = a * x[i] + y[i]
+; kernel @saxpy$gpu 1000 1 1
+; buf x f32 1000 rand 1 -8 8
+; buf y f32 1000 rand 2 -8 8
+; env 0 ptr y 0
+; env 8 ptr x 0
+; env 16 f32 1.5
+; env 24 i64 1000
+func @saxpy$gpu(i64, i64, i64, i64) -> () {
+b0:
+  %0 = param.i64 0
+  %3 = param.i64 3
+  %1 = load.i64 %3[+0] ro
+  %2 = load.i64 %3[+8] ro
+  %4 = load.f32 %3[+16] ro
+  %5 = load.i64 %3[+24] ro
+  chkidx %0, %5, site 0
+  %6 = load.f32 %1[%0*4]
+  %7 = load.f32 %2[%0*4]
+  %8 = fma.f32 %4, %7, %6
+  store.f32 %8, %1[%0*4]
+  ret
+}

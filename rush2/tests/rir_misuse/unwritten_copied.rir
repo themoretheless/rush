@@ -1,0 +1,13 @@
+; needs: strict
+; misuse: which were never written
+func @main() -> (i64) {
+b0:
+  %1 = slot.i64 16 align 8
+  %2 = slot.i64 16 align 8
+  mfill %1, 1, 15
+  mfill %2, 2, 16
+  mcopy %2, %1, 16
+  %3 = load.i64 %2[0]
+  %4 = load.i64 %2[8]
+  ret %4
+}

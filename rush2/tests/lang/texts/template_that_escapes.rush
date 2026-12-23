@@ -1,0 +1,10 @@
+//! spec: 9.3 html.format gets the pieces and the values: the values are escaped, those of type Html are not
+//! expect:
+//! | <p>&lt;b&gt; &amp; c</p>
+//! | <div><p>&lt;b&gt; &amp; c</p></div>
+fn main() {
+    let name = "<b> & c"
+    let inner = html.format(f"<p>{name}</p>")
+    print(inner.text)
+    print(html.format(f"<div>{inner}</div>").text)
+}

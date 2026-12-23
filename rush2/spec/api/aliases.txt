@@ -1,0 +1,629 @@
+# Other names that people and models write. `owner.name: other other …` = @alias("other", …) at the declaration (9.1).
+# A name stands here only when it means the same for every input (8.1 rule 2b); names with another meaning get a message instead (last part).
+# Three more forms: `Type.part: other` for a part of a structure, `owner.name(parameter): other` for a parameter, `Type: Other` for a type.
+# tools/api/aliases.py tests: every name in front of a colon is declared, no name behind it is a function of the same owner,
+# the same other name at two functions of one owner only when their parameters differ in number or type.
+
+# numbers
+Add: Sub Mul Div Rem
+Num.parse: from_str try_parse
+Num.from_bits: bitcast transmute reinterpret
+Num.sign: sgn
+Int.wrapping: truncate wrap truncating wrapping_from
+Int.saturating: saturate sat saturating_from
+Int.pow: powi
+Int.div_floor: floor_div floordiv
+Int.div_ceil: ceil_div
+Int.mod_floor: mod modulo floor_mod
+Int.abs_diff: absdiff
+Int.ilog2: log2 floor_log2
+Int.count_ones: popcount bit_count popcnt
+Int.leading_zeros: clz nlz
+Int.trailing_zeros: ctz ntz
+Int.rotate_left: rotl rol
+Int.rotate_right: rotr ror
+Int.swap_bytes: byte_swap bswap byteswap reverse_bytes
+Int.is_power_of_two: is_pow2 is_power_of_2 has_single_bit
+Int.next_power_of_two: next_pow2 bit_ceil
+Int.to_le_bytes: to_bytes_le to_le
+Int.to_be_bytes: to_bytes_be to_be
+Int.from_le_bytes: from_bytes_le from_le
+Int.from_be_bytes: from_bytes_be from_be
+u64.widening_mul: mul_wide wide_mul mul_full
+u64.carrying_add: add_carry adc add_with_carry
+u64.borrowing_sub: sub_borrow sbb
+Float.rsqrt: inv_sqrt inverse_sqrt recip_sqrt
+Float.pow: powf
+Float.ln: log loge
+Float.exp_m1: expm1
+Float.ln_1p: log1p
+Float.sin_cos: sincos
+Float.fract: frac
+Float.round_ties_even: round_even rint roundeven
+Float.lerp: mix
+Float.is_nan: isnan
+Float.is_finite: isfinite
+Float.is_infinite: isinf is_inf
+Float.to_radians: radians deg2rad
+Float.to_degrees: degrees rad2deg
+Float.min: fmin minimum minnum
+Float.max: fmax maximum maxnum
+Float.abs: fabs
+
+# text
+char.is_digit: is_ascii_digit isdigit
+char.is_alphabetic: is_alpha isalpha is_letter
+char.is_alphanumeric: is_alnum isalnum
+char.is_whitespace: is_space isspace
+char.is_punctuation: is_punct is_ascii_punctuation ispunct
+char.is_uppercase: is_upper isupper
+char.is_lowercase: is_lower islower
+char.to_uppercase: to_upper upper toupper to_ascii_uppercase
+char.to_lowercase: to_lower lower tolower to_ascii_lowercase
+char.to_digit: digit
+char.len_utf8: utf8_len
+u8.is_digit: is_ascii_digit isdigit
+u8.is_alphabetic: is_alpha isalpha is_letter is_ascii_alphabetic
+u8.is_alphanumeric: is_alnum isalnum is_ascii_alphanumeric
+u8.is_whitespace: is_space isspace is_ascii_whitespace
+u8.is_punctuation: is_punct is_ascii_punctuation ispunct
+u8.is_uppercase: is_upper isupper is_ascii_uppercase
+u8.is_lowercase: is_lower islower is_ascii_lowercase
+u8.to_uppercase: to_upper upper toupper to_ascii_uppercase
+u8.to_lowercase: to_lower lower tolower to_ascii_lowercase
+u8.to_digit: digit
+str.byte_at: byte
+str.bytes: as_bytes
+str.slice: substring cut
+str.lines: split_lines splitlines
+str.split_whitespace: words fields split_ascii_whitespace
+str.split_once: partition_once
+str.trim: strip trimmed
+str.trim_start: lstrip trim_left
+str.trim_end: rstrip trim_right
+str.strip_prefix: remove_prefix removeprefix trim_prefix
+str.strip_suffix: remove_suffix removesuffix trim_suffix
+str.contains: includes
+str.starts_with: startswith has_prefix
+str.ends_with: endswith has_suffix
+str.find: index_of
+str.rfind: last_index_of
+str.to_uppercase: to_upper upper uppercase
+str.to_lowercase: to_lower lower lowercase
+Writer.write: write_str print
+Writer.writeln: write_line line println
+Writer.write_spaces: pad spaces
+String.push: append_char push_char
+
+# options, results
+Option.is_some: has_value is_present
+Option.and_then: flat_map bind
+Option.ok_or: to_result
+Result.is_err: is_failure is_error
+Result.map_err: map_error
+Result.ok: to_option
+Result.ignore: discard
+Result.context: with_context wrap_err
+Error.context: with_context wrap
+
+# sequences, containers
+[].windows: sliding
+[].array_chunks: chunks_exact as_chunks
+[].remainder: chunks_remainder
+[].simd_chunks: chunks_simd as_simd
+[].lower_bound: bisect_left
+[].upper_bound: bisect_right
+[].mean: average avg
+[].norm: norm2 l2_norm
+[].flatten: concat
+[].rev: reversed
+[].step_by: step stride
+[].skip: drop
+[].position: find_index index_where
+[].group_by: groupby
+[].copy_from: copy_from_slice clone_from_slice
+[].pair_mut: get_two_mut get_pair_mut get_two get_disjoint_mut
+[].rotate_left: rotate
+[].sum_exact: fsum
+Chain.filter_map: compact_map
+Chain.rev: reversed
+Chain.step_by: step
+Chain.skip: drop
+Chain.skip_while: drop_while
+Chain.chain: concat
+Chain.windows: sliding
+Chain.mean: average avg
+Chain.position: find_index
+Chain.for_each: each foreach
+Chain.inspect: tap
+Chain.collect: to_list to_vec
+Chain.group_by: groupby
+Chain.to_map: to_dict collect_map
+Chain.any: some
+Chain.all: every
+List.push: append add
+List.extend: extend_from_slice append_all add_all
+List.retain: remove_if_not keep
+List.truncate: shrink_to
+List.reserve: grow
+Map.contains: contains_key has has_key
+Map.entry: get_or_insert setdefault
+Map.insert: put set
+Map.remove: delete
+Set.insert: add
+Set.contains: has
+Set.remove: delete discard
+SortedMap.first: first_key_value
+SortedMap.last: last_key_value
+Deque.push_back: append push add enqueue
+Deque.push_front: append_left appendleft prepend
+Deque.pop_front: pop_left popleft dequeue shift
+Deque.front: first peek_front peek
+Deque.back: last peek_back
+MinHeap.push: insert heappush add
+MinHeap.pop: heappop extract_min pop_min
+MaxHeap.push: insert add
+MaxHeap.pop: extract_max pop_max
+Pool.insert: add alloc
+Pool.iter: items entries
+
+# tasks
+Task.join: wait result
+Task.is_finished: is_done done
+Task.cancel: abort
+Channel.recv: receive
+Channel.send: put
+Mutex.lock: with with_lock
+Atomic.load: get
+Atomic.store: set
+Atomic.swap: exchange
+Atomic.fetch_add: add
+Atomic.fetch_sub: sub
+Atomic.fetch_max: max
+Atomic.fetch_min: min
+Atomic.compare_exchange: compare_and_swap cas compare_exchange_strong
+sync.lock_both: with_both lock2 lock_pair
+sync.spin_loop: spin_hint pause
+Duration.from_secs: seconds secs sec s from_secs_f64 from_seconds
+Duration.from_millis: millis ms milliseconds from_ms
+Duration.from_micros: micros us microseconds
+Duration.from_nanos: nanos ns nanoseconds
+Duration.from_mins: minutes mins from_minutes
+Duration.from_hours: hours
+Duration.from_days: days
+Duration.as_secs: as_secs_f64 total_seconds in_seconds to_secs
+Duration.as_millis: as_ms total_milliseconds to_millis
+Duration.as_nanos: to_nanos
+
+# vectors
+simd.from: from_array new
+simd.load: from_slice
+simd.store: write_to copy_to_slice
+simd.sum: reduce_sum reduce_add
+simd.reduce_min: min_element hmin
+simd.reduce_max: max_element hmax
+simd.table_lookup: swizzle lookup tbl table
+Mask.count: count_true
+Mask.first_true: first first_set
+Mask.select: blend
+
+# data
+hex.encode: to_hex
+[u8].to_hex: hex hexdigest
+hex.decode: from_hex unhexlify
+checksum.xxh3: xxh3_64
+Reader.take: read_bytes read_exact
+Reader.read_le: le
+Reader.read_be: be
+Reader.remaining: rest
+List.push_le: write_le put_le
+List.push_be: write_be put_be
+path.file_name: basename name
+path.parent: dirname dir parent_path
+path.stem: file_stem
+path.extension: ext extname suffix
+path.with_extension: with_suffix with_ext replace_extension
+path.with_file_name: with_name
+path.components: parts split
+path.normalize: normpath clean norm
+path.is_absolute: isabs
+path.is_below: is_inside is_relative_to
+path.relative: relpath relative_to
+path.matches: glob fnmatch
+url.percent_encode: url_encode quote encode_component
+url.percent_decode: url_decode unquote decode_component
+Rng.range: random_integer random_int random_number randint int randint_range gen_range next_int random_range
+Rng.f32: next_f32
+Rng.f64: random_float next_f64 random uniform float next_double
+Rng.u64: next_u64 bits next random_bits
+Rng.normal: gaussian gauss standard_normal
+Rng.exponential: expovariate
+Rng.choice: choose pick
+Rng.weighted: weighted_index choose_weighted categorical multinomial
+Rng.split: fork spawn
+Rng.at: stream fold_in for_index
+stats.mean: average avg
+stats.quantile: percentile
+stats.stddev: std std_dev stdev
+stats.variance: var
+stats.correlation: corr corrcoef pearson
+stats.linear_fit: linregress linear_regression
+Regex.is_match: matches test
+Regex.new: compile parse
+Regex.find: search first_match
+Regex.find_all: find_iter findall
+Regex.replace_all: sub gsub
+Date.new: of from_ymd
+Date.parse: from_iso fromisoformat
+DateTime.parse: from_iso fromisoformat from_rfc3339
+DateTime.read: strptime parse_from_str
+DateTime.format: strftime
+DateTime.unix: timestamp
+DateTime.from_unix: from_timestamp fromtimestamp
+diff.lines: unified unified_diff
+
+# tensors
+Tensor.full: filled fill
+Tensor.from: from_vec from_list from_data from_array array tensor
+Tensor.concat: cat concatenate vstack
+Tensor.len: numel
+Tensor.flatten: as_slice flat ravel data
+Tensor.reshape: view
+Tensor.map: apply
+Tensor.randn: normal random_normal
+Tensor.norm: norm2 l2_norm
+Tensor.matmul: mm
+Tensor.matvec: mul_vec mv gemv
+Tensor.transpose: t
+Tensor.quantize: quantized
+Tensor.dequantize: dequantized
+Tensor.inverse: inv
+Tensor.det: determinant
+Tensor.eigh: eigen_symmetric symmetric_eigen eig_sym
+Tensor.solve: lstsq_square linsolve
+Tensor.solve_all: solve_many solve_matrix
+Tensor.lu: lu_factor plu
+Tensor.cholesky: chol
+Tensor.least_squares: lstsq
+optim.nelder_mead: simplex minimize
+optim.root: brentq bisect find_root fsolve
+optim.golden: golden_section minimize_scalar
+integrate.ode: odeint solve_ivp dormand_prince rk45
+integrate.rk4: runge_kutta
+integrate.integral: quad quadrature
+interp.bezier: de_casteljau
+Spline.slope: derivative
+interp.cubic: cubic_spline spline
+interp.linear: interp1d piecewise_linear
+fft.real_inverse: irfft
+fft.real: rfft
+fft.inverse: ifft
+fft.forward: fft
+Float.silu: swish
+nn.top_k: topk
+nn.embedding: gather_rows select_rows take_rows
+nn.logsumexp: log_sum_exp
+nn.rms_norm: rmsnorm
+nn.layer_norm: layernorm
+nn.rope: apply_rope rotary rotary_embedding
+nn.attention: scaled_dot_product_attention
+nn.cross_entropy: cross_entropy_loss
+nn.check_grad: grad_check gradcheck
+nn.clip_grad_norm: clip_grad_norm_ clip_gradients
+nn.named_parameters: each_parameter visit_parameters
+AdamW.step: update apply
+SGD.step: update apply
+
+# geometry
+geom.radians: deg deg_to_rad to_radians
+Vec3.length: norm magnitude len
+Vec3.length_squared: norm_squared length2 len_sq norm_sq length_sq magnitude_squared
+Vec3.distance: distance_to dist
+Vec3.normalize: normalized unit
+Vec3.lerp: mix
+Vec3.any_orthogonal: any_perpendicular orthogonal perpendicular
+Vec3.angle_between: angle angle_to
+Quat.from_axis_angle: axis_angle axis
+Quat.from_euler: euler from_yaw_pitch_roll
+Quat.from_rotation_arc: between from_to from_arc rotation_between
+Quat.inverse: invert
+Quat.normalize: normalized
+Quat.to_mat3: mat3 to_matrix
+Mat3.determinant: det
+Mat3.inverse: inv
+Affine3.translation: translate from_translation move
+Affine3.rotation: rotate from_rotation from_quat
+Affine3.scale: from_scale
+Affine3.from_trs: trs from_translation_rotation_scale
+Affine3.transform_point: point apply
+Affine3.transform_vector: vector
+Affine3.transform_normal: normal
+Affine3.decompose: to_trs
+Mat4.orthographic: ortho
+Mat4.project_point: project
+Mat4.look_at: look_at_rh view
+Mat4.inverse: inv
+Aabb.from_points: of
+Aabb.size: extent extents dimensions
+Aabb.expand: include add
+Aabb.union: join merge
+Aabb.inflate: grow pad
+Aabb.intersects: overlaps
+Aabb.intersect_ray: hit ray_hit
+Ray.at: point_at
+
+# meshes and solids
+geo.box: cuboid
+geo.torus: ring donut
+geo.sphere: uv_sphere
+geo.icosphere: ico_sphere
+geo.disk: disc
+geo.heightfield: terrain
+geo.revolve: lathe
+geo.convex_hull: hull
+geo.rect: rectangle
+Mesh.translate: moved translated shift
+Mesh.rotate: turned rotated
+Mesh.scale: scaled
+Mesh.rotate_x: rotateX
+Mesh.rotate_y: rotateY
+Mesh.rotate_z: rotateZ
+Mesh.transform: placed transformed apply_transform
+Mesh.merge: joined append combine
+Mesh.flip: flipped flip_normals invert
+Mesh.weld: welded merge_vertices
+Mesh.compute_normals: with_normals smooth_normals compute_vertex_normals
+Mesh.split: sliced cut_plane slice_plane
+Mesh.components: parts split_components connected_components
+Mesh.bounds: aabb bounding_box
+Mesh.area: surface_area
+Mesh.centroid: center_of_mass
+Mesh.euler_characteristic: euler
+Mesh.is_watertight: is_closed
+Mesh.validate: check
+Mesh.simplify: simplified decimate
+Mesh.subdivide: subdivided
+Mesh.generate_uvs: with_uvs uv_project unwrap_uvs compute_uvs
+Mesh.meshlets: build_meshlets
+Mesh.subtract: difference
+Bvh.build: new from_mesh
+Bvh.raycast: intersect hit cast_ray ray_closest
+Bvh.occluded: blocked any_hit
+Bvh.closest_point: nearest closest
+Bvh.query: query_aabb overlaps query_box
+Bvh.refit: update
+Sdf: Solid
+sdf.box: cuboid rounded_box
+sdf.torus: ring donut
+sdf.half_space: half plane
+sdf.extrude: prism
+sdf.from_fn: field custom
+Sdf.translate: moved translated shift
+Sdf.rotate: turned rotated
+Sdf.scale: scaled
+Sdf.rotate_x: rotateX
+Sdf.rotate_y: rotateY
+Sdf.rotate_z: rotateZ
+Sdf.union: joined add
+Sdf.subtract: minus difference cut
+Sdf.intersect: common intersection
+Sdf.offset: grown inflate dilate
+Sdf.shell: hollow
+Sdf.mirror: mirrored
+Sdf.repeat: repeated array linear_array
+Sdf.distance: at eval sdf
+Sdf.normal: gradient
+Sdf.to_mesh: mesh
+
+# colours, pictures
+Color.hex: from_hex
+Color.srgb: from_srgb8 rgb8
+Color.to_srgb8: srgb8 bytes to_rgba8
+Color.lerp: mix
+Rgba8.to_linear: linear
+Image.new: filled
+Image.rotate90: turned rotate_quarter rot90
+Image.flip_horizontal: flipped flip_h flip_x mirror
+Image.flip_vertical: flip_y flip_v flip
+Image.blit: paste copy_from_image overlay
+Image.resize: resized
+Image.blur: blurred gaussian_blur
+Image.sharpen: sharpened unsharp
+Image.adjust: adjusted
+Image.to_linear: linear to_float
+Image.grayscale: gray to_gray greyscale luminance
+Image.diff: compare
+Image.draw_line: line
+Image.draw_rect: rect fill_rect
+Image.draw_circle: circle fill_circle
+Image.draw_text: text label
+Image.tonemap: tone_map tone_mapped
+Image.to_u8: picture to_image
+Scene.from_mesh: of
+Scene.add: add_mesh add_object add_node
+Scene.instance: again add_instance
+Scene.add_group: group add_empty
+Scene.add_light: light
+Scene.world_transform: world global_transform
+Scene.bounds: aabb bounding_box
+Scene.flatten: flat flatten_gpu
+Scene.tree: describe text dump tree_string
+Light.sun: directional
+Light.sun(dir): direction
+Material.color: base base_color albedo diffuse
+Camera.fit: frame fit_bounds
+Camera.at: from eye position
+Camera.target: to look_at
+Camera.ray: generate_ray
+render.raster: rasterize
+render.path_trace: trace pathtrace
+render.object_ids: ids id_buffer
+render.depth: depth_buffer
+inspect.measure: stats analyze report
+inspect.sheet: contact_sheet overview views
+inspect.check: lint validate
+inspect.diff: compare
+World.add_body: add spawn
+World.raycast: cast cast_ray
+Window.next_frame: next poll
+Window.present: show draw
+window.open: create
+png.decode: read decode_png load
+png.encode: write encode_png to_png
+png.animate: encode_animation
+jpeg.decode: read decode_jpeg load
+jpeg.encode: write encode_jpeg
+qoi.decode: read
+qoi.encode: write
+stl.decode: read parse load
+stl.encode: write
+obj.decode: read parse load
+obj.encode: write
+ply.decode: read parse load
+ply.encode: write
+glb.decode: read parse load
+glb.encode: write
+
+# formats, cryptography
+json.parse: read loads decode from_str from_string
+json.stringify: dumps encode to_string to_str
+json.write: write_to dump to_writer
+json.schema: schema_of json_schema
+Json.as_int: int as_i64 as_integer
+Json.as_f64: number as_float as_number float
+Json.as_str: text as_string string
+Json.as_bool: bool as_boolean
+Json.as_array: array as_list list
+Json.items: entries
+Json.from: value to_value
+csv.parse: read decode
+csv.rows: parse_rows reader
+csv.stringify: write encode to_string
+toml.parse: read decode loads from_str
+toml.stringify: write encode to_string dumps
+gzip.compress: write encode
+gzip.decompress: read decode
+zlib.compress: write encode deflate
+zlib.decompress: read decode inflate
+zstd.compress: write encode
+zstd.decompress: read decode
+html.format: page render template
+crypto.sha256: sha2_256
+crypto.sha512: sha2_512
+crypto.hmac_sha256: hmac
+crypto.hkdf_sha256: hkdf
+crypto.argon2id: argon2
+crypto.aes_gcm_encrypt: aes_gcm_seal
+crypto.aes_gcm_decrypt: aes_gcm_open
+crypto.chacha20_poly1305_encrypt: chacha20_poly1305_seal
+crypto.chacha20_poly1305_decrypt: chacha20_poly1305_open
+crypto.ed25519_sign: sign_ed25519
+crypto.ed25519_verify: verify_ed25519
+crypto.constant_time_eq: ct_eq compare_digest const_time_eq
+
+# system
+Instant.to_utc: utc
+Instant.to_local: local
+Instant.unix: timestamp epoch
+gpu.devices: list
+gpu.is_available: available
+gpu.stats: counters
+fs.read_text: read_to_string
+fs.read_bytes: read
+fs.mmap: map memory_map
+fs.write_text: write
+fs.write_bytes: write
+fs.append_text: append
+fs.append_bytes: append
+fs.read_dir: list list_dir listdir readdir
+fs.walk: walk_dir rglob
+fs.exists: path_exists
+fs.metadata: info stat
+fs.rename: move
+fs.remove: remove_file unlink delete rm
+fs.create_dir: make_dir mkdir create_dir_all makedirs
+fs.temp_dir: temp tempdir mkdtemp
+fs.create: create_file
+File.write_bytes: write_all
+term.lines: stdin_lines read_lines
+term.prompt: read_line input ask
+term.read_all: read_to_string read_stdin
+term.is_tty: is_terminal isatty is_interactive
+env.args: argv arguments
+env.get: var getenv
+env.current_dir: dir cwd getcwd
+cli.parse: subcommand subcommands argparse parse_args argv clap
+cli.parse_from: read try_parse_from
+proc.run: exec
+proc.spawn: start popen
+Child.wait: join
+entropy.bytes: random_bytes token_bytes urandom
+entropy.uuid: uuid4 uuid7 new_uuid
+net.connect: tcp_connect dial
+net.listen: tcp_listen bind
+Socket.read: recv
+Socket.write: send write_all send_all
+HttpServer.stop: shutdown close
+Request.path: pathname
+Request.path_segments: segments parts
+Request.query: query_param
+Request.json: body_json
+Request.text: body_text
+Response.json: body_json
+Response.text: body_text
+sql.open: connect
+Db.execute: exec run
+Db.query: query_all rows fetch_all
+Db.query_one: one query_optional query_opt fetch_one query_row
+Db.transaction: atomic change
+
+# models
+Weights.get: tensor tensor_view
+Weights.metadata: meta
+Weights.set_metadata: set_meta add_metadata set
+Weight.to_tensor: tensor to_f32
+gguf.decode: read parse
+gguf.encode: write
+safetensors.decode: read parse
+safetensors.encode: write
+safetensors.load_into: fill
+Tokenizer.from_gguf: from_weights
+Tokenizer.from_json: read_json
+Tokenizer.train: train_bpe
+Tokenizer.decode: detokenize
+Tokenizer.encode: tokenize
+Tokenizer.decoder: stream_decoder
+Tokenizer.count: count_tokens
+Tokenizer.special: special_token token_id special_id token_to_id
+Tokenizer.apply_chat_template: encode_chat
+Decoder.push: feed next
+llm.plan: estimate_memory
+llm.remote: client hosted
+llm.benchmark: bench
+Model.session: new_session
+Model.embed: embedding
+Model.choose: decide classify
+Session.feed: prefill eval
+Session.next: next_token sample
+Session.checkpoint: mark snapshot save_point
+Session.rollback: rewind restore
+Grammar.of: from_type for_type
+Grammar.from_schema: schema json_schema
+Grammar.one_of: choice
+Chat.ask: ask_for extract
+eval.kl_divergence: kl kl_div
+eval.agreement: trajectory greedy_agreement
+mcp.connect: open client
+Server.call: call_tool invoke
+
+# Names with another meaning: a message, never a rewrite
+# signum on floats is 1 for 0.0 and x.sign() is 0: both exist
+# Chain.reduce(init, f), Chain.reduce(f, init): fold(init, f)
+# Regex.replace: `replace_all`, or the first place only: r.find(text)
+# str.split() without argument: split_whitespace()
+# str.len: bytes; characters: s.chars().count()
+# np.sort, sorted: `xs.sorted()` gives a new list, `xs.sort()` changes xs
+# Tensor.size: `t.len()` or `t.shape`
+# Vec3.mul(b), v * w: by parts; `dot` or `cross`
+# Rgb(0.8, 0.8, 0.78): `Color`, linear floats; `Rgba8` has whole numbers from 0 to 255
+# Light.intensity: `power`, where 1 makes a white surface just white; the number of glTF divided by PI, for the watts of Blender see 10.9

@@ -1,0 +1,8 @@
+// refused: belongs to the code around this task
+fn fill(mut buf: List<int>) { for i in 0..100 { buf.push(i) } }
+fn main() {
+    mut buf = List<int>()
+    let t = spawn fill(mut buf)
+    t.join()
+    print(buf.len())
+}

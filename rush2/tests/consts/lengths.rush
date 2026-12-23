@@ -1,0 +1,30 @@
+// Lengths in types that functions compute
+const SIZES = [3, 4, 5]
+const N = SIZES.len()
+const LAST = SIZES[2]
+struct Conf { size: int, wide: u8 }
+const CONF = Conf(size: 6, wide: 3)
+const BOTH = CONF.size + N
+const SMALL: u8 = u8(CONF.size + 1)
+fn twice(n: int) -> int { n * 2 }
+struct Grid { cells: [u8; twice(4)] }
+const GRID_BYTES = Grid(cells: [1; 8]).cells.len() * 2
+struct Two { a: Grid, more: [u16; GRID_BYTES] }
+fn sum(xs: [int; N]) -> int { mut s = 0; for x in xs { s += x }; s }
+fn all<n>(xs: [int; n]) -> int { n }
+fn main() -> int {
+    out(sum(SIZES))
+    let g = Grid(cells: [1; twice(4)])
+    out(g.cells.len())
+    let last: [int; LAST] = [7; LAST]
+    out(all(last))
+    let t = Two(a: g, more: [2; GRID_BYTES])
+    out(t.more.len())
+    let b: [bool; BOTH] = [true; BOTH]
+    out(b.len())
+    let s: [int; SMALL] = [1; 7]
+    out(s.len() + int(CONF.wide))
+    let i: [int; if N > 2 { 11 } else { 12 }] = [0; 11]
+    out(i.len())
+    0
+}

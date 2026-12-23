@@ -1,0 +1,16 @@
+//! In a clause nobody tests that the value keeps its invariant, so the promise of a method that rests on it says nothing
+struct Ring { items: List<int>, head: int
+    invariant 0 <= head < items.len()
+    fn at(self) -> int
+        ensures 0 <= result < self.items.len()
+    { self.head }
+    fn run(mut self, n: int) -> int {
+        self.head = 99
+        mut i = 0
+        while i < n
+            invariant self.at() < self.items.len()    //~ kept invariant
+        { i += 1 }
+        self.head = 0
+        i
+    }
+}

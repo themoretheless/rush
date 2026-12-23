@@ -1,0 +1,101 @@
+; a counter of 32 bits that is widened for every index, signed and unsigned; the sum of its products
+; out: 2894647087313608916
+; out: 0
+; out: -1436184207304
+; out: -7082780921949023013
+; out: 9660
+; out: 8880
+; out: -50
+; out: 0
+; expect: 1
+data @a align 16 x"ceffffffcfffffffd2ffffffd7ffffffdeffffffe7fffffff2ffffffffffffff0e0000001f00000032000000470000005e0000007700000092000000af000000ce000000ef00000012010000370100005e01000087010000b2010000df0100000e0200003f02000072020000a7020000de02000017030000520300008f030000ce0300000f0400005204000097040000de0400002705000072050000bf050000"
+func @f(i64, i32, i32) -> (i64) noinline {
+b0:
+  %0 = param.i64 0
+  %1 = param.i32 1
+  %2 = param.i32 2
+  jmp b1
+b1:
+  %3 = phi.i32 [b0 %1] [b2 %16]
+  %4 = phi.i64 [b0 0] [b2 %14]
+  %5 = icmp.ge.i32 %3, %2
+  br %5, b3, b2
+b2:
+  %6 = sext.i64 %3
+  %7 = load.i32 %0[%6*4+0] ro
+  %8 = const.i32 15
+  %9 = and.i32 %3, %8
+  %10 = zext.i64 %9
+  %11 = load.i32 %0[%10*4+8] ro
+  %12 = mul.i64 %4, 7
+  %13 = mul.i64 %7, %11
+  %14 = add.i64 %12, %13
+  %15 = const.i32 1
+  %16 = add.i32 %3, %15
+  jmp b1
+b3:
+  ret %4
+}
+func @down(i64, i32) -> (i32) noinline {
+b0:
+  %0 = param.i64 0
+  %1 = param.i32 1
+  %2 = const.i32 0
+  jmp b1
+b1:
+  %3 = phi.i32 [b0 %1] [b2 %11]
+  %4 = phi.i32 [b0 %2] [b2 %9]
+  %5 = const.i32 0
+  %6 = icmp.lt.i32 %3, %5
+  br %6, b3, b2
+b2:
+  %7 = sext.i64 %3
+  %8 = load.i32.i32 %0[%7*4+0]
+  %9 = add.i32 %4, %8
+  %10 = const.i32 -2
+  %11 = add.i32 %3, %10
+  jmp b1
+b3:
+  ret %4
+}
+func @main() -> (i64) {
+b0:
+  %0 = addr.i64 @a
+  %1 = add.i64 %0, 0
+  %2 = const.i32 0
+  %3 = const.i32 40
+  %4 = call.i64 @f(%1, %2, %3)
+  callx @rt_test_print(%4)
+  %5 = add.i64 %0, 0
+  %6 = const.i32 3
+  %7 = const.i32 3
+  %8 = call.i64 @f(%5, %6, %7)
+  callx @rt_test_print(%8)
+  %9 = add.i64 %0, 0
+  %10 = const.i32 5
+  %11 = const.i32 21
+  %12 = call.i64 @f(%9, %10, %11)
+  callx @rt_test_print(%12)
+  %13 = add.i64 %0, 40
+  %14 = const.i32 -10
+  %15 = const.i32 20
+  %16 = call.i64 @f(%13, %14, %15)
+  callx @rt_test_print(%16)
+  %17 = const.i32 39
+  %18 = call.i32 @down(%0, %17)
+  %19 = sext.i64 %18
+  callx @rt_test_print(%19)
+  %20 = const.i32 38
+  %21 = call.i32 @down(%0, %20)
+  %22 = sext.i64 %21
+  callx @rt_test_print(%22)
+  %23 = const.i32 0
+  %24 = call.i32 @down(%0, %23)
+  %25 = sext.i64 %24
+  callx @rt_test_print(%25)
+  %26 = const.i32 -1
+  %27 = call.i32 @down(%0, %26)
+  %28 = sext.i64 %27
+  callx @rt_test_print(%28)
+  ret 1
+}

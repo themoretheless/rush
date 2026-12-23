@@ -1,0 +1,10 @@
+//! spec: 6.2 operators work lane by lane, a number goes with all lanes
+//! expect:
+//! | 11.0 22.0 33.0 44.0
+//! | 110.0 11.0 44.0
+fn main() {
+    let v = f32x4.from([1, 2, 3, 4])
+    let w = v * 10 + v
+    print(f"{w[0]} {w[1]} {w[2]} {w[3]}")
+    print(f"{w.sum()} {w.reduce_min()} {w.reduce_max()}")
+}

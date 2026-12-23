@@ -1,0 +1,5 @@
+//! spec: 7.1 constants may use what the library computes with kernels: the plain form is taken while compiling
+//! expect:
+//! | ("YWJj", 3421780262, "01ff", 1, 3)
+const K = (base64.encode(b"abc"), checksum.crc32(b"123456789"), hex.encode(b"\x01\xff"), hex.decode("0a").unwrap().len(), base64.decode("YWJj").unwrap().len())
+fn main() { print(K) }

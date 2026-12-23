@@ -1,0 +1,12 @@
+//! spec: 7.1 f.doc and f.attr
+//! expect:
+//! | w [how wide] mm
+//! | h [] none
+struct P {
+    /// how wide
+    @unit("mm") w: int,
+    h: int,
+}
+fn main() {
+    for f in fields_of<P>() { print(f"{f.name} [{f.doc}] {f.attr("unit") ?? "none"}") }
+}

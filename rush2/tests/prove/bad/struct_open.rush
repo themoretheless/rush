@@ -1,0 +1,10 @@
+ 
+//! An invariant with a loop inside that is not proved is known to nobody
+struct Table { xs: List<int>, room: int
+    invariant forall i in 0..xs.len(): 0 <= xs[i] < room
+}
+fn make(xs: List<int>, n: int) -> Table { Table(xs, n) }    //~ open invariant
+fn get(t: Table, ys: [int], i: int) -> int {
+    if ys.len() != t.room || i < 0 || i >= t.xs.len() { return 0 }
+    ys[t.xs[i]]    //~ kept index
+}

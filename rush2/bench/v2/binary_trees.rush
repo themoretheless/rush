@@ -1,0 +1,28 @@
+// Build a complete binary tree, count its nodes, free it: allocator throughput and pointer walks.
+// args: seed depth reps
+
+struct Node { left: Node?, right: Node? }
+
+fn build(depth: int) -> Node
+    requires depth >= 0
+{
+    if depth == 0 { return Node(left: None, right: None) }
+    Node(left: build(depth - 1), right: build(depth - 1))
+}
+
+fn count(node: Node) -> int {
+    match (node.left, node.right) {
+        (Some(l), Some(r)) => 1 + count(l) + count(r),
+        _ => 1,
+    }
+}
+
+fn main() ! Error {
+    let args = env.args()
+    let seed = int.parse(args[0])?
+    let depth = int.parse(args[1])?
+    let reps = int.parse(args[2])?
+    mut h = seed
+    for _ in 0..reps { h = h *% 31 +% count(build(depth - (h & 1))) }
+    print(h)
+}

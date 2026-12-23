@@ -1,0 +1,63 @@
+enum Align { Left, Right, Center }
+
+fn width_of(s: str) -> int { s.chars().count() }
+
+fn wrap(text: str, width: int) -> List<String> {
+    requires width > 0
+    mut lines = List<String>()
+    mut line = ""
+    for word in text.split_whitespace() {
+        if !line.is_empty() && width_of(line) + 1 + width_of(word) <= width {
+            line += " "
+            line += word
+            continue
+        }
+        if !line.is_empty() {
+            lines.push(line)
+            line = ""
+        }
+        for c in word.chars() {
+            if width_of(line) == width {
+                lines.push(line)
+                line = ""
+            }
+            line += f"{c}"
+        }
+    }
+    if !line.is_empty() { lines.push(line) }
+    lines
+}
+
+fn place(line: str, width: int, align: Align) -> String {
+    let free = width - width_of(line)
+    let before = match align {
+        Left => 0,
+        Right => free,
+        Center => free / 2,
+    }
+    mut out = ""
+    out += " ".repeat(before)
+    out += line
+    out += " ".repeat(free - before)
+    out
+}
+
+fn framed(lines: [String], width: int, align: Align) {
+    let bar = "─".repeat(width + 2)
+    print(f"┌{bar}┐")
+    for line in lines {
+        print(f"│ {place(line, width, align)} │")
+    }
+    print(f"└{bar}┘")
+}
+
+fn main() {
+    let text = "Съешь же ещё этих мягких французских булок, да выпей чаю. Zwölf Boxkämpfer jagen Viktor quer über den großen Sylter Deich. Противоестественнодлинноеслово тоже переносится."
+    let width = 24
+    let lines = wrap(text, width)
+    assert lines.all(|l| width_of(l) <= width), "a line is too wide"
+    for align in [Left, Right, Center] {
+        print(align)
+        framed(lines, width, align)
+    }
+}

@@ -1,0 +1,8 @@
+; misuse: a region cannot join itself
+func @main() -> (i64) {
+b0:
+  %1 = slot.i64 48 align 16
+  mfill %1, 0, 48
+  callx @rt_region_join(%1, %1)
+  ret 0
+}

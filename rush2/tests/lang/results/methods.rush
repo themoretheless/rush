@@ -1,0 +1,18 @@
+//! spec: 2.3 methods of T ! E
+//! expect:
+//! | true false false true
+//! | Ok(20)
+//! | Err("low")
+//! | Err(3)
+//! | Some(5) None
+//! | 12
+fn check(n: int) -> int ! str { if n > 0 { n } else { Err("low") } }
+fn main() {
+    print(f"{check(1).is_ok()} {check(1).is_err()} {check(0).is_ok()} {check(0).is_err()}")
+    print(check(2).map(|x| x * 10))
+    print(check(0).map(|x| x * 10))
+    print(check(0).map_err(|e| e.len()))
+    print(f"{check(5).ok()} {check(0).ok()}")
+    print(check(5).unwrap() + (check(0) ?? 7))
+    check(0).ignore()
+}

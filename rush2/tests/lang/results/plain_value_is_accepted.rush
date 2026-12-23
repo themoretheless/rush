@@ -1,0 +1,25 @@
+//! spec: 2.3 a plain x is accepted where T ! E is wanted; the last Ok is optional
+//! expect:
+//! | Ok(4)
+//! | Ok(1)
+//! | Err(Zero)
+//! | Err(Negative(-3))
+//! | negative -4
+enum Bad { Negative(int), Zero }
+fn root(n: int) -> int ! Bad {
+    if n < 0 { return Err(Negative(n)) }
+    if n == 0 { return Err(Zero) }
+    if n == 1 { return Ok(1) }
+    n / 2
+}
+fn main() {
+    print(root(8))
+    print(root(1))
+    print(root(0))
+    print(root(-3))
+    match root(-4) {
+        Ok(n) => print(n)
+        Err(Negative(n)) => print(f"negative {n}")
+        Err(Zero) => print("zero")
+    }
+}

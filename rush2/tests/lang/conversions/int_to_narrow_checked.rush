@@ -1,0 +1,10 @@
+//! spec: 2.1 int to a narrower integer happens by itself with a check (kind 6)
+//! expect:
+//! | 255
+//! trap: conversion at 5
+fn low(n: int) -> u8 { n }
+fn main() {
+    let n = int.parse("254") ?? 0
+    print(low(n + 1))
+    print(low(n + 2))
+}

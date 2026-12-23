@@ -1,0 +1,16 @@
+//! spec: 4.1 an attempt catches what happens in its own block
+//! expect:
+//! | true
+//! | true
+//! | 7
+fn main() {
+    let k = int.parse("3") ?? 0
+    let r = attempt {
+        let inner = attempt { [1, 2][k] }
+        print(inner.is_err())
+        let n = inner ?? 5
+        100 / (n - 5)
+    }
+    print(r.is_err())
+    print((attempt { (attempt { [1, 2][k] }) ?? 7 }) ?? 0)
+}

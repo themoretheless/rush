@@ -1,0 +1,13 @@
+enum Shape { Dot, Circle(r: int), Box(w: int, h: int) }
+struct P { a: int, b: str, c: u8 }
+struct Empty { }
+const F = fields_of<P>().len()
+fn count<T>() -> int { fields_of<T>().len() }
+fn main() -> int {
+    for v in variants_of<Shape>() { out(v.fields.len()) }
+    out(variants_of<Shape>().len())
+    out(F + count<(int, int)>() * 10 + count<Empty>())
+    let row = [0; fields_of<P>().len()]
+    out(row.len())
+    0
+}

@@ -1,0 +1,43 @@
+// Cuts by 400 planes: both parts closed, volumes add up
+// Not taken from the library: twice the area as a direction
+fn twice_area(a: Vec3, b: Vec3, c: Vec3) -> (f64, f64, f64) {
+    let (ux, uy, uz) = (f64(b.x) - a.x, f64(b.y) - a.y, f64(b.z) - a.z)
+    let (vx, vy, vz) = (f64(c.x) - a.x, f64(c.y) - a.y, f64(c.z) - a.z)
+    (uy * vz - uz * vy, uz * vx - ux * vz, ux * vy - uy * vx)
+}
+fn normal_of(a: Vec3, b: Vec3, c: Vec3) -> Vec3 {
+    let (x, y, z) = twice_area(a, b, c)
+    let l = (x * x + y * y + z * z).sqrt().max(1e-300)
+    Vec3(f32(x / l), f32(y / l), f32(z / l))
+}
+struct Dice { s: u64 }
+impl Dice {
+    fn below(mut self, n: int) -> int { self.s = self.s *% 6364136223846793005 +% 1442695040888963407; int.wrapping(self.s >> 33) % n }
+    fn number(mut self) -> f32 { f32(self.below(2001) - 1000) / 1000 }
+    fn vec(mut self) -> Vec3 { Vec3(self.number(), self.number(), self.number()) }
+}
+mut dice = Dice(11)
+// cuts through bodies with holes, also exactly through corners and faces
+let frame = geo.extrude(geo.rect(Vec2(4, 4)), 2, holes: [geo.rect(Vec2(2, 2))])
+let two = geo.torus(2, 0.5, segments: 8, sides: 6).merge(geo.cube(1))
+for (name, m) in [("cube", geo.cube(2)), ("frame", frame), ("two", two), ("ball", geo.icosphere(1, levels: 1)), ("cone", geo.cone(1, 2, segments: 7))] {
+    let v = m.volume()
+    mut planes = [Plane(Vec3.X), Plane(Vec3.Y), Plane(Vec3.Z), Plane(Vec3(1, 1, 0)), Plane(Vec3(1, 1, 1)), Plane(Vec3.X, 1), Plane(Vec3.X, -1), Plane(Vec3.Z, 1), Plane(Vec3.Y, 100), Plane(Vec3.Y, -100), Plane(Vec3.X, 2), Plane(Vec3.Y, 1)]
+    for _ in 0..12 { planes.push(Plane(dice.vec().normalize(), dice.number())) }
+    for p in planes {
+        let (a, b) = m.split(p)
+        assert a.is_watertight() && b.is_watertight(), f"{name} {p}: {a.is_watertight()} {b.is_watertight()}"
+        assert (a.volume() + b.volume() - v).abs() < 1e-6 * v, f"{name} {p}: {a.volume()} + {b.volume()} != {v}"
+        assert a.volume() >= -1e-9 && b.volume() >= -1e-9
+        for q in a.positions { assert p.normal.dot(q) - p.offset >= -1e-6 }
+        for q in b.positions { assert p.normal.dot(q) - p.offset <= 1e-6 }
+        assert a.normals.len() == a.positions.len() && b.uvs.len() == b.positions.len() || m.uvs.is_empty()
+        assert a.triangles.is_empty() == (a.volume() == 0) && b.triangles.is_empty() == (b.volume() == 0), f"{name} {p} {a.triangles.len()} {a.volume()} {b.triangles.len()} {b.volume()}"
+        for part in [a, b] { for t in part.triangles { for k in t {
+            let n = normal_of(part.positions[t[0]], part.positions[t[1]], part.positions[t[2]])
+            let (x, y, z) = twice_area(part.positions[t[0]], part.positions[t[1]], part.positions[t[2]])
+            assert x * x + y * y + z * z < 1e-11 || n.dot(part.normals[k]) > 0.3, f"{name} {p}: {n} {part.normals[k]} {x} {y} {z}"
+        } } }
+    }
+    print(f"{name} ok")
+}

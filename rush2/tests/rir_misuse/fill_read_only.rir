@@ -1,0 +1,9 @@
+; misuse: writing 3 bytes at offset 1 of data @a
+data @a align 8 x"0000000000000000"
+func @main() -> (i64) {
+b0:
+  %1 = addr.i64 @a
+  %2 = add.i64 %1, 1
+  mfill %2, 0, 3
+  ret 0
+}

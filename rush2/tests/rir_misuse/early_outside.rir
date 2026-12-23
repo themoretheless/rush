@@ -1,0 +1,18 @@
+; needs: strict
+; misuse: reading 8 bytes at offset 80 of slot %0 with 80 bytes, as soon as the operands are known
+func @main() -> (i64) {
+b0:
+  %1 = slot.i64 80 align 8
+  mfill %1, 0, 80
+  jmp b1
+b1:
+  %2 = phi.i64 [b0 0] [b2 %4]
+  %3 = icmp.lt.i64 %2, 10
+  br %3, b2, b3
+b2:
+  %5 = load.i64 %1[%2*8] nt
+  %4 = add.i64 %2, 1
+  jmp b1
+b3:
+  ret 0
+}

@@ -1,0 +1,227 @@
+//! Paths as text, always with `/`. Nothing here looks at a disk: `fs.metadata` says what exists. All functions accept every text
+//! and end.
+
+/// Joins two parts with one slash between them. A second part that begins with a slash starts again from the root.
+///
+/// ```
+/// assert path.join("data", "a.txt") == "data/a.txt" && path.join("data/", "x") == "data/x"
+/// assert path.join("data", "/etc") == "/etc" && path.join("", "a") == "a"
+/// ```
+@cold pub fn join(a: str, b: str) -> String {
+    if b.is_empty() { return a }
+    if a.is_empty() || is_absolute(b) { return b }
+    if a.ends_with("/") { f"{a}{b}" } else { f"{a}/{b}" }
+}
+
+/// Does the path begin at the root?
+///
+/// ```
+/// assert path.is_absolute("/etc/hosts") && !path.is_absolute("a/b")
+/// ```
+@alias("isabs")
+@cold pub fn is_absolute(p: str) -> bool { p.starts_with("/") }
+
+/// The text without slashes at its end; the root stays
+@cold fn trimmed(p: str) -> str {
+    mut n = p.len()
+    while n > 1 && p.byte_at(n - 1) == '/' { n -= 1 }
+    p[..n]
+}
+
+/// The last part: name of a file or folder. Empty for the root.
+///
+/// ```
+/// assert path.file_name("data/a.txt") == "a.txt"
+/// assert path.file_name("data/x/") == "x"
+/// ```
+@alias("basename", "name")
+@cold pub fn file_name(p: str) -> str {
+    let t = trimmed(p)
+    match t.rfind("/") { Some(i) => t[i + 1..], None => t }
+}
+
+/// The folder a path lies in: `.` for a name alone, `/` for the root.
+///
+/// ```
+/// assert path.parent("data/x/a.txt") == "data/x"
+/// assert path.parent("a.txt") == "."
+/// assert path.parent("/etc") == "/"
+/// ```
+@alias("dirname", "dir", "parent_path")
+@cold pub fn parent(p: str) -> str {
+    let t = trimmed(p)
+    match t.rfind("/") { Some(0) => "/", Some(i) => trimmed(t[..i]), None => "." }
+}
+
+/// Where the last point of a name stands. A point at the beginning belongs to the name: `.env` has no ending
+@cold fn point(n: str) -> int? {
+    let i = n.rfind(".")?
+    if i == 0 || n == ".." { None } else { Some(i) }
+}
+
+/// The ending of the name behind its last point, without the point.
+///
+/// ```
+/// assert path.extension("a/b.tar.gz") == "gz"
+/// assert path.extension(".env") == "" && path.extension("Makefile") == ""
+/// ```
+@alias("ext", "extname", "suffix")
+@cold pub fn extension(p: str) -> str {
+    let n = file_name(p)
+    match point(n) { Some(i) => n[i + 1..], None => "" }
+}
+
+/// The name without its ending.
+///
+/// ```
+/// assert path.stem("a/b.tar.gz") == "b.tar"
+/// ```
+@alias("file_stem")
+@cold pub fn stem(p: str) -> str {
+    let n = file_name(p)
+    match point(n) { Some(i) => n[..i], None => n }
+}
+
+/// The same path with another ending; an empty one removes it.
+///
+/// ```
+/// assert path.with_extension("img/a.png", "jpg") == "img/a.jpg"
+/// assert path.with_extension("img/a.png", "") == "img/a"
+/// ```
+@alias("with_suffix", "with_ext", "replace_extension")
+@cold pub fn with_extension(p: str, extension: str) -> String {
+    let e = extension.strip_prefix(".") ?? extension
+    with_file_name(p, if e.is_empty() { stem(p) } else { f"{stem(p)}.{e}" })
+}
+
+/// The same folder with another name.
+///
+/// ```
+/// assert path.with_file_name("img/a.png", "b.png") == "img/b.png"
+/// ```
+@alias("with_name")
+@cold pub fn with_file_name(p: str, name: str) -> String {
+    let t = trimmed(p)
+    match t.rfind("/") { Some(i) => f"{t[..i + 1]}{name}", None => f"{name}" }
+}
+
+/// The parts between the slashes, without empty ones and `.`. The root is not a part.
+///
+/// ```
+/// assert path.components("/a//b/./c").join(" ") == "a b c"
+/// ```
+@alias("parts", "split")
+@cold pub fn components(p: str) -> List<str> {
+    mut out = List<str>()
+    for x in p.split("/") {
+        if !x.is_empty() && x != "." { out.push(x) }
+    }
+    out
+}
+
+/// The shortest text for the same path: no `.`, no double slashes, `..` takes back the part in front of it.
+/// Where that part is a link the system may see it in another way.
+///
+/// ```
+/// assert path.normalize("a/./b//../c") == "a/c"
+/// assert path.normalize("../x/..") == ".."
+/// assert path.normalize("/..") == "/" && path.normalize("") == "."
+/// ```
+@alias("normpath", "clean", "norm")
+@cold pub fn normalize(p: str) -> String {
+    let top = is_absolute(p)
+    mut kept = List<str>()
+    for x in components(p) {
+        if x != ".." { kept.push(x) } else if !kept.is_empty() && kept[^1] != ".." { kept.pop() } else if !top { kept.push(x) }
+    }
+    if kept.is_empty() { return if top { "/" } else { "." } }
+    let rest = kept.join("/")
+    if top { f"/{rest}" } else { rest }
+}
+
+/// Is the path the folder or something below it? Compares the texts part by part, after `normalize`.
+///
+/// ```
+/// assert path.is_below("data/x/a", "data") && !path.is_below("database", "data")
+/// assert !path.is_below("data/../x", "data")
+/// ```
+@alias("is_inside", "is_relative_to")
+@cold pub fn is_below(p: str, folder: str) -> bool {
+    let (a, b) = (normalize(p), normalize(folder))
+    if is_absolute(a) != is_absolute(b) { return false }
+    let (xs, ys) = (components(a), components(b))
+    if !xs.is_empty() && xs[0] == ".." && (ys.is_empty() || ys[0] != "..") { return false }
+    xs.starts_with(ys)
+}
+
+/// The way from a folder to a path. Both absolute, or both not; otherwise the path itself.
+///
+/// ```
+/// assert path.relative("a/b/c.txt", from: "a/x") == "../b/c.txt"
+/// assert path.relative("a", from: "a") == "."
+/// ```
+@alias("relpath", "relative_to")
+@cold pub fn relative(p: str, from: str) -> String {
+    let (a, b) = (normalize(p), normalize(from))
+    let (xs, ys) = (components(a), components(b))
+    mut same = 0
+    while same < xs.len() && same < ys.len() && xs[same] == ys[same] { same += 1 }
+    if is_absolute(a) != is_absolute(b) || ys[same..].contains("..") { return a }
+    mut out = List<str>()
+    for _ in same..ys.len() { out.push("..") }
+    out.extend(xs[same..])
+    if out.is_empty() { "." } else { out.join("/") }
+}
+
+/// Does a path fit a pattern? `*` stands for any text without a slash, `?` for one character, `**` as a part for any number
+/// of folders. Takes at most length times length steps.
+///
+/// ```
+/// assert path.matches("src/a/b.rush", "**/*.rush")
+/// assert path.matches("b.rush", "**/*.rush") && !path.matches("src/b.rush", "*.rush")
+/// ```
+@alias("glob", "fnmatch")
+@cold pub fn matches(p: str, pattern: str) -> bool {
+    let (xs, ps) = (components(p), components(pattern))
+    if is_absolute(p) != is_absolute(pattern) { return false }
+    // fits[i]: the first i parts of the path fit the part of the pattern that was looked at
+    mut fits = [false; xs.len() + 1]
+    fits[0] = true
+    for q in ps {
+        mut next = [false; xs.len() + 1]
+        if q == "**" {
+            mut any = false
+            for i in 0..=xs.len() {
+                any = any || fits[i]
+                next[i] = any
+            }
+        } else {
+            for i in 0..xs.len() { next[i + 1] = fits[i] && name_matches(xs[i], q) }
+        }
+        fits = next
+    }
+    fits[xs.len()]
+}
+
+/// One name and one part of a pattern. After a failure only the last `*` takes one character more, which is enough
+@cold fn name_matches(name: str, pattern: str) -> bool {
+    let (s, p) = (name.chars().collect(), pattern.chars().collect())
+    mut (i, j) = (0, 0)
+    mut (star, from) = (-1, 0)
+    while i < s.len() {
+        if j < p.len() && p[j] == '*' {
+            star = j
+            from = i
+            j += 1
+        } else if j < p.len() && (p[j] == '?' || p[j] == s[i]) {
+            i += 1
+            j += 1
+        } else if star >= 0 {
+            from += 1
+            i = from
+            j = star + 1
+        } else { return false }
+    }
+    while j < p.len() && p[j] == '*' { j += 1 }
+    j == p.len()
+}

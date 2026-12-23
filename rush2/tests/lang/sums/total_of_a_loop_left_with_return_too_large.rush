@@ -1,0 +1,17 @@
+//! spec: 6.1 integers: the total has to fit when the loop ends, on whatever way, also when nobody reads it afterwards
+//! expect:
+//! | 7
+//! trap: addition at 9?
+fn first(xs: [int], stop: int) -> int {
+    mut a = 0
+    for x in xs {
+        if x == stop { return x }
+        a += x
+    }
+    a
+}
+fn main() {
+    let big = int.parse("9223372036854775807") ?? 0
+    print(first([big, 1, -1, 7], 7))
+    print(first([big, 1, 7, -1], 7))
+}

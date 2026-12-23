@@ -1,0 +1,19 @@
+//! spec: 2.6 types flow in both directions inside of a function
+//! expect:
+//! | true
+//! | 2.0
+//! | Some(3)
+fn fill(mut xs: List<f32>) { xs.push(1) }
+fn main() {
+    mut xs = []
+    fill(mut xs)
+    xs.push(0.1)
+    print(xs[1] == f32(0.1))
+    mut m = Map()
+    m["a"] = 1.5
+    m["b"] = 2
+    print(m["b"])
+    mut best = None
+    for x in [3, 1, 2] { if best == None { best = Some(x) } }
+    print(best)
+}

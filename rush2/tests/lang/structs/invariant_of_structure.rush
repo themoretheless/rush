@@ -1,0 +1,17 @@
+//! spec: 4.2 the invariant of a structure holds after creation and after every method that changes it
+//! expect:
+//! | 5
+//! trap: contract at 8
+struct Range2 {
+    low: int
+    high: int
+    invariant low <= high
+}
+impl Range2 { fn grow(mut self, k: int) { self.low += k } }
+fn main() {
+    mut r = Range2(low: 1, high: 5)
+    r.grow(4)
+    print(r.low)
+    r.grow(int.parse("1") ?? 0)
+    print("not reached")
+}

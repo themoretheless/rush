@@ -1,0 +1,27 @@
+//! spec: 1.4 Vec<T>, HashMap<K,V>, BTreeMap, HashSet, VecDeque, BinaryHeap
+//! expect:
+//! | 1 za az Some(5) Some(8) 0
+//! fixed: 11:     mut a: List<int> = List()
+//! fixed: 12:     mut b: Map<str, int> = Map()
+//! fixed: 13:     mut c: SortedMap<str, int> = SortedMap()
+//! fixed: 14:     mut d: Deque<int> = Deque()
+//! fixed: 15:     mut e: MaxHeap<int> = MaxHeap()
+//! fixed: 16:     let g: Set<int> = Set()
+fn main() {
+    let mut a: Vec<int> = Vec::new()
+    let mut b: HashMap<str, int> = HashMap::new()
+    let mut c: BTreeMap<str, int> = BTreeMap::new()
+    let mut d: VecDeque<int> = VecDeque::new()
+    let mut e: BinaryHeap<int> = BinaryHeap::new()
+    let g: HashSet<int> = HashSet::new()
+    a.push(1)
+    b["z"] = 1
+    b["a"] = 2
+    c["z"] = 1
+    c["a"] = 2
+    d.push_back(5)
+    e.push(3)
+    e.push(8)
+    e.push(4)
+    print(f"{a.len()} {b.keys().join("")} {c.keys().join("")} {d.pop_front()} {e.pop()} {g.len()}")
+}

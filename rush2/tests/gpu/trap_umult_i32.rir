@@ -1,0 +1,27 @@
+; umult.i32 in rounds where the result does not fit
+; kernel @trap_umult_i32$gpu 400 1 1
+; buf a i32 400 rand 82 0 66000
+; env 0 ptr a 0
+; env 8 i64 400
+; buf b i32 400 rand 83 0 66000
+; env 16 ptr b 0
+; env 24 i64 400
+; buf o i32 400 zero
+; env 32 ptr o 0
+; env 40 i64 400
+func @trap_umult_i32$gpu(i64, i64, i64, i64) -> () {
+b0:
+  %0 = param.i64 0
+  %1 = param.i64 1
+  %2 = param.i64 2
+  %3 = param.i64 3
+  %4 = load.i64 %3[0]
+  %5 = load.i32.i32 %4[%0*4]
+  %6 = load.i64 %3[16]
+  %7 = load.i32.i32 %6[%0*4]
+  %8 = load.i64 %3[32]
+  store.i32 %7, %8[%0*4]
+  %9 = umult.i32 %5, %7, site 1
+  store.i32 %9, %8[%0*4]
+  ret
+}

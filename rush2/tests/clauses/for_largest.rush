@@ -1,0 +1,13 @@
+// Behind the largest number there is no next one, so the invariant says nothing about it, and nobody may rely on it there
+fn f(a: int, b: int) -> int {
+    mut s = 0
+    for i in a..=b
+        invariant s >= 0 && i >= a && i <= int.MAX
+    { s += 1 }
+    s
+}
+fn main() -> int {
+    out(f(int.MAX - 3, int.MAX - 1))  //> 3
+    out(f(int.MAX - 3, int.MAX))  //> 4
+    0
+}

@@ -1,0 +1,24 @@
+// Constants without a type as lengths, counts, bounds and shifts
+const H = 4
+struct S { a: [f64; H], n: int }
+fn f(x: [int; 2 * H]) -> int { x.len() }
+fn main() {
+    const K = 3
+    mut g = [0.0; 2 * H]
+    g[1] = 2
+    print(g)
+    mut s = S([0.5; H], H)
+    print(s)
+    mut t = 0
+    for i in 0..2 * H { t += i }
+    print(t)
+    print(f"{1 << H} {H << 1} {f([1; 8])} {200 >> H}")
+    let z: [i32; H] = [H; H]
+    print(z)
+    mut b = [H; 3]
+    print(b)
+    mut c = List<int>.with_capacity(H); c.resize(H, H); print(c)
+    let q: [f32; 2] = [H; 2]
+    print(q)
+    print([0; K * 2 - 1])
+}

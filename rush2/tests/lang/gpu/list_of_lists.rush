@@ -1,0 +1,10 @@
+//! spec: 6.5 what a kernel reads has no address inside: a list of lists is E0712
+//! error: E0712 at 8:39?
+fn main() {
+    let rows = [[1, 2, 3], [4], [5, 6]].map(|r| r.len()).collect()
+    mut lists = List<List<int>>()
+    for n in rows { lists.push([n]) }
+    mut out = [0; 3]
+    par(gpu) for i in 0..3 { out[i] = lists[i][0] }
+    print(out)
+}

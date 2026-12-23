@@ -1,0 +1,39 @@
+//! Text with a gap where the cursor stands
+
+struct Gap {
+    bytes: List<u8>
+    from: int       // the gap is from..to
+    to: int
+    invariant 0 <= from <= to && to <= bytes.len()
+}
+
+impl Gap {
+    fn insert(mut self, b: u8) -> bool {
+        if self.from == self.to { return false }
+        self.bytes[self.from] = b
+        self.from += 1
+        true
+    }
+
+    fn left(mut self) {
+        if self.from > 0 {
+            self.from -= 1
+            self.to -= 1
+            self.bytes[self.to] = self.bytes[self.from]
+        }
+    }
+
+    fn right(mut self) {
+        if self.to < self.bytes.len() {
+            self.bytes[self.from] = self.bytes[self.to]
+            self.from += 1
+            self.to += 1
+        }
+    }
+
+    fn at(self, i: int) -> u8? {
+        let n = self.bytes.len() - (self.to - self.from)
+        if i < 0 || i >= n { return None }
+        Some(if i < self.from { self.bytes[i] } else { self.bytes[i + (self.to - self.from)] })
+    }
+}

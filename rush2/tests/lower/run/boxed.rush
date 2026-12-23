@@ -1,0 +1,11 @@
+// A structure that contains itself goes through a result, whose variants share their parts
+struct Conf { port: int, next: Conf? = None }
+fn id(x: Conf) -> Conf ! Error { Ok(x) }
+fn main() -> int {
+    let c = Conf(port: 80, next: Conf(port: 1, next: Conf(port: 7)))
+    match id(c) {
+        Ok(d) => { out(d.port); match d.next { Some(e) => { out(e.port); out(match e.next { Some(g) => g.port, None => 0 }) }, None => out(-1) } },
+        Err(_) => out(0),
+    }
+    0
+}

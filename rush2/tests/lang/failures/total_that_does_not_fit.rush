@@ -1,0 +1,18 @@
+//! spec: 9.1 the message of an overflow names the operands, and none when they are not known any more: the total of a loop is tested at its end
+//! expect:
+//! | true
+//! | addition overflows
+//! | addition overflows
+//! | addition overflows
+fn total(xs: [int]) -> int {
+    mut s = 0
+    for x in xs { s += x }
+    s
+}
+fn main() {
+    let least = -9223372036854775808
+    print(total([least, -1, 1]) == least)
+    for xs in [[least, -1], [least, -1, 0, 0, 0, 0, 0, 0, 0], [9223372036854775807, 1, 5]] {
+        match attempt { total(xs) } { Ok(n) => print(n), Err(e) => print(e) }
+    }
+}

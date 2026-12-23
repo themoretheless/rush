@@ -1,0 +1,14 @@
+//! spec: 1.1 (b) the line continues when it ends with -> or =>
+//! expect:
+//! | two
+fn f(x: int) ->
+    int { x + 1 }
+fn main() {
+    let r = match f(1) {
+        2 =>
+            "two",
+        _ =>
+            "other",
+    }
+    print(r)
+}

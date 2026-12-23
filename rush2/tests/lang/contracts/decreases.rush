@@ -1,0 +1,14 @@
+//! spec: 4.2 decreases: a non-negative integer that shrinks in every round
+//! expect:
+//! | 3
+//! | 4
+//! trap: contract at 9?
+fn main() {
+    mut n = int.parse("6") ?? 0
+    while n != 1
+        decreases n
+    {
+        n = if n % 2 == 0 { n / 2 } else { n + 1 }
+        print(n)
+    }
+}

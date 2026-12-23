@@ -1,0 +1,35 @@
+// Loops that walk down the columns are exchanged only when nobody can tell
+fn hidden(x: int) -> int { if x > 0 { x } else { hidden(x + 1) } }
+fn grid(m: int, n: int, by: int) -> Tensor<f64, [_, _]> { let r[i in 0..m, j in 0..n] = f64((i * 37 + j * 101 + by) % 211 - 100) / 7.0; r }
+fn code(t: Tensor<f64, [_, _]>) -> u64 { mut h: u64 = 7; for x in t.flatten() { h = h *% 1000003 ^ u64.from_bits(x) }; h }
+fn main() {
+    let n = hidden(-3) + 11
+    let a = grid(n, n + 3, 1)
+    let b = grid(n + 2, n, 2)
+    let w = 0.25
+    // What is expected: rows first, by hand
+    mut c = grid(n, n, 3)
+    mut d = grid(n, n, 3)
+    for x in 1..n - 1 { for y in 1..n - 1 { c[y, x] = (a[y - 1, x] + a[y + 1, x + 2] - b[y + 2, x - 1]) * w } }
+    for y in 1..n - 1 { for x in 1..n - 1 { d[y, x] = (a[y - 1, x] + a[y + 1, x + 2] - b[y + 2, x - 1]) * w } }
+    print(code(c) == code(d))
+    for x in 0..n { for y in 0..n { c[y, x] += a[y, x] / 3.0 } }
+    for y in 0..n { for x in 0..n { d[y, x] += a[y, x] / 3.0 } }
+    print(code(c) == code(d))
+    // c is read as well: every round sees what the ones before have written
+    mut e = grid(n, n, 4)
+    mut g = grid(n, n, 4)
+    for x in 1..n { for y in 1..n { e[y, x] = e[y - 1, x] + e[y, x - 1] * 0.5 } }
+    for x in 1..n { for y in 1..n { let v = g[y - 1, x] + g[y, x - 1] * 0.5; g[y, x] = v } }
+    print(code(e) == code(g))
+    // No rounds at all, in one loop or the other
+    for x in 3..3 { for y in 0..n { c[y, x] = 1.0 } }
+    for x in 0..n { for y in 5..2 { c[y, x] = 1.0 } }
+    print(code(c) == code(d))
+    // Another element in each round of the outer loop, the inner bound known by a name of the outer loop
+    mut p = grid(n, n, 5)
+    mut q = grid(n, n, 5)
+    for x in 0..n { let top = x; for y in 0..top { p[y, x] = 2.0 } }
+    for y in 0..n { for x in y + 1..n { q[y, x] = 2.0 } }
+    print(code(p) == code(q))
+}

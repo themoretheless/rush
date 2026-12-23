@@ -1,0 +1,12 @@
+//! spec: 4.1 .ignore() is the repair for a result that nobody needs
+//! expect:
+//! | done
+fn check(n: int) -> int ! Error {
+    if n > 5 { return Err("too large") }
+    n
+}
+fn main() {
+    check(3).ignore()
+    check(9).ignore()
+    print("done")
+}

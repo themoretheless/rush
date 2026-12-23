@@ -1,0 +1,50 @@
+struct Product { name: str, category: str, price: f64 }
+struct CategoryAverage { category: str, count: int, average: f64 }
+
+enum CsvError { Empty, Header(line: str), Fields(line: int, found: int), Price(line: int, text: str) }
+
+fn parse(text: str) -> List<Product> ! CsvError {
+    let lines = text.trim().lines().collect()
+    if lines.len() == 0 { return Err(Empty) }
+    if lines[0].trim() != "name,category,price" { return Err(Header(lines[0])) }
+    mut products = List<Product>()
+    for (i, line) in lines.enumerate().skip(1) {
+        let fields = line.split(",").map(|f| f.trim()).collect()
+        if fields.len() != 3 { return Err(Fields(i + 1, fields.len())) }
+        let Ok(price) = f64.parse(fields[2]) else { return Err(Price(i + 1, fields[2])) }
+        products.push(Product(name: fields[0], category: fields[1], price: price))
+    }
+    products
+}
+
+fn averages(products: [Product]) -> List<CategoryAverage> {
+    mut totals = Map<str, (int, f64)>()
+    for p in products {
+        let (count, sum) = totals.get(p.category) ?? (0, 0.0)
+        totals[p.category] = (count + 1, sum + p.price)
+    }
+    mut result = List<CategoryAverage>()
+    for (category, (count, sum)) in totals {
+        result.push(CategoryAverage(category: category, count: count, average: sum / f64(count)))
+    }
+    result.sort_by_key(|c| c.category)
+    result
+}
+
+fn main() ! Error {
+    let text = "name,category,price\ntea,drinks,2.50\ncoffee,drinks,3.50\nbread,food,1.20\ncheese,food,6.80\nsoap,home,2.00\n"
+    match parse(text) {
+        Ok(products) => {
+            let report = averages(products)
+            let out = json.write(report)
+            fs.write_text("averages.json", out)?
+            print(out)
+        }
+        Err(e) => print(f"bad csv: {e}"),
+    }
+}
+
+test "average per category" {
+    let products = [Product(name: "a", category: "x", price: 1.0), Product(name: "b", category: "x", price: 3.0)]
+    assert averages(products)[0].average == 2.0
+}

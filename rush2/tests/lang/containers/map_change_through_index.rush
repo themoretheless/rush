@@ -1,0 +1,13 @@
+//! spec: 9.3 m[k] must exist also when it is changed by +=
+//! expect:
+//! | 6
+//! trap: missing at 11
+fn main() {
+    mut m = Map<str, int>()
+    m["a"] = 1
+    m["a"] += 5
+    print(m["a"])
+    let k = "abc"[1..2]
+    m[k] += 1
+    print("not reached")
+}

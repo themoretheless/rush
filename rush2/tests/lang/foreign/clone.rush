@@ -1,0 +1,15 @@
+//! spec: 1.4 .clone(), .to_owned(), .to_vec() are dropped where the compiler copies by itself
+//! expect:
+//! | [1, 2] [1, 2, 3] x [1, 2, 4]
+//! fixed: 9:     mut b = a
+//! fixed: 10:     let t: String = "x"
+//! fixed: 11:     mut d = a
+fn main() {
+    let a: List<int> = [1, 2]
+    let mut b = a.clone()
+    let t: String = "x".to_owned()
+    let mut d = a.to_vec()
+    b.push(3)
+    d.push(4)
+    print(f"{a} {b} {t} {d}")
+}

@@ -1,0 +1,33 @@
+//! spec: 6.1 integers: a loop that is left early has an exact total too, which has to fit when the loop ends
+//! expect:
+//! | 9223372036854775807
+//! | 9223372036854775807
+//! | 3
+fn count(xs: [int], stop: int) -> int {
+    mut n = 0
+    mut a = 0
+    for x in xs {
+        if x == stop { return n }
+        a += x
+        n += 1
+    }
+    n
+}
+fn main() {
+    let big = int.parse("9223372036854775807") ?? 0
+    mut a = 0
+    for x in [big, 1, -1, 7, big] {
+        if x == 7 { break }
+        a += x
+    }
+    print(a)
+    mut b = 0
+    rows: for r in [[big, 1], [-1, 7], [big, big]] {
+        for x in r {
+            if x == 7 { break rows }
+            b += x
+        }
+    }
+    print(b)
+    print(count([big, 1, -1, 7, big], 7))
+}

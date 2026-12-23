@@ -1,0 +1,9 @@
+// A kernel failed before the processor did, and both are pending: the kernel is told
+fn main() {
+    let idx = (0..1000).map(|i| if i == 700 { 5000 } else { i }).collect()
+    mut a = [0; 1000]
+    par(gpu: always) for i in 0..1000 { a[i] = idx[idx[i]] }
+    let k = idx.len() - 1000
+    assert k == 1
+    print(a[3])
+}

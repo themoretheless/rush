@@ -1,0 +1,15 @@
+//! spec: 4.1 return inside of attempt ends that block, like in a closure
+//! expect:
+//! | 11
+//! | 21
+fn pick(k: int) -> int {
+    let r = attempt {
+        if k > 5 { return 10 }
+        20
+    }
+    (r ?? 0) + 1
+}
+fn main() {
+    print(pick(9))
+    print(pick(1))
+}

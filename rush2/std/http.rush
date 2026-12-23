@@ -1,0 +1,747 @@
+//! HTTP/1.1: requests to other machines and a server. Every size and every time has a limit, protected connections are checked by the system,
+//! and what two programs could read differently is refused (http.wire).
+
+const REDIRECTS_MOST = 5
+const CONNECTIONS_MOST = 4096
+const PIECE = 1 << 18                    // bytes that are read or written at once
+const RATE = 16 * KIB                    // bytes a second that a client has to send at least once the time for a request is over
+
+/// What a request wants. It prints as the word of the protocol.
+///
+/// ```
+/// assert f"{Method.Delete}" == "DELETE"
+/// ```
+pub enum Method { Get, Post, Put, Patch, Delete, Head, Options }
+
+const METHODS: [(str, Method)] = [("GET", Get), ("POST", Post), ("PUT", Put), ("PATCH", Patch), ("DELETE", Delete), ("HEAD", Head), ("OPTIONS", Options)]
+
+fn name_of(m: Method) -> str { METHODS.find(|x| x.1 == m).unwrap().0 }
+
+impl Show for Method { fn show(self, mut w: String) { w += name_of(self) } }
+
+/// A request: one that a server got, where `url` is `/path?query`, or one for `http.send`, where it is the whole address. The names of the
+/// headers are in small letters.
+///
+/// ```
+/// let r = Request(method: Post, url: "/notes?draft=1", body: "{\"a\":1}")
+/// assert r.path_segments() == ["notes"] && r.query("draft") == Some("1")
+/// ```
+pub struct Request {
+    pub method: Method = Get
+    pub url: str = "/"
+    pub headers: Map<str, str> = Map()
+    pub body: [u8] = []
+}
+
+/// An answer
+///
+/// ```
+/// let r = Response(status: 201, headers: {"location": "/notes/8"})
+/// assert r.body.is_empty()
+/// ```
+pub struct Response {
+    pub status: int = 200
+    pub headers: Map<str, str> = Map()   // several cookies stand in "set-cookie", one in each line
+    pub body: [u8] = []
+}
+
+impl Request {
+    /// The path as it was written, without the `?` and what follows.
+    ///
+    /// ```
+    /// assert Request(url: "/notes/a%20b?x=1").path() == "/notes/a%20b"
+    /// ```
+    pub fn path(self) -> str { split_target(self.url).0 }
+
+    /// The parts of the path, decoded, for a `match`.
+    ///
+    /// ```
+    /// assert Request(url: "/notes/a%20b/?x=1").path_segments() == ["notes", "a b"]
+    /// assert Request(url: "/").path_segments().is_empty()
+    /// ```
+    pub fn path_segments(self) -> List<str> {
+        let (path, _) = split_target(self.url)
+        let inner = path.strip_prefix("/") ?? path
+        let inner = inner.strip_suffix("/") ?? inner
+        if inner.is_empty() { return [] }
+        mut out = List<str>()
+        for s in inner.split("/") { out.push(url.percent_decode(s) ?? s) }
+        out
+    }
+
+    /// A value from behind the `?`, decoded; the first one when the name comes several times.
+    ///
+    /// ```
+    /// assert Request(url: "/find?q=a+b%26c&n=5").query("q") == Some("a b&c")
+    /// assert Request(url: "/find").query("q") is None
+    /// ```
+    pub fn query(self, name: str) -> str? {
+        let (_, text) = split_target(self.url)
+        for part in text.split("&") {
+            if part.is_empty() { continue }
+            let (k, v) = part.split_once("=") ?? (part, "")
+            if form_value(k) == name { return Some(form_value(v)) }
+        }
+        None
+    }
+
+    /// The body as text.
+    ///
+    /// ```
+    /// assert Request(body: "hello").text()? == "hello"
+    /// ```
+    pub fn text(self) -> str ! Error { text_of(self.body, Status(400)) }
+
+    /// The body read as JSON. An error answers 400 with what does not fit.
+    ///
+    /// ```
+    /// assert Request(body: "[1, 2]").json<List<int>>()? == [1, 2]
+    /// ```
+    pub fn json<T = Json>(self) -> T ! Error { json_of<T>(self.body, Status(400)) }
+}
+
+impl Response {
+    /// The body as text.
+    ///
+    /// ```
+    /// assert http.text("hello").text()? == "hello"
+    /// ```
+    pub fn text(self) -> str ! Error { text_of(self.body, Format) }
+
+    /// The body read as JSON.
+    ///
+    /// ```
+    /// assert http.json([1, 2]).json<List<int>>()? == [1, 2]
+    /// ```
+    pub fn json<T = Json>(self) -> T ! Error { json_of<T>(self.body, Format) }
+}
+
+fn text_of(body: [u8], kind: ErrorKind) -> str ! Error { str.from_utf8(body).map_err(|e| Error(f"the body is no text: {e}", kind)) }
+fn json_of<T>(body: [u8], kind: ErrorKind) -> T ! Error { std.json.parse<T>(text_of(body, kind)?).map_err(|e| Error(f"the body does not fit: {e}", kind)) }
+
+/// Path and query of `/path?query#fragment` or of a whole address
+fn split_target(u: str) -> (str, str) {
+    let (t, _) = u.split_once("#") ?? (u, "")
+    let (path, query) = t.split_once("?") ?? (t, "")
+    let Some((_, rest)) = path.split_once("://") else { return (path, query) }
+    (rest[rest.find("/") ?? rest.len()..], query)
+}
+
+fn form_value(s: str) -> String { let t = s.replace("+", " "); url.percent_decode(t) ?? t }
+
+/// An answer with a value as JSON.
+///
+/// ```
+/// let r = http.json([1, 2, 3])
+/// assert r.text()? == "[1,2,3]" && r.headers["content-type"] == "application/json"
+/// ```
+pub fn json<T>(x: T, status: int = 200) -> Response { answer(status, "application/json", std.json.stringify(x)) }
+
+/// An answer with a text.
+///
+/// ```
+/// let r = http.text("not found", status: 404)
+/// assert r.status == 404
+/// ```
+pub fn text(s: str, status: int = 200) -> Response { answer(status, "text/plain; charset=utf-8", s) }
+
+/// An answer with a page. `html.format` makes one in which no value can become a command of the page.
+///
+/// ```
+/// let name = "<b>"
+/// assert http.html(html.format(f"<p>{name}</p>")).text()? == "<p>&lt;b&gt;</p>"
+/// ```
+pub fn html(h: Html, status: int = 200) -> Response { answer(status, "text/html; charset=utf-8", h.text) }
+
+fn answer(status: int, kind: str, body: str) -> Response { Response(status, {"content-type": kind}, body.bytes()) }
+
+// ---- the client ----------------------------------------------------------------------------------------------------------------------------------
+
+/// Fetches an address. `https` is checked by the system. Up to 5 redirects are followed, each needs its own right. A status from 400 on is an
+/// `Err(kind: Status(n))`, except with `check: false`. `timeout` is for everything together, `max` for the bytes of the body.
+///
+/// ```
+/// let e = http.get("ftp://127.0.0.1/a").err().unwrap()
+/// assert e.kind == Unsupported
+/// ```
+@cold pub fn get(url: str, headers: Map<str, str> = Map(), timeout: Duration = Duration.from_secs(30), max: int = 64 * MIB, check: bool = true) -> Response ! Error uses net(url) {
+    send(Request(url: url, headers: headers), timeout, max, check)
+}
+
+/// Sends bytes or a text to an address. `kind` says what they are.
+///
+/// ```
+/// let e = http.post("http://127.0.0.1:1/a", "{}").err().unwrap()
+/// assert e.kind == Refused
+/// ```
+@cold pub fn post(url: str, body: [u8], kind: str = "application/json", headers: Map<str, str> = Map(), timeout: Duration = Duration.from_secs(30), max: int = 64 * MIB, check: bool = true) -> Response ! Error uses net(url) {
+    with_body(Post, url, body, kind, headers, timeout, max, check)
+}
+
+/// The same with PUT.
+///
+/// ```
+/// assert http.put("http://127.0.0.1:1/a", "{}").err().unwrap().kind == Refused
+/// ```
+@cold pub fn put(url: str, body: [u8], kind: str = "application/json", headers: Map<str, str> = Map(), timeout: Duration = Duration.from_secs(30), max: int = 64 * MIB, check: bool = true) -> Response ! Error uses net(url) {
+    with_body(Put, url, body, kind, headers, timeout, max, check)
+}
+
+/// The same with PATCH.
+///
+/// ```
+/// assert http.patch("http://127.0.0.1:1/a", "{}").err().unwrap().kind == Refused
+/// ```
+@cold pub fn patch(url: str, body: [u8], kind: str = "application/json", headers: Map<str, str> = Map(), timeout: Duration = Duration.from_secs(30), max: int = 64 * MIB, check: bool = true) -> Response ! Error uses net(url) {
+    with_body(Patch, url, body, kind, headers, timeout, max, check)
+}
+
+/// Asks to delete what the address names.
+///
+/// ```
+/// assert http.delete("http://127.0.0.1:1/a").err().unwrap().kind == Refused
+/// ```
+@cold pub fn delete(url: str, headers: Map<str, str> = Map(), timeout: Duration = Duration.from_secs(30), max: int = 64 * MIB, check: bool = true) -> Response ! Error uses net(url) {
+    send(Request(method: Delete, url: url, headers: headers), timeout, max, check)
+}
+
+@cold fn with_body(method: Method, url: str, body: [u8], kind: str, headers: Map<str, str>, timeout: Duration, max: int, check: bool) -> Response ! Error {
+    mut all = headers
+    if !headers.keys().any(|k| k.to_lowercase() == "content-type") { all["content-type"] = kind }
+    send(Request(method, url, all, body), timeout, max, check)
+}
+
+/// Sends any request; `url` is the whole address.
+///
+/// ```
+/// let e = http.send(Request(method: Put, url: "http://127.0.0.1:1/a")).err().unwrap()
+/// assert e.kind == Refused
+/// ```
+@cold pub fn send(r: Request, timeout: Duration = Duration.from_secs(30), max: int = 64 * MIB, check: bool = true) -> Response ! Error uses net {
+    let deadline = time.limit(timeout)
+    mut (now, u) = (r, Url.parse(r.url)?)
+    mut left = REDIRECTS_MOST
+    loop {
+        let name = shown(u)
+        let doing = name_of(now.method)
+        if u.scheme != "http" && u.scheme != "https" { return Err(sys.refuse(Unsupported, doing, name, "an address of the web begins with http:// or https://")) }
+        let (m, body) = exchange(now, u, doing, name, max, deadline)?
+        let leads = [301, 302, 303, 307, 308].contains(m.status)
+        if leads && let Some(to) = m.headers.get("location") {
+            let next = Url.parse(joined(now.url, to)).context(f"{doing} `{name}`: the answer leads to an address that is damaged")?
+            if next.scheme != u.scheme {
+                // Nothing goes from a protected connection to an open one by itself, and nobody asked for the other port
+                if check { return Err(sys.refuse(Status(m.status), doing, name, f"it leads to `{shown(next)}`", help: "ask for that address")) }
+            } else {
+                if left == 0 { return Err(sys.refuse(Other, doing, name, f"more than {REDIRECTS_MOST} redirects")) }
+                left -= 1
+                now.url = joined(now.url, to)
+                if m.status == 303 && now.method != Head || m.status < 303 && now.method == Post {
+                    now.method = Get
+                    now.body = []
+                    now.headers.retain(|k, _| k.to_lowercase() != "content-type")
+                }
+                // Keys and cookies are for the machine that they were given for
+                if next.host != u.host || next.port != u.port { now.headers.retain(|k, _| HARMLESS.contains(k.to_lowercase())) }
+                u = next
+                continue
+            }
+        }
+        if check && m.status >= 400 {
+            mut why = f"the answer is {m.status} {wire.words_of(m.status)}"
+            let said = str.from_utf8_lossy(body[..body.len().min(400)]).trim()
+            if !said.is_empty() && said != wire.words_of(m.status) { why += ": "; sys.put_visible(mut why, said, 200) }
+            return Err(sys.refuse(Status(m.status), doing, name, why, "`check: false` gives this answer as a value"))
+        }
+        return Ok(Response(m.status, m.headers, body))
+    }
+}
+
+const HARMLESS = ["accept", "accept-language", "content-type", "user-agent", "range", "if-none-match", "if-modified-since"]
+
+/// An address for messages: without the query, which often contains a key
+@cold fn shown(u: Url) -> String { f"{Url(u.scheme, u.host, u.port, u.path, [], "")}" }
+
+/// Opens a connection and sends a request. The number is the result of the writing
+@cold fn asked(r: Request, u: Url, doing: str, deadline: int) -> (SysFd, int) ! Error {
+    mut head = f"{doing} {target_of(r.url)} HTTP/1.1\r\nhost: {u.host}"
+    if u.port != url.usual_port(u.scheme) { head += f":{u.port}" }
+    head += "\r\nconnection: close\r\n"
+    if !r.body.is_empty() || r.method == Post || r.method == Put || r.method == Patch { head += f"content-length: {r.body.len()}\r\n" }
+    if !r.headers.keys().any(|k| k.to_lowercase() == "user-agent") { head += "user-agent: rush\r\n" }
+    wire.put_headers(mut head, r.headers)?
+    head += "\r\n"
+    let fd = if u.scheme == "https" { door.connect_tls(u.host, u.port, deadline, doing)? } else { door.connect(u.host, u.port, deadline, doing)? }
+    let sent = sys.io_write2(fd.n, head.bytes(), r.body, deadline)
+    Ok((fd, sent))
+}
+
+/// The error of an answer that cannot be read, or that did not come
+@cold fn unread(e: Error, doing: str, name: str, max: int) -> Error {
+    match e.kind {
+        Status(413) => sys.refuse(TooBig, doing, name, f"the answer has more than {max} bytes", help: "`max:` allows more")
+        Status(_) => sys.refuse(Format, doing, name, f"the answer is damaged: {e}")
+        _ => sys.refuse(e.kind, doing, name)
+    }
+}
+
+/// One request and its answer on a connection of its own
+@cold fn exchange(r: Request, u: Url, doing: str, name: str, max: int, deadline: int) -> (HttpHead, List<u8>) ! Error {
+    // A server may answer before it has read everything, and then the writing fails: its answer says why
+    let (fd, sent) = asked(r, u, doing, deadline)?
+    mut buf = List<u8>()
+    for _ in 0..8 {
+        match read_message(fd.n, mut buf, Some(doing), max, deadline, 0) {
+            Ok(Some((m, body))) => { if m.status >= 200 { return Ok((m, body)) } }
+            Ok(None) => {
+                sys.done(sent, doing, name)?
+                return Err(sys.refuse(Closed, doing, name, "the other side has closed the connection without an answer"))
+            }
+            Err(e) => {
+                sys.done(sent, doing, name)?
+                return Err(unread(e, doing, name, max))
+            }
+        }
+    }
+    Err(sys.refuse(Format, doing, name, "the other side goes on announcing an answer"))
+}
+
+/// Sends a request and hands on each piece of the body when it comes, for answers that go on for long; when `on` gives false, or at the end, the
+/// connection closes. `timeout` is for the time until the head has come, `idle` for the longest silence afterwards. No redirects. The body of an
+/// answer with a status from 400 on stands in the Response, everything else went to `on`.
+fn stream(r: Request, timeout: Duration, idle: Duration, on: fn([u8]) -> bool) -> Response ! Error uses net {
+    let u = Url.parse(r.url)?
+    let (doing, name, deadline) = (name_of(r.method), shown(u), time.limit(timeout))
+    if u.scheme != "http" && u.scheme != "https" { return Err(sys.refuse(Unsupported, doing, name, "an address of the web begins with http:// or https://")) }
+    let (fd, sent) = asked(r, u, doing, deadline)?
+    mut buf = List<u8>()
+    mut m = HttpHead()
+    for _ in 0..8 {
+        match read_head(fd.n, mut buf, Some(doing), deadline) {
+            Ok(Some(h)) => { m = h }
+            Ok(None) => { sys.done(sent, doing, name)?; return Err(sys.refuse(Closed, doing, name, "the other side has closed the connection without an answer")) }
+            Err(e) => { sys.done(sent, doing, name)?; return Err(unread(e, doing, name, HEAD_ERROR)) }
+        }
+        if m.status >= 200 { break }
+    }
+    if m.status < 200 { return Err(sys.refuse(Format, doing, name, "the other side goes on announcing an answer")) }
+    if m.status >= 400 {
+        return match read_body(fd.n, mut buf, m, HEAD_ERROR, time.limit(idle), 0) { Ok(body) => Ok(Response(m.status, m.headers, body)), Err(e) => Err(unread(e, doing, name, HEAD_ERROR)) }
+    }
+    mut p = HttpPieces()
+    mut left = match m.ends { At(n) => n, _ => int.MAX }
+    loop {
+        mut piece = List<u8>()
+        match m.ends {
+            WithPieces => match p.take(buf, mut piece, int.MAX) { Ok(k) => drop_first(mut buf, k), Err(e) => return Err(unread(e, doing, name, 0)) }
+            _ => {
+                piece.extend(buf[..buf.len().min(left)])
+                buf.clear()
+                left -= piece.len()
+            }
+        }
+        if !piece.is_empty() && !on(piece) || left == 0 || p.is_done() { break }
+        let n = sys.io_read(fd.n, mut buf, PIECE, time.limit(idle))
+        if n < 0 { return Err(sys.fault(n, doing, name)) }
+        if n == 0 {
+            if m.ends is WithConnection { break }
+            return Err(sys.refuse(Closed, doing, name, "the connection was closed in the middle of the answer"))
+        }
+    }
+    Ok(Response(m.status, m.headers))
+}
+
+const HEAD_ERROR = MIB                   // bytes of an answer that tells an error, when nothing else was asked for
+
+/// What stands in the first line of the request: the address as it was written, from the path to the query. Letters outside ASCII become %XX
+@cold fn target_of(u: str) -> String {
+    let (path, query) = split_target(u)
+    mut w = if path.starts_with("/") { "" } else { "/" }
+    put_ascii(mut w, path)
+    if !query.is_empty() { w += "?"; put_ascii(mut w, query) }
+    w
+}
+
+@cold fn put_ascii(mut w: String, s: str) {
+    for c in s.chars() {
+        if c < '\u{80}' { w += c } else { w += url.percent_encode(f"{c}") }
+    }
+}
+
+/// The address that a redirect means, seen from the one that was asked (RFC 3986, 5.2)
+@cold fn joined(from: str, to: str) -> String {
+    if to.contains("://") && (to.find("/") ?? 0) > (to.find("://") ?? 0) { return to }
+    let start = (from.find("://") ?? 0) + 3
+    let scheme = from[..start]
+    if to.starts_with("//") { return f"{from[..start - 2]}{to}" }
+    let end = start + (from[start..].bytes().position(|b| b == '/' || b == '?' || b == '#') ?? from.len() - start)
+    let (path, query) = split_target(from)
+    if to.starts_with("?") { return f"{from[..end]}{path}{to}" }
+    let (to_path, rest) = to.split_once("?") ?? (to, "")
+    if to_path.is_empty() || to_path.starts_with("#") { return f"{from[..end]}{path}{if query.is_empty() { "" } else { "?" }}{query}" }
+    let whole = if to_path.starts_with("/") { to_path } else { f"{path[..(path.rfind("/") ?? -1) + 1]}{to_path}" }
+    mut parts = List<str>()
+    for s in whole.split("/") {
+        match s { "." => {}, ".." => { if parts.len() > 1 { parts.pop() } }, _ => { parts.push(s) } }
+    }
+    if whole.ends_with("/.") || whole.ends_with("/..") { parts.push("") }
+    f"{from[..end]}{if whole.starts_with("/") { "" } else { "/" }}{parts.join("/")}{if to.contains("?") { "?" } else { "" }}{rest}"
+}
+
+// ---- reading, for both sides ---------------------------------------------------------------------------------------------------------------------
+
+/// Reads a head and its body; what follows them stays in `buf`. `method` is that of the request when this is an answer. None: the other side has
+/// closed the connection before a first byte. Each `rate` bytes that come give one more second.
+fn read_message(fd: int, mut buf: List<u8>, method: str?, max: int, deadline: int, rate: int) -> (HttpHead, List<u8>)? ! Error {
+    let Some(m) = read_head(fd, mut buf, method, deadline)? else { return Ok(None) }
+    let body = read_body(fd, mut buf, m, max, deadline, rate, method is None)?
+    Ok(Some((m, body)))
+}
+
+fn read_head(fd: int, mut buf: List<u8>, method: str?, deadline: int) -> HttpHead? ! Error {
+    let m = loop {
+        if !buf.is_empty() {
+            let got = match method { Some(name) => wire.read_answer(buf, name)?, None => wire.read_request(buf)? }
+            if let Some(m) = got { break m }
+        }
+        // Reading the whole head again for each byte of a slow client would cost more than it sends
+        let known = buf.len()
+        let enough = if known < 4096 { known + 1 } else { (known * 2).min(wire.HEAD_MOST) }
+        while buf.len() == known || buf.len() < enough && !ends_head(buf, known) {
+            if more(fd, mut buf, deadline)? == 0 {
+                if buf.is_empty() { return Ok(None) }
+                return Err(Error("the connection was closed inside of a head", Closed))
+            }
+        }
+    }
+    drop_first(mut buf, m.size)
+    Ok(Some(m))
+}
+
+fn read_body(fd: int, mut buf: List<u8>, m: HttpHead, max: int, deadline: int, rate: int, server: bool = false) -> List<u8> ! Error {
+    if m.asks && server && buf.is_empty() && !(m.ends is At(0)) { sys.done(sys.io_write(fd, b"HTTP/1.1 100 Continue\r\n\r\n", deadline), "answer")? }
+    mut body = List<u8>()
+    mut until = deadline
+    match m.ends {
+        At(n) => {
+            if n > max { return Err(wire.bad(413, f"the body is longer than {max} bytes")) }
+            loop {
+                let k = buf.len().min(n - body.len())
+                body.extend(buf[..k])
+                drop_first(mut buf, k)
+                if body.len() == n { break }
+                if rate > 0 { until = deadline +| body.len() / rate * 1_000_000_000 }
+                if more(fd, mut buf, until)? == 0 { return Err(Error("the connection was closed inside of a body", Closed)) }
+            }
+        }
+        WithPieces => {
+            mut p = HttpPieces()
+            loop {
+                let k = p.take(buf, mut body, max)?
+                drop_first(mut buf, k)
+                if p.is_done() { break }
+                if rate > 0 { until = deadline +| body.len() / rate * 1_000_000_000 }
+                if more(fd, mut buf, until)? == 0 { return Err(Error("the connection was closed inside of a body", Closed)) }
+            }
+        }
+        WithConnection => {
+            loop {
+                if buf.len() > max { return Err(wire.bad(413, f"the body is longer than {max} bytes")) }
+                if more(fd, mut buf, until)? == 0 { break }
+            }
+            body.extend(buf)
+            buf.clear()
+        }
+    }
+    Ok(body)
+}
+
+/// Waits for more bytes and appends them
+fn more(fd: int, mut buf: List<u8>, deadline: int) -> int ! Error {
+    let n = sys.io_read(fd, mut buf, PIECE, deadline)
+    sys.done(n, "read")?
+    Ok(n)
+}
+
+/// Has the end of the head come with the bytes from `from` on?
+fn ends_head(buf: [u8], from: int) -> bool { buf[(from - 3).max(0)..].windows(4).any(|w| w == b"\r\n\r\n") }
+
+fn drop_first(mut buf: List<u8>, n: int) {
+    if n == buf.len() { buf.clear() } else if n > 0 { buf = List.from(buf[n..]) }
+}
+
+// ---- the server ----------------------------------------------------------------------------------------------------------------------------------
+
+/// Answers requests until the program is interrupted; those that run then come to their end. The function gets each request in a task of its own.
+/// An `Err(Status(n))` from 400 to 499 answers n with its text; every other error and a trap answer 500 and go to the log. A request has at most
+/// `max` bytes and has to arrive within `timeout`. At an address of this machine only requests to `localhost` or such an address are answered,
+/// so that no page of the web can reach the server under a name of its own.
+///
+/// ```
+/// fn answer(req: Request) -> Response ! Error {
+///     match (req.method, req.path_segments()) {
+///         (Get, ["hello", name]) => http.text(f"Hello {name}")
+///         _ => http.text("not found", status: 404)
+///     }
+/// }
+///
+/// fn main() ! Error {
+///     assert answer(Request(url: "/hello/Ann"))?.text()? == "Hello Ann"
+///     // http.serve("127.0.0.1:8080", answer)?
+/// }
+/// ```
+@cold pub fn serve(addr: str, handle: fn(Request) -> Response ! Error, max: int = 8 * MIB, timeout: Duration = Duration.from_secs(30)) ! Error uses listen(addr) {
+    let q = sys.queue_new()
+    sys.done(q, "wait for requests")?
+    let queue = SysFd(q)
+    for signal in [2, 15] { sys.done(sys.queue_signal(q, signal, INTERRUPT), "wait for an interrupt")? }
+    serve_at(net.listen(addr)?, queue.n, handle, max, timeout)
+}
+
+/// A server that runs beside the program, a resource: at its end it takes no new requests and waits for those that run.
+pub struct HttpServer { address: String, queue: SysFd, task: Task<()>, bell: SysBell }
+
+/// The same as `serve`, but it comes back when the address is open, and the program goes on.
+///
+/// ```
+/// let server = http.start("127.0.0.1:0", |req| http.text(f"you asked for {req.path()}"))?
+/// assert http.get(f"{server.url()}/a")?.text()? == "you asked for /a"
+/// server.stop()
+/// ```
+@cold pub fn start(addr: str, handle: dyn fn(Request) -> Response ! Error, max: int = 8 * MIB, timeout: Duration = Duration.from_secs(30)) -> HttpServer ! Error uses listen(addr) {
+    let (host, _) = net.place_of(addr)?
+    let near = if host == "0.0.0.0" { "127.0.0.1" } else if host == "[::]" { "[::1]" } else { host }
+    let q = sys.queue_new()
+    sys.done(q, "wait for requests")?
+    let queue = SysFd(q)
+    let at = sys.bell_new(q)
+    sys.done(at, "wait for requests")?
+    let bell = SysBell(at)
+    // Nothing can fail behind this
+    let l = net.listen(addr)?
+    let address = f"http://{near}:{l.port()}"
+    // The task belongs to the value that is given back: this function must not wait for it
+    let scope = sys.bell_scope(at)
+    let task = spawn beside(l, q, handle, max, timeout)
+    sys.scope_back(scope)
+    Ok(HttpServer(address, queue, task, bell))
+}
+
+@cold fn beside(l: Listener, queue: int, handle: dyn fn(Request) -> Response ! Error, max: int, timeout: Duration) {
+    let r: () ! Error = attempt { serve_at(l, queue, handle, max, timeout)? }
+    if let Err(e) = r { let error = f"{e}"; log.error(f"the server has ended: {error}") }
+}
+
+impl Show for HttpServer { fn show(self, mut w: String) { w += f"HttpServer({self.address})" } }
+
+impl HttpServer {
+    /// Its address, with the port that the system has chosen for port 0.
+    ///
+    /// ```
+    /// let server = http.start("127.0.0.1:0", |_| http.text("hi"))?
+    /// assert server.url().starts_with("http://127.0.0.1:")
+    /// ```
+    pub fn url(self) -> str { self.address }
+
+    /// Takes no new requests and waits for those that run. The end of the variable does the same.
+    ///
+    /// ```
+    /// let server = http.start("127.0.0.1:0", |_| http.text("hi"))?
+    /// server.stop()
+    /// assert http.get(server.url()).is_err()
+    /// ```
+    pub fn stop(self) { self.bell.close() }
+}
+
+const CONNECTION = 1
+const INTERRUPT = 2
+
+/// What the connections of a server share
+struct Shared { near: bool, max: int, patience: int, idle: Mutex<Set<int>>, ending: Atomic<int>, slots: Channel<bool> }
+
+/// `queue` ends the server with an event that is no connection
+@cold fn serve_at(l: Listener, queue: int, handle: fn(Request) -> Response ! Error, max: int, timeout: Duration) ! Error {
+    let (host, _) = net.place_of(l.name)?
+    let s = Shared(is_near(host), max, timeout.ns.max(0), Mutex(Set()), Atomic(0), Channel(CONNECTIONS_MOST))
+    sys.fd_limit(CONNECTIONS_MOST + 256)
+    sys.done(sys.queue_watch(queue, l.fd.n, sys.READ, CONNECTION), "wait for requests")?
+    mut events = List<SysEvent>()
+    scope {
+        loop {
+            sys.done(sys.queue_wait(queue, mut events, sys.FOREVER), "wait for requests")?
+            if events.any(|e| e.token != CONNECTION) { break }
+            loop {
+                mut from = RawAddr()
+                let n = sys.net_accept(l.fd.n, mut from, 0)
+                if n < 0 {
+                    // 24, 23: no descriptors left. They come back when connections end
+                    if n == -24 || n == -23 { log.error("the server cannot take a connection: no descriptors are left"); sys.sleep(100_000_000) }
+                    break
+                }
+                s.slots.send(true)
+                spawn connection(SysFd(n), s, handle)
+            }
+        }
+        l.close()
+        s.ending.store(1)
+        s.idle.lock(|fds| { for fd in fds { sys.net_shut(fd, sys.NO_READING) } })
+    }
+}
+
+fn connection(fd: SysFd, s: Shared, handle: fn(Request) -> Response ! Error) {
+    mut buf = List<u8>()
+    // Nothing that a client does may end the server; what goes wrong here concerns this connection only
+    while next_request(fd.n, mut buf, s) && answer_one(fd.n, mut buf, s, handle) {}
+    s.slots.recv()
+}
+
+/// Waits for the first byte of a request. An interrupt closes connections that wait here
+fn next_request(fd: int, mut buf: List<u8>, s: Shared) -> bool {
+    if !buf.is_empty() { return s.ending.load() == 0 }
+    s.idle.lock(|mut fds| fds.insert(fd))
+    let ready = s.ending.load() == 0 && sys.fd_ready(fd, sys.READ, sys.after(s.patience)) > 0
+    s.idle.lock(|mut fds| fds.remove(fd))
+    ready && s.ending.load() == 0
+}
+
+/// Reads a request and answers it. False: the connection ends
+fn answer_one(fd: int, mut buf: List<u8>, s: Shared, handle: fn(Request) -> Response ! Error) -> bool {
+    let got = read_message(fd, mut buf, None, s.max, sys.after(s.patience), RATE)
+    let (m, body) = match got {
+        Ok(Some(x)) => x
+        Ok(None) => return false
+        Err(e) => {
+            let status = match e.kind { Status(n) => n, Timeout => 408, _ => return false }
+            put_answer(fd, text(f"{e}\n", status), true, false, s)
+            // The client may still be writing: closing now could take the answer away from it
+            sys.net_shut(fd, sys.NO_WRITING)
+            let until = sys.after(1_000_000_000)
+            for _ in 0..64 { if sys.io_read(fd, mut buf, PIECE, until) <= 0 { break }; buf.clear() }
+            return false
+        }
+    }
+    mut stays = m.stays
+    let r = match checked(m, body, s.near) {
+        // Whoever sends such a thing is not asked for more
+        Err(e) => { stays = false; said(e) }
+        Ok(req) => {
+            let out: Response ! Error = attempt { let r: Response ! Error = handle(req); r? }
+            match out {
+                Ok(r) => r
+                Err(e) => {
+                    let (method, path, error) = (m.method, split_target(m.target).0, f"{e}")
+                    if !is_own(e) { log.error(f"{method} {path}: {error}") }
+                    said(e)
+                }
+            }
+        }
+    }
+    stays = stays && s.ending.load() == 0
+    put_answer(fd, r, m.method != "HEAD", stays, s) && stays
+}
+
+fn is_own(e: Error) -> bool { match e.kind { Status(n) => 400 <= n < 500, _ => false } }
+
+/// The answer for an error. What went wrong inside is for the log, not for the client
+fn said(e: Error) -> Response {
+    let status = match e.kind { Status(n) if 400 <= n <= 599 => n, _ => 500 }
+    text(if is_own(e) { f"{e}\n" } else { f"{wire.words_of(status)}\n" }, status)
+}
+
+/// The request for the function of the program, when nothing in it is strange
+fn checked(m: HttpHead, body: List<u8>, near: bool) -> Request ! Error {
+    let Some((_, method)) = METHODS.find(|x| x.0 == m.method) else { return Err(wire.bad(501, f"the method {m.method} is not known")) }
+    if near && !is_near(name_in(m.headers.get("host") ?? "localhost")) {
+        return Err(wire.bad(421, "this server listens for this machine only: ask for localhost"))
+    }
+    let (path, query) = split_target(m.target)
+    for part in path.split("/") {
+        let ok = match url.percent_decode(part) { Ok(t) => t != "." && t != ".." && !t.bytes().any(|b| b < 32 || b == 127), Err(_) => false }
+        if !ok { return Err(wire.bad(400, "the path contains a part that is damaged, `.` or `..`")) }
+    }
+    if query.split("&").any(|t| match url.percent_decode(t) { Ok(v) => v.contains("\0"), Err(_) => true }) { return Err(wire.bad(400, "the query is damaged")) }
+    Ok(Request(method, m.target, m.headers, body))
+}
+
+/// The name in a header host, without the port
+fn name_in(host: str) -> str {
+    if host.starts_with("[") { return host[..(host.find("]") ?? host.len() - 1) + 1] }
+    host.split_once(":").map(|x| x.0) ?? host
+}
+
+/// Does the name mean this machine, whatever anybody else says?
+fn is_near(host: str) -> bool {
+    let h = host.to_lowercase()
+    h == "localhost" || h.ends_with(".localhost") || h == "[::1]" || h == "::1" || h.starts_with("127.") && h.bytes().all(|b| '0' <= b <= '9' || b == '.')
+}
+
+/// Writes an answer. False: it did not arrive
+fn put_answer(fd: int, r: Response, with_body: bool, stays: bool, s: Shared) -> bool {
+    mut (r, body) = (r, with_body)
+    mut fields = ""
+    if let Err(e) = wire.put_headers(mut fields, r.headers) {
+        let error = f"{e}"
+        log.error(f"the answer of a handler: {error}")
+        r = text("Internal Server Error\n", 500)
+        fields = "content-type: text/plain; charset=utf-8\r\n"
+    }
+    let status = if 200 <= r.status <= 599 { r.status } else { 500 }
+    let empty = status == 204 || status == 304
+    mut head = f"HTTP/1.1 {status} {wire.words_of(status)}\r\n{fields}date: {time.now().to_utc().http()}\r\n"
+    if !empty { head += f"content-length: {r.body.len()}\r\n" }
+    head += if stays { "\r\n" } else { "connection: close\r\n\r\n" }
+    let data: [u8] = if body && !empty { r.body } else { [] }
+    let first = data.len().min(PIECE)
+    if sys.io_write2(fd, head.bytes(), data[..first], sys.after(s.patience)) < 0 { return false }
+    data[first..].chunks(PIECE).all(|part| sys.io_write(fd, part, sys.after(s.patience)) >= 0)
+}
+
+/// What a server answers to these bytes, one connection without a task of its own
+fn answered(sent: [u8], handle: fn(Request) -> Response ! Error, max: int = 100) -> String ! Error {
+    let l = net.listen("127.0.0.1:0")?
+    let a = net.connect("127.0.0.1", l.port())?
+    a.write(sent)?
+    sys.net_shut(a.fd.n, sys.NO_WRITING)
+    let s = Shared(true, max, 5_000_000_000, Mutex(Set()), Atomic(0), Channel(1))
+    s.slots.send(true)
+    let b = l.accept()?
+    connection(b.fd, s, handle)
+    b.close()
+    mut all = List<u8>()
+    loop { if more(a.fd.n, mut all, sys.after(5_000_000_000))? == 0 { break } }
+    Ok(str.from_utf8_lossy(all))
+}
+
+fn for_tests(req: Request) -> Response ! Error {
+    match (req.method, req.path_segments()) {
+        (Post, ["echo"]) => Response(200, {"a": "b"}, req.body)
+        (_, ["gone"]) => Err(Error("it does not exist", Status(404)))
+        _ => text(f"{req.method} {req.path()} {req.query("q") ?? "-"}")
+    }
+}
+
+test "requests and answers over a connection" {
+    let t = answered(b"GET /a%20b?q=1+2 HTTP/1.1\r\nHost: localhost\r\n\r\nPOST /echo HTTP/1.1\r\nHost: localhost\r\nTransfer-Encoding: chunked\r\n\r\n3\r\nabc\r\n0\r\n\r\nHEAD /gone HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\nGET /never HTTP/1.1\r\n\r\n", for_tests)?
+    assert t.split("HTTP/1.1 ").count() == 4, f"{t:?}"
+    assert t.starts_with("HTTP/1.1 200 OK\r\ncontent-type: text/plain; charset=utf-8\r\ndate: ") && t.contains("content-length: 14\r\n\r\nGET /a%20b 1 2HTTP/1.1 200 OK\r\na: b\r\n")
+    assert t.contains("content-length: 3\r\n\r\nabcHTTP/1.1 404 Not Found\r\n") && t.ends_with("content-length: 18\r\nconnection: close\r\n\r\n")
+    for (sent, status) in [
+        ("GET / HTTP/1.1\r\n\r\n", 400), ("GET / HTTP/1.1\r\nHost: evil.org\r\n\r\n", 421), ("BREW / HTTP/1.1\r\nHost: localhost\r\n\r\n", 501), ("GET /../x HTTP/1.1\r\nHost: localhost\r\n\r\n", 400),
+        ("POST / HTTP/1.1\r\nHost: localhost\r\nContent-Length: 101\r\n\r\n", 413), ("GET / HTTP/3.0\r\n\r\n", 505)
+    ] { assert answered(sent.bytes(), for_tests)?.starts_with(f"HTTP/1.1 {status} "), sent }
+}
+
+test "redirects" {
+    let from = "http://a.org:81/x/y?q=1"
+    for (to, want) in [
+        ("http://b.org/z", "http://b.org/z"), ("//b.org/z", "http://b.org/z"), ("/z?a=http://c", "http://a.org:81/z?a=http://c"), ("z", "http://a.org:81/x/z"),
+        ("../z/", "http://a.org:81/z/"), ("../../../z", "http://a.org:81/z"), ("?b=2", "http://a.org:81/x/y?b=2"), ("", "http://a.org:81/x/y?q=1"), ("./", "http://a.org:81/x/")
+    ] { assert joined(from, to) == want, f"{to}: {joined(from, to)}" }
+    assert joined("http://a.org", "z") == "http://a.org/z"
+    assert target_of("http://a.org") == "/" && target_of("http://a.org?x=1#y") == "/?x=1" && target_of("https://a.org/ü/b?k=v") == "/%C3%BC/b?k=v"
+}
+
+test "names of this machine" {
+    for h in ["localhost", "LOCALHOST:80", "127.0.0.1:8080", "[::1]:80", "[::1]", "app.localhost:1"] { assert is_near(name_in(h)), h }
+    for h in ["evil.org", "localhost.evil.org:80", "127.0.0.1.evil.org", "127.evil.org", "[::2]:80", "", "0.0.0.0"] { assert !is_near(name_in(h)), h }
+}

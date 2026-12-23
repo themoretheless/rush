@@ -1,0 +1,11 @@
+//! spec: 5.3 each round of a loop over a list of tasks takes one task
+//! expect:
+//! | 55
+fn square(x: int) -> int { x * x }
+fn main() {
+    mut tasks = List<Task<int>>()
+    for i in 1..=5 { tasks.push(spawn square(i)) }
+    mut total = 0
+    for t in tasks { total += t.join() }
+    print(total)
+}

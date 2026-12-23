@@ -1,0 +1,11 @@
+//! spec: 2.1, 8.1 an integer as a condition becomes n != 0, also as the answer of a closure that has to give a bool
+//! expect:
+//! | yes
+//! | [1]
+//! fixed: 9:         if n != 0 { print("yes") }
+//! fixed: 10:         print([0, 1, 2].filter(|x| x % 2 != 0).collect())
+fn main() {
+    let n = 1
+    if n { print("yes") }
+    print([0, 1, 2].filter(|x| x % 2).collect())
+}

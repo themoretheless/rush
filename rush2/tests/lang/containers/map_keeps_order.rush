@@ -1,0 +1,11 @@
+//! spec: 9.3 Map keeps the order of insertion
+//! expect:
+//! | pear 5
+//! | apple 3
+//! | fig 2
+//! | kiwi 4
+fn main() {
+    mut m = Map<str, int>()
+    for (i, w) in "pear apple fig apple kiwi pear".split(" ").enumerate() { m[w] = i }
+    for (k, v) in m { print(f"{k} {v}") }
+}

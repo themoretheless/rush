@@ -1,0 +1,100 @@
+const HALF
+  body: int 640
+fn mid
+  param lo
+    type: type
+      name int
+  param hi
+    type: type
+      name int
+  param n
+    type: type
+      name int
+  result: type
+    name int
+  body: block
+    let
+      bind m
+      value: binary +
+        name lo
+        name hi
+    let
+      bind k
+      value: binary +
+        name lo
+        name hi
+    let
+      bind j
+      value: binary *
+        name hi
+        int 3
+    let
+      bind w
+      value: int 5
+    let
+      bind s mut
+      value: int 0
+    assign +
+      name s
+      value: name hi
+    do
+      if
+        binary >
+          name m
+          int 3
+        then: block
+          return
+            name hi
+    for
+      bind i
+      in: range
+        from: int 0
+        to: name n
+      do: block
+        assign +
+          name s
+          value: int 1
+    value: name hi
+---- messages
+error[E0148]: `//` begins a comment, and this one looks like the divisor of `640`
+  --> division_as_comment.rush:1:18
+1 | const HALF = 640 // 2
+                     ^^^^
+  `a / b` cuts the part behind the point away, `a.div_floor(b)` rounds down; a comment has more words
+  try F1: const HALF = 640.div_floor(2)
+  try F2: const HALF = 640 / 2
+error[E0148]: `//` begins a comment, and this one looks like the divisor of `(lo + hi)`
+  --> division_as_comment.rush:3:23 in mid
+3 |     let m = (lo + hi) // 2
+                          ^^^^
+  `a / b` cuts the part behind the point away, `a.div_floor(b)` rounds down; a comment has more words
+  try F3: let m = (lo + hi).div_floor(2)
+  try F4: let m = (lo + hi) / 2
+error[E0148]: `//` begins a comment, and this one looks like the divisor of `hi`
+  --> division_as_comment.rush:4:21 in mid
+4 |     let k = lo + hi // n
+                        ^^^^
+  `a / b` cuts the part behind the point away, `a.div_floor(b)` rounds down; a comment has more words
+  try F5: let k = lo + hi.div_floor(n)
+  try F6: let k = lo + hi / n
+error[E0148]: `//` begins a comment, and this one looks like the divisor of `hi * 3`
+  --> division_as_comment.rush:5:20 in mid
+5 |     let j = hi * 3 // 4      
+                       ^^^^
+  `a / b` cuts the part behind the point away, `a.div_floor(b)` rounds down; a comment has more words
+  try F7: let j = (hi * 3).div_floor(4)      
+  try F8: let j = hi * 3 / 4      
+error[E0148]: `//` begins a comment, and this one looks like the divisor of `hi`
+  --> division_as_comment.rush:8:13 in mid
+8 |     s += hi // n
+                ^^^^
+  `a / b` cuts the part behind the point away, `a.div_floor(b)` rounds down; a comment has more words
+  try F9: s += hi.div_floor(n)
+  try F10: s += hi / n
+error[E0148]: `//` begins a comment, and this one looks like the divisor of `hi`
+  --> division_as_comment.rush:9:26 in mid
+9 |     if m > 3 { return hi // n
+                             ^^^^
+  `a / b` cuts the part behind the point away, `a.div_floor(b)` rounds down; a comment has more words
+  try F11: if m > 3 { return hi.div_floor(n)
+  try F12: if m > 3 { return hi / n

@@ -1,0 +1,13 @@
+//! spec: 3.4 rule M: storing a value that is used again copies it
+//! expect:
+//! | [[2], [2, 3]]
+//! | [[9], [2, 3], [2]]
+fn main() {
+    mut xs: List<List<int>> = [[1], [2]]
+    xs[0] = xs[1]
+    xs[1].push(3)
+    print(xs)
+    xs.push(xs[0])
+    xs[0][0] = 9
+    print(xs)
+}

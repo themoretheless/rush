@@ -1,0 +1,57 @@
+// Areas with holes as triangles: exact area and number, none turned over
+struct Dice { s: u64 }
+impl Dice { fn below(mut self, n: int) -> int { self.s = self.s *% 6364136223846793005 +% 1442695040888963407; int.wrapping(self.s >> 33) % n } }
+
+fn area2(t: [[u32; 3]], p: [Vec2]) -> f64 {
+    mut s = 0.0
+    for [a, b, c] in t { let x = geo.turns_left(p[a], p[b], p[c]); assert x >= 0, f"triangle {p[a]} {p[b]} {p[c]} turns right: {x}"; s += x }
+    s
+}
+mut dice = Dice(5)
+// stars with random radii
+for n in 3..34 {
+    let ring = (0..n).map(|i| geo.on_circle(i, n) * (0.2 + f32(dice.below(1000)) / 1000)).collect()
+    let t = geo.triangulate(ring, [0, n])
+    let a = geo.twice_area(ring)
+    assert t.len() == n - 2
+    assert (area2(t, ring) - a).abs() < 1e-6 * a, f"{n}"
+}
+print("stars ok")
+// random sets of cells: outlines with corners on their sides, holes, corners that touch
+for round in 0..60 {
+    let (w, h) = (2 + dice.below(5), 2 + dice.below(5))
+    let full = (0..w * h).map(|i| dice.below(100) < 62).collect()
+    let cell = |x: int, y: int| 0 <= x < w && 0 <= y < h && full[y * w + x]
+    mut edges = List<(int, int)>()
+    let id = |x: int, y: int| y * (w + 1) + x
+    for (y, x) in (0..h, 0..w) {
+        if !cell(x, y) { continue }
+        if !cell(x, y - 1) { edges.push((id(x, y), id(x + 1, y))) }
+        if !cell(x + 1, y) { edges.push((id(x + 1, y), id(x + 1, y + 1))) }
+        if !cell(x, y + 1) { edges.push((id(x + 1, y + 1), id(x, y + 1))) }
+        if !cell(x - 1, y) { edges.push((id(x, y + 1), id(x, y))) }
+    }
+    let flat = |v: int| Vec2(v % (w + 1), v / (w + 1))
+    let loops = geo.loops_of(edges, (w + 1) * (h + 1), flat)
+    assert loops.map(|l| l.len()).sum() == edges.len()
+    let shapes = loops.map(|l| l.map(|v| flat(v)).collect()).collect()
+    let areas = shapes.map(|s| geo.twice_area(s)).collect()
+    mut total = 0.0
+    for (k, s) in shapes.enumerate() {
+        if areas[k] < 0 { continue }
+        mut points = s
+        mut starts = [0, s.len()]
+        for (j, hole) in shapes.enumerate() {
+            if areas[j] >= 0 { continue }
+            let around = (0..shapes.len()).filter(|o| areas[o] > 0 && geo.encloses(shapes[o], shapes[j])).min_by_key(|o| areas[o])
+            assert around != None
+            if around == Some(k) { points.extend(hole); starts.push(points.len()) }
+        }
+        let t = geo.triangulate(points, starts)
+        assert t.len() == points.len() - 2 + 2 * (starts.len() - 2), f"round {round}: {t.len()} triangles for {points.len()} points and {starts.len() - 2} holes"
+        total += area2(t, points)
+    }
+    let want = 2 * full.filter(|f| f).count()
+    assert total == want, f"round {round}: {total} {want} {w} {h} {full}"
+}
+print("cells ok")

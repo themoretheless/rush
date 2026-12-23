@@ -1,0 +1,25 @@
+; Every round fails; the first one is reported
+; kernel @trap_every$gpu 64 64 1
+; buf o i32 4096 zero
+; env 0 ptr o 0
+; env 8 i64 4096
+func @trap_every$gpu(i64, i64, i64, i64) -> () {
+b0:
+  %0 = param.i64 0
+  %1 = param.i64 1
+  %2 = param.i64 2
+  %3 = param.i64 3
+  %4 = const.i64 64
+  %5 = mul.i64 %1, %4
+  %6 = add.i64 %5, %0
+  %7 = load.i64 %3[8]
+  chkidx %6, %7, site 1
+  %8 = const.i32 9
+  %9 = load.i64 %3[0]
+  store.i32 %8, %9[%6*4]
+  %10 = add.i64 %0, %1
+  %11 = const.i64 0
+  %12 = icmp.lt.i64 %10, %11
+  chk %12, site 2
+  ret
+}

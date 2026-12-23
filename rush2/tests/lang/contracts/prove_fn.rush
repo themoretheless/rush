@@ -1,0 +1,20 @@
+//! spec: 4.2 prove fn: every obligation of the function is proved
+//! expect:
+//! | 7
+//! | 2
+prove fn middle(xs: [int]) -> int
+    requires xs.len() > 0
+{
+    xs[xs.len() / 2]
+}
+prove fn count(xs: [int], key: int) -> int
+    ensures 0 <= result && result <= xs.len()
+{
+    mut n = 0
+    for x in xs { if x == key { n += 1 } }
+    n
+}
+fn main() {
+    print(middle([3, 7, 9]))
+    print(count([3, 7, 3], 3))
+}

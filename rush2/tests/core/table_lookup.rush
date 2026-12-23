@@ -1,0 +1,13 @@
+// Tables of 16 to 64 bytes with indices of any width, against the plain list
+fn main() {
+    let all: List<u8> = (0..64).map(|i| u8(i * 37 % 251)).collect()
+    let at: List<u8> = (0..64).map(|i| u8(i * 29 % 256)).collect()
+    let want = |n: int, m: int| (0..m).map(|j| if int(at[j]) < n { all[int(at[j])] } else { 0 }).collect()
+    let (a, b, c, d) = (u8x16.load(all, 0), simd<u8, 32>.load(all, 0), simd<u8, 48>.load(all, 0), simd<u8, 64>.load(all, 0))
+    let (x, y, z) = (u8x16.load(at, 0), simd<u8, 32>.load(at, 0), simd<u8, 64>.load(at, 0))
+    assert a.table_lookup(x).to_array() == want(16, 16) && a.table_lookup(y).to_array() == want(16, 32) && a.table_lookup(z).to_array() == want(16, 64)
+    assert b.table_lookup(x).to_array() == want(32, 16) && b.table_lookup(y).to_array() == want(32, 32) && b.table_lookup(z).to_array() == want(32, 64)
+    assert c.table_lookup(x).to_array() == want(48, 16) && c.table_lookup(y).to_array() == want(48, 32) && c.table_lookup(z).to_array() == want(48, 64)
+    assert d.table_lookup(x).to_array() == want(64, 16) && d.table_lookup(y).to_array() == want(64, 32) && d.table_lookup(z).to_array() == want(64, 64)
+    print(d.table_lookup(x).to_array())
+}

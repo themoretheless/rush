@@ -1,0 +1,33 @@
+// Functions of the toolchain for cells, in the form of spec/api. Only what this server can do now stands here: `search` finds it with
+// scope dev. The answers are those of the tools with the same name, as text in JSON.
+// module dev: layer 5. The toolchain: the same functions as the tools of the server and as `rush NAME --json`
+fn search(query: str, scope: str = "all", detail: str = "sig", limit: int = 8) -> str ! Error      // like the tool search
+fn check(code: str = "", target: str = "", tries: [str] = []) -> str ! Error      // like the tool check: the whole project when nothing is named
+fn edit(edits: [Edit], rev: str = "", dry: bool = false) -> str ! Error      // like the tool edit; needs the right `edit`
+fn undo(rev: str) -> str ! Error                                  // takes back the edit that gave this revision; needs the right `edit`
+fn fmt(path: str = "") -> str ! Error                             // the canonical layout for one file or for all; needs the right `edit`
+fn test(only: str = "", cases: int = 256, seed: int = 0) -> str ! Error      // like the tool test
+fn prove(target: str, mode: str = "auto") -> str ! Error          // like the tool prove
+fn jobs() -> str ! Error                                          // cells that go on in the background: id, status, milliseconds
+fn job(id: str) -> str ! Error                                    // waits for a job and gives its answer, once
+fn job_stop(id: str) -> str ! Error                               // ends a job; the values of its session are as before it
+fn bench(name: str = "", code: str = "") -> str ! Error           // time, instructions, cycles and memory of each `bench "name" { … }` or of the work in `code`, and the change since the last time
+fn why(target: str = "", code: str = "") -> str ! Error           // what each loop of a function, a bench or of `code` became and what limits it, with the edit that helps; checks that stayed; memory
+fn allocs(target: str = "", code: str = "") -> str ! Error        // the places of a function, a bench or of `code` that take memory
+fn outline(path: str = "") -> str ! Error                         // the definitions of a file of the project, or of all files, with signatures
+fn diff(rev: str = "") -> str ! Error                             // what is different now from the project at a revision, or from when the server began
+fn refs(name: str) -> str ! Error                                 // every place where a name stands
+fn docs(query: str) -> str ! Error                                // what the documents, the card and the library say about words
+fn rename(name: str, to: str) -> str ! Error                      // another name for a definition, in all its uses; needs the right `edit`
+fn race<A, B>(f: fn(A) -> B, g: fn(A) -> B, input: A) -> Race      // runs two functions with the same input: nanoseconds of each, how much longer the second takes, whether the results are equal
+fn rights() -> str ! Error                                        // what the user has allowed for this project and this session
+fn recap() -> str ! Error                                         // the last cells of the session, changed files and open errors in 1,600 characters: for a model that lost its memory
+fn misses() -> str ! Error                                        // names that were tried and do not exist, since the server started
+struct Race { first_ns: f64, second_ns: f64, factor: f64, equal: bool }
+struct Edit { op: str, target: str, text: str = "", old: str = "" }      // op: replace within insert rename create delete keep undo
+// module dev.session: layer 5
+fn undo(steps: int = 1) -> str ! Error                            // when this cell has ended, the session goes back by up to 3 cells
+// module dev.mcp: layer 5. Servers of tools that the user has added with `rush mcp add` in a terminal; their tools are mcp.SERVER.TOOL
+fn servers() -> str ! Error                                       // name, status and, when one cannot be used, why
+fn tools(server: str) -> str ! Error                              // its tools: signature, right, whether every call is shown to the user first
+fn drift(server: str = "") -> str ! Error                         // what changed in the list of tools since the user accepted it

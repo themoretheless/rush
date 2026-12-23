@@ -1,0 +1,23 @@
+//! spec: 2.5 for works for everything with Iter
+//! expect:
+//! | 3
+//! | 2
+//! | 1
+//! | 30
+//! | [2, 1]
+//! | [2, 1]
+struct Countdown { n: int }
+impl Iter<int> for Countdown {
+    fn next(mut self) -> int? {
+        if self.n == 0 { return None }
+        self.n -= 1
+        self.n + 1
+    }
+}
+fn main() {
+    for x in Countdown(3) { print(x) }
+    print(Countdown(4).map(|x| x * x).sum())
+    let c = Countdown(2)
+    print(c.collect())
+    print(c.collect())
+}

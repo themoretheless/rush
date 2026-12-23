@@ -1,0 +1,223 @@
+//! Random numbers from a seed. The same seed gives the same numbers on every machine, in vector loops and on the GPU.
+//!
+//! The generator only counts: each block of numbers is a function of the seed and of the number of the block, nothing else
+//! is remembered. So `rng.at(i)` can give every element of a loop its own numbers, whoever computes it and in which order.
+//! For keys, tokens and passwords: `entropy`.
+
+/// A source of random numbers. `mut rng = Rng(seed: 1)`; each call goes on, a copy repeats what the original gives.
+@prelude pub struct Rng {
+    pub seed: int = 0
+    stream: u64 = 0                     // seed and stream are the key of the function
+    lane: u64 = 0                       // lane and half of `drawn` are the number of the block
+    drawn: u64 = 0                      // words so far, beginning at ELEMENT for the generator of an element
+    spare: u64 = 0                      // the second word of the last block
+}
+
+const ELEMENT: u64 = 0x8000_0000_0000_0000
+
+impl Rng {
+    /// 64 random bits. ```mut a = Rng(seed: 1); mut b = Rng(seed: 1); a.u64() == b.u64()```
+    @alias("next_u64", "bits", "next", "random_bits")
+    pub fn u64(mut self) -> u64 noalloc {
+        let n = self.drawn
+        self.drawn = n +% 1
+        if n & 1 == 1 { return self.spare }
+        let (a, b) = block(u64.from_bits(self.seed), self.stream, n >> 1, self.lane)
+        self.spare = b
+        a
+    }
+
+    /// A whole number of the range, each with the same probability. ```mut rng = Rng(seed: 1); 10 <= rng.range(10..20) < 20```
+    @alias("int", "randint", "gen_range", "next_int", "random_range")
+    pub fn range(mut self, r: Range) -> int
+        requires !r.is_empty()
+        noalloc
+    {
+        r.at(int(self.below(u64(r.len()))))
+    }
+
+    /// A number from 0 up to 1, without 1; a multiple of 2^-24. ```mut rng = Rng(seed: 1); 0.0 <= rng.f32() < 1.0```
+    @alias("next_f32")
+    pub fn f32(mut self) -> f32 noalloc { self.unit() }
+
+    /// A number from 0 up to 1, without 1; a multiple of 2^-53. ```mut rng = Rng(seed: 1); 0.0 <= rng.f64() < 1.0```
+    @alias("next_f64", "random", "uniform")
+    pub fn f64(mut self) -> f64 noalloc { self.unit() }
+
+    /// True with the probability p. ```mut rng = Rng(seed: 1); rng.bool(1.0) && !rng.bool(0.0)```
+    pub fn bool(mut self, p: f64 = 0.5) -> bool noalloc { self.f64() < p }
+
+    /// A number of the normal distribution, mean 0 and deviation 1. ```mut rng = Rng(seed: 1); rng.normal().abs() < 10.0```
+    @alias("gaussian", "gauss", "standard_normal")
+    pub fn normal(mut self) -> f64 noalloc { self.bell(EDGES) }
+
+    /// `normal` in f32, also for kernels. ```mut rng = Rng(seed: 1); rng.normal_f32().abs() < 10.0```
+    pub fn normal_f32(mut self) -> f32 noalloc { self.bell(EDGES_F32) }
+
+    /// The time until something happens that happens once per unit on average. ```mut rng = Rng(seed: 1); rng.exponential() >= 0.0```
+    @alias("expovariate")
+    pub fn exponential(mut self) -> f64 noalloc { -(1.0 - self.f64()).ln() }
+
+    /// Brings the elements into a random order, all orders with the same probability.
+    /// ```mut xs = [1, 2, 3]; mut rng = Rng(seed: 1); rng.shuffle(mut xs); xs.sorted() == [1, 2, 3]```
+    pub fn shuffle<T>(mut self, mut xs: [T]) noalloc {
+        mut n = xs.len()
+        while n > 2 && n < 1 << 32 {
+            let (i, j) = self.two_below(u64(n), u64(n - 1))
+            xs.swap(n - 1, int(i))
+            xs.swap(n - 2, int(j))
+            n -= 2
+        }
+        while n > 1 {
+            xs.swap(n - 1, self.range(0..n))
+            n -= 1
+        }
+    }
+
+    /// One of the elements, None when there is none. ```mut rng = Rng(seed: 1); rng.choice(["a"]) == Some("a")```
+    @alias("choose", "pick")
+    pub fn choice<T>(mut self, xs: [T]) -> T? {
+        if xs.is_empty() { None } else { Some(xs[self.range(0..xs.len())]) }
+    }
+
+    /// n elements from different places in random order, all of them when there are fewer.
+    /// ```mut rng = Rng(seed: 1); rng.sample([1, 2, 3], 2).len() == 2```
+    pub fn sample<T>(mut self, xs: [T], n: int) -> List<T> {
+        // The first n steps of a shuffle of the positions; the map holds those that are no longer at home
+        let n = n.clamp(0, xs.len())
+        mut home = Map<int, int>()
+        mut out = List<T>.with_capacity(n)
+        for i in 0..n {
+            let j = self.range(i..xs.len())
+            out.push(xs[home.get(j) ?? j])
+            home[j] = home.get(i) ?? i
+        }
+        out
+    }
+
+    /// The position i with a probability in proportion to weights[i]; negative weights and NaN count as 0.
+    /// None when all are 0. ```mut rng = Rng(seed: 1); rng.weighted([0.0, 2.5, 0.0]) == Some(1)```
+    @alias("weighted_index", "choose_weighted", "categorical", "multinomial")
+    pub fn weighted<T: Float>(mut self, weights: [T]) -> int? noalloc {
+        mut total = 0.0
+        for w in weights { total += f64(w.max(0.0)) }
+        mut left = self.f64() * total
+        mut last: int? = None
+        for (i, w) in weights.enumerate() {
+            if w > 0.0 {
+                last = Some(i)
+                if left < f64(w) { break }
+                left -= f64(w)
+            }
+        }
+        last
+    }
+
+    /// The generator of element i: the same numbers in whatever order the elements are computed, in `par for` and in kernels.
+    /// ```let rng = Rng(seed: 1); mut a = rng.at(7); mut b = rng.at(7); a.f64() == b.f64()```
+    @alias("stream", "fold_in", "for_index")
+    pub fn at(self, i: int) -> Rng noalloc {
+        // The element of an element gets a key of its own
+        let (seed, stream) = if self.drawn < ELEMENT { (u64.from_bits(self.seed), self.stream) } else { self.key(self.lane) }
+        Rng(seed: int.from_bits(seed), stream: stream, lane: u64.from_bits(i), drawn: ELEMENT)
+    }
+
+    /// An independent generator, for another task. ```mut a = Rng(seed: 1); mut b = a.split(); a.u64() != b.u64()```
+    @alias("fork", "spawn")
+    pub fn split(mut self) -> Rng noalloc { Rng(seed: int.from_bits(self.u64()), stream: self.u64()) }
+
+    fn unit<T: Real>(mut self) -> T { T(self.u64() >> spare_bits<T>()) * (0.5 * T.EPSILON) }
+
+    // The ziggurat of Marsaglia and Tsang: 256 layers of the same area cover the bell curve. A point in a random layer that also
+    // lies under the next layer is below the curve: 99 of 100
+    fn bell<T: Real>(mut self, edges: [T; 257]) -> T {
+        loop {
+            let bits = self.u64()
+            let i = int(bits & 255)
+            let x = (T(int.from_bits(bits) >> spare_bits<T>()) + 0.5) * T.EPSILON * edges[i]
+            if x.abs() < edges[i + 1] { return x }
+            return self.rim(edges, i, x) ?? continue
+        }
+    }
+
+    // The rest of layer i: beside the next layer x counts when it is below the curve, the lowest layer goes on as the tail
+    @cold
+    fn rim<T: Real>(mut self, edges: [T; 257], i: int, x: T) -> T? {
+        if i == 0 { return self.tail<T>().copysign(x) }
+        let (low, high) = (bell_height(edges[i]), bell_height(edges[i + 1]))
+        if low + (high - low) * self.unit<T>() < bell_height(x) { x } else { None }
+    }
+
+    // A normal number above EDGE
+    fn tail<T: Real>(mut self) -> T {
+        loop {
+            let x = -(1.0 - self.unit<T>()).ln() / EDGE
+            if -2.0 * (1.0 - self.unit<T>()).ln() > x * x { return EDGE + x }
+        }
+    }
+
+    // Two words that no generator with this key gives: its blocks are never that many
+    fn key(self, i: u64) -> (u64, u64) { block(u64.from_bits(self.seed), self.stream, u64.MAX, i) }
+
+    // A number below n: the high half of x * n. The lowest 2^64 % n of the low halves would come once too often (Lemire 2019)
+    fn below(mut self, n: u64) -> u64 {
+        mut (low, high) = u64.widening_mul(self.u64(), n)
+        if low < n {
+            let least = (0 -% n) % n
+            while low < least { (low, high) = u64.widening_mul(self.u64(), n) }
+        }
+        high
+    }
+
+    // The same for two numbers from one word: the low half that remains from the first is the word for the second; a * b < 2^64
+    fn two_below(mut self, a: u64, b: u64) -> (u64, u64) {
+        let n = a *% b
+        loop {
+            let (rest, x) = u64.widening_mul(self.u64(), a)
+            let (low, y) = u64.widening_mul(rest, b)
+            if low >= n || low >= (0 -% n) % n { return (x, y) }
+        }
+    }
+}
+
+// Threefry 2x64 with 13 rounds (Salmon, Moraes, Dror, Shaw 2011): additions, rotations and xor of two words, which
+// every machine does equally well, also in lanes. The key is added after every four rounds.
+fn block(k0: u64, k1: u64, c0: u64, c1: u64) -> (u64, u64) {
+    let k2 = k0 ^ k1 ^ 0x1BD1_1BDA_A9FC_1A22
+    let (a, b) = rounds(c0 +% k0, c1 +% k1, 16, 42, 12, 31)
+    let (c, d) = rounds(a +% k1, b +% k2 +% 1, 16, 32, 24, 21)
+    let (e, f) = rounds(c +% k2, d +% k0 +% 2, 16, 42, 12, 31)
+    mix(e +% k0, f +% k1 +% 3, 16)
+}
+
+fn rounds(x: u64, y: u64, r0: int, r1: int, r2: int, r3: int) -> (u64, u64) {
+    let (a, b) = mix(x, y, r0)
+    let (c, d) = mix(a, b, r1)
+    let (e, f) = mix(c, d, r2)
+    mix(e, f, r3)
+}
+
+fn mix(x: u64, y: u64, turn: int) -> (u64, u64) {
+    let sum = x +% y
+    (sum, y.rotate_left(turn) ^ sum)
+}
+
+// So many bits of a word have no place in a float
+fn spare_bits<T: Real>() -> int { if size_of<T>() == 4 { 40 } else { 11 } }
+
+const EDGE = 3.654152885361009                  // the lowest layer ends here; all have the area AREA
+const AREA = 0.004928673233974655
+
+const EDGES: [f64; 257] = layers()
+const EDGES_F32: [f32; 257] = EDGES.map(|x| f32(x)).collect()
+
+fn bell_height<T: Real>(x: T) -> T { (-0.5 * x * x).exp() }
+
+// Where each layer ends. The first one is as wide as a box with the area of layer and tail together
+fn layers() -> [f64; 257] {
+    mut x = [0.0; 257]
+    x[0] = AREA / bell_height(EDGE)
+    x[1] = EDGE
+    for i in 2..256 { x[i] = (-2.0 * (bell_height(x[i - 1]) + AREA / x[i - 1]).ln()).sqrt() }
+    x
+}

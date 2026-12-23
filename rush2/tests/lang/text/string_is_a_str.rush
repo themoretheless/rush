@@ -1,0 +1,18 @@
+//! spec: 2.2 a String becomes a str where one is wanted, a str a String where one is wanted
+//! expect:
+//! | 4
+//! | one!
+//! | newer
+struct Note { text: String }
+fn size(s: str) -> int { s.len() }
+fn main() {
+    mut s = "abc"
+    s += "d"
+    print(size(s))
+    mut n = Note(text: "one")
+    n.text += "!"
+    print(n.text)
+    s = "new"
+    s += "er"
+    print(s)
+}

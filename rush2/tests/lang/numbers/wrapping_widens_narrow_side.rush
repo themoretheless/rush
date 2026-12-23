@@ -1,0 +1,18 @@
+//! spec: 2.1 rule 3: the narrower side of +% -% *% +| -| *| is widened when that loses nothing
+//! expect:
+//! | 64 64 65535 336
+//! | 199 18446744073709551615 0
+//! | -200 201
+//! | 32736 -32768
+fn main() {
+    let a: u8 = 200
+    let b: u16 = 65400
+    print(f"{a +% b} {b +% a} {b +| a} {a -% b}")
+    let c: u64 = 18446744073709551615
+    print(f"{c +% a} {c +| a} {a -| c}")
+    let n: int = -1
+    print(f"{n *% a} {a -% n}")
+    let d: i8 = -100
+    let e: i16 = -32700
+    print(f"{e +% d} {d +| e}")
+}

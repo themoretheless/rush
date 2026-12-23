@@ -1,0 +1,17 @@
+/// Adds two numbers
+pub fn add(a: int, b: int = 2) -> int
+    requires small: a < 100
+    ensures result == a + b
+{
+    let c = a + b * 2
+    mut x: f64 = 1.5
+    if a < b && b <= c < 10 { return c } else if a == 1 { x += 2.0 } else { }
+    for i in 0..c { x = x + f64(i) }
+    c
+}
+
+struct Point<T: Ord + Show> { x: T, y: T = 0
+    invariant x > 0
+    fn len(self) -> f64 { (self.x * self.x).sqrt() }
+}
+print(f"a = {add(1, b: 2):>8.2} {"q"}")

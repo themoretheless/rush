@@ -1,0 +1,89 @@
+// a * b + c rounds once in every field of a structure when both operators are written field by field (2.1 rule 5). 0.1 * 10.0 - 1.0 is 5.55e-17 with one
+// rounding and 0 with two: `one` below. Every other line has something that forbids it
+struct V { x: f64, y: f64 }
+impl Add for V { fn add(self, o: V) -> V { V(self.x + o.x, self.y + o.y) } }
+impl Sub for V { fn sub(self, o: V) -> V { V(self.x - o.x, self.y - o.y) } }
+impl Mul<f64> for V { fn mul(self, k: f64) -> V { V(self.x * k, self.y * k) } }
+impl Mul for V { fn mul(self, o: V) -> V { V(x: o.x * self.x, y: self.y * o.y) } }
+impl Neg for V { fn neg(self) -> V { V(-self.x, -self.y) } }
+// Structures of structures, other names and order of the fields, more than eight numbers, f32
+struct Deep { a: V, k: f64, b: V }
+impl Add for Deep { fn add(self, o: Deep) -> Deep { Deep(b: self.b + o.b, k: self.k + o.k, a: self.a + o.a) } }
+impl Mul<f64> for Deep { fn mul(self, k: f64) -> Deep { Deep(self.a * k, k * self.k, self.b * k) } }
+struct Big { a: Deep, b: Deep }
+impl Add for Big { fn add(self, o: Big) -> Big { Big(self.a + o.a, self.b + o.b) } }
+impl Mul<f64> for Big { fn mul(self, k: f64) -> Big { Big(self.a * k, self.b * k) } }
+struct F { x: f32 }
+impl Add for F { fn add(self, o: F) -> F { F(self.x + o.x) } }
+impl Mul<f32> for F { fn mul(self, k: f32) -> F { F(self.x * k) } }
+struct G<T> { x: T, y: T }
+impl<T: Add> Add for G<T> { fn add(self, o: G<T>) -> G<T> { G(self.x + o.x, self.y + o.y) } }
+impl<T: Mul> Mul<T> for G<T> { fn mul(self, k: T) -> G<T> { G(self.x * k, self.y * k) } }
+fn generic<A: Add + Mul<K>, K>(a: A, k: K, b: A) -> A { a * k + b }
+// One field swapped, a clause, a second statement, a sum that is not one of the fields, an invariant, an integer beside the floats, a call
+struct Sw { x: f64, y: f64 }
+impl Add for Sw { fn add(self, o: Sw) -> Sw { Sw(self.x + o.y, self.y + o.x) } }
+impl Mul<f64> for Sw { fn mul(self, k: f64) -> Sw { Sw(self.x * k, self.y * k) } }
+struct Cl { x: f64, y: f64 }
+impl Add for Cl { fn add(self, o: Cl) -> Cl { Cl(self.x + o.x, self.y + o.y) } }
+impl Mul<f64> for Cl { fn mul(self, k: f64) -> Cl ensures result.x == self.x * k { Cl(self.x * k, self.y * k) } }
+struct St { x: f64, y: f64 }
+impl Add for St { fn add(self, o: St) -> St { let x = self.x + o.x; St(x, self.y + o.y) } }
+impl Mul<f64> for St { fn mul(self, k: f64) -> St { St(self.x * k, self.y * k) } }
+struct Re { x: f64, y: f64 }
+impl Add for Re { fn add(self, o: Re) -> Re { Re(o.x + self.x, self.y + o.y) } }
+impl Mul<f64> for Re { fn mul(self, k: f64) -> Re { Re(self.x * k, self.y * k) } }
+struct In { x: f64, y: f64
+    invariant x > -100.0 }
+impl Add for In { fn add(self, o: In) -> In { In(self.x + o.x, self.y + o.y) } }
+impl Mul<f64> for In { fn mul(self, k: f64) -> In { In(self.x * k, self.y * k) } }
+struct Nu { x: f64, n: int }
+impl Add for Nu { fn add(self, o: Nu) -> Nu { Nu(self.x + o.x, self.n + o.n) } }
+impl Mul<f64> for Nu { fn mul(self, k: f64) -> Nu { Nu(self.x * k, self.n) } }
+impl Mul<V> for f64 { fn mul(self, v: V) -> V { v * self } }
+fn say(what: str, x: f64) { print(f"{what}: {if x == 0.0 { "twice" } else if x.abs() < 1e-15 { "once" } else { "?" }}") }
+fn main() {
+    let (a, one, k) = (V(0.1, 0.1), V(1, 1), 10.0)
+    say("a * k - c", (a * k - one).x)
+    say("a * k + c", (a * k + V(-1, -1)).y)
+    say("c + a * k", (V(-1, -1) + a * k).x)
+    say("c - a * k", (one - a * k).y)
+    say("a * b - c", (a * V(10, 10) - one).x)
+    say("parentheses", ((a * k) - one).x)
+    mut s = V(-1, -1)
+    s += a * k
+    say("s += a * k", s.y)
+    s = one
+    s -= a * k
+    say("s -= a * k", s.x)
+    mut list = [V(-1, -1); 3]
+    for i in 0..3 { list[i] += a * k }
+    say("in a loop", list[2].x)
+    mut many = V(-1, -1)
+    for _ in 0..1 { many += a * k }
+    say("a sum of a loop", many.x)
+    let d = Deep(a, 0.1, a) * k + Deep(V(-1, -1), -1.0, V(-1, -1))
+    say("deep", d.a.x); say("deep", d.k); say("deep", d.b.y)
+    let g = Big(Deep(a, 0.1, a), Deep(a, 0.1, a)) * k + Big(Deep(V(-1, -1), -1.0, V(-1, -1)), Deep(V(-1, -1), -1.0, V(-1, -1)))
+    say("big", g.a.a.x); say("big", g.b.b.y)
+    let f = F(0.1) * 10.0 + F(-1.0)
+    print(f"f32: {f.x}")
+    say("G<f64>", (G(0.1, 0.1) * k + G(-1.0, -1.0)).y)
+    say("G<V>", (G(a, a) * V(10, 10) + G(V(-1, -1), V(-1, -1))).y.x)
+    say("generic function", generic(a, k, V(-1, -1)).x)
+    say("generic function of numbers", generic(0.1, k, -1.0))
+    say("minus inside of the product", (-a * k + one).x)
+    print("---")
+    say("two products", (a * k - one * 1.0).x)
+    let p = a * k
+    say("a product with a name", (p - one).x)
+    say("a minus in front", (-(a * k) + one).x)
+    say("k * v is a call", (k * a - one).x)
+    say("swapped", (Sw(0.1, 0.1) * k + Sw(-1, -1)).x)
+    say("clause", (Cl(0.1, 0.1) * k + Cl(-1, -1)).x)
+    say("statement", (St(0.1, 0.1) * k + St(-1, -1)).x)
+    say("the other order", (Re(0.1, 0.1) * k + Re(-1, -1)).y)
+    say("invariant", (In(0.1, 0.1) * k + In(-1, -1)).x)
+    say("an integer", (Nu(0.1, 1) * k + Nu(-1, 1)).x)
+    say("the operators as functions", a.mul(k).add(V(-1, -1)).x)
+}

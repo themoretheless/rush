@@ -1,0 +1,16 @@
+fn main() { let y = f64(f32(a)) }
+fn h(r: int) { }
+6
+error[E0500]: torn
+  --> a.rush:2:4
+2 | fn g(q: int) { }
+       ^
+  fix F1: fn MAIN() { let y = a asXX32 as f64 }
+error[E0501]: whole
+  --> a.rush:2:4
+2 | fn g(q: int) { }
+       ^
+  fix F2: fn h(r: int) { }
+note[N521]: inner (a.rush:1:21)
+note[N521]: outer (a.rush:1:21)
+[{"code":"E0500","at":"a.rush:2:4","msg":"torn","fix":[{"id":"F1","safe":true,"at":"1:4","to":"1:8","new":"MAIN","also":[{"at":"1:25","to":"1:27","new":"XX"}],"line":"fn MAIN() { let y = a asXX32 as f64 }"}]},{"code":"E0501","at":"a.rush:2:4","msg":"whole","fix":[{"id":"F2","safe":true,"at":"2:4","to":"2:5","new":"h","also":[{"at":"2:6","to":"2:7","new":"r"}],"line":"fn h(r: int) { }"}]},{"code":"N521","at":"a.rush:1:21","msg":"inner","fix":[{"id":"F3","safe":true,"at":"1:21","new":"f32(","also":[{"at":"1:22","to":"1:29","new":")"}],"line":"fn main() { let y = f32(a) as f64 }"}]},{"code":"N521","at":"a.rush:1:21","msg":"outer","fix":[{"id":"F4","safe":true,"at":"1:21","new":"f64(","also":[{"at":"1:29","to":"1:36","new":")"}],"line":"fn main() { let y = f64(a as f32) }"}]}]

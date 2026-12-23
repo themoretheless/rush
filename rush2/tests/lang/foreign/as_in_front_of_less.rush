@@ -1,0 +1,13 @@
+//! spec: 1.2 1.4 x as int < y is a comparison: type arguments open only without a blank in front of <
+//! expect:
+//! | less
+//! | true
+//! fixed: 10:     if int(b) < n { print("less") }
+//! fixed: 11:     let c = int(b) < (n)
+fn main() {
+    let b: u8 = 3
+    let n = 5
+    if b as int < n { print("less") }
+    let c = b as int < (n)
+    print(c)
+}

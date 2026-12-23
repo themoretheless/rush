@@ -1,0 +1,17 @@
+//! spec: 2.2 a u8 has the methods of char and looks at ASCII
+//! expect:
+//! | true true true
+//! | false
+//! | 65
+//! | true
+//! | Some(7)
+//! | 2
+fn main() {
+    let s = "a7 É"
+    print(f"{s.byte_at(0).is_alphabetic()} {s.byte_at(1).is_digit()} {s.byte_at(2).is_whitespace()}")
+    print(s.byte_at(3).is_alphabetic())
+    print(s.byte_at(0).to_uppercase())
+    print(s.byte_at(0).to_uppercase() == 'A')
+    print(s.byte_at(1).to_digit())
+    print(s.bytes().filter(|b| b.is_alphanumeric()).count())
+}

@@ -1,0 +1,10 @@
+//! spec: 2.4 a written bound is accepted; an own trait needs one
+//! expect:
+//! | 13
+trait Area { fn area(self) -> int }
+struct Sq { a: int }
+impl Area for Sq { fn area(self) -> int { self.a * self.a } }
+fn total<T: Area + Ord>(xs: [T]) -> int { xs.map(|x| x.area()).sum() }
+fn main() {
+    print(total([Sq(2), Sq(3)]))
+}

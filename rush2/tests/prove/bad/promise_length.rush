@@ -1,0 +1,6 @@
+ 
+//! A promise that is false. The caller may not lose its bound check because of it
+fn count(xs: [int]) -> int
+    ensures result < xs.len()    //~ refuted ensures
+{ xs.len() }
+fn last(xs: [int]) -> int { let i = count(xs) ; xs[i] }

@@ -1,0 +1,16 @@
+//! spec: 4.2 lemma fn: a proof written as a program; calling it gives its ensures
+//! expect:
+//! | (3, 4)
+lemma fn halves(n: int)
+    requires 0 <= n && n < 1000
+    ensures n / 2 + (n + 1) / 2 == n
+{
+}
+prove fn split(n: int) -> (int, int)
+    requires 0 <= n && n < 1000
+    ensures result.0 + result.1 == n
+{
+    halves(n)
+    (n / 2, (n + 1) / 2)
+}
+fn main() { print(split(7)) }

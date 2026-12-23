@@ -1,0 +1,59 @@
+// Channels between many tasks: small plain values go through a ring without a lock, large ones and those with memory through a queue. Every value
+// arrives once, those of one sender in their order, the capacity is exact, nothing is lost at the end
+struct Tiny { a: u8, b: i16, on: bool }
+enum Kind { Red, Green, Blue }
+fn ints(cap: int, senders: int, takers: int, n: int) -> bool {
+    let c = Channel<int>(cap)
+    let done = Channel<(int, int, bool)>(takers)
+    for t in 0..takers {
+        spawn {
+            mut (sum, count, right) = (0, 0, true)
+            mut last = [-1; 16]
+            for x in c { let (s, k) = (x / 1000000, x % 1000000); if last[s] >= k { right = false }; last[s] = k; sum += k; count += 1; if c.len() > cap.max(1) { right = false } }
+            done.send((sum, count, right))
+        }
+    }
+    scope { for s in 0..senders { spawn { for i in 0..n { c.send(s * 1000000 + i) } } } }
+    c.close()
+    mut (sum, count, right) = (0, 0, true)
+    for t in 0..takers { let (a, b, d) = done.recv().unwrap(); sum += a; count += b; right = right && d }
+    right && count == senders * n && sum == senders * (n * (n - 1) / 2)
+}
+fn main() {
+    for (s, t) in [(1, 1), (1, 5), (5, 1), (4, 4), (12, 3)] {
+        mut line = f"{s} {t}:"
+        for cap in [0, 1, 2, 3, 64, 1000, 70000] { line += if ints(cap, s, t, if cap < 4 { 400 } else { 5000 }) { " ok" } else { " WRONG" } }
+        print(line)
+    }
+    let tiny = Channel<Tiny>(3)
+    let f = Channel<f32>(2)
+    let b = Channel<bool>(1)
+    let kinds = Channel<Kind>(1)
+    let maybe = Channel<u8?>(2)
+    let texts = Channel<str>(2)
+    let owned = Channel<String>(2)
+    let lists = Channel<List<int>>(100)
+    spawn {
+        for i in 0..300 { tiny.send(Tiny(u8(i % 256), i16(0 - i), i % 3 == 0)); f.send(f32(i) * 0.5); b.send(i % 2 == 0); kinds.send(if i % 3 == 0 { Red } else if i % 3 == 1 { Green } else { Blue })
+            maybe.send(if i % 5 == 0 { None } else { Some(u8(i % 200)) }); texts.send(f"text {i}"); owned.send(f"own {i}"); lists.send([i, i * 2]) }
+        texts.close()
+    }
+    mut bad = 0
+    for i in 0..300 {
+        let t = tiny.recv().unwrap()
+        if int(t.a) != i % 256 || int(t.b) != 0 - i || t.on != (i % 3 == 0) || f.recv() != Some(f32(i) * 0.5) || b.recv() != Some(i % 2 == 0) { bad += 1 }
+        let k = match kinds.recv().unwrap() { Red => 0, Green => 1, Blue => 2 }
+        if k != i % 3 || maybe.recv().unwrap() != (if i % 5 == 0 { None } else { Some(u8(i % 200)) }) { bad += 1 }
+        if texts.recv() != Some(f"text {i}") || owned.recv().unwrap() != f"own {i}" || lists.recv().unwrap() != [i, i * 2] { bad += 1 }
+    }
+    print(f"{bad} {texts.recv().is_none()}")
+    let c = Channel<int>(3)
+    print(f"{c.try_send(1)} {c.try_send(2)} {c.try_send(3)} {c.try_send(4)} {c.len()} {c.try_recv() ?? 0} {c.try_send(5)} {c.len()}")
+    c.close(); c.close()
+    print(f"{c.try_send(6)} {c.recv() ?? 0} {c.recv() ?? 0} {c.recv() ?? 0} {c.recv().is_none()} {c.len()}")
+    let e = attempt { c.send(7); 1 }
+    print(e.is_err())
+    let waits = Channel<int>(1)
+    let r = attempt { scope(timeout: Duration.from_millis(30)) { spawn waits.recv() } ; 2 }
+    print(r.is_err() || r.is_ok())
+}

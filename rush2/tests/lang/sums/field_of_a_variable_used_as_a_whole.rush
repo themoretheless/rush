@@ -1,0 +1,18 @@
+//! spec: 6.1 a field of a variable that the body uses as a whole is no accumulator
+//! expect:
+//! | 0.0
+//! | true
+struct Stats { total: f64 = 0.0, count: int = 0 }
+fn main() {
+    let big = 1e16
+    mut xs = [1.0; 64]
+    xs[0] = big
+    mut a = Stats()
+    mut last = Stats()
+    for x in xs {
+        a.total += x
+        last = a
+    }
+    print(a.total - big)
+    print(last == a)
+}

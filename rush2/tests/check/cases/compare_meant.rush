@@ -1,0 +1,20 @@
+//!
+struct Task { id: int, done: bool }
+struct Q { tasks: List<Task>, order: List<int> }
+enum Bad { Cycle(int), Empty }
+impl Q {
+    fn get(self, id: int) -> Task? { self.tasks.find(|t| t.id = id) }
+    fn cyc(self) -> int ! Bad { Err(Cycle(self.order.last())) }
+}
+fn main() {
+    let end = [1.5, 2.5]
+    mut start = 0
+    for n in 0..2 { start = start.max(end[n]) }
+    print(start)
+    mut a = 1
+    if a = 2 { print(1) }
+    while a = 2 && true { a += 1 }
+    assert a = 2
+    let t = Task(1, false)
+    if t.id = 1 && a = 1 { print(2) }
+}

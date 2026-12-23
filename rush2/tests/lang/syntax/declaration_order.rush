@@ -1,0 +1,14 @@
+//! spec: 7.2 everything in a module sees everything else in it: order does not matter
+//! expect:
+//! | 21
+//! | 3
+fn main() {
+    print(first(LIMIT))
+    print(Pair(a: 1, b: 2).sum())
+}
+fn first(n: int) -> int { second(n) + 1 }
+fn second(n: int) -> int { n * STEP }
+const LIMIT = STEP * 5
+const STEP = 2
+impl Pair { fn sum(self) -> int { self.a + self.b } }
+struct Pair { a: int, b: int }

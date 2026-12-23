@@ -1,0 +1,14 @@
+//! spec: 1.4 #[derive(…)] is removed, #[inline] -> @inline
+//! expect:
+//! | 6
+//! | true
+//! fixed: 7:
+//! fixed: 9: @inline
+#[derive(Debug, Clone, PartialEq)]
+struct P { x: int }
+#[inline]
+fn get(p: P) -> int { p.x }
+fn main() {
+    print(get(P(x: 6)))
+    print(P(x: 1) == P(x: 1))
+}

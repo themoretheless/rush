@@ -1,0 +1,65 @@
+; Bodies in place of calls, a call of itself at the end, arguments that are always the same, results nobody reads.
+func @square(i64) -> (i64) {
+b0:
+  %0 = param.i64 0
+  %1 = mul.i64 %0, %0
+  ret %1
+}
+
+func @gcd(i64, i64) -> (i64) {
+b0:
+  %0 = param.i64 0
+  %1 = param.i64 1
+  %2 = icmp.eq.i64 %1, 0
+  br %2, b1, b2
+b1:
+  ret %0
+b2:
+  %3 = srem.i64 %0, %1
+  %4 = call.i64 @gcd(%1, %3)
+  ret %4
+}
+
+func @fib(i64) -> (i64) {
+b0:
+  %0 = param.i64 0
+  %1 = icmp.lt.i64 %0, 2
+  br %1, b1, b2
+b1:
+  ret %0
+b2:
+  %2 = sub.i64 %0, 1
+  %3 = call.i64 @fib(%2)
+  %4 = sub.i64 %0, 2
+  %5 = call.i64 @fib(%4)
+  %6 = add.i64 %3, %5
+  ret %6
+}
+
+; the second parameter is 10 in all calls, the third is not used, the second result is not read
+func @walk(i64, i64, i64) -> (i64, i64) noinline {
+b0:
+  %0 = param.i64 0
+  %1 = param.i64 1
+  %2 = param.i64 2
+  %3 = icmp.lt.i64 %0, %1
+  br %3, b1, b2
+b1:
+  %4 = mul.i64 %0, %1
+  callx @rt_test_print(%4)
+  %5 = add.i64 %0, 7
+  ret %5, %2
+b2:
+  ret %0, %1
+}
+
+func @main() -> (i64, i64) {
+b0:
+  %0 = call.i64 @walk(5, 10, 3)
+  %1 = call.i64 @walk(%0, 10, %0)
+  %2 = call.i64 @square(%1)
+  %3 = call.i64 @square(%2)
+  %4 = call.i64 @gcd(%3, 1071)
+  %5 = call.i64 @fib(20)
+  ret %4, %5
+}

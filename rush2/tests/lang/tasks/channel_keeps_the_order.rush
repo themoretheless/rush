@@ -1,0 +1,19 @@
+//! spec: 5.3 for x in ch takes the values in the order in which they were sent, until the channel is closed and empty
+//! expect:
+//! | 0
+//! | 10
+//! | 20
+//! | 30
+//! | 40
+//! | None
+fn feed(ch: Channel<int>) {
+    for i in 0..5 { ch.send(i * 10) }
+    ch.close()
+}
+fn main() {
+    let ch = Channel<int>(2)
+    let t = spawn feed(ch)
+    for x in ch { print(x) }
+    t.join()
+    print(ch.recv())
+}

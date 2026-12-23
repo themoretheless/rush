@@ -1,0 +1,22 @@
+//! spec: 4.1 an Err of the block of attempt stays what it is; ? inside of attempt ends that block
+//! expect:
+//! | nothing there false
+//! | 9
+fn number(text: str) -> int ! Error {
+    if text == "" { return Err("nothing there") }
+    int.parse(text)?
+}
+fn main() {
+    let r = attempt {
+        let a = number("4")?
+        let b = number("")?
+        print("not reached")
+        a + b
+    }
+    match r {
+        Ok(x) => print(x)
+        Err(e) => print(f"{e.text} {e.kind == Trap}")
+    }
+    let s = attempt { number("4")? + number("5")? }
+    print(s ?? 0)
+}

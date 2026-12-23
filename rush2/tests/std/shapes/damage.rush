@@ -1,0 +1,47 @@
+// Readers against damaged files: cut, changed and random bytes. A result or an error, never a trap, and a mesh whose numbers fit together
+fn list(b: [u8]) -> List<u8> { mut out = List<u8>(); out.extend(b); out }
+fn sane(m: Mesh, name: str) {
+    let n = m.positions.len()
+    if m.normals.len() != 0 { assert m.normals.len() == n, name }
+    if m.uvs.len() != 0 { assert m.uvs.len() == n, name }
+    for t in m.triangles { for v in t { assert int(v) < n, name } }
+    for p in m.positions { assert p.is_finite(), name }
+}
+fn read(kind: int, data: [u8]) -> bool {
+    match (match kind { 0 => stl.decode(data), 1 => obj.decode(data), _ => ply.decode(data) }) { Ok(m) => { sane(m, f"{kind}"); true }, Err(_) => false }
+}
+const ASCII_STL: [u8] = b"solid a\nfacet normal 0 0 1\nouter loop\nvertex 0 0 0\nvertex 1 0 0\nvertex 0 1e0 0\nendloop\nendfacet\nendsolid a\n"
+const TEXT_OBJ: [u8] = b"# x\nv 0 0 0\nv 1 0 0 1\nv 1 1 0\r\nv 0 1.5e-1 0\nvt 0 0\nvt 1 .5\nvn 0 0 1\nf 1/1/1 2/2/1 \\\n 3/1/1 -1/-1/-1\nf 1//1 2//1 3//1\ng z\n"
+const TEXT_PLY: [u8] = b"ply\nformat ascii 1.0\ncomment c\nelement vertex 4\nproperty float x\nproperty double y\nproperty float z\nproperty uchar red\nelement face 1\nproperty list uchar int vertex_indices\nproperty list uint8 float w\nelement edge 2\nproperty int a\nend_header\n0 0 0 9\n1 0 0 9\n1 1 0 9\n0 1 0 9\n4 0 1 2 3 2 .5 .5\n7 8\n"
+fn main() {
+    mut r = Rng(11)
+    let ball = geo.sphere(1, segments: 8)
+    let bare = geo.cube(1).weld()
+    let files = [(0, stl.encode(ball)), (0, list(ASCII_STL)), (1, obj.encode(ball)), (1, list(TEXT_OBJ)), (2, ply.encode(ball)), (2, ply.encode(bare)), (2, list(TEXT_PLY))]
+    mut (good, all) = (0, 0)
+    for (kind, file) in files {
+        assert read(kind, file)
+        for end in 0..file.len().min(3000) { all += 1; if read(kind, file[..end]) { good += 1 } }
+        for round in 0..4000 {
+            mut d = file
+            for _ in 0..r.range(1..5) {
+                let i = if round % 2 == 0 { r.range(0..d.len().min(300)) } else { r.range(0..d.len()) }
+                match r.range(0..5) {
+                    0 => d[i] = r.range(0..256)
+                    1 => { let known = [48, 57, 45, 46, 47, 32, 10, 101, 255, 0, 92]; d[i] = known[r.range(0..11)] }
+                    2 => { let k = (i + r.range(0..20)).min(d.len()); let tail = list(d[k..]); d.truncate(i); d.extend(tail); if d.is_empty() { d.push(0) } }
+                    3 => { let part = list(d[i..(i + r.range(0..40)).min(d.len())]); d.extend(part) }
+                    _ => d[i] = d[r.range(0..d.len())]
+                }
+            }
+            all += 1
+            if read(kind, d) { good += 1 }
+        }
+    }
+    for n in 0..3000 {
+        mut d = if n % 3 == 0 { list(b"solid ") } else if n % 3 == 1 { list(b"f 1 2 3\nv 1 ") } else { list(b"ply\nformat binary_big_endian 1.0\nelement vertex 99999999999\nproperty float x\n") }
+        for _ in 0..n % 200 { d.push(r.range(0..256)) }
+        for k in 0..3 { all += 1; if read(k, d) { good += 1 } }
+    }
+    print(f"damaged files: {all} read, {good} gave a mesh")
+}

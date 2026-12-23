@@ -1,0 +1,11 @@
+struct Run { t: Task<int>, k: int }
+fn seen(t: Task<int>) -> int { if t.is_finished() { 1 } else { 1 } }
+fn seen2(t: Task<int>) -> int ! Error { Ok(seen(t)) }
+fn made() -> Run ! Error {
+    let t = spawn 7
+    return Ok(Run(t, seen2(t)?))
+}
+fn main() ! Error {
+    let r = made()?
+    print(r.k + r.t.join())
+}

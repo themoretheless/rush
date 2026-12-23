@@ -1,0 +1,69 @@
+struct Rng { s: u64 }
+impl Rng {
+    fn next(mut self, n: int) -> int { self.s = self.s *% 6364136223846793005 +% 1442695040888963407; int(self.s >> 33) % n }
+}
+/// The model: a list of pairs in the order of insertion
+struct Model { items: List<(int, int)> }
+impl Model {
+    fn place(self, k: int) -> int { for (i, e) in self.items.enumerate() { if e.0 == k { return i } } -1 }
+    fn insert(mut self, k: int, v: int) -> int? { let i = self.place(k); if i < 0 { self.items.push((k, v)); return None } let old = self.items[i].1; self.items[i] = (k, v); Some(old) }
+    fn remove(mut self, k: int) -> int? { let i = self.place(k); if i < 0 { return None } Some(self.items.remove(i).1) }
+}
+fn compare(m: Map<int, int>, o: Model) {
+    assert m.len() == o.items.len()
+    mut i = 0
+    for (k, v) in m { assert (k, v) == o.items[i]; i += 1 }
+    assert i == o.items.len()
+}
+fn main() {
+    mut r = Rng(3)
+    for round in 0..6 {
+        let range = [5, 20, 60, 200, 700, 3][round]
+        mut m = Map<int, int>()
+        mut o = Model(List())
+        for step in 0..1500 {
+            let (k, v, what) = (r.next(range), r.next(1000), r.next(10))
+            if what < 5 { assert m.insert(k, v) == o.insert(k, v) }
+            else if what < 8 { assert m.remove(k) == o.remove(k) }
+            else if what == 8 { let i = o.place(k); assert m.get(k) == (if i < 0 { None } else { Some(o.items[i].1) }); assert m.contains(k) == (i >= 0) }
+            else { m.entry(k, 7) += 1; let i = o.place(k); if i < 0 { o.items.push((k, 8)) } else { o.items[i].1 += 1 } }
+            if step % 100 == 0 { compare(m, o) }
+        }
+        compare(m, o)
+        m.retain(|k, v| k % 2 == 0)
+        mut left = List<(int, int)>()
+        for e in o.items { if e.0 % 2 == 0 { left.push(e) } }
+        o.items = left
+        compare(m, o)
+        m.clear()
+        assert m.is_empty() && m.get(2) == None
+        m[4] = 5
+        assert m[4] == 5 && m.len() == 1
+    }
+    print("model ok")
+    mut s = Map<str, int>()
+    for w in "the quick brown fox jumps over the lazy dog the end".split(' ') { s.entry(w, 0) += 1 }
+    print(s)
+    print(s.keys().collect())
+    print(s.values().sum())
+    let other = Map.from([("end", 1), ("dog", 1), ("lazy", 1), ("over", 1), ("jumps", 1), ("fox", 1), ("brown", 1), ("quick", 1), ("the", 3)])
+    assert s == other
+    mut own = Map<String, List<int>>()
+    for i in 0..200 { own.entry(f"key {i % 17}", List()).push(i) }
+    assert own.len() == 17 && own["key 3"].len() == 12
+    assert own.remove("key 3") is Some(_) && own.get("key 3") == None && own.len() == 16
+    mut total = 0
+    for (k, v) in own { total += v.len() }
+    print(total)
+    let sq: Map<int, int> = (0..100).map(|i| (i, i * i)).collect()
+    assert sq[99] == 9801 && sq.len() == 100
+    mut st = Set.from([3, 1, 3, 2])
+    print(st)
+    assert !st.insert(1) && st.insert(9) && st.contains(9) && st.remove(3) && !st.remove(3)
+    print(st)
+    print(st.union(Set.from([7, 9])))
+    print(st.intersection(Set.from([7, 9, 1])))
+    print(st.difference(Set.from([7, 9, 1])))
+    assert Set.from([1, 2]) == Set.from([2, 1]) && Set.from([1]).is_subset(Set.from([1, 2]))
+    print(st.sorted())
+}

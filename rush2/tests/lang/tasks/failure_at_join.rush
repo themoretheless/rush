@@ -1,0 +1,8 @@
+//! spec: 5.3, 4.1 a task that fails ends the one that started it
+//! trap: division at 3?
+fn part(d: int) -> int { 10 / d }
+fn main() {
+    let d = int.parse("0") ?? 1
+    let t = spawn part(d)
+    print(t.join())
+}

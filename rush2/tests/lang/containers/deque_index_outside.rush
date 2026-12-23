@@ -1,0 +1,13 @@
+//! spec: 9.3, 4.1 the index of a Deque must lie inside (kind 1)
+//! expect:
+//! | 2
+//! trap: index at 12
+fn main() {
+    mut d = Deque<int>()
+    d.push_back(1)
+    d.push_back(2)
+    d.pop_front()
+    print(d[0])
+    let k = int.parse("1") ?? 0
+    print(d[k])
+}

@@ -1,0 +1,21 @@
+status 1
+error[E0526]: not true for all cases: `a = 255` is the first that fails
+  --> exhaust_wrong.rush:2:17 in a
+2 | fn a() -> int { assert forall a: u8: int(a) * 2 <= 509 by exhaust; 1 }
+                    ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  2:38 this does not hold then
+error[E0526]: not true for all cases: `c = Green, x = 100, y = true` is the first that fails
+  --> exhaust_wrong.rush:3:17 in b
+3 | fn b() -> int { assert forall c: Color, x: i8, y: bool: c != Color.Green || int(x) < 100 || !y by exhaust; 1 }
+                    ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  3:57 this does not hold then
+error[E0520]: `assert forall x: u8, y: u8: x / y <= x by exhaust` cannot be computed: division by zero
+  --> exhaust_wrong.rush:4:17 in c
+4 | fn c() -> int { assert forall x: u8, y: u8: x / y <= x by exhaust; 1 }
+                    ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  4:45 it fails here: `x / y`
+error[E0526]: not true for all cases: `i = 26` is the first that fails
+  --> exhaust_wrong.rush:5:17 in d
+5 | fn d() -> int { assert forall i in 5..50: exists x: u8: int(x) == i * 10 by exhaust; 1 }
+                    ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  5:43 this does not hold then

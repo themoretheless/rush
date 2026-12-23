@@ -1,0 +1,37 @@
+; 64-bit counters whose old value nobody reads
+; kernel @atomic_wide$gpu 1000 1 1
+; buf a i64 1000 edge 118
+; env 0 ptr a 0
+; env 8 i64 1000
+; buf h i64 4 seq -1 0
+; env 16 ptr h 0
+; env 24 i64 4
+func @atomic_wide$gpu(i64, i64, i64, i64) -> () {
+b0:
+  %0 = param.i64 0
+  %1 = param.i64 1
+  %2 = param.i64 2
+  %3 = param.i64 3
+  %4 = load.i64 %3[8]
+  chkidx %0, %4, site 1
+  %5 = load.i64 %3[0]
+  %6 = load.i64 %5[%0*8]
+  %7 = load.i64 %3[16]
+  %8 = const.i64 1085102592571150095
+  %9 = or.i64 %6, %8
+  %10 = const.i64 71777214294589695
+  %11 = and.i64 %6, %10
+  %12 = const.i64 0
+  %13 = add.i64 %7, %12
+  %14 = aadd.i64 %13, %6
+  %15 = const.i64 8
+  %16 = add.i64 %7, %15
+  %17 = aand.i64 %16, %9
+  %18 = const.i64 16
+  %19 = add.i64 %7, %18
+  %20 = aor.i64 %19, %11
+  %21 = const.i64 24
+  %22 = add.i64 %7, %21
+  %23 = axor.i64 %22, %6
+  ret
+}

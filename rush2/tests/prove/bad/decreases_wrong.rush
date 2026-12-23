@@ -1,0 +1,9 @@
+ 
+fn collatz(n: int) -> int {
+    mut x = n
+    mut k = 0
+    while x > 1
+        decreases x    //~ kept decreases
+    { x = if x % 2 == 0 { x / 2 } else { 3 * x + 1 } ; k += 1 }    //~ kept overflow
+    k
+}

@@ -1,0 +1,42 @@
+; places eight queens with sets of bits, by recursion
+; expect: 92
+func @place(i64, i64, i64) -> (i64) {
+b0:
+  %0 = param.i64 0
+  %1 = param.i64 1
+  %2 = param.i64 2
+  %3 = icmp.eq.i64 %0, 255
+  br %3, b1, b2
+b1:
+  ret 1
+b2:
+  %4 = or.i64 %0, %1
+  %5 = or.i64 %4, %2
+  %6 = not.i64 %5
+  %7 = and.i64 %6, 255
+  jmp b3
+b3:
+  %8 = phi.i64 [b2 %7] [b4 %12]
+  %9 = phi.i64 [b2 0] [b4 %20]
+  %10 = icmp.ne.i64 %8, 0
+  br %10, b4, b5
+b4:
+  %11 = neg.i64 %8
+  %13 = and.i64 %8, %11
+  %12 = xor.i64 %8, %13
+  %14 = or.i64 %0, %13
+  %15 = or.i64 %1, %13
+  %16 = shl.i64 %15, 1
+  %17 = or.i64 %2, %13
+  %18 = shr.i64 %17, 1
+  %19 = call.i64 @place(%14, %16, %18)
+  %20 = add.i64 %9, %19
+  jmp b3
+b5:
+  ret %9
+}
+func @main() -> (i64) {
+b0:
+  %1 = call.i64 @place(0, 0, 0)
+  ret %1
+}

@@ -1,0 +1,29 @@
+//! Module scene of the library, written by tests/check/mklib.py from spec/api
+pub struct Material { pub base: Color = Color.GRAY, pub metallic: f32 = 0, pub roughness: f32 = 0.5, pub emissive: Color = Color.BLACK, pub ior: f32 = 1.5, pub alpha: f32 = 1, pub map: Handle<Image<Rgba8>>? = None }
+pub struct Node { pub name: str, pub at: Vec3 = Vec3.ZERO, pub turn: Quat = Quat(), pub scale: Vec3 = Vec3.ONE, pub mesh: Handle<Mesh>? = None, pub material: Handle<Material>? = None, pub parent: Handle<Node>? = None, pub visible: bool = true }
+pub enum Lamp { Sun, Point }
+pub struct Light { pub kind: Lamp, pub at: Vec3, pub dir: Vec3, pub power: f32, pub color: Color, pub radius: f32 }
+impl Light {
+    @alias("directional") pub fn sun(dir: Vec3, power: f32 = 1, color: Color = Color.WHITE) -> Light { panic("") }
+    pub fn point(at: Vec3, power: f32 = 1, color: Color = Color.WHITE, radius: f32 = 0) -> Light { panic("") }
+}
+pub enum Sky { Solid(Color), Gradient(top: Color, horizon: Color, ground: Color), Hdri(Image<Color>) }
+pub struct Camera { pub at: Vec3, pub target: Vec3 = Vec3.ZERO, pub up: Vec3 = Vec3.Y, pub fov: f32 = radians(40) }
+impl Camera {
+    @alias("frame", "fit_bounds") pub fn fit(b: Aabb, azimuth: f32 = radians(35), elevation: f32 = radians(20), fov: f32 = radians(40)) -> Camera { panic("") }
+    @alias("generate_ray") pub fn ray(self, x: f32, y: f32, width: int, height: int) -> Ray noalloc { panic("") }
+}
+pub struct Scene { pub nodes: Pool<Node> = Pool(), pub meshes: Pool<Mesh> = Pool(), pub materials: Pool<Material> = Pool(), pub images: Pool<Image<Rgba8>> = Pool(), pub lights: List<Light> = [], pub sky: Sky? = None, pub camera: Camera? = None }
+impl Scene {
+    @alias("of") pub fn from_mesh(m: Mesh, material: Material = Material()) -> Scene { panic("") }
+    @alias("add_mesh", "add_object", "add_node") pub fn add(mut self, name: str, mesh: Mesh, material: Material = Material(), at: Vec3 = Vec3.ZERO, turn: Quat = Quat(), scale: Vec3 = Vec3.ONE, parent: Handle<Node>? = None) -> Handle<Node> { panic("") }
+    @alias("again", "add_instance") pub fn instance(mut self, node: Handle<Node>, name: str, at: Vec3 = Vec3.ZERO, turn: Quat = Quat(), scale: Vec3 = Vec3.ONE, parent: Handle<Node>? = None) -> Handle<Node> { panic("") }
+    @alias("group", "add_empty") pub fn add_group(mut self, name: str, at: Vec3 = Vec3.ZERO, turn: Quat = Quat(), parent: Handle<Node>? = None) -> Handle<Node> { panic("") }
+    @alias("light") pub fn add_light(mut self, light: Light) { }
+    pub fn find(self, name: str) -> Handle<Node>? { panic("") }
+    @alias("world", "global_transform") pub fn world_transform(self, node: Handle<Node>) -> Affine3 { panic("") }
+    @alias("aabb", "bounding_box") pub fn bounds(self) -> Aabb { panic("") }
+    @alias("flat", "flatten_gpu") pub fn flatten(self) -> Flat { panic("") }
+    @alias("describe", "text", "dump", "tree_string") pub fn tree(self) -> String { panic("") }
+}
+pub struct Flat { pub mesh: Mesh, pub bvh: Bvh, pub owner: List<u32>, pub materials: List<Material>, pub lights: List<Light> }

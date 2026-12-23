@@ -1,0 +1,9 @@
+// collect() without a written type makes a List, also when the variable is lent as mut [T] afterwards
+fn fill(mut xs: [u32]) { xs[0] = 7 }
+fn main() {
+    mut p = (0..3).map(|i| u32(i)).collect()
+    fill(mut p)
+    print(p)
+    let names = |n: int| (0..n).map(|i| f"{i}").collect()
+    print(names(1) == ["0"] && ["0", "1"] == names(2) && names(3) != ["0"])
+}

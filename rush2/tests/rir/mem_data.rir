@@ -1,0 +1,52 @@
+; data: text, writable numbers, a large zeroed area, addresses of data and functions inside data
+; out: hello, data
+; out: 42
+; out: 84
+; out: 17
+; out: 0
+; out: 3
+; out: 0
+; expect: 578437695752307201
+data @text align 1 "hello, data\0a"
+data @numbers align 8 rw x"01000000000000000200000000000000"
+data @zeros align 64 rw zero 100000
+data @links align 8 x"00000000000000000000000000000000000000000000000011" ptr 0 @text ptr 8 @numbers ptr 16 @twice
+data @odd align 1 x"ff0102030405060708"
+func @twice(i64) -> (i64) {
+b0:
+  %0 = param.i64 0
+  %1 = shl.i64 %0, 1
+  ret %1
+}
+func @main() -> (i64) {
+b0:
+  %0 = addr.i64 @links
+  %1 = load.i64 %0[0] ro
+  callx @rt_out(%1, 12)
+  callx @rt_flush()
+  %2 = load.i64 %0[8] ro
+  %3 = load.i64 %2[8]
+  %4 = add.i64 %3, 40
+  store.i64 %4, %2[8]
+  %5 = addr.i64 @numbers
+  %6 = load.i64 %5[8]
+  callx @rt_test_print(%6)
+  %7 = load.i64 %0[16] ro
+  %8 = callp.i64(%7, %6)
+  callx @rt_test_print(%8)
+  %9 = load.u8 %0[24] ro
+  callx @rt_test_print(%9)
+  %10 = addr.i64 @zeros
+  %11 = load.i64 %10[99992]
+  callx @rt_test_print(%11)
+  store.i64 3, %10[99992]
+  %12 = load.i64 %10[99992]
+  %13 = load.i64 %10[0]
+  %14 = add.i64 %12, %13
+  callx @rt_test_print(%14)
+  %15 = and.i64 %10, 63
+  callx @rt_test_print(%15)
+  %16 = addr.i64 @odd
+  %17 = load.i64 %16[1] ro
+  ret %17
+}

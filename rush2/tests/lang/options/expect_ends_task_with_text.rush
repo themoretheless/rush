@@ -1,0 +1,9 @@
+//! spec: 2.3 expect("…") ends the task with this text
+//! expect:
+//! trap: missing at 8: no such number
+fn find(xs: [int], k: int) -> int? { xs.find(|x| x == k) }
+fn main() {
+    let xs = [1, 2, 3]
+    let k = int.parse("5") ?? 0
+    print(find(xs, k).expect("no such number"))
+}

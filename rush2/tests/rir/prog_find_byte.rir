@@ -1,0 +1,63 @@
+; search for a byte in steps of 16, the way a library does it: compare, narrow to a mask, count zeros
+; out: 34
+; out: 0
+; out: 43
+; out: -1
+; out: 1
+; expect: -1
+data @text align 16 "In the beginning there was nothing, which exploded. (T. P.) ....."
+func @find(i64, i64, i64) -> (i64) noinline {
+b0:
+  %0 = param.i64 0
+  %1 = param.i64 1
+  %2 = param.i64 2
+  %3 = vsplat.v.16b %2
+  jmp b1
+b1:
+  %4 = phi.i64 [b0 0] [b2 %5]
+  %5 = add.i64 %4, 16
+  %6 = icmp.le.i64 %5, %1
+  br %6, b2, b4
+b2:
+  %7 = load.v %0[%4*1]
+  %8 = vcmeq.v.16b %7, %3
+  %9 = vshrn.v.16b %8, 4
+  %11 = vext.i64.2d %9, 0
+  %12 = icmp.eq.i64 %11, 0
+  br %12, b1, b3
+b3:
+  %13 = ctz.i64 %11
+  %14 = shr.i64 %13, 2
+  %15 = add.i64 %4, %14
+  ret %15
+b4:
+  %16 = phi.i64 [b1 %4] [b5 %19]
+  %17 = icmp.lt.i64 %16, %1
+  br %17, b5, b6
+b5:
+  %18 = load.u8 %0[%16*1]
+  %19 = add.i64 %16, 1
+  %20 = icmp.eq.i64 %18, %2
+  br %20, b7, b4
+b6:
+  ret -1
+b7:
+  ret %16
+}
+func @main() -> (i64) {
+b0:
+  %0 = addr.i64 @text
+  %1 = call.i64 @find(%0, 65, 44)
+  callx @rt_test_print(%1)
+  %2 = call.i64 @find(%0, 65, 73)
+  callx @rt_test_print(%2)
+  %3 = call.i64 @find(%0, 65, 120)
+  callx @rt_test_print(%3)
+  %4 = call.i64 @find(%0, 65, 126)
+  callx @rt_test_print(%4)
+  %5 = add.i64 %0, 49
+  %6 = call.i64 @find(%5, 16, 46)
+  callx @rt_test_print(%6)
+  %7 = call.i64 @find(%0, 0, 73)
+  ret %7
+}

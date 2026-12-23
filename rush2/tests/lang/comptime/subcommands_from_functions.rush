@@ -1,0 +1,46 @@
+//! spec: 7.1 subcommands are ordinary functions of the library made with Args<F>
+//! expect:
+//! |   find  Copies lines that contain a word
+//! |   sum  Adds numbers
+//! | = 2
+//! | find rush 10 true
+//! | = 0
+//! | find a 3 false
+//! | = 0
+//! | 42
+//! | = 0
+//! | ! most: expected a number, got "x"
+//! | ! <word> is missing
+/// Copies lines that contain a word
+fn find(
+    /// what to look for
+    word: str,
+    /// how many lines at most
+    most: int = 10,
+    ignore_case: bool = false) -> int ! Error {
+    if word == "" { return Err(Error("an empty word")) }
+    print(f"find {word} {most} {ignore_case}")
+    0
+}
+/// Adds numbers
+fn sum(numbers: List<int>) -> int ! Error { print(numbers.sum()); 0 }
+
+struct Command { name: str, doc: str, run: dyn fn([str]) -> int ! Error }
+fn command<F>(f: F) -> Command where F.Result: Status {
+    Command(name: F.name, doc: F.doc, run: |args| f(..cli.parse_from<Args<F>>(args)?).status())
+}
+trait Status { fn status(self) -> int ! Error }
+impl Status for int ! Error { fn status(self) -> int ! Error { self } }
+
+fn run(all: [Command], args: [str]) -> int ! Error {
+    let name = args.first() ?? ""
+    for c in all { if c.name == name { return (c.run)(args[1..]) } }
+    for c in all { print(f"  {c.name}  {c.doc}") }
+    2
+}
+fn main() -> () ! Error {
+    let all = [command(find), command(sum)]
+    for line in ["", "find --ignore-case rush", "find a --most 3", "sum 1 2 39", "find --most x a", "find"] {
+        match run(all, line.split(" ").filter(|w| w != "").collect()) { Ok(s) => print(f"= {s}"), Err(e) => print(f"! {e}") }
+    }
+}

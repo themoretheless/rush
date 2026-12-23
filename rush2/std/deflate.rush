@@ -1,0 +1,411 @@
+//! Deflate (RFC 1951), the writing half. Internal: `gzip` and `zlib` are the modules to use.
+//!
+//! The data is divided into steps: some bytes as they are, then a match, that is a length and a distance at which the same bytes stand.
+//! Every 64 KiB the codes are made from what these bytes, lengths and distances were, and the steps are written with them.
+
+const WINDOW = 32768                                             // the greatest distance
+const LONGEST = 258                                              // the greatest length
+const BLOCK = 65535                                              // bytes of the data in a block, not more than a stored block can hold
+const TRIES = 32                                                 // places that are compared in search of a longer match
+const NICE = 80                                                  // a match of this length is taken without a look for a better one
+const END = 256                                                  // the code for the end of a block
+
+/// Some bytes as they are, then a match; the last step of a block has no match, its length is 0
+struct Step { bytes: u16, length: u16, distance: u16 }
+
+/// Packs `data` and puts the stream behind `out`. For the rows of a picture `pixel` is the number of bytes of a pixel; then only equal pixels
+/// in a row are looked for, and the last place with the same eight bytes, which is several times faster
+pub fn deflate(data: [u8], mut out: List<u8>, pixel: int = 0) {
+    mut finder = Finder.new(if pixel == 0 { data.len() } else { 0 })
+    mut places: List<u32> = [0; if pixel == 0 { 0 } else { 8192 }]
+    mut steps = List<Step>.with_capacity(BLOCK / 3 + 2)
+    mut w = BitWriter(out.len())
+    mut at = 0
+    loop {
+        mut near: [u32; 288] = [0; 288]
+        mut far: [u32; 32] = [0; 32]
+        steps.clear()
+        let end = if pixel == 0 { divide(data, at, mut finder, mut steps, mut near, mut far) }
+            else { divide_rows(data, at, pixel, mut places, mut steps, mut near, mut far) }
+        w.block(mut out, data[at..end], steps, near, far, end == data.len())
+        at = end
+        if at == data.len() { break }
+    }
+    out.truncate(w.to + (w.have + 7) / 8)
+}
+
+/// The same as a zlib stream (RFC 1950)
+pub fn zlib(data: [u8], mut out: List<u8>, pixel: int = 0) {
+    out.extend(if pixel == 0 { [0x78, 0x9c] } else { [0x78, 0x01] })
+    deflate(data, mut out, pixel)
+    out.extend(checksum.adler32(data).to_be_bytes())
+}
+
+// ---- the steps
+
+/// Where the same three or four bytes stood before. The places are counted from `base`, so that 16 bits hold them; 0 is a place further away
+struct Finder { four: List<u16>, three: List<u16>, before: List<u16>, shift: int, base: int = -WINDOW }
+impl Finder {
+    fn new(size: int) -> Finder {
+        let bits = (size.max(1).ilog2() + 1).clamp(8, 16)
+        Finder([0; 1 << bits], [0; 1 << (bits - 1)], [0; WINDOW], 32 - bits)
+    }
+
+    /// The bytes at `at` are known from now on; gives the last places of the same four and three
+    @inline fn add(mut self, data: [u8], at: int) -> (int, int) noalloc {
+        let x = u32.from_le_bytes(data[at..at + 4])
+        let i = (x *% 0x9e37_79b1) >> self.shift
+        let k = ((x << 8) *% 0x9e37_79b1) >> (self.shift + 1)
+        let old = (self.four[i], self.three[k])
+        self.four[i] = u16(at - self.base)
+        self.three[k] = u16(at - self.base)
+        self.before[at & (WINDOW - 1)] = old.0
+        (int(old.0), int(old.1))
+    }
+
+    /// The longest match for the bytes at `at` that is longer than `least`, and its distance; without one the distance is 0. Adds `at`
+    fn find(mut self, data: [u8], at: int, least: int, tries: int) -> (int, int) noalloc {
+        mut (four, three) = self.add(data, at)
+        let here = at - self.base
+        let most = LONGEST.min(data.len() - at)
+        let x = u32.from_le_bytes(data[at..at + 4])
+        mut (best, distance) = (least.max(3), 0)
+        if best >= most { return (best, 0) }
+        // Three bytes are worth it when they are not far away
+        let d = here - three
+        if least < 3 && d <= at.min(4096) && u32.from_le_bytes(data[at - d..at - d + 4]) << 8 == x << 8 { distance = d }
+        mut tail = u32.from_le_bytes(data[at + best - 3..at + best + 1])
+        mut last = 0
+        for _ in 0..tries {
+            let d = here - four
+            if d <= last || d > at.min(WINDOW) { break }
+            last = d
+            let from = at - d
+            // A longer one has the same bytes around the end of the best, and at the beginning
+            if u32.from_le_bytes(data[from + best - 3..from + best + 1]) == tail && u32.from_le_bytes(data[from..from + 4]) == x {
+                let n = same(data, from, at, most)
+                if n > best {
+                    (best, distance) = (n, d)
+                    if n >= NICE.min(most) { break }
+                    tail = u32.from_le_bytes(data[at + n - 3..at + n + 1])
+                }
+            }
+            four = int(self.before[from & (WINDOW - 1)])
+        }
+        (best, distance)
+    }
+
+    /// Counts the places from another `base`, 32 KiB further on
+    fn advance(mut self) noalloc {
+        self.base += WINDOW
+        for x in mut self.four { x = u16.saturating(x - WINDOW) }
+        for x in mut self.three { x = u16.saturating(x - WINDOW) }
+        for x in mut self.before { x = u16.saturating(x - WINDOW) }
+    }
+}
+
+/// How many bytes from `a` and from `b` on are the same, at most `most`; the first four are
+fn same(data: [u8], a: int, b: int, most: int) -> int noalloc {
+    mut n = 4
+    while n + 8 <= most {
+        let x = u64.from_le_bytes(data[a + n..a + n + 8]) ^ u64.from_le_bytes(data[b + n..b + n + 8])
+        if x != 0 { return n + x.trailing_zeros() / 8 }
+        n += 8
+    }
+    while n < most && data[a + n] == data[b + n] { n += 1 }
+    n
+}
+
+/// The least length of a match that is worth it: where few different bytes occur, their codes are short and a short match has more bits
+fn shortest(data: [u8]) -> int noalloc {
+    mut seen: [int; 256] = [0; 256]
+    for b in data { seen[b] = 1 }
+    let n = seen.sum()
+    if n < 6 { 9 } else if n < 8 { 8 } else if n < 10 { 7 } else if n < 16 { 6 } else if n < 45 { 5 } else if n < 80 { 4 } else { 3 }
+}
+
+/// Divides the data from `from` on into steps until a block is full, and counts the codes that it needs; gives the end of the block
+fn divide(data: [u8], from: int, mut finder: Finder, mut steps: List<Step>, mut near: [u32; 288], mut far: [u32; 32]) -> int noalloc {
+    let last = data.len() - 8                                    // behind it nothing is searched
+    let full = last.min(from + BLOCK - 2 * LONGEST)
+    let least = shortest(data[from..data.len().min(from + 4096)])
+    mut begin = from                                             // where the bytes begin that are in no step yet
+    mut at = from
+    while at < full {
+        // A round goes less than 1 KiB on
+        if at - finder.base >= 63 * KIB { finder.advance() }
+        mut (length, distance) = finder.find(data, at, least - 1, TRIES)
+        if distance == 0 {
+            // Where nothing has been found for a long time, not every place is looked at
+            for _ in 0..1 + ((at - begin) >> 9).min(7) { near[data[at]] += 1; at += 1 }
+            continue
+        }
+        // A byte is given away for a better match behind it
+        while length < NICE && at + 1 < last {
+            let (l, d) = finder.find(data, at + 1, length, TRIES / 2)
+            if d == 0 || 4 * (l - length) + distance.ilog2() - d.ilog2() <= 2 { break }
+            (length, distance) = (l, d)
+            near[data[at]] += 1
+            at += 1
+        }
+        near[LENGTH_CODES[length]] += 1
+        far[far_code(distance)] += 1
+        steps.push(Step(u16(at - begin), u16(length), u16(distance)))
+        begin = at + length
+        for i in at + 2..begin.min(last) { finder.add(data, i) }
+        at = begin
+    }
+    let end = if at >= last { data.len() } else { at }
+    for b in data[at..end] { near[b] += 1 }
+    near[END] = 1
+    steps.push(Step(u16(end - begin), 0, 0))
+    end
+}
+
+/// The same for the rows of a picture
+fn divide_rows(data: [u8], from: int, pixel: int, mut places: [u32], mut steps: List<Step>, mut near: [u32; 288], mut far: [u32; 32]) -> int noalloc {
+    let last = data.len() - 16
+    let full = last.min(from + BLOCK - 2 * LONGEST)
+    mut bytes: [u32; 1024] = [0; 1024]
+    mut begin = from
+    mut at = from
+    while at < full {
+        let (x, y) = (u64.from_le_bytes(data[at..at + 8]), u64.from_le_bytes(data[at + 8..at + 16]))
+        let slot = int(((x ^ y *% 0x9e37_79b9_7f4a_7c15) *% 0x9e37_79b9_7f4a_7c15) >> 51)
+        let place = int(places[slot])
+        places[slot] = u32.wrapping(at)
+        mut distance = 0
+        if at >= pixel && u64.from_le_bytes(data[at - pixel..at - pixel + 8]) == x { distance = pixel }
+        else if u64.from_le_bytes(data[place..place + 8]) == x && u64.from_le_bytes(data[place + 8..place + 16]) == y && place < at && at - place <= WINDOW { distance = at - place }
+        if distance == 0 { at += pixel * (1 + ((at - begin) >> 8).min(3)); continue }
+        let length = same(data, at - distance, at, LONGEST.min(data.len() - at))
+        count(data[begin..at], mut bytes)
+        near[LENGTH_CODES[length]] += 1
+        far[far_code(distance)] += 1
+        steps.push(Step(u16(at - begin), u16(length), u16(distance)))
+        at += length
+        begin = at
+    }
+    let end = if at >= last { data.len() } else { at }
+    count(data[begin..end], mut bytes)
+    for i in 0..256 { near[i] = bytes[i] + bytes[256 + i] + bytes[512 + i] + bytes[768 + i] }
+    near[END] = 1
+    steps.push(Step(u16(end - begin), 0, 0))
+    end
+}
+
+/// Counts bytes in four tables by turns: in one table equal bytes that follow each other would wait for each other
+fn count(data: [u8], mut table: [u32; 1024]) noalloc {
+    for [a, b, c, d] in data.array_chunks<4>() {
+        table[a] += 1
+        table[256 + b] += 1
+        table[512 + c] += 1
+        table[768 + d] += 1
+    }
+    for a in data.remainder(4) { table[a] += 1 }
+}
+
+// ---- the codes
+
+// The code for each length; after it follow as many bits as its base is behind the last one. The same for a distance less 1
+const LENGTH_CODES: [u16; 259] = length_codes()
+fn length_codes() -> [u16; 259] {
+    mut t: [u16; 259] = [0; 259]
+    for n in 3..258 {
+        let x = n - 3
+        t[n] = u16(257 + if x < 8 { x } else { 4 * x.ilog2() - 8 + (x >> (x.ilog2() - 2)) })
+    }
+    t[258] = 285
+    t
+}
+fn length_extra(code: int) -> int noalloc { if code < 265 || code == 285 { 0 } else { (code - 261) / 4 } }
+fn far_code(distance: int) -> int noalloc {
+    let x = distance - 1
+    if x < 4 { x } else { 2 * x.ilog2() - 2 + (x >> (x.ilog2() - 1)) }
+}
+fn far_extra(code: int) -> int noalloc { (code / 2 - 1).max(0) }
+
+/// How many bits the codes get that are needed so often: as few as possible in all, except that none gets more than `most`. What is not
+/// needed gets 0, but two codes always get some, because there are readers that want this
+fn code_lengths(counts: [u32], most: int) -> [u8; 288] noalloc {
+    mut order: [u32; 288] = [0; 288]                             // the count << 9 | the number of the code, the rarest first
+    mut n = 0
+    for (i, c) in counts.enumerate() { if c > 0 { order[n] = c << 9 | u32(i); n += 1 } }
+    for i in 0..2 { if n < 2 && counts[i] == 0 { order[n] = u32(1 << 9 | i); n += 1 } }
+    order[0..n].sort()
+    // The two lightest trees become one until there is only one (Huffman). Both rows, the codes and behind them the trees, are in order
+    mut weight: [u32; 576] = [0; 576]
+    mut parent: [u16; 576] = [0; 576]
+    for i in 0..n { weight[i] = order[i] >> 9 }
+    mut (leaf, tree) = (0, n)
+    for new in n..2 * n - 1 {
+        for _ in 0..2 {
+            let is_leaf = leaf < n && (tree == new || weight[leaf] <= weight[tree])
+            let i = if is_leaf { leaf } else { tree }
+            if is_leaf { leaf += 1 } else { tree += 1 }
+            weight[new] += weight[i]
+            parent[i] = u16(new)
+        }
+    }
+    mut depth: [u8; 576] = [0; 576]
+    for i in (0..2 * n - 2).rev() { depth[i] = (depth[parent[i]] + 1).min(255) }
+    // Codes that would be longer get `most` bits. That is more than fits, so shorter ones are divided until it fits
+    mut count: [int; 16] = [0; 16]
+    for i in 0..n { count[int(depth[i]).min(most)] += 1 }
+    mut over = -(1 << most)
+    for b in 1..most + 1 { over += count[b] << (most - b) }
+    while over > 0 {
+        mut b = most - 1
+        while count[b] == 0 { b -= 1 }
+        count[b] -= 1
+        count[b + 1] += 2
+        count[most] -= 1
+        over -= 1
+    }
+    mut bits: [u8; 288] = [0; 288]
+    mut next = 0
+    for b in (1..most + 1).rev() {
+        for _ in 0..count[b] { bits[order[next] & 511] = u8(b); next += 1 }
+    }
+    bits
+}
+
+/// The codes for these numbers of bits, as they stand in the stream; the number of bits is added from bit 24 on
+fn codes_of(bits: [u8]) -> [u32; 288] noalloc {
+    mut r: [u32; 288] = [0; 288]
+    mut code = 0
+    for b in 1..16 {
+        for (i, x) in bits.enumerate() { if x == b { r[i] = u32(b << 24 | code); code = inflate.after(code, b) } }
+    }
+    r
+}
+
+/// The numbers of bits in the short form in which they are written: 16 repeats the last one 3 to 6 times, 17 and 18 stand for 3 to 10 and
+/// 11 to 138 zeros. From bit 8 on is what follows
+fn short_form(bits: [u8]) -> List<u16> {
+    mut r = List<u16>()
+    mut i = 0
+    while i < bits.len() {
+        let b = bits[i]
+        let n = bits[i..].position(|x| x != b) ?? bits.len() - i
+        let again = i > 0 && bits[i - 1] == b
+        let (x, times) = if b == 0 && n >= 11 { (18 | (n.min(138) - 11) << 8, n.min(138)) }
+            else if b == 0 && n >= 3 { (17 | (n - 3) << 8, n) }
+            else if again && n >= 3 { (16 | (n.min(6) - 3) << 8, n.min(6)) }
+            else { (int(b), 1) }
+        r.push(u16(x))
+        i += times
+    }
+    r
+}
+
+const FIXED_NEAR: [u8; 288] = fixed_near()
+fn fixed_near() -> [u8; 288] {
+    mut t: [u8; 288] = [8; 288]
+    t[144..256].fill(9)
+    t[256..280].fill(7)
+    t
+}
+const ORDER: [u8; 19] = [16, 17, 18, 0, 8, 7, 9, 6, 10, 5, 11, 4, 12, 3, 13, 2, 14, 1, 15]
+
+// ---- the stream
+
+/// Writes bits behind `to`: `have` bits, fewer than 8 between two calls, wait in `hold`, the first is the lowest
+struct BitWriter { to: int, hold: u64 = 0, have: int = 0 }
+impl BitWriter {
+    @inline fn put(mut self, x: int, n: int) noalloc { self.hold |= u64(x) << self.have; self.have += n }
+    /// A code with its number of bits, as `codes_of` gives them
+    @inline fn code(mut self, e: u32) noalloc { self.put(int(e & 0xff_ffff), int(e >> 24)) }
+    @inline fn flush(mut self, mut out: [u8]) noalloc {
+        out[self.to..self.to + 8] = self.hold.to_le_bytes()
+        self.to += self.have >> 3
+        self.hold >>= self.have & 56
+        self.have &= 7
+    }
+
+    /// Writes a block: with codes of its own, with the codes that every reader knows, or the bytes as they are, whatever is shortest
+    fn block(mut self, mut out: List<u8>, data: [u8], steps: [Step], near: [u32; 288], far: [u32; 32], last: bool) {
+        let near_bits = code_lengths(near[0..286], 14)           // 14, so that four codes fit behind 7 bits
+        let far_bits = code_lengths(far[0..30], 15)
+        let near_count = 286 - near_bits[0..286].rev().position(|b| b > 0).unwrap()
+        let far_count = 30 - far_bits[0..30].rev().position(|b| b > 0).unwrap()
+        mut head = short_form(near_bits[0..near_count])
+        head.extend(short_form(far_bits[0..far_count]))
+        mut head_counts: [u32; 19] = [0; 19]
+        for x in head { head_counts[x & 255] += 1 }
+        let head_bits = code_lengths(head_counts, 7)
+        let head_count = 19 - ORDER.rev().position(|i| head_bits[i] > 0).unwrap()
+
+        // How long each of the three would be
+        mut extra = 0
+        for i in 257..286 { extra += int(near[i]) * length_extra(i) }
+        for i in 0..30 { extra += int(far[i]) * far_extra(i) }
+        mut own = 17 + 3 * head_count + extra + 2 * int(head_counts[16]) + 3 * int(head_counts[17]) + 7 * int(head_counts[18])
+        for i in 0..19 { own += int(head_counts[i]) * int(head_bits[i]) }
+        mut fixed = 3 + extra
+        for i in 0..286 { own += int(near[i]) * int(near_bits[i]); fixed += int(near[i]) * int(FIXED_NEAR[i]) }
+        for i in 0..30 { own += int(far[i]) * int(far_bits[i]); fixed += int(far[i]) * 5 }
+        let plain = 8 * data.len() + 42
+        out.resize(self.to + own.min(fixed).min(plain) / 8 + 24, 0)
+
+        if plain <= own.min(fixed) {
+            self.put(if last { 1 } else { 0 }, 3)
+            self.have = (self.have + 7) & ~7
+            self.put(data.len() | (data.len() ^ 0xffff) << 16, 32)
+            self.flush(mut out)
+            out[self.to..self.to + data.len()] = data
+            self.to += data.len()
+            return
+        }
+        if fixed <= own {
+            self.put(if last { 3 } else { 2 }, 3)
+            self.steps(mut out, data, steps, codes_of(FIXED_NEAR), codes_of([5; 30]))
+            return
+        }
+        self.put(if last { 5 } else { 4 }, 3)
+        self.put(near_count - 257, 5)
+        self.put(far_count - 1, 5)
+        self.put(head_count - 4, 4)
+        for i in ORDER[0..head_count] { self.flush(mut out); self.put(int(head_bits[i]), 3) }
+        let codes = codes_of(head_bits)
+        for x in head {
+            let i = x & 255
+            self.flush(mut out)
+            self.code(codes[i])
+            self.put(int(x >> 8), if i < 16 { 0 } else if i == 16 { 2 } else if i == 17 { 3 } else { 7 })
+        }
+        self.steps(mut out, data, steps, codes_of(near_bits), codes_of(far_bits))
+    }
+
+    fn steps(mut self, mut out: [u8], data: [u8], steps: [Step], near: [u32; 288], far: [u32; 288]) noalloc {
+        // For each length its code and the bits behind it at once
+        mut lengths: [u32; 259] = [0; 259]
+        mut base = 0
+        for n in 3..259 {
+            let c = LENGTH_CODES[n]
+            if c != LENGTH_CODES[n - 1] { base = n }
+            let e = near[c]
+            lengths[n] = e + (u32(n - base) << (e >> 24)) + (u32(length_extra(c)) << 24)
+        }
+        self.flush(mut out)
+        mut at = 0
+        for s in steps {
+            let bytes = data[at..at + s.bytes]
+            for four in bytes.array_chunks<4>() {
+                for b in four { self.code(near[b]) }
+                self.flush(mut out)
+            }
+            for b in bytes.remainder(4) { self.code(near[b]) }
+            self.flush(mut out)
+            if s.length == 0 { break }
+            at += int(s.bytes) + int(s.length)
+            self.code(lengths[s.length])
+            let c = far_code(s.distance)
+            self.code(far[c])
+            self.put((s.distance - 1) & ((1 << far_extra(c)) - 1), far_extra(c))
+            self.flush(mut out)
+        }
+        self.code(near[END])
+        self.flush(mut out)
+    }
+}

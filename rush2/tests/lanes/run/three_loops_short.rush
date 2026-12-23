@@ -1,0 +1,9 @@
+// A bound that is too large stops where the loops stop, not in front of them
+fn main() {
+    let a[i in 0..8, k in 0..8] = f64(i + k)
+    let b[k in 0..7, j in 0..8] = f64(k * j)
+    mut c = a
+    let n = 8
+    for i in 0..n { for j in 0..n { mut s = 0.0; for k in 0..n { s += a[i, k] * b[k, j] }; c[i, j] = s } }
+    print(c[0, 0])
+}

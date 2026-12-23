@@ -1,0 +1,20 @@
+//! spec: 2.2 bytes become text through str.from_utf8(bytes) -> str ! Error; a str always holds valid UTF-8
+//! expect:
+//! | hé
+//! | bad
+//! | true
+//! | 0
+//! | true
+//! | true
+//! | true
+//! | false
+fn main() {
+    print(str.from_utf8([104, 195, 169]) ?? "bad")
+    print(str.from_utf8([104, 195]) ?? "bad")
+    print(str.from_utf8([255]).is_err())
+    print((str.from_utf8([]) ?? "bad").len())
+    print(str.from_utf8([237, 160, 128]).is_err())      // half of a surrogate pair
+    print(str.from_utf8([192, 128]).is_err())           // two bytes for 0
+    print(str.from_utf8([244, 143, 191, 191]).is_ok())  // the last character
+    print(str.from_utf8([244, 144, 128, 128]).is_ok())  // one more
+}

@@ -1,0 +1,8 @@
+ 
+//! What another function promises and nobody has proved is no fact in a `prove fn` either
+fn small(xs: [int]) -> int
+    ensures forall i in 0..xs.len(): 0 <= xs[i] < 5    //~ open ensures
+{ 0 }
+prove fn use1(xs: [int], ys: [int]) -> int
+    requires ys.len() >= 5 && xs.len() > 0
+{ let k = small(xs) ; ys[xs[0]] +% k }    //~ kept index

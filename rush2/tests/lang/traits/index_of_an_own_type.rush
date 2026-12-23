@@ -1,0 +1,11 @@
+//! spec: 2.4 Index gives the value behind x[k] of an own type
+//! expect:
+//! | 7
+struct Table { width: int, cells: List<int> }
+impl Index<(int, int), int> for Table {
+    fn index(self, key: (int, int)) -> int { self.cells[key.0 * self.width + key.1] }
+}
+fn main() {
+    let t = Table(width: 3, cells: [1, 2, 3, 4, 5, 6])
+    print(t[(1, 0)] + t[(0, 2)])
+}

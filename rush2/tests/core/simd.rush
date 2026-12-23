@@ -1,0 +1,29 @@
+// Lanes against the same work element by element
+fn main() {
+    let xs: List<i32> = (0..40).map(|i| i32(i * i % 23 - 9)).collect()
+    for i in 0..33 {
+        let v = i32x8.load(xs, i)
+        assert v.sum() == xs[i..i + 8].sum()
+        assert v.reduce_min() == xs[i..i + 8].min().unwrap()
+        assert v.reduce_max() == xs[i..i + 8].max().unwrap()
+        let m = v > 3
+        assert m.count() == xs[i..i + 8].filter(|x| x > 3).count()
+        assert m.first_true() == xs[i..i + 8].position(|x| x > 3)
+        assert m.any() == (m.count() > 0) && m.all() == (m.count() == 8)
+        assert m.select(v, i32x8.splat(0)).sum() == xs[i..i + 8].filter(|x| x > 3).sum()
+        for j in 0..8 { assert v.lane(j) == xs[i + j] }
+    }
+    mut ys: [u8; 20] = [0; 20]
+    u8x16.from((0..16).map(|i| u8(i * 3)).collect()).store(mut ys, 4)
+    print(ys)
+    let t = u8x16.load(ys, 0).table_lookup(u8x16.splat(6))
+    print(t.sum(), end: "\n")
+    print(i32x4.from([1, 2, 3, 4]).shuffle(i32x4.splat(9), [3, 0, 4, 1]).lane(0))
+    print((f32x4.splat(1.5) * 2 + 1).sum())
+    print([1, 2, 3].iter().rev().collect())
+    mut total = 0
+    for v in xs[..37].simd_chunks<8>() { total += int(v.sum()) }
+    assert total == int(xs[..32].sum())
+    let n = 25
+    u8x16.splat(1).store(mut ys, n - 20)
+}

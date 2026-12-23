@@ -1,0 +1,17 @@
+struct Row { x: int, name: str }
+fn look(xs: [int], ys: List<int>, zs: [int; 3], r: Range, rows: List<Row>, k: int) {
+    assert forall i in 0..xs.len(), j in i..xs.len(): xs[i] <= xs[j]
+    assert exists y in ys: y == k
+    assert !(exists y in ys: y == k + 1), "not there"
+    assert (exists z in zs: z == 1) && !(forall z in zs: z == 1)
+    assert forall i in r: i < k + 9
+    assert exists i in 1..=k: i * i == k * k
+    assert forall i in 5..5: false
+    assert !(exists i in 5..5: true)
+    assert forall row in rows: row.x > 0 && row.name.len() == row.x
+}
+fn main() -> int {
+    look([1, 2, 2, 5], [1, 2], [3, 1, 2], 0..11, [Row(1, "a"), Row(3, "abc")], 2)
+    out(1)  //> 1
+    0
+}

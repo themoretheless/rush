@@ -1,0 +1,1007 @@
+//! The template language in which model files describe how a conversation becomes text: the part of Jinja that these templates use, with the
+//! settings of the tools they are written for (trim_blocks and lstrip_blocks). For std/token.rush only.
+//!
+//! Every byte of a result knows whether the template wrote it or a user, so a special token inside of a message stays plain text. A template
+//! comes from a file that nobody checked: its steps, the size of its output and its depth have limits, and what is not known is an Err
+
+const MOST_OUTPUT: int = 64 * MIB
+const MOST_DEPTH: int = 100
+
+/// A text; user has one byte for each of its bytes: 0 written by the template, 1 by somebody else
+struct Marked { text: String = "", user: List<u8> = [] }
+
+/// The values of a template. Space: a namespace, the number of its place in Run.spaces; Macro: the number of its node
+enum V { Undefined, Null, Truth(bool), Whole(int), Real(f64), Text(Marked), Array(List<V>), Dict(List<(String, V)>), Space(int), Macro(int) }
+
+/// A text of the template, a text of somebody else, an object
+fn own(s: str) -> V { marked(s, 0) }
+fn user(s: str) -> V { marked(s, 1) }
+fn marked(s: str, by: u8) -> V { V.Text(Marked(text: s, user: [by; s.len()])) }
+fn dict(xs: [(str, V)]) -> V { V.Dict(xs.map(|x| (x.0.to_string(), x.1)).collect()) }
+fn from_json(j: Json) -> V {
+    if j.is_null() { return V.Null }
+    if let Some(s) = j.as_str() { return user(s) }
+    if let Some(b) = j.as_bool() { return V.Truth(b) }
+    if let Some(xs) = j.as_array() { return V.Array(xs.map(|x| from_json(x)).collect()) }
+    if let Some(n) = j.as_int() { return V.Whole(n) }
+    if let Some(x) = j.as_f64() { return V.Real(x) }
+    V.Dict(j.items().map(|(k, v)| (k.to_string(), from_json(v))).collect())
+}
+
+/// The text that a template makes of these values
+fn render(template: str, values: List<(String, V)>, steps: int = 4_000_000) -> Marked ! Error {
+    let toks = lex(template)?
+    mut p = Parser(toks: toks)
+    let all = p.body([])?
+    mut r = Run(nodes: p.nodes, vars: values, left: steps)
+    r.exec(all)?
+    Ok(r.out)
+}
+
+impl Marked {
+    fn put(mut self, s: str, by: u8) { self.text += s; self.user.extend([by; s.len()]) }
+    fn add(mut self, m: Marked) { self.text += m.text; self.user.extend(m.user) }
+    fn part(self, from: int, to: int) -> Marked { Marked(text: self.text[from..to], user: List.from(self.user[from..to])) }
+}
+
+// ---- words of the template -------------------------------------------------------------------------------------------
+
+/// Raw: text outside of the marks; Mark: {{ }} {% %}; Sign: an operator
+enum Tok { Raw(String), Mark(str), Name(str), Str(String), Whole(int), Real(f64), Sign(str), End }
+
+struct Word { tok: Tok, at: int }
+
+fn bad<T>(template: str, at: int, text: str) -> T ! Error { Err(Error(f"line {1 + template[0..at].bytes().filter(|b| b == 10).count()}: {text}", Format)) }
+
+fn lex(s: str) -> List<Word> ! Error {
+    let src = if s.ends_with("\n") { s[0..^1] } else { s }
+    mut out: List<Word> = []
+    mut i = 0
+    mut strip = false                                                    // the last mark ended with -
+    mut after_block = false                                              // … or was a statement, which takes the end of its line along
+    while i < src.len() {
+        // text up to the next mark
+        let open = next_mark(src, i)
+        let kind = if open < src.len() { src[open..open + 2] } else { "" }
+        let minus = open + 2 < src.len() && src.byte_at(open + 2) == '-'
+        mut raw = src[i..open]
+        if strip { raw = raw.trim_start() } else if after_block { raw = raw.strip_prefix("\r\n") ?? raw.strip_prefix("\n") ?? raw }
+        if minus { raw = raw.trim_end() } else if kind == "{%" || kind == "{#" {
+            let line = raw.trim_end_blanks()
+            let at_start = if line.is_empty() { open - raw.len() == 0 || src.byte_at(open - raw.len() - 1) == 10 } else { line.ends_with("\n") }
+            if at_start && !(open + 2 < src.len() && src.byte_at(open + 2) == '+') { raw = line }
+        }
+        if !raw.is_empty() { out.push(Word(Tok.Raw(raw), i)) }
+        if kind == "" { break }
+        strip = false
+        after_block = false
+        i = open + 2
+        if kind == "{#" {
+            let Some(n) = src[i..].find("#}") else { return bad(s, open, "a comment without end") }
+            strip = n > 0 && src.byte_at(i + n - 1) == '-'
+            after_block = true
+            i += n + 2
+            continue
+        }
+        if i < src.len() && (src.byte_at(i) == '-' || src.byte_at(i) == '+') { i += 1 }
+        out.push(Word(Tok.Mark(kind), open))
+        let close = if kind == "{{" { "}}" } else { "%}" }
+        mut depth = 0
+        loop {
+            while i < src.len() && src.byte_at(i).is_whitespace() { i += 1 }
+            if i >= src.len() { return bad(s, open, f"`{kind}` without `{close}`") }
+            if depth == 0 && (src[i..].starts_with(close) || src.byte_at(i) == '-' && src[i + 1..].starts_with(close)) {
+                strip = src.byte_at(i) == '-'
+                after_block = kind == "{%"
+                i += if strip { 3 } else { 2 }
+                out.push(Word(Tok.Mark(close), i))
+                break
+            }
+            let (t, n) = word(s, src, i)?
+            if let Sign(x) = t {
+                if x == "{" || x == "[" || x == "(" { depth += 1 }
+                if x == "}" || x == "]" || x == ")" { depth -= 1 }
+            }
+            out.push(Word(t, i))
+            i += n
+        }
+    }
+    out.push(Word(End, s.len()))
+    Ok(out)
+}
+
+fn next_mark(s: str, from: int) -> int {
+    let b = s.bytes()
+    for i in from..b.len() - 1 { if b[i] == '{' && (b[i + 1] == '{' || b[i + 1] == '%' || b[i + 1] == '#') { return i } }
+    b.len()
+}
+
+impl str {
+    /// Without the blanks and tabs at its end
+    fn trim_end_blanks(self) -> str {
+        mut n = self.len()
+        while n > 0 && (self.byte_at(n - 1) == ' ' || self.byte_at(n - 1) == 9) { n -= 1 }
+        self[0..n]
+    }
+}
+
+const SIGNS: [str] = ["==", "!=", "<=", ">=", "//", "**", "+", "-", "*", "/", "%", "~", "<", ">", "=", "(", ")", "[", "]", "{", "}", ",", ":", ".", "|"]
+
+/// The word at i and its length
+fn word(all: str, s: str, i: int) -> (Tok, int) ! Error {
+    let b = s.bytes()
+    let c = b[i]
+    if c == '"' || c == '\'' {
+        mut text = ""
+        mut k = i + 1
+        while k < b.len() && b[k] != c {
+            if b[k] == '\\' && k + 1 < b.len() {
+                match char(b[k + 1]) { 'n' => text += "\n", 't' => text += "\t", 'r' => text += "\r", '\\' => text += "\\", '\'' => text += "'", '"' => text += "\"", _ => return bad(all, k, "an escape that is not known") }
+                k += 2
+            } else {
+                let from = k
+                while k < b.len() && b[k] != c && b[k] != '\\' { k += 1 }
+                text += s[from..k]
+            }
+        }
+        if k >= b.len() { return bad(all, i, "a text without end") }
+        return Ok((Str(text), k + 1 - i))
+    }
+    if c.is_digit() {
+        mut k = i
+        while k < b.len() && b[k].is_digit() { k += 1 }
+        if k + 1 < b.len() && b[k] == '.' && b[k + 1].is_digit() {
+            k += 1
+            while k < b.len() && b[k].is_digit() { k += 1 }
+            return Ok((Tok.Real(f64.parse(s[i..k])?), k - i))
+        }
+        return Ok((Tok.Whole(int.parse(s[i..k])?), k - i))
+    }
+    if c.is_alphabetic() || c == '_' {
+        mut k = i
+        while k < b.len() && (b[k].is_alphanumeric() || b[k] == '_') { k += 1 }
+        return Ok((Name(s[i..k]), k - i))
+    }
+    for x in SIGNS { if s[i..].starts_with(x) { return Ok((Sign(x), x.len())) } }
+    bad(all, i, "a character that is not known")
+}
+
+// ---- the tree --------------------------------------------------------------------------------------------------------
+
+enum Op {
+    // statements: kids are the nodes they need, bodies are Body
+    Body, Raw, Out, If, For, Set, SetIn, MacroDef, Break, Continue
+    // expressions
+    Value, Name, Attr, Index, Slice, Call, Filter, Test, Not, Minus, And, Or, Choose, Binary, ListOf, DictOf
+}
+
+/// text: a name, an operator or raw text; names: names of arguments ("" = by position), of loop variables
+struct Node { op: Op, text: String = "", kids: List<int> = [], names: List<String> = [], value: V = Undefined }
+
+struct Parser { toks: List<Word>, at: int = 0, nodes: List<Node> = [], depth: int = 0 }
+
+impl Parser {
+    fn node(mut self, n: Node) -> int { self.nodes.push(n); self.nodes.len() - 1 }
+    fn tok(self) -> Tok { self.toks[self.at].tok }
+    fn next(mut self) -> Tok { let t = self.toks[self.at].tok; if self.at + 1 < self.toks.len() { self.at += 1 }; t }
+    fn is(self, s: str) -> bool { match self.tok() { Sign(x) => x == s, Mark(x) => x == s, Name(x) => x == s, _ => false } }
+    fn eat(mut self, s: str) -> bool { if self.is(s) { self.at += 1; true } else { false } }
+    fn need(mut self, s: str) -> () ! Error { if self.eat(s) { Ok(()) } else { Err(self.wrong(f"`{s}` is wanted")) } }
+    fn wrong(self, text: str) -> Error { Error(f"{text} at byte {self.toks[self.at].at}, found {self.tok()}", Format) }
+    fn name(mut self) -> str ! Error { match self.tok() { Name(x) => { self.at += 1; Ok(x) }, _ => Err(self.wrong("a name is wanted")) } }
+
+    /// Statements up to one of the words in `ends`, which is read; its name stands in the text of the node
+    fn body(mut self, ends: [str]) -> int ! Error {
+        self.depth += 1
+        if self.depth > MOST_DEPTH { return Err(self.wrong("too many statements inside of each other")) }
+        mut kids: List<int> = []
+        loop {
+            match self.next() {
+                Raw(s) => kids.push(self.node(Node(Raw, text: s)))
+                End => {
+                    if !ends.is_empty() { return Err(Error(f"`{ends[^1]}` is missing at the end", Format)) }
+                    self.depth -= 1
+                    return Ok(self.node(Node(Body, kids: kids)))
+                }
+                Mark("{{") => {
+                    let e = self.expr()?
+                    self.need("}}")?
+                    kids.push(self.node(Node(Out, kids: [e])))
+                }
+                _ => {
+                    let what = self.name()?
+                    if ends.contains(what) { self.depth -= 1; return Ok(self.node(Node(Body, text: what, kids: kids))) }
+                    if let Some(k) = self.statement(what)? { kids.push(k) }
+                }
+            }
+        }
+    }
+
+    fn statement(mut self, what: str) -> int? ! Error {
+        match what {
+            "if" | "elif" => {
+                let c = self.expr()?
+                self.need("%}")?
+                let yes = self.body(["elif", "else", "endif"])?
+                let no = match self.nodes[yes].text {
+                    "elif" => self.statement("elif")?.unwrap()
+                    "else" => { self.need("%}")?; let b = self.body(["endif"])?; self.need("%}")?; b }
+                    _ => { self.need("%}")?; self.node(Node(Body)) }
+                }
+                Ok(Some(self.node(Node(If, kids: [c, yes, no]))))
+            }
+            "for" => {
+                mut names = [self.name()?.to_string()]
+                while self.eat(",") { names.push(self.name()?) }
+                self.need("in")?
+                let xs = self.or()?
+                let only = if self.eat("if") { self.expr()? } else { -1 }
+                self.need("%}")?
+                let b = self.body(["else", "endfor"])?
+                let none = if self.nodes[b].text == "else" { self.need("%}")?; self.body(["endfor"])? } else { -1 }
+                self.need("%}")?
+                Ok(Some(self.node(Node(For, kids: [xs, only, b, none], names: names))))
+            }
+            "set" => {
+                let name = self.name()?
+                let field = if self.eat(".") { self.name()? } else { "" }
+                if self.eat("%}") {                                       // {% set x %} … {% endset %}
+                    let b = self.body(["endset"])?
+                    self.need("%}")?
+                    return Ok(Some(self.node(Node(Set, text: name, kids: [b]))))
+                }
+                self.need("=")?
+                let e = self.expr()?
+                self.need("%}")?
+                Ok(Some(self.node(if field == "" { Node(Set, text: name, kids: [e]) } else { Node(SetIn, text: name, kids: [e], names: [field]) })))
+            }
+            "macro" => {
+                let name = self.name()?
+                self.need("(")?
+                mut names: List<String> = []
+                mut kids: List<int> = []
+                while !self.eat(")") {
+                    names.push(self.name()?)
+                    kids.push(if self.eat("=") { self.expr()? } else { -1 })
+                    if !self.is(")") { self.need(",")? }
+                }
+                self.need("%}")?
+                kids.push(self.body(["endmacro"])?)
+                if !self.eat("%}") { self.name()?; self.need("%}")? }
+                Ok(Some(self.node(Node(MacroDef, text: name, kids: kids, names: names))))
+            }
+            "break" | "continue" => { self.need("%}")?; Ok(Some(self.node(Node(if what == "break" { Break } else { Continue })))) }
+            "generation" | "endgeneration" => { self.need("%}")?; Ok(None) }          // marks for training
+            _ => Err(Error(f"the statement `{what}` is not known", Unsupported))
+        }
+    }
+
+    fn expr(mut self) -> int ! Error {
+        self.depth += 1
+        if self.depth > MOST_DEPTH { return Err(self.wrong("an expression that is too deep")) }
+        mut a = self.or()?
+        while self.eat("if") {
+            let c = self.or()?
+            let b = if self.eat("else") { self.expr()? } else { self.node(Node(Value)) }
+            a = self.node(Node(Choose, kids: [c, a, b]))
+        }
+        self.depth -= 1
+        Ok(a)
+    }
+    fn or(mut self) -> int ! Error {
+        mut a = self.and()?
+        while self.eat("or") { let b = self.and()?; a = self.node(Node(Or, kids: [a, b])) }
+        Ok(a)
+    }
+    fn and(mut self) -> int ! Error {
+        mut a = self.not()?
+        while self.eat("and") { let b = self.not()?; a = self.node(Node(And, kids: [a, b])) }
+        Ok(a)
+    }
+    fn not(mut self) -> int ! Error {
+        mut n = 0
+        while self.eat("not") { n += 1 }
+        mut a = self.compare()?
+        for _ in 0..n { a = self.node(Node(Not, kids: [a])) }
+        Ok(a)
+    }
+    fn compare(mut self) -> int ! Error {
+        mut a = self.sum(0)?
+        mut all = -1
+        loop {
+            let op = match self.tok() { Sign(x) if ["==", "!=", "<", ">", "<=", ">="].contains(x) => x, Name("in") => "in", Name("not") => "not", _ => "" }
+            if op == "" { return Ok(if all < 0 { a } else { all }) }
+            self.at += 1
+            if op == "not" { self.need("in")? }
+            let b = self.sum(0)?
+            let one = self.node(Node(Binary, text: if op == "not" { "not in" } else { op }, kids: [a, b]))
+            all = if all < 0 { one } else { self.node(Node(And, kids: [all, one])) }
+            a = b
+        }
+    }
+    /// + and -, then ~, then * / // %
+    fn sum(mut self, level: int) -> int ! Error {
+        let signs = [["+", "-", "+", "+"], ["~", "~", "~", "~"], ["*", "/", "//", "%"]]
+        if level == 3 { return self.unary() }
+        mut a = self.sum(level + 1)?
+        loop {
+            let op = match self.tok() { Sign(x) if signs[level].contains(x) => x, _ => "" }
+            if op == "" { return Ok(a) }
+            self.at += 1
+            let b = self.sum(level + 1)?
+            a = self.node(Node(Binary, text: op, kids: [a, b]))
+        }
+    }
+    fn unary(mut self) -> int ! Error {
+        if self.eat("-") {
+            self.depth += 1
+            if self.depth > MOST_DEPTH { return Err(self.wrong("an expression that is too deep")) }
+            let a = self.unary()?
+            self.depth -= 1
+            return Ok(self.node(Node(Minus, kids: [a])))
+        }
+        mut a = self.primary()?
+        loop {
+            if self.eat(".") {
+                let n = match self.next() { Name(x) => x.to_string(), Tok.Whole(i) => i.to_string(), _ => return Err(self.wrong("a name is wanted")) }
+                a = self.node(Node(Attr, text: n, kids: [a]))
+            } else if self.eat("[") {
+                a = self.index(a)?
+            } else if self.eat("(") {
+                let (kids, names) = self.arguments([a])?
+                a = self.node(Node(Call, kids: kids, names: names))
+            } else if self.eat("|") {
+                let n = self.name()?
+                let (kids, names) = if self.eat("(") { self.arguments([a])? } else { (List.from([a]), List.from([String()])) }
+                a = self.node(Node(Filter, text: n, kids: kids, names: names))
+            } else if self.eat("is") {
+                let no = self.eat("not")
+                let n = self.name()?
+                mut kids = [a]
+                if self.eat("(") { kids = self.arguments(kids)?.0 }
+                else if ["equalto", "eq", "in"].contains(n) { kids.push(self.primary()?) }
+                a = self.node(Node(Test, text: n, kids: kids))
+                if no { a = self.node(Node(Not, kids: [a])) }
+            } else { return Ok(a) }
+        }
+    }
+    /// Behind `[`: x[i], x[a:b], x[::-1]
+    fn index(mut self, a: int) -> int ! Error {
+        mut kids = [a, -1, -1, -1]
+        mut k = 1
+        while !self.eat("]") {
+            if self.eat(":") { k += 1; if k > 3 { return Err(self.wrong("too many `:`")) }; continue }
+            if kids[k] >= 0 { return Err(self.wrong("`]` is wanted")) }
+            kids[k] = self.expr()?
+        }
+        if k == 1 && kids[1] < 0 { return Err(self.wrong("an index is wanted")) }
+        Ok(self.node(if k == 1 { Node(Index, kids: [a, kids[1]]) } else { Node(Slice, kids: kids) }))
+    }
+    /// Behind `(`; names: "" for an argument by position
+    fn arguments(mut self, start: [int]) -> (List<int>, List<String>) ! Error {
+        mut kids = List.from(start)
+        mut names = [""; start.len()].map(|s| s.to_string()).collect<List<String>>()
+        while !self.eat(")") {
+            mut n = ""
+            if let Name(x) = self.tok() { if let Sign("=") = self.toks[self.at + 1].tok { n = x; self.at += 2 } }
+            kids.push(self.expr()?)
+            names.push(n)
+            if !self.is(")") { self.need(",")? }
+        }
+        Ok((kids, names))
+    }
+    fn primary(mut self) -> int ! Error {
+        match self.next() {
+            Str(s) => {
+                mut text = s
+                while let Str(t) = self.tok() { text += t; self.at += 1 }
+                Ok(self.node(Node(Value, value: own(text))))
+            }
+            Tok.Whole(i) => Ok(self.node(Node(Value, value: V.Whole(i))))
+            Tok.Real(x) => Ok(self.node(Node(Value, value: V.Real(x))))
+            Name(n) => Ok(self.node(match n {
+                "true" | "True" => Node(Value, value: V.Truth(true))
+                "false" | "False" => Node(Value, value: V.Truth(false))
+                "none" | "None" => Node(Value, value: V.Null)
+                _ => Node(Name, text: n)
+            }))
+            Sign("(") => {
+                let a = self.expr()?
+                if self.eat(")") { return Ok(a) }
+                mut kids = [a]
+                while self.eat(",") { if self.is(")") { break }; kids.push(self.expr()?) }
+                self.need(")")?
+                Ok(self.node(Node(ListOf, kids: kids)))
+            }
+            Sign("[") => {
+                mut kids: List<int> = []
+                while !self.eat("]") { kids.push(self.expr()?); if !self.is("]") { self.need(",")? } }
+                Ok(self.node(Node(ListOf, kids: kids)))
+            }
+            Sign("{") => {
+                mut kids: List<int> = []
+                while !self.eat("}") {
+                    kids.push(self.expr()?)
+                    self.need(":")?
+                    kids.push(self.expr()?)
+                    if !self.is("}") { self.need(",")? }
+                }
+                Ok(self.node(Node(DictOf, kids: kids)))
+            }
+            _ => { self.at -= 1; Err(self.wrong("a value is wanted")) }
+        }
+    }
+}
+
+// ---- running it ------------------------------------------------------------------------------------------------------
+
+enum Flow { Next, Break, Continue }
+
+/// base: where the variables of the innermost loop or macro begin
+struct Run { nodes: List<Node>, vars: List<(String, V)>, base: int = 0, spaces: List<List<(String, V)>> = [], out: Marked = Marked(), left: int, depth: int = 0 }
+
+fn fail<T>(text: str) -> T ! Error { Err(Error(text, Format)) }
+
+impl Run {
+    fn step(mut self) -> () ! Error {
+        self.left -= 1
+        if self.left < 0 { return Err(Error("the template takes too many steps", TooBig)) }
+        if self.out.text.len() > MOST_OUTPUT { return Err(Error(f"more than {MOST_OUTPUT} bytes", TooBig)) }
+        Ok(())
+    }
+
+    fn var(self, name: str) -> V { self.vars.rev().find(|v| v.0 == name).map(|v| v.1) ?? Undefined }
+    fn set(mut self, name: str, v: V) {
+        for i in self.base..self.vars.len() { if self.vars[i].0 == name { self.vars[i].1 = v; return } }
+        self.vars.push((name, v))
+    }
+
+    fn exec(mut self, i: int) -> Flow ! Error {
+        self.step()?
+        let n = self.nodes[i]
+        match n.op {
+            Body => { for k in n.kids { match self.exec(k)? { Next => {}, f => return Ok(f) } } }
+            Raw => self.out.put(n.text, 0)
+            Out => { let v = self.eval(n.kids[0])?; self.out.add(text_of(v)) }
+            If => return self.exec(if truth(self.eval(n.kids[0])?) { n.kids[1] } else { n.kids[2] })
+            For => return self.loop_over(n)
+            Set => {
+                if let Body = self.nodes[n.kids[0]].op {
+                    let outer = self.out
+                    self.out = Marked()
+                    self.exec(n.kids[0])?
+                    let made = self.out
+                    self.out = outer
+                    self.set(n.text, V.Text(made))
+                } else { let v = self.eval(n.kids[0])?; self.set(n.text, v) }
+            }
+            SetIn => {
+                let v = self.eval(n.kids[0])?
+                let Space(s) = self.var(n.text) else { return fail(f"`{n.text}` is no namespace") }
+                match self.spaces[s].position(|f| f.0 == n.names[0]) { Some(p) => self.spaces[s][p].1 = v, None => self.spaces[s].push((n.names[0], v)) }
+            }
+            MacroDef => self.set(n.text, V.Macro(i))
+            Break => return Ok(Break)
+            Continue => return Ok(Continue)
+            _ => return fail("this is no statement")
+        }
+        Ok(Next)
+    }
+
+    fn loop_over(mut self, n: Node) -> Flow ! Error {
+        mut xs = items_of(self.eval(n.kids[0])?)?
+        let (length, base) = (self.vars.len(), self.base)
+        self.base = length
+        if n.kids[1] >= 0 {
+            mut some: List<V> = []
+            for x in xs { self.bind(n.names, x)?; if truth(self.eval(n.kids[1])?) { some.push(x) }; self.vars.truncate(length) }
+            xs = some
+        }
+        mut flow = Flow.Next
+        for (i, x) in xs.enumerate() {
+            self.step()?
+            self.bind(n.names, x)?
+            self.vars.push(("loop", dict([("index", V.Whole(i + 1)), ("index0", V.Whole(i)), ("first", V.Truth(i == 0)), ("last", V.Truth(i + 1 == xs.len())),
+                ("length", V.Whole(xs.len())), ("revindex", V.Whole(xs.len() - i)), ("revindex0", V.Whole(xs.len() - i - 1)),
+                ("previtem", if i > 0 { xs[i - 1] } else { Undefined }), ("nextitem", if i + 1 < xs.len() { xs[i + 1] } else { Undefined })])))
+            flow = self.exec(n.kids[2])?
+            self.vars.truncate(length)
+            if let Break = flow { break }
+        }
+        self.base = base
+        if xs.is_empty() && n.kids[3] >= 0 { return self.exec(n.kids[3]) }
+        Ok(Next)
+    }
+    fn bind(mut self, names: [String], x: V) -> () ! Error {
+        if names.len() == 1 { self.vars.push((names[0], x)); return Ok(()) }
+        let V.Array(parts) = x else { return fail(f"{names.len()} names for a value that is no list") }
+        if parts.len() != names.len() { return fail(f"{names.len()} names for {parts.len()} values") }
+        for (k, p) in parts.enumerate() { self.vars.push((names[k], p)) }
+        Ok(())
+    }
+
+    fn eval(mut self, i: int) -> V ! Error {
+        self.step()?
+        let n = self.nodes[i]
+        match n.op {
+            Value => Ok(n.value)
+            Name => Ok(self.var(n.text))
+            Not => Ok(V.Truth(!truth(self.eval(n.kids[0])?)))
+            And => { let a = self.eval(n.kids[0])?; if truth(a) { self.eval(n.kids[1]) } else { Ok(a) } }
+            Or => { let a = self.eval(n.kids[0])?; if truth(a) { Ok(a) } else { self.eval(n.kids[1]) } }
+            Choose => { let c = truth(self.eval(n.kids[0])?); self.eval(n.kids[if c { 1 } else { 2 }]) }
+            Minus => match self.eval(n.kids[0])? { V.Whole(x) => Ok(V.Whole(0 -| x)), V.Real(x) => Ok(V.Real(-x)), v => fail(f"- in front of {kind(v)}") }
+            Binary => { let a = self.eval(n.kids[0])?; let b = self.eval(n.kids[1])?; binary(n.text, a, b) }
+            ListOf => { mut xs: List<V> = []; for k in n.kids { xs.push(self.eval(k)?) }; Ok(V.Array(xs)) }
+            DictOf => {
+                mut xs: List<(String, V)> = []
+                for k in 0..n.kids.len() / 2 {
+                    let key = text_of(self.eval(n.kids[2 * k])?).text
+                    let v = self.eval(n.kids[2 * k + 1])?
+                    match xs.position(|x| x.0 == key) { Some(p) => xs[p].1 = v, None => xs.push((key, v)) }
+                }
+                Ok(V.Dict(xs))
+            }
+            Attr => { let v = self.eval(n.kids[0])?; self.member(v, n.text) }
+            Index => {
+                let v = self.eval(n.kids[0])?
+                match (v, self.eval(n.kids[1])?) {
+                    (V.Array(xs), V.Whole(k)) => { let p = if k < 0 { k + xs.len() } else { k }; Ok(xs.get(p) ?? Undefined) }
+                    (V.Text(s), V.Whole(k)) => {
+                        let ends = chars_of(s.text)
+                        let p = if k < 0 { k + ends.len() } else { k }
+                        if 0 <= p && p < ends.len() { Ok(V.Text(s.part(if p == 0 { 0 } else { ends[p - 1] }, ends[p]))) } else { Ok(Undefined) }
+                    }
+                    (v, V.Text(k)) => self.member(v, k.text)
+                    (v, _) => fail(f"an index into {kind(v)}")
+                }
+            }
+            Slice => self.slice(n)
+            Call => self.call(n)
+            Filter => {
+                let v = self.eval(n.kids[0])?
+                let args = self.args(n)?
+                filter(n.text, v, args)
+            }
+            Test => {
+                let v = self.eval(n.kids[0])?
+                if n.kids.len() > 1 {
+                    let w = self.eval(n.kids[1])?
+                    return match n.text { "equalto" | "eq" => Ok(V.Truth(same(v, w))), "in" => binary("in", v, w), _ => fail(f"the test `{n.text}` is not known") }
+                }
+                test(n.text, v)
+            }
+            _ => fail("this is no expression")
+        }
+    }
+
+    /// The arguments behind the first one: names and values
+    fn args(mut self, n: Node) -> List<(String, V)> ! Error {
+        mut out: List<(String, V)> = []
+        for k in 1..n.kids.len() { let v = self.eval(n.kids[k])?; out.push((n.names[k], v)) }
+        Ok(out)
+    }
+
+    fn member(self, v: V, name: str) -> V ! Error {
+        match v {
+            V.Dict(xs) => Ok(xs.find(|x| x.0 == name).map(|x| x.1) ?? Undefined)
+            Space(s) => Ok(self.spaces[s].find(|x| x.0 == name).map(|x| x.1) ?? Undefined)
+            Undefined => fail(f"`{name}` of a value that does not exist")
+            _ => Ok(Undefined)
+        }
+    }
+
+    fn slice(mut self, n: Node) -> V ! Error {
+        let v = self.eval(n.kids[0])?
+        mut at: List<int?> = []
+        for k in 1..4 {
+            at.push(if n.kids[k] < 0 { None } else { match self.eval(n.kids[k])? { V.Whole(i) => Some(i), V.Null => None, _ => return fail("the ends of a part are numbers") } })
+        }
+        let step = at[2] ?? 1
+        if step != 1 && !(step == -1 && at[0] == None && at[1] == None) { return Err(Error(f"parts with the step {step} are not known", Unsupported)) }
+        let ends = match v { V.Text(s) => chars_of(s.text), _ => [] }
+        let count = match v { V.Array(xs) => xs.len(), V.Text(_) => ends.len(), _ => return fail(f"a part of {kind(v)}") }
+        let place = |x: int?, other: int| match x { None => other, Some(i) => (if i < 0 { i +| count } else { i }).clamp(0, count) }
+        let from = place(at[0], 0)
+        let to = place(at[1], count).max(from)
+        match v {
+            V.Array(xs) => { mut out = List.from(xs[from..to]); if step < 0 { out.reverse() }; Ok(V.Array(out)) }
+            V.Text(s) => if step < 0 { Err(Error("a text backwards is not known", Unsupported)) }
+                else { Ok(V.Text(s.part(if from == 0 { 0 } else { ends[from - 1] }, if to == 0 { 0 } else { ends[to - 1] }))) }
+            _ => Ok(v)
+        }
+    }
+
+    fn call(mut self, n: Node) -> V ! Error {
+        let f = self.nodes[n.kids[0]]
+        if let Attr = f.op {
+            let v = self.eval(f.kids[0])?
+            if let Space(_) = v { return fail("a namespace has no functions") }
+            let args = self.args(n)?.map(|a| a.1).collect<List<V>>()
+            return method(f.text, v, args)
+        }
+        let args = self.args(n)?
+        if let Macro(m) = self.eval(n.kids[0])? { return self.run_macro(self.nodes[m], args) }
+        match f.text {
+            "namespace" => { self.spaces.push(args); Ok(Space(self.spaces.len() - 1)) }
+            "raise_exception" => fail(match args.first() { Some(a) => text_of(a.1).text, None => "the template refuses this conversation" })
+            "dict" => Ok(V.Dict(args))
+            "range" => {
+                let xs = args.map(|a| match a.1 { V.Whole(i) => i, _ => 0 }).collect<List<int>>()
+                let (a, b) = match xs.len() { 1 => (0, xs[0]), 2 => (xs[0], xs[1]), _ => return Err(Error("range with one or two numbers", Unsupported)) }
+                if b -| a > self.left { return Err(Error("a range that is too long", TooBig)) }
+                Ok(V.Array((a..b.max(a)).map(|i| V.Whole(i)).collect()))
+            }
+            name => Err(Error(f"the function `{name}` is not known", Unsupported))
+        }
+    }
+
+    fn run_macro(mut self, m: Node, args: [(String, V)]) -> V ! Error {
+        self.depth += 1
+        if self.depth > MOST_DEPTH { return Err(Error("macros that call each other too deep", TooBig)) }
+        let (length, base, outer) = (self.vars.len(), self.base, self.out)
+        self.base = length
+        self.out = Marked()
+        mut given: List<(String, V)> = []
+        for (k, a) in args.enumerate() {
+            let name = if a.0 != "" { a.0 } else if k < m.names.len() { m.names[k] } else { return fail(f"`{m.text}` takes {m.names.len()} values") }
+            if !m.names.contains(name) { return fail(f"`{m.text}` has no parameter `{name}`") }
+            given.push((name, a.1))
+        }
+        for (k, name) in m.names.enumerate() {
+            if !given.any(|g| g.0 == name) { given.push((name, if m.kids[k] >= 0 { self.eval(m.kids[k])? } else { Undefined })) }
+        }
+        self.vars.extend(given)
+        self.exec(m.kids[^1])?
+        let made = self.out
+        self.out = outer
+        self.vars.truncate(length)
+        self.base = base
+        self.depth -= 1
+        Ok(V.Text(made))
+    }
+}
+
+// ---- values ----------------------------------------------------------------------------------------------------------
+
+fn kind(v: V) -> str {
+    match v { Undefined => "a value that does not exist", V.Null => "none", V.Truth(_) => "a bool", V.Whole(_) => "a number", V.Real(_) => "a number", V.Text(_) => "a text", V.Array(_) => "a list", V.Dict(_) => "an object", Space(_) => "a namespace", Macro(_) => "a macro" }
+}
+
+fn truth(v: V) -> bool {
+    match v { Undefined => false, V.Null => false, V.Truth(b) => b, V.Whole(i) => i != 0, V.Real(x) => x != 0, V.Text(s) => !s.text.is_empty(), V.Array(xs) => !xs.is_empty(), V.Dict(xs) => !xs.is_empty(), Space(_) => true, Macro(_) => true }
+}
+
+/// The end of every character
+fn chars_of(s: str) -> List<int> {
+    mut (out, at) = ([0; 0], 0)
+    for c in s.chars() { at += c.len_utf8(); out.push(at) }
+    out
+}
+
+/// As Python prints a value
+fn text_of(v: V) -> Marked {
+    match v {
+        V.Text(s) => s
+        Undefined => Marked()
+        _ => { mut out = Marked(); write_python(v, mut out); out }
+    }
+}
+fn write_python(v: V, mut out: Marked) {
+    match v {
+        V.Truth(b) => out.put(if b { "True" } else { "False" }, 0)
+        V.Whole(i) => out.put(i.to_string(), 0)
+        V.Real(x) => out.put(x.to_string(), 0)
+        V.Text(s) => { out.put("'", 0); out.add(s); out.put("'", 0) }
+        V.Array(xs) => {
+            out.put("[", 0)
+            for (i, x) in xs.enumerate() { if i > 0 { out.put(", ", 0) }; write_python(x, mut out) }
+            out.put("]", 0)
+        }
+        V.Dict(xs) => {
+            out.put("{", 0)
+            for (i, (k, x)) in xs.enumerate() { if i > 0 { out.put(", ", 0) }; out.put("'", 0); out.put(k, 1); out.put("': ", 0); write_python(x, mut out) }
+            out.put("}", 0)
+        }
+        _ => out.put("None", 0)
+    }
+}
+
+/// As json.dumps(…, ensure_ascii=False) writes it. Names are marked as text of a user
+fn write_json(v: V, mut out: Marked, indent: int, level: int) -> () ! Error {
+    let line = |mut o: Marked, n: int| { if indent > 0 { o.put("\n", 0); o.put(" ".repeat(indent * n), 0) } }
+    let comma = if indent > 0 { "," } else { ", " }
+    match v {
+        V.Null => out.put("null", 0)
+        V.Truth(b) => out.put(if b { "true" } else { "false" }, 0)
+        V.Text(s) => write_text(s.text, s.user, mut out)
+        V.Array(xs) => {
+            out.put("[", 0)
+            for (i, x) in xs.enumerate() { if i > 0 { out.put(comma, 0) }; line(mut out, level + 1); write_json(x, mut out, indent, level + 1)? }
+            if !xs.is_empty() { line(mut out, level) }
+            out.put("]", 0)
+        }
+        V.Dict(xs) => {
+            out.put("{", 0)
+            for (i, (k, x)) in xs.enumerate() {
+                if i > 0 { out.put(comma, 0) }
+                line(mut out, level + 1)
+                write_text(k, [1; k.len()], mut out)
+                out.put(": ", 0)
+                write_json(x, mut out, indent, level + 1)?
+            }
+            if !xs.is_empty() { line(mut out, level) }
+            out.put("}", 0)
+        }
+        V.Whole(_) | V.Real(_) => write_python(v, mut out)
+        _ => return fail(f"{kind(v)} cannot become JSON")
+    }
+    Ok(())
+}
+fn write_text(s: str, by: [u8], mut out: Marked) {
+    out.put("\"", 0)
+    mut at = 0
+    for c in s.chars() {
+        let who = by[at]
+        match c {
+            '"' => out.put("\\\"", who)
+            '\\' => out.put("\\\\", who)
+            '\n' => out.put("\\n", who)
+            '\r' => out.put("\\r", who)
+            '\t' => out.put("\\t", who)
+            _ => out.put(if c < ' ' { f"\\u{u32(c):04x}" } else { c.to_string() }, who)
+        }
+        at += c.len_utf8()
+    }
+    out.put("\"", 0)
+}
+
+fn same(a: V, b: V) -> bool {
+    match (a, b) {
+        (V.Text(x), V.Text(y)) => x.text == y.text
+        (V.Array(x), V.Array(y)) => x.len() == y.len() && x.zip(y).all(|(p, q)| same(p, q))
+        (V.Dict(x), V.Dict(y)) => x.len() == y.len() && x.all(|(k, v)| y.any(|(l, w)| k == l && same(v, w)))
+        (V.Null, V.Null) => true
+        (Undefined, Undefined) => true
+        _ => match (number(a), number(b)) { (Some(x), Some(y)) => x == y, _ => false }
+    }
+}
+fn number(v: V) -> f64? { match v { V.Whole(i) => Some(f64(i)), V.Real(x) => Some(x), V.Truth(b) => Some(if b { 1 } else { 0 }), _ => None } }
+
+fn items_of(v: V) -> List<V> ! Error {
+    match v {
+        V.Array(xs) => Ok(xs)
+        V.Dict(xs) => Ok(xs.map(|x| user(x.0)).collect())
+        V.Text(s) => { mut (out, at) = ([Undefined; 0], 0); for e in chars_of(s.text) { out.push(V.Text(s.part(at, e))); at = e }; Ok(out) }
+        Undefined => Ok([])
+        _ => fail(f"a loop over {kind(v)}")
+    }
+}
+
+fn binary(op: str, a: V, b: V) -> V ! Error {
+    match op {
+        "==" => return Ok(V.Truth(same(a, b)))
+        "!=" => return Ok(V.Truth(!same(a, b)))
+        "in" => return Ok(V.Truth(match (a, b) {
+            (V.Text(x), V.Text(y)) => y.text.contains(x.text)
+            (_, V.Array(ys)) => ys.any(|y| same(a, y))
+            (V.Text(x), V.Dict(ys)) => ys.any(|y| y.0 == x.text)
+            (_, Undefined) => false
+            _ => return fail(f"{kind(a)} in {kind(b)}")
+        }))
+        "not in" => return Ok(V.Truth(!truth(binary("in", a, b)?)))
+        "~" => { mut out = text_of(a); out.add(text_of(b)); return Ok(V.Text(out)) }
+        _ => {}
+    }
+    match (op, a, b) {
+        ("+", V.Text(x), V.Text(y)) => { mut out = x; out.add(y); return Ok(V.Text(out)) }
+        ("+", V.Array(x), V.Array(y)) => { mut out = x; out.extend(y); return Ok(V.Array(out)) }
+        ("*", V.Text(x), V.Whole(n)) => {
+            if n > 0 && x.text.len() *| n > MOST_OUTPUT { return Err(Error("a text that is too long", TooBig)) }
+            mut out = Marked()
+            for _ in 0..n.max(0) { out.add(x) }
+            return Ok(V.Text(out))
+        }
+        ("<", V.Text(x), V.Text(y)) => return Ok(V.Truth(x.text < y.text))
+        (">", V.Text(x), V.Text(y)) => return Ok(V.Truth(x.text > y.text))
+        ("+", V.Whole(x), V.Whole(y)) => return Ok(V.Whole(x +| y))
+        ("-", V.Whole(x), V.Whole(y)) => return Ok(V.Whole(x -| y))
+        ("*", V.Whole(x), V.Whole(y)) => return Ok(V.Whole(x *| y))
+        ("//", V.Whole(x), V.Whole(y)) => { if y == 0 || x == int.MIN { return fail("a division by 0") }; let r = x % y; return Ok(V.Whole(x / y - (if r != 0 && (r < 0) != (y < 0) { 1 } else { 0 }))) }
+        ("%", V.Whole(x), V.Whole(y)) => { if y == 0 || x == int.MIN { return fail("a division by 0") }; let r = x % y; return Ok(V.Whole(if r != 0 && (r < 0) != (y < 0) { r + y } else { r })) }
+        _ => {}
+    }
+    let (Some(x), Some(y)) = (number(a), number(b)) else { return fail(f"`{op}` of {kind(a)} and {kind(b)}") }
+    match op {
+        "<" => Ok(V.Truth(x < y))
+        ">" => Ok(V.Truth(x > y))
+        "<=" => Ok(V.Truth(x <= y))
+        ">=" => Ok(V.Truth(x >= y))
+        "+" => Ok(V.Real(x + y))
+        "-" => Ok(V.Real(x - y))
+        "*" => Ok(V.Real(x * y))
+        "/" => if y == 0 { fail("a division by 0") } else { Ok(V.Real(x / y)) }
+        _ => fail(f"`{op}` of {kind(a)} and {kind(b)}")
+    }
+}
+
+fn test(name: str, v: V) -> V ! Error {
+    let yes = match name {
+        "defined" => match v { Undefined => false, _ => true }
+        "undefined" => match v { Undefined => true, _ => false }
+        "none" => match v { V.Null => true, _ => false }
+        "string" => match v { V.Text(_) => true, _ => false }
+        "mapping" => match v { V.Dict(_) => true, _ => false }
+        "sequence" | "iterable" => match v { V.Array(_) => true, V.Text(_) => true, V.Dict(_) => true, _ => false }
+        "number" => match v { V.Whole(_) => true, V.Real(_) => true, _ => false }
+        "integer" => match v { V.Whole(_) => true, _ => false }
+        "float" => match v { V.Real(_) => true, _ => false }
+        "boolean" => match v { V.Truth(_) => true, _ => false }
+        "true" => match v { V.Truth(b) => b, _ => false }
+        "false" => match v { V.Truth(b) => !b, _ => false }
+        "odd" => match v { V.Whole(i) => i % 2 != 0, _ => return fail("odd of something that is no number") }
+        "even" => match v { V.Whole(i) => i % 2 == 0, _ => return fail("even of something that is no number") }
+        _ => return Err(Error(f"the test `{name}` is not known", Unsupported))
+    }
+    Ok(V.Truth(yes))
+}
+
+fn filter(name: str, v: V, args: [(String, V)]) -> V ! Error {
+    let arg = |i: int, n: str| args.find(|a| a.0 == n).map(|a| a.1) ?? (match args.get(i) { Some(a) if a.0 == "" => a.1, _ => Undefined })
+    match (name, v) {
+        ("length", _) | ("count", _) => Ok(V.Whole(match v { V.Text(s) => chars_of(s.text).len(), V.Array(xs) => xs.len(), V.Dict(xs) => xs.len(), Undefined => 0, _ => return fail(f"the length of {kind(v)}") }))
+        ("tojson", _) => {
+            mut out = Marked()
+            write_json(v, mut out, match arg(0, "indent") { V.Whole(n) => n.clamp(0, 16), _ => 0 }, 0)?
+            Ok(V.Text(out))
+        }
+        ("default", _) | ("d", _) => {
+            let (other, always) = (arg(0, "default_value"), truth(arg(1, "boolean")))
+            Ok(match v { Undefined => other, _ => if always && !truth(v) { other } else { v } })
+        }
+        ("string", _) => Ok(V.Text(text_of(v)))
+        ("safe", _) => Ok(v)
+        ("list", _) => Ok(V.Array(items_of(v)?))
+        ("int", _) => Ok(V.Whole(match v { V.Whole(i) => i, V.Truth(b) => int(b), V.Real(x) => int.saturating(x), V.Text(s) => int.parse(s.text.trim()).ok() ?? 0, _ => 0 }))
+        ("float", _) => Ok(V.Real(match v { V.Text(s) => f64.parse(s.text.trim()).ok() ?? 0, _ => number(v) ?? 0 }))
+        ("items", V.Dict(_)) => method("items", v, [])
+        ("dictsort", V.Dict(xs)) => method("items", V.Dict(xs.sorted_by_key(|x| x.0)), [])
+        ("first", V.Array(xs)) => Ok(xs.first() ?? Undefined)
+        ("last", V.Array(xs)) => Ok(xs.last() ?? Undefined)
+        ("reverse", V.Array(xs)) => { mut out = xs; out.reverse(); Ok(V.Array(out)) }
+        ("join", V.Array(xs)) => {
+            let sep = text_of(arg(0, "d"))
+            mut out = Marked()
+            for (i, x) in xs.enumerate() { if i > 0 { out.add(sep) }; out.add(text_of(x)) }
+            Ok(V.Text(out))
+        }
+        ("map", V.Array(xs)) => {
+            let V.Text(field) = args.find(|a| a.0 == "attribute").map(|a| a.1) ?? Undefined else {
+                let V.Text(f) = arg(0, "") else { return fail("map without a filter") }
+                mut out: List<V> = []
+                for x in xs { out.push(filter(f.text, x, args[1..])?) }
+                return Ok(V.Array(out))
+            }
+            Ok(V.Array(xs.map(|x| field_of(x, field.text)).collect()))
+        }
+        ("selectattr", V.Array(xs)) | ("rejectattr", V.Array(xs)) => {
+            let V.Text(field) = arg(0, "") else { return fail(f"{name} without the name of a field") }
+            mut out: List<V> = []
+            for x in xs {
+                let f = field_of(x, field.text)
+                let yes = match (arg(1, ""), arg(2, "")) {
+                    (V.Text(t), Undefined) => truth(test(t.text, f)?)
+                    (V.Text(t), w) => match t.text { "equalto" | "eq" | "==" => same(f, w), "in" => truth(binary("in", f, w)?), _ => return fail(f"the test `{t.text}` is not known") }
+                    _ => truth(f)
+                }
+                if yes == (name == "selectattr") { out.push(x) }
+            }
+            Ok(V.Array(out))
+        }
+        (_, V.Text(_)) if ["trim", "upper", "lower", "capitalize", "title", "replace"].contains(name) => method(if name == "trim" { "strip" } else { name }, v, args.map(|a| a.1).collect())
+        _ => Err(Error(f"the filter `{name}` for {kind(v)} is not known", Unsupported))
+    }
+}
+fn field_of(v: V, name: str) -> V { match v { V.Dict(xs) => xs.find(|x| x.0 == name).map(|x| x.1) ?? Undefined, _ => Undefined } }
+
+fn method(name: str, v: V, args: [V]) -> V ! Error {
+    let text = |i: int| match args.get(i) { Some(V.Text(s)) => Some(s), _ => None }
+    match (name, v) {
+        ("items", V.Dict(xs)) => Ok(V.Array(xs.map(|(k, x)| V.Array([user(k), x])).collect()))
+        ("keys", V.Dict(xs)) => Ok(V.Array(xs.map(|x| user(x.0)).collect()))
+        ("values", V.Dict(xs)) => Ok(V.Array(xs.map(|x| x.1).collect()))
+        ("get", V.Dict(xs)) => {
+            let Some(k) = text(0) else { return fail("get without a name") }
+            Ok(xs.find(|x| x.0 == k.text).map(|x| x.1) ?? args.get(1) ?? V.Null)
+        }
+        ("strip", V.Text(s)) | ("lstrip", V.Text(s)) | ("rstrip", V.Text(s)) => {
+            let set = text(0).map(|t| t.text)
+            let gone = |c: char| match set { Some(cs) => cs.chars().any(|x| x == c), None => c.is_whitespace() }
+            let ends = chars_of(s.text)
+            let cs = s.text.chars().collect<List<char>>()
+            mut (a, b) = (0, cs.len())
+            if name != "rstrip" { while a < b && gone(cs[a]) { a += 1 } }
+            if name != "lstrip" { while a < b && gone(cs[b - 1]) { b -= 1 } }
+            Ok(V.Text(s.part(if a == 0 { 0 } else { ends[a - 1] }, if b == 0 { 0 } else { ends[b - 1] })))
+        }
+        ("startswith", V.Text(s)) | ("endswith", V.Text(s)) => {
+            let hit = |t: str| if name == "startswith" { s.text.starts_with(t) } else { s.text.ends_with(t) }
+            match args.get(0) {
+                Some(V.Text(t)) => Ok(V.Truth(hit(t.text)))
+                Some(V.Array(ts)) => Ok(V.Truth(ts.any(|t| hit(text_of(t).text))))
+                _ => fail(f"{name} without a text")
+            }
+        }
+        ("split", V.Text(s)) => {
+            let Some(sep) = text(0) else {
+                mut out: List<V> = []
+                mut at = 0
+                for p in s.text.split_whitespace() { let from = at + s.text[at..].find(p).unwrap(); at = from + p.len(); out.push(V.Text(s.part(from, at))) }
+                return Ok(V.Array(out))
+            }
+            if sep.text == "" { return fail("split at an empty text") }
+            let most = match args.get(1) { Some(V.Whole(n)) if n >= 0 => n, _ => int.MAX }
+            mut (out, at) = ([Undefined; 0], 0)
+            while out.len() < most {
+                let Some(n) = s.text[at..].find(sep.text) else { break }
+                out.push(V.Text(s.part(at, at + n)))
+                at += n + sep.text.len()
+            }
+            out.push(V.Text(s.part(at, s.text.len())))
+            Ok(V.Array(out))
+        }
+        ("replace", V.Text(s)) => {
+            let (Some(old), Some(new)) = (text(0), text(1)) else { return fail("replace takes two texts") }
+            if old.text == "" { return fail("replace of an empty text") }
+            mut (out, at) = (Marked(), 0)
+            while let Some(n) = s.text[at..].find(old.text) {
+                out.add(s.part(at, at + n))
+                out.add(new)
+                at += n + old.text.len()
+                if out.text.len() > MOST_OUTPUT { return Err(Error("a text that is too long", TooBig)) }
+            }
+            out.add(s.part(at, s.text.len()))
+            Ok(V.Text(out))
+        }
+        ("upper", V.Text(s)) | ("lower", V.Text(s)) | ("title", V.Text(s)) | ("capitalize", V.Text(s)) => {
+            mut (out, at, inside) = (Marked(), 0, false)
+            for c in s.text.chars() {
+                let big = name == "upper" || (name == "title" || name == "capitalize") && !inside
+                out.put((if big { c.to_uppercase() } else { c.to_lowercase() }).to_string(), s.user[at])
+                inside = name == "capitalize" || name == "title" && c.is_alphabetic()
+                at += c.len_utf8()
+            }
+            Ok(V.Text(out))
+        }
+        _ => Err(Error(f"the function `{name}` of {kind(v)} is not known", Unsupported))
+    }
+}
+
+fn shown(template: str, values: List<(String, V)> = []) -> String { match render(template, values) { Ok(m) => m.text, Err(e) => f"error: {e.text}" } }
+
+test "expressions" {
+    let vars = [("x", V.Whole(7)), ("s", user(" ab\"c ")), ("d", dict([("k", V.Array([V.Whole(1), V.Real(2.5), V.Null])), ("n", user("é"))]))].map(|v| (v.0.to_string(), v.1)).collect<List<(String, V)>>()
+    // what Python's operators and json.dumps give for these values
+    assert_eq_text(shown("{{ x + 1 }} {{ x // 2 }} {{ -x // 2 }} {{ -x % 3 }} {{ x / 2 }} {{ (1 + 2 * 3) ~ 'a' }}", vars), "8 3 -4 2 3.5 7a")
+    assert_eq_text(shown("{{ d | tojson }}{{ s|trim|tojson }}", vars), "{\"k\": [1, 2.5, null], \"n\": \"é\"}\"ab\\\"c\"")
+    assert_eq_text(shown("{{ d.k[-1] is none }} {{ d['k'][0:2] }} {{ d.missing is defined }} {{ 'b' in s }} {{ 3 not in d.k }}", vars), "True [1, 2.5] False True True")
+    assert_eq_text(shown("{{ 'a,b,c'.split(',')[1:] | join('-') }} {{ 'x' if x > 9 else 'y' }} {{ 'a' if false }}|", vars), "b-c y |")
+    assert_eq_text(shown("{{ (1 < 2 < 3) and not (2 < 2) }}{{ [3, 1][::-1] }}{{ {'a': 1}.items() }}"), "True[1, 3][['a', 1]]")
+    assert_eq_text(shown("{{ d | tojson(indent=2) }}", [("d", dict([("a", V.Array([V.Whole(1)])), ("b", V.Dict([]))]))].map(|v| (v.0.to_string(), v.1)).collect()), "{\n  \"a\": [\n    1\n  ],\n  \"b\": {}\n}")
+}
+
+test "statements" {
+    let xs = [("xs", V.Array([V.Whole(1), V.Whole(2), V.Whole(3)]))].map(|v| (v.0.to_string(), v.1)).collect<List<(String, V)>>()
+    assert_eq_text(shown("{% for x in xs if x != 2 %}{{ loop.index }}/{{ loop.length }}:{{ x }}{{ ',' if not loop.last }}{% endfor %}", xs), "1/2:1,2/2:3")
+    assert_eq_text(shown("{% set ns = namespace(n=0) %}{% set n = 0 %}{% for x in xs %}{% set n = x %}{% set ns.n = ns.n + x %}{% endfor %}{{ n }} {{ ns.n }}", xs), "0 6")
+    assert_eq_text(shown("a\n  {% if true %}\nb\n  {%- else %}\nc\n  {% endif %}\nd\n"), "a\nbd")
+    assert_eq_text(shown("{% macro f(a, b='x') %}[{{ a }}{{ b }}]{% endmacro %}{{ f(1) }}{{ f(2, b=3) }}"), "[1x][23]")
+    assert_eq_text(shown("{# no #}{{- '1' -}}  2 {%- for x in xs %}{% if x == 2 %}{% break %}{% endif %}{{ x }}{% endfor %}", xs), "121")
+    assert_eq_text(shown("{% set t %}a{{ 1 }}{% endset %}{{ t }}{% for x in [] %}{% else %}none{% endfor %}"), "a1none")
+    assert_eq_text(shown("{{ raise_exception('no') }}"), "error: no")
+    assert shown("{% include 'x' %}").contains("`include` is not known")
+    for t in ["{{", "{% if %}", "{% if 1 %}", "{{ 'a }}", "{{ 1 + }}", "{{ x.y }}", "{% for x in 5 %}{% endfor %}", "{{ [1 }}", "{% endif %}", "{{ a b }}", "{{ x[ }}", "{# a"] { assert render(t, []).is_err(), t }
+    assert shown("{% macro f() %}{{ f() }}{% endmacro %}{{ f() }}").starts_with("error: ")
+    assert render("{% for a in range(300) %}{% for b in range(300) %}{% endfor %}{% endfor %}", [], steps: 1000).err().unwrap().kind == TooBig
+}
+fn assert_eq_text(got: str, wanted: str) { assert got == wanted, f"{got} instead of {wanted}" }

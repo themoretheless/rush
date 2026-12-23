@@ -1,0 +1,31 @@
+# mistakes of a front end
+# FAKECUDA world=linux
+go fill 10 1 1 1 5 5
+open
+kernel fill 16 1
+kernel inc 8 1
+kernel cube 32 3
+block a 1M
+go cube 10 1 1 1 a:3:4000 1
+go fill -1 1 1 1 a:3:4000 1
+go fill 10 1 1 1 a:3:4000 1 2 3
+go fill 10 1 1 1 a:3:1048577 1
+go fill 10 1 1 1 a:3:4000:1048000 1
+go inc 10 2 1 1 a:3:4000
+go fill 0 1 1 1 a:3:4000 1
+go fill 10 1 1 1 a:3:40 1
+wait 1
+show a 0 11
+# a kernel that leaves its memory: the card is lost for this program
+raw b 4000
+go inc 1000000 1 1 1 b:3:4000
+go fill 10 1 1 2 a:3:40 5
+wait 1
+wait 2
+wait 3
+go fill 10 1 1 1 a:3:40 1
+kernel fill 16 1
+kernel copy 16 1
+drop a
+close
+count

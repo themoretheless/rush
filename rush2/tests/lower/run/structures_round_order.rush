@@ -1,0 +1,38 @@
+// The operands of a * b + c with structures are evaluated as those of the calls: in the order in which they are written, each one once, and what is
+// changed may be an operand itself
+struct V { x: f64, y: f64 }
+impl Add for V { fn add(self, o: V) -> V { V(self.x + o.x, self.y + o.y) } }
+impl Sub for V { fn sub(self, o: V) -> V { V(self.x - o.x, self.y - o.y) } }
+impl Mul<f64> for V { fn mul(self, k: f64) -> V { V(self.x * k, self.y * k) } }
+struct M { a: V, b: V, c: V, d: V, e: V }
+impl Add for M { fn add(self, o: M) -> M { M(self.a + o.a, self.b + o.b, self.c + o.c, self.d + o.d, self.e + o.e) } }
+impl Mul<f64> for M { fn mul(self, k: f64) -> M { M(self.a * k, self.b * k, self.c * k, self.d * k, self.e * k) } }
+fn v(what: str, mut log: List<str>, x: f64) -> V { log.push(what); V(x, x + 1) }
+fn n(what: str, mut log: List<str>, x: f64) -> f64 { log.push(what); x }
+fn at(what: str, mut log: List<str>, i: int) -> int { log.push(what); i }
+fn grow(mut xs: List<V>) -> f64 { xs[0] = V(100, 100); xs.push(V(7, 7)); 2 }
+fn main() {
+    mut l = List<str>()
+    print(v("a", mut l, 1) * n("b", mut l, 2) + v("c", mut l, 3))
+    print(v("c", mut l, 3) + v("a", mut l, 1) * n("b", mut l, 2))
+    print(v("c", mut l, 3) - v("a", mut l, 1) * n("b", mut l, 2))
+    print(v("a", mut l, 1) * n("b", mut l, 2) - v("c", mut l, 3))
+    mut xs = [V(1, 2), V(3, 4)]
+    xs[at("i", mut l, 1)] += v("a", mut l, 1) * n("b", mut l, 2)
+    print(f"{xs} {l}")
+    xs[0] += xs[0] * 3
+    xs[1] = xs[0] * 2 - xs[1]
+    print(xs)
+    let first = xs[0] * grow(mut xs) + xs[0]
+    print(f"{first} {xs}")
+    xs[0] = V(1, 1)
+    let last = xs[0] + V(1, 1) * grow(mut xs)
+    print(f"{last} {xs.len()}")
+    mut m = M(V(1, 2), V(3, 4), V(5, 6), V(7, 8), V(9, 10))
+    m += m * 2
+    print(m)
+    mut ms = [m, m]
+    ms[1] = ms[0] * 0.5 + ms[1]
+    ms[0] += ms[1] * 2
+    print(ms[0])
+}

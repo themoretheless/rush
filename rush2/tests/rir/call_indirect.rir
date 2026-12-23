@@ -1,0 +1,59 @@
+; calls through addresses: taken by addr, stored in data, chosen at run time; several results and stack arguments
+; out: 17
+; out: 10
+; out: 70
+; out: 77
+; out: 42
+; out: bfd0000000000000
+; expect: 81
+data @table align 8 x"0000000000000000000000000000000000000000000000000000000000000000" ptr 0 @add ptr 8 @sub ptr 16 @mul ptr 24 @add
+func @add(i64, i64) -> (i64) { b0: %0 = param.i64 0
+  %1 = param.i64 1
+  %2 = add.i64 %0, %1
+  ret %2 }
+func @sub(i64, i64) -> (i64) { b0: %0 = param.i64 0
+  %1 = param.i64 1
+  %2 = sub.i64 %0, %1
+  ret %2 }
+func @mul(i64, i64) -> (i64) { b0: %0 = param.i64 0
+  %1 = param.i64 1
+  %2 = mul.i64 %0, %1
+  ret %2 }
+func @many(i64, f64, i64, i64, i64, i64, i64, i64, i64, i64, i64) -> (i64, f64) { b0:
+  %0 = param.i64 0
+  %1 = param.f64 1
+  %2 = param.i64 9
+  %3 = param.i64 10
+  %4 = sub.i64 %2, %3
+  %5 = add.i64 %4, %0
+  %6 = fneg.f64 %1
+  ret %5, %6 }
+func @apply(i64, i64) -> (i64) noinline { b0:
+  %0 = param.i64 0
+  %1 = param.i64 1
+  %2 = callp.i64(%0, %1, 3)
+  ret %2 }
+func @main() -> (i64) {
+b0:
+  %1 = addr.i64 @table
+  jmp b1
+b1:
+  %2 = phi.i64 [b0 0] [b1 %6]
+  %3 = phi.i64 [b0 10] [b1 %5]
+  %4 = load.i64 %1[%2*8] ro
+  %5 = callp.i64(%4, %3, 7)
+  callx @rt_test_print(%5)
+  %6 = add.i64 %2, 1
+  %7 = icmp.lt.i64 %6, 4
+  br %7, b1, b2
+b2:
+  %8 = addr.i64 @mul
+  %9 = call.i64 @apply(%8, 14)
+  callx @rt_test_print(%9)
+  %10 = addr.i64 @many
+  %11 = const.f64 0x3fd0000000000000
+  %12 = callp.i64(%10, 1, %11, 2, 3, 4, 5, 6, 7, 8, 90, 10)
+  %13 = proj.f64 %12, 1
+  callx @rt_test_print_f64(%13)
+  ret %12
+}

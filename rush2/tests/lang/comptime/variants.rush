@@ -1,0 +1,12 @@
+//! spec: 7.1 variants_of has the names and numbers of the variants, is(x) says whether x is this one
+//! expect:
+//! | 0 Dot 0 false
+//! | 1 Circle 1 true
+//! | 2 Box 2 false
+enum Shape { Dot, Circle(r: int), Box(w: int, h: int) }
+fn main() {
+    let s = Circle(3)
+    for v in variants_of<Shape>() {
+        print(f"{v.index} {v.name} {v.fields.len()} {v.is(s)}")
+    }
+}

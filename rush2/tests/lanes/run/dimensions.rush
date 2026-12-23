@@ -1,0 +1,18 @@
+// The name of a dimension is a number in the body, also when only the shape of the argument knows it
+fn size<n>(d: Tensor<f64, [n, n]>) -> int { n }
+fn wide<m, k>(d: Tensor<int, [m, k]>, by: int) -> int { let f = |x: int| x * k + m; f(by) }
+fn step<n>(src: Tensor<f64, [n, n]>, mut dst: Tensor<f64, [n, n]>) {
+    for i in 1..n - 1 { for j in 1..n - 1 { dst[i, j] = src[i - 1, j] + 1.0 } }
+}
+fn hidden(x: int) -> int { if x > 0 { x } else { hidden(x + 1) } }
+fn main() {
+    let n = hidden(-3) + 3
+    let a[i in 0..n, j in 0..n] = f64(i)
+    print(size(a))
+    let b[i in 0..n - 1, j in 0..n + 1] = i + j
+    print(wide(b, 10))
+    mut p = a
+    mut q = a
+    for _ in 0..3 { step(p, mut q); swap(mut p, mut q) }
+    print(u64.from_bits(p[1, 1])); print(u64.from_bits(p[2, 2])); print(u64.from_bits(p[3, 3]))
+}

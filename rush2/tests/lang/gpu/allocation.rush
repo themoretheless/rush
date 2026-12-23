@@ -1,0 +1,10 @@
+//! spec: 6.5 the body of a kernel does not allocate
+//! error: E07 at 6:18?
+fn main() {
+    mut out = [0; 4]
+    par(gpu) for i in 0..4 {
+        let xs = (0..i + 1).map(|x| x).collect()
+        out[i] = xs.len()
+    }
+    print(out)
+}

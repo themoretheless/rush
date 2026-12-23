@@ -1,0 +1,13 @@
+//! spec: 5.2 the body may change its own variables and read everything outside
+//! expect:
+//! | [14, 21, 35]
+fn main() {
+    let base = [10, 20, 30]
+    mut out = [0; 3]
+    par for i in 0..3 {
+        mut n = base[i]
+        while n % 7 != 0 { n += 1 }
+        out[i] = n
+    }
+    print(out)
+}

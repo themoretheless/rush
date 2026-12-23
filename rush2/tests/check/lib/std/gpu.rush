@@ -1,0 +1,8 @@
+//! Module gpu of the library, written by tests/check/mklib.py from spec/api
+pub enum Device { Auto, Cpu, Gpu }
+pub struct GpuInfo { pub name: str, pub memory: int, pub unified: bool, pub working_set: int }
+pub struct GpuStats { pub launches: int, pub rounds: int, pub bytes_copied: int, pub busy: Duration, pub memory: int }
+@alias("list") pub fn devices() -> List<GpuInfo> uses gpu { panic("") }
+@alias("available") pub fn is_available() -> bool uses gpu { panic("") }
+@alias("counters") pub fn stats() -> GpuStats uses gpu { panic("") }
+pub fn keep<T>(x: T) { }

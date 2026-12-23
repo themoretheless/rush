@@ -1,0 +1,16 @@
+//! spec: 5.3 what a task uses from outside is a snapshot in meaning
+//! expect:
+//! | 120600
+fn slow_sum(xs: List<int>) -> int {
+    mut t = 0
+    for i in 0..200 { for x in xs { t += x * (i + 1) } }
+    t
+}
+fn main() {
+    mut xs = [1, 2, 3]
+    let t = spawn slow_sum(xs)
+    xs[0] = 1000
+    xs.push(5)
+    xs.clear()
+    print(t.join())
+}

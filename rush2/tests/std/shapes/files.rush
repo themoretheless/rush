@@ -1,0 +1,13 @@
+fn main() ! Error {
+    let folder = "FOLDER"
+    for name in ["b.stl", "a.stl", "a.obj", "n.obj", "a.ply", "l.ply", "b.ply"] {
+        let data = fs.read_bytes(f"{folder}/{name}")?
+        let m = if name.ends_with("stl") { stl.decode(data)? } else if name.ends_with("obj") { obj.decode(data)? } else { ply.decode(data)? }
+        let normals = m.normals.iter().all(|n| n == Vec3.Y)
+        print(f"{name}: {m.positions.len()} positions, {m.triangles.len()} triangles, volume {m.volume():.6}, closed {m.is_watertight()}, size {m.size()}, {m.normals.len()} normals {normals}, uvs {m.uvs.len()} {m.uvs.get(0)}")
+    }
+    let a = obj.decode(fs.read_bytes(f"{folder}/a.obj")?)?.compute_normals()
+    fs.write_bytes(f"{folder}/out.stl", stl.encode(a))?
+    fs.write_bytes(f"{folder}/out.obj", obj.encode(a))?
+    fs.write_bytes(f"{folder}/out.ply", ply.encode(a))?
+}

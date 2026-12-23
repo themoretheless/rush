@@ -1,0 +1,29 @@
+// Loops whose rounds are apart only because the proofs say so: rows, the mirror image, every second element, parts, a condition; with numbers, texts
+// and lists as elements. par: and the same without it
+fn rows(h: int, w: int, on: bool) -> List<int> requires h >= 0 && w >= 0 && h <= 1000 && w <= 1000 {
+    mut out = [0; h * w]
+    if on { par for i in 0..h { for j in 0..w { out[i * w + j] = i * 100 + j } } } else { for i in 0..h { for j in 0..w { out[i * w + j] = i * 100 + j } } }
+    out
+}
+fn mirror(n: int, on: bool) -> List<String> requires n >= 0 {
+    mut out = [String(); n]
+    if on { par for i in 0..n { out[n - 1 - i] = f"text {i}"; out[n - 1 - i].push('!') } } else { for i in 0..n { out[n - 1 - i] = f"text {i}"; out[n - 1 - i].push('!') } }
+    out
+}
+fn pairs(n: int, on: bool) -> List<int> requires n >= 0 && n < 100000 {
+    mut xs = [0; 2 * n]
+    for i in 0..2 * n { xs[i] = i * i }
+    if on { par for i in 0..n { xs[2 * i] = xs[2 * i + 1] - xs[2 * i] } } else { for i in 0..n { xs[2 * i] = xs[2 * i + 1] - xs[2 * i] } }
+    xs
+}
+fn lists(n: int, on: bool) -> List<List<int>> requires n >= 0 && n < 100000 {
+    mut xs = [List<int>(); 2 * n]
+    if on { par for i in 0..n { xs[2 * i + 1].push(i); xs[2 * i + 1].push(i * 2); xs[2 * i] = [i, i, i] } } else { for i in 0..n { xs[2 * i + 1].push(i); xs[2 * i + 1].push(i * 2); xs[2 * i] = [i, i, i] } }
+    xs
+}
+fn main() {
+    print(f"{rows(3, 4, true)}")
+    for (h, w) in [(0, 5), (7, 0), (1, 1), (40, 25)] { print(rows(h, w, true) == rows(h, w, false)) }
+    print(f"{mirror(4, true)}")
+    for n in [0, 1, 2, 300] { print(mirror(n, true) == mirror(n, false) && pairs(n, true) == pairs(n, false) && lists(n, true) == lists(n, false)) }
+}

@@ -1,0 +1,139 @@
+//! Model files in the format safetensors: the length of a JSON text as u64, the text with kind, shape and place of every tensor, the
+//! numbers without gaps. Read where it lies; everything that the text says is compared with the file
+
+const LARGEST_HEADER: int = 100_000_000                                           // the limit of the format
+
+/// The tensors of a file; `__metadata__` becomes metadata. Kinds that 6.4 does not know (F64, I64, U8, …) stay in the list as Other:
+/// ```safetensors.decode(safetensors.encode([Tensor<f32, [_]>.from([1.5, 2.0], [2])]))?.get("0").unwrap().to_tensor<[_]>()?[1] == 2.0```
+@alias("parse", "read", "load") pub fn decode(data: [u8]) -> weights.Weights ! Error { read(data).context("safetensors") }
+
+fn read(data: [u8]) -> weights.Weights ! Error {
+    mut r = bytes.Reader(data)
+    let n = r.read_le<u64>()?
+    if n > u64(r.remaining().len().min(LARGEST_HEADER)) { return Err(Error(f"a header of {n} bytes, {r.remaining().len()} are there", Format)) }
+    let header = json.parse<Json>(str.from_utf8(r.take(int(n))?).context("the header")?, depth: 8).context("the header")?
+    if header.as_array() != None || header.is_null() { return Err(Error("the header is no object", Format)) }
+    let (start, room) = (r.at, data.len() - r.at)
+    mut w = weights.Weights(file: data)
+    mut found: List<(int, int, weights.Entry)> = []
+    for (name, j) in header.items() {
+        if name == "__metadata__" {
+            for (key, v) in j.items() {
+                if v.as_str() == None { return Err(Error(f"the value `{key}` is no text", Format)) }
+                w.set_metadata(key, v)
+            }
+            continue
+        }
+        let (kind, size) = kind_of(j["dtype"].as_str() ?? "").context(f"`{name}`")?
+        let shape = sizes(j["shape"]).context(f"the shape of `{name}`")?
+        let place = sizes(j["data_offsets"]).context(f"the place of `{name}`")?
+        if place.len() != 2 || place[0] > place[1] || place[1] > room { return Err(Error(f"`{name}` lies at {place}, but there are {room} bytes", Format)) }
+        let (from, len) = (place[0], place[1] - place[0])
+        let count = shape.fold(1, |a, b| a *| b)
+        if count > room || count * size != len { return Err(Error(f"`{name}` has {len} bytes, the shape {shape} needs {count *| size}", Format)) }
+        found.push((from, place[1], weights.Entry(name: name, kind: kind, shape: shape, from: start + from, len: len, own: false)))
+    }
+    // the tensors fill the rest of the file, each byte belongs to one
+    mut at = 0
+    for i in (0..found.len()).collect().sorted_by_key(|i| (found[i].0, found[i].1)) {
+        let (from, to, t) = found[i]
+        if from != at { return Err(Error(f"`{t.name}` begins at {from}, the one in front of it ends at {at}", Format)) }
+        at = to
+    }
+    if at != room { return Err(Error(f"{room - at} bytes behind the last tensor", Format)) }
+    for (_, _, t) in found { w.enter(t) }
+    Ok(w)
+}
+
+/// The kind and the bytes of an element; the numbers in Other are those of GGUF where it has the type
+fn kind_of(dtype: str) -> (weights.Kind, int) ! Error {
+    match dtype {
+        "F32" => Ok((F32, 4))
+        "F16" => Ok((F16, 2))
+        "BF16" => Ok((BF16, 2))
+        "I32" => Ok((I32, 4))
+        "I8" => Ok((I8, 1))
+        "I16" => Ok((Other(25), 2))
+        "I64" => Ok((Other(27), 8))
+        "F64" => Ok((Other(28), 8))
+        "U8" | "BOOL" | "F8_E4M3" | "F8_E5M2" => Ok((Other(-1), 1))
+        "U16" => Ok((Other(-1), 2))
+        "U32" => Ok((Other(-1), 4))
+        "U64" | "C64" => Ok((Other(-1), 8))
+        _ => Err(Error(f"the kind `{dtype}` is not known", Unsupported))
+    }
+}
+
+/// A list of at most 8 whole numbers from 0 on
+fn sizes(j: Json) -> List<int> ! Error {
+    let Some(xs) = j.as_array() else { return Err(Error("a list of numbers is wanted", Format)) }
+    mut out: List<int> = []
+    for x in xs {
+        match x.as_int() {
+            Some(n) if n >= 0 && out.len() < 8 => out.push(n)
+            _ => return Err(Error(f"{j} is no list of up to 8 sizes", Format))
+        }
+    }
+    Ok(out)
+}
+
+/// Every f32 tensor inside of a value under its path, as nn.named_parameters finds them (`blocks.3.q`):
+/// ```let file = safetensors.encode([Tensor<f32, [_]>.zeros([2])]); file.len() % 8 == 0```
+@alias("write", "save", "dump") pub fn encode<X>(x: X) -> List<u8> {
+    mut y = x
+    mut head = json.JsonWriter(out: String())
+    mut body: List<u8> = []
+    head.open('{')
+    nn.named_tensors(mut y, |path, shape, xs| {
+        head.name(path)
+        head.out += f"{{\"dtype\":\"F32\",\"shape\":{json.stringify(shape)},\"data_offsets\":[{body.len()},{body.len() + 4 * xs.len()}]}}"
+        for v in xs { body.push_le(v) }
+    })
+    head.close('}')
+    while head.out.len() % 8 != 0 { head.out += ' ' }                             // so that the numbers lie at a multiple of 8
+    mut out: List<u8> = []
+    out.push_le(u64(head.out.len()))
+    out.extend(head.out.bytes())
+    out.extend(body)
+    out
+}
+
+/// The way back: every f32 tensor inside of x takes the numbers of the tensor with its path, of any kind that can be read. When one is
+/// missing or has another shape, the Err names it and x stays as it was:
+/// ```mut x = [Tensor<f32, [_]>.zeros([2])]; safetensors.load_into(safetensors.decode(safetensors.encode([Tensor<f32, [_]>.full([2], 3.0)]))?, mut x)?; x[0][1] == 3.0```
+@alias("load_state_dict", "restore") pub fn load_into<X>(w: weights.Weights, mut x: X) -> () ! Error {
+    mut wrong: Error? = None
+    nn.named_tensors(mut x, |path, shape, xs| {
+        if wrong is None {
+            wrong = match w.get(path) {
+                None => Some(Error(f"there is no tensor `{path}`", NotFound))
+                Some(t) if t.shape != shape => Some(Error(f"`{path}` has the shape {t.shape}, not {shape}", Format))
+                Some(t) if t.kind.block().0 == 0 => Some(Error(f"`{path}` has a kind that cannot be read", Unsupported))
+                _ => None
+            }
+        }
+    })
+    if let Some(e) = wrong { return Err(e) }
+    nn.named_tensors(mut x, |path, shape, mut xs| {
+        let t = w.get(path).unwrap()
+        let cols = if shape.is_empty() { 1 } else { shape[^1] }
+        if cols > 0 { for r in 0..xs.len() / cols { t.row(r, mut xs[r * cols..r * cols + cols]) } }
+    })
+    Ok(())
+}
+
+struct TestNet { layers: List<Tensor<f32, [_, _]>>, bias: Tensor<f32, [_]>?, size: int }
+
+test "a net goes through a file" {
+    mut rng = Rng(seed: 4)
+    let net = TestNet(layers: [Tensor<f32, [_, _]>.randn([2, 3], mut rng), Tensor<f32, [_, _]>.randn([3, 1], mut rng)], bias: Some(Tensor<f32, [_]>.full([3], 0.1)), size: 7)
+    let file = encode(net)
+    let w = decode(file).unwrap()
+    assert w.tensors().map(|t| t.name).collect() == ["layers.0", "layers.1", "bias"] && w.get("layers.1").unwrap().shape == [3, 1]
+    mut other = TestNet(layers: [Tensor<f32, [_, _]>.zeros([2, 3]), Tensor<f32, [_, _]>.zeros([3, 1])], bias: Some(Tensor<f32, [_]>.zeros([3])), size: 1)
+    load_into(w, mut other).unwrap()
+    assert other.layers == net.layers && other.bias == net.bias && other.size == 1
+    other.layers[1] = Tensor<f32, [_, _]>.zeros([3, 2])
+    assert load_into(w, mut other).is_err() && other.layers[0] == net.layers[0]
+    for n in 0..file.len() { assert decode(file[0..n]).is_err(), f"{n}" }
+}

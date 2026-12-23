@@ -1,0 +1,7 @@
+; misuse: reading 8 bytes at the address of code
+func @main() -> (i64) {
+b0:
+  %1 = addr.i64 @main
+  %2 = load.i64 %1[0]
+  ret %2
+}

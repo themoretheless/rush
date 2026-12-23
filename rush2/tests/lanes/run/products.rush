@@ -1,0 +1,27 @@
+// The kernel for products of matrices has the bits of the plain loops, which a written range asks for. Shapes known at run time only
+fn hidden(x: int) -> int { if x > 0 { x } else { hidden(x + 1) } }
+fn both32(m: int, l: int, n: int, seed: int) -> bool {
+    let a[i in 0..m, k in 0..l] = f32((i * 37 + k * 101 + seed) % 2017 - 1000) / 7.0
+    let b[k in 0..l, j in 0..n] = f32((k * 53 + j * 11 + seed) % 1999 - 990) * 0.013
+    let c[i, j] = sum[k](a[i, k] * b[k, j])
+    let d[i, j] = sum[k in 0..l](a[i, k] * b[k, j])
+    let e[i, j] = sum[k](b[k, j] * a[i, k])
+    all[i, j](u32.from_bits(c[i, j]) == u32.from_bits(d[i, j]) && u32.from_bits(e[i, j]) == u32.from_bits(d[i, j])) && c.shape == [m, n]
+}
+fn both64(m: int, l: int, n: int, seed: int) -> bool {
+    let a[i in 0..m, k in 0..l] = f64((i * 37 + k * 101 + seed) % 2017 - 1000) / 7.0
+    let b[k in 0..l, j in 0..n] = f64((k * 53 + j * 11 + seed) % 1999 - 990) * 0.013
+    let c[i, j] = sum[k](a[i, k] * b[k, j])
+    let d[i, j] = sum[k in 0..l](a[i, k] * b[k, j])
+    all[i, j](u64.from_bits(c[i, j]) == u64.from_bits(d[i, j]))
+}
+fn main() {
+    let one = hidden(-2)
+    mut good = 0
+    mut bad = 0
+    for (m, l, n) in [(1, 1, 1), (2, 3, 4), (5, 1, 7), (1, 9, 1), (16, 16, 16), (17, 15, 33), (31, 20, 18), (3, 40, 9), (0, 3, 2), (4, 0, 3), (2, 5, 0), (24, 33, 65)] {
+        if both32(m * one, l * one, n * one, m + n) { good += 1 } else { bad += 1; print(f"f32 {m} {l} {n}") }
+        if both64(m * one, l * one, n * one, m + n) { good += 1 } else { bad += 1; print(f"f64 {m} {l} {n}") }
+    }
+    print(f"{good} {bad}")
+}

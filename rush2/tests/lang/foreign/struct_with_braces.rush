@@ -1,0 +1,12 @@
+//! spec: 1.4 S { a: 1, b }, S { a: 1, ..old } -> S(a: 1, b: b), S(..old, a: 1)
+//! expect:
+//! | 1272
+//! fixed: 9:     let s = S(a: 1, b: b)
+//! fixed: 10:     let t = S(..s, a: 7)
+struct S { a: int, b: int }
+fn main() {
+    let b = 2
+    let s = S { a: 1, b }
+    let t = S { a: 7, ..s }
+    print(f"{s.a}{s.b}{t.a}{t.b}")
+}

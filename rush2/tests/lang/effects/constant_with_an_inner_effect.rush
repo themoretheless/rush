@@ -1,0 +1,9 @@
+//! spec: 5.1 a function that has an inner effect cannot be used in a constant
+//! error: E0 at 8:15
+static HITS = Atomic(0)
+fn next() -> int {
+    HITS.fetch_add(1)
+    HITS.load()
+}
+const FIRST = next()
+fn main() { print(FIRST) }

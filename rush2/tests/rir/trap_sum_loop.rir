@@ -1,0 +1,29 @@
+; a sum that stops fitting in a certain round; everything printed before must be there, nothing after
+; out: 9223372036854775797
+; out: 9223372036854775800
+; out: 9223372036854775803
+; out: 9223372036854775806
+; trap: 1
+func @f(i64, i64) -> (i64) noinline {
+b0:
+  %0 = param.i64 0
+  %1 = param.i64 1
+  jmp b1
+b1:
+  %2 = phi.i64 [b0 %0] [b2 %5]
+  %3 = phi.i64 [b0 0] [b2 %6]
+  %4 = icmp.ge.i64 %3, 100
+  br %4, b3, b2
+b2:
+  callx @rt_test_print(%2)
+  %5 = saddt.i64 %2, %1, site 1
+  %6 = add.i64 %3, 1
+  jmp b1
+b3:
+  ret %2
+}
+func @main() -> (i64) {
+b0:
+  %0 = call.i64 @f(9223372036854775797, 3)
+  ret %0
+}

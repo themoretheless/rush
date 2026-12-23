@@ -1,0 +1,977 @@
+// Lanes against single numbers: every operator, every kind of number, also lanes that do not fill the last register
+struct Rng(u64)
+impl Rng { fn next(mut self) -> u64 { self.0 = self.0 *% 6364136223846793005 +% 1442695040888963407; self.0 ^ self.0 >> 29 } }
+fn i8x16_all(mut r: Rng) {
+    for round in 0..12 {
+        let xs: List<i8> = (0..16).map(|_| i8.wrapping(r.next() >> (round * 5 % 60))).collect()
+        let ys: List<i8> = (0..16).map(|_| i8.wrapping(r.next() >> (round * 5 % 60))).collect()
+        let (v, w) = (simd<i8, 16>.load(xs, 0), simd<i8, 16>.load(ys, 0))
+        let (a, b, c, d) = (v +% w, v -% w, v *% w, v +| w)
+        let (e, f, g, h) = (v & w, v | w, v ^ w, v -| w)
+        let (lt, le, eq, ne) = (v < w, v <= w, v == w, v != w)
+        let k = lt.select(v, w)
+        let (up, down) = (v << 3, v >> 2)
+        let m = v >> 4 & 1
+        for i in 0..16 {
+            let (x, y) = (xs[i], ys[i])
+            assert v[i] == x && a[i] == x +% y && b[i] == x -% y && c[i] == x *% y && d[i] == x +| y
+            assert e[i] == x & y && f[i] == x | y && g[i] == x ^ y && h[i] == x -| y
+            assert lt[i] == (x < y) && le[i] == (x <= y) && eq[i] == (x == y) && ne[i] == (x != y)
+            assert k[i] == x.min(y) && up[i] == x << 3 && down[i] == x >> 2 && m[i] == (x >> 4 & 1)
+        }
+        let p = v >> 5
+        let q = w >> 5
+        let (s, t, u) = (p + q, p * q, (p | 1) - (p & 1))
+        for i in 0..16 { let (x, y) = (xs[i] >> 5, ys[i] >> 5); assert s[i] == x + y && t[i] == x * y && u[i] == (x | 1) - (x & 1) }
+        let z = v & 3
+        assert z.sum() == xs.map(|x| x & 3).fold(i8(0), |s, x| s + x)
+        assert v.reduce_min() == xs.min().unwrap() && v.reduce_max() == xs.max().unwrap()
+        assert lt.count() == (0..16).filter(|i| xs[i] < ys[i]).count() && lt.any() == (lt.count() > 0) && lt.all() == (lt.count() == 16)
+        assert (!lt).count() == 16 - lt.count() && (lt | eq).count() == le.count() && (lt & eq).count() == 0
+        mut out: List<i8> = (0..18).map(|_| i8(9)).collect()
+        v.store(mut out, 1)
+        assert out[0] == 9 && out[17] == 9 && out[1..17] == xs[..]
+    }
+}
+fn i8x32_all(mut r: Rng) {
+    for round in 0..12 {
+        let xs: List<i8> = (0..32).map(|_| i8.wrapping(r.next() >> (round * 5 % 60))).collect()
+        let ys: List<i8> = (0..32).map(|_| i8.wrapping(r.next() >> (round * 5 % 60))).collect()
+        let (v, w) = (simd<i8, 32>.load(xs, 0), simd<i8, 32>.load(ys, 0))
+        let (a, b, c, d) = (v +% w, v -% w, v *% w, v +| w)
+        let (e, f, g, h) = (v & w, v | w, v ^ w, v -| w)
+        let (lt, le, eq, ne) = (v < w, v <= w, v == w, v != w)
+        let k = lt.select(v, w)
+        let (up, down) = (v << 3, v >> 2)
+        let m = v >> 4 & 1
+        for i in 0..32 {
+            let (x, y) = (xs[i], ys[i])
+            assert v[i] == x && a[i] == x +% y && b[i] == x -% y && c[i] == x *% y && d[i] == x +| y
+            assert e[i] == x & y && f[i] == x | y && g[i] == x ^ y && h[i] == x -| y
+            assert lt[i] == (x < y) && le[i] == (x <= y) && eq[i] == (x == y) && ne[i] == (x != y)
+            assert k[i] == x.min(y) && up[i] == x << 3 && down[i] == x >> 2 && m[i] == (x >> 4 & 1)
+        }
+        let p = v >> 5
+        let q = w >> 5
+        let (s, t, u) = (p + q, p * q, (p | 1) - (p & 1))
+        for i in 0..32 { let (x, y) = (xs[i] >> 5, ys[i] >> 5); assert s[i] == x + y && t[i] == x * y && u[i] == (x | 1) - (x & 1) }
+        let z = v & 3
+        assert z.sum() == xs.map(|x| x & 3).fold(i8(0), |s, x| s + x)
+        assert v.reduce_min() == xs.min().unwrap() && v.reduce_max() == xs.max().unwrap()
+        assert lt.count() == (0..32).filter(|i| xs[i] < ys[i]).count() && lt.any() == (lt.count() > 0) && lt.all() == (lt.count() == 32)
+        assert (!lt).count() == 32 - lt.count() && (lt | eq).count() == le.count() && (lt & eq).count() == 0
+        mut out: List<i8> = (0..34).map(|_| i8(9)).collect()
+        v.store(mut out, 1)
+        assert out[0] == 9 && out[33] == 9 && out[1..33] == xs[..]
+    }
+}
+fn i8x5_all(mut r: Rng) {
+    for round in 0..12 {
+        let xs: List<i8> = (0..5).map(|_| i8.wrapping(r.next() >> (round * 5 % 60))).collect()
+        let ys: List<i8> = (0..5).map(|_| i8.wrapping(r.next() >> (round * 5 % 60))).collect()
+        let (v, w) = (simd<i8, 5>.load(xs, 0), simd<i8, 5>.load(ys, 0))
+        let (a, b, c, d) = (v +% w, v -% w, v *% w, v +| w)
+        let (e, f, g, h) = (v & w, v | w, v ^ w, v -| w)
+        let (lt, le, eq, ne) = (v < w, v <= w, v == w, v != w)
+        let k = lt.select(v, w)
+        let (up, down) = (v << 3, v >> 2)
+        let m = v >> 4 & 1
+        for i in 0..5 {
+            let (x, y) = (xs[i], ys[i])
+            assert v[i] == x && a[i] == x +% y && b[i] == x -% y && c[i] == x *% y && d[i] == x +| y
+            assert e[i] == x & y && f[i] == x | y && g[i] == x ^ y && h[i] == x -| y
+            assert lt[i] == (x < y) && le[i] == (x <= y) && eq[i] == (x == y) && ne[i] == (x != y)
+            assert k[i] == x.min(y) && up[i] == x << 3 && down[i] == x >> 2 && m[i] == (x >> 4 & 1)
+        }
+        let p = v >> 5
+        let q = w >> 5
+        let (s, t, u) = (p + q, p * q, (p | 1) - (p & 1))
+        for i in 0..5 { let (x, y) = (xs[i] >> 5, ys[i] >> 5); assert s[i] == x + y && t[i] == x * y && u[i] == (x | 1) - (x & 1) }
+        let z = v & 3
+        assert z.sum() == xs.map(|x| x & 3).fold(i8(0), |s, x| s + x)
+        assert v.reduce_min() == xs.min().unwrap() && v.reduce_max() == xs.max().unwrap()
+        assert lt.count() == (0..5).filter(|i| xs[i] < ys[i]).count() && lt.any() == (lt.count() > 0) && lt.all() == (lt.count() == 5)
+        assert (!lt).count() == 5 - lt.count() && (lt | eq).count() == le.count() && (lt & eq).count() == 0
+        mut out: List<i8> = (0..7).map(|_| i8(9)).collect()
+        v.store(mut out, 1)
+        assert out[0] == 9 && out[6] == 9 && out[1..6] == xs[..]
+    }
+}
+fn u8x16_all(mut r: Rng) {
+    for round in 0..12 {
+        let xs: List<u8> = (0..16).map(|_| u8.wrapping(r.next() >> (round * 5 % 60))).collect()
+        let ys: List<u8> = (0..16).map(|_| u8.wrapping(r.next() >> (round * 5 % 60))).collect()
+        let (v, w) = (simd<u8, 16>.load(xs, 0), simd<u8, 16>.load(ys, 0))
+        let (a, b, c, d) = (v +% w, v -% w, v *% w, v +| w)
+        let (e, f, g, h) = (v & w, v | w, v ^ w, v -| w)
+        let (lt, le, eq, ne) = (v < w, v <= w, v == w, v != w)
+        let k = lt.select(v, w)
+        let (up, down) = (v << 3, v >> 2)
+        let m = v >> 4 & 1
+        for i in 0..16 {
+            let (x, y) = (xs[i], ys[i])
+            assert v[i] == x && a[i] == x +% y && b[i] == x -% y && c[i] == x *% y && d[i] == x +| y
+            assert e[i] == x & y && f[i] == x | y && g[i] == x ^ y && h[i] == x -| y
+            assert lt[i] == (x < y) && le[i] == (x <= y) && eq[i] == (x == y) && ne[i] == (x != y)
+            assert k[i] == x.min(y) && up[i] == x << 3 && down[i] == x >> 2 && m[i] == (x >> 4 & 1)
+        }
+        let p = v >> 5
+        let q = w >> 5
+        let (s, t, u) = (p + q, p * q, (p | 1) - (p & 1))
+        for i in 0..16 { let (x, y) = (xs[i] >> 5, ys[i] >> 5); assert s[i] == x + y && t[i] == x * y && u[i] == (x | 1) - (x & 1) }
+        let z = v & 3
+        assert z.sum() == xs.map(|x| x & 3).fold(u8(0), |s, x| s + x)
+        assert v.reduce_min() == xs.min().unwrap() && v.reduce_max() == xs.max().unwrap()
+        assert lt.count() == (0..16).filter(|i| xs[i] < ys[i]).count() && lt.any() == (lt.count() > 0) && lt.all() == (lt.count() == 16)
+        assert (!lt).count() == 16 - lt.count() && (lt | eq).count() == le.count() && (lt & eq).count() == 0
+        mut out: List<u8> = (0..18).map(|_| u8(9)).collect()
+        v.store(mut out, 1)
+        assert out[0] == 9 && out[17] == 9 && out[1..17] == xs[..]
+    }
+}
+fn u8x32_all(mut r: Rng) {
+    for round in 0..12 {
+        let xs: List<u8> = (0..32).map(|_| u8.wrapping(r.next() >> (round * 5 % 60))).collect()
+        let ys: List<u8> = (0..32).map(|_| u8.wrapping(r.next() >> (round * 5 % 60))).collect()
+        let (v, w) = (simd<u8, 32>.load(xs, 0), simd<u8, 32>.load(ys, 0))
+        let (a, b, c, d) = (v +% w, v -% w, v *% w, v +| w)
+        let (e, f, g, h) = (v & w, v | w, v ^ w, v -| w)
+        let (lt, le, eq, ne) = (v < w, v <= w, v == w, v != w)
+        let k = lt.select(v, w)
+        let (up, down) = (v << 3, v >> 2)
+        let m = v >> 4 & 1
+        for i in 0..32 {
+            let (x, y) = (xs[i], ys[i])
+            assert v[i] == x && a[i] == x +% y && b[i] == x -% y && c[i] == x *% y && d[i] == x +| y
+            assert e[i] == x & y && f[i] == x | y && g[i] == x ^ y && h[i] == x -| y
+            assert lt[i] == (x < y) && le[i] == (x <= y) && eq[i] == (x == y) && ne[i] == (x != y)
+            assert k[i] == x.min(y) && up[i] == x << 3 && down[i] == x >> 2 && m[i] == (x >> 4 & 1)
+        }
+        let p = v >> 5
+        let q = w >> 5
+        let (s, t, u) = (p + q, p * q, (p | 1) - (p & 1))
+        for i in 0..32 { let (x, y) = (xs[i] >> 5, ys[i] >> 5); assert s[i] == x + y && t[i] == x * y && u[i] == (x | 1) - (x & 1) }
+        let z = v & 3
+        assert z.sum() == xs.map(|x| x & 3).fold(u8(0), |s, x| s + x)
+        assert v.reduce_min() == xs.min().unwrap() && v.reduce_max() == xs.max().unwrap()
+        assert lt.count() == (0..32).filter(|i| xs[i] < ys[i]).count() && lt.any() == (lt.count() > 0) && lt.all() == (lt.count() == 32)
+        assert (!lt).count() == 32 - lt.count() && (lt | eq).count() == le.count() && (lt & eq).count() == 0
+        mut out: List<u8> = (0..34).map(|_| u8(9)).collect()
+        v.store(mut out, 1)
+        assert out[0] == 9 && out[33] == 9 && out[1..33] == xs[..]
+    }
+}
+fn u8x5_all(mut r: Rng) {
+    for round in 0..12 {
+        let xs: List<u8> = (0..5).map(|_| u8.wrapping(r.next() >> (round * 5 % 60))).collect()
+        let ys: List<u8> = (0..5).map(|_| u8.wrapping(r.next() >> (round * 5 % 60))).collect()
+        let (v, w) = (simd<u8, 5>.load(xs, 0), simd<u8, 5>.load(ys, 0))
+        let (a, b, c, d) = (v +% w, v -% w, v *% w, v +| w)
+        let (e, f, g, h) = (v & w, v | w, v ^ w, v -| w)
+        let (lt, le, eq, ne) = (v < w, v <= w, v == w, v != w)
+        let k = lt.select(v, w)
+        let (up, down) = (v << 3, v >> 2)
+        let m = v >> 4 & 1
+        for i in 0..5 {
+            let (x, y) = (xs[i], ys[i])
+            assert v[i] == x && a[i] == x +% y && b[i] == x -% y && c[i] == x *% y && d[i] == x +| y
+            assert e[i] == x & y && f[i] == x | y && g[i] == x ^ y && h[i] == x -| y
+            assert lt[i] == (x < y) && le[i] == (x <= y) && eq[i] == (x == y) && ne[i] == (x != y)
+            assert k[i] == x.min(y) && up[i] == x << 3 && down[i] == x >> 2 && m[i] == (x >> 4 & 1)
+        }
+        let p = v >> 5
+        let q = w >> 5
+        let (s, t, u) = (p + q, p * q, (p | 1) - (p & 1))
+        for i in 0..5 { let (x, y) = (xs[i] >> 5, ys[i] >> 5); assert s[i] == x + y && t[i] == x * y && u[i] == (x | 1) - (x & 1) }
+        let z = v & 3
+        assert z.sum() == xs.map(|x| x & 3).fold(u8(0), |s, x| s + x)
+        assert v.reduce_min() == xs.min().unwrap() && v.reduce_max() == xs.max().unwrap()
+        assert lt.count() == (0..5).filter(|i| xs[i] < ys[i]).count() && lt.any() == (lt.count() > 0) && lt.all() == (lt.count() == 5)
+        assert (!lt).count() == 5 - lt.count() && (lt | eq).count() == le.count() && (lt & eq).count() == 0
+        mut out: List<u8> = (0..7).map(|_| u8(9)).collect()
+        v.store(mut out, 1)
+        assert out[0] == 9 && out[6] == 9 && out[1..6] == xs[..]
+    }
+}
+fn i16x8_all(mut r: Rng) {
+    for round in 0..12 {
+        let xs: List<i16> = (0..8).map(|_| i16.wrapping(r.next() >> (round * 5 % 60))).collect()
+        let ys: List<i16> = (0..8).map(|_| i16.wrapping(r.next() >> (round * 5 % 60))).collect()
+        let (v, w) = (simd<i16, 8>.load(xs, 0), simd<i16, 8>.load(ys, 0))
+        let (a, b, c, d) = (v +% w, v -% w, v *% w, v +| w)
+        let (e, f, g, h) = (v & w, v | w, v ^ w, v -| w)
+        let (lt, le, eq, ne) = (v < w, v <= w, v == w, v != w)
+        let k = lt.select(v, w)
+        let (up, down) = (v << 3, v >> 2)
+        let m = v >> 4 & 1
+        for i in 0..8 {
+            let (x, y) = (xs[i], ys[i])
+            assert v[i] == x && a[i] == x +% y && b[i] == x -% y && c[i] == x *% y && d[i] == x +| y
+            assert e[i] == x & y && f[i] == x | y && g[i] == x ^ y && h[i] == x -| y
+            assert lt[i] == (x < y) && le[i] == (x <= y) && eq[i] == (x == y) && ne[i] == (x != y)
+            assert k[i] == x.min(y) && up[i] == x << 3 && down[i] == x >> 2 && m[i] == (x >> 4 & 1)
+        }
+        let p = v >> 9
+        let q = w >> 9
+        let (s, t, u) = (p + q, p * q, (p | 1) - (p & 1))
+        for i in 0..8 { let (x, y) = (xs[i] >> 9, ys[i] >> 9); assert s[i] == x + y && t[i] == x * y && u[i] == (x | 1) - (x & 1) }
+        let z = v & 3
+        assert z.sum() == xs.map(|x| x & 3).fold(i16(0), |s, x| s + x)
+        assert v.reduce_min() == xs.min().unwrap() && v.reduce_max() == xs.max().unwrap()
+        assert lt.count() == (0..8).filter(|i| xs[i] < ys[i]).count() && lt.any() == (lt.count() > 0) && lt.all() == (lt.count() == 8)
+        assert (!lt).count() == 8 - lt.count() && (lt | eq).count() == le.count() && (lt & eq).count() == 0
+        mut out: List<i16> = (0..10).map(|_| i16(9)).collect()
+        v.store(mut out, 1)
+        assert out[0] == 9 && out[9] == 9 && out[1..9] == xs[..]
+    }
+}
+fn i16x16_all(mut r: Rng) {
+    for round in 0..12 {
+        let xs: List<i16> = (0..16).map(|_| i16.wrapping(r.next() >> (round * 5 % 60))).collect()
+        let ys: List<i16> = (0..16).map(|_| i16.wrapping(r.next() >> (round * 5 % 60))).collect()
+        let (v, w) = (simd<i16, 16>.load(xs, 0), simd<i16, 16>.load(ys, 0))
+        let (a, b, c, d) = (v +% w, v -% w, v *% w, v +| w)
+        let (e, f, g, h) = (v & w, v | w, v ^ w, v -| w)
+        let (lt, le, eq, ne) = (v < w, v <= w, v == w, v != w)
+        let k = lt.select(v, w)
+        let (up, down) = (v << 3, v >> 2)
+        let m = v >> 4 & 1
+        for i in 0..16 {
+            let (x, y) = (xs[i], ys[i])
+            assert v[i] == x && a[i] == x +% y && b[i] == x -% y && c[i] == x *% y && d[i] == x +| y
+            assert e[i] == x & y && f[i] == x | y && g[i] == x ^ y && h[i] == x -| y
+            assert lt[i] == (x < y) && le[i] == (x <= y) && eq[i] == (x == y) && ne[i] == (x != y)
+            assert k[i] == x.min(y) && up[i] == x << 3 && down[i] == x >> 2 && m[i] == (x >> 4 & 1)
+        }
+        let p = v >> 9
+        let q = w >> 9
+        let (s, t, u) = (p + q, p * q, (p | 1) - (p & 1))
+        for i in 0..16 { let (x, y) = (xs[i] >> 9, ys[i] >> 9); assert s[i] == x + y && t[i] == x * y && u[i] == (x | 1) - (x & 1) }
+        let z = v & 3
+        assert z.sum() == xs.map(|x| x & 3).fold(i16(0), |s, x| s + x)
+        assert v.reduce_min() == xs.min().unwrap() && v.reduce_max() == xs.max().unwrap()
+        assert lt.count() == (0..16).filter(|i| xs[i] < ys[i]).count() && lt.any() == (lt.count() > 0) && lt.all() == (lt.count() == 16)
+        assert (!lt).count() == 16 - lt.count() && (lt | eq).count() == le.count() && (lt & eq).count() == 0
+        mut out: List<i16> = (0..18).map(|_| i16(9)).collect()
+        v.store(mut out, 1)
+        assert out[0] == 9 && out[17] == 9 && out[1..17] == xs[..]
+    }
+}
+fn i16x3_all(mut r: Rng) {
+    for round in 0..12 {
+        let xs: List<i16> = (0..3).map(|_| i16.wrapping(r.next() >> (round * 5 % 60))).collect()
+        let ys: List<i16> = (0..3).map(|_| i16.wrapping(r.next() >> (round * 5 % 60))).collect()
+        let (v, w) = (simd<i16, 3>.load(xs, 0), simd<i16, 3>.load(ys, 0))
+        let (a, b, c, d) = (v +% w, v -% w, v *% w, v +| w)
+        let (e, f, g, h) = (v & w, v | w, v ^ w, v -| w)
+        let (lt, le, eq, ne) = (v < w, v <= w, v == w, v != w)
+        let k = lt.select(v, w)
+        let (up, down) = (v << 3, v >> 2)
+        let m = v >> 4 & 1
+        for i in 0..3 {
+            let (x, y) = (xs[i], ys[i])
+            assert v[i] == x && a[i] == x +% y && b[i] == x -% y && c[i] == x *% y && d[i] == x +| y
+            assert e[i] == x & y && f[i] == x | y && g[i] == x ^ y && h[i] == x -| y
+            assert lt[i] == (x < y) && le[i] == (x <= y) && eq[i] == (x == y) && ne[i] == (x != y)
+            assert k[i] == x.min(y) && up[i] == x << 3 && down[i] == x >> 2 && m[i] == (x >> 4 & 1)
+        }
+        let p = v >> 9
+        let q = w >> 9
+        let (s, t, u) = (p + q, p * q, (p | 1) - (p & 1))
+        for i in 0..3 { let (x, y) = (xs[i] >> 9, ys[i] >> 9); assert s[i] == x + y && t[i] == x * y && u[i] == (x | 1) - (x & 1) }
+        let z = v & 3
+        assert z.sum() == xs.map(|x| x & 3).fold(i16(0), |s, x| s + x)
+        assert v.reduce_min() == xs.min().unwrap() && v.reduce_max() == xs.max().unwrap()
+        assert lt.count() == (0..3).filter(|i| xs[i] < ys[i]).count() && lt.any() == (lt.count() > 0) && lt.all() == (lt.count() == 3)
+        assert (!lt).count() == 3 - lt.count() && (lt | eq).count() == le.count() && (lt & eq).count() == 0
+        mut out: List<i16> = (0..5).map(|_| i16(9)).collect()
+        v.store(mut out, 1)
+        assert out[0] == 9 && out[4] == 9 && out[1..4] == xs[..]
+    }
+}
+fn u16x8_all(mut r: Rng) {
+    for round in 0..12 {
+        let xs: List<u16> = (0..8).map(|_| u16.wrapping(r.next() >> (round * 5 % 60))).collect()
+        let ys: List<u16> = (0..8).map(|_| u16.wrapping(r.next() >> (round * 5 % 60))).collect()
+        let (v, w) = (simd<u16, 8>.load(xs, 0), simd<u16, 8>.load(ys, 0))
+        let (a, b, c, d) = (v +% w, v -% w, v *% w, v +| w)
+        let (e, f, g, h) = (v & w, v | w, v ^ w, v -| w)
+        let (lt, le, eq, ne) = (v < w, v <= w, v == w, v != w)
+        let k = lt.select(v, w)
+        let (up, down) = (v << 3, v >> 2)
+        let m = v >> 4 & 1
+        for i in 0..8 {
+            let (x, y) = (xs[i], ys[i])
+            assert v[i] == x && a[i] == x +% y && b[i] == x -% y && c[i] == x *% y && d[i] == x +| y
+            assert e[i] == x & y && f[i] == x | y && g[i] == x ^ y && h[i] == x -| y
+            assert lt[i] == (x < y) && le[i] == (x <= y) && eq[i] == (x == y) && ne[i] == (x != y)
+            assert k[i] == x.min(y) && up[i] == x << 3 && down[i] == x >> 2 && m[i] == (x >> 4 & 1)
+        }
+        let p = v >> 9
+        let q = w >> 9
+        let (s, t, u) = (p + q, p * q, (p | 1) - (p & 1))
+        for i in 0..8 { let (x, y) = (xs[i] >> 9, ys[i] >> 9); assert s[i] == x + y && t[i] == x * y && u[i] == (x | 1) - (x & 1) }
+        let z = v & 3
+        assert z.sum() == xs.map(|x| x & 3).fold(u16(0), |s, x| s + x)
+        assert v.reduce_min() == xs.min().unwrap() && v.reduce_max() == xs.max().unwrap()
+        assert lt.count() == (0..8).filter(|i| xs[i] < ys[i]).count() && lt.any() == (lt.count() > 0) && lt.all() == (lt.count() == 8)
+        assert (!lt).count() == 8 - lt.count() && (lt | eq).count() == le.count() && (lt & eq).count() == 0
+        mut out: List<u16> = (0..10).map(|_| u16(9)).collect()
+        v.store(mut out, 1)
+        assert out[0] == 9 && out[9] == 9 && out[1..9] == xs[..]
+    }
+}
+fn u16x16_all(mut r: Rng) {
+    for round in 0..12 {
+        let xs: List<u16> = (0..16).map(|_| u16.wrapping(r.next() >> (round * 5 % 60))).collect()
+        let ys: List<u16> = (0..16).map(|_| u16.wrapping(r.next() >> (round * 5 % 60))).collect()
+        let (v, w) = (simd<u16, 16>.load(xs, 0), simd<u16, 16>.load(ys, 0))
+        let (a, b, c, d) = (v +% w, v -% w, v *% w, v +| w)
+        let (e, f, g, h) = (v & w, v | w, v ^ w, v -| w)
+        let (lt, le, eq, ne) = (v < w, v <= w, v == w, v != w)
+        let k = lt.select(v, w)
+        let (up, down) = (v << 3, v >> 2)
+        let m = v >> 4 & 1
+        for i in 0..16 {
+            let (x, y) = (xs[i], ys[i])
+            assert v[i] == x && a[i] == x +% y && b[i] == x -% y && c[i] == x *% y && d[i] == x +| y
+            assert e[i] == x & y && f[i] == x | y && g[i] == x ^ y && h[i] == x -| y
+            assert lt[i] == (x < y) && le[i] == (x <= y) && eq[i] == (x == y) && ne[i] == (x != y)
+            assert k[i] == x.min(y) && up[i] == x << 3 && down[i] == x >> 2 && m[i] == (x >> 4 & 1)
+        }
+        let p = v >> 9
+        let q = w >> 9
+        let (s, t, u) = (p + q, p * q, (p | 1) - (p & 1))
+        for i in 0..16 { let (x, y) = (xs[i] >> 9, ys[i] >> 9); assert s[i] == x + y && t[i] == x * y && u[i] == (x | 1) - (x & 1) }
+        let z = v & 3
+        assert z.sum() == xs.map(|x| x & 3).fold(u16(0), |s, x| s + x)
+        assert v.reduce_min() == xs.min().unwrap() && v.reduce_max() == xs.max().unwrap()
+        assert lt.count() == (0..16).filter(|i| xs[i] < ys[i]).count() && lt.any() == (lt.count() > 0) && lt.all() == (lt.count() == 16)
+        assert (!lt).count() == 16 - lt.count() && (lt | eq).count() == le.count() && (lt & eq).count() == 0
+        mut out: List<u16> = (0..18).map(|_| u16(9)).collect()
+        v.store(mut out, 1)
+        assert out[0] == 9 && out[17] == 9 && out[1..17] == xs[..]
+    }
+}
+fn u16x3_all(mut r: Rng) {
+    for round in 0..12 {
+        let xs: List<u16> = (0..3).map(|_| u16.wrapping(r.next() >> (round * 5 % 60))).collect()
+        let ys: List<u16> = (0..3).map(|_| u16.wrapping(r.next() >> (round * 5 % 60))).collect()
+        let (v, w) = (simd<u16, 3>.load(xs, 0), simd<u16, 3>.load(ys, 0))
+        let (a, b, c, d) = (v +% w, v -% w, v *% w, v +| w)
+        let (e, f, g, h) = (v & w, v | w, v ^ w, v -| w)
+        let (lt, le, eq, ne) = (v < w, v <= w, v == w, v != w)
+        let k = lt.select(v, w)
+        let (up, down) = (v << 3, v >> 2)
+        let m = v >> 4 & 1
+        for i in 0..3 {
+            let (x, y) = (xs[i], ys[i])
+            assert v[i] == x && a[i] == x +% y && b[i] == x -% y && c[i] == x *% y && d[i] == x +| y
+            assert e[i] == x & y && f[i] == x | y && g[i] == x ^ y && h[i] == x -| y
+            assert lt[i] == (x < y) && le[i] == (x <= y) && eq[i] == (x == y) && ne[i] == (x != y)
+            assert k[i] == x.min(y) && up[i] == x << 3 && down[i] == x >> 2 && m[i] == (x >> 4 & 1)
+        }
+        let p = v >> 9
+        let q = w >> 9
+        let (s, t, u) = (p + q, p * q, (p | 1) - (p & 1))
+        for i in 0..3 { let (x, y) = (xs[i] >> 9, ys[i] >> 9); assert s[i] == x + y && t[i] == x * y && u[i] == (x | 1) - (x & 1) }
+        let z = v & 3
+        assert z.sum() == xs.map(|x| x & 3).fold(u16(0), |s, x| s + x)
+        assert v.reduce_min() == xs.min().unwrap() && v.reduce_max() == xs.max().unwrap()
+        assert lt.count() == (0..3).filter(|i| xs[i] < ys[i]).count() && lt.any() == (lt.count() > 0) && lt.all() == (lt.count() == 3)
+        assert (!lt).count() == 3 - lt.count() && (lt | eq).count() == le.count() && (lt & eq).count() == 0
+        mut out: List<u16> = (0..5).map(|_| u16(9)).collect()
+        v.store(mut out, 1)
+        assert out[0] == 9 && out[4] == 9 && out[1..4] == xs[..]
+    }
+}
+fn i32x4_all(mut r: Rng) {
+    for round in 0..12 {
+        let xs: List<i32> = (0..4).map(|_| i32.wrapping(r.next() >> (round * 5 % 60))).collect()
+        let ys: List<i32> = (0..4).map(|_| i32.wrapping(r.next() >> (round * 5 % 60))).collect()
+        let (v, w) = (simd<i32, 4>.load(xs, 0), simd<i32, 4>.load(ys, 0))
+        let (a, b, c, d) = (v +% w, v -% w, v *% w, v +| w)
+        let (e, f, g, h) = (v & w, v | w, v ^ w, v -| w)
+        let (lt, le, eq, ne) = (v < w, v <= w, v == w, v != w)
+        let k = lt.select(v, w)
+        let (up, down) = (v << 3, v >> 2)
+        let m = v >> 4 & 1
+        for i in 0..4 {
+            let (x, y) = (xs[i], ys[i])
+            assert v[i] == x && a[i] == x +% y && b[i] == x -% y && c[i] == x *% y && d[i] == x +| y
+            assert e[i] == x & y && f[i] == x | y && g[i] == x ^ y && h[i] == x -| y
+            assert lt[i] == (x < y) && le[i] == (x <= y) && eq[i] == (x == y) && ne[i] == (x != y)
+            assert k[i] == x.min(y) && up[i] == x << 3 && down[i] == x >> 2 && m[i] == (x >> 4 & 1)
+        }
+        let p = v >> 17
+        let q = w >> 17
+        let (s, t, u) = (p + q, p * q, (p | 1) - (p & 1))
+        for i in 0..4 { let (x, y) = (xs[i] >> 17, ys[i] >> 17); assert s[i] == x + y && t[i] == x * y && u[i] == (x | 1) - (x & 1) }
+        let z = v & 3
+        assert z.sum() == xs.map(|x| x & 3).fold(i32(0), |s, x| s + x)
+        assert v.reduce_min() == xs.min().unwrap() && v.reduce_max() == xs.max().unwrap()
+        assert lt.count() == (0..4).filter(|i| xs[i] < ys[i]).count() && lt.any() == (lt.count() > 0) && lt.all() == (lt.count() == 4)
+        assert (!lt).count() == 4 - lt.count() && (lt | eq).count() == le.count() && (lt & eq).count() == 0
+        mut out: List<i32> = (0..6).map(|_| i32(9)).collect()
+        v.store(mut out, 1)
+        assert out[0] == 9 && out[5] == 9 && out[1..5] == xs[..]
+    }
+}
+fn i32x8_all(mut r: Rng) {
+    for round in 0..12 {
+        let xs: List<i32> = (0..8).map(|_| i32.wrapping(r.next() >> (round * 5 % 60))).collect()
+        let ys: List<i32> = (0..8).map(|_| i32.wrapping(r.next() >> (round * 5 % 60))).collect()
+        let (v, w) = (simd<i32, 8>.load(xs, 0), simd<i32, 8>.load(ys, 0))
+        let (a, b, c, d) = (v +% w, v -% w, v *% w, v +| w)
+        let (e, f, g, h) = (v & w, v | w, v ^ w, v -| w)
+        let (lt, le, eq, ne) = (v < w, v <= w, v == w, v != w)
+        let k = lt.select(v, w)
+        let (up, down) = (v << 3, v >> 2)
+        let m = v >> 4 & 1
+        for i in 0..8 {
+            let (x, y) = (xs[i], ys[i])
+            assert v[i] == x && a[i] == x +% y && b[i] == x -% y && c[i] == x *% y && d[i] == x +| y
+            assert e[i] == x & y && f[i] == x | y && g[i] == x ^ y && h[i] == x -| y
+            assert lt[i] == (x < y) && le[i] == (x <= y) && eq[i] == (x == y) && ne[i] == (x != y)
+            assert k[i] == x.min(y) && up[i] == x << 3 && down[i] == x >> 2 && m[i] == (x >> 4 & 1)
+        }
+        let p = v >> 17
+        let q = w >> 17
+        let (s, t, u) = (p + q, p * q, (p | 1) - (p & 1))
+        for i in 0..8 { let (x, y) = (xs[i] >> 17, ys[i] >> 17); assert s[i] == x + y && t[i] == x * y && u[i] == (x | 1) - (x & 1) }
+        let z = v & 3
+        assert z.sum() == xs.map(|x| x & 3).fold(i32(0), |s, x| s + x)
+        assert v.reduce_min() == xs.min().unwrap() && v.reduce_max() == xs.max().unwrap()
+        assert lt.count() == (0..8).filter(|i| xs[i] < ys[i]).count() && lt.any() == (lt.count() > 0) && lt.all() == (lt.count() == 8)
+        assert (!lt).count() == 8 - lt.count() && (lt | eq).count() == le.count() && (lt & eq).count() == 0
+        mut out: List<i32> = (0..10).map(|_| i32(9)).collect()
+        v.store(mut out, 1)
+        assert out[0] == 9 && out[9] == 9 && out[1..9] == xs[..]
+    }
+}
+fn i32x2_all(mut r: Rng) {
+    for round in 0..12 {
+        let xs: List<i32> = (0..2).map(|_| i32.wrapping(r.next() >> (round * 5 % 60))).collect()
+        let ys: List<i32> = (0..2).map(|_| i32.wrapping(r.next() >> (round * 5 % 60))).collect()
+        let (v, w) = (simd<i32, 2>.load(xs, 0), simd<i32, 2>.load(ys, 0))
+        let (a, b, c, d) = (v +% w, v -% w, v *% w, v +| w)
+        let (e, f, g, h) = (v & w, v | w, v ^ w, v -| w)
+        let (lt, le, eq, ne) = (v < w, v <= w, v == w, v != w)
+        let k = lt.select(v, w)
+        let (up, down) = (v << 3, v >> 2)
+        let m = v >> 4 & 1
+        for i in 0..2 {
+            let (x, y) = (xs[i], ys[i])
+            assert v[i] == x && a[i] == x +% y && b[i] == x -% y && c[i] == x *% y && d[i] == x +| y
+            assert e[i] == x & y && f[i] == x | y && g[i] == x ^ y && h[i] == x -| y
+            assert lt[i] == (x < y) && le[i] == (x <= y) && eq[i] == (x == y) && ne[i] == (x != y)
+            assert k[i] == x.min(y) && up[i] == x << 3 && down[i] == x >> 2 && m[i] == (x >> 4 & 1)
+        }
+        let p = v >> 17
+        let q = w >> 17
+        let (s, t, u) = (p + q, p * q, (p | 1) - (p & 1))
+        for i in 0..2 { let (x, y) = (xs[i] >> 17, ys[i] >> 17); assert s[i] == x + y && t[i] == x * y && u[i] == (x | 1) - (x & 1) }
+        let z = v & 3
+        assert z.sum() == xs.map(|x| x & 3).fold(i32(0), |s, x| s + x)
+        assert v.reduce_min() == xs.min().unwrap() && v.reduce_max() == xs.max().unwrap()
+        assert lt.count() == (0..2).filter(|i| xs[i] < ys[i]).count() && lt.any() == (lt.count() > 0) && lt.all() == (lt.count() == 2)
+        assert (!lt).count() == 2 - lt.count() && (lt | eq).count() == le.count() && (lt & eq).count() == 0
+        mut out: List<i32> = (0..4).map(|_| i32(9)).collect()
+        v.store(mut out, 1)
+        assert out[0] == 9 && out[3] == 9 && out[1..3] == xs[..]
+    }
+}
+fn i32x3_all(mut r: Rng) {
+    for round in 0..12 {
+        let xs: List<i32> = (0..3).map(|_| i32.wrapping(r.next() >> (round * 5 % 60))).collect()
+        let ys: List<i32> = (0..3).map(|_| i32.wrapping(r.next() >> (round * 5 % 60))).collect()
+        let (v, w) = (simd<i32, 3>.load(xs, 0), simd<i32, 3>.load(ys, 0))
+        let (a, b, c, d) = (v +% w, v -% w, v *% w, v +| w)
+        let (e, f, g, h) = (v & w, v | w, v ^ w, v -| w)
+        let (lt, le, eq, ne) = (v < w, v <= w, v == w, v != w)
+        let k = lt.select(v, w)
+        let (up, down) = (v << 3, v >> 2)
+        let m = v >> 4 & 1
+        for i in 0..3 {
+            let (x, y) = (xs[i], ys[i])
+            assert v[i] == x && a[i] == x +% y && b[i] == x -% y && c[i] == x *% y && d[i] == x +| y
+            assert e[i] == x & y && f[i] == x | y && g[i] == x ^ y && h[i] == x -| y
+            assert lt[i] == (x < y) && le[i] == (x <= y) && eq[i] == (x == y) && ne[i] == (x != y)
+            assert k[i] == x.min(y) && up[i] == x << 3 && down[i] == x >> 2 && m[i] == (x >> 4 & 1)
+        }
+        let p = v >> 17
+        let q = w >> 17
+        let (s, t, u) = (p + q, p * q, (p | 1) - (p & 1))
+        for i in 0..3 { let (x, y) = (xs[i] >> 17, ys[i] >> 17); assert s[i] == x + y && t[i] == x * y && u[i] == (x | 1) - (x & 1) }
+        let z = v & 3
+        assert z.sum() == xs.map(|x| x & 3).fold(i32(0), |s, x| s + x)
+        assert v.reduce_min() == xs.min().unwrap() && v.reduce_max() == xs.max().unwrap()
+        assert lt.count() == (0..3).filter(|i| xs[i] < ys[i]).count() && lt.any() == (lt.count() > 0) && lt.all() == (lt.count() == 3)
+        assert (!lt).count() == 3 - lt.count() && (lt | eq).count() == le.count() && (lt & eq).count() == 0
+        mut out: List<i32> = (0..5).map(|_| i32(9)).collect()
+        v.store(mut out, 1)
+        assert out[0] == 9 && out[4] == 9 && out[1..4] == xs[..]
+    }
+}
+fn u32x4_all(mut r: Rng) {
+    for round in 0..12 {
+        let xs: List<u32> = (0..4).map(|_| u32.wrapping(r.next() >> (round * 5 % 60))).collect()
+        let ys: List<u32> = (0..4).map(|_| u32.wrapping(r.next() >> (round * 5 % 60))).collect()
+        let (v, w) = (simd<u32, 4>.load(xs, 0), simd<u32, 4>.load(ys, 0))
+        let (a, b, c, d) = (v +% w, v -% w, v *% w, v +| w)
+        let (e, f, g, h) = (v & w, v | w, v ^ w, v -| w)
+        let (lt, le, eq, ne) = (v < w, v <= w, v == w, v != w)
+        let k = lt.select(v, w)
+        let (up, down) = (v << 3, v >> 2)
+        let m = v >> 4 & 1
+        for i in 0..4 {
+            let (x, y) = (xs[i], ys[i])
+            assert v[i] == x && a[i] == x +% y && b[i] == x -% y && c[i] == x *% y && d[i] == x +| y
+            assert e[i] == x & y && f[i] == x | y && g[i] == x ^ y && h[i] == x -| y
+            assert lt[i] == (x < y) && le[i] == (x <= y) && eq[i] == (x == y) && ne[i] == (x != y)
+            assert k[i] == x.min(y) && up[i] == x << 3 && down[i] == x >> 2 && m[i] == (x >> 4 & 1)
+        }
+        let p = v >> 17
+        let q = w >> 17
+        let (s, t, u) = (p + q, p * q, (p | 1) - (p & 1))
+        for i in 0..4 { let (x, y) = (xs[i] >> 17, ys[i] >> 17); assert s[i] == x + y && t[i] == x * y && u[i] == (x | 1) - (x & 1) }
+        let z = v & 3
+        assert z.sum() == xs.map(|x| x & 3).fold(u32(0), |s, x| s + x)
+        assert v.reduce_min() == xs.min().unwrap() && v.reduce_max() == xs.max().unwrap()
+        assert lt.count() == (0..4).filter(|i| xs[i] < ys[i]).count() && lt.any() == (lt.count() > 0) && lt.all() == (lt.count() == 4)
+        assert (!lt).count() == 4 - lt.count() && (lt | eq).count() == le.count() && (lt & eq).count() == 0
+        mut out: List<u32> = (0..6).map(|_| u32(9)).collect()
+        v.store(mut out, 1)
+        assert out[0] == 9 && out[5] == 9 && out[1..5] == xs[..]
+    }
+}
+fn u32x8_all(mut r: Rng) {
+    for round in 0..12 {
+        let xs: List<u32> = (0..8).map(|_| u32.wrapping(r.next() >> (round * 5 % 60))).collect()
+        let ys: List<u32> = (0..8).map(|_| u32.wrapping(r.next() >> (round * 5 % 60))).collect()
+        let (v, w) = (simd<u32, 8>.load(xs, 0), simd<u32, 8>.load(ys, 0))
+        let (a, b, c, d) = (v +% w, v -% w, v *% w, v +| w)
+        let (e, f, g, h) = (v & w, v | w, v ^ w, v -| w)
+        let (lt, le, eq, ne) = (v < w, v <= w, v == w, v != w)
+        let k = lt.select(v, w)
+        let (up, down) = (v << 3, v >> 2)
+        let m = v >> 4 & 1
+        for i in 0..8 {
+            let (x, y) = (xs[i], ys[i])
+            assert v[i] == x && a[i] == x +% y && b[i] == x -% y && c[i] == x *% y && d[i] == x +| y
+            assert e[i] == x & y && f[i] == x | y && g[i] == x ^ y && h[i] == x -| y
+            assert lt[i] == (x < y) && le[i] == (x <= y) && eq[i] == (x == y) && ne[i] == (x != y)
+            assert k[i] == x.min(y) && up[i] == x << 3 && down[i] == x >> 2 && m[i] == (x >> 4 & 1)
+        }
+        let p = v >> 17
+        let q = w >> 17
+        let (s, t, u) = (p + q, p * q, (p | 1) - (p & 1))
+        for i in 0..8 { let (x, y) = (xs[i] >> 17, ys[i] >> 17); assert s[i] == x + y && t[i] == x * y && u[i] == (x | 1) - (x & 1) }
+        let z = v & 3
+        assert z.sum() == xs.map(|x| x & 3).fold(u32(0), |s, x| s + x)
+        assert v.reduce_min() == xs.min().unwrap() && v.reduce_max() == xs.max().unwrap()
+        assert lt.count() == (0..8).filter(|i| xs[i] < ys[i]).count() && lt.any() == (lt.count() > 0) && lt.all() == (lt.count() == 8)
+        assert (!lt).count() == 8 - lt.count() && (lt | eq).count() == le.count() && (lt & eq).count() == 0
+        mut out: List<u32> = (0..10).map(|_| u32(9)).collect()
+        v.store(mut out, 1)
+        assert out[0] == 9 && out[9] == 9 && out[1..9] == xs[..]
+    }
+}
+fn u32x2_all(mut r: Rng) {
+    for round in 0..12 {
+        let xs: List<u32> = (0..2).map(|_| u32.wrapping(r.next() >> (round * 5 % 60))).collect()
+        let ys: List<u32> = (0..2).map(|_| u32.wrapping(r.next() >> (round * 5 % 60))).collect()
+        let (v, w) = (simd<u32, 2>.load(xs, 0), simd<u32, 2>.load(ys, 0))
+        let (a, b, c, d) = (v +% w, v -% w, v *% w, v +| w)
+        let (e, f, g, h) = (v & w, v | w, v ^ w, v -| w)
+        let (lt, le, eq, ne) = (v < w, v <= w, v == w, v != w)
+        let k = lt.select(v, w)
+        let (up, down) = (v << 3, v >> 2)
+        let m = v >> 4 & 1
+        for i in 0..2 {
+            let (x, y) = (xs[i], ys[i])
+            assert v[i] == x && a[i] == x +% y && b[i] == x -% y && c[i] == x *% y && d[i] == x +| y
+            assert e[i] == x & y && f[i] == x | y && g[i] == x ^ y && h[i] == x -| y
+            assert lt[i] == (x < y) && le[i] == (x <= y) && eq[i] == (x == y) && ne[i] == (x != y)
+            assert k[i] == x.min(y) && up[i] == x << 3 && down[i] == x >> 2 && m[i] == (x >> 4 & 1)
+        }
+        let p = v >> 17
+        let q = w >> 17
+        let (s, t, u) = (p + q, p * q, (p | 1) - (p & 1))
+        for i in 0..2 { let (x, y) = (xs[i] >> 17, ys[i] >> 17); assert s[i] == x + y && t[i] == x * y && u[i] == (x | 1) - (x & 1) }
+        let z = v & 3
+        assert z.sum() == xs.map(|x| x & 3).fold(u32(0), |s, x| s + x)
+        assert v.reduce_min() == xs.min().unwrap() && v.reduce_max() == xs.max().unwrap()
+        assert lt.count() == (0..2).filter(|i| xs[i] < ys[i]).count() && lt.any() == (lt.count() > 0) && lt.all() == (lt.count() == 2)
+        assert (!lt).count() == 2 - lt.count() && (lt | eq).count() == le.count() && (lt & eq).count() == 0
+        mut out: List<u32> = (0..4).map(|_| u32(9)).collect()
+        v.store(mut out, 1)
+        assert out[0] == 9 && out[3] == 9 && out[1..3] == xs[..]
+    }
+}
+fn u32x3_all(mut r: Rng) {
+    for round in 0..12 {
+        let xs: List<u32> = (0..3).map(|_| u32.wrapping(r.next() >> (round * 5 % 60))).collect()
+        let ys: List<u32> = (0..3).map(|_| u32.wrapping(r.next() >> (round * 5 % 60))).collect()
+        let (v, w) = (simd<u32, 3>.load(xs, 0), simd<u32, 3>.load(ys, 0))
+        let (a, b, c, d) = (v +% w, v -% w, v *% w, v +| w)
+        let (e, f, g, h) = (v & w, v | w, v ^ w, v -| w)
+        let (lt, le, eq, ne) = (v < w, v <= w, v == w, v != w)
+        let k = lt.select(v, w)
+        let (up, down) = (v << 3, v >> 2)
+        let m = v >> 4 & 1
+        for i in 0..3 {
+            let (x, y) = (xs[i], ys[i])
+            assert v[i] == x && a[i] == x +% y && b[i] == x -% y && c[i] == x *% y && d[i] == x +| y
+            assert e[i] == x & y && f[i] == x | y && g[i] == x ^ y && h[i] == x -| y
+            assert lt[i] == (x < y) && le[i] == (x <= y) && eq[i] == (x == y) && ne[i] == (x != y)
+            assert k[i] == x.min(y) && up[i] == x << 3 && down[i] == x >> 2 && m[i] == (x >> 4 & 1)
+        }
+        let p = v >> 17
+        let q = w >> 17
+        let (s, t, u) = (p + q, p * q, (p | 1) - (p & 1))
+        for i in 0..3 { let (x, y) = (xs[i] >> 17, ys[i] >> 17); assert s[i] == x + y && t[i] == x * y && u[i] == (x | 1) - (x & 1) }
+        let z = v & 3
+        assert z.sum() == xs.map(|x| x & 3).fold(u32(0), |s, x| s + x)
+        assert v.reduce_min() == xs.min().unwrap() && v.reduce_max() == xs.max().unwrap()
+        assert lt.count() == (0..3).filter(|i| xs[i] < ys[i]).count() && lt.any() == (lt.count() > 0) && lt.all() == (lt.count() == 3)
+        assert (!lt).count() == 3 - lt.count() && (lt | eq).count() == le.count() && (lt & eq).count() == 0
+        mut out: List<u32> = (0..5).map(|_| u32(9)).collect()
+        v.store(mut out, 1)
+        assert out[0] == 9 && out[4] == 9 && out[1..4] == xs[..]
+    }
+}
+fn intx2_all(mut r: Rng) {
+    for round in 0..12 {
+        let xs: List<int> = (0..2).map(|_| int.wrapping(r.next() >> (round * 5 % 60))).collect()
+        let ys: List<int> = (0..2).map(|_| int.wrapping(r.next() >> (round * 5 % 60))).collect()
+        let (v, w) = (simd<int, 2>.load(xs, 0), simd<int, 2>.load(ys, 0))
+        let (a, b, c, d) = (v +% w, v -% w, v *% w, v +| w)
+        let (e, f, g, h) = (v & w, v | w, v ^ w, v -| w)
+        let (lt, le, eq, ne) = (v < w, v <= w, v == w, v != w)
+        let k = lt.select(v, w)
+        let (up, down) = (v << 3, v >> 2)
+        let m = v >> 4 & 1
+        for i in 0..2 {
+            let (x, y) = (xs[i], ys[i])
+            assert v[i] == x && a[i] == x +% y && b[i] == x -% y && c[i] == x *% y && d[i] == x +| y
+            assert e[i] == x & y && f[i] == x | y && g[i] == x ^ y && h[i] == x -| y
+            assert lt[i] == (x < y) && le[i] == (x <= y) && eq[i] == (x == y) && ne[i] == (x != y)
+            assert k[i] == x.min(y) && up[i] == x << 3 && down[i] == x >> 2 && m[i] == (x >> 4 & 1)
+        }
+        let p = v >> 33
+        let q = w >> 33
+        let (s, t, u) = (p + q, p * q, (p | 1) - (p & 1))
+        for i in 0..2 { let (x, y) = (xs[i] >> 33, ys[i] >> 33); assert s[i] == x + y && t[i] == x * y && u[i] == (x | 1) - (x & 1) }
+        let z = v & 3
+        assert z.sum() == xs.map(|x| x & 3).fold(int(0), |s, x| s + x)
+        assert v.reduce_min() == xs.min().unwrap() && v.reduce_max() == xs.max().unwrap()
+        assert lt.count() == (0..2).filter(|i| xs[i] < ys[i]).count() && lt.any() == (lt.count() > 0) && lt.all() == (lt.count() == 2)
+        assert (!lt).count() == 2 - lt.count() && (lt | eq).count() == le.count() && (lt & eq).count() == 0
+        mut out: List<int> = (0..4).map(|_| int(9)).collect()
+        v.store(mut out, 1)
+        assert out[0] == 9 && out[3] == 9 && out[1..3] == xs[..]
+    }
+}
+fn intx4_all(mut r: Rng) {
+    for round in 0..12 {
+        let xs: List<int> = (0..4).map(|_| int.wrapping(r.next() >> (round * 5 % 60))).collect()
+        let ys: List<int> = (0..4).map(|_| int.wrapping(r.next() >> (round * 5 % 60))).collect()
+        let (v, w) = (simd<int, 4>.load(xs, 0), simd<int, 4>.load(ys, 0))
+        let (a, b, c, d) = (v +% w, v -% w, v *% w, v +| w)
+        let (e, f, g, h) = (v & w, v | w, v ^ w, v -| w)
+        let (lt, le, eq, ne) = (v < w, v <= w, v == w, v != w)
+        let k = lt.select(v, w)
+        let (up, down) = (v << 3, v >> 2)
+        let m = v >> 4 & 1
+        for i in 0..4 {
+            let (x, y) = (xs[i], ys[i])
+            assert v[i] == x && a[i] == x +% y && b[i] == x -% y && c[i] == x *% y && d[i] == x +| y
+            assert e[i] == x & y && f[i] == x | y && g[i] == x ^ y && h[i] == x -| y
+            assert lt[i] == (x < y) && le[i] == (x <= y) && eq[i] == (x == y) && ne[i] == (x != y)
+            assert k[i] == x.min(y) && up[i] == x << 3 && down[i] == x >> 2 && m[i] == (x >> 4 & 1)
+        }
+        let p = v >> 33
+        let q = w >> 33
+        let (s, t, u) = (p + q, p * q, (p | 1) - (p & 1))
+        for i in 0..4 { let (x, y) = (xs[i] >> 33, ys[i] >> 33); assert s[i] == x + y && t[i] == x * y && u[i] == (x | 1) - (x & 1) }
+        let z = v & 3
+        assert z.sum() == xs.map(|x| x & 3).fold(int(0), |s, x| s + x)
+        assert v.reduce_min() == xs.min().unwrap() && v.reduce_max() == xs.max().unwrap()
+        assert lt.count() == (0..4).filter(|i| xs[i] < ys[i]).count() && lt.any() == (lt.count() > 0) && lt.all() == (lt.count() == 4)
+        assert (!lt).count() == 4 - lt.count() && (lt | eq).count() == le.count() && (lt & eq).count() == 0
+        mut out: List<int> = (0..6).map(|_| int(9)).collect()
+        v.store(mut out, 1)
+        assert out[0] == 9 && out[5] == 9 && out[1..5] == xs[..]
+    }
+}
+fn intx3_all(mut r: Rng) {
+    for round in 0..12 {
+        let xs: List<int> = (0..3).map(|_| int.wrapping(r.next() >> (round * 5 % 60))).collect()
+        let ys: List<int> = (0..3).map(|_| int.wrapping(r.next() >> (round * 5 % 60))).collect()
+        let (v, w) = (simd<int, 3>.load(xs, 0), simd<int, 3>.load(ys, 0))
+        let (a, b, c, d) = (v +% w, v -% w, v *% w, v +| w)
+        let (e, f, g, h) = (v & w, v | w, v ^ w, v -| w)
+        let (lt, le, eq, ne) = (v < w, v <= w, v == w, v != w)
+        let k = lt.select(v, w)
+        let (up, down) = (v << 3, v >> 2)
+        let m = v >> 4 & 1
+        for i in 0..3 {
+            let (x, y) = (xs[i], ys[i])
+            assert v[i] == x && a[i] == x +% y && b[i] == x -% y && c[i] == x *% y && d[i] == x +| y
+            assert e[i] == x & y && f[i] == x | y && g[i] == x ^ y && h[i] == x -| y
+            assert lt[i] == (x < y) && le[i] == (x <= y) && eq[i] == (x == y) && ne[i] == (x != y)
+            assert k[i] == x.min(y) && up[i] == x << 3 && down[i] == x >> 2 && m[i] == (x >> 4 & 1)
+        }
+        let p = v >> 33
+        let q = w >> 33
+        let (s, t, u) = (p + q, p * q, (p | 1) - (p & 1))
+        for i in 0..3 { let (x, y) = (xs[i] >> 33, ys[i] >> 33); assert s[i] == x + y && t[i] == x * y && u[i] == (x | 1) - (x & 1) }
+        let z = v & 3
+        assert z.sum() == xs.map(|x| x & 3).fold(int(0), |s, x| s + x)
+        assert v.reduce_min() == xs.min().unwrap() && v.reduce_max() == xs.max().unwrap()
+        assert lt.count() == (0..3).filter(|i| xs[i] < ys[i]).count() && lt.any() == (lt.count() > 0) && lt.all() == (lt.count() == 3)
+        assert (!lt).count() == 3 - lt.count() && (lt | eq).count() == le.count() && (lt & eq).count() == 0
+        mut out: List<int> = (0..5).map(|_| int(9)).collect()
+        v.store(mut out, 1)
+        assert out[0] == 9 && out[4] == 9 && out[1..4] == xs[..]
+    }
+}
+fn u64x2_all(mut r: Rng) {
+    for round in 0..12 {
+        let xs: List<u64> = (0..2).map(|_| u64.wrapping(r.next() >> (round * 5 % 60))).collect()
+        let ys: List<u64> = (0..2).map(|_| u64.wrapping(r.next() >> (round * 5 % 60))).collect()
+        let (v, w) = (simd<u64, 2>.load(xs, 0), simd<u64, 2>.load(ys, 0))
+        let (a, b, c, d) = (v +% w, v -% w, v *% w, v +| w)
+        let (e, f, g, h) = (v & w, v | w, v ^ w, v -| w)
+        let (lt, le, eq, ne) = (v < w, v <= w, v == w, v != w)
+        let k = lt.select(v, w)
+        let (up, down) = (v << 3, v >> 2)
+        let m = v >> 4 & 1
+        for i in 0..2 {
+            let (x, y) = (xs[i], ys[i])
+            assert v[i] == x && a[i] == x +% y && b[i] == x -% y && c[i] == x *% y && d[i] == x +| y
+            assert e[i] == x & y && f[i] == x | y && g[i] == x ^ y && h[i] == x -| y
+            assert lt[i] == (x < y) && le[i] == (x <= y) && eq[i] == (x == y) && ne[i] == (x != y)
+            assert k[i] == x.min(y) && up[i] == x << 3 && down[i] == x >> 2 && m[i] == (x >> 4 & 1)
+        }
+        let p = v >> 33
+        let q = w >> 33
+        let (s, t, u) = (p + q, p * q, (p | 1) - (p & 1))
+        for i in 0..2 { let (x, y) = (xs[i] >> 33, ys[i] >> 33); assert s[i] == x + y && t[i] == x * y && u[i] == (x | 1) - (x & 1) }
+        let z = v & 3
+        assert z.sum() == xs.map(|x| x & 3).fold(u64(0), |s, x| s + x)
+        assert v.reduce_min() == xs.min().unwrap() && v.reduce_max() == xs.max().unwrap()
+        assert lt.count() == (0..2).filter(|i| xs[i] < ys[i]).count() && lt.any() == (lt.count() > 0) && lt.all() == (lt.count() == 2)
+        assert (!lt).count() == 2 - lt.count() && (lt | eq).count() == le.count() && (lt & eq).count() == 0
+        mut out: List<u64> = (0..4).map(|_| u64(9)).collect()
+        v.store(mut out, 1)
+        assert out[0] == 9 && out[3] == 9 && out[1..3] == xs[..]
+    }
+}
+fn u64x4_all(mut r: Rng) {
+    for round in 0..12 {
+        let xs: List<u64> = (0..4).map(|_| u64.wrapping(r.next() >> (round * 5 % 60))).collect()
+        let ys: List<u64> = (0..4).map(|_| u64.wrapping(r.next() >> (round * 5 % 60))).collect()
+        let (v, w) = (simd<u64, 4>.load(xs, 0), simd<u64, 4>.load(ys, 0))
+        let (a, b, c, d) = (v +% w, v -% w, v *% w, v +| w)
+        let (e, f, g, h) = (v & w, v | w, v ^ w, v -| w)
+        let (lt, le, eq, ne) = (v < w, v <= w, v == w, v != w)
+        let k = lt.select(v, w)
+        let (up, down) = (v << 3, v >> 2)
+        let m = v >> 4 & 1
+        for i in 0..4 {
+            let (x, y) = (xs[i], ys[i])
+            assert v[i] == x && a[i] == x +% y && b[i] == x -% y && c[i] == x *% y && d[i] == x +| y
+            assert e[i] == x & y && f[i] == x | y && g[i] == x ^ y && h[i] == x -| y
+            assert lt[i] == (x < y) && le[i] == (x <= y) && eq[i] == (x == y) && ne[i] == (x != y)
+            assert k[i] == x.min(y) && up[i] == x << 3 && down[i] == x >> 2 && m[i] == (x >> 4 & 1)
+        }
+        let p = v >> 33
+        let q = w >> 33
+        let (s, t, u) = (p + q, p * q, (p | 1) - (p & 1))
+        for i in 0..4 { let (x, y) = (xs[i] >> 33, ys[i] >> 33); assert s[i] == x + y && t[i] == x * y && u[i] == (x | 1) - (x & 1) }
+        let z = v & 3
+        assert z.sum() == xs.map(|x| x & 3).fold(u64(0), |s, x| s + x)
+        assert v.reduce_min() == xs.min().unwrap() && v.reduce_max() == xs.max().unwrap()
+        assert lt.count() == (0..4).filter(|i| xs[i] < ys[i]).count() && lt.any() == (lt.count() > 0) && lt.all() == (lt.count() == 4)
+        assert (!lt).count() == 4 - lt.count() && (lt | eq).count() == le.count() && (lt & eq).count() == 0
+        mut out: List<u64> = (0..6).map(|_| u64(9)).collect()
+        v.store(mut out, 1)
+        assert out[0] == 9 && out[5] == 9 && out[1..5] == xs[..]
+    }
+}
+fn u64x3_all(mut r: Rng) {
+    for round in 0..12 {
+        let xs: List<u64> = (0..3).map(|_| u64.wrapping(r.next() >> (round * 5 % 60))).collect()
+        let ys: List<u64> = (0..3).map(|_| u64.wrapping(r.next() >> (round * 5 % 60))).collect()
+        let (v, w) = (simd<u64, 3>.load(xs, 0), simd<u64, 3>.load(ys, 0))
+        let (a, b, c, d) = (v +% w, v -% w, v *% w, v +| w)
+        let (e, f, g, h) = (v & w, v | w, v ^ w, v -| w)
+        let (lt, le, eq, ne) = (v < w, v <= w, v == w, v != w)
+        let k = lt.select(v, w)
+        let (up, down) = (v << 3, v >> 2)
+        let m = v >> 4 & 1
+        for i in 0..3 {
+            let (x, y) = (xs[i], ys[i])
+            assert v[i] == x && a[i] == x +% y && b[i] == x -% y && c[i] == x *% y && d[i] == x +| y
+            assert e[i] == x & y && f[i] == x | y && g[i] == x ^ y && h[i] == x -| y
+            assert lt[i] == (x < y) && le[i] == (x <= y) && eq[i] == (x == y) && ne[i] == (x != y)
+            assert k[i] == x.min(y) && up[i] == x << 3 && down[i] == x >> 2 && m[i] == (x >> 4 & 1)
+        }
+        let p = v >> 33
+        let q = w >> 33
+        let (s, t, u) = (p + q, p * q, (p | 1) - (p & 1))
+        for i in 0..3 { let (x, y) = (xs[i] >> 33, ys[i] >> 33); assert s[i] == x + y && t[i] == x * y && u[i] == (x | 1) - (x & 1) }
+        let z = v & 3
+        assert z.sum() == xs.map(|x| x & 3).fold(u64(0), |s, x| s + x)
+        assert v.reduce_min() == xs.min().unwrap() && v.reduce_max() == xs.max().unwrap()
+        assert lt.count() == (0..3).filter(|i| xs[i] < ys[i]).count() && lt.any() == (lt.count() > 0) && lt.all() == (lt.count() == 3)
+        assert (!lt).count() == 3 - lt.count() && (lt | eq).count() == le.count() && (lt & eq).count() == 0
+        mut out: List<u64> = (0..5).map(|_| u64(9)).collect()
+        v.store(mut out, 1)
+        assert out[0] == 9 && out[4] == 9 && out[1..4] == xs[..]
+    }
+}
+fn f32x4_all(mut r: Rng) {
+    for _ in 0..12 {
+        let xs: List<f32> = (0..4).map(|_| f32(int(r.next() >> 50)) / 64 - 100).collect()
+        let ys: List<f32> = (0..4).map(|_| f32(int(r.next() >> 50)) / 32 + 1).collect()
+        let (v, w) = (simd<f32, 4>.load(xs, 0), simd<f32, 4>.load(ys, 0))
+        let (a, b, c, d, e, lt) = (v + w, v - w, v * w, v / w, -v, v < w)
+        let (p, q, s) = (v * w + 1, 2 - v * w, v * w - w)
+        for i in 0..4 {
+            let (x, y) = (xs[i], ys[i])
+            assert a[i] == x + y && b[i] == x - y && c[i] == x * y && d[i] == x / y && e[i] == -x && lt[i] == (x < y)
+            assert p[i] == x * y + 1 && q[i] == 2 - x * y && s[i] == x * y - y
+        }
+        assert v.reduce_min() == xs.min().unwrap() && v.reduce_max() == xs.max().unwrap()
+    }
+}
+fn f32x8_all(mut r: Rng) {
+    for _ in 0..12 {
+        let xs: List<f32> = (0..8).map(|_| f32(int(r.next() >> 50)) / 64 - 100).collect()
+        let ys: List<f32> = (0..8).map(|_| f32(int(r.next() >> 50)) / 32 + 1).collect()
+        let (v, w) = (simd<f32, 8>.load(xs, 0), simd<f32, 8>.load(ys, 0))
+        let (a, b, c, d, e, lt) = (v + w, v - w, v * w, v / w, -v, v < w)
+        let (p, q, s) = (v * w + 1, 2 - v * w, v * w - w)
+        for i in 0..8 {
+            let (x, y) = (xs[i], ys[i])
+            assert a[i] == x + y && b[i] == x - y && c[i] == x * y && d[i] == x / y && e[i] == -x && lt[i] == (x < y)
+            assert p[i] == x * y + 1 && q[i] == 2 - x * y && s[i] == x * y - y
+        }
+        assert v.reduce_min() == xs.min().unwrap() && v.reduce_max() == xs.max().unwrap()
+    }
+}
+fn f32x2_all(mut r: Rng) {
+    for _ in 0..12 {
+        let xs: List<f32> = (0..2).map(|_| f32(int(r.next() >> 50)) / 64 - 100).collect()
+        let ys: List<f32> = (0..2).map(|_| f32(int(r.next() >> 50)) / 32 + 1).collect()
+        let (v, w) = (simd<f32, 2>.load(xs, 0), simd<f32, 2>.load(ys, 0))
+        let (a, b, c, d, e, lt) = (v + w, v - w, v * w, v / w, -v, v < w)
+        let (p, q, s) = (v * w + 1, 2 - v * w, v * w - w)
+        for i in 0..2 {
+            let (x, y) = (xs[i], ys[i])
+            assert a[i] == x + y && b[i] == x - y && c[i] == x * y && d[i] == x / y && e[i] == -x && lt[i] == (x < y)
+            assert p[i] == x * y + 1 && q[i] == 2 - x * y && s[i] == x * y - y
+        }
+        assert v.reduce_min() == xs.min().unwrap() && v.reduce_max() == xs.max().unwrap()
+    }
+}
+fn f32x3_all(mut r: Rng) {
+    for _ in 0..12 {
+        let xs: List<f32> = (0..3).map(|_| f32(int(r.next() >> 50)) / 64 - 100).collect()
+        let ys: List<f32> = (0..3).map(|_| f32(int(r.next() >> 50)) / 32 + 1).collect()
+        let (v, w) = (simd<f32, 3>.load(xs, 0), simd<f32, 3>.load(ys, 0))
+        let (a, b, c, d, e, lt) = (v + w, v - w, v * w, v / w, -v, v < w)
+        let (p, q, s) = (v * w + 1, 2 - v * w, v * w - w)
+        for i in 0..3 {
+            let (x, y) = (xs[i], ys[i])
+            assert a[i] == x + y && b[i] == x - y && c[i] == x * y && d[i] == x / y && e[i] == -x && lt[i] == (x < y)
+            assert p[i] == x * y + 1 && q[i] == 2 - x * y && s[i] == x * y - y
+        }
+        assert v.reduce_min() == xs.min().unwrap() && v.reduce_max() == xs.max().unwrap()
+    }
+}
+fn f64x2_all(mut r: Rng) {
+    for _ in 0..12 {
+        let xs: List<f64> = (0..2).map(|_| f64(int(r.next() >> 50)) / 64 - 100).collect()
+        let ys: List<f64> = (0..2).map(|_| f64(int(r.next() >> 50)) / 32 + 1).collect()
+        let (v, w) = (simd<f64, 2>.load(xs, 0), simd<f64, 2>.load(ys, 0))
+        let (a, b, c, d, e, lt) = (v + w, v - w, v * w, v / w, -v, v < w)
+        let (p, q, s) = (v * w + 1, 2 - v * w, v * w - w)
+        for i in 0..2 {
+            let (x, y) = (xs[i], ys[i])
+            assert a[i] == x + y && b[i] == x - y && c[i] == x * y && d[i] == x / y && e[i] == -x && lt[i] == (x < y)
+            assert p[i] == x * y + 1 && q[i] == 2 - x * y && s[i] == x * y - y
+        }
+        assert v.reduce_min() == xs.min().unwrap() && v.reduce_max() == xs.max().unwrap()
+    }
+}
+fn f64x4_all(mut r: Rng) {
+    for _ in 0..12 {
+        let xs: List<f64> = (0..4).map(|_| f64(int(r.next() >> 50)) / 64 - 100).collect()
+        let ys: List<f64> = (0..4).map(|_| f64(int(r.next() >> 50)) / 32 + 1).collect()
+        let (v, w) = (simd<f64, 4>.load(xs, 0), simd<f64, 4>.load(ys, 0))
+        let (a, b, c, d, e, lt) = (v + w, v - w, v * w, v / w, -v, v < w)
+        let (p, q, s) = (v * w + 1, 2 - v * w, v * w - w)
+        for i in 0..4 {
+            let (x, y) = (xs[i], ys[i])
+            assert a[i] == x + y && b[i] == x - y && c[i] == x * y && d[i] == x / y && e[i] == -x && lt[i] == (x < y)
+            assert p[i] == x * y + 1 && q[i] == 2 - x * y && s[i] == x * y - y
+        }
+        assert v.reduce_min() == xs.min().unwrap() && v.reduce_max() == xs.max().unwrap()
+    }
+}
+fn f64x3_all(mut r: Rng) {
+    for _ in 0..12 {
+        let xs: List<f64> = (0..3).map(|_| f64(int(r.next() >> 50)) / 64 - 100).collect()
+        let ys: List<f64> = (0..3).map(|_| f64(int(r.next() >> 50)) / 32 + 1).collect()
+        let (v, w) = (simd<f64, 3>.load(xs, 0), simd<f64, 3>.load(ys, 0))
+        let (a, b, c, d, e, lt) = (v + w, v - w, v * w, v / w, -v, v < w)
+        let (p, q, s) = (v * w + 1, 2 - v * w, v * w - w)
+        for i in 0..3 {
+            let (x, y) = (xs[i], ys[i])
+            assert a[i] == x + y && b[i] == x - y && c[i] == x * y && d[i] == x / y && e[i] == -x && lt[i] == (x < y)
+            assert p[i] == x * y + 1 && q[i] == 2 - x * y && s[i] == x * y - y
+        }
+        assert v.reduce_min() == xs.min().unwrap() && v.reduce_max() == xs.max().unwrap()
+    }
+}
+fn main() {
+    mut r = Rng(7)
+    i8x16_all(mut r)
+    i8x32_all(mut r)
+    i8x5_all(mut r)
+    u8x16_all(mut r)
+    u8x32_all(mut r)
+    u8x5_all(mut r)
+    i16x8_all(mut r)
+    i16x16_all(mut r)
+    i16x3_all(mut r)
+    u16x8_all(mut r)
+    u16x16_all(mut r)
+    u16x3_all(mut r)
+    i32x4_all(mut r)
+    i32x8_all(mut r)
+    i32x2_all(mut r)
+    i32x3_all(mut r)
+    u32x4_all(mut r)
+    u32x8_all(mut r)
+    u32x2_all(mut r)
+    u32x3_all(mut r)
+    intx2_all(mut r)
+    intx4_all(mut r)
+    intx3_all(mut r)
+    u64x2_all(mut r)
+    u64x4_all(mut r)
+    u64x3_all(mut r)
+    f32x4_all(mut r)
+    f32x8_all(mut r)
+    f32x2_all(mut r)
+    f32x3_all(mut r)
+    f64x2_all(mut r)
+    f64x4_all(mut r)
+    f64x3_all(mut r)
+    print("lanes ok")
+}

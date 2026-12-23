@@ -1,0 +1,16 @@
+struct P { x: int, name: str }
+struct Own { n: int }
+impl Show for Own { fn show(self, mut w: String) { w += f"own {self.n}" } }
+fn take(t: Template) { print(f"{t.parts} {t.names} {t.values}") }
+fn later(t: fn() -> Template) { take(t()) }
+fn main() {
+    let port = 80
+    let who: str? = None
+    take(f"started on {port} by {who}: {Own(2)} {1.5:.1} {b"ab"} {true} {'c'}")
+    take("plain")
+    later(f"later {port}{port}")
+    later("text")
+    let t: Template = f"{port=} {port:04} {port=:4}"
+    take(t)
+    take(f"{None} {port + 1}")
+}

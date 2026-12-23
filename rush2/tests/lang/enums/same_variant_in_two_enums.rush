@@ -1,0 +1,17 @@
+//! spec: 1.3 a variant without its enum where the name is unique or the expected type is known
+//! expect:
+//! | 2
+//! | 20
+//! | 20
+//! | 31
+enum A { One, Two }
+enum B { Two, Three }
+fn a(x: A) -> int { match x { One => 1, Two => 2 } }
+fn b(x: B) -> int { match x { Two => 20, Three => 30 } }
+fn main() {
+    print(a(Two))
+    print(b(Two))
+    let x: B = Two
+    print(b(x))
+    print(a(One) + b(Three))
+}

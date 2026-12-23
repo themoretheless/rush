@@ -1,0 +1,72 @@
+//! Exact sums of floats: nothing is rounded until the end
+
+/// A sum as a whole number of 2^-1074. Each digit counts 32 bits; its upper half takes what goes over in 2000 additions
+struct ExactSum { digits: [int; 68] = [0; 68], free: int = 2000, other: f64 = 0.0 }
+impl ExactSum {
+    fn add(mut self, x: f64) {
+        let b = u64.from_bits(x)
+        let e = int(b >> 52) & 0x7ff
+        if e == 0x7ff { self.other += x; return }                      // infinity and NaN add up beside the digits
+        let m = int(b & 0xf_ffff_ffff_ffff) | (if e == 0 { 0 } else { 1 << 52 })
+        let m = if x < 0.0 { 0 -% m } else { m }
+        let at = (e -% 1).max(0)                                       // x is m * 2^(at - 1074)
+        let (i, up) = (at / 32, at % 32)
+        self.digits[i] = self.digits[i] +% ((m << up) & 0xffff_ffff)
+        self.digits[i + 1] = self.digits[i + 1] +% (m >> (32 - up))
+        self.free = self.free -% 1
+        if self.free == 0 { self.carry(); self.free = 2000 }
+    }
+    /// Brings all digits but the last one into 0..2^32
+    fn carry(mut self) {
+        for i in 0..67 {
+            let d = self.digits[i]
+            self.digits[i] = d & 0xffff_ffff
+            self.digits[i + 1] = self.digits[i + 1] +% (d >> 32)
+        }
+    }
+    /// The amount as bits * 2^power, and whether it is negative. The highest bit is 1; the lowest one is 1 when something was cut off, so
+    /// that rounding to fewer bits comes out as for the whole number
+    fn top(self) -> (u64, int, bool) {
+        mut s = self
+        s.carry()
+        let minus = s.digits[67] < 0
+        if minus { for i in 0..68 { s.digits[i] = 0 -% s.digits[i] }; s.carry() }
+        mut k = 67
+        while k > 0 && s.digits[k] == 0 { k -= 1 }
+        let (a, b, c) = (u64(s.digits[k]), if k > 0 { u64(s.digits[k - 1]) } else { 0 }, if k > 1 { u64(s.digits[k - 2]) } else { 0 })
+        if a == 0 { return (0, 0, false) }
+        let z = a.leading_zeros() - 32
+        mut rest = (c << z) & 0xffff_ffff
+        for i in 0..k - 2 { rest = rest | u64(s.digits[i]) }
+        let bits = (a << (32 + z)) | (b << z) | (c >> (32 - z)) | u64(rest != 0)
+        (bits, 32 * k - 1106 - z, minus)
+    }
+}
+
+/// Floats whose sum is rounded once
+trait Exact {
+    fn add_to(self, mut sum: ExactSum)
+    fn rounded(sum: ExactSum) -> Self
+}
+impl Exact for f64 {
+    fn add_to(self, mut sum: ExactSum) { sum.add(self) }
+    fn rounded(sum: ExactSum) -> f64 {
+        if sum.other != 0.0 { return sum.other }
+        let (bits, power, minus) = sum.top()
+        scale(f64(bits), power, minus)
+    }
+}
+impl Exact for f32 {
+    fn add_to(self, mut sum: ExactSum) { sum.add(f64(self)) }
+    fn rounded(sum: ExactSum) -> f32 {
+        if sum.other != 0.0 { return f32(sum.other) }
+        let (bits, power, minus) = sum.top()
+        f32(scale(f64(f32(bits)), power, minus))
+    }
+}
+/// x * 2^power in two steps, since one factor alone may be too small or too large
+fn scale(x: f64, power: int, minus: bool) -> f64 {
+    let half = power / 2
+    let y = x * f64.from_bits(u64(half + 1023) << 52) * f64.from_bits(u64(power - half + 1023) << 52)
+    if minus { -y } else { y }
+}

@@ -1,0 +1,139 @@
+; a part is read only behind the test of the tag. Its address is valid at any time (`nt`), but for other tags nobody has written it: a pass that reads it earlier has to say `any`
+; out: 373
+; out: 675900
+; out: 0
+; out: 52
+; out: 56
+; out: 0
+; expect: 1836
+func @sum(i64, i64) -> (i64) noinline {
+b0:
+  %0 = param.i64 0
+  %1 = param.i64 1
+  jmp b1
+b1:
+  %2 = phi.i64 [b0 0] [b4 %10]
+  %3 = phi.i64 [b0 0] [b4 %11]
+  %4 = icmp.ge.i64 %3, %1
+  br %4, b5, b2
+b2:
+  %5 = and.i64 %3, 7
+  %6 = load.i64 %0[%5*16+0] nt
+  %7 = icmp.eq.i64 %6, 1
+  br %7, b3, b4
+b3:
+  %8 = load.i64 %0[%5*16+8] nt
+  %9 = add.i64 %2, %8
+  jmp b4
+b4:
+  %10 = phi.i64 [b2 %2] [b3 %9]
+  %11 = add.i64 %3, 1
+  jmp b1
+b5:
+  ret %2
+}
+func @pick(i64, i64) -> (i64) noinline {
+b0:
+  %0 = param.i64 0
+  %1 = param.i64 1
+  %2 = and.i64 %1, 7
+  %3 = load.i64 %0[%2*16+0] nt
+  %4 = icmp.eq.i64 %3, 1
+  br %4, b1, b2
+b1:
+  %5 = load.i64 %0[%2*16+8] nt
+  %6 = mul.i64 %5, 2
+  jmp b2
+b2:
+  %7 = phi.i64 [b0 -1] [b1 %6]
+  ret %7
+}
+func @twice(i64, i64, i64) -> (i64) noinline {
+b0:
+  %0 = param.i64 0
+  %1 = param.i64 1
+  %2 = param.i64 2
+  %3 = and.i64 %1, 7
+  switch %2, b3 [1 b1] [2 b2]
+b1:
+  %4 = load.i64 %0[%3*16+8] nt
+  %5 = add.i64 %4, 1
+  jmp b4
+b2:
+  %6 = load.i64 %0[%3*16+8] nt
+  %7 = add.i64 %6, 2
+  jmp b4
+b3:
+  jmp b4
+b4:
+  %8 = phi.i64 [b1 %5] [b2 %7] [b3 0]
+  ret %8
+}
+func @later(i64, i64) -> (i64) noinline {
+b0:
+  %0 = param.i64 0
+  %1 = param.i64 1
+  jmp b1
+b1:
+  %2 = phi.i64 [b0 0] [b4 %10]
+  %3 = phi.i64 [b0 0] [b4 %11]
+  %4 = icmp.ge.i64 %3, %1
+  br %4, b5, b2
+b2:
+  %5 = load.i64 %0[0] nt
+  %6 = icmp.eq.i64 %5, 1
+  br %6, b3, b4
+b3:
+  %7 = load.i64 %0[8] nt
+  %8 = mul.i64 %7, %3
+  %9 = add.i64 %2, %8
+  jmp b4
+b4:
+  %10 = phi.i64 [b2 %2] [b3 %9]
+  %11 = add.i64 %3, 1
+  jmp b1
+b5:
+  ret %2
+}
+func @main() -> (i64) {
+b0:
+  %0 = slot.i64 128 align 8
+  store.i64 0, %0[0]
+  store.i64 1, %0[16]
+  store.i64 51, %0[24]
+  store.i64 0, %0[32]
+  store.i64 0, %0[48]
+  store.i64 1, %0[64]
+  store.i64 54, %0[72]
+  store.i64 0, %0[80]
+  store.i64 1, %0[96]
+  store.i64 56, %0[104]
+  store.i64 0, %0[112]
+  %1 = call.i64 @sum(%0, 19)
+  callx @rt_test_print(%1)
+  jmp b1
+b1:
+  %2 = phi.i64 [b0 0] [b2 %7]
+  %3 = phi.i64 [b0 0] [b2 %8]
+  %4 = icmp.ge.i64 %3, 10
+  br %4, b3, b2
+b2:
+  %5 = mul.i64 %2, 3
+  %6 = call.i64 @pick(%0, %3)
+  %7 = add.i64 %5, %6
+  %8 = add.i64 %3, 1
+  jmp b1
+b3:
+  callx @rt_test_print(%2)
+  %9 = call.i64 @twice(%0, 0, 7)
+  callx @rt_test_print(%9)
+  %10 = call.i64 @twice(%0, 1, 1)
+  callx @rt_test_print(%10)
+  %11 = call.i64 @twice(%0, 4, 2)
+  callx @rt_test_print(%11)
+  %12 = call.i64 @later(%0, 9)
+  callx @rt_test_print(%12)
+  %13 = add.i64 %0, 16
+  %14 = call.i64 @later(%13, 9)
+  ret %14
+}

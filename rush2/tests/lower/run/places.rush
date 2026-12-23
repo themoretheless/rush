@@ -1,0 +1,35 @@
+// A function that gives a place: what is written there changes the container it came from, and nobody who has a copy
+struct Item { n: int, tags: List<int> }
+struct Lot { items: List<Item>, spare: Item }
+impl IndexMut<int, Item> for Lot { fn index_mut(mut self, key: int) -> mut Item { return mut self.items[key] } }
+impl Index<int, Item> for Lot { fn index(self, key: int) -> Item { self.items[key] } }
+impl Lot {
+    fn find(mut self, n: int) -> mut Item {
+        for i in 0..self.items.len() { if self.items[i].n == n { return mut self.items[i] } }
+        return mut self.spare
+    }
+    @inline(never) fn far(mut self, n: int) -> mut Item {
+        for i in 0..self.items.len() { if self.items[i].n == n { return mut self.items[i] } }
+        return mut self.spare
+    }
+}
+fn lot() -> Lot { Lot([Item(1, [10]), Item(2, [20])], Item(0, [])) }
+fn show(p: Lot) -> str { f"{p[0].n} {p[0].tags} {p[1].n} {p[1].tags} {p.spare.n} {p.spare.tags}" }
+fn main() {
+    mut a = lot()
+    let b = a
+    a[0].n = 5
+    print(show(a)); print(show(b))
+    let c = a
+    a[1].tags.push(21)
+    print(show(a)); print(show(c))
+    for i in 0..4 { a.find(i).tags.push(100 + i) }
+    print(show(a)); print(show(c))
+    let d = a
+    for i in 0..4 { let p = mut a.far(i); p.tags.push(200 + i); p.n += 10 }
+    print(show(a)); print(show(d))
+    mut xs = [1, 2, 3, 4]
+    let ys = xs
+    for x in mut xs { x += 1 }
+    print(f"{xs} {ys}")
+}

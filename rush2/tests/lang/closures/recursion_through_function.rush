@@ -1,0 +1,10 @@
+//! spec: 2.4 closures given along through several functions
+//! expect:
+//! | 11
+fn fold(xs: [int], a: int, f: fn(int, int) -> int) -> int {
+    if xs.is_empty() { a } else { fold(xs[1..], f(a, xs[0]), f) }
+}
+fn main() {
+    let k = 2
+    print(fold([1, 2, 3], 0, |a, x| a * k + x))
+}

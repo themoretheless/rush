@@ -1,0 +1,180 @@
+//! Runs: `[T]` sees elements that lie side by side, `mut [T]` also changes them. A List, an array and a part of either is a run by itself.
+//! What every sequence can do (`map`, `sum`, `find`…) stands in seq.rush, sorting in sort.rush
+
+/// `==` compares lengths and elements, whatever holds the elements; the first difference decides the order: ```[1, 2] == [1, 2] && [1, 2] < [1, 3] && [1] < [1, 0]```
+impl<T: Eq> Eq for [T] { }
+impl<T: Eq> Eq for List<T> { }
+impl<T: Eq, n> Eq for [T; n] { }
+impl<T: Ord> Ord for [T] {
+    fn cmp(self, other: [T]) -> Ordering {
+        for (x, y) in self.zip(other) { let c = x.cmp(y); if c != Equal { return c } }
+        self.len().cmp(other.len())
+    }
+}
+impl<T: Ord> Ord for List<T> { fn cmp(self, other: List<T>) -> Ordering { let xs: [T] = self; xs.cmp(other) } }
+impl<T: Ord, n> Ord for [T; n] { fn cmp(self, other: [T; n]) -> Ordering { let xs: [T] = self; xs.cmp(other) } }
+
+impl<T> Seq<T> for [T] { fn len(self) -> int { self.len() } fn at(self, i: int) -> T { self[i] } }
+impl<T> Seq<T> for List<T> { fn len(self) -> int { self.len() } fn at(self, i: int) -> T { self[i] } }
+impl<T, n> Seq<T> for [T; n] { fn len(self) -> int { n } fn at(self, i: int) -> T { self[i] } }
+
+impl<T> [T] {
+    /// The number of elements: ```[1, 2].len() == 2```
+    @builtin("len") pub extern fn len(self) -> int
+    /// ```[1, 2][2..].is_empty()```
+    pub fn is_empty(self) -> bool { self.len() == 0 }
+    /// ```[3, 4].first() == Some(3) && [3, 4].last() == Some(4)```
+    pub fn first(self) -> T? { if self.len() > 0 { Some(self[0]) } else { None } }
+    pub fn last(self) -> T? { let n = self.len(); if n > 0 { Some(self[n - 1]) } else { None } }
+    /// Element i, if there is one: ```[3, 4].get(9) == None```
+    pub fn get(self, i: int) -> T? { if 0 <= i && i < self.len() { Some(self[i]) } else { None } }
+    /// Is one of them equal to v? ```[3, 4].contains(4)```
+    pub fn contains(self, v: T) -> bool { for x in self { if x == v { return true } } false }
+    /// ```[3, 4, 5].starts_with([3, 4]) && [3, 4, 5].ends_with([5])```
+    pub fn starts_with(self, o: [T]) -> bool { let n = o.len(); n <= self.len() && self[..n] == o }
+    pub fn ends_with(self, o: [T]) -> bool { let (m, n) = (self.len(), o.len()); n <= m && self[m - n..] == o }
+
+    /// The first position where f fails, in a run where f holds first and then no more: ```[1, 4, 9].partition_point(|x| x < 5) == 2```
+    pub fn partition_point(self, f: fn(T) -> bool) -> int ensures 0 <= result && result <= self.len() {
+        let (p, n) = (mem.ptr(self), self.len())
+        if n == 0 { return 0 }
+        // Always the same number of rounds, and only the place depends on the answers, without a branch: the machine could not guess it.
+        // Element `at` and `more` behind it are open. They stay inside the run, whatever f answers, so nothing is tested
+        if const 0 < size_of<T>() <= 8 && mem.plain<T>() {
+            // Plain data, two halvings in a round: the element for the second one is loaded for both answers of the first one, so nothing waits for it
+            mut (at, more) = (p, n -% 1)
+            while more >= 3 {
+                let left = more >> 1
+                let (half, rest) = (more -% left, more >> 2)
+                let quarter = left -% rest
+                let far = at.add(half)
+                let (x, low, high) = (at.load(half), at.load(quarter), far.load(quarter))
+                let up = f(x)
+                let y = if up { high } else { low }
+                if up { at = far }
+                let next = at.add(quarter)
+                if f(y) { at = next }
+                more = rest
+            }
+            while more > 0 {
+                let left = more >> 1
+                let next = at.add(more -% left)
+                if f(next.load(0)) { at = next }
+                more = left
+            }
+            return at.minus(p) +% int(f(at.load(0)))
+        }
+        mut (at, more) = (0, n -% 1)
+        while more > 0 {
+            let left = more >> 1
+            let half = more -% left
+            if f(p.load(at +% half)) { at = at +% half }
+            more = left
+        }
+        at +% int(f(p.load(at)))
+    }
+    /// In a sorted run the first position whose element is not below v: ```[1, 3, 3, 7].lower_bound(3) == 1```
+    @alias("bisect_left") pub fn lower_bound(self, v: T) -> int ensures 0 <= result && result <= self.len() { self.partition_point(|x| x < v) }
+    /// The first position whose element is above v: ```[1, 3, 3, 7].upper_bound(3) == 3```
+    @alias("bisect_right") pub fn upper_bound(self, v: T) -> int ensures 0 <= result && result <= self.len() { self.partition_point(|x| !(v < x)) }
+    /// The first position of v in a sorted run: ```[1, 3, 3, 7].binary_search(3) == Some(1)```
+    pub fn binary_search(self, v: T) -> int? {
+        let i = self.lower_bound(v)
+        if i < self.len() && self[i] == v { Some(i) } else { None }
+    }
+    /// Is no element below the one in front of it? ```[1, 2, 2].is_sorted() && ![2, 1].is_sorted()```
+    pub fn is_sorted(self) -> bool ensures result == forall i in 0..self.len(), j in i + 1..self.len(): self[i] <= self[j] {
+        for i in 1..self.len() { if !(self[i - 1] <= self[i]) { return false } }
+        true
+    }
+
+    /// The first i elements and the rest: ```[1, 2, 3].split_at(1) == ([1], [2, 3])```
+    pub fn split_at(self, i: int) -> ([T], [T]) { (self[..i], self[i..]) }
+    /// Runs of n elements side by side, the last one may be shorter: ```[1, 2, 3].chunks(2).collect() == [[1, 2], [3]]```
+    pub fn chunks(self, n: int) -> Chunks<T> requires n >= 1 { Chunks(self, n) }
+    /// All runs of n elements: ```[1, 2, 3].windows(2).collect() == [[1, 2], [2, 3]]```
+    @alias("sliding") pub fn windows(self, n: int) -> Windows<T> requires n >= 1 { Windows(self, n) }
+    /// Whole groups of n elements as arrays: ```for [x, y] in [1, 2, 3, 4].array_chunks<2>() { print(x + y) }```
+    @alias("chunks_exact", "as_chunks") pub fn array_chunks<n>(self) -> ArrayChunks<T, n> { ArrayChunks(self) }
+    /// Whole groups of n elements as lanes, what is left is `remainder(n)`: ```[1, 2, 3, 4, 5].simd_chunks<2>().map(|v| v.sum()).collect() == [3, 7]```
+    @alias("chunks_simd", "as_simd") pub fn simd_chunks<n>(self) -> LaneChunks<T, n> { LaneChunks(self) }
+    /// All elements of all these sequences in one list: ```[[1], [2, 3]].flatten() == [1, 2, 3]```
+    @alias("concat") pub fn flatten<U, J: Iter<U>>(self) -> List<U> where T: Walk<U, J> { self.iter().flatten().collect() }
+    /// What is left behind the last whole group: ```[1, 2, 3].remainder(2) == [3]```
+    @alias("chunks_remainder") pub fn remainder(self, n: int) -> [T] requires n >= 1 { let m = self.len(); self[m - m % n..] }
+}
+
+impl<T: Num> [T] {
+    /// The sum of the products of elements at the same position: ```[1.0, 2.0].dot([3.0, 4.0]) == 11.0```
+    pub fn dot<S: Num>(self, o: [T]) -> S where T: Total<S> requires self.len() == o.len() {
+        mut s = S(0)
+        for i in 0..self.len() { s += self[i].widen() * o[i].widen() }
+        s
+    }
+    /// The length of the vector, `x.dot(x).sqrt()`: ```[3.0, 4.0].norm() == 5.0```
+    @alias("norm2", "l2_norm") pub fn norm<S: Float>(self) -> S where T: Total<S> { let s: S = self.dot(self); s.sqrt() }
+}
+
+impl<T> mut [T] {
+    /// Exchanges two elements: ```mut xs = [1, 2, 3]; xs.swap(0, 2); xs == [3, 2, 1]```
+    pub fn swap(mut self, i: int, j: int) { (self[i], self[j]) = (self[j], self[i]) }
+    /// Turns the order round: ```mut xs = [1, 2, 3]; xs.reverse(); xs == [3, 2, 1]```
+    pub fn reverse(mut self) { let n = self.len(); for i in 0..n / 2 { (self[i], self[n - 1 - i]) = (self[n - 1 - i], self[i]) } }
+    /// Moves the first n elements to the end, the last n to the front: ```mut xs = [1, 2, 3]; xs.rotate_left(1); xs == [2, 3, 1]```
+    pub fn rotate_right(mut self, n: int) { let len = self.len(); if len > 0 { self.rotate_left(len - n.mod_floor(len)) } }
+    @alias("rotate") pub fn rotate_left(mut self, n: int) {
+        if self.len() == 0 { return }
+        let k = n.mod_floor(self.len())
+        self[..k].reverse()
+        self[k..].reverse()
+        self.reverse()
+    }
+    /// Every element becomes v: ```mut xs = [1, 2]; xs.fill(7); xs == [7, 7]```
+    pub fn fill(mut self, v: T) { for x in mut self { x = v } }
+    /// Copies as many elements from another run: ```mut xs = [0, 0]; xs.copy_from([1, 2]); xs == [1, 2]```
+    @alias("copy_from_slice", "clone_from_slice") pub fn copy_from(mut self, o: [T]) { self[..] = o }
+    /// `mut xs` in the head of a loop, also in front of a chain: ```mut xs = [1, 2, 3]; for x in mut xs.rev().take(2) { x = 0 }; xs == [1, 0, 0]```
+    pub fn iter_mut(mut self) -> RunPlaces<T> { RunPlaces(mem.ptr(self), self.len()) }
+    /// Two exclusive runs, the first i elements and the rest: ```mut xs = [1, 2, 3]; let (a, b) = xs.split_at(1); b[0] = a[0]; xs == [1, 1, 3]```
+    pub fn split_at(mut self, i: int) -> (mut [T], mut [T]) { (mut self[..i], mut self[i..]) }
+    /// Two different elements at once: ```mut xs = [1, 2]; let (a, b) = xs.pair_mut(0, 1); a += b; xs == [3, 2]```
+    @alias("get_two_mut", "get_pair_mut", "get_two", "get_disjoint_mut") pub fn pair_mut(mut self, i: int, j: int) -> (mut T, mut T) requires i != j { (mut self[i], mut self[j]) }
+}
+
+struct Chunks<T> { xs: [T], n: int }
+impl<T> Seq<[T]> for Chunks<T> {
+    fn len(self) -> int { self.xs.len().div_ceil(self.n) }
+    fn at(self, i: int) -> [T] { let a = i *% self.n; mem.part(self.xs, a, self.n.min(self.xs.len() -% a)) }
+}
+struct Windows<T> { xs: [T], n: int }
+impl<T> Seq<[T]> for Windows<T> {
+    fn len(self) -> int { (self.xs.len() - self.n + 1).max(0) }
+    fn at(self, i: int) -> [T] { self.xs[i..i + self.n] }
+}
+struct ArrayChunks<T, n> { xs: [T] }
+impl<T, n> Seq<[T; n]> for ArrayChunks<T, n> {
+    fn len(self) -> int { self.xs.len() / n }
+    fn at(self, i: int) -> [T; n] { mem.ptr(self.xs[i * n..i * n + n]).cast<[T; n]>().load(0) }
+}
+
+struct LaneChunks<T, n> { xs: [T] }
+impl<T, n> Seq<simd<T, n>> for LaneChunks<T, n> {
+    fn len(self) -> int { self.xs.len() / n }
+    fn at(self, i: int) -> simd<T, n> { mem.ptr(self.xs).add(i *% n).cast<simd<T, n>>().load(0) }
+}
+
+/// What `mut xs` is in the head of a loop: every element is a second name for its place. `mut xs.rev()`, `mut xs.enumerate()`, `mut xs.chunks(n)`… begin here
+struct RunPlaces<T> { ptr: Ptr<T>, len: int }
+impl<T> RunPlaces<T> {
+    pub fn chunks(self, n: int) -> ChunksMut<T> requires n >= 1 { ChunksMut(self.ptr, self.len, n) }
+    pub fn array_chunks<n>(self) -> RunPlaces<[T; n]> { RunPlaces(self.ptr.cast<[T; n]>(), self.len / n) }
+}
+impl<T> Seq<mut T> for RunPlaces<T> {
+    fn len(self) -> int { self.len }
+    fn at(self, i: int) -> mut T { mut p = self.ptr; return mut p.at(i) }
+}
+struct ChunksMut<T> { ptr: Ptr<T>, len: int, n: int }
+impl<T> Seq<mut [T]> for ChunksMut<T> {
+    fn len(self) -> int { self.len.div_ceil(self.n) }
+    fn at(self, i: int) -> mut [T] { let a = i *% self.n; mem.mrun(self.ptr.add(a), self.n.min(self.len -% a)) }
+}

@@ -1,0 +1,23 @@
+; Many rounds fail; the lowest one has to be reported. Rounds that do not fail write
+; kernel @t$gpu 40 7 3
+; buf out i32 840 seq 100 1
+; env 0 ptr out 0
+; env 8 i64 123
+; trap site 2 round 3 3 0 left 123 right 123
+func @t$gpu(i64, i64, i64, i64) -> () {
+b0:
+  %0 = param.i64 0
+  %1 = param.i64 1
+  %2 = param.i64 2
+  %3 = param.i64 3
+  %4 = load.i64 %3[+0] ro
+  %5 = load.i64 %3[+8] ro
+  %6 = mul.i64 %2, 7
+  %7 = add.i64 %6, %1
+  %8 = mul.i64 %7, 40
+  %9 = add.i64 %8, %0
+  chkidx %9, %5, site 2
+  %10 = trunc.i32 %9
+  store.i32 %10, %4[%9*4]
+  ret
+}

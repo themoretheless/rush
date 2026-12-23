@@ -1,0 +1,28 @@
+//! Module sdf of the library, written by tests/check/mklib.py from spec/api
+pub struct Sdf { hidden: int = 0 }
+@alias("cuboid") pub fn box(size: Vec3, round: f32 = 0) -> Sdf { panic("") }
+pub fn sphere(radius: f32) -> Sdf { panic("") }
+pub fn cylinder(radius: f32, height: f32, round: f32 = 0) -> Sdf { panic("") }
+pub fn cone(radius: f32, height: f32, top: f32 = 0) -> Sdf { panic("") }
+pub fn capsule(radius: f32, height: f32) -> Sdf { panic("") }
+pub fn torus(radius: f32, tube: f32) -> Sdf { panic("") }
+@alias("half", "plane") pub fn half_space(p: Plane) -> Sdf { panic("") }
+@alias("prism") pub fn extrude(outline: [Vec2], height: f32, holes: [[Vec2]] = []) -> Sdf { panic("") }
+pub fn revolve(outline: [Vec2]) -> Sdf { panic("") }
+@alias("field", "custom") pub fn from_fn(bounds: Aabb, f: dyn fn(Vec3) -> f32, slope: f32 = 1) -> Sdf { panic("") }
+impl Sdf {
+    @alias("moved", "translated", "shift") pub fn translate(self, v: Vec3) -> Sdf { panic("") }
+    @alias("turned", "rotated") pub fn rotate(self, q: Quat) -> Sdf { panic("") }
+    @alias("scaled") pub fn scale(self, k: f32) -> Sdf { panic("") }
+    @alias("joined", "add") pub fn union(self, o: Sdf, fillet: f32 = 0) -> Sdf { panic("") }
+    @alias("minus", "difference", "cut") pub fn subtract(self, o: Sdf, fillet: f32 = 0) -> Sdf { panic("") }
+    @alias("common", "intersection") pub fn intersect(self, o: Sdf, fillet: f32 = 0) -> Sdf { panic("") }
+    @alias("grown", "inflate", "dilate") pub fn offset(self, by: f32) -> Sdf { panic("") }
+    @alias("hollow") pub fn shell(self, wall: f32) -> Sdf { panic("") }
+    @alias("mirrored") pub fn mirror(self, normal: Vec3) -> Sdf { panic("") }
+    @alias("repeated", "array", "linear_array") pub fn repeat(self, step: Vec3, count: int) -> Sdf { panic("") }
+    pub fn bounds(self) -> Aabb { panic("") }
+    @alias("at", "eval", "sdf") pub fn distance(self, p: Vec3) -> f32 noalloc { panic("") }
+    @alias("gradient") pub fn normal(self, p: Vec3) -> Vec3 noalloc { panic("") }
+    @alias("mesh") pub fn to_mesh(self, cell: f32) -> Mesh ! Error { panic("") }
+}

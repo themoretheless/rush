@@ -1,0 +1,9 @@
+//! spec: 2.4 generic code is checked once at its definition against the bounds
+//! error: E0 at 6:30
+trait Area { fn area(self) -> int }
+struct Sq { a: int }
+impl Area for Sq { fn area(self) -> int { self.a * self.a } }
+fn twice<T>(x: T) -> int { x.area() * 2 }
+fn main() {
+    print(twice(Sq(2)))
+}

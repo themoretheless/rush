@@ -1,0 +1,115 @@
+fn plain(xs: [f64], ys: [f64], m: List<List<f64>>, a: Grid, b: Grid, w: int, acc: Acc) {
+    for x in xs { s += x }
+    mut s = 0.0
+    for x in xs { s += x }
+    for i in 0..n { s += xs[i] * ys[i] }
+    for i in 0..n { s -= xs[i] ; if ys[i] > 0.0 { s += ys[i] } }
+    for x in xs { s += x ; print(s) }
+    for x in xs { s += x ; if x > 3.0 { break } }
+    for x in xs { s += x ; for y in ys { if y > x { break } } }
+    outer: for x in xs { s += x ; for y in ys { if y > x { break outer } } }
+    outer: for x in xs { s += x ; for y in ys { if y > x { continue outer } } }
+    for x in xs { inner: for y in ys { s += y ; loop { continue inner } } }
+    for x in xs { s += f(x)? }
+    for x in xs { s += x ; let g = || { return 5 } }
+    mut best = 0.0
+    mut low = 0.0
+    for x in xs { best = best.max(x) ; low = min(low, x) }
+    for x in xs { best = best.max(x) ; low = min(x, best) }
+    for x in xs { if x > best { best = x } }
+    mut p = 1.0
+    mut bits = 0
+    for x in xs { p *= x ; bits ^= 5 ; bits |= 3 }
+    for x in xs { p *= x ; p += 1.0 }
+    for x in xs { mut t = 0.0 ; t += x ; s += t }
+    for x in xs { s += s * x }
+    for i in 0..n { s += m[i][2] }
+    for i in 0..n { s += m[2][i] }
+    for k in 0..n { s += a[i, k] * b[k, j] }
+    for k in 0..n { s += a[i, k] * b[j, k] }
+    for k in 0..n { s += a[i * w + k] * b[k * w + j] }
+    for k in 0..n { s += a[k * 4 + 1] * b[k * SIZE] }
+    for (y, x) in (0..h, 0..w) { s += a[y, x] }
+    for (y, x) in (0..h, 0..w) { s += a[x, y] }
+    for (i, x) in xs.enumerate() { s += x * b[i, 0] }
+    for i in (0..n).rev().step(2) { s += b[i, 0] }
+    for c in text.chars() { s += 1.5 }
+    for i in 0..n { for j in 0..n { s += a[i, j] } }
+    for i in 0..n { s += xs[idx[i]] }
+    for i in 0..n { s += xs[m[i][0]] }
+    for x in xs { acc.count += 1 ; acc.sum += x }
+    for x in xs { acc.count += 1 ; show(acc) }
+    for x in xs { acc.count += 1 ; acc.sum += f64(acc.count) }
+    for x in xs { acc.pos.x += x ; acc.pos.y += x ; acc.name = "a" }
+    for x in xs { acc.pos.x += x ; acc.pos = 3 }
+    for x in xs { ys.for_each(|y| s += x * y) }
+    for x in xs { hist[int(x)] += 1 }
+    for x in xs invariant s >= 0.0 { s += x }
+    for x in xs { while x > 1.0 { s += 1.0 } }
+    for x in xs { spawn work(s) ; s += x }
+    for x in xs { let r = attempt { return 5 } ; s += x }
+}
+fn forms(xs: [f64], ys: [f64], n: int, h: int, w: int) {
+    while i < n { s += xs[i] ; i += 1 }
+    mut s = 0.0
+    mut i = 0
+    mut best = 0.0
+    mut at = 0
+    mut low = 0.0
+    while i < n { s += xs[i] ; i += 1 }
+    while let Some(x) = it.next() { s += x ; if x > 3.0 { break } }
+    loop { s += 1.0 ; if s > 9.0 { break } }
+    loop { i += 1 ; s = s.max(4.0) ; if f() { return } }
+    strict for x in xs { s += x ; low = low.min(x) }
+    for x in mut xs { x += 1.0 }
+    for (i, x) in xs.enumerate() { if x > best { best = x ; at = i } }
+    for (i, x) in xs.enumerate() { if best <= x { at = i ; best = x } }
+    for i in 0..n { if xs[i] < low { (low, at) = (xs[i], i) } }
+    for x in xs { if low >= x { low = x } }
+    for (i, x) in xs.enumerate() { if x > best { best = x ; at = i } ; s += at }
+    for (i, x) in xs.enumerate() { if x > best { best = x ; at = i ; print(x) } }
+    for (i, x) in xs.enumerate() { if x > best { best = x + 1.0 ; at = i } }
+    for x in xs { if x > best { best = x } else { s += x } }
+    for x in xs { if x.abs() > best { best = x.abs() } }
+    for x in xs { if x.noisy() > best { best = x.noisy() } }
+    for x in xs { if x > best { best = x } ; if x < low { low = x } ; s += x }
+    for x in xs { if x > best { best = x } ; best += 1.0 }
+    for i in 0..n { for j in 0..w { if ys[i * w + j] > best { best = ys[i * w + j] ; at = i * w + j } } }
+    for i in 0..n { if xs[at] > best { at = i ; best = xs[at] } }
+    while i < n { if xs[i] > best { best = xs[i] ; at = i } ; i += 1 }
+}
+fn rows(p: Tensor<f64, [_, _]>, m: List<List<f64>>, label: [int], xs: [f64], n: int, w: int, col: int) {
+    mut s = 0.0
+    for i in 0..n { s += p[i, 0] * p[i, 0] }
+    for i in 0..n { s -= p[i, label[i]] }
+    for i in 0..n { s += p[i, col] }
+    for i in 0..n { s += xs[i * 3] + xs[3 * i + 1] }
+    for i in 0..n { s += xs[i * w + col] }
+    for j in 0..w { for i in 0..n { s += p[i, j] } }
+    for j in 0..w { for i in 0..n { s += m[i][j] } }
+    for j in 0..w { for i in 0..n { s += xs[i * w + j] } }
+    for j in 0..w { for i in 0..n { s += xs[i * 3 + j * 2] } }
+    for j in 0..w { for i in 0..n { s += xs[i + j] } }
+    for j in 0..w { for i in 0..n { s += xs[j * n + i] } }
+    for j in 0..w { for i in 0..n { s += xs[i * j] } }
+    for j in 0..w { let k = j ; for i in 0..n { s += p[i, k] } }
+    for i in 0..n { for d in 0..3 { s += p[i, d] } }
+    let t = m.map(|c| { mut r = 0.0 ; for i in 0..n { r += p[i, c] } ; r })
+    let u = m.map(|c| p.map(|q| sum[k](p[k, c] * q)))
+    for a in 0..n { for b in 0..n { s += sum[k](p[a, k] * p[b, k]) } }
+    let one = sum[k](p[col, k] * p[w, k])
+    let col0 = sum[k](p[k, 0])
+    let z[j] = sum[i](p[i, j])
+    let e[j] = sum[k, l](p[k, l] * p[l, j])
+    let g[j] = sum[k](sum[l](p[k, l]) * p[j, k])
+}
+fn tensors(a: Tensor<f32, [_, _]>, b: Tensor<f32, [_, _]>, x: Tensor<f32, [_]>) {
+    let c[i, j] = sum[k](a[i, k] * b[k, j])
+    let d[i, j] = sum[k](a[i, k] * b[j, k])
+    let y[i] = sum[j](a[i, j] * x[j])
+    let z[j] = sum[i](a[i, j])
+    let q[i] = mean[k](a[i, k])
+    let r[i] = sum[k](a[i, k] * scale[i])
+    let u[i] = sum[s in 0..3](x[i + s] * w[s])
+    let v[i, j] = sum[k](a[i, k] * b[j, k] * 2.0)
+}

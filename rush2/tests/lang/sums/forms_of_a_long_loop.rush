@@ -1,0 +1,21 @@
+//! spec: 6.1 every form of the same loop has the bits of the definition, around 16384 rounds
+//! expect:
+//! | 4621977444828529511 true true true
+//! | 4621977479188267879 true true true
+//! | 4621977513545909223 true true true
+//! | 4621978714744216804 true true true
+//! | 4621978714744216813
+fn main() {
+    let all = (0..16420).map(|i| 1.0 / f64(i + 1)).collect()
+    for n in [16383, 16384, 16385, 16420] {
+        let xs = all[..n]
+        mut a = 0.0
+        for x in xs { a += x }
+        mut b = 0.0
+        par for i in 0..n { b += xs[i] }
+        print(f"{u64.from_bits(a)} {u64.from_bits(b) == u64.from_bits(a)} {u64.from_bits(xs.sum()) == u64.from_bits(a)} {u64.from_bits(sum[k](xs[k])) == u64.from_bits(a)}")
+    }
+    mut s = 0.0
+    strict for x in all { s += x }
+    print(u64.from_bits(s))
+}

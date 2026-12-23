@@ -1,0 +1,18 @@
+//! spec: 3.3 a value that is made in a loop and stored outside lives on
+//! expect:
+//! | [[0], [0, 3, 6]] [0, 4, 8, 12]
+fn row(n: int) -> List<int> {
+    mut out: List<int> = []
+    for i in 0..n { out.push(i * n) }
+    out
+}
+fn main() {
+    mut keep: List<List<int>> = []
+    mut last = [0]
+    for n in 0..5 {
+        let r = row(n)
+        if n % 2 == 1 { keep.push(r) }
+        last = r
+    }
+    print(f"{keep} {last}")
+}

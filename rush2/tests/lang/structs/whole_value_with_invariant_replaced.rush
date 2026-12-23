@@ -1,0 +1,17 @@
+//! spec: 2.3 a variable that holds a structure with an invariant may take another value of it
+//! expect:
+//! | Span(low: 1, high: 3)
+//! | Span(low: 0, high: 3)
+struct Span {
+    low: int
+    high: int
+    invariant low <= high
+    fn widen(mut self) { self.low -= 1; self.high += 1 }
+}
+fn main() {
+    mut s = Span(1, 5)
+    s = Span(2, 2)
+    s.widen()
+    print(s)
+    print(Span(..s, low: 0))
+}

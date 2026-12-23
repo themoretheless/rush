@@ -1,0 +1,32 @@
+// Values that move into and out of tasks, failures at the join and at the end of a scope
+// Values that move into and out of tasks
+struct Job { name: String, parts: List<List<int>>, note: str? }
+fn make(k: int) -> Job { Job(f"job {k}", [[k, k + 1], [k * 2]], if k % 2 == 0 { Some(f"even {k}") } else { None }) }
+fn start(k: int) -> Task<Job> { spawn make(k) }
+fn sum(j: Job) -> int { mut s = 0; for p in j.parts { s += p.sum() }; s }
+fn fails(k: int) -> int { if k == 3 { panic(f"task {k}") }; k }
+fn risky(k: int) -> int ! Error { if k == 2 { return Err(Error(f"no {k}")) }; k * 10 }
+fn main() ! Error {
+    let j = start(4).join()
+    print(f"{j.name} {j.parts} {j.note}")
+    let base = make(7)
+    let t = spawn sum(base) + base.name.len()
+    print(t.join()); print(base.name)
+    for k in 0..4 {
+        let r = attempt { let a = spawn fails(k); a.join() }
+        match r { Ok(v) => print(v), Err(e) => print(e.kind == ErrorKind.Trap) }
+    }
+    for k in 1..3 { let u = spawn risky(k); match u.join() { Ok(v) => print(v), Err(e) => print(e.text) } }
+    let nested = spawn { let a = spawn make(1); let b = spawn make(2); f"{a.join().name}+{b.join().name}" }
+    print(nested.join())
+    let m = Mutex(List<str>())
+    scope { for i in 0..3 { spawn m.lock(|mut v| v.push(f"x{i}")) } }
+    print(m.lock(|v| v.len()))
+    let lost = attempt { scope { spawn { panic("nobody holds it") } }; 1 }
+    print(lost is Err(_))
+    mut ts = List<Task<str>>()
+    for i in 0..50 { let w = f"w{i}"; ts.push(spawn f"{w}.{w.len()}") }
+    mut all = 0
+    for t in ts { all += t.join().len() }
+    print(all)
+}

@@ -1,0 +1,18 @@
+// split_whitespace against the characters one by one, with every white space and its neighbours
+fn slow(s: str) -> List<String> {
+    mut (out, w) = (List<String>(), "")
+    for c in s.chars() { if c.is_whitespace() { if w != "" { out.push(w) }; w = "" } else { w += c } }
+    if w != "" { out.push(w) }
+    out
+}
+fn main() {
+    let parts = ["a", " ", "\t", "\n", "é", "\u{85}", "\u{a0}", "\u{1680}", "\u{2000}", "\u{200a}", "\u{200b}", "\u{2028}", "\u{202f}", "\u{205f}", "\u{3000}", "日", "😀", "\u{1}", "!", "\u{e000}", "  "]
+    mut x = 1
+    for n in 0..400 {
+        mut s = ""
+        for _ in 0..n % 23 { x = x *% 1103515245 +% 12345 & 0x7fff_ffff; s += parts[(x >> 8) % parts.len()] }
+        let fast = s.split_whitespace().map(|w| w.to_string()).collect()
+        assert fast == slow(s), s
+    }
+    print("ok")
+}

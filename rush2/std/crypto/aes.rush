@@ -1,0 +1,241 @@
+//! AES (FIPS 197) with GCM (SP 800-38D). Internal: `crypto` is the module to use. The table of AES is looked up in registers and the
+//! products of GCM are ordinary ones with gaps between the bits, so no address and no branch depends on the key or the data
+
+// The same with the instructions for them; the definitions below say what they compute. The context has 512 bytes
+@trusted("runtime/arm64/kernels_aes.S") @reads(key) @writes(context) extern fn rk_gcm_start(key: Ptr<u8>, bytes: int, context: Ptr<u8>) -> int uses none
+@trusted("runtime/arm64/kernels_aes.S") @reads(context) @reads(nonce) @reads(with) @reads(p) @writes(out) @writes(tag)
+extern fn rk_gcm_seal(context: Ptr<u8>, nonce: Ptr<u8>, with: Ptr<u8>, more: int, p: Ptr<u8>, n: int, out: Ptr<u8>, tag: Ptr<u8>) -> int uses none
+@trusted("runtime/arm64/kernels_aes.S") @reads(context) @reads(nonce) @reads(with) @reads(p) @reads(tag) @writes(out)
+extern fn rk_gcm_open(context: Ptr<u8>, nonce: Ptr<u8>, with: Ptr<u8>, more: int, p: Ptr<u8>, n: int, out: Ptr<u8>, tag: Ptr<u8>) -> int uses none
+
+/// Encrypts `out` in place, the tag goes behind it
+fn seal(key: [u8], nonce: [u8], mut out: List<u8>, with: [u8]) {
+    if const target.ARCH == "arm64" {
+        mut context: [u8x16; 32] = [u8x16.splat(0); 32]
+        let at = Ptr.of(mut context).cast<u8>()
+        rk_gcm_start(mem.ptr(key), key.len(), at)
+        mut tag: [u8; 16] = [0; 16]
+        rk_gcm_seal(at, mem.ptr(nonce), mem.ptr(with), with.len(), mem.ptr(out), out.len(), mem.ptr(out), mem.ptr(tag))
+        crypto.rt_wipe(at, 512)
+        out.extend(tag)
+    } else { plain_seal(key, nonce, mut out, with) }
+}
+
+/// Decrypts `out` in place; false when the tag is wrong, then `out` holds nothing of the text
+fn open(key: [u8], nonce: [u8], mut out: List<u8>, with: [u8], tag: [u8]) -> bool {
+    if const target.ARCH == "arm64" {
+        mut context: [u8x16; 32] = [u8x16.splat(0); 32]
+        let at = Ptr.of(mut context).cast<u8>()
+        rk_gcm_start(mem.ptr(key), key.len(), at)
+        let good = rk_gcm_open(at, mem.ptr(nonce), mem.ptr(with), with.len(), mem.ptr(out), out.len(), mem.ptr(out), mem.ptr(tag)) == 1
+        crypto.rt_wipe(at, 512)
+        good
+    } else { plain_open(key, nonce, mut out, with, tag) }
+}
+
+fn plain_seal(key: [u8], nonce: [u8], mut out: List<u8>, with: [u8]) {
+    mut a = Aes.new(key)
+    aes_xor(a, nonce, mut out)
+    out.extend(gcm_tag(a, nonce, out, with))
+    crypto.rt_wipe(Ptr.of(mut a).cast<u8>(), size_of<Aes>())
+}
+
+fn plain_open(key: [u8], nonce: [u8], mut out: List<u8>, with: [u8], tag: [u8]) -> bool {
+    mut a = Aes.new(key)
+    let good = crypto.constant_time_eq(gcm_tag(a, nonce, out, with), tag)
+    if good { aes_xor(a, nonce, mut out) }
+    crypto.rt_wipe(Ptr.of(mut a).cast<u8>(), size_of<Aes>())
+    good
+}
+
+const SBOX: [u8; 256] = substitutes()
+fn substitutes() -> [u8; 256] {
+    // The inverse in the field of 256 elements by the powers of 3, then a matrix
+    mut power: [int; 256] = [0; 256]
+    mut log: [int; 256] = [0; 256]
+    mut x = 1
+    for i in 0..255 {
+        power[i] = x
+        log[x] = i
+        x ^= x << 1 ^ (if x >= 128 { 0x11b } else { 0 })
+    }
+    mut t: [u8; 256] = [0x63; 256]
+    for i in 1..256 {
+        let y = u8(power[(255 - log[i]) % 255])
+        t[i] = y ^ y.rotate_left(1) ^ y.rotate_left(2) ^ y.rotate_left(3) ^ y.rotate_left(4) ^ 0x63
+    }
+    t
+}
+
+// Where each byte of four blocks comes from when the rows are shifted
+const SHIFTED: [u8; 64] = (0..64).map(|i| u8(i / 16 * 16 + (i % 16 + i % 4 * 4) % 16)).collect()
+
+// The next byte of its column, and the one after that
+const NEXT: [u8; 128] = (0..128).map(|i| { let k = i % 64; u8(k / 4 * 4 + (k + 1 + i / 64) % 4) }).collect()
+
+/// Every byte replaced by its entry in SBOX
+@inline fn substitute(v: u8x64) -> u8x64 noalloc {
+    mut r = u8x64.load(SBOX, 0).table_lookup(v)
+    r |= u8x64.load(SBOX, 64).table_lookup(v -% 64)
+    r |= u8x64.load(SBOX, 128).table_lookup(v -% 128)
+    r | u8x64.load(SBOX, 192).table_lookup(v -% 192)
+}
+
+/// The keys of the rounds, each four times, for four blocks at once
+struct Aes { rounds: int, keys: [u8x64; 15] }
+impl Aes {
+    /// 16, 24 or 32 bytes
+    fn new(key: [u8]) -> Aes noalloc {
+        let n = key.len() / 4
+        mut a = Aes(n + 6, [u8x64.splat(0); 15])
+        mut w: [u8; 240] = [0; 240]
+        w[0..key.len()] = key
+        mut c: u8 = 1
+        for i in n..4 * (a.rounds + 1) {
+            mut x: [u8; 4] = [0; 4]
+            x[..] = w[4 * i - 4..4 * i]
+            if i % n == 0 {
+                x = replaced([x[1], x[2], x[3], x[0]])
+                x[0] ^= c
+                c = c << 1 ^ (c >> 7) *% 0x1b
+            } else if n > 6 && i % n == 4 { x = replaced(x) }
+            for k in 0..4 { w[4 * i + k] = w[4 * (i - n) + k] ^ x[k] }
+        }
+        for r in 0..=a.rounds {
+            mut four: [u8; 64] = [0; 64]
+            for i in 0..64 { four[i] = w[16 * r + i % 16] }
+            a.keys[r] = u8x64.load(four, 0)
+        }
+        crypto.rt_wipe(mem.ptr(w), 240)
+        a
+    }
+    /// Encrypts four blocks
+    fn four(self, blocks: u8x64) -> u8x64 noalloc {
+        let order = u8x64.load(SHIFTED, 0)
+        mut v = blocks ^ self.keys[0]
+        for r in 1..self.rounds {
+            v = substitute(v.table_lookup(order))
+            // The columns: twice this byte and the next one, the next one, and the two behind it
+            let next = v.table_lookup(u8x64.load(NEXT, 0))
+            let t = v ^ next
+            v = (t << 1) ^ ((t >> 7) *% 0x1b) ^ next ^ t.table_lookup(u8x64.load(NEXT, 64)) ^ self.keys[r]
+        }
+        substitute(v.table_lookup(order)) ^ self.keys[self.rounds]
+    }
+}
+
+fn replaced(x: [u8; 4]) -> [u8; 4] noalloc {
+    mut b: [u8; 64] = [0; 64]
+    b[0..4] = x
+    let r = substitute(u8x64.load(b, 0))
+    [r[0], r[1], r[2], r[3]]
+}
+
+/// Four blocks of the stream from the number `from` on
+fn aes_stream(a: Aes, nonce: [u8], from: u32) -> [u8; 64] noalloc {
+    mut b: [u8; 64] = [0; 64]
+    for k in 0..4 {
+        b[16 * k..16 * k + 12] = nonce
+        b[16 * k + 12..16 * k + 16] = (from +% u32(k)).to_be_bytes()
+    }
+    a.four(u8x64.load(b, 0)).store(mut b, 0)
+    b
+}
+
+fn aes_xor(a: Aes, nonce: [u8], mut data: [u8]) noalloc {
+    mut number: u32 = 2
+    for from in (0..data.len()).step_by(64) {
+        let pad = aes_stream(a, nonce, number)
+        for i in 0..(data.len() - from).min(64) { data[from + i] ^= pad[i] }
+        number = number +% 4
+    }
+}
+
+/// The lower 64 bits of a product without carries: with three zeros between the bits the sums of columns do not reach the next bit that counts
+@inline fn no_carry(x: u64, y: u64) -> u64 noalloc {
+    const_time_product(x & 0x1111_1111_1111_1111, x & 0x2222_2222_2222_2222, x & 0x4444_4444_4444_4444, x & 0x8888_8888_8888_8888,
+        y & 0x1111_1111_1111_1111, y & 0x2222_2222_2222_2222, y & 0x4444_4444_4444_4444, y & 0x8888_8888_8888_8888)
+}
+@inline fn const_time_product(a: u64, b: u64, c: u64, d: u64, p: u64, q: u64, r: u64, s: u64) -> u64 noalloc {
+    ((a *% p) ^ (b *% s) ^ (c *% r) ^ (d *% q)) & 0x1111_1111_1111_1111 |
+        ((a *% q) ^ (b *% p) ^ (c *% s) ^ (d *% r)) & 0x2222_2222_2222_2222 |
+        ((a *% r) ^ (b *% q) ^ (c *% p) ^ (d *% s)) & 0x4444_4444_4444_4444 |
+        ((a *% s) ^ (b *% r) ^ (c *% q) ^ (d *% p)) & 0x8888_8888_8888_8888
+}
+
+/// The sum of GCM: the blocks are the digits of a number for h in the field of 2^128 elements
+struct Ghash { low: u64 = 0, high: u64 = 0, h0: u64, h1: u64 }
+impl Ghash {
+    fn update(mut self, data: [u8]) noalloc {
+        let (h0, h1) = (self.h0, self.h1)
+        let (m0, m1) = (h0.reverse_bits(), h1.reverse_bits())
+        mut (y0, y1) = (self.low, self.high)
+        for part in data.chunks(16) {
+            mut block: [u8; 16] = [0; 16]
+            block[0..part.len()] = part
+            y1 ^= u64.from_be_bytes(block[0..8])
+            y0 ^= u64.from_be_bytes(block[8..16])
+            // Three products for the lower halves, three of the mirrored numbers for the upper ones
+            let (r0, r1) = (y0.reverse_bits(), y1.reverse_bits())
+            let a = no_carry(y0, h0)
+            let b = no_carry(y1, h1)
+            let c = no_carry(y0 ^ y1, h0 ^ h1) ^ a ^ b
+            let d = no_carry(r0, m0)
+            let e = no_carry(r1, m1)
+            let f = no_carry(r0 ^ r1, m0 ^ m1) ^ d ^ e
+            // 255 bits, one step to the left, then the lower half folded onto the upper one: x^128 = x^7 + x^2 + x + 1
+            mut v0 = a
+            mut v1 = d.reverse_bits() >> 1 ^ c
+            mut v2 = b ^ f.reverse_bits() >> 1
+            mut v3 = e.reverse_bits() >> 1
+            v3 = v3 << 1 | v2 >> 63
+            v2 = v2 << 1 | v1 >> 63
+            v1 = v1 << 1 | v0 >> 63
+            v0 = v0 << 1
+            v2 ^= v0 ^ v0 >> 1 ^ v0 >> 2 ^ v0 >> 7
+            v1 ^= v0 << 63 ^ v0 << 62 ^ v0 << 57
+            v3 ^= v1 ^ v1 >> 1 ^ v1 >> 2 ^ v1 >> 7
+            v2 ^= v1 << 63 ^ v1 << 62 ^ v1 << 57
+            (y0, y1) = (v2, v3)
+        }
+        (self.low, self.high) = (y0, y1)
+    }
+}
+
+fn gcm_tag(a: Aes, nonce: [u8], data: [u8], with: [u8]) -> [u8; 16] noalloc {
+    mut zero: [u8; 64] = [0; 64]
+    a.four(u8x64.splat(0)).store(mut zero, 0)
+    mut g = Ghash(h0: u64.from_be_bytes(zero[8..16]), h1: u64.from_be_bytes(zero[0..8]))
+    g.update(with)
+    g.update(data)
+    mut sizes: [u8; 16] = [0; 16]
+    sizes[0..8] = (8 * with.len()).to_be_bytes()
+    sizes[8..16] = (8 * data.len()).to_be_bytes()
+    g.update(sizes)
+    let pad = aes_stream(a, nonce, 1)
+    mut tag: [u8; 16] = [0; 16]
+    tag[0..8] = g.high.to_be_bytes()
+    tag[8..16] = g.low.to_be_bytes()
+    for i in 0..16 { tag[i] ^= pad[i] }
+    tag
+}
+
+test "the instructions compute what the definitions say" {
+    let data = (0..200).map(|i| u8.wrapping(i * i >> 3)).collect()
+    for size in [16, 24, 32] {
+        for n in [0, 1, 16, 63, 64, 65, 200] {
+            let (key, nonce, with) = (data[7..7 + size], data[100..112], data[0..n / 3])
+            mut out: List<u8> = data[0..n]
+            plain_seal(key, nonce, mut out, with)
+            mut other: List<u8> = data[0..n]
+            seal(key, nonce, mut other, with)
+            assert out == other
+            let tag = out[n..]
+            mut back: List<u8> = out[0..n]
+            assert plain_open(key, nonce, mut back, with, tag) && back == data[0..n]
+            mut again: List<u8> = out[0..n]
+            assert open(key, nonce, mut again, with, tag) && again == back
+            assert !plain_open(key, nonce, mut back, with, nonce) && !open(key, nonce, mut again, with, data[0..16])
+        }
+    }
+}

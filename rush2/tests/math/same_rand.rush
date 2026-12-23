@@ -1,0 +1,29 @@
+// Numbers from the functions of std/rand: the C translation and the reference model have to give the same bits.
+
+pub fn numbers() -> List<u64> {
+    mut out = List<u64>()
+    mut rng = Rng(seed: -7)
+    for i in 0..5 { out.push(rng.u64()) }
+    for i in 0..5 { out.push(u64.from_bits(rng.range(-3..i * 1000))) }
+    for i in 0..5 { out.push(u64.from_bits(rng.range(int.MIN / 2..int.MAX / 2))) }
+    for i in 0..5 { out.push(u64(u32.from_bits(rng.f32()))) }
+    for i in 0..5 { out.push(u64.from_bits(rng.f64())) }
+    for i in 0..5 { out.push(u64.from_bits(rng.exponential())) }
+    for i in 0..5 { out.push(u64(rng.bool(0.3))) }
+    for i in 0..400 { out.push(u64.from_bits(rng.normal())) }
+    for i in 0..400 { out.push(u64(u32.from_bits(rng.normal_f32()))) }
+    mut a = rng.split()
+    mut b = rng.at(-5)
+    mut c = b.at(3)
+    for i in 0..3 {
+        out.push(a.u64())
+        out.push(b.u64())
+        out.push(c.u64())
+    }
+    mut xs = List<int>()
+    for i in 0..21 { xs.push(i) }
+    rng.shuffle(mut xs)
+    for x in xs { out.push(u64(x)) }
+    for i in 0..9 { out.push(u64(rng.weighted([0.5, 0.0, 2.0, -1.0, 7.5]) ?? 99)) }
+    out
+}

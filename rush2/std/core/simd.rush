@@ -1,0 +1,52 @@
+//! Lanes: several numbers that are computed at once. simd<f32, 4> is also f32x4; + - * / and comparisons work lane by lane
+
+/// The answer of a comparison of lanes
+pub type Mask<n> = simd<bool, n>
+
+impl<T, n> simd<T, n> {
+    /// The same number in every lane: ```i32x4.splat(3).sum() == 12```
+    @builtin("v_splat") pub extern fn splat(x: T) -> simd<T, n>
+    /// The first n elements: ```i32x4.from([1, 2, 3, 4]).sum() == 10```
+    @alias("from_array", "new") @inline pub fn from(xs: [T]) -> simd<T, n> requires xs.len() == n { mem.ptr(xs).cast<simd<T, n>>().load(0) }
+    /// The n elements from position i on: ```i32x4.load([9, 1, 2, 3, 4], 1).sum() == 10```
+    @alias("from_slice") @inline pub fn load(xs: [T], i: int) -> simd<T, n> requires 0 <= i && i <= xs.len() - n { mem.ptr(xs).add(i).cast<simd<T, n>>().load(0) }
+    /// Writes the lanes over the n elements from position i on: ```mut xs = [0; 5]; i64x2.splat(7).store(mut xs, 3); xs == [0, 0, 0, 7, 7]```
+    @alias("write_to", "copy_to_slice") @inline pub fn store(self, mut xs: [T], i: int) requires 0 <= i && i <= xs.len() - n { mut p = mem.ptr(xs).add(i).cast<simd<T, n>>(); p.store(0, self) }
+    /// The same bits as lanes of another type, as many bytes: ```u8x16.from_bits(u32x4.splat(0x0101_0101)) == u8x16.splat(1)```
+    @alias("bitcast", "transmute", "cast_bits") @builtin("v_same") pub extern fn from_bits<U, m>(x: simd<U, m>) -> simd<T, n>
+    /// The lanes as an array: ```i32x4.splat(2).to_array() == [2, 2, 2, 2]```
+    @inline pub fn to_array(self) -> [T; n] { mut a: [T; n] = [self.lane(0); n]; self.store(mut a, 0); a }
+    /// Lane i: ```i32x4.from([1, 2, 3, 4]).lane(2) == 3```
+    @builtin("v_lane") pub extern fn lane(self, i: int) -> T
+    /// All lanes added, l[j] + l[j + w] for w = n / 2 … 1, so floats give the same everywhere; of integers below 64 bits an `int`: ```f32x4.splat(0.5).sum() == 2```
+    @alias("reduce_sum", "reduce_add") @builtin("v_sum") pub extern fn sum<S>(self) -> S where T: Total<S>
+    /// ```i32x4.from([3, 1, 2, 4]).reduce_min() == 1```
+    @alias("min_element", "hmin") @builtin("v_least") pub extern fn reduce_min(self) -> T
+    /// ```i32x4.from([3, 1, 2, 4]).reduce_max() == 4```
+    @alias("max_element", "hmax") @builtin("v_most") pub extern fn reduce_max(self) -> T
+    /// Lanes of both in a new order, those of o count on from n; the order is known while compiling: ```i32x4.from([1, 2, 3, 4]).shuffle(i32x4.splat(9), [3, 0, 4, 1]) == i32x4.from([4, 1, 9, 2])```
+    @builtin("v_shuffle") pub extern fn shuffle(self, o: simd<T, n>, lanes: [int]) -> simd<T, n>
+    /// Lane j is the byte at position index[j], 0 when there is none: as many as the index has: ```u8x16.splat(5).table_lookup(u8x16.splat(200)).sum() == 0```
+    @alias("swizzle", "lookup", "tbl", "table") @builtin("v_table") pub extern fn table_lookup<m>(self, index: simd<u8, m>) -> simd<T, m>
+    /// Functions of numbers, lane by lane: ```f32x4.splat(9).sqrt().sum() == 12```
+    @builtin("v_sqrt") pub extern fn sqrt(self) -> simd<T, n>
+    /// ```i32x4.splat(-3).abs().sum() == 12```
+    @builtin("v_abs") pub extern fn abs(self) -> simd<T, n>
+    /// ```i32x4.from([1, 5, 2, 6]).min(i32x4.splat(3)).sum() == 9```
+    @builtin("v_min") pub extern fn min(self, o: simd<T, n>) -> simd<T, n>
+    /// ```i32x4.from([1, 5, 2, 6]).max(i32x4.splat(3)).sum() == 17```
+    @builtin("v_max") pub extern fn max(self, o: simd<T, n>) -> simd<T, n>
+}
+impl<n> simd<bool, n> {
+    /// ```(i32x4.from([1, 2, 3, 4]) > 3).any()```
+    @builtin("v_any") pub extern fn any(self) -> bool
+    /// ```(i32x4.from([1, 2, 3, 4]) > 0).all()```
+    @builtin("v_all") pub extern fn all(self) -> bool
+    @builtin("v_bits") extern fn bits(self) -> u64
+    /// How many lanes are true: ```(i32x4.from([1, 2, 3, 4]) > 2).count() == 2```
+    @alias("count_true") @inline pub fn count(self) -> int { self.bits().count_ones() }
+    /// The first lane that is true: ```(i32x4.from([1, 2, 3, 4]) > 2).first_true() == Some(2)```
+    @alias("first", "first_set") @inline pub fn first_true(self) -> int? { let b = self.bits(); if b == 0 { None } else { Some(b.trailing_zeros()) } }
+    /// Lane by lane a where the mask is true, otherwise b: ```(i32x4.from([1, 5, 2, 6]) > 3).select(i32x4.splat(1), i32x4.splat(0)).sum() == 2```
+    @alias("blend") @builtin("v_select") pub extern fn select<T>(self, a: simd<T, n>, b: simd<T, n>) -> simd<T, n>
+}

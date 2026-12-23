@@ -1,0 +1,13 @@
+//! spec: 1.4 x!, x!! -> x.unwrap(); x.unwrap() and x.expect("…") are canonical
+//! expect:
+//! | 1
+//! | 2
+//! | 3
+//! fixed: 10:     print(xs.first().unwrap())
+//! fixed: 11:     print(xs.last().unwrap())
+fn main() {
+    let xs = [1, 2]
+    print(xs.first()!)
+    print(xs.last()!!)
+    print(xs.first().unwrap() + xs.last().expect("no last one"))
+}

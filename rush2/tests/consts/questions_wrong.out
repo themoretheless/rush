@@ -1,0 +1,54 @@
+status 1
+error[E0338]: this describes a field of B, the value that is filled is of type A
+  --> questions_wrong.rush:6:37 in main
+6 |     for f in fields_of<B>() { p.set(f, f.get(B(x: 1))) }
+                                        ^
+  loop over the fields of the type that is made
+error[E0338]: `set` takes the description of a field and its value
+  --> questions_wrong.rush:7:31 in main
+7 |     for f in fields_of<A>() { p.set(f); p.set("x", 5); out(f.nam.len()); f.attr() }
+                                  ^^^^^^^^
+  try F1: for f in fields_of<A>() { p.set(?f, ?value); p.set("x", 5); out(f.nam.len()); f.attr() }
+error[E0338]: this is no description of a field
+  --> questions_wrong.rush:7:47 in main
+7 |     for f in fields_of<A>() { p.set(f); p.set("x", 5); out(f.nam.len()); f.attr() }
+                                                  ^^^
+  `for f in fields_of<A>() { … }` gives them, for a variant `for f in v.fields { … }`
+error[E0206]: the description of a field has no `nam`
+  --> questions_wrong.rush:7:62 in main
+7 |     for f in fields_of<A>() { p.set(f); p.set("x", 5); out(f.nam.len()); f.attr() }
+                                                                 ^^^
+  7:60 it has name, index, doc, Type, has_default, default(), attr(name), get(x), at(mut x)
+  try F2: for f in fields_of<A>() { p.set(f); p.set("x", 5); out(f.name.len()); f.attr() }
+error[E0338]: `attr` takes the name of one attribute
+  --> questions_wrong.rush:7:74 in main
+7 |     for f in fields_of<A>() { p.set(f); p.set("x", 5); out(f.nam.len()); f.attr() }
+                                                                             ^^^^^^^^
+  try F3: for f in fields_of<A>() { p.set(f); p.set("x", 5); out(f.nam.len()); f.attr("name") }
+error[E0338]: int has no fields
+  --> questions_wrong.rush:8:14 in main
+8 |     for f in fields_of<int>() { out(f.index) }
+                 ^^^^^^^^^^^^^^^^
+  structures and tuples have fields; `if const T.is_struct { … }` asks first
+error[E0338]: E has no fields
+  --> questions_wrong.rush:9:14 in main
+9 |     for f in fields_of<E>() { out(f.index) }
+                 ^^^^^^^^^^^^^^
+  it is an enum: `for v in variants_of<…>()`, then `for f in v.fields`
+error[E0338]: A has no variants
+  --> questions_wrong.rush:10:14 in main
+10 |     for v in variants_of<A>() { out(v.index) }
+                  ^^^^^^^^^^^^^^^^
+  only an enum has them; `if const T.is_enum { … }` asks first
+error[E0206]: the description of a variant has no `make`
+  --> questions_wrong.rush:11:35 in main
+11 |     for v in variants_of<E>() { v.make(1) }
+                                       ^^^^
+  11:33 it has name, index, doc, fields, attr(name), is(x), partial()
+error[E0404]: `q` is changed by this call, but it was declared with `let`
+  --> questions_wrong.rush:13:31 in main
+13 |     for f in fields_of<A>() { q.set(f, f.get(A(x: 1, y: ""))) }
+                                   ^
+  12:9 declared here
+  fix F4: mut q = Partial<A>()
+note[N401]: the value that `q` gets here is never read (questions_wrong.rush:13:31)

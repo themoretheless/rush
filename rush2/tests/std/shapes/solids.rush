@@ -1,0 +1,53 @@
+// 200 random trees of solids: closed meshes, vertices on the surface
+fn some_in(mut r: Rng, a: f32, b: f32) -> f32 { a + (b - a) * r.f32() }
+fn some(mut r: Rng) -> Sdf {
+    let a: f32 = some_in(mut r, 0.4, 1.0)
+    let b: f32 = some_in(mut r, 0.4, 1.0)
+    let s = match r.range(0..9) {
+        0 => sdf.box(Vec3(2 * a, 2 * b, a + b), round: if a > 0.7 { 0.15 } else { 0 })
+        1 => sdf.sphere(a)
+        2 => sdf.cylinder(a, 2 * b)
+        3 => sdf.cone(a, 2 * b, top: if a > b { 0.3 } else { 0 })
+        4 => sdf.capsule(a * 0.5, a + 2 * b)
+        5 => sdf.torus(a + 0.3, 0.25 * b + 0.1)
+        6 => sdf.extrude([Vec2(-1, -1), Vec2(1, -1), Vec2(1, 0), Vec2(0, 0), Vec2(0, 1), Vec2(-1, 1)], 2 * a)
+        7 => sdf.revolve([Vec2(0, -1), Vec2(1, -1), Vec2(0.5, 0), Vec2(1, 1), Vec2(0, 1)])
+        _ => sdf.box(Vec3(2, 0.4 + a, 1)).shell(0.15)
+    }
+    s.rotate(Quat.from_axis_angle(Vec3(some_in(mut r, -1.0, 1.0), some_in(mut r, -1.0, 1.0), some_in(mut r, -1.0, 1.0)), some_in(mut r, 0.0, 3.0))).translate(Vec3(some_in(mut r, -1.0, 1.0), some_in(mut r, -1.0, 1.0), some_in(mut r, -1.0, 1.0)))
+}
+fn main() {
+    mut r = Rng(7)
+    mut (all, left) = (0, 0)
+    mut (good, lost, open) = (0, 0, 0)
+    mut far: f32 = 0
+    mut sum = 0.0
+    mut many = 0
+    mut bad = 0
+    for i in 0..200 {
+        mut s = some(mut r)
+        for _ in 0..int(some_in(mut r, 0.0, 5.0)) {
+            let o = some(mut r)
+            let f: f32 = if some_in(mut r, 0.0, 1.0) > -1.0 { 0 } else { some_in(mut r, 0.05, 0.4) }
+            s = match int(some_in(mut r, 0.0, 4.0)) { 0 => s.subtract(o, fillet: f), 1 => s.intersect(o, fillet: f), _ => s.union(o, fillet: f) }
+        }
+        match s.to_mesh(0.07, error: 0) {
+            Ok(m) => {
+                good += 1
+                // Joined triangles: the same body, closed, no hole more or less
+                let few = m.simplify(within: 0.0007)
+                assert few.is_watertight() && few.components().len() == m.components().len(), f"{i} joined"
+                let places = m.weld(0)
+                assert few.positions.len() - few.triangles.len() / 2 == places.positions.len() - places.triangles.len() / 2, f"{i} holes"
+                assert (few.volume() - m.volume()).abs() < 0.0007 * m.area(), f"{i} volume"
+                all += m.triangles.len()
+                left += few.triangles.len()
+                if !m.is_watertight() || m.volume() <= 0 { open += 1; print(f"open {i}") }
+                for p in m.positions { let d = s.distance(p).abs() / 0.07; far = far.max(d); sum += d; many += 1; if d > 0.01 { bad += 1 } }
+            }
+            Err(_) => lost += 1
+        }
+    }
+    print(f"{good} meshes, {lost} errors, {many} vertices, {all} triangles joined to {left}")
+    assert open == 0 && good > 120 && bad == 0, f"{open} open, {bad} vertices off by up to {far} cells"
+}

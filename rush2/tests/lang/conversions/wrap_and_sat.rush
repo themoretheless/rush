@@ -1,0 +1,14 @@
+//! spec: 2.1 T.wrapping(x), T.saturating(x)
+//! expect:
+//! | 44 255 -56 127
+//! | 255 0 127 -128 5
+//! | -1 4294967295 18446744073709551615
+//! | 0 -2147483648
+//! | 294
+fn main() {
+    print(f"{u8.wrapping(300)} {u8.wrapping(-1)} {i8.wrapping(200)} {i8.wrapping(-129)}")
+    print(f"{u8.saturating(300)} {u8.saturating(-1)} {i8.saturating(200)} {i8.saturating(-129)} {i8.saturating(5)}")
+    print(f"{i32.wrapping(4294967295)} {u32.wrapping(-1)} {u64.wrapping(-1)}")
+    print(f"{u64.saturating(-7)} {i32.saturating(-3000000000)}")
+    print(u8.wrapping(300) + 250)
+}

@@ -1,0 +1,31 @@
+// A bracket against its exact volume
+// Sharp plate with boss and bore 31481.06 mm3, with the ring of the fillet 31634.82 (integral in python). The rounded edges of the plate take away
+// 80 * 8 * 40 - (78 * 6 * 38 + 2 * (78 * 6 + 78 * 38 + 6 * 38) + PI * (78 + 6 + 38) + 4 / 3 * PI)
+const ROUND = (80.0 * 8 * 40 - (78 * 6 * 38 + 2 * (78 * 6 + 78 * 38 + 6 * 38) + PI * 122 + 4 * PI / 3)) * 1e-9
+fn bracket(fillet: f32) -> Sdf {
+    let boss = sdf.cylinder(12 * geom.MM, 20 * geom.MM).translate(Vec3(0, 14, 0) * geom.MM)
+    let bore = sdf.cylinder(6 * geom.MM, 60 * geom.MM)
+    let hole = sdf.cylinder(2.2 * geom.MM, 20 * geom.MM)
+    mut part = sdf.box(Vec3(80, 8, 40) * geom.MM, round: 1 * geom.MM).union(boss, fillet: fillet).subtract(bore)
+    for x in [-32, 32] { for z in [-12, 12] { part = part.subtract(hole.translate(Vec3(x, 0, z) * geom.MM)) } }
+    part
+}
+fn report(name: str, s: Sdf, cell: f32, exact: f64) ! Error {
+
+    let m = s.to_mesh(cell, error: 0)?
+    mut far: f32 = 0
+    mut sum = 0.0
+    for p in m.positions { let d = s.distance(p).abs(); far = far.max(d); sum += d }
+    mut flat: f32 = 0
+    for [a, b, c] in m.triangles { flat = flat.max(s.distance((m.positions[a] + m.positions[b] + m.positions[c]) / 3).abs()) }
+    let v = m.volume()
+    let error = (v / exact - 1).abs()
+    print(f"{name} cell {cell * 1000:.2} mm: volume {error * 100:.4} % off, vertices {far / cell:.4} cells")
+    assert m.is_watertight() && m.components().len() == 1 && m.euler_characteristic() == -8
+    assert far < 0.001 * cell && error < 0.0008 * (cell / geom.MM) * (cell / geom.MM) + 0.00001, name
+    assert (m.size() - Vec3(80, 28, 40) * geom.MM).length() < 0.001 * geom.MM
+}
+fn main() ! Error {
+    for c in [1, 0.5] { report("sharp", bracket(0), f32(c) * geom.MM, 31481.06e-9 - 4 * (PI * 2.2e-3 * 2.2e-3 * 8e-3) - ROUND)? }
+    for c in [1, 0.5] { report("fillet", bracket(3 * geom.MM), f32(c) * geom.MM, 31634.82e-9 - 4 * (PI * 2.2e-3 * 2.2e-3 * 8e-3) - ROUND)? }
+}

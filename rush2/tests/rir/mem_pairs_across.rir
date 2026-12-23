@@ -1,0 +1,316 @@
+; a store between two loads of neighbours: the second load may move up to the first only when the store is elsewhere
+; out: 2242545357980376870
+; out: 506381209866536704
+; out: 4702111234474983745
+; out: 506381209866536704
+; out: 7016996765293437281
+; out: 506381209866536704
+; out: 7016996765293437281
+; out: 434041037028460033
+; out: 6727636073941130596
+; out: 506381209866536704
+; out: 6727636073941130596
+; out: 72340172838076678
+; out: 7233169547407221089
+; out: 433758458228311301
+; out: 7016996765293436253
+; out: 432632558321467649
+; out: 6727636073941130596
+; out: 217020518514230019
+; out: 2242545357980376870
+; out: 506381209866536704
+; out: 4485090715960753733
+; out: 434041037028460033
+; out: 7016996765293437281
+; out: 506381209866536704
+; out: 2242545357980376870
+; out: 506381209866536704
+; expect: 0
+data @start align 16 x"01010101010101010202020202020202030303030303030304040404040404040505050505050505060606060606060607070707070707070808080808080808"
+data @cells align 16 rw zero 64
+func @read_only_first(i64, i64) -> (i64) noinline {
+b0:
+  %0 = param.i64 0
+  %1 = param.i64 1
+  %2 = load.i64 %0[+0] ro
+  store.i64 %1, %0[+8]
+  %4 = load.i64 %0[+8]
+  %5 = const.i64 31
+  %6 = mul.i64 %2, %5
+  %7 = add.i64 %6, %4
+  ret %7
+}
+func @read_only_second(i64, i64) -> (i64) noinline {
+b0:
+  %0 = param.i64 0
+  %1 = param.i64 1
+  %2 = load.i64 %0[+8]
+  store.i64 %1, %0[+8]
+  %4 = load.i64 %0[+16] ro
+  %5 = const.i64 31
+  %6 = mul.i64 %2, %5
+  %7 = add.i64 %6, %4
+  ret %7
+}
+func @other_side(i64, i64) -> (i64) noinline {
+b0:
+  %0 = param.i64 0
+  %1 = param.i64 1
+  %2 = load.i64 %0[+16]
+  store.i64 %1, %0[+8]
+  %4 = load.i64 %0[+24]
+  %5 = const.i64 31
+  %6 = mul.i64 %2, %5
+  %7 = add.i64 %6, %4
+  ret %7
+}
+func @own_place(i64, i64) -> (i64) noinline {
+b0:
+  %0 = param.i64 0
+  %1 = param.i64 1
+  %2 = load.i64 %0[+16]
+  store.i64 %1, %0[+16]
+  %4 = load.i64 %0[+24]
+  %5 = const.i64 31
+  %6 = mul.i64 %2, %5
+  %7 = add.i64 %6, %4
+  ret %7
+}
+func @below(i64, i64) -> (i64) noinline {
+b0:
+  %0 = param.i64 0
+  %1 = param.i64 1
+  %2 = load.i64 %0[+16]
+  store.i64 %1, %0[+8]
+  %4 = load.i64 %0[+8]
+  %5 = const.i64 31
+  %6 = mul.i64 %2, %5
+  %7 = add.i64 %6, %4
+  ret %7
+}
+func @above(i64, i64) -> (i64) noinline {
+b0:
+  %0 = param.i64 0
+  %1 = param.i64 1
+  %2 = load.i64 %0[+16]
+  store.i64 %1, %0[+24]
+  %4 = load.i64 %0[+24]
+  %5 = const.i64 31
+  %6 = mul.i64 %2, %5
+  %7 = add.i64 %6, %4
+  ret %7
+}
+func @a_part(i64, i64) -> (i64) noinline {
+b0:
+  %0 = param.i64 0
+  %1 = param.i64 1
+  %2 = load.i64 %0[+16]
+  store.u8 %1, %0[+31]
+  %4 = load.i64 %0[+24]
+  %5 = const.i64 31
+  %6 = mul.i64 %2, %5
+  %7 = add.i64 %6, %4
+  ret %7
+}
+func @both_overlap(i64, i64) -> (i64) noinline {
+b0:
+  %0 = param.i64 0
+  %1 = param.i64 1
+  %2 = load.i64 %0[+16]
+  store.i32 %1, %0[+22]
+  %4 = load.i64 %0[+24]
+  %5 = const.i64 31
+  %6 = mul.i64 %2, %5
+  %7 = add.i64 %6, %4
+  ret %7
+}
+func @two_stores(i64, i64) -> (i64) noinline {
+b0:
+  %0 = param.i64 0
+  %1 = param.i64 1
+  %2 = load.i64 %0[+16]
+  store.i64 %1, %0[+24]
+  store.i64 %1, %0[+8]
+  %5 = load.i64 %0[+8]
+  %6 = const.i64 31
+  %7 = mul.i64 %2, %6
+  %8 = add.i64 %7, %5
+  ret %8
+}
+func @other_address(i64, i64) -> (i64) noinline {
+b0:
+  %0 = param.i64 0
+  %1 = param.i64 1
+  %2 = add.i64 %0, %1
+  %3 = load.i64 %0[+0]
+  store.i64 %1, %2[+1]
+  %5 = load.i64 %0[+8]
+  %6 = const.i64 31
+  %7 = mul.i64 %3, %6
+  %8 = add.i64 %7, %5
+  ret %8
+}
+func @by_index(i64, i64) -> (i64) noinline {
+b0:
+  %0 = param.i64 0
+  %1 = param.i64 1
+  %2 = load.i64 %0[%1*1+1]
+  store.i64 %1, %0[%1*1+9]
+  %4 = load.i64 %0[%1*1+9]
+  %5 = const.i64 31
+  %6 = mul.i64 %2, %5
+  %7 = add.i64 %6, %4
+  ret %7
+}
+func @tags_apart(i64, i64) -> (i64) noinline {
+b0:
+  %0 = param.i64 0
+  %1 = param.i64 1
+  %2 = add.i64 %0, %1
+  %3 = load.i64 %0[+16] tag 1
+  store.i64 %1, %2[+1] tag 2
+  %5 = load.i64 %0[+24] tag 1
+  %6 = const.i64 31
+  %7 = mul.i64 %3, %6
+  %8 = add.i64 %7, %5
+  ret %8
+}
+func @one_tag_missing(i64, i64) -> (i64) noinline {
+b0:
+  %0 = param.i64 0
+  %1 = param.i64 1
+  %2 = add.i64 %0, %1
+  %3 = load.i64 %0[+0] tag 1
+  store.i64 %1, %2[+1]
+  %5 = load.i64 %0[+8] tag 1
+  %6 = const.i64 31
+  %7 = mul.i64 %3, %6
+  %8 = add.i64 %7, %5
+  ret %8
+}
+func @main() -> (i64) {
+b0:
+  %0 = addr.i64 @cells
+  %1 = addr.i64 @start
+  %2 = const.i64 64
+  %3 = const.i64 7
+  mcopy %0, %1, %2
+  %5 = call.i64 @read_only_first(%0, %3)
+  callx @rt_test_print(%5)
+  %7 = load.i64 %0[+8]
+  %8 = load.i64 %0[+16]
+  %9 = load.i64 %0[+24]
+  %10 = xor.i64 %7, %8
+  %11 = xor.i64 %10, %9
+  callx @rt_test_print(%11)
+  mcopy %0, %1, %2
+  %14 = call.i64 @read_only_second(%0, %3)
+  callx @rt_test_print(%14)
+  %16 = load.i64 %0[+8]
+  %17 = load.i64 %0[+16]
+  %18 = load.i64 %0[+24]
+  %19 = xor.i64 %16, %17
+  %20 = xor.i64 %19, %18
+  callx @rt_test_print(%20)
+  mcopy %0, %1, %2
+  %23 = call.i64 @other_side(%0, %3)
+  callx @rt_test_print(%23)
+  %25 = load.i64 %0[+8]
+  %26 = load.i64 %0[+16]
+  %27 = load.i64 %0[+24]
+  %28 = xor.i64 %25, %26
+  %29 = xor.i64 %28, %27
+  callx @rt_test_print(%29)
+  mcopy %0, %1, %2
+  %32 = call.i64 @own_place(%0, %3)
+  callx @rt_test_print(%32)
+  %34 = load.i64 %0[+8]
+  %35 = load.i64 %0[+16]
+  %36 = load.i64 %0[+24]
+  %37 = xor.i64 %34, %35
+  %38 = xor.i64 %37, %36
+  callx @rt_test_print(%38)
+  mcopy %0, %1, %2
+  %41 = call.i64 @below(%0, %3)
+  callx @rt_test_print(%41)
+  %43 = load.i64 %0[+8]
+  %44 = load.i64 %0[+16]
+  %45 = load.i64 %0[+24]
+  %46 = xor.i64 %43, %44
+  %47 = xor.i64 %46, %45
+  callx @rt_test_print(%47)
+  mcopy %0, %1, %2
+  %50 = call.i64 @above(%0, %3)
+  callx @rt_test_print(%50)
+  %52 = load.i64 %0[+8]
+  %53 = load.i64 %0[+16]
+  %54 = load.i64 %0[+24]
+  %55 = xor.i64 %52, %53
+  %56 = xor.i64 %55, %54
+  callx @rt_test_print(%56)
+  mcopy %0, %1, %2
+  %59 = call.i64 @a_part(%0, %3)
+  callx @rt_test_print(%59)
+  %61 = load.i64 %0[+8]
+  %62 = load.i64 %0[+16]
+  %63 = load.i64 %0[+24]
+  %64 = xor.i64 %61, %62
+  %65 = xor.i64 %64, %63
+  callx @rt_test_print(%65)
+  mcopy %0, %1, %2
+  %68 = call.i64 @both_overlap(%0, %3)
+  callx @rt_test_print(%68)
+  %70 = load.i64 %0[+8]
+  %71 = load.i64 %0[+16]
+  %72 = load.i64 %0[+24]
+  %73 = xor.i64 %70, %71
+  %74 = xor.i64 %73, %72
+  callx @rt_test_print(%74)
+  mcopy %0, %1, %2
+  %77 = call.i64 @two_stores(%0, %3)
+  callx @rt_test_print(%77)
+  %79 = load.i64 %0[+8]
+  %80 = load.i64 %0[+16]
+  %81 = load.i64 %0[+24]
+  %82 = xor.i64 %79, %80
+  %83 = xor.i64 %82, %81
+  callx @rt_test_print(%83)
+  mcopy %0, %1, %2
+  %86 = call.i64 @other_address(%0, %3)
+  callx @rt_test_print(%86)
+  %88 = load.i64 %0[+8]
+  %89 = load.i64 %0[+16]
+  %90 = load.i64 %0[+24]
+  %91 = xor.i64 %88, %89
+  %92 = xor.i64 %91, %90
+  callx @rt_test_print(%92)
+  mcopy %0, %1, %2
+  %95 = call.i64 @by_index(%0, %3)
+  callx @rt_test_print(%95)
+  %97 = load.i64 %0[+8]
+  %98 = load.i64 %0[+16]
+  %99 = load.i64 %0[+24]
+  %100 = xor.i64 %97, %98
+  %101 = xor.i64 %100, %99
+  callx @rt_test_print(%101)
+  mcopy %0, %1, %2
+  %104 = call.i64 @tags_apart(%0, %3)
+  callx @rt_test_print(%104)
+  %106 = load.i64 %0[+8]
+  %107 = load.i64 %0[+16]
+  %108 = load.i64 %0[+24]
+  %109 = xor.i64 %106, %107
+  %110 = xor.i64 %109, %108
+  callx @rt_test_print(%110)
+  mcopy %0, %1, %2
+  %113 = call.i64 @one_tag_missing(%0, %3)
+  callx @rt_test_print(%113)
+  %115 = load.i64 %0[+8]
+  %116 = load.i64 %0[+16]
+  %117 = load.i64 %0[+24]
+  %118 = xor.i64 %115, %116
+  %119 = xor.i64 %118, %117
+  callx @rt_test_print(%119)
+  %121 = const.i64 0
+  ret %121
+}

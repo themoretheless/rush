@@ -1,0 +1,15 @@
+//! spec: 1.4 xs.sort(key=f), sorted(xs, key=f), xs.max(key=f) -> …_by_key(f)
+//! expect:
+//! | ["a", "bb", "ccc"]
+//! | ["a", "bb", "ccc"]
+//! | Some("ccc")
+//! fixed: 11:     print(words.sorted_by_key(|w| w.len()))
+//! fixed: 12:     words.sort_by_key(|w| w.len())
+//! fixed: 14:     print(words.max_by_key(|w| w.len()))
+fn main() {
+    mut words = ["ccc", "a", "bb"]
+    print(sorted(words, key=|w| w.len()))
+    words.sort(key=|w| w.len())
+    print(words)
+    print(words.max(key=|w| w.len()))
+}

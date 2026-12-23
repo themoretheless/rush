@@ -1,0 +1,1393 @@
+//! JSON (RFC 8259): `parse` makes values of a type straight from the text, `stringify` writes them, `Json` holds a text whose form is
+//! not known. How each type looks stands in the table of the specification, 9.3; a type of your own may say it with `impl JsonForm`.
+//!
+//! A reader goes over the text once. The fields of a structure are expected in the order of the type, so the usual text costs one
+//! comparison for each name. Texts without `\` are views of the source; memory is taken for lists, maps and the other texts.
+//! Errors tell path, line and column; the path is only looked for when there is an error.
+
+/// A value of the type, or what is wrong and where. Names that the type does not have are left out unless `strict`; a name that
+/// stands twice is always an error. `depth`: how many lists and objects may stand in each other.
+///
+/// ```
+/// struct Item { name: str, price: f64, count: int = 1 }
+/// let xs = json.parse<List<Item>>("[{\"name\": \"nail\", \"price\": 0.05}]")?
+/// assert xs == [Item("nail", 0.05)]
+/// assert json.parse<List<Item>>("[{\"name\": \"nail\", \"price\": \"x\"}]").err().unwrap().text == "[0].price: expected a number, got \"x\" (line 1, column 28)"
+/// assert json.parse("{\"a\": [1, 2.50]}")?["a"][1].as_f64() == Some(2.5)
+/// ```
+@alias("read", "loads", "decode", "from_str", "from_string") pub fn parse<T = Json>(text: str, strict: bool = false, depth: int = 128) -> T ! Error notrap {
+    // A mistake in here is an error of kind Trap, not the end of the task
+    attempt { read_text<T>(text, strict, depth)? }
+}
+
+fn read_text<T>(text: str, strict: bool, depth: int) -> T ! Error {
+    mut r = JsonReader(text, text.bytes(), left: depth, strict: strict)
+    let x = r.read<T>()?
+    r.blank()
+    if r.at < r.b.len() { return Err(r.expected("the end")) }
+    x
+}
+
+// A list, map or structure in an f-string that is a Template; the compiler calls it
+fn value_json<T>(x: T) -> Value { Value.Json(stringify(x)) }
+
+/// The value as text; with `indent` each element has its own line: ```json.stringify([1, 2]) == "[1,2]" && json.stringify([1], indent: 2) == "[\n  1\n]"```
+@alias("dumps", "encode", "to_string", "to_str") pub fn stringify<T>(x: T, indent: int = 0) -> String {
+    mut w = JsonWriter("", indent)
+    x.write_json(mut w)
+    w.out
+}
+
+/// The same into a file or another `Writer`; the text is made in memory first: ```mut s = ""; json.write(mut s, (1, "a")); s == "[1,\"a\"]"```
+@alias("write_to", "dump", "to_writer") pub fn write<W: Writer, T>(mut w: W, x: T, indent: int = 0) { w.write(stringify(x, indent)) }
+
+// ---- how a type looks ------------------------------------------------------------------------------------------------
+
+/// What JSON needs to know of a type. All types have it by the table of 9.3; an `impl` for a type of your own replaces that:
+///
+/// ```
+/// struct Id(int)
+/// impl JsonForm for Id {
+///     fn read_json(mut r: JsonReader) -> Id ! Error {
+///         let s = r.read<str>()?
+///         match int.parse(s.strip_prefix("n") ?? "") { Ok(n) => Id(n), Err(_) => Err(r.expected("n and a number")) }
+///     }
+///     fn write_json(self, mut w: JsonWriter) { w.text(f"n{self.0}") }
+///     fn write_schema(mut s: JsonSchema) { s.out += "{\"type\":\"string\"}" }
+/// }
+/// assert json.parse<List<Id>>("[\"n7\"]")? == [Id(7)] && json.stringify([Id(7)]) == "[\"n7\"]"
+/// ```
+pub trait JsonForm {
+    fn read_json(mut r: JsonReader) -> Self ! Error
+    fn write_json(self, mut w: JsonWriter)
+    fn write_schema(mut s: JsonSchema)
+
+    /// What a field of this type is when its name is missing: only `T?` has an answer
+    fn missing() -> Self? { None }
+    /// A field with this value is not written
+    fn is_missing(self) -> bool { false }
+    /// As the name in an object: only texts can be one
+    fn as_key(self) -> str? { None }
+    fn of_key(name: str) -> Self? { None }
+    /// The value that a cell of a table stands for without quotes: only texts have one
+    fn of_text(s: str) -> Self? { Self.of_key(s) }
+    /// Many of them: bytes are a text in base64, everything else is an array
+    fn read_list(mut r: JsonReader) -> List<Self> ! Error { read_elements<Self>(mut r) }
+    fn write_list(xs: [Self], mut w: JsonWriter) { write_elements(xs, mut w) }
+    fn write_list_schema(mut s: JsonSchema) {
+        s.out += "{\"type\":\"array\",\"items\":"
+        s.of<Self>()
+        s.out += '}'
+    }
+}
+
+fn read_elements<T>(mut r: JsonReader) -> List<T> ! Error {
+    mut xs: List<T> = []
+    r.open('[', "a list")?
+    while r.more(']')? { xs.push(r.read<T>()?) }
+    xs
+}
+
+fn write_elements<T>(xs: [T], mut w: JsonWriter) {
+    w.open('[')
+    for x in xs { w.item(); x.write_json(mut w) }
+    w.close(']')
+}
+
+fn missing<T>() -> T? { T.missing() }
+
+// ---- reading ---------------------------------------------------------------------------------------------------------
+
+/// A place in a text. Every function begins at a value, white space in front of it included, and ends behind it
+pub struct JsonReader { text: str, b: [u8], at: int = 0, left: int = 128, strict: bool = false, first: bool = false, quiet: bool = false }
+
+impl JsonReader {
+    /// The next value: `r.read<int>()?`
+    pub fn read<T>(mut self) -> T ! Error { T.read_json(mut self) }
+
+    /// `expected WHAT, got …` with the value that comes next, and the place of it
+    pub fn expected(self, what: str) -> Error { self.expected_at(self.at, what) }
+
+    /// The same for a value that is read already: `place` told where it begins
+    pub fn expected_at(self, at: int, what: str) -> Error {
+        if self.quiet { return self.wrong(at, "") }
+        mut r = self
+        r.quiet = true
+        r.at = at
+        r.blank()
+        let from = r.at
+        if from >= self.b.len() { return self.wrong(from, f"expected {what}, got the end of the text") }
+        // What is no value at all is shown by its first character
+        let to = match r.skip() { Ok(_) => r.at, Err(_) => from + 1 }
+        let got = self.text.slice(from, to)
+        let got = if got.is_empty() { self.text.slice(from, from + 4) } else { got }
+        self.wrong(from, f"expected {what}, got {got.slice(0, 40)}{if got.len() > 40 { "…" } else { "" }}")
+    }
+
+    /// Where the next value begins
+    pub fn place(mut self) -> int noalloc { self.blank(); self.at }
+
+    fn wrong(self, at: int, what: str) -> Error {
+        if self.quiet { return Error("", Format) }
+        let path = path_to(self.text, at)
+        mut (line, start) = (1, 0)
+        for (i, c) in self.b[..at].enumerate() { if c == '\n' { line += 1; start = i + 1 } }
+        let column = self.text.slice(start, at).chars().count() + 1
+        Error(f"{path}{if path.is_empty() { "" } else { ": " }}{what} (line {line}, column {column})", Format)
+    }
+
+    fn blank(mut self) noalloc {
+        self.at = after_blanks(self.b, self.at)
+    }
+
+    /// The next character that is no white space; 0 at the end
+    fn peek(mut self) -> u8 noalloc {
+        self.blank()
+        if self.at < self.b.len() { self.b[self.at] } else { 0 }
+    }
+
+    // ---- lists and objects
+
+    /// Goes behind the bracket. Then `more` says before each element whether there is one
+    pub fn open(mut self, bracket: char, what: str) -> () ! Error {
+        if self.peek() != u8(bracket) { return Err(self.expected(what)) }
+        if self.left <= 0 { return Err(self.wrong(self.at, "too many lists and objects in each other")) }
+        self.left -= 1
+        self.at += 1
+        self.first = true
+    }
+
+    pub fn more(mut self, bracket: char) -> bool ! Error {
+        let c = self.peek()
+        if c == u8(bracket) {
+            self.at += 1
+            self.left += 1
+            self.first = false
+            return Ok(false)
+        }
+        if !self.first {
+            if c != ',' { return Err(self.expected(f"`,` or `{bracket}`")) }
+            self.at += 1
+        }
+        self.first = false
+        true
+    }
+
+    /// The name of the next member and the colon behind it
+    pub fn name(mut self) -> str ! Error {
+        if self.peek() != '"' { return Err(self.expected("a name in quotes")) }
+        let s = self.string()?
+        if self.peek() != ':' { return Err(self.expected("`:`")) }
+        self.at += 1
+        s
+    }
+
+    /// The same when the name is the one that is expected; `quoted` is the name in quotes. Otherwise nothing happens
+    fn next_is(mut self, quoted: str) -> bool noalloc {
+        mut i = after_blanks(self.b, self.at)
+        if !self.first {
+            if i >= self.b.len() || self.b[i] != ',' { return false }
+            i = after_blanks(self.b, i + 1)
+        }
+        if !self.b[i..].starts_with(quoted.bytes()) { return false }
+        i = after_blanks(self.b, i + quoted.len())
+        if i >= self.b.len() || self.b[i] != ':' { return false }
+        self.at = i + 1
+        self.first = false
+        true
+    }
+
+    // ---- texts
+
+    /// A text; without `\` it is a view of the source
+    fn string(mut self) -> str ! Error {
+        if self.peek() != '"' { return Err(self.expected("a text")) }
+        let from = self.at + 1
+        let i = special(self.b, from)
+        if i < self.b.len() && self.b[i] == '"' {
+            self.at = i + 1
+            return self.text[from..i]
+        }
+        let to = self.skip_string()? - 1
+        unescape(self.text[from..to]) ?? return Err(self.wrong(from - 1, HALF))
+    }
+
+    /// Goes over a text and gives the place behind it, the same as `at`
+    fn skip_string(mut self) -> int ! Error {
+        let from = self.at
+        mut i = from + 1
+        loop {
+            i = special(self.b, i)
+            if i >= self.b.len() { return Err(self.wrong(from, "a text without `\"` at its end")) }
+            if self.b[i] == '"' { break }
+            if self.b[i] < 0x20 { return Err(self.wrong(i, f"the character {self.b[i]} in a text must be written `\\u{self.b[i]:04x}`")) }
+            let c: u8 = if i + 1 < self.b.len() { self.b[i + 1] } else { 0 }
+            let size = if c == 'u' && i + 6 <= self.b.len() && self.b[i + 2..i + 6].all(|d| d.to_digit(radix: 16).is_some()) { 6 }
+                else if "\"\\/bfnrt".bytes().contains(c) { 2 } else { return Err(self.wrong(i, "an unknown character behind `\\`")) }
+            i += size
+        }
+        self.at = i + 1
+        self.at
+    }
+
+    // ---- numbers
+
+    /// A number in the form that JSON allows: whether it has a minus, and its digits
+    fn number(mut self, what: str) -> (bool, NumberText) ! Error {
+        let (minus, n) = self.digits(what)?
+        self.at = n.end
+        (minus, n)
+    }
+
+    /// The same, but it stays in front of the number
+    fn digits(mut self, what: str) -> (bool, NumberText) ! Error {
+        let minus = self.peek() == '-'
+        let start = self.at + int(minus)
+        if start >= self.b.len() || !self.b[start].is_digit() { return Err(self.expected(what)) }
+        let n = decimal.scan(self.b, start)
+        let zero = self.b[start] == '0' && n.point > start + 1
+        let bare = n.tail == n.point + 1 || n.end < self.b.len() && (self.b[n.end] | 0x20 == 'e' || self.b[n.end] == '.')
+        if zero || bare { return Err(self.wrong(self.at, f"`{self.text.slice(self.at, n.end + int(!zero))}` is no number of JSON")) }
+        (minus, n)
+    }
+
+    fn whole(mut self, least: int, most: int) -> int ! Error {
+        let c = self.peek()
+        let minus = c == '-'
+        mut (i, x) = (self.at + int(minus), 0)
+        let from = i
+        while i < self.b.len() && i < from + 18 && self.b[i].is_digit() { x = x * 10 + int(self.b[i] - '0'); i += 1 }
+        let more = i < self.b.len() && (self.b[i].is_digit() || self.b[i] == '.' || self.b[i] | 0x20 == 'e')
+        if i == from { return Err(self.expected("a number")) }
+        if more || self.b[from] == '0' && i > from + 1 { return self.long_whole(least, most) }
+        let x = if minus { -x } else { x }
+        if !(least <= x <= most) { return Err(self.expected(f"a number from {least} to {most}")) }
+        self.at = i
+        x
+    }
+
+    fn long_whole(mut self, least: int, most: int) -> int ! Error {
+        let (minus, n) = self.digits("a number")?
+        if n.end != n.point {
+            // 1.0 and 1e3 are whole numbers too
+            let x = whole_value(n) ?? return Err(self.expected("a whole number"))
+            let x = if x <= u64(int.MAX) { Some(if minus { -int(x) } else { int(x) }) } else if minus && x == u64(1) << 63 { Some(int.MIN) } else { None }
+            let Some(x) = x.filter(|x| least <= x <= most) else { return Err(self.expected(f"a number from {least} to {most}")) }
+            self.at = n.end
+            return Ok(x)
+        }
+        match decimal.parse_int(self.text[self.at..n.end], least, most) {
+            Ok(x) => { self.at = n.end; Ok(x) }
+            Err(_) => Err(self.expected(f"a number from {least} to {most}"))
+        }
+    }
+
+    fn unsigned(mut self) -> u64 ! Error {
+        let (minus, n) = self.digits("a number")?
+        let x = if n.end == n.point { decimal.parse_u64(self.text[n.start..n.end], u64.MAX).ok() } else { Some(whole_value(n) ?? return Err(self.expected("a whole number"))) }
+        if x.is_none() || minus && x != Some(0) { return Err(self.expected(f"a number from 0 to {u64.MAX}")) }
+        self.at = n.end
+        x.unwrap()
+    }
+
+    fn float<T: Float>(mut self) -> T ! Error {
+        if self.peek() == 'n' && self.word("null") {
+            self.at -= 4
+            return Err(self.wrong(self.at, "expected a number, got null; NaN and infinity are written as null, a field that may be missing has the type f64?"))
+        }
+        let (minus, n) = self.digits("a number")?
+        let x = n.to_float<T>(self.b, minus)
+        if x == T.INFINITY || x == -T.INFINITY { return Err(self.expected("a number that is not too large")) }
+        self.at = n.end
+        x
+    }
+
+    /// Goes behind the word when it stands here
+    fn word(mut self, w: str) -> bool noalloc {
+        self.blank()
+        let there = self.b[self.at..].starts_with(w.bytes())
+        if there { self.at += w.len() }
+        there
+    }
+
+    // ---- values of an unknown form
+
+    /// Goes over the next value, whatever it is. All of it is tested, names that stand twice too
+    pub fn skip(mut self) -> () ! Error {
+        mut tape: List<u64> = []
+        self.lay(mut tape)?
+    }
+
+    /// Writes the next value on the tape, whose form is described at `Json`. Without recursion: an open container keeps the place
+    /// of the one around it where its end will stand
+    fn lay(mut self, mut tape: List<u64>) -> () ! Error {
+        mut open = -1
+        loop {
+            let c = self.peek()
+            let at = self.at
+            if c == '"' { self.lay_text(mut tape)? }
+            else if c == '{' || c == '[' {
+                self.open(char(c), "a value")?
+                tape.push(entry(if c == '{' { OBJECT } else { ARRAY }, at))
+                tape.push(u64(open + 1))
+                open = tape.len() - 2
+            } else if c == '-' || c.is_digit() {
+                self.number("a value")?
+                tape.push(entry(NUMBER, at))
+            } else if self.word("true") { tape.push(entry(TRUE, at)) }
+            else if self.word("false") { tape.push(entry(FALSE, at)) }
+            else if self.word("null") { tape.push(entry(NULL, at)) }
+            else { return Err(self.expected("a value")) }
+
+            // Behind a value, or in front of the first one of a container
+            loop {
+                if open < 0 { return Ok(()) }
+                let object = kind_of(tape[open]) == OBJECT
+                if self.more(if object { '}' } else { ']' })? {
+                    if object {
+                        if self.peek() != '"' { return Err(self.expected("a name in quotes")) }
+                        self.lay_text(mut tape)?
+                        if self.peek() != ':' { return Err(self.expected("`:`")) }
+                        self.at += 1
+                    }
+                    break
+                }
+                let around = int(tape[open + 1]) - 1
+                tape[open + 1] = u64(tape.len())
+                if object {
+                    if let Some(k) = twice(Json(self.text, tape, open)) { return Err(self.twice(place_of(tape[k]) - 1, name_at(self.text, tape, k))) }
+                }
+                open = around
+            }
+        }
+    }
+
+    fn lay_text(mut self, mut tape: List<u64>) -> () ! Error {
+        let from = self.at + 1
+        let to = self.skip_string()? - 1
+        let plain = !self.b[from..to].contains('\\')
+        if !plain && unescape(self.text[from..to]).is_none() { return Err(self.wrong(from - 1, HALF)) }
+        tape.push(entry(if plain { TEXT } else { ESCAPED }, from))
+        tape.push(u64(to))
+    }
+
+    fn twice(self, at: int, name: str) -> Error { self.wrong(at, f"the name {stringify(name)} stands twice") }
+
+    /// A member that nobody wants
+    fn pass(mut self, at: int, name: str, mut unknown: List<str>) -> () ! Error {
+        if self.strict { return Err(self.wrong(at, f"there is no field {stringify(name)}")) }
+        unknown.push(name)
+        self.skip()?
+    }
+
+    fn all_different(self, at: int, names: [str]) -> () ! Error {
+        for p in names.sorted().windows(2) { if p[0] == p[1] { return Err(self.twice(at, p[0])) } }
+    }
+}
+
+const HALF = "half of a character behind `\\u`"
+
+/// Most texts have no white space between their parts: then one comparison is all
+fn after_blanks(b: [u8], from: int) -> int noalloc {
+    mut i = from
+    while i < b.len() && b[i] <= ' ' && (b[i] == ' ' || b[i] == '\n' || b[i] == '\r' || b[i] == '\t') { i += 1 }
+    i
+}
+
+const ONES: u64 = 0x0101_0101_0101_0101
+/// The next `"`, `\` or control character from byte i on; the length when there is none
+fn special(b: [u8], from: int) -> int noalloc {
+    mut i = from
+    while i + 8 <= b.len() {
+        // The highest bit of a byte says that it is one of them; bits above the first one may be wrong
+        let x = u64.from_le_bytes(b[i..i + 8])
+        let (quote, slash) = (x ^ 0x22 *% ONES, x ^ 0x5c *% ONES)
+        let found = ((quote -% ONES) & ~quote | (slash -% ONES) & ~slash | (x -% 0x20 *% ONES) & ~x) & 0x80 *% ONES
+        if found != 0 { return i + found.trailing_zeros() / 8 }
+        i += 8
+    }
+    while i < b.len() && b[i] != '"' && b[i] != '\\' && b[i] >= 0x20 { i += 1 }
+    i
+}
+
+/// The value of a number with a point or an exponent, when it is whole and has at most nineteen digits
+fn whole_value(n: NumberText) -> u64? noalloc {
+    if n.more { return None }
+    mut (x, e) = (n.digits, n.exponent)
+    if x == 0 { return Some(0) }
+    while e < 0 && x % 10 == 0 { x /= 10; e += 1 }
+    while e > 0 && x <= u64.MAX / 10 { x *= 10; e -= 1 }
+    if e == 0 { Some(x) } else { None }
+}
+
+/// The characters that a text without its quotes stands for; its escapes have the right form. None: a half of a pair stands alone
+fn unescape(s: str) -> str? {
+    let b = s.bytes()
+    mut out = String.with_capacity(s.len())
+    mut i = 0
+    while i < b.len() {
+        if b[i] != '\\' {
+            let to = special(b, i)
+            out += s[i..to]
+            i = to
+            continue
+        }
+        i += 2
+        match char(b[i - 1]) {
+            'u' => {
+                mut c = hex4(b, i)
+                i += 4
+                if 0xd800 <= c < 0xe000 {
+                    let low = if c < 0xdc00 && i + 6 <= b.len() && b[i] == '\\' && b[i + 1] == 'u' { hex4(b, i + 2) } else { 0 }
+                    if !(0xdc00 <= low < 0xe000) { return None }
+                    c = 0x1_0000 + ((c - 0xd800) << 10) + low - 0xdc00
+                    i += 6
+                }
+                out += char(c)
+            }
+            'n' => out += '\n'
+            't' => out += '\t'
+            'r' => out += '\r'
+            'b' => out += '\u{8}'
+            'f' => out += '\u{c}'
+            c => out += c                                          // `"`, `\` and `/`
+        }
+    }
+    Some(out)
+}
+
+fn hex4(b: [u8], i: int) -> int { b[i..i + 4].fold(0, |x, d| x * 16 + (d.to_digit(radix: 16) ?? 0)) }
+
+struct PathStep { object: bool, name: str, index: int }
+
+/// The way to the value at byte `end`, whose text in front is right: `items[3].price`
+fn path_to(text: str, end: int) -> String {
+    let b = text.bytes()
+    mut steps: List<PathStep> = []
+    mut (i, name) = (0, "")
+    while i < end {
+        let k = steps.len() - 1
+        match char(b[i]) {
+            '"' => {
+                let from = i + 1
+                i = special(b, from)
+                while i < end && b[i] == '\\' { i = special(b, i + 2) }
+                if i < end { name = text[from..i] }
+            }
+            '{' => steps.push(PathStep(true, "", 0))
+            '[' => steps.push(PathStep(false, "", 0))
+            '}' | ']' => { steps.pop() }
+            ':' => if k >= 0 { steps[k].name = name }
+            ',' => if k >= 0 { steps[k].index += 1; steps[k].name = "" }
+            _ => {}
+        }
+        i += 1
+    }
+    mut out = ""
+    for s in steps {
+        if !s.object { out += f"[{s.index}]" }
+        else if s.name.is_empty() { continue }
+        else if s.name.bytes().all(|c| c.is_alphanumeric() || c == '_' || c == '-' || c == '$') { out += if out.is_empty() { "" } else { "." }; out += s.name }
+        else { out += f"[\"{s.name}\"]" }
+    }
+    out
+}
+
+// ---- a value of unknown form -----------------------------------------------------------------------------------------
+
+/// Any JSON. It is a view of its text and of a tape with the place of every value, so it keeps all digits of numbers and copies
+/// nothing. `j["a"][0]` never fails: what is missing is `null`. Where a `Json` is wanted, any other value becomes one:
+/// ```let j: Json = {"model": "m", "sizes": [1, 2]}; j["sizes"][1].as_int() == Some(2) && j["x"][7].is_null() && f"{j}" == "{\"model\":\"m\",\"sizes\":[1,2]}"```
+@lang("json") pub struct Json { text: str = "null", tape: [u64] = [0], at: int = 0 }
+
+// The tape: kind in the upper four bits, place in the text below. Behind a text stands the place of its end, behind an array or
+// object the place on the tape behind its last element. The members of an object are its names, each with its value behind it
+const NULL: u64 = 0
+const FALSE: u64 = 1
+const TRUE: u64 = 2
+const NUMBER: u64 = 3
+const TEXT: u64 = 4                                               // between its quotes, without any `\`
+const ESCAPED: u64 = 5
+const ARRAY: u64 = 6
+const OBJECT: u64 = 7
+
+fn entry(kind: u64, place: int) -> u64 noalloc { kind << 60 | u64(place) }
+fn kind_of(e: u64) -> u64 noalloc { e >> 60 }
+fn place_of(e: u64) -> int noalloc { int(e & 0xfff_ffff_ffff_ffff) }
+
+/// The place behind the value at i
+fn behind(tape: [u64], i: int) -> int noalloc {
+    let k = kind_of(tape[i])
+    if k >= ARRAY { int(tape[i + 1]) } else if k >= TEXT { i + 2 } else { i + 1 }
+}
+
+fn name_at(text: str, tape: [u64], i: int) -> str {
+    let s = text[place_of(tape[i])..int(tape[i + 1])]
+    if kind_of(tape[i]) == ESCAPED { unescape(s) ?? "" } else { s }
+}
+
+/// The place on the tape of a name that an object has for the second time
+fn twice(j: Json) -> int? {
+    let end = int(j.tape[j.at + 1])
+    mut places: List<int> = []
+    mut i = j.at + 2
+    while i < end {
+        if places.len() < 16 {
+            let name = name_at(j.text, j.tape, i)
+            for k in places { if name_at(j.text, j.tape, k) == name { return Some(i) } }
+        }
+        places.push(i)
+        i = behind(j.tape, i + 2)
+    }
+    if places.len() <= 16 { return None }
+    let names = places.map(|p| (name_at(j.text, j.tape, p), p)).collect().sorted()
+    for p in names.windows(2) { if p[0].0 == p[1].0 { return Some(p[1].1) } }
+    None
+}
+
+impl Json {
+    fn kind(self) -> u64 noalloc { kind_of(self.tape[self.at]) }
+    fn moved(self, at: int) -> Json { Json(self.text, self.tape, at) }
+
+    /// The value with this name, when this is an object that has it: ```json.parse("{\"a\": null}")?.get("a").is_some() && json.parse("[]")?.get("a").is_none()```
+    pub fn get(self, key: str) -> Json? {
+        if self.kind() != OBJECT { return None }
+        mut i = self.at + 2
+        while i < int(self.tape[self.at + 1]) {
+            if name_at(self.text, self.tape, i) == key { return Some(self.moved(i + 2)) }
+            i = behind(self.tape, i + 2)
+        }
+        None
+    }
+
+    /// `null`, or missing: ```json.parse("{}")?["a"].is_null()```
+    pub fn is_null(self) -> bool { self.kind() == NULL }
+
+    /// How many elements or members; 0 for everything that is no array and no object: ```json.parse("[1, [2, 3]]")?.len() == 2```
+    pub fn len(self) -> int {
+        if self.kind() < ARRAY { return 0 }
+        mut (i, n) = (self.at + 2, 0)
+        while i < int(self.tape[self.at + 1]) { i = behind(self.tape, i); n += 1 }
+        if self.kind() == OBJECT { n / 2 } else { n }
+    }
+
+    /// Names and values of an object in their order: ```json.parse("{\"b\": 1, \"a\": 2}")?.items().map(|(k, v)| f"{k}{v}").collect().join(" ") == "b1 a2"```
+    @alias("entries") pub fn items(self) -> List<(str, Json)> {
+        mut out: List<(str, Json)> = []
+        if self.kind() != OBJECT { return out }
+        mut i = self.at + 2
+        while i < int(self.tape[self.at + 1]) {
+            out.push((name_at(self.text, self.tape, i), self.moved(i + 2)))
+            i = behind(self.tape, i + 2)
+        }
+        out
+    }
+
+    /// A whole number that fits, `7.0` is one too: ```json.parse("7.0")?.as_int() == Some(7) && json.parse("7.5")?.as_int().is_none()```
+    @alias("int", "as_i64", "as_integer") pub fn as_int(self) -> int? {
+        if self.kind() != NUMBER { return None }
+        mut r = self.reader()
+        r.whole(int.MIN, int.MAX).ok()
+    }
+
+    /// ```json.parse("1e3")?.as_f64() == Some(1000.0)```
+    @alias("number", "as_float", "as_number", "float") pub fn as_f64(self) -> f64? {
+        if self.kind() != NUMBER { return None }
+        mut r = self.reader()
+        r.float<f64>().ok()
+    }
+
+    /// ```json.parse("\"a\\n\"")?.as_str() == Some("a\n")```
+    @alias("text", "as_string", "string") pub fn as_str(self) -> str? {
+        if self.kind() == TEXT || self.kind() == ESCAPED { Some(name_at(self.text, self.tape, self.at)) } else { None }
+    }
+
+    /// ```json.parse("true")?.as_bool() == Some(true)```
+    @alias("bool", "as_boolean") pub fn as_bool(self) -> bool? { if self.kind() == TRUE { Some(true) } else if self.kind() == FALSE { Some(false) } else { None } }
+
+    /// All elements in one step, where `j[i]` counts from the start: ```json.parse("[1, 2]")?.as_array().unwrap()[1].as_int() == Some(2)```
+    @alias("array", "as_list", "list") pub fn as_array(self) -> List<Json>? {
+        if self.kind() != ARRAY { return None }
+        mut out: List<Json> = []
+        mut i = self.at + 2
+        while i < int(self.tape[self.at + 1]) { out.push(self.moved(i)); i = behind(self.tape, i) }
+        Some(out)
+    }
+
+    /// Any value as `Json`: ```Json.from((1, "a"))[1].as_str() == Some("a")```
+    @alias("value", "to_value") pub fn from<T>(x: T) -> Json {
+        let text = stringify(x)
+        mut r = JsonReader(text, text.bytes(), left: int.MAX)
+        r.read<Json>().unwrap()
+    }
+
+    fn reader(self) -> JsonReader { JsonReader(self.text, self.text.bytes(), at: place_of(self.tape[self.at])) }
+}
+
+impl Index<str, Json> for Json { fn index(self, key: str) -> Json { self.get(key) ?? Json() } }
+impl Index<int, Json> for Json {
+    fn index(self, key: int) -> Json {
+        if self.kind() != ARRAY || key < 0 { return Json() }
+        mut i = self.at + 2
+        for _ in 0..key { if i >= int(self.tape[self.at + 1]) { return Json() }; i = behind(self.tape, i) }
+        if i < int(self.tape[self.at + 1]) { self.moved(i) } else { Json() }
+    }
+}
+impl Show for Json { fn show(self, mut w: String) { w += stringify(self) } }
+/// Numbers are equal when their values are, and members may stand in any order
+impl Eq for Json {
+    fn eq(self, other: Json) -> bool {
+        if self.kind() == NUMBER && other.kind() == NUMBER { return value_of(self) == value_of(other) }
+        if let Some(s) = self.as_str() { return other.as_str() == Some(s) }
+        if self.kind() != other.kind() || self.len() != other.len() { return false }
+        if let (Some(a), Some(b)) = (self.as_array(), other.as_array()) { return a.zip(b).all(|(x, y)| x == y) }
+        self.items().all(|(k, v)| match other.get(k) { Some(w) => v == w, None => false })
+    }
+}
+
+/// Sign, digits without zeros at both ends, and where the point stands: equal for equal numbers
+fn value_of(j: Json) -> (bool, String, int) {
+    let b = j.text.bytes()
+    let at = place_of(j.tape[j.at])
+    let n = decimal.scan(b, at + int(b[at] == '-'))
+    mut digits = ""
+    for c in b[n.start..n.tail] { if c != '.' && !(digits.is_empty() && c == '0') { digits += char(c) } }
+    let all = digits.len()
+    while digits.ends_with("0") { digits.pop() }
+    if digits.is_empty() { return (false, digits, 0) }
+    let far = int.MAX / 4
+    let shift = if n.end > n.tail { decimal.parse_int(j.text[n.tail + 1..n.end], -far, far).ok() ?? (if b[n.tail + 1] == '-' { -far } else { far }) } else { 0 }
+    (b[at] == '-', digits, shift + all - digits.len() - (n.tail - n.point - 1).max(0))
+}
+
+// ---- writing ---------------------------------------------------------------------------------------------------------
+
+/// Text that grows. A list or object is `open`, for each element `item` or `name` and its value, `close`
+/// `raw`: bytes are marked by a character 0 in front of their base64, for formats that have bytes of their own
+pub struct JsonWriter { pub out: String, indent: int = 0, level: int = 0, first: bool = true, raw: bool = false }
+
+impl JsonWriter {
+    pub fn open(mut self, bracket: char) { self.out += bracket; self.level += 1; self.first = true }
+    pub fn item(mut self) {
+        if !self.first { self.out += ',' }
+        self.first = false
+        self.line()
+    }
+    pub fn close(mut self, bracket: char) {
+        self.level -= 1
+        if !self.first { self.line() }
+        self.out += bracket
+        self.first = false
+    }
+    pub fn name(mut self, s: str) {
+        self.item()
+        self.text(s)
+        self.out += if self.indent > 0 { ": " } else { ":" }
+    }
+
+    /// A text in quotes, with `\` where JSON wants it
+    pub fn text(mut self, s: str) {
+        let b = s.bytes()
+        self.out += '"'
+        mut i = 0
+        loop {
+            let to = special(b, i)
+            self.out += s[i..to]
+            if to == b.len() { break }
+            match char(b[to]) {
+                '"' => self.out += "\\\""
+                '\\' => self.out += "\\\\"
+                '\n' => self.out += "\\n"
+                '\t' => self.out += "\\t"
+                '\r' => self.out += "\\r"
+                _ => self.out += f"\\u{b[to]:04x}"
+            }
+            i = to + 1
+        }
+        self.out += '"'
+    }
+
+    fn line(mut self) { if self.indent > 0 { self.out += '\n'; self.out.write_spaces(self.indent * self.level) } }
+}
+
+// ---- the types -------------------------------------------------------------------------------------------------------
+
+impl JsonForm for int {
+    fn read_json(mut r: JsonReader) -> int ! Error { r.whole(int.MIN, int.MAX) }
+    fn write_json(self, mut w: JsonWriter) { w.out += f"{self}" }
+    fn write_schema(mut s: JsonSchema) { s.out += "{\"type\":\"integer\"}" }
+}
+impl JsonForm for u64 {
+    fn read_json(mut r: JsonReader) -> u64 ! Error { r.unsigned() }
+    fn write_json(self, mut w: JsonWriter) { w.out += f"{self}" }
+    fn write_schema(mut s: JsonSchema) { s.out += "{\"type\":\"integer\",\"minimum\":0}" }
+}
+impl JsonForm for i32 {
+    fn read_json(mut r: JsonReader) -> i32 ! Error { Ok(i32(r.whole(int(i32.MIN), int(i32.MAX))?)) }
+    fn write_json(self, mut w: JsonWriter) { w.out += f"{self}" }
+    fn write_schema(mut s: JsonSchema) { s.out += f"{{\"type\":\"integer\",\"minimum\":{i32.MIN},\"maximum\":{i32.MAX}}}" }
+}
+impl JsonForm for u32 {
+    fn read_json(mut r: JsonReader) -> u32 ! Error { Ok(u32(r.whole(int(u32.MIN), int(u32.MAX))?)) }
+    fn write_json(self, mut w: JsonWriter) { w.out += f"{self}" }
+    fn write_schema(mut s: JsonSchema) { s.out += f"{{\"type\":\"integer\",\"minimum\":{u32.MIN},\"maximum\":{u32.MAX}}}" }
+}
+impl JsonForm for i16 {
+    fn read_json(mut r: JsonReader) -> i16 ! Error { Ok(i16(r.whole(int(i16.MIN), int(i16.MAX))?)) }
+    fn write_json(self, mut w: JsonWriter) { w.out += f"{self}" }
+    fn write_schema(mut s: JsonSchema) { s.out += f"{{\"type\":\"integer\",\"minimum\":{i16.MIN},\"maximum\":{i16.MAX}}}" }
+}
+impl JsonForm for u16 {
+    fn read_json(mut r: JsonReader) -> u16 ! Error { Ok(u16(r.whole(int(u16.MIN), int(u16.MAX))?)) }
+    fn write_json(self, mut w: JsonWriter) { w.out += f"{self}" }
+    fn write_schema(mut s: JsonSchema) { s.out += f"{{\"type\":\"integer\",\"minimum\":{u16.MIN},\"maximum\":{u16.MAX}}}" }
+}
+impl JsonForm for i8 {
+    fn read_json(mut r: JsonReader) -> i8 ! Error { Ok(i8(r.whole(int(i8.MIN), int(i8.MAX))?)) }
+    fn write_json(self, mut w: JsonWriter) { w.out += f"{self}" }
+    fn write_schema(mut s: JsonSchema) { s.out += f"{{\"type\":\"integer\",\"minimum\":{i8.MIN},\"maximum\":{i8.MAX}}}" }
+}
+impl JsonForm for u8 {
+    fn read_json(mut r: JsonReader) -> u8 ! Error { Ok(u8(r.whole(int(u8.MIN), int(u8.MAX))?)) }
+    fn write_json(self, mut w: JsonWriter) { w.out += f"{self}" }
+    fn write_schema(mut s: JsonSchema) { s.out += f"{{\"type\":\"integer\",\"minimum\":{u8.MIN},\"maximum\":{u8.MAX}}}" }
+    fn read_list(mut r: JsonReader) -> List<u8> ! Error { let from = r.place(); match base64.decode(r.string()?) { Ok(b) => Ok(b), Err(_) => Err(r.expected_at(from, "bytes in base64")) } }
+    fn write_list(xs: [u8], mut w: JsonWriter) { w.text(if w.raw { f"\0{base64.encode(xs)}" } else { base64.encode(xs) }) }
+    fn write_list_schema(mut s: JsonSchema) { s.out += "{\"type\":\"string\",\"contentEncoding\":\"base64\"}" }
+}
+impl JsonForm for f64 {
+    fn read_json(mut r: JsonReader) -> f64 ! Error { r.float<f64>() }
+    fn write_json(self, mut w: JsonWriter) { w.out += if self.is_finite() { f"{self}" } else { "null" } }
+    fn write_schema(mut s: JsonSchema) { s.out += "{\"type\":\"number\"}" }
+}
+impl JsonForm for f32 {
+    fn read_json(mut r: JsonReader) -> f32 ! Error { r.float<f32>() }
+    fn write_json(self, mut w: JsonWriter) { w.out += if self.is_finite() { f"{self}" } else { "null" } }
+    fn write_schema(mut s: JsonSchema) { s.out += "{\"type\":\"number\"}" }
+}
+impl JsonForm for f16 {
+    fn read_json(mut r: JsonReader) -> f16 ! Error { r.float<f16>() }
+    fn write_json(self, mut w: JsonWriter) { w.out += if self.is_finite() { f"{self}" } else { "null" } }
+    fn write_schema(mut s: JsonSchema) { s.out += "{\"type\":\"number\"}" }
+}
+impl JsonForm for bf16 {
+    fn read_json(mut r: JsonReader) -> bf16 ! Error { r.float<bf16>() }
+    fn write_json(self, mut w: JsonWriter) { w.out += if self.is_finite() { f"{self}" } else { "null" } }
+    fn write_schema(mut s: JsonSchema) { s.out += "{\"type\":\"number\"}" }
+}
+impl JsonForm for bool {
+    fn read_json(mut r: JsonReader) -> bool ! Error { if r.word("true") { Ok(true) } else if r.word("false") { Ok(false) } else { Err(r.expected("true or false")) } }
+    fn write_json(self, mut w: JsonWriter) { w.out += if self { "true" } else { "false" } }
+    fn write_schema(mut s: JsonSchema) { s.out += "{\"type\":\"boolean\"}" }
+}
+impl JsonForm for str {
+    fn read_json(mut r: JsonReader) -> str ! Error { r.string() }
+    fn write_json(self, mut w: JsonWriter) { w.text(self) }
+    fn write_schema(mut s: JsonSchema) { s.out += "{\"type\":\"string\"}" }
+    fn as_key(self) -> str? { Some(self) }
+    fn of_key(name: str) -> str? { Some(name) }
+}
+impl JsonForm for String {
+    fn read_json(mut r: JsonReader) -> String ! Error { Ok(r.string()?) }
+    fn write_json(self, mut w: JsonWriter) { w.text(self) }
+    fn write_schema(mut s: JsonSchema) { s.out += "{\"type\":\"string\"}" }
+    fn as_key(self) -> str? { Some(self) }
+    fn of_key(name: str) -> String? { Some(name) }
+}
+impl JsonForm for char {
+    fn read_json(mut r: JsonReader) -> char ! Error {
+        let from = r.place()
+        let s = r.string()?
+        mut cs = s.chars()
+        match cs.next() { Some(c) if c.len_utf8() == s.len() => Ok(c), _ => Err(r.expected_at(from, "one character")) }
+    }
+    fn write_json(self, mut w: JsonWriter) { w.text(f"{self}") }
+    fn write_schema(mut s: JsonSchema) { s.out += "{\"type\":\"string\",\"minLength\":1,\"maxLength\":1}" }
+}
+impl JsonForm for Json {
+    fn read_json(mut r: JsonReader) -> Json ! Error {
+        mut tape: List<u64> = []
+        r.lay(mut tape)?
+        Json(r.text, tape, 0)
+    }
+    fn write_json(self, mut w: JsonWriter) {
+        if let Some(xs) = self.as_array() { return write_elements(xs, mut w) }
+        if let Some(s) = self.as_str() { return w.text(s) }
+        if self.kind() == OBJECT {
+            w.open('{')
+            for (k, v) in self.items() { w.name(k); v.write_json(mut w) }
+            w.close('}')
+        } else {
+            // Numbers stay as they were written
+            mut r = self.reader()
+            r.skip().unwrap()
+            w.out += self.text[place_of(self.tape[self.at])..r.at]
+        }
+    }
+    fn write_schema(mut s: JsonSchema) { s.out += "{}" }
+}
+impl JsonForm for DateTime {
+    fn read_json(mut r: JsonReader) -> DateTime ! Error { let from = r.place(); match DateTime.parse(r.string()?) { Ok(t) => Ok(t), Err(_) => Err(r.expected_at(from, "a time like \"2026-05-17T09:30:00Z\"")) } }
+    fn write_json(self, mut w: JsonWriter) { w.text(f"{self}") }
+    fn write_schema(mut s: JsonSchema) { s.out += "{\"type\":\"string\",\"format\":\"date-time\"}" }
+}
+impl JsonForm for Date {
+    fn read_json(mut r: JsonReader) -> Date ! Error { let from = r.place(); match Date.parse(r.string()?) { Ok(t) => Ok(t), Err(_) => Err(r.expected_at(from, "a day like \"2026-05-17\"")) } }
+    fn write_json(self, mut w: JsonWriter) { w.text(f"{self}") }
+    fn write_schema(mut s: JsonSchema) { s.out += "{\"type\":\"string\",\"format\":\"date\"}" }
+}
+
+/// Seconds with all digits that are needed: "1.5s", "0.000000001s". Other units are read too: "250ms", "1h30m"
+impl JsonForm for Duration {
+    fn read_json(mut r: JsonReader) -> Duration ! Error {
+        let from = r.place()
+        match duration_of(r.string()?) { Some(d) => Ok(d), None => Err(r.expected_at(from, "a length of time like \"1.5s\"")) }
+    }
+    fn write_json(self, mut w: JsonWriter) {
+        let n = self.as_nanos()
+        mut digits = f"{(n % 1_000_000_000).abs():09}"
+        while digits.ends_with("0") { digits.pop() }
+        w.text(f"{if n < 0 { "-" } else { "" }}{(n / 1_000_000_000).abs()}{if digits.is_empty() { "" } else { "." }}{digits}s")
+    }
+    fn write_schema(mut s: JsonSchema) { s.out += "{\"type\":\"string\"}" }
+}
+
+/// Plain seconds exactly, everything else as `Duration.parse` has it
+fn duration_of(s: str) -> Duration? {
+    let Some(plain) = s.strip_suffix("s") else { return Duration.parse(s).ok() }
+    let minus = plain.starts_with("-")
+    let (whole, part) = (plain.strip_prefix("-") ?? plain).split_once(".") ?? (plain.strip_prefix("-") ?? plain, "")
+    if whole.is_empty() || part.len() > 9 || !whole.bytes().all(|c| c.is_digit()) || !part.bytes().all(|c| c.is_digit()) { return Duration.parse(s).ok() }
+    // The amount of the smallest one is larger by one than that of the largest
+    let n = decimal.parse_int(f"{if minus { "-" } else { "" }}{whole}{part}{"0".repeat(9 - part.len())}", int.MIN, int.MAX).ok()?
+    Some(Duration.from_nanos(n))
+}
+
+impl<T> JsonForm for T? {
+    fn read_json(mut r: JsonReader) -> T? ! Error { if r.word("null") { Ok(None) } else { Ok(Some(r.read<T>()?)) } }
+    fn write_json(self, mut w: JsonWriter) { match self { Some(x) => x.write_json(mut w), None => w.out += "null" } }
+    fn write_schema(mut s: JsonSchema) { s.out += "{\"anyOf\":["; s.of<T>(); s.out += ",{\"type\":\"null\"}]}" }
+    fn missing() -> T?? { Some(None) }
+    fn of_text(s: str) -> T?? { match T.of_text(s) { Some(x) => Some(Some(x)), None => None } }
+    fn is_missing(self) -> bool { self.is_none() }
+}
+impl<T> JsonForm for List<T> {
+    fn read_json(mut r: JsonReader) -> List<T> ! Error { T.read_list(mut r) }
+    fn write_json(self, mut w: JsonWriter) { T.write_list(self, mut w) }
+    fn write_schema(mut s: JsonSchema) { T.write_list_schema(mut s) }
+}
+impl<T> JsonForm for [T] {
+    fn read_json(mut r: JsonReader) -> [T] ! Error { let xs: [T] = T.read_list(mut r)?; Ok(xs) }
+    fn write_json(self, mut w: JsonWriter) { T.write_list(self, mut w) }
+    fn write_schema(mut s: JsonSchema) { T.write_list_schema(mut s) }
+}
+impl<T, n> JsonForm for [T; n] {
+    fn read_json(mut r: JsonReader) -> [T; n] ! Error {
+        let from = r.place()
+        let xs = T.read_list(mut r)?
+        if xs.len() != n { return Err(r.expected_at(from, f"{n} elements")) }
+        let out: [T; n] = xs[..n]
+        Ok(out)
+    }
+    fn write_json(self, mut w: JsonWriter) { T.write_list(self, mut w) }
+    fn write_schema(mut s: JsonSchema) { T.write_list_schema(mut s) }
+}
+impl<T> JsonForm for Set<T> {
+    fn read_json(mut r: JsonReader) -> Set<T> ! Error { Ok(Set.from(read_elements<T>(mut r)?)) }
+    fn write_json(self, mut w: JsonWriter) { w.open('['); for x in self { w.item(); x.write_json(mut w) }; w.close(']') }
+    fn write_schema(mut s: JsonSchema) { T.write_list_schema(mut s) }
+}
+impl<K, V> JsonForm for Map<K, V> {
+    fn read_json(mut r: JsonReader) -> Map<K, V> ! Error { mut m: Map<K, V> = {}; for (k, v) in read_pairs<K, V>(mut r)? { m.insert(k, v) }; m }
+    fn write_json(self, mut w: JsonWriter) { w.open(pair_bracket<K>(true)); for (k, v) in self { write_pair(k, v, mut w) }; w.close(pair_bracket<K>(false)) }
+    fn write_schema(mut s: JsonSchema) { s.pairs<K, V>() }
+}
+impl<K, V> JsonForm for SortedMap<K, V> {
+    fn read_json(mut r: JsonReader) -> SortedMap<K, V> ! Error { mut m = SortedMap<K, V>.new(); for (k, v) in read_pairs<K, V>(mut r)? { m.insert(k, v) }; m }
+    fn write_json(self, mut w: JsonWriter) { w.open(pair_bracket<K>(true)); for (k, v) in self { write_pair(k, v, mut w) }; w.close(pair_bracket<K>(false)) }
+    fn write_schema(mut s: JsonSchema) { s.pairs<K, V>() }
+}
+
+/// Rows of rows. Numbers and texts in square brackets of equal length make a tensor, whose dimensions must fit those of the type
+impl<T, s> JsonForm for Tensor<T, s> {
+    fn read_json(mut r: JsonReader) -> Tensor<T, s> ! Error {
+        let from = r.place()
+        mut items: List<T> = []
+        mut shape: List<int> = []
+        r.rows(0, mut items, mut shape)?
+        // The number of dimensions and their constants are tested here
+        let made = attempt { Tensor<T, s>.from(items, shape) }
+        match made { Ok(t) if t.len() == items.len() && t.shape == shape => Ok(t), _ => Err(r.wrong(from, f"rows of the shape {shape} do not fit")) }
+    }
+    fn write_json(self, mut w: JsonWriter) { write_rows(self.flatten(), self.shape, mut w) }
+    fn write_schema(mut s: JsonSchema) { s.out += "{\"type\":\"array\"}" }
+}
+
+impl JsonReader {
+    /// `shape` has the lengths of the first row of each depth, -1 while it is read; all others must have the same
+    fn rows<T>(mut self, depth: int, mut items: List<T>, mut shape: List<int>) -> () ! Error {
+        if self.peek() != '[' {
+            if depth < shape.len() || depth == 0 { return Err(self.expected("a list")) }
+            items.push(self.read<T>()?)
+            return Ok(())
+        }
+        if depth == shape.len() {
+            if !items.is_empty() { return Err(self.expected("a number")) }
+            shape.push(-1)
+        }
+        let from = self.at
+        self.open('[', "a list")?
+        mut n = 0
+        while self.more(']')? { self.rows(depth + 1, mut items, mut shape)?; n += 1 }
+        if shape[depth] < 0 { shape[depth] = n }
+        if shape[depth] != n { return Err(self.wrong(from, f"a row of {n} elements among rows of {shape[depth]}")) }
+    }
+}
+
+fn write_rows<T>(items: [T], shape: [int], mut w: JsonWriter) {
+    if shape.len() == 1 { return write_elements(items, mut w) }
+    w.open('[')
+    let n = items.len() / shape[0].max(1)
+    for i in 0..shape[0] { w.item(); write_rows(items[i * n..(i + 1) * n], shape[1..], mut w) }
+    w.close(']')
+}
+
+/// An object when the keys are texts, otherwise an array of pairs
+fn read_pairs<K, V>(mut r: JsonReader) -> List<(K, V)> ! Error {
+    if K.of_key("").is_none() { return read_elements<(K, V)>(mut r) }
+    mut (out, names): (List<(K, V)>, List<str>) = ([], [])
+    r.open('{', "an object")?
+    let from = r.at - 1
+    while r.more('}')? {
+        let name = r.name()?
+        names.push(name)
+        out.push((K.of_key(name).unwrap(), r.read<V>()?))
+    }
+    r.all_different(from, names)?
+    out
+}
+
+fn pair_bracket<K>(first: bool) -> char { if K.of_key("").is_some() { if first { '{' } else { '}' } } else if first { '[' } else { ']' } }
+fn write_pair<K, V>(k: K, v: V, mut w: JsonWriter) {
+    if let Some(name) = k.as_key() { w.name(name); v.write_json(mut w) } else { w.item(); (k, v).write_json(mut w) }
+}
+
+/// Structures, tuples and enums, by their declaration
+impl<T: Copy> JsonForm for T {
+    fn read_json(mut r: JsonReader) -> T ! Error {
+        r.blank()
+        if const T.is_enum { read_enum<T>(mut r) } else if const is_tuple<T>() { read_tuple<T>(mut r) } else { read_struct<T>(mut r) }
+    }
+
+    fn write_json(self, mut w: JsonWriter) {
+        if const T.is_enum { write_enum(self, mut w) }
+        else if const is_tuple<T>() {
+            w.open('[')
+            for f in fields_of<T>() { w.item(); f.get(self).write_json(mut w) }
+            w.close(']')
+        } else {
+            w.open('{')
+            for f in fields_of<T>() {
+                if !f.get(self).is_missing() { w.name(form_name(f.name, f.attr("name"), T.attr("names"))); f.get(self).write_json(mut w) }
+            }
+            w.close('}')
+        }
+    }
+
+    fn write_schema(mut s: JsonSchema) { s.declared<T>() }
+}
+
+/// Its parts have no names
+fn is_tuple<T>() -> bool { for f in fields_of<T>() { return f.name == "0" }; false }
+
+fn read_tuple<T>(mut r: JsonReader) -> T ! Error {
+    let from = r.place()
+    mut p = Partial<T>()
+    r.open('[', "a list")?
+    for f in fields_of<T>() {
+        if !r.more(']')? { return Err(r.wrong(from, "elements are missing")) }
+        p.set(f, r.read<f.Type>()?)
+    }
+    if r.more(']')? { return Err(r.wrong(from, "too many elements")) }
+    placed<T>(r, from, p.finish())
+}
+
+fn read_struct<T>(mut r: JsonReader) -> T ! Error {
+    let from = r.place()
+    mut p = Partial<T>()
+    r.open('{', "an object")?
+    // The usual text has its names in the order of the type
+    for f in fields_of<T>() { if r.next_is(quoted(form_name(f.name, f.attr("name"), T.attr("names")))) { p.set(f, r.read<f.Type>()?) } }
+    mut unknown: List<str> = []
+    while r.more('}')? {
+        r.blank()
+        let at = r.at
+        let name = r.name()?
+        mut known = false
+        for f in fields_of<T>() {
+            if !known && name == form_name(f.name, f.attr("name"), T.attr("names")) {
+                if p.has(f) { return Err(r.twice(at, name)) }
+                p.set(f, r.read<f.Type>()?)
+                known = true
+            }
+        }
+        if !known { r.pass(at, name, mut unknown)? }
+    }
+    r.all_different(from, unknown)?
+    for f in fields_of<T>() {
+        if !p.has(f) && !f.has_default {
+            let Some(x) = f.Type.missing() else { return Err(r.no_field(from, form_name(f.name, f.attr("name"), T.attr("names")))) }
+            p.set(f, x)
+        }
+    }
+    placed<T>(r, from, p.finish())
+}
+
+impl JsonReader {
+    fn no_field(self, from: int, name: str) -> Error { self.wrong(from, f"the field `{name}` is missing") }
+}
+/// What `finish` says, the invariant of a type for example, gets its place
+fn placed<T>(r: JsonReader, from: int, x: T ! Error) -> T ! Error { match x { Ok(x) => Ok(x), Err(e) => Err(r.wrong(from, e.text)) } }
+
+fn read_enum<T>(mut r: JsonReader) -> T ! Error {
+    let from = r.place()
+    let tag = T.attr("tag") ?? ""
+    let bare = tag.is_empty() && r.peek() == '"'
+    mut kind = ""
+    if bare { kind = r.string()? }
+    else {
+        r.open('{', "a text or an object")?
+        if tag.is_empty() { if r.more('}')? { kind = r.name()? } }
+        else {
+            // The tag may stand behind the parts
+            let (at, left) = (r.at, r.left)
+            mut there = false
+            while !there && r.more('}')? {
+                there = r.name()? == tag
+                if there { kind = r.string()? } else { r.skip()? }
+            }
+            if !there { return Err(r.no_field(from, tag)) }
+            r.at = at
+            r.left = left
+            r.first = true
+        }
+    }
+    for v in variants_of<T>() {
+        if kind != form_name(v.name, v.attr("name"), T.attr("names")) { continue }
+        mut p = v.partial()
+        if bare {
+            for f in v.fields { return Err(r.expected_at(from, f"an object with the parts of {kind}")) }
+            return placed<T>(r, from, p.finish())
+        }
+        mut list = false
+        for f in v.fields { if f.name == "0" && tag.is_empty() { list = true } }
+        if list {
+            r.open('[', "a list")?
+            for f in v.fields {
+                if !r.more(']')? { return Err(r.wrong(from, f"parts of {kind} are missing")) }
+                p.set(f, r.read<f.Type>()?)
+            }
+            if r.more(']')? { return Err(r.wrong(from, f"too many parts of {kind}")) }
+        } else {
+            if tag.is_empty() { r.open('{', "an object")? }
+            mut (unknown, tagged): (List<str>, bool) = ([], false)
+            while r.more('}')? {
+                r.blank()
+                let at = r.at
+                let name = r.name()?
+                mut known = false
+                if name == tag && !tag.is_empty() {
+                    if tagged { return Err(r.twice(at, name)) }
+                    r.string()?
+                    known = true
+                    tagged = true
+                }
+                for f in v.fields {
+                    if !known && name == form_name(f.name, f.attr("name"), T.attr("names")) {
+                        if p.has(f) { return Err(r.twice(at, name)) }
+                        p.set(f, r.read<f.Type>()?)
+                        known = true
+                    }
+                }
+                if !known { r.pass(at, name, mut unknown)? }
+            }
+            r.all_different(from, unknown)?
+            for f in v.fields {
+                if !p.has(f) && !f.has_default {
+                    let Some(x) = f.Type.missing() else { return Err(r.no_field(from, form_name(f.name, f.attr("name"), T.attr("names")))) }
+                    p.set(f, x)
+                }
+            }
+        }
+        if tag.is_empty() { if r.more('}')? { return Err(r.expected("`}`")) } }
+        return placed<T>(r, from, p.finish())
+    }
+    mut names = ""
+    for v in variants_of<T>() {
+        if !names.is_empty() { names += ", " }
+        names += form_name(v.name, v.attr("name"), T.attr("names"))
+    }
+    Err(r.expected_at(from, f"one of {names}"))
+}
+
+fn write_enum<T>(x: T, mut w: JsonWriter) {
+    let tag = T.attr("tag") ?? ""
+    for v in variants_of<T>() {
+        if !v.is(x) { continue }
+        let kind = form_name(v.name, v.attr("name"), T.attr("names"))
+        if v.fields.is_empty() && tag.is_empty() { return w.text(kind) }
+        mut list = false
+        for f in v.fields { if f.name == "0" && tag.is_empty() { list = true } }
+        w.open('{')
+        if tag.is_empty() { w.name(kind); w.open(if list { '[' } else { '{' }) } else { w.name(tag); w.text(kind) }
+        for f in v.fields {
+            if list { w.item(); f.get(x).write_json(mut w) }
+            else if !f.get(x).is_missing() { w.name(form_name(f.name, f.attr("name"), T.attr("names"))); f.get(x).write_json(mut w) }
+        }
+        if tag.is_empty() { w.close(if list { ']' } else { '}' }) }
+        w.close('}')
+    }
+}
+
+// ---- names -----------------------------------------------------------------------------------------------------------
+
+/// The name in JSON: `given` by @name, otherwise in the form that @names wants: camel, snake, kebab or upper
+@comptime fn form_name(name: str, given: str?, form: str?) -> str {
+    if let Some(s) = given { s } else if let Some(f) = form { in_form(name, f) } else { name }
+}
+
+fn in_form(name: str, form: str) -> String {
+    mut words: List<String> = [""]
+    let b = name.bytes()
+    for (i, c) in b.enumerate() {
+        // A word begins behind `_`, and with a large letter that follows a small one or stands in front of one: HTTPServer
+        let starts = c.is_uppercase() && i > 0 && (!b[i - 1].is_uppercase() || i + 1 < b.len() && b[i + 1].is_lowercase())
+        if (c == '_' || starts) && !words[words.len() - 1].is_empty() { words.push("") }
+        if c != '_' { words[words.len() - 1] += char(c.to_lowercase()) }
+    }
+    match form {
+        "camel" => {
+            mut out = ""
+            for (i, w) in words.enumerate() { if i == 0 { out += w } else { out += w[..1].to_uppercase(); out += w[1..] } }
+            out
+        }
+        "snake" => words.join("_")
+        "kebab" => words.join("-")
+        "upper" => words.join("_").to_uppercase()
+        _ => panic(f"@names knows camel, snake, kebab and upper, not {form}")
+    }
+}
+
+@comptime fn quoted(name: str) -> str { stringify(name) }
+
+// ---- JSON Schema -----------------------------------------------------------------------------------------------------
+
+/// The form of a type as JSON Schema, for tools and for models that shall answer in it. The first line of the documentation of a field becomes its description:
+///
+/// ```
+/// struct Ask { /// what to look for
+///     query: str, most: int = 10 }
+/// let s = json.schema<Ask>()
+/// assert s["type"].as_str() == Some("object") && s["required"][0].as_str() == Some("query") && s["required"].len() == 1
+/// assert s["properties"]["query"]["description"].as_str() == Some("what to look for") && s["properties"]["most"]["default"].as_int() == Some(10)
+/// ```
+@alias("schema_of", "json_schema") pub fn schema<T>() -> Json {
+    // The first time finds the types that contain themselves; the second one writes them once, as definitions
+    mut look = JsonSchema()
+    look.of<T>()
+    mut s = JsonSchema(shared: look.again)
+    s.of<T>()
+    if !s.defs.is_empty() { s.out.pop(); s.out += f",\"$defs\":{{{s.defs}}}}}" }
+    json.parse(s.out, depth: int.MAX).unwrap()
+}
+
+fn list_schema<T>(mut s: JsonSchema) { T.write_list_schema(mut s) }
+
+pub struct JsonSchema { pub out: String = "", open: List<str> = [], again: List<str> = [], shared: List<str> = [], done: List<str> = [], defs: String = "" }
+
+impl JsonSchema {
+    /// The schema of a type goes to the end of `out`
+    pub fn of<T>(mut self) { T.write_schema(mut self) }
+
+    fn pairs<K, V>(mut self) {
+        if K.of_key("").is_none() { return list_schema<(K, V)>(mut self) }
+        self.out += "{\"type\":\"object\",\"additionalProperties\":"
+        self.of<V>()
+        self.out += '}'
+    }
+
+    fn declared<T>(mut self) {
+        let name = T.name
+        if self.shared.contains(name) {
+            self.out += f"{{\"$ref\":{stringify(f"#/$defs/{name}")}}}"
+            if self.done.contains(name) { return }
+            self.done.push(name)
+            let before = self.out
+            self.out = ""
+            self.body<T>()
+            if !self.defs.is_empty() { self.defs += ',' }
+            self.defs += f"{stringify(name)}:{self.out}"
+            self.out = before
+        } else if self.open.contains(name) {
+            if !self.again.contains(name) { self.again.push(name) }
+            self.out += "{}"
+        } else {
+            self.open.push(name)
+            self.body<T>()
+            self.open.pop()
+        }
+    }
+
+    fn body<T>(mut self) {
+        if const T.is_enum { self.variants<T>() }
+        else if const is_tuple<T>() {
+            self.out += "{\"type\":\"array\",\"prefixItems\":["
+            mut n = 0
+            for f in fields_of<T>() { if n > 0 { self.out += ',' }; self.of<f.Type>(); n += 1 }
+            self.out += f"],\"items\":false,\"minItems\":{n}}}"
+        } else {
+            mut required: List<str> = []
+            self.out += "{\"type\":\"object\",\"properties\":{"
+            for f in fields_of<T>() {
+                let name = form_name(f.name, f.attr("name"), T.attr("names"))
+                if f.index > 0 { self.out += ',' }
+                self.out += stringify(name)
+                self.out += ':'
+                let from = self.out.len()
+                self.of<f.Type>()
+                mut more = if f.doc.is_empty() { "" } else { f"\"description\":{stringify(f.doc)}" }
+                if const f.has_default { if !more.is_empty() { more += ',' }; more += f"\"default\":{stringify(f.default())}" }
+                else { if f.Type.missing().is_none() { required.push(name) } }
+                self.more_at(from, more)
+            }
+            self.out += '}'
+            self.end(required)
+        }
+    }
+
+    /// Puts more members into the object that begins at `from`
+    fn more_at(mut self, from: int, more: str) {
+        if more.is_empty() { return }
+        let comma = if self.out[from + 1..] == "}" { "" } else { "," }
+        self.out.insert(from + 1, f"{more}{comma}")
+    }
+
+    fn end(mut self, required: [str]) {
+        if !required.is_empty() { self.out += f",\"required\":{stringify(required)}" }
+        self.out += '}'
+    }
+
+    fn variants<T>(mut self) {
+        let tag = T.attr("tag") ?? ""
+        mut (plain, all): (List<str>, bool) = ([], true)
+        for v in variants_of<T>() { if v.fields.is_empty() && tag.is_empty() { plain.push(form_name(v.name, v.attr("name"), T.attr("names"))) } else { all = false } }
+        if all { self.out += f"{{\"type\":\"string\",\"enum\":{stringify(plain)}}}"; return }
+        self.out += "{\"anyOf\":["
+        mut n = 0
+        if !plain.is_empty() { self.out += f"{{\"type\":\"string\",\"enum\":{stringify(plain)}}}"; n = 1 }
+        for v in variants_of<T>() {
+            if v.fields.is_empty() && tag.is_empty() { continue }
+            let kind = form_name(v.name, v.attr("name"), T.attr("names"))
+            if n > 0 { self.out += ',' }
+            n += 1
+            self.out += "{"
+            if !v.doc.is_empty() { self.out += f"\"description\":{stringify(v.doc)}," }
+            self.out += "\"type\":\"object\",\"properties\":{"
+            mut required: List<str> = []
+            mut (list, count) = (false, 0)
+            for f in v.fields { if f.name == "0" && tag.is_empty() { list = true } }
+            if tag.is_empty() { self.out += stringify(kind); self.out += if list { ":{\"type\":\"array\",\"prefixItems\":[" } else { ":{\"type\":\"object\",\"properties\":{" } }
+            else { self.out += f"{stringify(tag)}:{{\"const\":{stringify(kind)}}}"; required.push(tag); count = 1 }
+            for f in v.fields {
+                if count > 0 { self.out += ',' }
+                count += 1
+                if !list {
+                    let name = form_name(f.name, f.attr("name"), T.attr("names"))
+                    self.out += stringify(name)
+                    self.out += ':'
+                    if !f.has_default && f.Type.missing().is_none() { required.push(name) }
+                }
+                let from = self.out.len()
+                self.of<f.Type>()
+                mut more = if f.doc.is_empty() { "" } else { f"\"description\":{stringify(f.doc)}" }
+                if const f.has_default { if !more.is_empty() { more += ',' }; more += f"\"default\":{stringify(f.default())}" }
+                self.more_at(from, more)
+            }
+            if list { self.out += f"],\"items\":false,\"minItems\":{count}}}" } else { self.out += '}'; self.end(required) }
+            if tag.is_empty() { self.out += '}'; self.end([kind]) }
+        }
+        self.out += "]}"
+    }
+}
+
+// ---- tests -----------------------------------------------------------------------------------------------------------
+// The comparison with Python's json, damaged texts included, stands in tests/std/text/check_json.py
+
+struct JsonItem { name: str, price: f64, count: int = 1, note: str?, tags: List<str> = [] }
+enum JsonShape { Dot, Circle(r: f64), Pair(int, str) }
+@tag("type") @names(kebab) enum JsonEvent { StartNow, MoveTo(x: int, y: int?), @name("$end") End }
+@names(camel) struct JsonNames { first_name: int = 1, HTTPServer: int = 2, @name("$ref") link: int = 3 }
+struct JsonTree { value: int, below: List<JsonTree> = [] }
+
+fn text_of<T>(r: T ! Error) -> String { match r { Ok(_) => "no error", Err(e) => e.text } }
+
+test "errors tell path, line and column" {
+    let t = "[\n  {\"name\": \"a\", \"price\": 1},\n  {\"name\": \"é\", \"price\": \"x\"}\n]"
+    assert text_of(parse<List<JsonItem>>(t)) == "[1].price: expected a number, got \"x\" (line 3, column 26)"
+    assert text_of(parse<List<JsonItem>>("[{\"name\": \"a\"}]")) == "[0]: the field `price` is missing (line 1, column 2)"
+    assert text_of(parse<List<JsonItem>>("[{\"name\": \"a\", \"price\": 1, \"count\": 1.5}]")) == "[0].count: expected a whole number, got 1.5 (line 1, column 37)"
+    assert text_of(parse("{\"a\": {\"b c\": [1, tru]}}")) == "a[\"b c\"][1]: expected a value, got t (line 1, column 19)"
+    assert text_of(parse<Map<str, u8>>("{\"a\": 1, \"b\": 256}")) == "b: expected a number from 0 to 255, got 256 (line 1, column 15)"
+}
+
+test "names" {
+    assert stringify(JsonNames()) == "{\"firstName\":1,\"httpServer\":2,\"$ref\":3}" && parse<JsonNames>("{\"$ref\": 5}")? == JsonNames(link: 5)
+    assert parse<JsonItem>("{\"price\": 2, \"x\": [{\"a\": {}}], \"name\": \"n\"}")? == JsonItem("n", 2.0, note: None) && parse<JsonItem>("{\"name\": \"n\", \"price\": 2, \"x\": 1}", strict: true).is_err()
+    for t in ["{\"name\": \"n\", \"price\": 1, \"name\": \"m\"}", "{\"name\": \"n\", \"price\": 1, \"x\": 1, \"x\": 2}", "{\"name\": \"n\", \"price\": 1, \"n\\u0061me\": 2}", "{\"name\": \"n\", \"price\": 1, \"x\": {\"a\": 1, \"\\u0061\": 2}}"] {
+        assert text_of(parse<JsonItem>(t)).contains("stands twice"), t
+    }
+}
+
+test "enums" {
+    for (x, t) in [(JsonShape.Dot, "\"Dot\""), (JsonShape.Circle(1.5), "{\"Circle\":{\"r\":1.5}}"), (JsonShape.Pair(1, "a"), "{\"Pair\":[1,\"a\"]}")] { assert stringify(x) == t && parse<JsonShape>(t)? == x }
+    for (x, t) in [(JsonEvent.StartNow, "{\"type\":\"start-now\"}"), (JsonEvent.MoveTo(1, None), "{\"type\":\"move-to\",\"x\":1}"), (JsonEvent.End, "{\"type\":\"$end\"}")] { assert stringify(x) == t && parse<JsonEvent>(t)? == x }
+    assert parse<JsonEvent>("{\"y\": 2, \"x\": 1, \"type\": \"move-to\"}")? == JsonEvent.MoveTo(1, Some(2))
+    for t in ["\"Circle\"", "{\"Circle\":{\"r\":1},\"Dot\":{}}", "{}", "{\"Pair\":[1]}", "{\"Pair\":[1,\"a\",2]}", "\"dot\"", "1"] { assert parse<JsonShape>(t).is_err(), t }
+}
+
+test "numbers" {
+    assert parse<List<u64>>("[18446744073709551615, 0, -0]")? == [u64.MAX, 0, 0] && parse<int>("-9223372036854775808")? == int.MIN
+    assert parse<int>("9223372036854775808").is_err() && parse<u64>("-1").is_err() && parse<f64>("1e400").is_err() && parse<f32>("1e39").is_err() && parse<f64>("null").is_err()
+    assert parse<List<int>>("[1.0, 1e3, -2.50e1, 0e9]")? == [1, 1000, -25, 0] && parse<u8>("256.0").is_err() && parse<int>("1e19").is_err() && parse<int>("-9223372036854775808.0")? == int.MIN
+    assert stringify([1.0, 0.1, f64.NAN, 1e300]) == "[1.0,0.1,null,1e300]"
+    let long = "123456789012345678901234567890.1230"
+    assert f"{parse(long)?}" == long && parse(long)? == parse("1.2345678901234567890123456789012300e29")? && parse(long)? != parse("123456789012345678901234567890.124")?
+}
+
+test "tensors are rows of equal length" {
+    let t = parse<Tensor<f32, [_, _, 2]>>("[[[1, 2], [3, 4]], [[5, 6], [7, 8.5]]]")?
+    assert t.shape == [2, 2, 2] && t[1, 1, 1] == 8.5 && stringify(t) == "[[[1.0,2.0],[3.0,4.0]],[[5.0,6.0],[7.0,8.5]]]"
+    assert text_of(parse<Tensor<int, [_, _]>>("[[1, 2], [3]]")) == "[1]: a row of 1 elements among rows of 2 (line 1, column 10)"
+    for bad in ["[1, 2]", "[[1, 2, 3]]", "[[[1, 2]]]", "[[1, 2], 3]", "[[1, 2], [[3, 4]]]", "1", "[]", "[[1, [2]]]"] { assert parse<Tensor<int, [_, 2]>>(bad).is_err(), bad }
+}
+
+test "lengths of time" {
+    for (n, t) in [(0, "0s"), (1_500_000_000, "1.5s"), (1_000_000_001, "1.000000001s"), (-1, "-0.000000001s"), (7200_000_000_000, "7200s"), (int.MAX, "9223372036.854775807s"), (int.MIN, "-9223372036.854775808s")] {
+        let d = Duration.from_nanos(n)
+        assert stringify(d) == f"\"{t}\"" && parse<Duration>(f"\"{t}\"")? == d, t
+    }
+    assert parse<Duration>("\"1h30m\"")? == Duration.from_secs(5400) && parse<Duration>("\"250ms\"")?.as_nanos() == 250_000_000 && parse<Duration>("\"5\"").is_err() && parse<Duration>("\"99999999999s\"").is_err()
+}
+
+test "depth" {
+    assert parse("[".repeat(128) + "]".repeat(128)).is_ok() && parse("[".repeat(129) + "]".repeat(129)).is_err() && parse("[1 ".repeat(5000)).is_err()
+    mut (deep, end) = ("", "")
+    for _ in 0..70 { deep += "{\"value\":1,\"below\":["; end += "]}" }
+    assert parse<JsonTree>(deep + end).is_err() && parse<JsonTree>(deep + end, depth: 140).is_ok()
+}
+
+test "schema of types that contain themselves" {
+    let s = schema<JsonTree>()
+    assert s["$ref"].as_str() == Some("#/$defs/JsonTree") && s["$defs"]["JsonTree"]["properties"]["below"]["items"]["$ref"].as_str() == Some("#/$defs/JsonTree")
+    assert f"{schema<JsonEvent>()["anyOf"][1]}" == "{\"type\":\"object\",\"properties\":{\"type\":{\"const\":\"move-to\"},\"x\":{\"type\":\"integer\"},\"y\":{\"anyOf\":[{\"type\":\"integer\"},{\"type\":\"null\"}]}},\"required\":[\"type\",\"x\"]}"
+}

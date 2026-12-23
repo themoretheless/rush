@@ -1,0 +1,6 @@
+trait Wire { fn wire(self) -> int }
+impl Wire for int { fn wire(self) -> int { self } }
+struct Socket { n: int }
+struct Config { port: int, socket: Socket }
+fn send<T>(x: T) -> int { mut s = 0; for f in fields_of<T>() { s += f.get(x).wire() }; s }
+fn main() -> int { out(send(Config(port: 1, socket: Socket(n: 2)))); 0 }

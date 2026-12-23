@@ -1,0 +1,12 @@
+//! spec: 6.4 the sizes of an index are compared once, before anything runs (kind 10)
+//! expect:
+//! | 0.0
+//! trap: slice at 6?
+fn dot(a: Tensor<f32, [_]>, b: Tensor<f32, [_]>) -> f32 {
+    sum[k](a[k] * b[k])
+}
+fn main() {
+    let n = int.parse("3") ?? 0
+    print(dot(Tensor<f32, [_]>.zeros([3]), Tensor<f32, [_]>.zeros([n])))
+    print(dot(Tensor<f32, [_]>.zeros([4]), Tensor<f32, [_]>.zeros([n])))
+}

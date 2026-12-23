@@ -1,0 +1,12 @@
+//! Functions with a name as types: what tools for models, command lines and servers ask of the functions they are given
+
+/// The type F of a function that is given by its name, `fn tool<F>(f: F)`. F.name is its name, F.doc the first line of its documentation, F.Result
+/// the type of its result, and f(..a) calls it with the fields of `a: Args<F>`. Every function has this whose parameters are values, none a `mut`
+@lang("named") pub trait Named {
+    /// What f(..a) means
+    fn apply(self, a: Args<Self>) -> ResultOf<Self>
+}
+/// The structure of the parameters of a function, with their names, types, defaults and documentation: `Args<scale>(x: 4)`, `fields_of<Args<F>>()`
+@lang("args") pub struct Args<F> { }
+/// The compiler puts the type of the result in the place of it. Written F.Result
+@lang("result_of") pub struct ResultOf<F> { }

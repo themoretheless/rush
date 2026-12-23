@@ -1,0 +1,20 @@
+//! spec: 9.3 Set keeps the order of insertion; an element is in it once
+//! expect:
+//! | 4
+//! | b
+//! | a
+//! | c
+//! | d
+//! | true false
+//! | false
+//! | BCD
+fn main() {
+    mut s = Set<str>()
+    for w in "b a c a b d".split(" ") { s.insert(w) }
+    print(s.len())
+    for w in s { print(w) }
+    print(f"{s.contains("a")} {s.contains("x")}")
+    s.remove("a")
+    print(s.contains("a"))
+    print(s.map(|w| w.to_uppercase()).join(""))
+}

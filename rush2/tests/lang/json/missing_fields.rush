@@ -1,0 +1,9 @@
+//! spec: 9.3 a missing T? is None, a missing field with a default gets it, any other missing field is an Err
+//! expect:
+//! | P(name: "a", size: 7, note: None)
+//! | true
+struct P { name: str, size: int = 7, note: str? }
+fn main() ! Error {
+    print(json.parse<P>("{\"name\": \"a\"}")?)
+    print(json.parse<P>("{\"size\": 1}").is_err())
+}

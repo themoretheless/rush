@@ -1,0 +1,34 @@
+; primes below 10000 with a sieve of bytes, all indexes checked
+; expect: 1229
+func @main() -> (i64) {
+b0:
+  %0 = slot.i64 10000 align 8
+  mfill %0, 1, 10000
+  jmp b1
+b1:
+  %1 = phi.i64 [b0 2] [b5 %11]
+  %2 = phi.i64 [b0 0] [b5 %10]
+  chkidx %1, 10000, site 1
+  %3 = load.u8 %0[%1*1]
+  %4 = icmp.ne.i64 %3, 0
+  br %4, b2, b5
+b2:
+  %5 = add.i64 %2, 1
+  %6 = smult.i64 %1, %1, site 2
+  %7 = icmp.lt.i64 %6, 10000
+  br %7, b3, b5
+b3:
+  %8 = phi.i64 [b2 %6] [b3 %9]
+  chkidx %8, 10000, site 3
+  store.u8 0, %0[%8*1]
+  %9 = saddt.i64 %8, %1, site 4
+  %12 = icmp.lt.i64 %9, 10000
+  br %12, b3, b5
+b5:
+  %10 = phi.i64 [b1 %2] [b2 %5] [b3 %5]
+  %11 = add.i64 %1, 1
+  %13 = icmp.lt.i64 %11, 10000
+  br %13, b1, b6
+b6:
+  ret %10
+}

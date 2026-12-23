@@ -1,0 +1,94 @@
+struct Point { x: f64, y: f64, label: int }
+
+fn spiral(n: int, turns: f64, label: int) -> List<Point> {
+    mut pts = List<Point>()
+    for i in 0..n {
+        let t = f64(i) / f64(n)
+        let a = t * turns * 2.0 * PI + f64(label) * PI
+        let r = 0.2 + 2.0 * t
+        pts.push(Point(x: r * a.cos(), y: r * a.sin(), label: label))
+    }
+    pts
+}
+
+fn random(mut seed: List<u64>) -> f64 {
+    seed[0] = seed[0] *% 6364136223846793005 +% 1442695040888963407
+    f64((seed[0] / 4096) % 1000000) / 1000000.0 - 0.5
+}
+
+fn forward(p: [f64], h: int, x: f64, y: f64) -> (f64, List<f64>) {
+    mut act = List<f64>()
+    mut z = p[4 * h]
+    for j in 0..h {
+        let a = (p[2 * j] * x + p[2 * j + 1] * y + p[2 * h + j]).tanh()
+        act.push(a)
+        z += p[3 * h + j] * a
+    }
+    (1.0 / (1.0 + (-z).exp()), act)
+}
+
+fn gradient(p: [f64], h: int, pts: [Point]) -> (f64, List<f64>) {
+    mut g = [0.0; 4 * h + 1]
+    mut loss = 0.0
+    for q in pts {
+        let (pr, act) = forward(p, h, q.x, q.y)
+        let t = f64(q.label)
+        loss += -(t * pr.max(1e-9).ln() + (1.0 - t) * (1.0 - pr).max(1e-9).ln())
+        let dz = (pr - t) / f64(pts.len())
+        g[4 * h] += dz
+        for j in 0..h {
+            g[3 * h + j] += dz * act[j]
+            let da = dz * p[3 * h + j] * (1.0 - act[j] * act[j])
+            g[2 * j] += da * q.x
+            g[2 * j + 1] += da * q.y
+            g[2 * h + j] += da
+        }
+    }
+    (loss / f64(pts.len()), g)
+}
+
+fn main() ! Error {
+    let h = 16
+    mut data = List<Point>()
+    for q in spiral(150, 2.0, 0) { data.push(q) }
+    for q in spiral(150, 2.0, 1) { data.push(q) }
+
+    let n = 4 * h + 1
+    mut seed = List<u64>()
+    seed.push(42)
+    mut p = [0.0; n]
+    for i in 0..n {
+        p[i] = random(mut seed) * 2.0
+    }
+
+    mut m = [0.0; n]
+    mut v = [0.0; n]
+    mut b1 = 1.0
+    mut b2 = 1.0
+    for step in 1..3001 {
+        let (loss, g) = gradient(p, h, data)
+        b1 *= 0.9
+        b2 *= 0.999
+        for i in 0..n {
+            m[i] = 0.9 * m[i] + 0.1 * g[i]
+            v[i] = 0.999 * v[i] + 0.001 * g[i] * g[i]
+            let mh = m[i] / (1.0 - b1)
+            let vh = v[i] / (1.0 - b2)
+            p[i] -= 0.01 * mh / (vh.sqrt() + 1e-8)
+        }
+        if step % 500 == 0 {
+            print(f"step {step:>5}  loss {loss:.4}")
+        }
+    }
+
+    mut correct = 0
+    for q in data {
+        let (pr, _) = forward(p, h, q.x, q.y)
+        let guess = if pr > 0.5 { 1 } else { 0 }
+        if guess == q.label { correct += 1 }
+    }
+    let acc = f64(correct) / f64(data.len()) * 100.0
+    print(f"accuracy {acc:.1}%")
+    fs.write_text("weights.json", json.stringify(p))?
+    print("saved weights.json")
+}

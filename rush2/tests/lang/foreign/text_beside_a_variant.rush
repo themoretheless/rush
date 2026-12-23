@@ -1,0 +1,12 @@
+//! spec: 1.3 beside a value of an enum in == and != a text is repaired to the variant
+//! expect:
+//! | true
+//! | true
+//! fixed: 10:         print(m == Get)
+//! fixed: 11:         print(m != Post)
+enum Way { Get, Post }
+fn main() {
+    let m = Way.Get
+    print(m == "GET")
+    print(m != "post")
+}

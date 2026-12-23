@@ -1,0 +1,15 @@
+//! spec: 5.1 a path that is computed is compared with the bound when it is opened
+//! expect:
+//! | true
+fn load(path: str) -> String ! Error
+    uses fs.read("data/")
+{
+    fs.read_text(path)?
+}
+fn main() {
+    let parts = ["other", "a.txt"]
+    match load(parts.join("/")) {
+        Ok(_) => print("read")
+        Err(e) => print(e.kind == Denied)
+    }
+}

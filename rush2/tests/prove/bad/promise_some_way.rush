@@ -1,0 +1,6 @@
+ 
+//! False on one of two ways: tested, and behind the test a fact
+fn pick(xs: [int], i: int) -> int
+    ensures 0 <= result < xs.len()    //~ kept ensures
+{ if i < 0 { return 0 } ; i }
+fn use1(xs: [int], i: int) -> int { xs[pick(xs, i)] }

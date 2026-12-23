@@ -1,0 +1,712 @@
+; addresses of i32: offsets that fit into an instruction and others, indexes with every scale
+; out: 2136618256
+; out: 2136618256
+; out: -356147077
+; out: 283821472
+; out: -979338262
+; out: 1530270187
+; out: -346343919
+; out: 2119775247
+; out: 1496584169
+; out: 705028283
+; out: 705028283
+; out: 1782915322
+; out: 553282117
+; out: -693007257
+; out: -2443888
+; out: 772400319
+; out: 1867130112
+; out: 98614058
+; out: -979338262
+; out: 2078983584
+; out: -864041568
+; out: -1905703905
+; out: 1580799215
+; out: 2143658188
+; out: -1029867437
+; out: -137187960
+; out: 1665014260
+; out: 1732386296
+; out: 1665014260
+; out: 115457175
+; out: -608792212
+; out: -356147077
+; out: 1934502148
+; out: 2569932266049617656
+; expect: 34
+data @area align 16 rw zero 78192
+func @byte(i64) -> (i64) noinline {
+b0:
+  %0 = param.i64 0
+  %1 = mul.i64 %0, 37
+  %2 = shr.i64 %0, 8
+  %3 = add.i64 %1, %2
+  %4 = and.i64 %3, 255
+  ret %4
+}
+func @fill(i64) -> () noinline {
+b0:
+  %0 = param.i64 0
+  jmp b1
+b1:
+  %1 = phi.i64 [b0 0] [b1 %3]
+  %2 = call.i64 @byte(%1)
+  store.u8 %2, %0[%1*1]
+  %3 = add.i64 %1, 1
+  %4 = icmp.lt.i64 %3, 78192
+  br %4, b1, b2
+b2:
+  ret
+}
+func @l0(i64, i64) -> (i64) noinline {
+b0:
+  %0 = param.i64 0
+  %1 = param.i64 1
+  %9 = load.i32 %0[0]
+  ret %9
+}
+func @s0(i64, i64, i64) -> () noinline {
+b0:
+  %8 = param.i64 0
+  %0 = param.i64 1
+  %1 = param.i64 2
+  store.i32 %8, %0[0]
+  ret
+}
+func @l1(i64, i64) -> (i64) noinline {
+b0:
+  %0 = param.i64 0
+  %1 = param.i64 1
+  %9 = load.i32 %0[4]
+  ret %9
+}
+func @s1(i64, i64, i64) -> () noinline {
+b0:
+  %8 = param.i64 0
+  %0 = param.i64 1
+  %1 = param.i64 2
+  store.i32 %8, %0[4]
+  ret
+}
+func @l2(i64, i64) -> (i64) noinline {
+b0:
+  %0 = param.i64 0
+  %1 = param.i64 1
+  %9 = load.i32 %0[-4]
+  ret %9
+}
+func @s2(i64, i64, i64) -> () noinline {
+b0:
+  %8 = param.i64 0
+  %0 = param.i64 1
+  %1 = param.i64 2
+  store.i32 %8, %0[-4]
+  ret
+}
+func @l3(i64, i64) -> (i64) noinline {
+b0:
+  %0 = param.i64 0
+  %1 = param.i64 1
+  %9 = load.i32 %0[1]
+  ret %9
+}
+func @s3(i64, i64, i64) -> () noinline {
+b0:
+  %8 = param.i64 0
+  %0 = param.i64 1
+  %1 = param.i64 2
+  store.i32 %8, %0[1]
+  ret
+}
+func @l4(i64, i64) -> (i64) noinline {
+b0:
+  %0 = param.i64 0
+  %1 = param.i64 1
+  %9 = load.i32 %0[-1]
+  ret %9
+}
+func @s4(i64, i64, i64) -> () noinline {
+b0:
+  %8 = param.i64 0
+  %0 = param.i64 1
+  %1 = param.i64 2
+  store.i32 %8, %0[-1]
+  ret
+}
+func @l5(i64, i64) -> (i64) noinline {
+b0:
+  %0 = param.i64 0
+  %1 = param.i64 1
+  %9 = load.i32 %0[255]
+  ret %9
+}
+func @s5(i64, i64, i64) -> () noinline {
+b0:
+  %8 = param.i64 0
+  %0 = param.i64 1
+  %1 = param.i64 2
+  store.i32 %8, %0[255]
+  ret
+}
+func @l6(i64, i64) -> (i64) noinline {
+b0:
+  %0 = param.i64 0
+  %1 = param.i64 1
+  %9 = load.i32 %0[256]
+  ret %9
+}
+func @s6(i64, i64, i64) -> () noinline {
+b0:
+  %8 = param.i64 0
+  %0 = param.i64 1
+  %1 = param.i64 2
+  store.i32 %8, %0[256]
+  ret
+}
+func @l7(i64, i64) -> (i64) noinline {
+b0:
+  %0 = param.i64 0
+  %1 = param.i64 1
+  %9 = load.i32 %0[-256]
+  ret %9
+}
+func @s7(i64, i64, i64) -> () noinline {
+b0:
+  %8 = param.i64 0
+  %0 = param.i64 1
+  %1 = param.i64 2
+  store.i32 %8, %0[-256]
+  ret
+}
+func @l8(i64, i64) -> (i64) noinline {
+b0:
+  %0 = param.i64 0
+  %1 = param.i64 1
+  %9 = load.i32 %0[-257]
+  ret %9
+}
+func @s8(i64, i64, i64) -> () noinline {
+b0:
+  %8 = param.i64 0
+  %0 = param.i64 1
+  %1 = param.i64 2
+  store.i32 %8, %0[-257]
+  ret
+}
+func @l9(i64, i64) -> (i64) noinline {
+b0:
+  %0 = param.i64 0
+  %1 = param.i64 1
+  %9 = load.i32 %0[16380]
+  ret %9
+}
+func @s9(i64, i64, i64) -> () noinline {
+b0:
+  %8 = param.i64 0
+  %0 = param.i64 1
+  %1 = param.i64 2
+  store.i32 %8, %0[16380]
+  ret
+}
+func @l10(i64, i64) -> (i64) noinline {
+b0:
+  %0 = param.i64 0
+  %1 = param.i64 1
+  %9 = load.i32 %0[16384]
+  ret %9
+}
+func @s10(i64, i64, i64) -> () noinline {
+b0:
+  %8 = param.i64 0
+  %0 = param.i64 1
+  %1 = param.i64 2
+  store.i32 %8, %0[16384]
+  ret
+}
+func @l11(i64, i64) -> (i64) noinline {
+b0:
+  %0 = param.i64 0
+  %1 = param.i64 1
+  %9 = load.i32 %0[4095]
+  ret %9
+}
+func @s11(i64, i64, i64) -> () noinline {
+b0:
+  %8 = param.i64 0
+  %0 = param.i64 1
+  %1 = param.i64 2
+  store.i32 %8, %0[4095]
+  ret
+}
+func @l12(i64, i64) -> (i64) noinline {
+b0:
+  %0 = param.i64 0
+  %1 = param.i64 1
+  %9 = load.i32 %0[4097]
+  ret %9
+}
+func @s12(i64, i64, i64) -> () noinline {
+b0:
+  %8 = param.i64 0
+  %0 = param.i64 1
+  %1 = param.i64 2
+  store.i32 %8, %0[4097]
+  ret
+}
+func @l13(i64, i64) -> (i64) noinline {
+b0:
+  %0 = param.i64 0
+  %1 = param.i64 1
+  %9 = load.i32 %0[32760]
+  ret %9
+}
+func @s13(i64, i64, i64) -> () noinline {
+b0:
+  %8 = param.i64 0
+  %0 = param.i64 1
+  %1 = param.i64 2
+  store.i32 %8, %0[32760]
+  ret
+}
+func @l14(i64, i64) -> (i64) noinline {
+b0:
+  %0 = param.i64 0
+  %1 = param.i64 1
+  %9 = load.i32 %0[32768]
+  ret %9
+}
+func @s14(i64, i64, i64) -> () noinline {
+b0:
+  %8 = param.i64 0
+  %0 = param.i64 1
+  %1 = param.i64 2
+  store.i32 %8, %0[32768]
+  ret
+}
+func @l15(i64, i64) -> (i64) noinline {
+b0:
+  %0 = param.i64 0
+  %1 = param.i64 1
+  %9 = load.i32 %0[65520]
+  ret %9
+}
+func @s15(i64, i64, i64) -> () noinline {
+b0:
+  %8 = param.i64 0
+  %0 = param.i64 1
+  %1 = param.i64 2
+  store.i32 %8, %0[65520]
+  ret
+}
+func @l16(i64, i64) -> (i64) noinline {
+b0:
+  %0 = param.i64 0
+  %1 = param.i64 1
+  %9 = load.i32 %0[-4096]
+  ret %9
+}
+func @s16(i64, i64, i64) -> () noinline {
+b0:
+  %8 = param.i64 0
+  %0 = param.i64 1
+  %1 = param.i64 2
+  store.i32 %8, %0[-4096]
+  ret
+}
+func @l17(i64, i64) -> (i64) noinline {
+b0:
+  %0 = param.i64 0
+  %1 = param.i64 1
+  %9 = load.i32 %0[16387]
+  ret %9
+}
+func @s17(i64, i64, i64) -> () noinline {
+b0:
+  %8 = param.i64 0
+  %0 = param.i64 1
+  %1 = param.i64 2
+  store.i32 %8, %0[16387]
+  ret
+}
+func @l18(i64, i64) -> (i64) noinline {
+b0:
+  %0 = param.i64 0
+  %1 = param.i64 1
+  %9 = load.i32 %0[%1*1+0]
+  ret %9
+}
+func @s18(i64, i64, i64) -> () noinline {
+b0:
+  %8 = param.i64 0
+  %0 = param.i64 1
+  %1 = param.i64 2
+  store.i32 %8, %0[%1*1+0]
+  ret
+}
+func @l19(i64, i64) -> (i64) noinline {
+b0:
+  %0 = param.i64 0
+  %1 = param.i64 1
+  %9 = load.i32 %0[%1*1+0]
+  ret %9
+}
+func @s19(i64, i64, i64) -> () noinline {
+b0:
+  %8 = param.i64 0
+  %0 = param.i64 1
+  %1 = param.i64 2
+  store.i32 %8, %0[%1*1+0]
+  ret
+}
+func @l20(i64, i64) -> (i64) noinline {
+b0:
+  %0 = param.i64 0
+  %1 = param.i64 1
+  %9 = load.i32 %0[%1*1+4]
+  ret %9
+}
+func @s20(i64, i64, i64) -> () noinline {
+b0:
+  %8 = param.i64 0
+  %0 = param.i64 1
+  %1 = param.i64 2
+  store.i32 %8, %0[%1*1+4]
+  ret
+}
+func @l21(i64, i64) -> (i64) noinline {
+b0:
+  %0 = param.i64 0
+  %1 = param.i64 1
+  %9 = load.i32 %0[%1*1+40]
+  ret %9
+}
+func @s21(i64, i64, i64) -> () noinline {
+b0:
+  %8 = param.i64 0
+  %0 = param.i64 1
+  %1 = param.i64 2
+  store.i32 %8, %0[%1*1+40]
+  ret
+}
+func @l22(i64, i64) -> (i64) noinline {
+b0:
+  %0 = param.i64 0
+  %1 = param.i64 1
+  %9 = load.i32 %0[%1*1+40000]
+  ret %9
+}
+func @s22(i64, i64, i64) -> () noinline {
+b0:
+  %8 = param.i64 0
+  %0 = param.i64 1
+  %1 = param.i64 2
+  store.i32 %8, %0[%1*1+40000]
+  ret
+}
+func @l23(i64, i64) -> (i64) noinline {
+b0:
+  %0 = param.i64 0
+  %1 = param.i64 1
+  %9 = load.i32 %0[%1*4+0]
+  ret %9
+}
+func @s23(i64, i64, i64) -> () noinline {
+b0:
+  %8 = param.i64 0
+  %0 = param.i64 1
+  %1 = param.i64 2
+  store.i32 %8, %0[%1*4+0]
+  ret
+}
+func @l24(i64, i64) -> (i64) noinline {
+b0:
+  %0 = param.i64 0
+  %1 = param.i64 1
+  %9 = load.i32 %0[%1*4+0]
+  ret %9
+}
+func @s24(i64, i64, i64) -> () noinline {
+b0:
+  %8 = param.i64 0
+  %0 = param.i64 1
+  %1 = param.i64 2
+  store.i32 %8, %0[%1*4+0]
+  ret
+}
+func @l25(i64, i64) -> (i64) noinline {
+b0:
+  %0 = param.i64 0
+  %1 = param.i64 1
+  %9 = load.i32 %0[%1*4+4]
+  ret %9
+}
+func @s25(i64, i64, i64) -> () noinline {
+b0:
+  %8 = param.i64 0
+  %0 = param.i64 1
+  %1 = param.i64 2
+  store.i32 %8, %0[%1*4+4]
+  ret
+}
+func @l26(i64, i64) -> (i64) noinline {
+b0:
+  %0 = param.i64 0
+  %1 = param.i64 1
+  %9 = load.i32 %0[%1*4+40]
+  ret %9
+}
+func @s26(i64, i64, i64) -> () noinline {
+b0:
+  %8 = param.i64 0
+  %0 = param.i64 1
+  %1 = param.i64 2
+  store.i32 %8, %0[%1*4+40]
+  ret
+}
+func @l27(i64, i64) -> (i64) noinline {
+b0:
+  %0 = param.i64 0
+  %1 = param.i64 1
+  %9 = load.i32 %0[%1*4+40000]
+  ret %9
+}
+func @s27(i64, i64, i64) -> () noinline {
+b0:
+  %8 = param.i64 0
+  %0 = param.i64 1
+  %1 = param.i64 2
+  store.i32 %8, %0[%1*4+40000]
+  ret
+}
+func @l28(i64, i64) -> (i64) noinline {
+b0:
+  %0 = param.i64 0
+  %1 = param.i64 1
+  %9 = load.i32 %0[%1*8+0]
+  ret %9
+}
+func @s28(i64, i64, i64) -> () noinline {
+b0:
+  %8 = param.i64 0
+  %0 = param.i64 1
+  %1 = param.i64 2
+  store.i32 %8, %0[%1*8+0]
+  ret
+}
+func @l29(i64, i64) -> (i64) noinline {
+b0:
+  %0 = param.i64 0
+  %1 = param.i64 1
+  %9 = load.i32 %0[%1*8+0]
+  ret %9
+}
+func @s29(i64, i64, i64) -> () noinline {
+b0:
+  %8 = param.i64 0
+  %0 = param.i64 1
+  %1 = param.i64 2
+  store.i32 %8, %0[%1*8+0]
+  ret
+}
+func @l30(i64, i64) -> (i64) noinline {
+b0:
+  %0 = param.i64 0
+  %1 = param.i64 1
+  %9 = load.i32 %0[%1*8+4]
+  ret %9
+}
+func @s30(i64, i64, i64) -> () noinline {
+b0:
+  %8 = param.i64 0
+  %0 = param.i64 1
+  %1 = param.i64 2
+  store.i32 %8, %0[%1*8+4]
+  ret
+}
+func @l31(i64, i64) -> (i64) noinline {
+b0:
+  %0 = param.i64 0
+  %1 = param.i64 1
+  %9 = load.i32 %0[%1*8+40]
+  ret %9
+}
+func @s31(i64, i64, i64) -> () noinline {
+b0:
+  %8 = param.i64 0
+  %0 = param.i64 1
+  %1 = param.i64 2
+  store.i32 %8, %0[%1*8+40]
+  ret
+}
+func @l32(i64, i64) -> (i64) noinline {
+b0:
+  %0 = param.i64 0
+  %1 = param.i64 1
+  %9 = load.i32 %0[%1*8+40000]
+  ret %9
+}
+func @s32(i64, i64, i64) -> () noinline {
+b0:
+  %8 = param.i64 0
+  %0 = param.i64 1
+  %1 = param.i64 2
+  store.i32 %8, %0[%1*8+40000]
+  ret
+}
+func @sum(i64) -> (i64) noinline {
+b0:
+  %0 = param.i64 0
+  jmp b1
+b1:
+  %1 = phi.i64 [b0 0] [b1 %6]
+  %2 = phi.i64 [b0 7] [b1 %5]
+  %3 = load.u8 %0[%1*1]
+  %4 = mul.i64 %2, 31
+  %5 = add.i64 %4, %3
+  %6 = add.i64 %1, 1
+  %7 = icmp.lt.i64 %6, 78192
+  br %7, b1, b2
+b2:
+  ret %5
+}
+func @main() -> (i64) {
+b0:
+  %1 = addr.i64 @area
+  call @fill(%1)
+  %2 = add.i64 %1, 4096
+  %3 = call.i64 @l0(%2, 0)
+  callx @rt_test_print(%3)
+  %4 = add.i64 %2, 4
+  call @s0(%3, %4, 0)
+  %5 = call.i64 @l1(%2, 0)
+  callx @rt_test_print(%5)
+  %6 = add.i64 %2, 4
+  call @s1(%5, %6, 0)
+  %7 = call.i64 @l2(%2, 0)
+  callx @rt_test_print(%7)
+  %8 = add.i64 %2, 4
+  call @s2(%7, %8, 0)
+  %9 = call.i64 @l3(%2, 0)
+  callx @rt_test_print(%9)
+  %10 = add.i64 %2, 4
+  call @s3(%9, %10, 0)
+  %11 = call.i64 @l4(%2, 0)
+  callx @rt_test_print(%11)
+  %12 = add.i64 %2, 4
+  call @s4(%11, %12, 0)
+  %13 = call.i64 @l5(%2, 0)
+  callx @rt_test_print(%13)
+  %14 = add.i64 %2, 4
+  call @s5(%13, %14, 0)
+  %15 = call.i64 @l6(%2, 0)
+  callx @rt_test_print(%15)
+  %16 = add.i64 %2, 4
+  call @s6(%15, %16, 0)
+  %17 = call.i64 @l7(%2, 0)
+  callx @rt_test_print(%17)
+  %18 = add.i64 %2, 4
+  call @s7(%17, %18, 0)
+  %19 = call.i64 @l8(%2, 0)
+  callx @rt_test_print(%19)
+  %20 = add.i64 %2, 4
+  call @s8(%19, %20, 0)
+  %21 = call.i64 @l9(%2, 0)
+  callx @rt_test_print(%21)
+  %22 = add.i64 %2, 4
+  call @s9(%21, %22, 0)
+  %23 = call.i64 @l10(%2, 0)
+  callx @rt_test_print(%23)
+  %24 = add.i64 %2, 4
+  call @s10(%23, %24, 0)
+  %25 = call.i64 @l11(%2, 0)
+  callx @rt_test_print(%25)
+  %26 = add.i64 %2, 4
+  call @s11(%25, %26, 0)
+  %27 = call.i64 @l12(%2, 0)
+  callx @rt_test_print(%27)
+  %28 = add.i64 %2, 4
+  call @s12(%27, %28, 0)
+  %29 = call.i64 @l13(%2, 0)
+  callx @rt_test_print(%29)
+  %30 = add.i64 %2, 4
+  call @s13(%29, %30, 0)
+  %31 = call.i64 @l14(%2, 0)
+  callx @rt_test_print(%31)
+  %32 = add.i64 %2, 4
+  call @s14(%31, %32, 0)
+  %33 = call.i64 @l15(%2, 0)
+  callx @rt_test_print(%33)
+  %34 = add.i64 %2, 4
+  call @s15(%33, %34, 0)
+  %35 = call.i64 @l16(%2, 0)
+  callx @rt_test_print(%35)
+  %36 = add.i64 %2, 4
+  call @s16(%35, %36, 0)
+  %37 = call.i64 @l17(%2, 0)
+  callx @rt_test_print(%37)
+  %38 = add.i64 %2, 4
+  call @s17(%37, %38, 0)
+  %39 = call.i64 @l18(%2, 3)
+  callx @rt_test_print(%39)
+  %40 = add.i64 %2, 4
+  call @s18(%39, %40, 3)
+  %41 = call.i64 @l19(%2, -3)
+  callx @rt_test_print(%41)
+  %42 = add.i64 %2, 4
+  call @s19(%41, %42, -3)
+  %43 = call.i64 @l20(%2, 5)
+  callx @rt_test_print(%43)
+  %44 = add.i64 %2, 4
+  call @s20(%43, %44, 5)
+  %45 = call.i64 @l21(%2, -5)
+  callx @rt_test_print(%45)
+  %46 = add.i64 %2, 4
+  call @s21(%45, %46, -5)
+  %47 = call.i64 @l22(%2, 7)
+  callx @rt_test_print(%47)
+  %48 = add.i64 %2, 4
+  call @s22(%47, %48, 7)
+  %49 = call.i64 @l23(%2, 3)
+  callx @rt_test_print(%49)
+  %50 = add.i64 %2, 4
+  call @s23(%49, %50, 3)
+  %51 = call.i64 @l24(%2, -3)
+  callx @rt_test_print(%51)
+  %52 = add.i64 %2, 4
+  call @s24(%51, %52, -3)
+  %53 = call.i64 @l25(%2, 5)
+  callx @rt_test_print(%53)
+  %54 = add.i64 %2, 4
+  call @s25(%53, %54, 5)
+  %55 = call.i64 @l26(%2, -5)
+  callx @rt_test_print(%55)
+  %56 = add.i64 %2, 4
+  call @s26(%55, %56, -5)
+  %57 = call.i64 @l27(%2, 7)
+  callx @rt_test_print(%57)
+  %58 = add.i64 %2, 4
+  call @s27(%57, %58, 7)
+  %59 = call.i64 @l28(%2, 3)
+  callx @rt_test_print(%59)
+  %60 = add.i64 %2, 4
+  call @s28(%59, %60, 3)
+  %61 = call.i64 @l29(%2, -3)
+  callx @rt_test_print(%61)
+  %62 = add.i64 %2, 4
+  call @s29(%61, %62, -3)
+  %63 = call.i64 @l30(%2, 5)
+  callx @rt_test_print(%63)
+  %64 = add.i64 %2, 4
+  call @s30(%63, %64, 5)
+  %65 = call.i64 @l31(%2, -5)
+  callx @rt_test_print(%65)
+  %66 = add.i64 %2, 4
+  call @s31(%65, %66, -5)
+  %67 = call.i64 @l32(%2, 7)
+  callx @rt_test_print(%67)
+  %68 = add.i64 %2, 4
+  call @s32(%67, %68, 7)
+  %69 = call.i64 @sum(%1)
+  callx @rt_test_print(%69)
+  ret 34
+}

@@ -1,0 +1,12 @@
+//! spec: 2.2 a length below 0 ends the task (kind 13): with_capacity
+//! expect:
+//! | [1]
+//! trap: memory at 10
+fn main() {
+    let n = int.parse("-1") ?? 0
+    mut xs = List<int>.with_capacity(n + 2)
+    xs.push(1)
+    print(xs)
+    mut ys = List<int>.with_capacity(n)
+    ys.push(1)
+}

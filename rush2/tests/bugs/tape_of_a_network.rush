@@ -1,0 +1,34 @@
+// since 899e325 (views of tensors that keep their elements): "slice bound 872 is outside 0..=252" in Tape.back, with and without -m; --interp: "reading 4 bytes at
+// offset 748 of a chunk of a region with 4096 bytes, which were never written" in nn.matmul. Before that commit it was right in all modes
+// expected: true
+struct Layer { w: Tensor<f32, [_, _]>, bias: Tensor<f32, [_, _]>?, name: str, gain: f32 = 1.5 }
+struct Net { layers: List<Layer>, pair: (Tensor<f32, [_, _]>, Tensor<f32, [_, _]>), size: int }
+impl Layer {
+    fn run(self, x: Tensor<f32, [_, _]>, last: bool = false) -> Tensor<f32, [_, _]> {
+        let y = x.matmul(self.w) * self.gain
+        let y = match self.bias { Some(b) => y + b, None => y }
+        if last { return y }
+        nn.layer_norm(y).tanh()
+    }
+}
+fn both(a: Tensor<f32, [_, _]>, b: Tensor<f32, [_, _]>) -> (Tensor<f32, [_, _]>, f32) { (a - b, (a * b).mean()) }
+fn twice(x: f32, k: int) -> f32 { x * 2 + f32(k) }
+fn loss(net: Net, x: Tensor<f32, [_, _]>, targets: [int]) -> f32 {
+    mut h = x
+    mut extra: f32 = 0
+    for (i, l) in net.layers.enumerate() {
+        h = l.run(h, last: i == net.layers.len() - 1)
+    }
+    let (d, m) = both(net.pair.0, net.pair.1)
+    let part = d[0..1]
+    nn.cross_entropy(h, targets) + twice(extra, 0) + part.exp().sum() / 7.0 - (-d[1..]).mean()
+}
+fn main() {
+    mut rng = Rng(seed: 4)
+    let x = Tensor<f32, [_, _]>.randn([5, 3], mut rng)
+    let layers = [Layer(w: Tensor<f32, [_, _]>.randn([3, 4], mut rng), bias: Some(Tensor<f32, [_, _]>.randn([5, 4], mut rng)), name: "a"), Layer(w: Tensor<f32, [_, _]>.randn([4, 3], mut rng), bias: None, name: "b", gain: 1)]
+    let net = Net(layers: layers, pair: (Tensor<f32, [_, _]>.randn([2, 2], mut rng), Tensor<f32, [_, _]>.randn([2, 2], mut rng)), size: 3)
+    let targets = [0, 1, 2, 1, 0]
+    print(nn.check_grad(|n| loss(n, x, targets), net, 1e-2) < 0.01)
+}
+fn sum_of(x: Tensor<f32, [_]>) -> f32 { let three = Tensor<f32, [_]>.full([x.shape[0]], 3.0); (three * x).sum() }

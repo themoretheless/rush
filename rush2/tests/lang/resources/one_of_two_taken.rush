@@ -1,0 +1,9 @@
+//! spec: 3.4 rule M: what an if may have given away is gone
+//! error: E0402 at 8:11
+fn main() {
+    let a = spawn 1
+    let b = spawn 2
+    let c = if a.is_finished() { a } else { b }
+    print(c.join())
+    print(a.join())
+}

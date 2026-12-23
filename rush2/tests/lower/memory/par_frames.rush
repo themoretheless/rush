@@ -1,0 +1,20 @@
+// A picture of owned texts and lists (a `str` only sees its memory, so nobody gives it back) that every round of a loop computes anew, 10,000 times, with `par for`: the memory stays small. Without the memory
+// analysis nothing is given back, so this one runs with it only
+// modes: -m
+struct Cell { name: String, parts: List<int> }
+fn part(frame: int, i: int) -> List<int> { mut xs = List<int>(); for k in 0..(frame + i) % 13 { xs.push(k * i) }; xs }
+fn main() {
+    let n = 400
+    mut names = [String(); n]
+    mut cells = [Cell("", []); n]
+    mut sum = 0
+    for frame in 0..10000 {
+        par for i in 0..n { names[i] = f"frame {frame} text {i}" }
+        par for i in 0..n { cells[i] = Cell(f"{i}", part(frame, i)); cells[i].parts.push(frame) }
+        sum += names[frame % n].len() + cells[frame % n].parts.len()
+    }
+    print(sum)
+    mut bad = 0
+    for i in 0..n { if names[i] != f"frame 9999 text {i}" || cells[i].parts.len() != (9999 + i) % 13 + 1 { bad += 1 } }
+    print(bad)
+}

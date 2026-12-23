@@ -1,0 +1,369 @@
+; The distance of two bytes needs one more bit on the way
+func @k(i64, i64, i64, i64) -> (i64) {
+b0:
+  %0 = param.i64 0
+  %1 = param.i64 1
+  %2 = param.i64 2
+  %3 = param.i64 3
+  jmp b1
+b1:
+  %4 = phi.i64 [b0 0] [b2 %5]
+  %6 = icmp.lt.i64 %4, %2
+  br %6, b3, b4
+b3:
+  %7 = load.u8 %0[%4] tag 1
+  %8 = load.u8 %1[%4] tag 2
+  %9 = sub.i64 %7, %8
+  %10 = abs.i64 %9
+  store.u8 %10, %1[%4] tag 2
+  jmp b2
+b2:
+  %5 = add.i64 %4, 1
+  jmp b1
+b4:
+  ret 0
+}
+
+func @fill_int(i64, i64, i64, i64, i64, i64) -> () {
+b0:
+  %0 = param.i64 0
+  %1 = param.i64 1
+  %2 = param.i64 2
+  %3 = param.i64 3
+  %4 = param.i64 4
+  %5 = param.i64 5
+  jmp b1
+b1:
+  %6 = phi.i64 [b0 0] [b2 %7]
+  %8 = phi.i64 [b0 %2] [b2 %9]
+  %10 = icmp.lt.i64 %6, %1
+  br %10, b3, b4
+b3:
+  %11 = mul.i64 %8, 6364136223846793005
+  %9 = add.i64 %11, 1442695040888963407
+  %12 = sar.i64 %9, 29
+  %13 = xor.i64 %12, %9
+  %14 = and.i64 %13, %3
+  %15 = add.i64 %14, %4
+  %16 = mul.i64 %6, %5
+  %17 = add.i64 %0, %16
+  switch %5, b5 [1 b6] [2 b7] [4 b8]
+b6:
+  store.u8 %15, %17[0]
+  jmp b2
+b7:
+  store.u16 %15, %17[0]
+  jmp b2
+b8:
+  store.i32 %15, %17[0]
+  jmp b2
+b5:
+  store.i64 %15, %17[0]
+  jmp b2
+b2:
+  %7 = add.i64 %6, 1
+  jmp b1
+b4:
+  ret
+}
+
+func @fill_f32(i64, i64, i64) -> () {
+b0:
+  %0 = param.i64 0
+  %1 = param.i64 1
+  %2 = param.i64 2
+  jmp b1
+b1:
+  %3 = phi.i64 [b0 0] [b2 %4]
+  %5 = phi.i64 [b0 %2] [b2 %6]
+  %7 = icmp.lt.i64 %3, %1
+  br %7, b2, b3
+b2:
+  %8 = mul.i64 %5, 6364136223846793005
+  %6 = add.i64 %8, 1442695040888963407
+  %9 = sar.i64 %6, 53
+  %10 = sitof.f32.i64 %9
+  %11 = const.f32 1040187392
+  %12 = fmul.f32 %10, %11
+  store.f32 %12, %0[%3*4]
+  %4 = add.i64 %3, 1
+  jmp b1
+b3:
+  ret
+}
+
+func @fill_f64(i64, i64, i64) -> () {
+b0:
+  %0 = param.i64 0
+  %1 = param.i64 1
+  %2 = param.i64 2
+  jmp b1
+b1:
+  %3 = phi.i64 [b0 0] [b2 %4]
+  %5 = phi.i64 [b0 %2] [b2 %6]
+  %7 = icmp.lt.i64 %3, %1
+  br %7, b2, b3
+b2:
+  %8 = mul.i64 %5, 6364136223846793005
+  %6 = add.i64 %8, 1442695040888963407
+  %9 = sar.i64 %6, 53
+  %10 = sitof.f64.i64 %9
+  %11 = const.f64 4593671619917905920
+  %12 = fmul.f64 %10, %11
+  store.f64 %12, %0[%3*8]
+  %4 = add.i64 %3, 1
+  jmp b1
+b3:
+  ret
+}
+
+func @hash_bytes(i64, i64) -> (i64) {
+b0:
+  %0 = param.i64 0
+  %1 = param.i64 1
+  jmp b1
+b1:
+  %2 = phi.i64 [b0 0] [b2 %3]
+  %4 = phi.i64 [b0 7] [b2 %5]
+  %6 = icmp.lt.i64 %2, %1
+  br %6, b2, b3
+b2:
+  %7 = load.u8 %0[%2]
+  %8 = mul.i64 %4, 1000003
+  %5 = add.i64 %8, %7
+  %3 = add.i64 %2, 1
+  jmp b1
+b3:
+  ret %4
+}
+
+func @hash_f32(i64, i64) -> (i64) {
+b0:
+  %0 = param.i64 0
+  %1 = param.i64 1
+  jmp b1
+b1:
+  %2 = phi.i64 [b0 0] [b2 %3]
+  %4 = phi.i64 [b0 7] [b2 %5]
+  %6 = icmp.lt.i64 %2, %1
+  br %6, b2, b3
+b2:
+  %7 = load.f32 %0[%2*4]
+  %8 = fcmp.eq.f32 %7, %7
+  %9 = const.f32 0
+  %10 = select.f32 %8, %7, %9
+  %11 = bits.i32.f32 %10
+  %12 = sext.i64 %11
+  %13 = mul.i64 %4, 1000003
+  %5 = add.i64 %13, %12
+  %3 = add.i64 %2, 1
+  jmp b1
+b3:
+  ret %4
+}
+
+func @hash_f64(i64, i64) -> (i64) {
+b0:
+  %0 = param.i64 0
+  %1 = param.i64 1
+  jmp b1
+b1:
+  %2 = phi.i64 [b0 0] [b2 %3]
+  %4 = phi.i64 [b0 7] [b2 %5]
+  %6 = icmp.lt.i64 %2, %1
+  br %6, b2, b3
+b2:
+  %7 = load.f64 %0[%2*8]
+  %8 = fcmp.eq.f64 %7, %7
+  %9 = const.f64 0
+  %10 = select.f64 %8, %7, %9
+  %11 = bits.i64.f64 %10
+  %12 = mul.i64 %4, 1000003
+  %5 = add.i64 %12, %11
+  %3 = add.i64 %2, 1
+  jmp b1
+b3:
+  ret %4
+}
+
+func @main_0() -> (i64) {
+b0:
+  %0 = slot.i64 1 align 1
+  call @fill_int(%0, 0, 1, 255, 0, 1)
+  %1 = slot.i64 1 align 1
+  call @fill_int(%1, 0, 2, 255, 0, 1)
+  %2 = call.i64 @k(%0, %1, 0, 0)
+  %3 = call.i64 @hash_bytes(%0, 0)
+  callx @rt_test_print(%3)
+  %4 = call.i64 @hash_bytes(%1, 0)
+  callx @rt_test_print(%4)
+  ret %2
+}
+
+func @main_1() -> (i64) {
+b0:
+  %0 = slot.i64 1 align 1
+  call @fill_int(%0, 1, 8, 255, 0, 1)
+  %1 = slot.i64 1 align 1
+  call @fill_int(%1, 1, 9, 255, 0, 1)
+  %2 = call.i64 @k(%0, %1, 1, 0)
+  %3 = call.i64 @hash_bytes(%0, 1)
+  callx @rt_test_print(%3)
+  %4 = call.i64 @hash_bytes(%1, 1)
+  callx @rt_test_print(%4)
+  ret %2
+}
+
+func @main_2() -> (i64) {
+b0:
+  %0 = slot.i64 2 align 1
+  call @fill_int(%0, 2, 15, 255, 0, 1)
+  %1 = slot.i64 2 align 1
+  call @fill_int(%1, 2, 16, 255, 0, 1)
+  %2 = call.i64 @k(%0, %1, 2, 0)
+  %3 = call.i64 @hash_bytes(%0, 2)
+  callx @rt_test_print(%3)
+  %4 = call.i64 @hash_bytes(%1, 2)
+  callx @rt_test_print(%4)
+  ret %2
+}
+
+func @main_3() -> (i64) {
+b0:
+  %0 = slot.i64 3 align 1
+  call @fill_int(%0, 3, 22, 255, 0, 1)
+  %1 = slot.i64 3 align 1
+  call @fill_int(%1, 3, 23, 255, 0, 1)
+  %2 = call.i64 @k(%0, %1, 3, 0)
+  %3 = call.i64 @hash_bytes(%0, 3)
+  callx @rt_test_print(%3)
+  %4 = call.i64 @hash_bytes(%1, 3)
+  callx @rt_test_print(%4)
+  ret %2
+}
+
+func @main_4() -> (i64) {
+b0:
+  %0 = slot.i64 7 align 1
+  call @fill_int(%0, 7, 29, 255, 0, 1)
+  %1 = slot.i64 7 align 1
+  call @fill_int(%1, 7, 30, 255, 0, 1)
+  %2 = call.i64 @k(%0, %1, 7, 0)
+  %3 = call.i64 @hash_bytes(%0, 7)
+  callx @rt_test_print(%3)
+  %4 = call.i64 @hash_bytes(%1, 7)
+  callx @rt_test_print(%4)
+  ret %2
+}
+
+func @main_5() -> (i64) {
+b0:
+  %0 = slot.i64 8 align 1
+  call @fill_int(%0, 8, 36, 255, 0, 1)
+  %1 = slot.i64 8 align 1
+  call @fill_int(%1, 8, 37, 255, 0, 1)
+  %2 = call.i64 @k(%0, %1, 8, 0)
+  %3 = call.i64 @hash_bytes(%0, 8)
+  callx @rt_test_print(%3)
+  %4 = call.i64 @hash_bytes(%1, 8)
+  callx @rt_test_print(%4)
+  ret %2
+}
+
+func @main_6() -> (i64) {
+b0:
+  %0 = slot.i64 15 align 1
+  call @fill_int(%0, 15, 43, 255, 0, 1)
+  %1 = slot.i64 15 align 1
+  call @fill_int(%1, 15, 44, 255, 0, 1)
+  %2 = call.i64 @k(%0, %1, 15, 0)
+  %3 = call.i64 @hash_bytes(%0, 15)
+  callx @rt_test_print(%3)
+  %4 = call.i64 @hash_bytes(%1, 15)
+  callx @rt_test_print(%4)
+  ret %2
+}
+
+func @main_7() -> (i64) {
+b0:
+  %0 = slot.i64 16 align 1
+  call @fill_int(%0, 16, 50, 255, 0, 1)
+  %1 = slot.i64 16 align 1
+  call @fill_int(%1, 16, 51, 255, 0, 1)
+  %2 = call.i64 @k(%0, %1, 16, 0)
+  %3 = call.i64 @hash_bytes(%0, 16)
+  callx @rt_test_print(%3)
+  %4 = call.i64 @hash_bytes(%1, 16)
+  callx @rt_test_print(%4)
+  ret %2
+}
+
+func @main_8() -> (i64) {
+b0:
+  %0 = slot.i64 17 align 1
+  call @fill_int(%0, 17, 57, 255, 0, 1)
+  %1 = slot.i64 17 align 1
+  call @fill_int(%1, 17, 58, 255, 0, 1)
+  %2 = call.i64 @k(%0, %1, 17, 0)
+  %3 = call.i64 @hash_bytes(%0, 17)
+  callx @rt_test_print(%3)
+  %4 = call.i64 @hash_bytes(%1, 17)
+  callx @rt_test_print(%4)
+  ret %2
+}
+
+func @main_9() -> (i64) {
+b0:
+  %0 = slot.i64 31 align 1
+  call @fill_int(%0, 31, 64, 255, 0, 1)
+  %1 = slot.i64 31 align 1
+  call @fill_int(%1, 31, 65, 255, 0, 1)
+  %2 = call.i64 @k(%0, %1, 31, 0)
+  %3 = call.i64 @hash_bytes(%0, 31)
+  callx @rt_test_print(%3)
+  %4 = call.i64 @hash_bytes(%1, 31)
+  callx @rt_test_print(%4)
+  ret %2
+}
+
+func @main_10() -> (i64) {
+b0:
+  %0 = slot.i64 33 align 1
+  call @fill_int(%0, 33, 71, 255, 0, 1)
+  %1 = slot.i64 33 align 1
+  call @fill_int(%1, 33, 72, 255, 0, 1)
+  %2 = call.i64 @k(%0, %1, 33, 0)
+  %3 = call.i64 @hash_bytes(%0, 33)
+  callx @rt_test_print(%3)
+  %4 = call.i64 @hash_bytes(%1, 33)
+  callx @rt_test_print(%4)
+  ret %2
+}
+
+func @main_11() -> (i64) {
+b0:
+  %0 = slot.i64 64 align 1
+  call @fill_int(%0, 64, 78, 255, 0, 1)
+  %1 = slot.i64 64 align 1
+  call @fill_int(%1, 64, 79, 255, 0, 1)
+  %2 = call.i64 @k(%0, %1, 64, 0)
+  %3 = call.i64 @hash_bytes(%0, 64)
+  callx @rt_test_print(%3)
+  %4 = call.i64 @hash_bytes(%1, 64)
+  callx @rt_test_print(%4)
+  ret %2
+}
+
+func @main_12() -> (i64) {
+b0:
+  %0 = slot.i64 100 align 1
+  call @fill_int(%0, 100, 85, 255, 0, 1)
+  %1 = slot.i64 100 align 1
+  call @fill_int(%1, 100, 86, 255, 0, 1)
+  %2 = call.i64 @k(%0, %1, 100, 0)
+  %3 = call.i64 @hash_bytes(%0, 100)
+  callx @rt_test_print(%3)
+  %4 = call.i64 @hash_bytes(%1, 100)
+  callx @rt_test_print(%4)
+  ret %2
+}

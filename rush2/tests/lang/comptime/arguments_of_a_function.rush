@@ -1,0 +1,11 @@
+//! spec: 7.1 Args<scale> is the structure of the parameters of scale with their defaults; call<F> knows F only as a function with a name
+//! expect:
+//! | 52
+//! | scale x by
+fn scale(x: int, by: int = 10) -> int { x * by }
+fn call<F>(f: F, a: Args<F>) -> F.Result { f(..a) }
+fn names<F>(f: F) -> str { mut s = F.name; for p in fields_of<Args<F>>() { s += " " + p.name }; s }
+fn main() {
+    print(call(scale, Args<scale>(x: 4)) + call(scale, Args<scale>(x: 4, by: 3)))
+    print(names(scale))
+}

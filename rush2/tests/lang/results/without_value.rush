@@ -1,0 +1,19 @@
+//! spec: 1.2 ! E without a value: the function gives nothing or an error
+//! expect:
+//! | all good
+//! | true
+//! | false
+//! | negative
+fn check(n: int) ! str {
+    if n > 9 { return Err("large") }
+    if n < 0 { return Err("negative") }
+}
+fn all(xs: [int]) ! str {
+    for x in xs { check(x)? }
+    print("all good")
+}
+fn main() {
+    print(all([1, 2]).is_ok())
+    print(all([1, 20, -1]).is_ok())
+    match all([-1]) { Ok(_) => print("fine"), Err(e) => print(e) }
+}

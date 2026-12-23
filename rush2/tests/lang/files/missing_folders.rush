@@ -1,0 +1,11 @@
+//! spec: 9.3 folders of the path that are missing are made
+//! expect:
+//! | true
+//! | in
+fn main() ! Error {
+    let dir = fs.temp_dir()?
+    let p = path.join(dir, "x/y/a.txt")
+    fs.write_text(p, "in")?
+    print(fs.is_dir(path.join(dir, "x/y")))
+    print(fs.read_text(p)?)
+}

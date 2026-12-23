@@ -1,0 +1,10 @@
+ 
+//! An expensive `requires` that a caller breaks: the body may not rely on it
+fn sum(xs: [int], ys: [int]) -> int
+    requires forall i in 0..xs.len(): 0 <= xs[i] < ys.len()
+{
+    mut s = 0
+    for x in xs { s = s +% ys[x] }    //~ kept index
+    s
+}
+fn use1(ys: [int]) -> int { sum([1, 200], ys) }    //~ open requires

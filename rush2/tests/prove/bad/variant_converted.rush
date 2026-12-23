@@ -1,0 +1,13 @@
+//! The error that `?` converts has another content
+enum Fail { Bad(n: int), Other }
+enum Small { Tiny(k: int) }
+impl From<Small> for Fail { fn from(x: Small) -> Fail { match x { Tiny(k) => Bad(k + 1000) } } }    //~ kept overflow
+fn inner(x: int) -> int ! Small { if x < 0 { return Err(Tiny(x)) } ; x }
+fn outer(x: int) -> int ! Fail { if x > 3 { return Err(Bad(5)) } ; let y = inner(x)? ; y }
+fn f(x: int, xs: [int]) -> int {
+    if xs.len() != 6 { return 0 }
+    match outer(x) { Ok(v) => v, Err(Bad(n)) => xs[n], Err(Other) => 1 }    //~ kept index
+}
+fn zero(x: int) -> int ! Small { if x < 0 { return Err(Tiny(0)) } ; x }
+fn wide(x: int) -> int ! Fail { if x > 3 { return Err(Bad(5)) } ; let y = zero(x)? ; y }
+fn g(x: int, xs: [int; 6]) -> int { match wide(x) { Ok(v) => v, Err(Bad(n)) => xs[n], Err(Other) => 1 } }    //~ kept index

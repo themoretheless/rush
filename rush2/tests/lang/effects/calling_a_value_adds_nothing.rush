@@ -1,0 +1,13 @@
+//! spec: 5.1 calling a function value adds nothing: whoever made the value has the effect
+//! expect:
+//! | 1
+//! | 4
+fn apply(f: fn(str) -> int, x: str) -> int
+    uses none
+{
+    f(x) + 1
+}
+fn main() {
+    print(apply(|p| (fs.read_text(p) ?? "").len(), "no_such_file.txt"))
+    print(apply(|p| p.len(), "abc"))
+}

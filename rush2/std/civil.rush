@@ -1,0 +1,775 @@
+//! Dates and clock times of the calendar: computing, reading and writing. No clock, no files, no effects;
+//! `time` has those. Every text is accepted without a trap: what is no date gives `Err`.
+
+const MONTHS = ["January", "February", "March", "April", "May", "June", "July", "August", "September", "October", "November", "December"]
+const WEEK = [Monday, Tuesday, Wednesday, Thursday, Friday, Saturday, Sunday]
+const DAY = 86400
+
+/// Days of the week.
+pub enum Weekday { Monday, Tuesday, Wednesday, Thursday, Friday, Saturday, Sunday }
+
+fn bad<T>(input: str, why: str) -> T ! Error { Err(Error(f"`{input.slice(0, 100)}` is no date: {why}", Format)) }
+
+/// A day of the calendar.
+///
+/// ```
+/// let d = Date.new(2024, 2, 28)?
+/// assert f"{d.add_days(2)}" == "2024-03-01"
+/// assert d.weekday() == Wednesday
+/// assert Date.parse("2024-12-31")?.days_since(d) == 307
+/// ```
+pub struct Date {
+    pub year: int
+    pub month: int
+    pub day: int
+    invariant 1 <= month <= 12 && 1 <= day && day <= days_in(year, month)
+}
+
+/// Days of a month
+fn days_in(year: int, month: int) -> int {
+    match month { 2 => if is_leap(year) { 29 } else { 28 }, 4 | 6 | 9 | 11 => 30, _ => 31 }
+}
+
+/// Does the year have a 29 February?
+fn is_leap(year: int) -> bool { year % 4 == 0 && (year % 100 != 0 || year % 400 == 0) }
+
+/// Days since 1 January 1970. Years begin with March here, so the leap day is the last one
+fn days_of(year: int, month: int, day: int) -> int {
+    let y = if month <= 2 { year - 1 } else { year }
+    let era = y.div_floor(400)
+    let of_era = y - era * 400
+    let of_year = (153 * (if month > 2 { month - 3 } else { month + 9 }) + 2) / 5 + day - 1
+    era * 146097 + of_era * 365 + of_era / 4 - of_era / 100 + of_year - 719468
+}
+
+const FAR = 400_000_000                  // days: a million years, so nothing here can overflow
+
+impl Date {
+    /// A day from its numbers.
+    ///
+    /// ```
+    /// assert Date.new(2026, 2, 29).is_err()
+    /// ```
+    @alias("of", "from_ymd")
+    pub fn new(year: int, month: int, day: int) -> Date ! Error {
+        if year < -999999 || year > 999999 { return bad(f"{year}-{month}-{day}", "the year is too far away") }
+        if month < 1 || month > 12 { return bad(f"{year}-{month}-{day}", "months go from 1 to 12") }
+        let n = days_in(year, month)
+        if day < 1 || day > n { return bad(f"{year}-{month}-{day}", f"{MONTHS[month - 1]} {year} has {n} days") }
+        Date(year, month, day)
+    }
+
+    /// Reads `2026-12-22`.
+    ///
+    /// ```
+    /// assert Date.parse("2026-12-22")? == Date.new(2026, 12, 22)?
+    /// assert Date.parse("22.12.2026").is_err()
+    /// ```
+    @alias("from_iso", "fromisoformat")
+    pub fn parse(text: str) -> Date ! Error {
+        let b = text.bytes()
+        if b.len() != 10 || b[4] != '-' || b[7] != '-' { return bad(text, "write year-month-day, as in 2026-12-22") }
+        date_at(text, 0)
+    }
+
+    /// The day `n` days after 1 January 1970. Farther away than a million years gives the last day there.
+    fn from_days(n: int) -> Date {
+        let z = n.clamp(-FAR, FAR) + 719468
+        let era = z.div_floor(146097)
+        let of_era = z - era * 146097
+        let y = (of_era - of_era / 1460 + of_era / 36524 - of_era / 146096) / 365
+        let of_year = of_era - (365 * y + y / 4 - y / 100)
+        let m = (5 * of_year + 2) / 153
+        let month = if m < 10 { m + 3 } else { m - 9 }
+        Date(y + era * 400 + (if month <= 2 { 1 } else { 0 }), month, of_year - (153 * m + 2) / 5 + 1)
+    }
+
+    /// Days since 1 January 1970.
+    fn days(self) -> int { days_of(self.year, self.month, self.day) }
+
+    /// Days from the date o to this one.
+    ///
+    /// ```
+    /// assert Date.new(2025, 1, 1)?.days_since(Date.new(2024, 1, 1)?) == 366
+    /// ```
+    pub fn days_since(self, o: Date) -> int { self.days() - o.days() }
+
+    /// The day `n` days later, or earlier for a negative number.
+    ///
+    /// ```
+    /// assert f"{Date.new(2024, 3, 1)?.add_days(-1)}" == "2024-02-29"
+    /// ```
+    pub fn add_days(self, n: int) -> Date { Date.from_days(self.days() + n.clamp(-FAR, FAR)) }
+
+    /// The same day `n` months later; the last day of the month where there is no such day.
+    ///
+    /// ```
+    /// assert f"{Date.new(2024, 1, 31)?.add_months(1)}" == "2024-02-29"
+    /// ```
+    pub fn add_months(self, n: int) -> Date {
+        let all = self.year * 12 + self.month - 1 + n.clamp(-9_000_000, 9_000_000)
+        let (year, month) = (all.div_floor(12), all.mod_floor(12) + 1)
+        Date(year, month, self.day.min(days_in(year, month)))
+    }
+
+    /// Day of the week.
+    ///
+    /// ```
+    /// assert Date.new(2026, 12, 22)?.weekday() == Tuesday
+    /// ```
+    pub fn weekday(self) -> Weekday { WEEK[self.day_of_week()] }
+
+    /// 0 = Monday
+    fn day_of_week(self) -> int { (self.days() + 3).mod_floor(7) }
+
+    /// Number of the day in its year, from 1.
+    fn day_of_year(self) -> int { self.days() - days_of(self.year, 1, 1) + 1 }
+
+    /// Year and week as ISO 8601 counts them: weeks begin on Monday, week 1 has the first Thursday.
+    fn week(self) -> (int, int) {
+        let thursday = self.add_days(3 - self.day_of_week())
+        (thursday.year, (thursday.day_of_year() - 1) / 7 + 1)
+    }
+
+    /// This day at a clock time, `offset` seconds east of Greenwich.
+    ///
+    /// ```
+    /// assert f"{Date.new(2026, 1, 2)?.at(9, 30)}" == "2026-01-02T09:30:00Z"
+    /// ```
+    pub fn at(self, hour: int, minute: int = 0, second: int = 0, offset: int = 0) -> DateTime {
+        DateTime(self.year, self.month, self.day, hour, minute, second, 0, offset)
+    }
+}
+
+impl Show for Date {
+    fn show(self, mut w: String) { put_date(mut w, self.year, self.month, self.day) }
+}
+
+fn put_date(mut w: String, year: int, month: int, day: int) {
+    if year < 0 { w += '-' }
+    w += f"{year.abs():04}-{month:02}-{day:02}"
+}
+
+/// A day and a clock time with its distance from Greenwich: what a clock on a wall shows.
+///
+/// Two values are equal when all numbers are; to compare points in time use `unix`.
+///
+/// ```
+/// let t = DateTime.parse("2026-12-22T14:30:05.25+04:00")?
+/// assert t.hour == 14 && t.nanos == 250000000 && t.offset == 14400
+/// assert f"{t}" == "2026-12-22T14:30:05.25+04:00"
+/// ```
+pub struct DateTime {
+    pub year: int
+    pub month: int
+    pub day: int
+    pub hour: int = 0
+    pub minute: int = 0
+    pub second: int = 0
+    pub nanos: int = 0
+    pub offset: int = 0
+    invariant 1 <= month <= 12 && 1 <= day && day <= days_in(year, month)
+    invariant 0 <= hour < 24 && 0 <= minute < 60 && 0 <= second < 60 && 0 <= nanos < 1_000_000_000 && -DAY < offset < DAY
+}
+
+impl DateTime {
+    /// The clock time so many seconds after 1970 began in Greenwich, as seen `offset` seconds east of it.
+    ///
+    /// ```
+    /// assert f"{DateTime.from_unix(0, offset: 3600)}" == "1970-01-01T01:00:00+01:00"
+    /// ```
+    @alias("from_timestamp", "fromtimestamp")
+    pub fn from_unix(seconds: int, nanos: int = 0, offset: int = 0) -> DateTime {
+        let far = FAR * DAY
+        let s = seconds.clamp(-far, far) + offset
+        let d = Date.from_days(s.div_floor(DAY))
+        let t = s.mod_floor(DAY)
+        DateTime(d.year, d.month, d.day, t / 3600, t / 60 % 60, t % 60, nanos.clamp(0, 999_999_999), offset)
+    }
+
+    /// Seconds since 1970 began in Greenwich.
+    ///
+    /// ```
+    /// assert DateTime.parse("1970-01-02T00:00:00Z")?.unix() == 86400
+    /// ```
+    @alias("timestamp")
+    pub fn unix(self) -> int { self.wall() - self.offset }
+
+    /// The same without looking at the offset
+    fn wall(self) -> int { days_of(self.year, self.month, self.day) * DAY + self.hour * 3600 + self.minute * 60 + self.second }
+
+    /// The day alone.
+    ///
+    /// ```
+    /// assert DateTime.from_unix(0).date() == Date.new(1970, 1, 1)?
+    /// ```
+    pub fn date(self) -> Date { Date(self.year, self.month, self.day) }
+
+    /// Reads RFC 3339, the form of JSON, logs and most programs: `2026-12-22T10:30:00Z`, `2026-12-22 10:30:00.5+04:00`.
+    /// The offset has to be there. Second 60 is read as 59.
+    ///
+    /// ```
+    /// assert DateTime.parse("2026-12-22 10:30:00Z")?.hour == 10
+    /// assert DateTime.parse("2026-12-22T10:30:00").is_err()
+    /// ```
+    @alias("from_iso", "fromisoformat", "from_rfc3339")
+    pub fn parse(text: str) -> DateTime ! Error {
+        let b = text.bytes()
+        if b.len() < 20 || b[4] != '-' || b[7] != '-' || !(b[10] == 'T' || b[10] == 't' || b[10] == ' ') {
+            return bad(text, "write 2026-12-22T10:30:00Z, with Z or an offset like +04:00 at the end")
+        }
+        let day = date_at(text, 0)?
+        let (hour, minute, second) = clock_at(text, 11)?
+        mut (i, nanos) = (19, 0)
+        if b[i] == '.' || b[i] == ',' {
+            mut unit = 100_000_000
+            i += 1
+            let first = i
+            while i < b.len() && b[i].is_digit() {
+                nanos += unit * (b[i] - '0')          // digits behind the ninth count nothing
+                unit = unit / 10
+                i += 1
+            }
+            if i == first { return bad(text, "a digit has to follow the point") }
+        }
+        let offset = offset_at(text, i)?
+        DateTime(day.year, day.month, day.day, hour, minute, second, nanos, offset)
+    }
+
+    /// Reads the date of an HTTP header, in the three forms of RFC 9110. The day of the week has to be right.
+    fn parse_http(text: str) -> DateTime ! Error {
+        let b = text.bytes()
+        let comma = text.find(",") ?? -1
+        mut (year, month, day, clock) = (-1, 0, 0, 0)
+        if comma == 3 && b.len() == 29 && text.ends_with(" GMT") && b[4] == ' ' && b[7] == ' ' && b[11] == ' ' && b[16] == ' ' {
+            year = digits(b, 12, 4)
+            month = month_at(b, 8)
+            day = digits(b, 5, 2)
+            clock = 17
+        } else if comma >= 6 && b.len() == comma + 24 && text.ends_with(" GMT") && b[comma + 1] == ' ' && b[comma + 4] == '-' && b[comma + 8] == '-' && b[comma + 11] == ' ' {
+            year = digits(b, comma + 9, 2)
+            if year >= 0 { year += if year < 70 { 2000 } else { 1900 } }
+            month = month_at(b, comma + 5)
+            day = digits(b, comma + 2, 2)
+            clock = comma + 12
+        } else if comma < 0 && b.len() == 24 && b[3] == ' ' && b[7] == ' ' && b[10] == ' ' && b[19] == ' ' {
+            year = digits(b, 20, 4)
+            month = month_at(b, 4)
+            day = if b[8] == ' ' { digits(b, 9, 1) } else { digits(b, 8, 2) }
+            clock = 11
+        } else { return bad(text, "write it as in `Sun, 06 Nov 1994 08:49:37 GMT`") }
+        if year < 0 || month == 0 || day < 0 { return bad(text, "day, month or year cannot be read") }
+        let d = Date.new(year, month, day)?
+        let (hour, minute, second) = clock_at(text, clock)?
+        let name = f"{d.weekday()}"
+        let said = b[..if comma > 0 { comma } else { 3 }]
+        if said != name.bytes() && said != name[..3].bytes() { return bad(text, f"that day was a {name}") }
+        DateTime(year, month, day, hour, minute, second)
+    }
+
+    /// The same point in time as an HTTP header writes it, always in GMT.
+    fn http(self) -> String {
+        let t = DateTime.from_unix(self.unix())
+        t.format("%a, %d %b %Y %H:%M:%S GMT")
+    }
+
+    /// Text by a pattern with the letters of `strftime`: %Y %m %d %H %M %S, %f (six digits behind the point), %j day of the year,
+    /// %a %A weekday, %b %B month, %y %I %p, %z offset, %s seconds since 1970, %F %T date and time, %u number of the weekday, %V week.
+    /// Other letters stay as they are.
+    ///
+    /// ```
+    /// let t = DateTime.from_unix(1766399405)
+    /// assert t.format("%d.%m.%Y %H:%M") == "22.12.2025 10:30"
+    /// assert t.format("%A, %B %d, %I %p") == "Monday, December 22, 10 AM"
+    /// ```
+    @alias("strftime")
+    pub fn format(self, pattern: str) -> String {
+        mut out = ""
+        mut mark = false
+        for c in pattern.chars() {
+            if !mark {
+                if c == '%' { mark = true } else { out += c }
+                continue
+            }
+            mark = false
+            match c {
+                'Y' => { if self.year < 0 { out += '-' }; out += f"{self.year.abs():04}" }
+                'y' => out += f"{self.year.mod_floor(100):02}"
+                'm' => out += f"{self.month:02}"
+                'd' => out += f"{self.day:02}"
+                'e' => out += f"{self.day:>2}"
+                'H' => out += f"{self.hour:02}"
+                'I' => out += f"{(self.hour + 11) % 12 + 1:02}"
+                'p' => out += if self.hour < 12 { "AM" } else { "PM" }
+                'M' => out += f"{self.minute:02}"
+                'S' => out += f"{self.second:02}"
+                'f' => out += f"{self.nanos / 1000:06}"
+                'j' => out += f"{self.date().day_of_year():03}"
+                'a' => out += f"{self.date().weekday()}"[..3]
+                'A' => out += f"{self.date().weekday()}"
+                'u' => out += f"{self.date().day_of_week() + 1}"
+                'V' => out += f"{self.date().week().1:02}"
+                'b' => out += MONTHS[self.month - 1][..3]
+                'B' => out += MONTHS[self.month - 1]
+                'z' => put_offset(mut out, self.offset, "")
+                's' => out += f"{self.unix()}"
+                'F' => put_date(mut out, self.year, self.month, self.day)
+                'T' => out += f"{self.hour:02}:{self.minute:02}:{self.second:02}"
+                'n' => out += '\n'
+                't' => out += '\t'
+                '%' => out += '%'
+                _ => { out += '%'; out += c }
+            }
+        }
+        if mark { out += '%' }
+        out
+    }
+
+    /// Reads a text by a pattern with the letters of `format` that are numbers or names of months: %Y %m %d %H %M %S %f %b %B %y %z.
+    /// A blank in the pattern stands for any number of blanks. Without %z the time counts as Greenwich.
+    ///
+    /// ```
+    /// assert f"{DateTime.read("22/Dec/2026 10:30", "%d/%b/%Y %H:%M")?}" == "2026-12-22T10:30:00Z"
+    /// assert DateTime.read("31.02.2026", "%d.%m.%Y").is_err()
+    /// ```
+    @alias("strptime", "parse_from_str")
+    pub fn read(text: str, pattern: str) -> DateTime ! Error {
+        let b = text.bytes()
+        mut (year, month, day, hour, minute, second, nanos, offset) = (1970, 1, 1, 0, 0, 0, 0, 0)
+        mut i = 0
+        mut mark = false
+        for c in pattern.chars() {
+            if !mark {
+                if c == '%' { mark = true; continue }
+                if c == ' ' {
+                    while i < b.len() && b[i] == ' ' { i += 1 }
+                    continue
+                }
+                if !text[i..].starts_with(f"{c}") { return bad(text, f"`{c}` is missing in the place where {pattern} has it") }
+                i += c.len_utf8()
+                continue
+            }
+            mark = false
+            if c == 'b' || c == 'B' {
+                month = month_at(b, i)
+                if month == 0 { return bad(text, "the name of the month is not known") }
+                let long = MONTHS[month - 1]
+                i += if text[i..].starts_with(long) { long.len() } else { 3 }
+                continue
+            }
+            if c == 'z' {
+                let n = if i < b.len() && (b[i] == 'Z' || b[i] == 'z') { 1 } else if i + 3 < b.len() && b[i + 3] == ':' { 6 } else { 5 }
+                offset = offset_in(text, i, n)?
+                i += n
+                continue
+            }
+            let most = match c { 'Y' => 4, 'f' => 9, 'm' | 'd' | 'H' | 'M' | 'S' | 'y' | 'e' => 2, _ => return bad(text, f"the pattern has %{c}, which cannot be read") }
+            mut (n, v) = (0, 0)
+            while n < most && i < b.len() && b[i].is_digit() {
+                v = v * 10 + (b[i] - '0')
+                n += 1
+                i += 1
+            }
+            if n == 0 { return bad(text, f"a number is missing for %{c}") }
+            match c {
+                'Y' => year = v
+                'y' => year = v + (if v < 70 { 2000 } else { 1900 })
+                'm' => month = v
+                'H' => hour = v
+                'M' => minute = v
+                'S' => second = v
+                'f' => { nanos = v; for _ in n..9 { nanos *= 10 } }
+                _ => day = v
+            }
+        }
+        if i != b.len() { return bad(text, "there is more text than the pattern has") }
+        let d = Date.new(year, month, day)?
+        if hour > 23 || minute > 59 || second > 59 { return bad(text, "there is no such time of day") }
+        DateTime(d.year, d.month, d.day, hour, minute, second, nanos, offset)
+    }
+}
+
+impl Show for DateTime {
+    /// RFC 3339, with as many digits behind the point as are needed
+    fn show(self, mut w: String) {
+        put_date(mut w, self.year, self.month, self.day)
+        w += f"T{self.hour:02}:{self.minute:02}:{self.second:02}"
+        if self.nanos != 0 {
+            mut (n, wide) = (self.nanos, 9)
+            while n % 10 == 0 { n = n / 10; wide -= 1 }
+            w += f".{n:0{wide}}"
+        }
+        if self.offset == 0 { w += 'Z' } else { put_offset(mut w, self.offset, ":") }
+    }
+}
+
+fn put_offset(mut w: String, offset: int, between: str) {
+    let m = offset.abs() / 60
+    w += if offset < 0 { '-' } else { '+' }
+    w += f"{m / 60:02}{between}{m % 60:02}"
+}
+
+// ---- pieces of texts ---------------------------------------------------------------------------------------------------
+
+/// The number of n digits (at most 18) that stand at a place; -1 when something else stands there
+fn digits(b: [u8], at: int, n: int) -> int {
+    if at > b.len() || n > b.len() - at { return -1 }
+    mut v = 0
+    for c in b[at..at + n] {
+        if !c.is_digit() { return -1 }
+        v = v * 10 + (c - '0')
+    }
+    v
+}
+
+fn date_at(text: str, at: int) -> Date ! Error {
+    let b = text.bytes()
+    let (year, month, day) = (digits(b, at, 4), digits(b, at + 5, 2), digits(b, at + 8, 2))
+    if year < 0 || month < 0 || day < 0 { return bad(text, "write four digits for the year and two for month and day") }
+    Date.new(year, month, day)
+}
+
+/// hh:mm:ss
+fn clock_at(text: str, at: int) -> (int, int, int) ! Error {
+    let b = text.bytes()
+    let (hour, minute, second) = (digits(b, at, 2), digits(b, at + 3, 2), digits(b, at + 6, 2))
+    if hour < 0 || minute < 0 || second < 0 || b[at + 2] != ':' || b[at + 5] != ':' { return bad(text, "write the time as hh:mm:ss") }
+    if hour > 23 || minute > 59 || second > 60 { return bad(text, "there is no such time of day") }
+    (hour, minute, second.min(59))
+}
+
+/// Z or +hh:mm to the end of the text
+fn offset_at(text: str, at: int) -> int ! Error {
+    let n = text.len() - at
+    if n != 1 && n != 6 { return bad(text, "Z or an offset like +04:00 has to stand at the end") }
+    offset_in(text, at, n)
+}
+
+/// An offset of n bytes: 1 (Z), 5 (+hhmm) or 6 (+hh:mm)
+fn offset_in(text: str, at: int, n: int) -> int ! Error {
+    let b = text.bytes()
+    if n > b.len() - at { return bad(text, "Z or an offset like +04:00 is missing") }
+    if n == 1 { return if b[at] == 'Z' || b[at] == 'z' { Ok(0) } else { bad(text, "Z or an offset like +04:00 is missing") } }
+    let (hours, minutes) = (digits(b, at + 1, 2), digits(b, at + n - 2, 2))
+    if hours < 0 || hours > 23 || minutes < 0 || minutes > 59 || !(b[at] == '+' || b[at] == '-') || (n == 6 && b[at + 3] != ':') {
+        return bad(text, "the offset is written as +04:00")
+    }
+    let s = hours * 3600 + minutes * 60
+    if b[at] == '-' { -s } else { s }
+}
+
+/// Number of the month whose first three letters stand at a place, 0 = none
+fn month_at(b: [u8], at: int) -> int {
+    if at > b.len() || 3 > b.len() - at { return 0 }
+    for (i, m) in MONTHS.enumerate() {
+        if m.bytes()[..3] == b[at..at + 3] { return i + 1 }
+    }
+    0
+}
+
+// ---- time zones ------------------------------------------------------------------------------------------------------------
+
+/// How a place counts its time for a while: distance from Greenwich in seconds, summer time or not, short name.
+struct ZoneOffset { seconds: int, summer: bool, name: String }
+
+/// The day and second of a year at which summer time begins or ends, as the last line of a zone file writes it
+struct ZoneChange { how: u8, month: int = 0, week: int = 0, day: int, seconds: int = 7200 }
+
+/// What holds behind the last entry of the table
+struct ZoneRule { winter: ZoneOffset, summer: ZoneOffset, begins: ZoneChange, ends: ZoneChange }
+
+/// A time zone: all changes of the clocks of a place. `time.zone("Europe/Berlin")` and `time.local_zone()` read them from the system.
+///
+/// ```
+/// let z = time.zone("Europe/Berlin")?
+/// assert z.name == "Europe/Berlin" && z.at(1_750_000_000).offset == 7200
+/// ```
+pub struct Zone {
+    pub name: String
+    times: List<int> = []               // seconds since 1970, rising
+    kinds: List<u8> = []                // which entry of `offsets` begins there
+    offsets: List<ZoneOffset>
+    rule: ZoneRule? = None
+}
+
+/// Reads numbers of a file from the front; `left` is what remains
+struct ZoneBytes { b: [u8], at: int = 0 }
+
+impl ZoneBytes {
+    fn left(self) -> int { self.b.len() - self.at }
+    /// The next n bytes, None when fewer are left
+    fn take(mut self, n: int) -> [u8]? {
+        if n < 0 || n > self.left() { return None }
+        self.at += n
+        Some(self.b[self.at - n..self.at])
+    }
+    /// The next number, most significant byte first, with its sign
+    fn number(mut self, bytes: int) -> int? {
+        let part = self.take(bytes)?
+        mut v = u64(0)
+        for x in part { v = v << 8 | x }
+        Some(if bytes == 4 { int(i32.wrapping(v)) } else { int.wrapping(v) })
+    }
+}
+
+impl Zone {
+    /// Greenwich, without summer time.
+    ///
+    /// ```
+    /// assert Zone.utc().name == "UTC"
+    /// ```
+    pub fn utc() -> Zone { Zone.fixed(0) }
+
+    /// The same distance from Greenwich all the time.
+    ///
+    /// ```
+    /// assert Zone.fixed(14400).name == "+04:00"
+    /// ```
+    pub fn fixed(seconds: int) -> Zone {
+        let s = seconds.clamp(1 - DAY, DAY - 1)
+        mut name = ""
+        if s == 0 { name = "UTC" } else { put_offset(mut name, s, ":") }
+        Zone(name: name, offsets: [ZoneOffset(s, false, name)])
+    }
+
+    /// Reads a zone file (TZif, RFC 9636). Damaged data gives `Err`.
+    fn read(name: str, data: [u8]) -> Zone ! Error {
+        read_zone(name, data).ok_or(Error(f"{name}: the file of this time zone is damaged", Format))
+    }
+
+    /// What clocks show at a point in time: seconds since 1970.
+    fn offset(self, unix: int) -> ZoneOffset {
+        let n = self.times.upper_bound(unix)                     // so many changes have happened
+        if n == self.times.len() {
+            if let Some(r) = self.rule { return r.offset(unix) }
+        }
+        if n > 0 { return self.offsets[self.kinds[n - 1]] }
+        self.offsets.find(|o| !o.summer) ?? self.offsets[0]
+    }
+
+    /// The clock time at a point in time.
+    ///
+    /// ```
+    /// assert Zone.fixed(3600).at(0).hour == 1
+    /// ```
+    pub fn at(self, unix: int, nanos: int = 0) -> DateTime { DateTime.from_unix(unix, nanos, self.offset(unix).seconds) }
+
+    /// The point in time (seconds since 1970) at which clocks here show this day and time; its own offset does not count.
+    /// Of a time that exists twice, when clocks go back, it is the first; one that is skipped is moved behind the gap.
+    ///
+    /// ```
+    /// assert Zone.fixed(3600).unix(Date.new(1970, 1, 1)?.at(1)) == 0
+    /// ```
+    pub fn unix(self, clock: DateTime) -> int {
+        let w = clock.wall()
+        let (before, after) = (self.offset(w - DAY).seconds, self.offset(w + DAY).seconds)
+        if self.offset(w - before).seconds != before && self.offset(w - after).seconds == after { return w - after }
+        w - before
+    }
+}
+
+fn read_zone(name: str, data: [u8]) -> Zone? {
+    mut f = ZoneBytes(data)
+    mut wide = 4
+    mut sizes = zone_head(mut f)?
+    if data[4] >= '2' {                                          // a second table with 64 bits follows the first
+        f.take(sizes.bytes(4))?
+        sizes = zone_head(mut f)?
+        wide = 8
+    }
+    if sizes.offsets == 0 || sizes.bytes(wide) > f.left() { return None }
+    mut z = Zone(name: name, offsets: [])
+    for _ in 0..sizes.times { z.times.push(f.number(wide)?) }
+    if !z.times.is_sorted() { return None }
+    for k in f.take(sizes.times)? {
+        if k >= sizes.offsets { return None }
+        z.kinds.push(k)
+    }
+    let table = f.take(sizes.offsets * 6)?
+    let names = f.take(sizes.names)?
+    for i in 0..sizes.offsets {
+        mut entry = ZoneBytes(table[i * 6..i * 6 + 6])
+        let seconds = entry.number(4)?
+        if seconds <= -DAY || seconds >= DAY { return None }
+        let from = int(table[i * 6 + 5])
+        if from >= names.len() { return None }
+        let rest = names[from..]
+        let text = str.from_utf8(rest[..rest.position(|c| c == 0)?]).ok()?
+        z.offsets.push(ZoneOffset(seconds, table[i * 6 + 4] != 0, text))
+    }
+    f.take(sizes.leaps * (wide + 4) + sizes.marks)?
+    if wide == 8 && f.left() > 2 {
+        let line = f.take(f.left())?
+        if line[0] != '\n' || line[^1] != '\n' { return None }
+        z.rule = str.from_utf8(line[1..^1]).ok().and_then(|t| read_rule(t))
+    }
+    z
+}
+
+/// Numbers of entries, from the 44 bytes in front of a table
+struct ZoneSizes { marks: int, leaps: int, times: int, offsets: int, names: int }
+
+impl ZoneSizes {
+    fn bytes(self, wide: int) -> int { self.times * (wide + 1) + self.offsets * 6 + self.names + self.leaps * (wide + 4) + self.marks }
+}
+
+fn zone_head(mut f: ZoneBytes) -> ZoneSizes? {
+    if f.take(5)?[..4] != b"TZif" { return None }
+    f.take(15)?
+    mut n = [0; 6]
+    for i in 0..6 {
+        n[i] = f.number(4)?
+        if n[i] < 0 || n[i] > 100_000 { return None }
+    }
+    ZoneSizes(marks: n[0] + n[1], leaps: n[2], times: n[3], offsets: n[4], names: n[5])
+}
+
+/// Reads `CET-1CEST,M3.5.0,M10.5.0/3`
+fn read_rule(text: str) -> ZoneRule? {
+    let (head, tail) = text.split_once(",") ?? (text, "")
+    mut p = ZoneBytes(head.bytes())
+    let winter = ZoneOffset(0, false, rule_name(mut p)?)
+    let from_winter = -rule_clock(mut p)?
+    mut rule = ZoneRule(winter: ZoneOffset(..winter, seconds: from_winter), summer: ZoneOffset(from_winter, false, winter.name), begins: ZoneChange('n', day: 0), ends: ZoneChange('n', day: 0))
+    if p.left() == 0 { return if tail.is_empty() { Some(rule) } else { None } }
+    let name = rule_name(mut p)?
+    rule.summer = ZoneOffset(if p.left() == 0 { from_winter + 3600 } else { -rule_clock(mut p)? }, true, name)
+    if p.left() != 0 { return None }
+    let (a, b) = tail.split_once(",")?
+    rule.begins = rule_change(a)?
+    rule.ends = rule_change(b)?
+    rule
+}
+
+/// Letters, or anything between < and >
+fn rule_name(mut p: ZoneBytes) -> String? {
+    let quoted = p.left() > 0 && p.b[p.at] == '<'
+    if quoted { p.at += 1 }
+    let from = p.at
+    while p.left() > 0 && (p.b[p.at].is_alphabetic() || (quoted && p.b[p.at] != '>')) { p.at += 1 }
+    let to = p.at
+    if quoted {
+        if p.left() == 0 { return None }
+        p.at += 1
+    }
+    if to - from < 3 { return None }
+    let name = str.from_utf8(p.b[from..to]).ok()?
+    Some(name)
+}
+
+/// [+-]h[h[h]][:mm[:ss]] in seconds
+fn rule_clock(mut p: ZoneBytes) -> int? {
+    mut sign = 1
+    if p.left() > 0 && (p.b[p.at] == '-' || p.b[p.at] == '+') {
+        if p.b[p.at] == '-' { sign = -1 }
+        p.at += 1
+    }
+    mut (total, unit) = (0, 3600)
+    loop {
+        total += unit * rule_number(mut p, 3)?
+        if unit == 1 || p.left() == 0 || p.b[p.at] != ':' { break }
+        p.at += 1
+        unit = unit / 60
+    }
+    if total >= 7 * DAY { None } else { Some(sign * total) }
+}
+
+fn rule_number(mut p: ZoneBytes, most: int) -> int? {
+    mut (n, v) = (0, 0)
+    while n < most && p.left() > 0 && p.b[p.at].is_digit() {
+        v = v * 10 + (p.b[p.at] - '0')
+        n += 1
+        p.at += 1
+    }
+    if n == 0 { None } else { Some(v) }
+}
+
+/// M3.5.0/2: month, week (5 = the last), day of the week from Sunday; J60: day 1 to 365 without the leap day; 59: day from 0
+fn rule_change(text: str) -> ZoneChange? {
+    let (date, clock) = text.split_once("/") ?? (text, "2")
+    mut t = ZoneBytes(clock.bytes())
+    let seconds = rule_clock(mut t)?
+    if t.left() != 0 || date.is_empty() { return None }
+    let how = date.byte_at(0)
+    if how == 'M' {
+        mut n = List<int>()
+        for x in date[1..].split(".") { n.push(int.parse(x).ok()?) }
+        if n.len() != 3 || n[0] < 1 || n[0] > 12 || n[1] < 1 || n[1] > 5 || n[2] < 0 || n[2] > 6 { return None }
+        return ZoneChange(how, n[0], n[1], n[2], seconds)
+    }
+    let day = int.parse(if how == 'J' { date[1..] } else { date }).ok()?
+    if day < 0 || day > 365 { return None }
+    ZoneChange(if how == 'J' { 'J' } else { 'n' }, day: day, seconds: seconds)
+}
+
+impl ZoneChange {
+    /// The second of this change in a year, as clocks show it
+    fn wall(self, year: int) -> int {
+        let first = days_of(year, 1, 1)
+        let day = match self.how {
+            'M' => {
+                let d = days_of(year, self.month, 1)
+                let to = (self.day - (d + 4)).mod_floor(7)          // day 0 of 1970 was a Thursday, Sunday is 0
+                let last = days_in(year, self.month)
+                mut n = to + (self.week - 1) * 7
+                if n >= last { n -= 7 }
+                d + n
+            }
+            'J' => first + self.day - 1 + (if is_leap(year) && self.day >= 60 { 1 } else { 0 })
+            _ => first + self.day
+        }
+        day * DAY + self.seconds
+    }
+}
+
+impl ZoneRule {
+    fn offset(self, unix: int) -> ZoneOffset {
+        if !self.summer.summer { return self.winter }
+        let year = DateTime.from_unix(unix, offset: self.winter.seconds).year
+        let begins = self.begins.wall(year) - self.winter.seconds
+        let ends = self.ends.wall(year) - self.summer.seconds
+        let summer = if begins < ends { begins <= unix < ends } else { !(ends <= unix < begins) }
+        if summer { self.summer } else { self.winter }
+    }
+}
+
+// ---- tests of what only the library uses -------------------------------------------------------------------------------------
+
+test "is_leap" {
+    assert civil.is_leap(2024) && civil.is_leap(2000) && !civil.is_leap(1900)
+}
+
+test "Date.from_days" {
+    assert f"{Date.from_days(20000)}" == "2024-10-04"
+}
+
+test "Date.days" {
+    assert Date.new(1970, 1, 2).unwrap().days() == 1
+}
+
+test "Date.day_of_year" {
+    assert Date.new(2024, 12, 31).unwrap().day_of_year() == 366
+}
+
+test "Date.week" {
+    assert Date.new(2027, 1, 1).unwrap().week() == (2026, 53)
+}
+
+test "DateTime.parse_http" {
+    assert DateTime.parse_http("Sun, 06 Nov 1994 08:49:37 GMT").unwrap().unix() == 784111777
+    assert DateTime.parse_http("Sunday, 06-Nov-94 08:49:37 GMT").unwrap().year == 1994
+    assert DateTime.parse_http("Sun Nov  6 08:49:37 1994").unwrap().day == 6
+    assert DateTime.parse_http("Mon, 06 Nov 1994 08:49:37 GMT").is_err()
+}
+
+test "DateTime.http" {
+    assert DateTime.from_unix(784111777).http() == "Sun, 06 Nov 1994 08:49:37 GMT"
+}
+
+test "Zone.read" {
+    assert Zone.read("x", b"TZif").is_err()
+}
+
+test "Zone.offset" {
+    assert Zone.fixed(3600).offset(1_000_000_000).seconds == 3600
+}

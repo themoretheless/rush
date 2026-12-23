@@ -1,0 +1,12 @@
+// The place of an index and the length for ^i are looked up after everything between the brackets was computed
+fn grow(mut xs: List<int>, r: int) -> int { xs.push(xs.len() * 10) ; r }
+fn main() {
+    mut a = [1, 2, 3]
+    print(a[^grow(mut a, 1)])
+    print(a[1..^grow(mut a, 1)])
+    print(a[grow(mut a, 2)..])
+    print(a[grow(mut a, 0)..=grow(mut a, 7)])
+    print(a[grow(mut a, 8)])
+    a[^grow(mut a, 1)] = 5
+    print(a)
+}

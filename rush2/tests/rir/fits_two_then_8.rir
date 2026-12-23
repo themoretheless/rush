@@ -1,0 +1,37 @@
+; an arm with sums of two values: 9223372036854775800 and 7 do not fit
+; out: 5
+; trap: 1
+func @f(i64, i64, i64, i64) -> (i64) noinline {
+b0:
+  %12 = param.i64 3
+  %1 = param.i64 0
+  %3 = param.i64 1
+  %2 = param.i64 2
+  jmp b1
+b1:
+  %4 = phi.i64 [b0 %1] [b3 %6]
+  %5 = phi.i64 [b0 0] [b3 %7]
+  %8 = icmp.eq.i64 %5, %2
+  br %8, b2, b3
+b2:
+  %10 = saddt.i64 %4, %3, site 0
+  %11 = saddt.i64 %10, 7, site 1
+  jmp b3
+b3:
+  %6 = phi.i64 [b1 %4] [b2 %11]
+  %7 = add.i64 %5, 1
+  %9 = icmp.lt.i64 %7, %12
+  br %9, b1, b4
+b4:
+  ret %6
+}
+func @main() -> (i64) {
+b0:
+  %1 = call.i64 @f(5, 4, 9, 2)
+  callx @rt_test_print(%1)
+  %2 = call.i64 @f(9223372036854775800, 7, 0, 3)
+  callx @rt_test_print(%2)
+  %3 = call.i64 @f(1, 2, 1, 2)
+  callx @rt_test_print(%3)
+  ret 0
+}

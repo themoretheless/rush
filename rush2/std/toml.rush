@@ -1,0 +1,472 @@
+//! TOML 1.1, the format of configuration files. The rules for types are those of JSON: tables are structures or maps, times are texts
+//! in the form of RFC 3339, which `DateTime` and `Date` read.
+//!
+//! The reader makes the tree of tables first, because the parts of a table may stand far apart in the text, and gives it to the reader of
+//! JSON. What TOML forbids is an error: a name twice, a table opened twice, a table that is added to after its braces.
+
+/// ```
+/// struct Server { host: str, port: int = 80 }
+/// struct Config { title: str, servers: Map<str, Server> = {} }
+/// let c = toml.parse<Config>("title = 'x'\n[servers.main]\nhost = \"a.org\"")?
+/// assert c.servers["main"].port == 80
+/// assert toml.parse<Config>("title = 1").err().unwrap().text == "title: expected a text, got 1 (line 1)"
+/// assert toml.parse("a.b = 0x_1").is_err() && toml.parse("a.b = 0xff")?["a"]["b"].as_int() == Some(255)
+/// ```
+@alias("read", "decode", "loads", "from_str") pub fn parse<T = Json>(text: str, strict: bool = false, depth: int = 128) -> T ! Error notrap {
+    // A mistake in here is an error of kind Trap, not the end of the task
+    attempt { read_text<T>(text, strict, depth)? }
+}
+
+fn read_text<T>(text: str, strict: bool, depth: int) -> T ! Error {
+    mut r = TomlReader(text, text.bytes(), most: depth)
+    r.tree.add(TomlKind.Header, 1)
+    r.document()?
+    tree_value<T>(r.tree, 0, strict, depth)
+}
+
+/// A structure or map as TOML: plain values first, then a section for each table and for each element of a list of tables. NaN and the infinities become `nan`: ```toml.stringify({"a": {"b c": 1}}) == "[a]\n\"b c\" = 1\n"```
+@alias("write", "encode", "to_string", "dumps") pub fn stringify<T>(x: T) -> String {
+    let j = Json.from(x)
+    assert j.items().len() > 0 || f"{j}" == "{}", "a text in TOML is a table: a structure or a map"
+    mut out = ""
+    write_table(j, "", mut out)
+    out
+}
+
+// ---- the tree --------------------------------------------------------------------------------------------------------
+
+/// Header: a table that `[a]` has opened. Implied: only named on the way to another one. Dotted: made by `a.b = 1`. Closed: written in braces.
+/// Text: a text. Plain: another value, as JSON. Same: what node `first` is
+enum TomlKind { Header, Implied, Dotted, Closed, Tables, Items, Text, Plain, Same }
+
+/// The parts of a list or table are a chain from `first` over `next` to `last`; `name` is that in the table
+struct TomlNode { kind: TomlKind, line: int = 1, text: str = "", name: str = "", first: int = -1, last: int = -1, next: int = -1, count: int = 0 }
+
+/// Names of tables with more than a few parts are looked up in `places`
+struct TomlTree { nodes: List<TomlNode> = [], places: Map<(int, str), int> = {} }
+
+const FEW = 8
+
+impl TomlTree {
+    fn add(mut self, kind: TomlKind, line: int, text: str = "", first: int = -1) -> int { self.nodes.push(TomlNode(kind, line, text, first: first)); self.nodes.len() - 1 }
+
+    fn append(mut self, i: int, part: int) {
+        let last = self.nodes[i].last
+        if last < 0 { self.nodes[i].first = part } else { self.nodes[last].next = part }
+        self.nodes[i].last = part
+        self.nodes[i].count += 1
+    }
+
+    fn put(mut self, table: int, name: str, part: int) {
+        self.nodes[part].name = name
+        self.append(table, part)
+        let count = self.nodes[table].count
+        if count == FEW + 1 {
+            mut k = self.nodes[table].first
+            while k >= 0 { self.places.insert((table, self.nodes[k].name), k); k = self.nodes[k].next }
+        } else if count > FEW { self.places.insert((table, name), part) }
+    }
+
+    fn find(self, table: int, name: str) -> int? {
+        if self.nodes[table].count > FEW { return self.places.get((table, name)) }
+        mut k = self.nodes[table].first
+        while k >= 0 { if self.nodes[k].name == name { return Some(k) }; k = self.nodes[k].next }
+        None
+    }
+
+    /// Writes node i as JSON; `lines` gets the line of the source for each line of it
+    fn write(self, i: int, mut w: JsonWriter, mut lines: List<int>) {
+        // In YAML a node may stand at several places
+        if w.out.len() > MOST_TREE { return }
+        let kind = self.nodes[i].kind
+        if kind == TomlKind.Same { return self.write(self.nodes[i].first, mut w, mut lines) }
+        w.out += '\n'
+        lines.push(self.nodes[i].line)
+        if kind == TomlKind.Plain { w.out += self.nodes[i].text; return }
+        if kind == TomlKind.Text { return w.text(self.nodes[i].text) }
+        let list = kind == TomlKind.Items || kind == TomlKind.Tables
+        w.out += if list { '[' } else { '{' }
+        mut k = self.nodes[i].first
+        while k >= 0 {
+            if !list { w.text(self.nodes[k].name); w.out += ':' }
+            self.write(k, mut w, mut lines)
+            k = self.nodes[k].next
+            if k >= 0 { w.out += ',' }
+        }
+        w.out += if list { ']' } else { '}' }
+    }
+}
+
+const MOST_TREE = 64 * MIB
+
+/// The value of node `root`. An error of the reader of JSON gets the line in the source
+fn tree_value<T>(tree: TomlTree, root: int, strict: bool, depth: int) -> T ! Error {
+    mut w = JsonWriter("")
+    mut lines = [1]
+    tree.write(root, mut w, mut lines)
+    if w.out.len() > MOST_TREE { return Err(Error("the text stands for too much: names for parts that are used many times in each other", TooBig)) }
+    match json.parse<T>(w.out, strict, depth) {
+        Ok(x) => Ok(x)
+        Err(e) => {
+            // Each value of the JSON begins a line of its own, so its line tells the line in the text
+            let (what, place) = e.text.rsplit_once(" (line ") ?? (e.text, "1,")
+            let k = int.parse((place.split_once(",") ?? ("1", "")).0).ok() ?? 1
+            Err(Error(f"{what} (line {lines.get(k - 1) ?? 1})", Format))
+        }
+    }
+}
+
+// ---- reading ---------------------------------------------------------------------------------------------------------
+
+struct TomlReader { text: str, b: [u8], most: int, tree: TomlTree = TomlTree(), at: int = 0, line: int = 1 }
+
+impl TomlReader {
+    fn wrong(self, what: str) -> Error { Error(f"toml: {what} (line {self.line})", Format) }
+    fn peek(self) -> u8 { if self.at < self.b.len() { self.b[self.at] } else { 0 } }
+    fn next_is(self, s: str) -> bool { self.b[self.at..].starts_with(s.bytes()) }
+    fn found(self) -> String { if self.at < self.b.len() { json.stringify(self.text.slice(self.at, self.at + 4).slice(0, 4)) } else { "the end" } }
+
+    fn blanks(mut self) { while self.peek() == ' ' || self.peek() == '\t' { self.at += 1 } }
+
+    /// Goes behind the end of a line when it stands here
+    fn line_end(mut self) -> bool {
+        let n = if self.next_is("\n") { 1 } else if self.next_is("\r\n") { 2 } else { 0 }
+        self.at += n
+        self.line += int(n > 0)
+        n > 0
+    }
+
+    fn comment(mut self) -> () ! Error {
+        self.blanks()
+        if self.peek() != '#' || self.at >= self.b.len() { return Ok(()) }
+        while self.at < self.b.len() && self.peek() != '\n' && !self.next_is("\r\n") {
+            if self.peek() < 0x20 && self.peek() != '\t' || self.peek() == 0x7f { return Err(self.wrong("a control character in a comment")) }
+            self.at += 1
+        }
+    }
+
+    /// Blanks, comments and lines
+    fn space(mut self) -> () ! Error { loop { self.comment()?; if !self.line_end() { return Ok(()) } } }
+
+    fn document(mut self) -> () ! Error {
+        mut table = 0
+        loop {
+            self.space()?
+            if self.at >= self.b.len() { return Ok(()) }
+            if self.peek() == '[' { table = self.header()? } else { self.pair(table, 0)? }
+            self.comment()?
+            if self.at < self.b.len() && !self.line_end() { return Err(self.wrong(f"the end of the line expected, got {self.found()}")) }
+        }
+    }
+
+    /// `[a.b]` or `[[a.b]]`: the table that the next lines belong to
+    fn header(mut self) -> int ! Error {
+        let many = self.next_is("[[")
+        self.at += 1 + int(many)
+        let path = self.path()?
+        if !self.next_is(if many { "]]" } else { "]" }) { return Err(self.wrong(f"`]` expected, got {self.found()}")) }
+        self.at += 1 + int(many)
+        mut t = 0
+        for name in path[..path.len() - 1] { t = self.inside(t, name, TomlKind.Implied)? }
+        let name = path[path.len() - 1]
+        let Some(i) = self.tree.find(t, name) else {
+            let new = self.tree.add(if many { TomlKind.Tables } else { TomlKind.Header }, self.line)
+            self.tree.put(t, name, new)
+            return Ok(if many { self.element(new) } else { new })
+        }
+        let kind = self.tree.nodes[i].kind
+        if many && kind == TomlKind.Tables { return Ok(self.element(i)) }
+        if many || kind != TomlKind.Implied { return Err(self.wrong(f"{json.stringify(name)} stands twice")) }
+        self.tree.nodes[i].kind = TomlKind.Header
+        self.tree.nodes[i].line = self.line
+        i
+    }
+
+    fn element(mut self, list: int) -> int {
+        let i = self.tree.add(TomlKind.Header, self.line)
+        self.tree.append(list, i)
+        i
+    }
+
+    /// The table `name` in the table t, on the way of a header (Implied) or of `a.b = 1` (Dotted)
+    fn inside(mut self, t: int, name: str, way: TomlKind) -> int ! Error {
+        let Some(i) = self.tree.find(t, name) else {
+            let new = self.tree.add(way, self.line)
+            self.tree.put(t, name, new)
+            return Ok(new)
+        }
+        let kind = self.tree.nodes[i].kind
+        if way == TomlKind.Implied && kind == TomlKind.Tables { return Ok(self.tree.nodes[i].last) }
+        let open = kind == TomlKind.Implied || kind == TomlKind.Dotted || kind == TomlKind.Header && way == TomlKind.Implied
+        if !open { return Err(self.wrong(f"{json.stringify(name)} is no table that can grow here")) }
+        if way == TomlKind.Dotted { self.tree.nodes[i].kind = TomlKind.Dotted }
+        i
+    }
+
+    /// `a.b = value`
+    fn pair(mut self, table: int, depth: int) -> () ! Error {
+        let path = self.path()?
+        if self.peek() != '=' { return Err(self.wrong(f"`=` expected, got {self.found()}")) }
+        self.at += 1
+        self.blanks()
+        mut t = table
+        for name in path[..path.len() - 1] { t = self.inside(t, name, TomlKind.Dotted)? }
+        let name = path[path.len() - 1]
+        if self.tree.find(t, name).is_some() { return Err(self.wrong(f"{json.stringify(name)} stands twice")) }
+        let i = self.value(depth + 1)?
+        self.tree.put(t, name, i)
+    }
+
+    /// Names between points, blanks around them
+    fn path(mut self) -> List<str> ! Error {
+        mut out: List<str> = []
+        loop {
+            self.blanks()
+            let from = self.at
+            if self.next_is("\"\"\"") || self.next_is("'''") { return Err(self.wrong("a name is a text of one line")) }
+            if self.peek() == '"' || self.peek() == '\'' { out.push(self.string()?) }
+            else {
+                while self.peek().is_alphanumeric() || self.peek() == '_' || self.peek() == '-' { self.at += 1 }
+                if self.at == from { return Err(self.wrong(f"a name expected, got {self.found()}")) }
+                out.push(self.text[from..self.at])
+            }
+            self.blanks()
+            if out.len() > self.most { return Err(self.wrong("too many tables in each other")) }
+            if self.peek() != '.' { return Ok(out) }
+            self.at += 1
+        }
+    }
+
+    /// The number of the node that holds the next value
+    fn value(mut self, depth: int) -> int ! Error {
+        if depth > self.most { return Err(self.wrong("too many lists and tables in each other")) }
+        let line = self.line
+        let c = self.peek()
+        if c == '"' || c == '\'' { let s = self.string()?; return Ok(self.tree.add(TomlKind.Text, line, s)) }
+        if c == '[' {
+            let list = self.tree.add(TomlKind.Items, line)
+            self.at += 1
+            loop {
+                self.space()?
+                if self.peek() == ']' { break }
+                let part = self.value(depth + 1)?
+                self.tree.append(list, part)
+                self.space()?
+                if self.peek() == ',' { self.at += 1 } else if self.peek() != ']' { return Err(self.wrong(f"`,` or `]` expected, got {self.found()}")) }
+            }
+            self.at += 1
+            return Ok(list)
+        }
+        if c == '{' {
+            let i = self.tree.add(TomlKind.Header, line)
+            self.at += 1
+            loop {
+                self.space()?
+                if self.peek() == '}' { break }
+                self.pair(i, depth)?
+                self.space()?
+                if self.peek() == ',' { self.at += 1 } else if self.peek() != '}' { return Err(self.wrong(f"`,` or `}}` expected, got {self.found()}")) }
+            }
+            self.at += 1
+            self.tree.nodes[i].kind = TomlKind.Closed
+            self.close(i)
+            return Ok(i)
+        }
+        let from = self.at
+        while self.peek().is_alphanumeric() || "+-_.:".bytes().contains(self.peek()) { self.at += 1 }
+        // A day and a time may have a blank between them
+        if self.at == from + 10 && self.b[from + 4] == '-' && self.peek() == ' ' && self.at + 1 < self.b.len() && self.b[self.at + 1].is_digit() {
+            self.at += 1
+            while self.peek().is_alphanumeric() || "+-:.".bytes().contains(self.peek()) { self.at += 1 }
+        }
+        let word = self.text[from..self.at]
+        if word.is_empty() { return Err(self.wrong(f"a value expected, got {self.found()}")) }
+        let text = scalar(word) ?? return Err(self.wrong(f"{json.stringify(word.slice(0, 40))} is no value; texts stand in quotes"))
+        self.tree.add(TomlKind.Plain, line, text)
+    }
+
+    /// Tables that dotted names have made inside of braces are closed with them
+    fn close(mut self, i: int) {
+        mut k = self.tree.nodes[i].first
+        while k >= 0 {
+            if self.tree.nodes[k].kind == TomlKind.Dotted { self.tree.nodes[k].kind = TomlKind.Closed; self.close(k) }
+            k = self.tree.nodes[k].next
+        }
+    }
+
+    // ---- texts
+
+    fn string(mut self) -> str ! Error {
+        let quote = self.text[self.at..self.at + 1]
+        let long = quote.repeat(3)
+        let many = self.next_is(long)
+        self.at += if many { 3 } else { 1 }
+        if !many {
+            // Most texts have neither `\` nor a control character: they are views of the source
+            mut i = self.at
+            while i < self.b.len() && self.b[i] != quote.byte_at(0) && self.b[i] >= 0x20 && self.b[i] != 0x7f && (self.b[i] != '\\' || quote == "'") { i += 1 }
+            if i < self.b.len() && self.b[i] == quote.byte_at(0) { let from = self.at; self.at = i + 1; return Ok(self.text[from..i]) }
+        }
+        // A line end right behind the opening quotes does not count
+        if many { self.line_end() }
+        mut out = ""
+        loop {
+            // Up to the next character that means something
+            let from = self.at
+            while self.at < self.b.len() && self.peek() != quote.byte_at(0) && self.peek() != '\\' && (self.peek() >= 0x20 && self.peek() != 0x7f || self.peek() == '\t') { self.at += 1 }
+            out += self.text[from..self.at]
+            if self.at >= self.b.len() { return Err(self.wrong("a text that nothing closes")) }
+            if self.next_is(quote) {
+                if !many { self.at += 1; return Ok(out) }
+                // One or two quotes may stand in front of the closing three
+                mut n = 0
+                while n < 5 && self.next_is(quote) { n += 1; self.at += 1 }
+                for _ in 0..(if n >= 3 { n - 3 } else { n }) { out += quote }
+                if n >= 3 { return Ok(out) }
+            } else if self.peek() == '\\' {
+                self.at += 1
+                if quote == "'" { out += '\\' } else { self.escape(many, mut out)? }
+            } else {
+                if !many || !self.line_end() { return Err(self.wrong(if self.next_is("\n") || self.next_is("\r\n") { "a text that its line does not close" } else { "a control character in a text" })) }
+                out += '\n'
+            }
+        }
+    }
+
+    /// What stands behind a `\`
+    fn escape(mut self, many: bool, mut out: String) -> () ! Error {
+        let c = self.peek()
+        if many && (c == ' ' || c == '\t' || c == '\n' || c == '\r') {
+            // A `\` at the end of a line takes the line end and all white space behind it away
+            self.blanks()
+            if !self.line_end() { return Err(self.wrong("an unknown character behind `\\`")) }
+            loop { self.blanks(); if !self.line_end() { return Ok(()) } }
+        }
+        self.at += 1
+        let digits = match char(c) {
+            'b' => { out += '\u{8}'; return Ok(()) }
+            't' => { out += '\t'; return Ok(()) }
+            'n' => { out += '\n'; return Ok(()) }
+            'f' => { out += '\u{c}'; return Ok(()) }
+            'r' => { out += '\r'; return Ok(()) }
+            'e' => { out += '\u{1b}'; return Ok(()) }
+            '"' => { out += '"'; return Ok(()) }
+            '\\' => { out += '\\'; return Ok(()) }
+            'x' => 2
+            'u' => 4
+            'U' => 8
+            _ => return Err(self.wrong("an unknown character behind `\\`"))
+        }
+        mut x = 0
+        for _ in 0..digits {
+            x = x * 16 + (self.peek().to_digit(radix: 16) ?? return Err(self.wrong(f"{digits} digits expected behind `\\{char(c)}`")))
+            self.at += 1
+        }
+        if x > 0x10_ffff || 0xd800 <= x < 0xe000 { return Err(self.wrong(f"there is no character {x:x}")) }
+        out += char(x)
+    }
+}
+
+/// A word without quotes as JSON; None when it is no value
+fn scalar(word: str) -> str? {
+    if word == "true" || word == "false" { return Some(word) }
+    let b = word.bytes()
+    if b.len() < 19 && b[0] != '0' && b.all(|c| c.is_digit()) { return Some(word) }
+    let signed = b[0] == '+' || b[0] == '-'
+    let bare = if signed { word[1..] } else { word }
+    if bare == "inf" || bare == "nan" { return Some("null") }
+    if bare.is_empty() { return None }
+    if b.len() >= 5 && (b[2] == ':' || b[4] == '-' && b[..4].all(|c| c.is_digit())) { return time(word) }
+    if bare.starts_with("0x") || bare.starts_with("0o") || bare.starts_with("0b") {
+        if signed { return None }
+        return Some(f"{decimal.parse_u64(word, u64(int.MAX)).ok()?}")
+    }
+    // The rest is JSON with `_` between digits and a `+` in front
+    for (i, c) in bare.bytes().enumerate() {
+        if c == '_' && !(0 < i < bare.len() - 1 && bare.byte_at(i - 1).is_digit() && bare.byte_at(i + 1).is_digit()) { return None }
+    }
+    let plain = f"{if b[0] == '-' { "-" } else { "" }}{bare.replace("_", "")}"
+    let n = plain.bytes()
+    let start = int(b[0] == '-')
+    let x = decimal.scan(n, start)
+    // Digits on both sides of a point, none behind a 0 at the start
+    if x.end != n.len() || x.point == start || x.tail == x.point + 1 || n[start] == '0' && x.point > start + 1 { None } else { Some(plain) }
+}
+
+/// A day, a time or both, as text in quotes. Seconds may be missing, they are 00 then
+fn time(word: str) -> str? {
+    let (day, clock) = if word.byte_at(2) == ':' { ("", word) } else if word.len() == 10 { (word, "") } else { (word.slice(0, 10), word.slice(11)) }
+    if !day.is_empty() {
+        Date.parse(day).ok()?
+        if word.len() > 10 && !"Tt ".bytes().contains(word.byte_at(10)) || word.len() == 11 { return None }
+    }
+    if clock.is_empty() { return Some(json.stringify(day)) }
+    let c = clock.bytes()
+    if c.len() < 5 || c[2] != ':' { return None }
+    // hh:mm, seconds, fraction, offset
+    let short = c.len() == 5 || c[5] != ':'
+    let rest = if short { clock[5..] } else { clock.slice(8) }
+    let full = f"{clock[..5]}{if short { ":00" } else { clock.slice(5, 8) }}{rest.to_uppercase()}"
+    let offset = rest.contains("Z") || rest.contains("z") || rest.contains("+") || rest.contains("-")
+    if offset && day.is_empty() || short && rest.starts_with(".") { return None }
+    DateTime.parse(f"{if day.is_empty() { "2000-01-01" } else { day }}T{full}{if offset { "" } else { "Z" }}").ok()?
+    Some(json.stringify(if day.is_empty() { full } else { f"{day}T{full}" }))
+}
+
+// ---- writing ---------------------------------------------------------------------------------------------------------
+
+fn is_tables(j: Json) -> bool { match j.as_array() { Some(xs) => !xs.is_empty() && xs.all(|x| is_table(x)), None => false } }
+fn is_table(j: Json) -> bool { j.len() > 0 && !j.items().is_empty() || f"{j}" == "{}" }
+
+fn write_table(j: Json, path: str, mut out: String) {
+    for (k, v) in j.items() { if !is_table(v) && !is_tables(v) { out += f"{name_text(k)} = "; write_value(v, mut out); out += '\n' } }
+    for (k, v) in j.items() {
+        let own = if path.is_empty() { name_text(k) } else { f"{path}.{name_text(k)}" }
+        if is_table(v) {
+            // A table that has only tables needs no line of its own
+            if v.len() == 0 || v.items().any(|(_, x)| !is_table(x) && !is_tables(x)) { section(f"[{own}]", mut out) }
+            write_table(v, own, mut out)
+        } else if is_tables(v) {
+            for x in v.as_array().unwrap() { section(f"[[{own}]]", mut out); write_table(x, own, mut out) }
+        }
+    }
+}
+
+fn section(head: str, mut out: String) { if !out.is_empty() { out += '\n' }; out += head; out += '\n' }
+
+fn name_text(k: str) -> String { if !k.is_empty() && k.bytes().all(|c| c.is_alphanumeric() || c == '_' || c == '-') { k } else { string_text(k) } }
+
+/// The texts of JSON are texts of TOML, which wants the character 7f escaped too
+fn string_text(s: str) -> String { json.stringify(s).replace("\u{7f}", "\\u007f") }
+
+fn write_value(j: Json, mut out: String) {
+    if let Some(s) = j.as_str() { out += string_text(s) }
+    else if let Some(xs) = j.as_array() {
+        out += '['
+        for (i, x) in xs.enumerate() { if i > 0 { out += ", " }; write_value(x, mut out) }
+        out += ']'
+    } else if is_table(j) {
+        out += '{'
+        for (i, (k, v)) in j.items().enumerate() { out += if i > 0 { ", " } else { " " }; out += f"{name_text(k)} = "; write_value(v, mut out) }
+        out += if j.len() > 0 { " }" } else { "}" }
+    } else if j.is_null() { out += "nan" }
+    else { out += f"{j}" }
+}
+
+struct TomlDep { git: str?, rev: str = "main", features: List<str> = [] }
+struct TomlPackage { name: str, version: str, day: Date?, deps: Map<str, TomlDep> = {}, bins: List<TomlDep> = [], ratio: f64 = 1.0 }
+
+test "a configuration" {
+    let t = "# head\nname = \"a\" # name\nversion = '1.0'\nday = 2026-05-17\nratio = +1_000.5\n\n[deps]\nx = { git = \"u\", features = [\n  \"a\", # one\n  \"b\",\n] }\ny.rev = \"2\"\n\n[[bins]]\n[[bins]]\nrev = \"\"\"\none\\\n   line\"\"\"\n"
+    let p = parse<TomlPackage>(t)?
+    assert p.day == Some(Date.new(2026, 5, 17)?) && p.ratio == 1000.5 && p.deps["x"].features == ["a", "b"] && p.deps["y"].rev == "2" && p.bins.len() == 2 && p.bins[1].rev == "oneline"
+    assert parse<TomlPackage>(stringify(p))? == p
+    assert parse<TomlPackage>("name = 'a'\nversion = 'b'\n\n[deps.x]\ngit = 5").err().unwrap().text == "deps.x.git: expected a text, got 5 (line 5)"
+}
+
+test "what TOML forbids" {
+    for t in ["a = 1\na = 2", "a.b = 1\n[a]", "[a]\n[a]", "[a]\n[a.b]\n[a]", "a = {b = 1}\n[a.c]", "a = {b = 1}\na.c = 2", "a = [1]\n[[a]]", "[[a]]\n[a]", "[a.b]\n[a]\nb.c = 1", "a = {b.c = 1, b = 2}",
+              "a", "a =", "= 1", "a = 1 b = 2", "a = 01", "a = 1_", "a = 1.", "a = .5", "a = +0x1", "a = 0x1_", "a = tru", "a = \"x", "a = \"\\q\"", "a = \"\\ud800\"", "a = 'x\ny'", "a = 2026-02-30", "a = 25:00:00", "\"\"\"a\"\"\" = 1", "a = [1", "a = {b = 1", "a..b = 1", "[a", "[]"] {
+        assert parse(t).is_err(), t
+    }
+}

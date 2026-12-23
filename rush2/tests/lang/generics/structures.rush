@@ -1,0 +1,20 @@
+//! spec: 2.4 generic structures, impl<T>
+//! expect:
+//! | Some(2)
+//! | 1 1 Some("x") None
+struct Stack<T> { items: List<T> = List() }
+impl<T> Stack<T> {
+    fn new() -> Stack<T> { Stack(items: List()) }
+    fn push(mut self, x: T) { self.items.push(x) }
+    fn pop(mut self) -> T? { self.items.pop() }
+    fn len(self) -> int { self.items.len() }
+}
+fn main() {
+    mut a = Stack<int>.new()
+    a.push(1)
+    a.push(2)
+    print(a.pop())
+    mut b = Stack<str>()
+    b.push("x")
+    print(f"{a.len()} {b.len()} {b.pop()} {b.pop()}")
+}

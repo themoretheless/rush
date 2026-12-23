@@ -1,0 +1,12 @@
+status 1
+error[E0218]: a length cannot be negative; this is -2
+  --> lengths_wrong.rush:2:21 in A
+2 | struct A { x: [int; below(3)] }
+                        ^^^^^^^^
+error[E0308]: expected `[int; 4]`, found `[int; 3]`
+  --> lengths_wrong.rush:6:33 in main
+6 | fn main() -> int { let d = D(x: [1, 2, 3]); 0 }
+                                    ^^^^^^^^^
+  wanted `[int; 4]`, found `[int; 3]`
+  5:12 the part is `x: [int; below(9)]`
+note[N401]: `d` is never read (lengths_wrong.rush:6:24)

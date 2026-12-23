@@ -1,0 +1,12 @@
+//! spec: 9.3 check: true makes a status other than 0 an Err of the kind Status
+//! expect:
+//! | true
+//! | 1
+//! allow: proc:false
+fn main() ! Error {
+    match proc.run("false") {
+        Ok(_) => print("ran")
+        Err(e) => print(e.kind == Status(1))
+    }
+    print(proc.run("false", check: false)?.status)
+}

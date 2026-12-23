@@ -1,0 +1,25 @@
+//! Equal neighbours as pairs of a number and a byte
+
+fn pack(s: [u8]) -> List<(int, u8)> {
+    mut out: List<(int, u8)> = []
+    mut i = 0
+    while i < s.len() {
+        mut j = i + 1
+        while j < s.len() && s[j] == s[i] { j += 1 }
+        out.push((j - i, s[i]))
+        i = j
+    }
+    out
+}
+
+fn unpack(pairs: [(int, u8)], mut out: [u8]) -> int {
+    mut at = 0
+    for (n, b) in pairs {
+        for k in 0..n {
+            if at == out.len() { return at }
+            out[at] = b
+            at += 1
+        }
+    }
+    at
+}

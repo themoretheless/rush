@@ -1,0 +1,14 @@
+//! spec: 3.4 rule X: two exclusive names for elements that may be the same are an error E0401
+//! error: E0401 at 5:13
+fn both(mut xs: List<int>, i: int, j: int) {
+    let a = mut xs[i]
+    let b = mut xs[j]
+    a += 1
+    b += 1
+    a += 1
+}
+fn main() {
+    mut xs = [1, 2, 3]
+    both(mut xs, 0, 1)
+    print(xs)
+}

@@ -1,0 +1,16 @@
+//! spec: 1.2 3.4 the value in front of the point is evaluated first; an argument that changes it does not change what the function sees
+//! expect:
+//! | true
+//! | [1, 2]
+//! | false
+struct Bag { items: List<int> }
+impl Bag {
+    fn take(mut self) -> int { self.items.pop() ?? 0 }
+    fn holds(self, x: int) -> bool { self.items.contains(x) }
+}
+fn main() {
+    mut b = Bag([1, 2, 3])
+    print(b.holds(b.take()))
+    print(b.items)
+    print(b.holds(3))
+}

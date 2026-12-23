@@ -1,0 +1,33 @@
+// Escape-time iteration over a w x w grid: `while` with two conditions, the way of every textbook.
+// args: seed w max_iter
+
+fn iterations(cr: f64, ci: f64, limit: int) -> int {
+    mut zr = 0.0
+    mut zi = 0.0
+    mut n = 0
+    while n < limit && zr * zr + zi * zi <= 4.0 {
+        let next = zr * zr - zi * zi + cr
+        zi = 2.0 * zr * zi + ci
+        zr = next
+        n += 1
+    }
+    n
+}
+
+fn main() ! Error {
+    let args = env.args()
+    let seed = int.parse(args[0])?
+    let w = int.parse(args[1])?
+    let limit = int.parse(args[2])?
+    let shift = f64(seed % 97) * 0.0001
+    let step = 2.5 / f64(w)
+    mut total = 0
+    for y in 0..w {
+        for x in 0..w {
+            let cr = f64(x) * step - 2.0 + shift
+            let ci = f64(y) * step - 1.25 + shift
+            total += iterations(cr, ci, limit)
+        }
+    }
+    print(total)
+}

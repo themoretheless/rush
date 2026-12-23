@@ -1,0 +1,355 @@
+//! Curve25519 for keys (RFC 7748) and signatures (RFC 8032). Internal: `crypto` is the module to use. Scalars are secret: every step is
+//! done for every bit, and what is taken from a table is collected from all entries with masks
+
+const M51: u64 = 0x7_ffff_ffff_ffff
+
+/// A number modulo 2^255 - 19 in five parts of 51 bits, which may be a little larger between two steps
+struct Fe { v: [u64; 5] }
+const ZERO = Fe([0, 0, 0, 0, 0])
+const ONE = Fe([1, 0, 0, 0, 0])
+
+impl Fe {
+    fn from_bytes(b: [u8]) -> Fe noalloc {
+        let word = |i: int| u64.from_le_bytes(b[i..i + 8])
+        Fe([word(0) & M51, word(6) >> 3 & M51, word(12) >> 6 & M51, word(19) >> 1 & M51, word(24) >> 12 & M51])
+    }
+    fn to_bytes(self) -> [u8; 32] noalloc {
+        mut v = self.carried().carried().v
+        // 1 when the number is not below 2^255 - 19
+        mut q = (v[0] +% 19) >> 51
+        for i in 1..5 { q = (v[i] +% q) >> 51 }
+        v[0] = v[0] +% 19 *% q
+        for i in 0..4 { v[i + 1] = v[i + 1] +% (v[i] >> 51); v[i] &= M51 }
+        v[4] &= M51
+        mut out: [u8; 32] = [0; 32]
+        let words = [v[0] | v[1] << 51, v[1] >> 13 | v[2] << 38, v[2] >> 26 | v[3] << 25, v[3] >> 39 | v[4] << 12]
+        for i in 0..4 { out[8 * i..8 * i + 8] = words[i].to_le_bytes() }
+        out
+    }
+    @inline fn carried(self) -> Fe noalloc {
+        let [a, b, c, d, e] = self.v
+        Fe([(a & M51) +% (e >> 51) *% 19, (b & M51) +% (a >> 51), (c & M51) +% (b >> 51), (d & M51) +% (c >> 51), (e & M51) +% (d >> 51)])
+    }
+    @inline fn add(self, o: Fe) -> Fe noalloc {
+        let (a, b) = (self.v, o.v)
+        Fe([a[0] +% b[0], a[1] +% b[1], a[2] +% b[2], a[3] +% b[3], a[4] +% b[4]])
+    }
+    /// 16 times the modulus is added, so nothing falls below 0
+    @inline fn sub(self, o: Fe) -> Fe noalloc {
+        let (a, b) = (self.v, o.v)
+        const_sub(a, b).carried()
+    }
+    @inline fn mul(self, o: Fe) -> Fe noalloc {
+        let [a0, a1, a2, a3, a4] = self.v
+        let [b0, b1, b2, b3, b4] = o.v
+        let (c1, c2, c3, c4) = (b1 *% 19, b2 *% 19, b3 *% 19, b4 *% 19)
+        mut (r0, r1, r2, r3, r4) = (Wide(), Wide(), Wide(), Wide(), Wide())
+        r0.add(a0, b0); r0.add(a1, c4); r0.add(a2, c3); r0.add(a3, c2); r0.add(a4, c1)
+        r1.add(a0, b1); r1.add(a1, b0); r1.add(a2, c4); r1.add(a3, c3); r1.add(a4, c2)
+        r2.add(a0, b2); r2.add(a1, b1); r2.add(a2, b0); r2.add(a3, c4); r2.add(a4, c3)
+        r3.add(a0, b3); r3.add(a1, b2); r3.add(a2, b1); r3.add(a3, b0); r3.add(a4, c4)
+        r4.add(a0, b4); r4.add(a1, b3); r4.add(a2, b2); r4.add(a3, b1); r4.add(a4, b0)
+        folded(r0, r1, r2, r3, r4)
+    }
+    @inline fn square(self) -> Fe noalloc {
+        let [a0, a1, a2, a3, a4] = self.v
+        let (d0, d1, d2, d3) = (a0 *% 2, a1 *% 2, a2 *% 2, a3 *% 2)
+        let (e3, e4) = (a3 *% 19, a4 *% 19)
+        mut (r0, r1, r2, r3, r4) = (Wide(), Wide(), Wide(), Wide(), Wide())
+        r0.add(a0, a0); r0.add(d1, e4); r0.add(d2, e3)
+        r1.add(d0, a1); r1.add(d2, e4); r1.add(a3, e3)
+        r2.add(d0, a2); r2.add(a1, a1); r2.add(d3, e4)
+        r3.add(d0, a3); r3.add(d1, a2); r3.add(a4, e4)
+        r4.add(d0, a4); r4.add(d1, a3); r4.add(a2, a2)
+        folded(r0, r1, r2, r3, r4)
+    }
+    fn squared(self, times: int) -> Fe noalloc { mut x = self; for _ in 0..times { x = x.square() }; x }
+    /// To the powers 2^250 - 1 and 11
+    fn powers(self) -> (Fe, Fe) noalloc {
+        let x2 = self.square()
+        let x9 = x2.squared(2).mul(self)
+        let x11 = x9.mul(x2)
+        let p5 = x11.square().mul(x9)                            // 2^5 - 1
+        let p10 = p5.squared(5).mul(p5)
+        let p20 = p10.squared(10).mul(p10)
+        let p40 = p20.squared(20).mul(p20)
+        let p50 = p40.squared(10).mul(p10)
+        let p100 = p50.squared(50).mul(p50)
+        let p200 = p100.squared(100).mul(p100)
+        (p200.squared(50).mul(p50), x11)
+    }
+    /// 1 / x, and 0 for 0
+    fn inverse(self) -> Fe noalloc { let (p, x11) = self.powers(); p.squared(5).mul(x11) }
+    /// To the power (p - 5) / 8, for square roots
+    fn root_power(self) -> Fe noalloc { let (p, _) = self.powers(); p.squared(2).mul(self) }
+    fn negative(self) -> Fe noalloc { ZERO.sub(self) }
+    fn is_odd(self) -> int noalloc { int(self.to_bytes()[0] & 1) }
+    fn is_same(self, o: Fe) -> bool noalloc { crypto.constant_time_eq(self.to_bytes(), o.to_bytes()) }
+}
+
+@inline fn const_sub(a: [u64; 5], b: [u64; 5]) -> Fe noalloc {
+    const_fe(a[0] +% 16 *% (M51 - 18) -% b[0], a[1] +% 16 *% M51 -% b[1], a[2] +% 16 *% M51 -% b[2], a[3] +% 16 *% M51 -% b[3], a[4] +% 16 *% M51 -% b[4])
+}
+@inline fn const_fe(a: u64, b: u64, c: u64, d: u64, e: u64) -> Fe noalloc { Fe([a, b, c, d, e]) }
+
+/// Five sums of products become parts of 51 bits
+@inline fn folded(r0: Wide, r1: Wide, r2: Wide, r3: Wide, r4: Wide) -> Fe noalloc {
+    mut (a, b, c, d) = (r1, r2, r3, r4)
+    a.more(r0.above(51))
+    b.more(a.above(51))
+    c.more(b.above(51))
+    d.more(c.above(51))
+    let x = (r0.low & M51) +% d.above(51) *% 19
+    Fe([x & M51, (a.low & M51) +% (x >> 51), b.low & M51, c.low & M51, d.low & M51])
+}
+
+/// a and b change places when bit is 1
+@inline fn swap_when(bit: u64, mut a: Fe, mut b: Fe) noalloc {
+    let mask = 0 -% bit
+    for i in 0..5 {
+        let t = mask & (a.v[i] ^ b.v[i])
+        a.v[i] ^= t
+        b.v[i] ^= t
+    }
+}
+
+/// The key that belongs to a scalar and a point (RFC 7748, section 5)
+fn ladder(secret: [u8], point: [u8]) -> [u8; 32] noalloc {
+    mut k: [u8; 32] = [0; 32]
+    k[..] = secret
+    k[0] &= 248
+    k[31] = k[31] & 127 | 64
+    let x1 = Fe.from_bytes(point)
+    mut (x2, z2, x3, z3) = (ONE, ZERO, x1, ONE)
+    mut last: u64 = 0
+    for t in (0..255).rev() {
+        let bit = u64(k[t >> 3] >> (t & 7) & 1)
+        swap_when(last ^ bit, mut x2, mut x3)
+        swap_when(last ^ bit, mut z2, mut z3)
+        last = bit
+        let (a, b, c, d) = (x2.add(z2), x2.sub(z2), x3.add(z3), x3.sub(z3))
+        let (aa, bb, da, cb) = (a.square(), b.square(), d.mul(a), c.mul(b))
+        let e = aa.sub(bb)
+        x3 = da.add(cb).square()
+        z3 = x1.mul(da.sub(cb).square())
+        x2 = aa.mul(bb)
+        z2 = e.mul(aa.add(e.mul(Fe([121665, 0, 0, 0, 0]))))
+    }
+    swap_when(last, mut x2, mut x3)
+    swap_when(last, mut z2, mut z3)
+    crypto.rt_wipe(mem.ptr(k), 32)
+    x2.mul(z2.inverse()).to_bytes()
+}
+
+// ---- the same curve in the form of Edwards: -x^2 + y^2 = 1 + d x^2 y^2, points as (x, y, z, x y) with x / z and y / z
+
+struct Point { x: Fe, y: Fe, z: Fe, t: Fe }
+const NEUTRAL = Point(ZERO, ONE, ONE, ZERO)
+const D = Fe([121665, 0, 0, 0, 0]).negative().mul(Fe([121666, 0, 0, 0, 0]).inverse())
+const D2 = D.add(D).carried()
+const ROOT_OF_MINUS_1 = Fe([2, 0, 0, 0, 0]).root_power().square().mul(Fe([2, 0, 0, 0, 0]))
+const BASE = Point.with_y(Fe([4, 0, 0, 0, 0]).mul(Fe([5, 0, 0, 0, 0]).inverse()), 0).unwrap()
+// Entry i is the sum of 2^(64 k) times the base for the bits k of i
+const COMB: [Point; 16] = comb_table()
+
+fn comb_table() -> [Point; 16] {
+    mut t: [Point; 16] = [NEUTRAL; 16]
+    mut p = BASE
+    for k in 0..4 {
+        for i in 0..1 << k { t[(1 << k) + i] = t[i].add(p) }
+        for _ in 0..64 { p = p.double() }
+    }
+    t
+}
+
+impl Point {
+    /// The point with this y whose x is even or odd
+    fn with_y(y: Fe, odd: int) -> Point? noalloc {
+        let yy = y.square()
+        let u = yy.sub(ONE)
+        let v = D.mul(yy).add(ONE)
+        let v3 = v.square().mul(v)
+        mut x = u.mul(v3).mul(u.mul(v3.square().mul(v)).root_power())
+        let check = v.mul(x.square())
+        if !check.is_same(u) {
+            if !check.is_same(u.negative()) { return None }
+            x = x.mul(ROOT_OF_MINUS_1)
+        }
+        if x.is_odd() != odd {
+            if x.is_same(ZERO) { return None }
+            x = x.negative()
+        }
+        Some(Point(x, y, ONE, x.mul(y)))
+    }
+    fn from_bytes(b: [u8]) -> Point? noalloc {
+        let y = Fe.from_bytes(b)
+        // Only the smallest form of y is one
+        mut plain = y.to_bytes()
+        plain[31] |= b[31] & 128
+        if plain != b { return None }
+        Point.with_y(y, int(b[31] >> 7))
+    }
+    fn to_bytes(self) -> [u8; 32] noalloc {
+        let i = self.z.inverse()
+        mut out = self.y.mul(i).to_bytes()
+        out[31] |= u8.wrapping(self.x.mul(i).is_odd() << 7)
+        out
+    }
+    @inline fn add(self, o: Point) -> Point noalloc {
+        let a = self.y.sub(self.x).mul(o.y.sub(o.x))
+        let b = self.y.add(self.x).mul(o.y.add(o.x))
+        let c = self.t.mul(D2).mul(o.t)
+        let d = self.z.add(self.z).mul(o.z)
+        let (e, f, g, h) = (b.sub(a), d.sub(c), d.add(c), b.add(a))
+        Point(e.mul(f), g.mul(h), f.mul(g), e.mul(h))
+    }
+    @inline fn double(self) -> Point noalloc {
+        let (a, b, zz) = (self.x.square(), self.y.square(), self.z.square())
+        let h = a.add(b)
+        let e = h.sub(self.x.add(self.y).square())
+        let g = a.sub(b)
+        let f = zz.add(zz).add(g)
+        Point(e.mul(f), g.mul(h), f.mul(g), e.mul(h))
+    }
+    fn negative(self) -> Point noalloc { Point(self.x.negative(), self.y, self.z, self.t.negative()) }
+}
+
+/// Entry i of the table, after a look at all of them
+fn chosen(table: [Point; 16], i: int) -> Point noalloc {
+    mut r = Point(ZERO, ZERO, ZERO, ZERO)
+    for k in 0..16 {
+        // All bits when k is i, otherwise none
+        let mask = 0 -% (u64.from_bits((k ^ i) -% 1) >> 63)
+        let p = table[k]
+        for j in 0..5 {
+            r.x.v[j] |= mask & p.x.v[j]
+            r.y.v[j] |= mask & p.y.v[j]
+            r.z.v[j] |= mask & p.z.v[j]
+            r.t.v[j] |= mask & p.t.v[j]
+        }
+    }
+    r
+}
+
+/// The base point s times: four bits of s that are 64 apart are one step
+fn times_base(s: [u8; 32]) -> Point noalloc {
+    mut p = NEUTRAL
+    for i in (0..64).rev() {
+        let bit = |k: int| int(s[8 * k + i / 8] >> (i % 8) & 1)
+        p = p.double().add(chosen(COMB, bit(0) | bit(1) << 1 | bit(2) << 2 | bit(3) << 3))
+    }
+    p
+}
+
+/// A point s times, for a public s
+fn times(q: Point, s: [u8; 32]) -> Point noalloc {
+    mut table: [Point; 16] = [NEUTRAL; 16]
+    for i in 1..16 { table[i] = table[i - 1].add(q) }
+    mut p = NEUTRAL
+    for i in (0..64).rev() {
+        for _ in 0..4 { p = p.double() }
+        let n = s[i / 2] >> (i % 2 * 4) & 15
+        if n > 0 { p = p.add(table[n]) }
+    }
+    p
+}
+
+// ---- scalars: numbers modulo the order of the base point, 2^252 + 27742317777372353535851937790883648493
+
+const L: [int; 32] = [0xed, 0xd3, 0xf5, 0x5c, 0x1a, 0x63, 0x12, 0x58, 0xd6, 0x9c, 0xf7, 0xa2, 0xde, 0xf9, 0xde, 0x14, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0x10]
+
+/// The rest of a number with 64 digits of base 256, which may be larger or below 0
+fn reduced(mut x: [int; 64]) -> [u8; 32] noalloc {
+    for i in (32..64).rev() {
+        // 2^(8 i) is replaced by what is left of 16 times the order
+        mut carry = 0
+        for j in i - 32..i - 12 {
+            x[j] = x[j] +% carry -% 16 *% x[i] *% L[j - (i - 32)]
+            carry = (x[j] +% 128) >> 8
+            x[j] = x[j] -% carry *% 256
+        }
+        x[i - 12] = x[i - 12] +% carry
+        x[i] = 0
+    }
+    mut carry = 0
+    for j in 0..32 {
+        x[j] = x[j] +% carry -% (x[31] >> 4) *% L[j]
+        carry = x[j] >> 8
+        x[j] &= 255
+    }
+    for j in 0..32 { x[j] = x[j] -% carry *% L[j] }
+    mut out: [u8; 32] = [0; 32]
+    for i in 0..32 {
+        x[i + 1] = x[i + 1] +% (x[i] >> 8)
+        out[i] = u8.wrapping(x[i])
+    }
+    out
+}
+
+fn reduced_hash(h: [u8; 64]) -> [u8; 32] noalloc {
+    mut x: [int; 64] = [0; 64]
+    for i in 0..64 { x[i] = int(h[i]) }
+    let r = reduced(mut x)
+    crypto.rt_wipe(Ptr.of(mut x).cast<u8>(), 512)
+    r
+}
+
+/// The scalar and the prefix that come from a seed
+fn expanded(seed: [u8]) -> [u8; 64] noalloc {
+    mut h = crypto.sha512(seed)
+    h[0] &= 248
+    h[31] = h[31] & 127 | 64
+    h
+}
+
+fn public_of(seed: [u8]) -> [u8; 32] noalloc {
+    mut h = expanded(seed)
+    mut a: [u8; 32] = [0; 32]
+    a[..] = h[0..32]
+    let r = times_base(a).to_bytes()
+    crypto.rt_wipe(mem.ptr(h), 64)
+    crypto.rt_wipe(mem.ptr(a), 32)
+    r
+}
+
+fn hash_of_three(a: [u8], b: [u8], c: [u8]) -> [u8; 32] noalloc {
+    mut h = Sha512()
+    h.update(a)
+    h.update(b)
+    h.update(c)
+    reduced_hash(h.finish())
+}
+
+fn sign(seed: [u8], data: [u8]) -> [u8; 64] noalloc {
+    mut h = expanded(seed)
+    let public = public_of(seed)
+    mut r = hash_of_three(h[32..64], data, [])
+    let point = times_base(r).to_bytes()
+    let k = hash_of_three(point, public, data)
+    // r + k a
+    mut x: [int; 64] = [0; 64]
+    for i in 0..32 { x[i] = int(r[i]) }
+    for i in 0..32 { for j in 0..32 { x[i + j] = x[i + j] +% k[i] *% int(h[j]) } }
+    let s = reduced(mut x)
+    crypto.rt_wipe(mem.ptr(h), 64)
+    crypto.rt_wipe(mem.ptr(r), 32)
+    crypto.rt_wipe(Ptr.of(mut x).cast<u8>(), 512)
+    mut out: [u8; 64] = [0; 64]
+    out[0..32] = point
+    out[32..64] = s
+    out
+}
+
+/// Nothing here is secret
+fn verify(public: [u8], data: [u8], signature: [u8]) -> bool noalloc {
+    if public.len() != 32 || signature.len() != 64 { return false }
+    mut s: [u8; 32] = [0; 32]
+    s[..] = signature[32..64]
+    // Only the smallest form of s is one, otherwise there would be several signatures for the same data
+    mut i = 31
+    while i > 0 && s[i] == L[i] { i -= 1 }
+    if s[i] >= L[i] { return false }
+    let a = Point.from_bytes(public) ?? return false
+    let k = hash_of_three(signature[0..32], public, data)
+    times_base(s).add(times(a.negative(), k)).to_bytes() == signature[0..32]
+}

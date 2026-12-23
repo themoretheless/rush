@@ -1,0 +1,41 @@
+; both ways of a branch and several cases of a switch lead to the same block
+; out: 50
+; out: 0
+; out: 1
+; out: 1000
+; out: 3
+; out: 50
+; out: 50
+; out: 50
+; expect: 7
+func @f(i64) -> (i64) noinline {
+b0:
+  %0 = param.i64 0
+  %1 = icmp.gt.i64 %0, 3
+  br %1, b1, b1
+b1:
+  %2 = phi.i64 [b0 %0] [b0 %0]
+  switch %2, b2 [0 b3] [1 b3] [2 b4] [3 b3] [4 b2]
+b2:
+  %3 = phi.i64 [b1 50] [b1 50]
+  jmp b4
+b3:
+  %4 = phi.i64 [b1 %2] [b1 %2] [b1 %2]
+  jmp b4
+b4:
+  %5 = phi.i64 [b1 1000] [b2 %3] [b3 %4]
+  ret %5
+}
+func @main() -> (i64) {
+b0:
+  jmp b1
+b1:
+  %1 = phi.i64 [b0 -1] [b1 %3]
+  %2 = call.i64 @f(%1)
+  callx @rt_test_print(%2)
+  %3 = add.i64 %1, 1
+  %4 = icmp.lt.i64 %3, 7
+  br %4, b1, b2
+b2:
+  ret %3
+}

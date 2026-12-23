@@ -1,0 +1,13 @@
+// Four functions that call each other and give a tree or an error
+enum Node { Leaf(int), Name(str), Pair(Node, Node), Many(List<Node>), If(Node, Node, Node), Call(str, List<Node>) }
+fn a(s: [int], mut i: int, deep: int) -> Node ! Error { mut e = b(s, mut i, deep)?; while i < s.len() && s[i] == 1 { i += 1; e = Pair(e, b(s, mut i, deep)?) } e }
+fn b(s: [int], mut i: int, deep: int) -> Node ! Error { let e = c(s, mut i, deep)?; if i < s.len() && s[i] == 2 { i += 1; let t = d(s, mut i, deep)?; return Ok(If(e, t, a(s, mut i, deep)?)) } e }
+fn c(s: [int], mut i: int, deep: int) -> Node ! Error { mut all = List<Node>(); while i < s.len() && s[i] == 3 { i += 1; all.push(d(s, mut i, deep)?) } if all.is_empty() { d(s, mut i, deep)? } else { Many(all) } }
+fn d(s: [int], mut i: int, deep: int) -> Node ! Error {
+    if deep > 50 { return Err("too deep") }
+    if i >= s.len() { return Ok(Name("end")) }
+    i += 1
+    if s[i - 1] == 4 { a(s, mut i, deep + 1) } else { Ok(Leaf(s[i - 1])) }
+}
+fn size(n: Node) -> int { match n { Leaf(_) | Name(_) => 1, Pair(x, y) => size(x) + size(y), Many(l) | Call(_, l) => { mut t = 0; for x in l { t += size(x) } t }, If(x, y, z) => size(x) + size(y) + size(z) } }
+fn main() ! Error { mut i = 0; let t = a([5, 1, 3, 6, 3, 7, 2, 8, 4, 9, 1, 5], mut i, 0)?; print(f"{size(t)} {i}") }

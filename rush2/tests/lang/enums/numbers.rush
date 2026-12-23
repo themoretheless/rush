@@ -1,0 +1,15 @@
+//! spec: 2.3 enum Level: u8 { Low = 1, High = 5 }: int(level), Level.from_int(5) -> Level?
+//! expect:
+//! | 1
+//! | 5
+//! | Some(High)
+//! | None
+//! | true
+enum Level: u8 { Low = 1, High = 5 }
+fn main() {
+    print(int(Low))
+    print(int(Level.High))
+    print(Level.from_int(5))
+    print(Level.from_int(2))
+    print(Level.from_int(1) == Some(Low))
+}

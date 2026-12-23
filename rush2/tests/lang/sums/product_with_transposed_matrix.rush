@@ -1,0 +1,20 @@
+//! spec: 6.4 a product of matrices is a chain also when k stands last in both factors; the plain loop over the last index goes into lanes
+//! expect:
+//! | 0.0
+//! | 62.0
+//! | 62.0
+//! | 62.0
+fn main() {
+    let n = 64
+    let big = 1e16
+    let q[i in 0..1, k in 0..n] = if k == 0 { big } else { 1.0 }
+    let p[j in 0..1, k in 0..n] = 1.0
+    let c[i, j] = sum[k](q[i, k] * p[j, k])     // i only here, j only there: a product of matrices
+    print(c[0, 0] - big)
+    let d[i] = sum[k](q[i, k] * p[i, k])        // one dot for each row
+    print(d[0] - big)
+    print(sum[k](q[0, k] * p[0, k]) - big)
+    mut s = 0.0
+    for k in 0..n { s += q[0, k] * p[0, k] }
+    print(s - big)
+}

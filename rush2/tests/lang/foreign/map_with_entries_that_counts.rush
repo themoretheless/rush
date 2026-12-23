@@ -1,0 +1,11 @@
+//! spec: 1.4 m[k] += v is not rewritten when m has other entries: a key that is missing ends the task
+//! expect:
+//! | {"a": 2}
+//! trap: missing at 10
+fn main() {
+    mut m = {"a": 1}
+    m["a"] += 1
+    print(m)
+    let k = "bc"
+    m[k] += 1
+}

@@ -1,0 +1,66 @@
+> open
+  open 0
+> kernel cube 32 3
+  kernel 0
+> kernel fill 16 1
+  kernel 1
+> block a 16M
+> go fill 1100001 1 1 1 a:4:4400004 0
+  launch 0
+> wait 1
+  ended 0
+> log
+  | cuInit
+  | cuDevicePrimaryCtxRetain
+  | cuStreamCreate
+  | cuMemAlloc 10240
+  | cuMemHostAlloc 10240
+  | cuMemcpyHtoDAsync 10240 pageable
+  | cuModuleLoadDataEx
+  | cuModuleLoadDataEx
+  | cuMemAlloc 16777216
+  | cuLaunchKernelEx fill$gpu grid 256 1 1 block 16 1 1 of 1100001 1 1 0 0 0
+  | cuLaunchKernelEx fill$gpu grid 68495 1 1 block 16 1 1 of 1100001 1 1 4096 0 0
+  | cuMemcpyDtoHAsync 4400004 pageable
+> go cube 1 1100000 1 1 a:3:4400000 1 1100000 1100000
+  launch 0
+> wait 1
+  ended 0
+> sum a 0 1100001
+  1100000
+> log
+  | cuMemcpyHtoDAsync 4400000 pageable
+  | cuStreamSynchronize -> 0
+  | cuLaunchKernelEx cube$gpu grid 1 256 1 block 1 16 1 of 1 1100000 1 0 0 0
+  | cuMemcpyDtoHAsync 40 pinned
+  | cuLaunchKernelEx cube$gpu grid 1 65535 1 block 1 16 1 of 1 1100000 1 0 4096 0
+  | cuLaunchKernelEx cube$gpu grid 1 2959 1 block 1 16 1 of 1 1100000 1 0 1052656 0
+  | cuMemcpyDtoHAsync 80 pinned
+  | cuMemcpyDtoHAsync 4400000 pageable
+> go cube 1 1100000 1 1 a:3:4400000 1 1100000 1048999
+  launch 0
+> wait 1
+  ended 1
+  site 0 round 0 1048999 0 1048999 1048999 
+> log
+  | cuMemHostRegister 16777216 3
+  | cuMemcpyHtoDAsync 4400000 pinned
+  | cuLaunchKernelEx cube$gpu grid 1 65535 1 block 1 16 1 of 1 1100000 1 0 0 0
+  | cuLaunchKernelEx cube$gpu grid 1 3215 1 block 1 16 1 of 1 1100000 1 0 1048560 0
+  | cuMemcpyDtoHAsync 80 pinned
+  | cuStreamSynchronize -> 0
+  | cuMemcpyHtoDAsync 80 pageable
+  | cuMemcpyDtoHAsync 4400000 pinned
+  | cuStreamSynchronize -> 0
+> go cube 3 5 200 1 a:3:12000 3 5 3000
+  launch 0
+> wait 1
+  ended 0
+> log
+  | cuMemcpyHtoDAsync 12000 pinned
+  | cuLaunchKernelEx cube$gpu grid 1 3 100 block 3 2 2 of 3 5 200 0 0 0
+  | cuMemcpyDtoHAsync 40 pinned
+  | cuMemcpyDtoHAsync 12000 pinned
+> close
+> count
+  launches 8, bytes in 8822320 out 13212244, objects 0 0 0 0 0 0

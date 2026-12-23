@@ -1,0 +1,12 @@
+//! spec: 2.1 int to a narrower integer happens by itself with a check (kind 6): also for elements
+//! expect:
+//! | [127, -128]
+//! trap: conversion at 11
+fn main() {
+    let n = int.parse("127") ?? 0
+    mut xs: List<i8> = [0]
+    xs[0] = n
+    xs.push(-n - 1)
+    print(xs)
+    xs[0] = n + 1
+}

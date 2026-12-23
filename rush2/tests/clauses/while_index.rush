@@ -1,0 +1,13 @@
+// Behind the loop the invariant would be a fact and xs[i] would lose its test
+fn last(xs: [int]) -> int {
+    mut i = 0
+    while i < xs.len()
+        invariant i < xs.len()  //! fails
+    { i += 1 }
+    xs[i]
+}
+fn main() -> int {
+    out(1)  //> 1
+    out(last([4, 7, 1]))
+    0
+}

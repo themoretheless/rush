@@ -1,0 +1,12 @@
+//! spec: 4.1 attempt catches a trap that a child passes on
+//! expect:
+//! | true
+fn pick(xs: List<int>, k: int) -> int { xs[k] }
+fn main() {
+    let k = int.parse("5") ?? 0
+    let r = attempt {
+        let t = spawn pick([1, 2, 3], k)
+        t.join()
+    }
+    print(r.is_err())
+}

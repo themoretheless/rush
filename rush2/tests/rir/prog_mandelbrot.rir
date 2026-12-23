@@ -1,0 +1,62 @@
+; points of the mandelbrot set on a small grid: a loop with two exits and floating point phis
+; out: 70
+; out: 194
+; out: 808
+; out: 1833
+; out: 3181
+; out: 4170
+; out: 4491
+; out: 4606
+; expect: 4606
+func @main() -> (i64) {
+b0:
+  %100 = const.f64 0x4010000000000000
+  %101 = const.f64 0xc000000000000000
+  %102 = const.f64 0x3fb47ae147ae147b
+  %103 = const.f64 0xbff4000000000000
+  %104 = const.f64 0
+  jmp b1
+b1:
+  %1 = phi.i64 [b0 0] [b6 %40]
+  %2 = phi.i64 [b0 0] [b6 %31]
+  %3 = sitof.f64.i64 %1
+  %4 = fma.f64 %3, %102, %103
+  jmp b2
+b2:
+  %5 = phi.i64 [b1 0] [b5 %32]
+  %6 = phi.i64 [b1 %2] [b5 %31]
+  %7 = sitof.f64.i64 %5
+  %8 = fma.f64 %7, %102, %101
+  jmp b3
+b3:
+  %9 = phi.f64 [b2 %104] [b4 %19]
+  %10 = phi.f64 [b2 %104] [b4 %21]
+  %11 = phi.i64 [b2 0] [b4 %22]
+  %12 = fmul.f64 %9, %9
+  %13 = fmul.f64 %10, %10
+  %14 = fadd.f64 %12, %13
+  %15 = fcmp.le.f64 %14, %100
+  br %15, b4, b5
+b4:
+  %16 = fmul.f64 %9, %10
+  %17 = fadd.f64 %16, %16
+  %18 = fsub.f64 %12, %13
+  %19 = fadd.f64 %18, %8
+  %21 = fadd.f64 %17, %4
+  %22 = add.i64 %11, 1
+  %23 = icmp.lt.i64 %22, 60
+  br %23, b3, b5
+b5:
+  %30 = phi.i64 [b3 %11] [b4 60]
+  %31 = add.i64 %6, %30
+  %32 = add.i64 %5, 1
+  %33 = icmp.lt.i64 %32, 32
+  br %33, b2, b6
+b6:
+  callx @rt_test_print(%31)
+  %40 = add.i64 %1, 4
+  %41 = icmp.lt.i64 %40, 32
+  br %41, b1, b7
+b7:
+  ret %31
+}

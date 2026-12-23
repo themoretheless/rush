@@ -1,0 +1,17 @@
+//! spec: 1.4 a text in double quotes that goes on over several lines, as Rust allows, becomes one with \n
+//! expect:
+//! | [
+//! |   {"a": 1}
+//! | ]
+//! | one two
+//! fixed: 9: fn main() {
+fn show(s: str) { print(s) }
+fn main() {
+    let text = "[
+  {\"a\": 1}
+]";
+    show(text)
+    show("one \
+          two")
+    assert forall i in 0..3, forall j in 0..i: j < i
+}

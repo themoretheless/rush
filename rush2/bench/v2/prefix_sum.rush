@@ -1,0 +1,39 @@
+// Running sum of i64 into a second array: a chain of additions with one store each.
+// args: seed n reps
+
+/// Upper 31 bits of a 64-bit linear congruential generator, the same in every implementation.
+struct Rng(u64)
+
+impl Rng {
+    fn next(mut self) -> int {
+        self.0 = self.0 *% 6364136223846793005 +% 1442695040888963407
+        int(self.0 >> 33)
+    }
+}
+
+fn prefix_sum(a: [int], mut out: [int])
+    requires a.len() == out.len()
+{
+    mut s = 0
+    for i in 0..a.len() {
+        s += a[i]
+        out[i] = s
+    }
+}
+
+fn main() ! Error {
+    let args = env.args()
+    let seed = u64.parse(args[0])?
+    let n = int.parse(args[1])?
+    let reps = int.parse(args[2])?
+    mut rng = Rng(seed)
+    mut a = (0..n).map(|_| rng.next()).collect()
+    mut out = [0; n]
+    mut h = 0
+    for r in 0..reps {
+        prefix_sum(a, mut out)
+        h = h *% 31 +% (out[^1] ^ out[r % n])
+        a[r % n] = h & 0xfffff
+    }
+    print(h)
+}

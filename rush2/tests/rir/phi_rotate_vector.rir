@@ -1,0 +1,45 @@
+; cycles of vectors
+; out: 2
+; out: 2
+; out: 2
+; out: 3
+; out: 1
+; out: 1
+; out: 1
+; out: 1
+; out: 2
+; out: 3
+; expect: 0
+func @show(v) -> () {
+b0:
+  %0 = param.v 0
+  %1 = vext.i64.2d %0, 0
+  %2 = vext.i64.2d %0, 1
+  callx @rt_test_print(%1)
+  callx @rt_test_print(%2)
+  ret
+}
+func @main() -> (i64) {
+b0:
+  %20 = vsplat.v.2d 1
+  %21 = vsplat.v.2d 2
+  %22 = vins.v.2d %21, 3, 1
+  jmp b1
+b1:
+  %1 = phi.v [b0 %20] [b1 %2]
+  %2 = phi.v [b0 %21] [b1 %3]
+  %3 = phi.v [b0 %22] [b1 %1]
+  %4 = phi.v [b0 %20] [b1 %5]
+  %5 = phi.v [b0 %22] [b1 %4]
+  %6 = phi.i64 [b0 0] [b1 %7]
+  %7 = add.i64 %6, 1
+  %8 = icmp.lt.i64 %7, 5
+  br %8, b1, b2
+b2:
+  call @show(%1)
+  call @show(%2)
+  call @show(%3)
+  call @show(%4)
+  call @show(%5)
+  ret 0
+}

@@ -1,0 +1,10 @@
+//! spec: 2.4 a [Circle] is not a [dyn Shape]
+//! error: E03 at 9:17
+trait Area { fn area(self) -> int }
+struct Sq { a: int }
+impl Area for Sq { fn area(self) -> int { self.a * self.a } }
+fn total(xs: [dyn Area]) -> int { xs.map(|s| s.area()).sum() }
+fn main() {
+    let squares: List<Sq> = [Sq(1), Sq(2)]
+    print(total(squares))
+}

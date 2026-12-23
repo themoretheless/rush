@@ -1,0 +1,41 @@
+// Mutex, Atomic and static: contents that grow under the lock, results that leave it, numbers of every size
+struct Acc { name: String, xs: List<int>, n: int }
+static COUNT = Atomic(5)
+static NAMES = Mutex(List<String>())
+static WORDS: Mutex<List<str>> = Mutex(["a", "b"])
+fn bump() { COUNT.fetch_add(1) }
+fn grow(mut xs: List<int>) { for i in 0..20 { xs.push(i) } }
+fn main() {
+    let m = Mutex(1)
+    m.lock(|mut v| v += 41)
+    print(m.lock(|v| v))
+    bump(); bump()
+    print(COUNT.load())
+    let a = Mutex(Acc(String(), [1], 0))
+    for i in 0..30 { a.lock(|mut v| { v.xs.push(i); v.name = f"n{i}"; v.n += v.xs.len() }) }
+    a.lock(|mut v| grow(mut v.xs))
+    let xs = a.lock(|v| v.xs)
+    print(f"{xs.len()} {xs[50]} {a.lock(|v| v.n)}")
+    let s = a.lock(|v| v.name)
+    a.lock(|mut v| v.name = "other")
+    print(s)
+    NAMES.lock(|mut v| v.push(f"x{COUNT.load()}"))
+    NAMES.lock(|mut v| v.push("y"))
+    print(NAMES.lock(|v| v.len()))
+    print(NAMES.lock(|v| f"{v}"))
+    print(WORDS.lock(|v| v.len()))
+    a.reset(Acc(String(), [7, 8], 2))
+    print(a.lock(|v| v.xs.len()))
+    let n = Atomic(u8(250))
+    print(n.fetch_add(10)); print(n.load())
+    print(n.fetch_sub(5)); print(n.load())
+    let f = Atomic(1.5)
+    f.fetch_add(2.0); f.fetch_max(3.0); f.fetch_min(9.0)
+    print(f.load() == 3.5)
+    let b = Atomic(false)
+    print(b.swap(true)); print(b.load())
+    print(b.compare_exchange(true, false)); print(b.compare_exchange(true, false))
+    let k = Atomic(-7)
+    k.fetch_max(-3); k.fetch_min(-5)
+    print(k.load())
+}

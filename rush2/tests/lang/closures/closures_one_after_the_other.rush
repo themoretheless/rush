@@ -1,0 +1,13 @@
+//! spec: 2.4 after the last use of a closure the variable that it changed is free again
+//! expect:
+//! | 30
+fn main() {
+    mut n = 0
+    let one = || n += 1
+    one()
+    one()
+    n *= 10
+    let ten = || n += 10
+    ten()
+    print(n)
+}

@@ -1,0 +1,9 @@
+//! spec: 2.4 what the body needs is checked where a type is put in: functions cannot be compared
+//! error: E03 at 8:11
+struct Job { run: dyn fn() -> int }
+fn same<T>(a: T, b: T) -> bool { a == b }
+fn main() {
+    let j = Job(run: || 1)
+    print(same(1, 1))
+    print(same(j, j))
+}

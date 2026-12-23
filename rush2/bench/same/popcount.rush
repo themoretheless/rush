@@ -1,0 +1,23 @@
+// Set bits in an array of 64-bit words.
+// The sum wraps around, as it does in Rust and in the old Rush.
+// args: seed n reps
+
+fn ones(a: [u64]) -> int { mut s = 0; for x in a { s = s +% x.count_ones() }; s }
+
+fn main() ! Error {
+    let args = env.args()
+    let seed = u64.parse(args[0])?
+    let n = int.parse(args[1])?
+    let reps = int.parse(args[2])?
+    mut x = seed
+    mut a = (0..n).map(|_| {
+        x = x *% 6364136223846793005 +% 1442695040888963407
+        x
+    }).collect()
+    mut h: u64 = 0
+    for r in 0..reps {
+        h = h *% 31 +% u64(ones(a))
+        a[r % n] ^= h
+    }
+    print(int.wrapping(h))
+}

@@ -1,0 +1,14 @@
+; A switch looks at a part that nobody has written
+; needs: strict
+; misuse: this depends on bytes that were never written
+func @main() -> (i64) {
+b0:
+  %1 = slot.i64 16 align 8
+  store.i64 0, %1[0]
+  %2 = load.i64 %1[8] any
+  switch %2, b1 [0 b2] [1 b1]
+b1:
+  ret 1
+b2:
+  ret 2
+}

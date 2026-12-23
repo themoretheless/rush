@@ -1,0 +1,17 @@
+//! spec: 2.3 enums are compared by the order of their variants first
+//! expect:
+//! | true
+//! | true
+//! | true
+//! | true
+//! | true
+//! | [Seven, King(rank: 1), King(rank: 2), Ace]
+enum Card { Seven, King(rank: int), Ace }
+fn main() {
+    print(Seven < Ace)
+    print(King(9) < Ace)
+    print(Seven < King(-100))
+    print(King(1) < King(2))
+    print(King(3) == King(3))
+    print([Ace, King(2), Seven, King(1)].sorted())
+}

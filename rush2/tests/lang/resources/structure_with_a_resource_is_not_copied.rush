@@ -1,0 +1,9 @@
+//! spec: 3.4 rule M: a structure that holds a resource moves; a use after that is E0402
+//! error: E0402 at 8:5?
+struct Log { file: File, lines: int = 0 }
+fn main() ! Error {
+    let a = Log(fs.create(path.join(fs.temp_dir()?, "a.txt"))?)
+    let b = a
+    b.file.close()?
+    a.file.close()?
+}

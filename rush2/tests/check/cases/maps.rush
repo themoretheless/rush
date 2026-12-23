@@ -1,0 +1,25 @@
+//! -t
+struct P { x: int, name: str }
+fn f(m: Map<str, int>) { print(m.len()) }
+fn g(j: json.Json) { print(j.len()) }
+fn plain() {
+    let m = {"x": 1, "y": 2}
+    print(m["x"])
+    mut e = {}
+    e[3] = "a"
+    f({})
+    f({"a": 1})
+    let s: SortedMap<int, f64> = {1: 2, 3: 4.5}
+    let l = {"a": [1], "b": [2, 3]}
+    print(f"{e} {s} {l}")
+}
+fn values() {
+    let mixed = {"a": 1, "b": "x"}
+    g({"n": 1, "l": [1, "two", None], "p": P(1, "q"), "o": {}})
+    g(None)
+    let j: json.Json = [1, 2]
+    let o: json.Json? = None
+    print(f"{mixed} {j} {o}")
+}
+fn none() -> Map<str, int> { {} }
+fn nothing() { {} }

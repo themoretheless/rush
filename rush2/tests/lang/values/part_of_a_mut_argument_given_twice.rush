@@ -1,0 +1,12 @@
+//! spec: 3.4 rule X: a variable and a part of it as two mut arguments overlap
+//! error: E0401 at 10:19
+struct Both { a: List<int>, n: int }
+fn change(mut x: Both, mut y: List<int>) {
+    x.n += 1
+    y.push(1)
+}
+fn main() {
+    mut b = Both(a: [], n: 0)
+    change(mut b, mut b.a)
+    print(b)
+}

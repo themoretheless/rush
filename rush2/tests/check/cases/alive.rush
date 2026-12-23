@@ -1,0 +1,22 @@
+//!
+fn main() {
+    mut n = 0
+    mut l = [1]
+    let add = |x: int| n += x
+    let put = |x| l.push(x)
+    for i in 0..3 {
+        put(i)
+        if i == 2 { l[0] = 5 }
+        add(1)
+    }
+    n = 4
+    print(n)
+    l.push(3)
+    for i in 0..3 { mut k = 0; let up = || k += i; up(); k = 3; print(k) }
+    mut m = 0
+    let inc = || m += 1
+    if l.len() > 3 { inc(); m = 7; return }
+    if l.len() > 2 { m = 7 } else { inc() }
+    [1].for_each(|x| m += x)
+    inc()
+}

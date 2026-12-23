@@ -1,0 +1,18 @@
+// `break` leaves from the middle of a round: there the invariant is owed by nobody
+fn f(xs: [int]) -> int {
+    mut i = 0
+    mut k = 0
+    while i < xs.len()
+        invariant i == k
+    {
+        i += 1
+        if xs[i - 1] == 7 { break }
+        k += 1
+    }
+    i * 10 + k
+}
+fn main() -> int {
+    out(f([4, 7, 1]))  //> 21
+    out(f([4, 1]))  //> 22
+    0
+}

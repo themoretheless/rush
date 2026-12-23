@@ -1,0 +1,461 @@
+; i * k + e against the length that i counts the parts of: always inside, or not
+; out: -1
+; out: 0
+; out: 0
+; out: 0
+; out: 3
+; out: 3
+; out: 3
+; out: 99
+; out: 99
+; out: 3078
+; out: 95430
+; out: 95430
+; out: 2523146450735987733
+; out: -1
+; out: 0
+; out: 0
+; out: 0
+; out: 0
+; out: 4
+; out: 4
+; out: 4
+; out: 4
+; out: 132
+; out: 4104
+; out: 4104
+; out: 112926563984020
+; out: -1
+; out: 0
+; out: 0
+; out: 0
+; out: 1
+; out: 1
+; out: 1
+; out: 35
+; out: 35
+; out: 1092
+; out: 33862
+; out: 33862
+; out: 895310030906318227
+; out: -1
+; out: 0
+; out: 0
+; out: 0
+; out: 0
+; out: 3
+; out: 3
+; out: 3
+; out: 3
+; out: 99
+; out: 3078
+; out: 3078
+; out: 84694922988015
+; out: -1
+; out: 0
+; out: 0
+; out: 0
+; out: 3
+; out: 3
+; out: 99
+; out: 95430
+; out: 2523146450735987733
+; out: -1
+; out: 0
+; out: 0
+; out: 0
+; out: 4
+; out: 4
+; expect: 0
+data @bytes align 1 x"0102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f202122232425262728"
+func @three(i64, i64) -> (i64) noinline {
+b0:
+  %0 = param.i64 0
+  %1 = param.i64 1
+  %30 = icmp.lt.i64 %1, 0
+  br %30, b5, b1
+b1:
+  %2 = sdiv.i64 %1, 3
+  jmp b2
+b2:
+  %4 = phi.i64 [b1 0] [b3 %5]
+  %6 = phi.i64 [b1 0] [b3 %7]
+  %13 = icmp.lt.i64 %4, %2
+  br %13, b6, b4
+b6:
+  %8 = mul.i64 %4, 3
+  %9 = add.i64 %8, 3
+  %10 = icmp.ule.i64 %9, %1
+  chk %10, site 3
+  jmp b3
+b3:
+  %11 = load.u8 %0[%8*1+2]
+  %12 = mul.i64 %6, 31
+  %7 = add.i64 %12, %11
+  %5 = add.i64 %4, 1
+  jmp b2
+b4:
+  ret %6
+b5:
+  ret -1
+}
+func @four(i64, i64) -> (i64) noinline {
+b0:
+  %0 = param.i64 0
+  %1 = param.i64 1
+  %30 = icmp.lt.i64 %1, 0
+  br %30, b5, b1
+b1:
+  %2 = sdiv.i64 %1, 4
+  jmp b2
+b2:
+  %4 = phi.i64 [b1 0] [b3 %5]
+  %6 = phi.i64 [b1 0] [b3 %7]
+  %13 = icmp.lt.i64 %4, %2
+  br %13, b6, b4
+b6:
+  %8 = mul.i64 %4, 4
+  %9 = add.i64 %8, 4
+  %10 = icmp.ule.i64 %9, %1
+  chk %10, site 3
+  jmp b3
+b3:
+  %11 = load.u8 %0[%8*1+3]
+  %12 = mul.i64 %6, 31
+  %7 = add.i64 %12, %11
+  %5 = add.i64 %4, 1
+  jmp b2
+b4:
+  ret %6
+b5:
+  ret -1
+}
+func @less(i64, i64) -> (i64) noinline {
+b0:
+  %0 = param.i64 0
+  %1 = param.i64 1
+  %30 = icmp.lt.i64 %1, 0
+  br %30, b5, b1
+b1:
+  %2 = sdiv.i64 %1, 3
+  jmp b2
+b2:
+  %4 = phi.i64 [b1 0] [b3 %5]
+  %6 = phi.i64 [b1 0] [b3 %7]
+  %13 = icmp.lt.i64 %4, %2
+  br %13, b6, b4
+b6:
+  %8 = mul.i64 %4, 3
+  %9 = add.i64 %8, 1
+  %10 = icmp.ule.i64 %9, %1
+  chk %10, site 3
+  jmp b3
+b3:
+  %11 = load.u8 %0[%8*1+0]
+  %12 = mul.i64 %6, 31
+  %7 = add.i64 %12, %11
+  %5 = add.i64 %4, 1
+  jmp b2
+b4:
+  ret %6
+b5:
+  ret -1
+}
+func @wide(i64, i64) -> (i64) noinline {
+b0:
+  %0 = param.i64 0
+  %1 = param.i64 1
+  %30 = icmp.lt.i64 %1, 0
+  br %30, b5, b1
+b1:
+  %2 = sdiv.i64 %1, 4
+  jmp b2
+b2:
+  %4 = phi.i64 [b1 0] [b3 %5]
+  %6 = phi.i64 [b1 0] [b3 %7]
+  %13 = icmp.lt.i64 %4, %2
+  br %13, b6, b4
+b6:
+  %8 = mul.i64 %4, 3
+  %9 = add.i64 %8, 3
+  %10 = icmp.ule.i64 %9, %1
+  chk %10, site 3
+  jmp b3
+b3:
+  %11 = load.u8 %0[%8*1+2]
+  %12 = mul.i64 %6, 31
+  %7 = add.i64 %12, %11
+  %5 = add.i64 %4, 1
+  jmp b2
+b4:
+  ret %6
+b5:
+  ret -1
+}
+func @more(i64, i64) -> (i64) noinline {
+b0:
+  %0 = param.i64 0
+  %1 = param.i64 1
+  %30 = icmp.lt.i64 %1, 0
+  br %30, b5, b1
+b1:
+  %2 = sdiv.i64 %1, 3
+  jmp b2
+b2:
+  %4 = phi.i64 [b1 0] [b3 %5]
+  %6 = phi.i64 [b1 0] [b3 %7]
+  %13 = icmp.lt.i64 %4, %2
+  br %13, b6, b4
+b6:
+  %8 = mul.i64 %4, 3
+  %9 = add.i64 %8, 4
+  %10 = icmp.ule.i64 %9, %1
+  chk %10, site 3
+  jmp b3
+b3:
+  %11 = load.u8 %0[%8*1+2]
+  %12 = mul.i64 %6, 31
+  %7 = add.i64 %12, %11
+  %5 = add.i64 %4, 1
+  jmp b2
+b4:
+  ret %6
+b5:
+  ret -1
+}
+func @close(i64, i64) -> (i64) noinline {
+b0:
+  %0 = param.i64 0
+  %1 = param.i64 1
+  %30 = icmp.lt.i64 %1, 0
+  br %30, b5, b1
+b1:
+  %2 = sdiv.i64 %1, 3
+  jmp b2
+b2:
+  %4 = phi.i64 [b1 0] [b3 %5]
+  %6 = phi.i64 [b1 0] [b3 %7]
+  %13 = icmp.lt.i64 %4, %2
+  br %13, b6, b4
+b6:
+  %8 = mul.i64 %4, 4
+  %9 = add.i64 %8, 4
+  %10 = icmp.ule.i64 %9, %1
+  chk %10, site 3
+  jmp b3
+b3:
+  %11 = load.u8 %0[%8*1+3]
+  %12 = mul.i64 %6, 31
+  %7 = add.i64 %12, %11
+  %5 = add.i64 %4, 1
+  jmp b2
+b4:
+  ret %6
+b5:
+  ret -1
+}
+func @main() -> (i64) {
+b0:
+  %1 = addr.i64 @bytes
+  %2 = call.i64 @three(%1, -3)
+  callx @rt_test_print(%2)
+  %3 = addr.i64 @bytes
+  %4 = call.i64 @three(%3, 0)
+  callx @rt_test_print(%4)
+  %5 = addr.i64 @bytes
+  %6 = call.i64 @three(%5, 1)
+  callx @rt_test_print(%6)
+  %7 = addr.i64 @bytes
+  %8 = call.i64 @three(%7, 2)
+  callx @rt_test_print(%8)
+  %9 = addr.i64 @bytes
+  %10 = call.i64 @three(%9, 3)
+  callx @rt_test_print(%10)
+  %11 = addr.i64 @bytes
+  %12 = call.i64 @three(%11, 4)
+  callx @rt_test_print(%12)
+  %13 = addr.i64 @bytes
+  %14 = call.i64 @three(%13, 5)
+  callx @rt_test_print(%14)
+  %15 = addr.i64 @bytes
+  %16 = call.i64 @three(%15, 6)
+  callx @rt_test_print(%16)
+  %17 = addr.i64 @bytes
+  %18 = call.i64 @three(%17, 7)
+  callx @rt_test_print(%18)
+  %19 = addr.i64 @bytes
+  %20 = call.i64 @three(%19, 9)
+  callx @rt_test_print(%20)
+  %21 = addr.i64 @bytes
+  %22 = call.i64 @three(%21, 12)
+  callx @rt_test_print(%22)
+  %23 = addr.i64 @bytes
+  %24 = call.i64 @three(%23, 13)
+  callx @rt_test_print(%24)
+  %25 = addr.i64 @bytes
+  %26 = call.i64 @three(%25, 40)
+  callx @rt_test_print(%26)
+  %27 = addr.i64 @bytes
+  %28 = call.i64 @four(%27, -3)
+  callx @rt_test_print(%28)
+  %29 = addr.i64 @bytes
+  %30 = call.i64 @four(%29, 0)
+  callx @rt_test_print(%30)
+  %31 = addr.i64 @bytes
+  %32 = call.i64 @four(%31, 1)
+  callx @rt_test_print(%32)
+  %33 = addr.i64 @bytes
+  %34 = call.i64 @four(%33, 2)
+  callx @rt_test_print(%34)
+  %35 = addr.i64 @bytes
+  %36 = call.i64 @four(%35, 3)
+  callx @rt_test_print(%36)
+  %37 = addr.i64 @bytes
+  %38 = call.i64 @four(%37, 4)
+  callx @rt_test_print(%38)
+  %39 = addr.i64 @bytes
+  %40 = call.i64 @four(%39, 5)
+  callx @rt_test_print(%40)
+  %41 = addr.i64 @bytes
+  %42 = call.i64 @four(%41, 6)
+  callx @rt_test_print(%42)
+  %43 = addr.i64 @bytes
+  %44 = call.i64 @four(%43, 7)
+  callx @rt_test_print(%44)
+  %45 = addr.i64 @bytes
+  %46 = call.i64 @four(%45, 9)
+  callx @rt_test_print(%46)
+  %47 = addr.i64 @bytes
+  %48 = call.i64 @four(%47, 12)
+  callx @rt_test_print(%48)
+  %49 = addr.i64 @bytes
+  %50 = call.i64 @four(%49, 13)
+  callx @rt_test_print(%50)
+  %51 = addr.i64 @bytes
+  %52 = call.i64 @four(%51, 40)
+  callx @rt_test_print(%52)
+  %53 = addr.i64 @bytes
+  %54 = call.i64 @less(%53, -3)
+  callx @rt_test_print(%54)
+  %55 = addr.i64 @bytes
+  %56 = call.i64 @less(%55, 0)
+  callx @rt_test_print(%56)
+  %57 = addr.i64 @bytes
+  %58 = call.i64 @less(%57, 1)
+  callx @rt_test_print(%58)
+  %59 = addr.i64 @bytes
+  %60 = call.i64 @less(%59, 2)
+  callx @rt_test_print(%60)
+  %61 = addr.i64 @bytes
+  %62 = call.i64 @less(%61, 3)
+  callx @rt_test_print(%62)
+  %63 = addr.i64 @bytes
+  %64 = call.i64 @less(%63, 4)
+  callx @rt_test_print(%64)
+  %65 = addr.i64 @bytes
+  %66 = call.i64 @less(%65, 5)
+  callx @rt_test_print(%66)
+  %67 = addr.i64 @bytes
+  %68 = call.i64 @less(%67, 6)
+  callx @rt_test_print(%68)
+  %69 = addr.i64 @bytes
+  %70 = call.i64 @less(%69, 7)
+  callx @rt_test_print(%70)
+  %71 = addr.i64 @bytes
+  %72 = call.i64 @less(%71, 9)
+  callx @rt_test_print(%72)
+  %73 = addr.i64 @bytes
+  %74 = call.i64 @less(%73, 12)
+  callx @rt_test_print(%74)
+  %75 = addr.i64 @bytes
+  %76 = call.i64 @less(%75, 13)
+  callx @rt_test_print(%76)
+  %77 = addr.i64 @bytes
+  %78 = call.i64 @less(%77, 40)
+  callx @rt_test_print(%78)
+  %79 = addr.i64 @bytes
+  %80 = call.i64 @wide(%79, -3)
+  callx @rt_test_print(%80)
+  %81 = addr.i64 @bytes
+  %82 = call.i64 @wide(%81, 0)
+  callx @rt_test_print(%82)
+  %83 = addr.i64 @bytes
+  %84 = call.i64 @wide(%83, 1)
+  callx @rt_test_print(%84)
+  %85 = addr.i64 @bytes
+  %86 = call.i64 @wide(%85, 2)
+  callx @rt_test_print(%86)
+  %87 = addr.i64 @bytes
+  %88 = call.i64 @wide(%87, 3)
+  callx @rt_test_print(%88)
+  %89 = addr.i64 @bytes
+  %90 = call.i64 @wide(%89, 4)
+  callx @rt_test_print(%90)
+  %91 = addr.i64 @bytes
+  %92 = call.i64 @wide(%91, 5)
+  callx @rt_test_print(%92)
+  %93 = addr.i64 @bytes
+  %94 = call.i64 @wide(%93, 6)
+  callx @rt_test_print(%94)
+  %95 = addr.i64 @bytes
+  %96 = call.i64 @wide(%95, 7)
+  callx @rt_test_print(%96)
+  %97 = addr.i64 @bytes
+  %98 = call.i64 @wide(%97, 9)
+  callx @rt_test_print(%98)
+  %99 = addr.i64 @bytes
+  %100 = call.i64 @wide(%99, 12)
+  callx @rt_test_print(%100)
+  %101 = addr.i64 @bytes
+  %102 = call.i64 @wide(%101, 13)
+  callx @rt_test_print(%102)
+  %103 = addr.i64 @bytes
+  %104 = call.i64 @wide(%103, 40)
+  callx @rt_test_print(%104)
+  %105 = addr.i64 @bytes
+  %106 = call.i64 @more(%105, -3)
+  callx @rt_test_print(%106)
+  %107 = addr.i64 @bytes
+  %108 = call.i64 @more(%107, 0)
+  callx @rt_test_print(%108)
+  %109 = addr.i64 @bytes
+  %110 = call.i64 @more(%109, 1)
+  callx @rt_test_print(%110)
+  %111 = addr.i64 @bytes
+  %112 = call.i64 @more(%111, 2)
+  callx @rt_test_print(%112)
+  %113 = addr.i64 @bytes
+  %114 = call.i64 @more(%113, 4)
+  callx @rt_test_print(%114)
+  %115 = addr.i64 @bytes
+  %116 = call.i64 @more(%115, 5)
+  callx @rt_test_print(%116)
+  %117 = addr.i64 @bytes
+  %118 = call.i64 @more(%117, 7)
+  callx @rt_test_print(%118)
+  %119 = addr.i64 @bytes
+  %120 = call.i64 @more(%119, 13)
+  callx @rt_test_print(%120)
+  %121 = addr.i64 @bytes
+  %122 = call.i64 @more(%121, 40)
+  callx @rt_test_print(%122)
+  %123 = addr.i64 @bytes
+  %124 = call.i64 @close(%123, -3)
+  callx @rt_test_print(%124)
+  %125 = addr.i64 @bytes
+  %126 = call.i64 @close(%125, 0)
+  callx @rt_test_print(%126)
+  %127 = addr.i64 @bytes
+  %128 = call.i64 @close(%127, 1)
+  callx @rt_test_print(%128)
+  %129 = addr.i64 @bytes
+  %130 = call.i64 @close(%129, 2)
+  callx @rt_test_print(%130)
+  %131 = addr.i64 @bytes
+  %132 = call.i64 @close(%131, 4)
+  callx @rt_test_print(%132)
+  %133 = addr.i64 @bytes
+  %134 = call.i64 @close(%133, 5)
+  callx @rt_test_print(%134)
+  ret 0
+}

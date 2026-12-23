@@ -1,0 +1,18 @@
+//! spec: 2.1 the methods that look at bits use the bits of the type
+//! expect:
+//! | 0 0 3
+//! | 35 200 25
+//! | 3412
+//! | 78563412 34567812
+//! | 8 0
+fn main() {
+    let a: u8 = 0b1001_0001
+    print(f"{a.leading_zeros()} {a.trailing_zeros()} {a.count_ones()}")
+    print(f"{a.rotate_left(1)} {a.rotate_right(1)} {a.rotate_left(4)}")
+    let b: u16 = 0x1234
+    print(f"{b.swap_bytes():x}")
+    let c: u32 = 0x12345678
+    print(f"{c.swap_bytes():x} {c.rotate_left(8):x}")
+    let d: i8 = -1
+    print(f"{d.count_ones()} {d.leading_zeros()}")
+}

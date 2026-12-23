@@ -1,0 +1,38 @@
+//! The first element with a property, the greatest element, whether all are positive
+
+prove fn index_of(xs: [int], key: int) -> int?
+    ensures match result { Some(i) => 0 <= i < xs.len() && xs[i] == key && (forall j in 0..i: xs[j] != key), None => forall j in 0..xs.len(): xs[j] != key }
+{
+    for i in 0..xs.len() invariant forall j in 0..i: xs[j] != key { if xs[i] == key { return Some(i) } }
+    None
+}
+
+prove fn greatest(xs: [int]) -> int
+    requires xs.len() > 0
+    ensures forall i in 0..xs.len(): xs[i] <= result
+    ensures exists i in 0..xs.len(): xs[i] == result
+{
+    mut m = xs[0]
+    for i in 1..xs.len()
+        invariant forall j in 0..i: xs[j] <= m
+        invariant exists j in 0..i: xs[j] == m
+    { if xs[i] > m { m = xs[i] } }
+    m
+}
+
+prove fn place_of_least(xs: [int]) -> int
+    requires xs.len() > 0
+    ensures 0 <= result < xs.len()
+    ensures forall i in 0..xs.len(): xs[result] <= xs[i]
+{
+    mut best = 0
+    for i in 1..xs.len() invariant forall j in 0..i: xs[best] <= xs[j] { if xs[i] < xs[best] { best = i } }
+    best
+}
+
+prove fn all_positive(xs: [int]) -> bool
+    ensures result == forall i in 0..xs.len(): xs[i] > 0
+{
+    for i in 0..xs.len() invariant forall j in 0..i: xs[j] > 0 { if xs[i] <= 0 { return false } }
+    true
+}

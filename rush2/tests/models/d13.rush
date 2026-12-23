@@ -1,0 +1,69 @@
+struct Stand {
+    width: f64 = 80.0,
+    depth: f64 = 100.0,
+    plate: f64 = 6.0,
+    back_height: f64 = 90.0,
+    tilt_deg: f64 = 20.0,
+    corner: f64 = 8.0,
+    cable: f64 = 14.0,
+    screw: f64 = 4.5,
+}
+
+fn base_plate(d: Stand) -> Solid {
+    let r = d.corner
+    mut p = sdf.box(Vec3(d.width - 2.0 * r, d.plate, d.depth) * MM)
+        .union(sdf.box(Vec3(d.width, d.plate, d.depth - 2.0 * r) * MM))
+    for sx in [-1.0, 1.0] {
+        for sz in [-1.0, 1.0] {
+            let at = Vec3(sx * (d.width / 2.0 - r), 0.0, sz * (d.depth / 2.0 - r))
+            p = p.union(sdf.cylinder(r * MM, d.plate * MM).translate(at * MM))
+        }
+    }
+    p.translate(Vec3(0.0, d.plate / 2.0, 0.0) * MM)
+}
+
+fn phone_stand(d: Stand) -> Solid
+    requires d.width > 2.0 * d.corner
+    requires d.cable < d.width / 2.0
+{
+    let back = sdf.box(Vec3(d.width, d.back_height, d.plate) * MM)
+        .translate(Vec3(0.0, d.back_height / 2.0, 0.0) * MM)
+        .rotate_x(-d.tilt_deg * PI / 180.0)
+        .translate(Vec3(0.0, d.plate - 1.0, -25.0) * MM)
+    let lip = sdf.box(Vec3(d.width, 12.0, 6.0) * MM)
+        .translate(Vec3(0.0, d.plate + 4.0, -5.0) * MM)
+    let slot = sdf.box(Vec3(d.cable, 40.0, 24.0) * MM)
+        .translate(Vec3(0.0, d.plate, -9.0) * MM)
+
+    mut stand = base_plate(d)
+        .union(back, fillet: 3 * MM)
+        .union(lip, fillet: 1.5 * MM)
+        .subtract(slot)
+
+    for x in [-28.0, 28.0] {
+        let hole = sdf.cylinder(d.screw / 2.0 * MM, 20 * MM)
+            .translate(Vec3(x, d.plate / 2.0, 30.0) * MM)
+        let head = sdf.cylinder(d.screw * MM, 6 * MM)
+            .translate(Vec3(x, d.plate, 30.0) * MM)
+        stand = stand.subtract(hole).subtract(head)
+    }
+    stand
+}
+
+fn main() ! Error {
+    let mesh = phone_stand(Stand()).to_mesh(cell: 0.5 * MM)?
+    let size = mesh.bounds().size()
+    print(f"volume {mesh.volume() * 1000000.0:.1} cm3")
+    print(f"size {size.x / MM:.1} x {size.y / MM:.1} x {size.z / MM:.1} mm")
+
+    let scene = Scene.from_mesh(mesh)
+    let findings = inspect.check(scene)
+    for f in findings { print(f"problem: {f.fix}") }
+    if !findings.is_empty() { return Err("the stand is not ready to print") }
+    print("printable: no problems found")
+
+    fs.write_bytes("phone_stand.stl", stl.encode(mesh))?
+    fs.write_bytes("phone_stand.glb", glb.encode(scene))?
+    fs.write_bytes("phone_stand.png", png.encode(inspect.sheet(scene)))?
+    print("wrote phone_stand.stl, phone_stand.glb, phone_stand.png")
+}

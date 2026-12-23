@@ -1,0 +1,12 @@
+struct Span { from: int, to: int
+    invariant from <= to  //! fails
+}
+impl Span { fn raise(mut p: Part, k: int) { p.span.from += k } }
+struct Part { name: int, span: Span }
+fn main() -> int {
+    mut p = Part(1, Span(1, 4))
+    Span.raise(mut p, 3)
+    out(p.span.from)  //> 4
+    Span.raise(mut p, 1)
+    0
+}

@@ -1,0 +1,14 @@
+//! spec: 2.5 count any all; of nothing any is false and all is true
+//! expect:
+//! | 2
+//! | true false
+//! | true false
+//! | false true 0
+fn main() {
+    let xs = [1, 2, 3, 4]
+    print(xs.filter(|x| x > 2).count())
+    print(f"{xs.any(|x| x > 3)} {xs.any(|x| x > 4)}")
+    print(f"{xs.all(|x| x > 0)} {xs.all(|x| x > 1)}")
+    let none: [int] = []
+    print(f"{none.any(|x| true)} {none.all(|x| false)} {none.count()}")
+}

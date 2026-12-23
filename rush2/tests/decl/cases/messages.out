@@ -1,0 +1,141 @@
+module cases.messages
+    struct Twice { a: int, a: str }
+    fn twice() -> int
+    fn twice() -> int
+    fn types(a: List<int>, b: int, c: Map<str, int>, d: _, e: _, f: _, g: _)
+    fn lengths(a: _, b: _)
+    struct Endless { a: _ }
+    type Same = _
+    type Other = _
+    trait Area
+        fn area(self) -> f32
+        fn name(self) -> str
+    struct Square { side: f32 }
+    impl Area for Square
+        fn area(self) -> f64
+        fn size(self) -> int
+    struct Disk { r: f32 }
+    impl Area for Disk
+    struct Blob { r: f32 }
+    impl Area for Blob
+        fn area(self) -> f32
+    impl Area for Blob
+        fn area(self) -> f32
+    impl Blob
+    impl<T> Area for int
+        fn area(self) -> f32
+    fn untyped(x: _)
+    fn alone(self)
+    fn write(fd: int) -> int
+    struct Mine { a: int }
+    fn attr()
+    const LOOP_A: _
+    const LOOP_B: _
+    fn bounds<T: Show>(x: T)
+    fn nested(a: List<List<List<int>>>)
+    fn self_less(a: _)
+    enum Level { Low = 0, High = 1, Low = 2 }
+    fn call_append(a: List<int>)
+    fn near_pushh(a: List<int>)
+    fn near_length(a: List<int>)
+    fn near_push_front(a: List<int>)
+    struct Four { a: f32, b: f32, c: f32, d: f32 }
+    struct Three { a: f32, b: f32, c: f32 }
+    struct Fd { n: int }
+    fn hex(text: str) -> int
+    struct Odd { a: int }
+    trait Twice2
+        fn t(self) -> int
+    impl<T: Seq<int>> Twice2 for T
+        fn t(self) -> int
+    impl<T: Iter<int>> Twice2 for T
+        fn t(self) -> int
+    impl<T> Twice2 for List<T>
+        fn t(self) -> int
+    impl Twice2 for List<int>
+        fn t(self) -> int
+List<int> -> nothing
+cases/messages.rush:11:69 E127: a trait has functions and constants; a type that belongs to it is a parameter of the trait
+    cases/messages.rush:11:69 `trait Shelf<T> { fn first(self) -> T? }`, `impl Shelf<Book> for Room`
+    11:69 maybe: type Unit => 
+cases/messages.rush:17:51 N1542: an implementation names no types: `impl Iter<int> for Count`, `impl Add<V, V> for V`
+    17:51 certain: type Unit = f32  => 
+cases/messages.rush:18:51 N1542: an implementation names no types: `impl Iter<int> for Count`, `impl Add<V, V> for V`
+    18:51 certain: type Unit = f32  => 
+cases/messages.rush:20:53 N1542: an implementation names no types: `impl Iter<int> for Count`, `impl Add<V, V> for V`
+    20:53 certain: type Unit = f32  => 
+cases/messages.rush:21:12 E124: `x` needs a type; only names inside of functions get theirs from the value
+    21:13 maybe:  => : int
+cases/messages.rush:5:4 E204: `twice` is defined twice
+    cases/messages.rush:4:4 the first definition; give one of them another name
+cases/messages.rush:24:1 E801: this attribute is only for the library
+    24:1 maybe: @lang("list") => 
+cases/messages.rush:25:1 E207: there is no attribute `inlin`
+    25:2 maybe: inlin => inline
+cases/messages.rush:38:1 E801: this is native code: the compiler believes it without a check, so it is possible only in the library and in packages accepted with `rush deps accept`
+    38:1 maybe: @resource("rt_fd_close") => 
+cases/messages.rush:40:1 E207: @comptime is for functions
+cases/messages.rush:2:5 E209: there is no module `geo`
+cases/messages.rush:3:24 E204: `a` is here twice
+    cases/messages.rush:3:16 the first one
+cases/messages.rush:6:13 E202: `Vec` is called `List` here
+    6:13 certain: Vec => List
+cases/messages.rush:6:26 E202: `usize` is called `int` here
+    6:26 certain: usize => int
+cases/messages.rush:6:36 E202: `HashMap` is called `Map` here
+    6:36 certain: HashMap => Map
+cases/messages.rush:6:58 E202: there is no type `Lisst`
+    std/core/base.rush:15:26 near: struct List<T> { ptr: Ptr<T>, len: int, cap: int }
+    6:58 maybe: Lisst => List
+cases/messages.rush:6:73 E202: there is no type `Heap`
+    6:73 maybe: Heap => MaxHeap
+    6:73 maybe: Heap => MinHeap
+cases/messages.rush:6:87 E211: `Map` needs 2 arguments, here are 1
+    std/core/base.rush:17:12 declared here
+    6:87 maybe: Map<int> => Map<int, V>
+cases/messages.rush:6:100 E202: there is no type `foo`
+    cases/messages.rush:36:14 near: struct Four { a: f32, b: f32, c: f32, d: f32 }
+    6:100 maybe: foo => bool
+    6:100 maybe: foo => Four
+cases/messages.rush:7:21 E201: there is no constant `n`
+cases/messages.rush:7:34 E218: a length is a number, a constant or a parameter with a small letter, or computed from numbers and constants
+cases/messages.rush:9:6 E212: `Same` is defined by itself
+cases/messages.rush:19:6 E202: there is no trait `Areas`
+    cases/messages.rush:11:7 near: trait Area
+    19:6 maybe: Areas => Area
+cases/messages.rush:20:9 E217: the parameter `T` does not follow from the type or the trait of this impl, so it could be anything
+    cases/messages.rush:20:9 give it to the function that needs it, or use it in the type
+cases/messages.rush:22:10 E220: `self` is possible only in functions inside of an impl, a trait or a structure
+cases/messages.rush:23:1 E801: this is native code: the compiler believes it without a check, so it is possible only in the library and in packages accepted with `rush deps accept`
+    23:1 maybe: extern fn write => 
+cases/messages.rush:26:16 E218: this constant depends on itself, or its expression is too long
+cases/messages.rush:28:21 E202: there is no trait `Showw`
+    std/core/base.rush:7:25 near: trait Show
+    28:21 maybe: Showw => Show
+cases/messages.rush:30:17 E220: `Self` means the type of an impl, a trait or a structure, and there is none around this place
+cases/messages.rush:31:25 E204: `Low` is here twice
+    cases/messages.rush:31:14 the first one
+cases/messages.rush:37:1 E207: @simd puts a structure into one register: it has 2 to 16 fields of one type of numbers, together 16 bytes
+    cases/messages.rush:37:14 the fields of this one are others
+    37:1 certain: @simd => 
+cases/messages.rush:13:27 E215: the trait wants another signature: fn area(self) -> f32
+    cases/messages.rush:11:17 it is declared here
+    13:24 maybe: fn area(self) -> f64 => fn area(self) -> f32
+cases/messages.rush:13:57 E214: `Area` has no `size`; functions of the type itself stand in an impl without a trait
+cases/messages.rush:15:6 E313: a part of `Area` is missing
+    cases/messages.rush:11:17 this one
+    15:22 maybe:  =>     fn area(self) -> f32 { todo() }
+
+cases/messages.rush:18:6 E216: a type gets the trait `Area` twice: both impls fit it
+    cases/messages.rush:17:6 impl Area for Blob
+cases/messages.rush:45:6 E216: a type gets the trait `Twice2` twice: both impls fit it
+    cases/messages.rush:44:9 impl<T> Twice2 for List<T>
+cases/messages.rush:33:4 E206: `List<int>` has no method `pushh`
+    std/core/base.rush:39:12 near: fn push(mut self, x: T)
+    33:4 maybe: near_pushh => push
+cases/messages.rush:34:4 E206: `List<int>` has no method `length`
+    std/core/base.rush:24:8 near: fn len(self) -> int
+    34:4 maybe: near_length => len
+cases/messages.rush:35:4 E206: `List<int>` has no method `push_front`
+    std/core/base.rush:39:12 near: fn push(mut self, x: T)
+    35:4 maybe: near_push_front => push

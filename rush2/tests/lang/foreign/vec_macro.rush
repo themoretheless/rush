@@ -1,0 +1,14 @@
+//! spec: 1.4 vec![1, 2], vec![0; n] -> [1, 2], [0; n]
+//! expect:
+//! | [1, 2, 3]
+//! | [0, 0, 0]
+//! fixed: 9:     mut xs = [1, 2]
+//! fixed: 10:     let ys = [0; n]
+fn main() {
+    let n = 3
+    let mut xs = vec![1, 2]
+    let ys = vec![0; n]
+    xs.push(3)
+    print(xs)
+    print(ys)
+}

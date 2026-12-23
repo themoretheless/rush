@@ -1,0 +1,13 @@
+//! spec: 9.3 read_text of bytes that are no UTF-8 is an Err of the kind Format
+//! expect:
+//! | true
+//! | [255, 254]
+fn main() ! Error {
+    let p = path.join(fs.temp_dir()?, "a.bin")
+    fs.write_bytes(p, [255, 254])?
+    match fs.read_text(p) {
+        Ok(_) => print("text")
+        Err(e) => print(e.kind == Format)
+    }
+    print(fs.read_bytes(p)?)
+}

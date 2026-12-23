@@ -1,0 +1,20 @@
+// out = out + x + y grows in place, unless a part mentions out
+fn twice(s: str) -> String { s + s }
+fn main() {
+    mut out = ""
+    for i in 0..5 { out = out + i.to_string() + "," + twice("x") }
+    print(out)
+    let old = out
+    out = out + "a" + out.len().to_string()
+    out = out + out
+    let f = || out.len()
+    out = out + "b" + f().to_string()
+    print(old)
+    print(out)
+    mut n: String = "q"
+    n = n + "c" + "d"
+    print(n)
+    mut big: String = ""
+    for i in 0..20000 { big = big + i.to_string() + "\n" }
+    print(big.len())
+}

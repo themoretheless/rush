@@ -1,0 +1,46 @@
+// Programs: arguments, input and output larger than a pipe holds, errors, time limits, what is left running
+fn main() ! Error {
+    print(proc.run("printf", ["%s|", "a b", "$HOME", "*", "", "x;y", "quote'\"", "\u{e9}"])?.stdout)
+    let big = "0123456789abcde\n".repeat(20000)
+    let same = proc.run("cat", input: big)?
+    print(f"{same.stdout.len()} {same.stdout == big} {same.stderr == ""} {same.status}")
+    // Both outputs at once, each more than a pipe holds
+    let two = proc.run("sh", ["-c", "for i in 1 2 3 4 5 6 7 8; do head -c 30000 /dev/zero; head -c 30000 /dev/zero >&2; done"])?
+    print(f"{two.stdout.len()} {two.stderr.len()}")
+    // It ends without reading its input
+    print(proc.run("head", ["-n", "1"], input: big)?.stdout.trim())
+    print(proc.run("true", input: big)?.status)
+
+    let cases: List<(str, List<str>)> = [("false", []), ("sh", ["-c", "echo out; echo first >&2; echo 'fatal: second' >&2; exit 7"]), ("sh", ["-c", "echo only here; exit 2"]), ("sh", ["-c", "kill -9 $$"]), ("no-such-program", []), ("/etc/hosts", []), ("/no/such", []), ("./here", [])]
+    for (program, args) in cases {
+        match proc.run(program, args) { Ok(o) => print(f"ok {o.status}"), Err(e) => print(f"{e.kind} / {e}") }
+    }
+    print(f"{proc.run("sh", ["-c", "echo x; exit 7"], check: false)?.status} {proc.run("sh", ["-c", "kill -TERM $$"], check: false)?.status}")
+    print(proc.run("echo", ["a\0b"]).err().unwrap())
+
+    let begin = time.now()
+    let late = proc.run("sh", ["-c", "sleep 60 & sleep 60"], timeout: Duration.from_millis(100)).err().unwrap()
+    print(f"{late.kind} / {late} {time.now() - begin < Duration.from_secs(30)}")
+    // What it leaves running keeps the pipes open, and nobody waits for it
+    let begin = time.now()
+    print(f"{proc.run("sh", ["-c", "sleep 5 & echo done"])?.stdout.trim()} {time.now() - begin < Duration.from_secs(4)}")
+
+    let place = fs.temp_dir()?
+    print(proc.run("pwd", ["-P"], dir: place)?.stdout.trim().ends_with(path.file_name(place)))
+    print(proc.run("pwd", dir: "/no/such").err().unwrap())
+    print(proc.run("pwd", dir: "/etc/hosts").err().unwrap())
+
+    fs.write_bytes(f"{place}/tool", b"#!/bin/sh\necho \"tool $1\"\n", executable: true)?
+    fs.write_bytes(f"{place}/odd", b"no program\n", executable: true)?
+    print(proc.run(f"{place}/tool", ["one"])?.stdout.trim())
+    let odd = proc.run(f"{place}/odd").err().unwrap()
+    print(f"{odd.kind} {odd.text.split_once(": ").unwrap().1}")
+
+    let child = proc.spawn("sh", ["-c", "echo from the child; echo and its errors >&2; exit 5"])?
+    print(f"{child.wait()?} {child.wait()?}")
+    child.kill()
+    let slow = proc.spawn("sleep", ["60"])?
+    slow.kill()
+    print(slow.wait()?)
+    print(proc.spawn("no-such-program").err().unwrap())
+}

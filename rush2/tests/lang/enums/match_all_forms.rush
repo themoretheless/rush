@@ -1,0 +1,22 @@
+//! spec: 2.3 variants with names, with positions, without fields
+//! expect:
+//! | circle 1.5
+//! | circle 2.0
+//! | x 3
+//! | empty
+//! | [Circle(r: 1.0), Named("a", 1), Empty]
+enum Shape { Circle(r: f64), Named(str, int), Empty }
+fn show(s: Shape) -> str {
+    match s {
+        Circle(r) => f"circle {r}"
+        Named(name, n) => f"{name} {n}"
+        Empty => "empty"
+    }
+}
+fn main() {
+    print(show(Circle(1.5)))
+    print(show(Circle(r: 2.0)))
+    print(show(Named("x", 3)))
+    print(show(Shape.Empty))
+    print([Circle(1.0), Named("a", 1), Empty])
+}

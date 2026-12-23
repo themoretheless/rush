@@ -1,0 +1,14 @@
+; The mask of the lanes is turned round
+; needs: strict
+; misuse: this depends on bytes that were never written
+func @main() -> (i64) {
+b0:
+  %1 = slot.i64 16 align 16
+  store.i64 5, %1[0]
+  %2 = load.v %1[0] any
+  %3 = vsplat.v.2d 0
+  %4 = vins.v.2d %3, -1, 1
+  %5 = vand.v.16b %2, %4
+  %6 = vaddv.i64.2d %5
+  ret %6
+}

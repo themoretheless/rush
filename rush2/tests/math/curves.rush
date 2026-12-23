@@ -1,0 +1,138 @@
+// Tests of std/interp, std/integrate and std/optim against exact values. The program prints one line for each group with its
+// largest error, and BAD where a limit is exceeded.
+
+struct Seen { bad: int, tests: int }
+
+fn see(mut s: Seen, name: str, error: f64, limit: f64) {
+    s.tests += 1
+    let ok = error <= limit
+    if !ok { s.bad += 1 }
+    print(f"{name}: {if ok { " ok " } else { " BAD " }} error {error}")
+}
+
+fn main() {
+    mut s = Seen(bad: 0, tests: 0)
+    curves(mut s)
+    integrals(mut s)
+    equations(mut s)
+    zeros(mut s)
+    smallest(mut s)
+    print(if s.bad == 0 { f"{s.tests} groups right" } else { f"{s.bad} BAD" })
+}
+
+fn cube(x: f64) -> f64 { 2.0 + x * (-1.0 + x * (0.5 + x * 0.25)) }
+
+fn curves(mut s: Seen) {
+    // A cubic polynomial is met exactly, also outside of the points; 2 and 3 points are a line and a parabola
+    let xs = [-2.0, -1.5, 0.0, 0.25, 1.0, 3.0, 3.5]
+    mut ys = List<f64>()
+    for x in xs { ys.push(cube(x)) }
+    let c = interp.cubic(xs, ys).unwrap()
+    mut (e, d) = (0.0, 0.0)
+    for i in -30..50 {
+        let x = f64(i) * 0.1
+        e = e.max((c.at(x) - cube(x)).abs())
+        d = d.max((c.slope(x) - (-1.0 + x * (1.0 + 0.75 * x))).abs())
+    }
+    see(mut s, "cubic through a cubic polynomial", e, 4e-14)
+    see(mut s, "its slope", d, 4e-14)
+    let (px, py) = ([0.0, 1.0, 3.0], [1.0, 2.0, 10.0])
+    let p = interp.cubic(px, py).unwrap()
+    see(mut s, "three points", (p.at(2.0) - 5.0).abs() + (p.at(4.0) - 17.0).abs() + (p.slope(3.0) - 6.0).abs(), 1e-13)
+    // Four times as many points: the error of a smooth function falls by 4^4
+    mut errors = List<f64>()
+    for n in [11, 41] {
+        mut us = List<f64>()
+        mut vs = List<f64>()
+        for i in 0..n { us.push(f64(i) * 3.0 / f64(n - 1)); vs.push(math.sin(us[i])) }
+        let w = interp.cubic(us, vs).unwrap()
+        mut worst = 0.0
+        for i in 0..300 { let x = f64(i) * 0.01; worst = worst.max((w.at(x) - math.sin(x)).abs()) }
+        errors.push(worst)
+    }
+    see(mut s, "order of the cubic curve", errors[1] / errors[0], 1.0 / 150.0)
+    let (a, b) = ([0.0, 0.0, 1.0], [1.0, 2.0, 3.0])
+    let f = [0.0, 1.0]
+    let nan = [0.0, f64.NAN, 1.0]
+    let refused = [interp.cubic(a, b).is_err(), interp.cubic(b, f).is_err(), interp.cubic(nan, b).is_err()]
+    see(mut s, "places that do not rise are refused", if refused.all(|x| x) { 0.0 } else { 1.0 }, 0.0)
+    let l = interp.linear(xs, ys, -5.0) - ys[0] + interp.linear(xs, ys, 9.0) - ys[6] + interp.linear(xs, ys, 0.0) - ys[2]
+    see(mut s, "linear at points and outside", l.abs() + (interp.linear(xs, ys, 2.0) - (cube(1.0) + cube(3.0)) / 2.0).abs(), 1e-15)
+    see(mut s, "linear of NaN is NaN", if interp.linear(xs, ys, f64.NAN).is_nan() { 0.0 } else { 1.0 }, 0.0)
+    let ps = [1.0, 3.0, -2.0, 0.5, 4.0]
+    let k = [1.0, 4.0, 6.0, 4.0, 1.0]
+    mut far = 0.0
+    for i in 0..11 {
+        let t = f64(i) / 10.0
+        mut sum = 0.0
+        for j in 0..5 { sum += k[j] * ps[j] * t.pow(f64(j)) * (1.0 - t).pow(f64(4 - j)) }
+        far = far.max((interp.bezier(ps, t) - sum).abs())
+    }
+    see(mut s, "bezier against the polynomials of Bernstein", far, 2e-15)
+}
+
+fn close(x: f64 ! Error, exact: f64) -> f64 { match x { Ok(v) => (v - exact).abs(), Err(_) => f64.INFINITY } }
+
+fn integrals(mut s: Seen) {
+    see(mut s, "integral of e^x", close(integrate.integral(|x| x.exp(), 0.0, 1.0), 1.718281828459045), 1e-15)
+    see(mut s, "integral backwards", close(integrate.integral(|x| x.exp(), 1.0, 0.0), -1.718281828459045), 1e-15)
+    see(mut s, "integral of sqrt x", close(integrate.integral(|x| x.sqrt(), 0.0, 1.0), 2.0 / 3.0), 1e-10)
+    see(mut s, "integral of ln x", close(integrate.integral(|x| x.ln(), 0.0, 1.0), -1.0), 1e-9)
+    see(mut s, "integral of a narrow peak", close(integrate.integral(|x| 1.0 / (1e-6 + x * x), -1.0, 1.0), 2000.0 * math.atan(1000.0)), 1e-6)
+    see(mut s, "integral of the bell curve", close(integrate.integral(|x| (-x * x).exp(), -f64.INFINITY, f64.INFINITY), PI.sqrt()), 1e-10)
+    see(mut s, "integral of e^-x to infinity", close(integrate.integral(|x| (-x).exp(), 1.0, f64.INFINITY), math.exp(-1.0)), 1e-10)
+    see(mut s, "integral of e^x from -infinity", close(integrate.integral(|x| x.exp(), -f64.INFINITY, 0.0), 1.0), 1e-10)
+    see(mut s, "integral of 1 / x is refused", if integrate.integral(|x| 1.0 / x, 0.0, 1.0).is_err() { 0.0 } else { 1.0 }, 0.0)
+    see(mut s, "integral of NaN is refused", if integrate.integral(|x| x * f64.NAN, 0.0, 1.0).is_err() { 0.0 } else { 1.0 }, 0.0)
+}
+
+fn equations(mut s: Seen) {
+    let start = [0.0, 1.0]
+    let times = [0.0, 1.0, 1.0, 5.0, 3.0]
+    let ys = integrate.ode(|t, y| [y[1], -y[0]], start, times).unwrap()
+    mut e = 0.0
+    for i in 0..times.len() { e = e.max((ys[i][0] - math.sin(times[i])).abs() + (ys[i][1] - math.cos(times[i])).abs()) }
+    see(mut s, "ode of the circle, forth and back", e, 1e-8)
+    let one = [1.0]
+    let grow = integrate.ode(|t, y| [-2.0 * t * y[0]], one, [0.0, 3.0], 1e-8).unwrap()
+    see(mut s, "ode with the time in it", (grow[1][0] - math.exp(-9.0)).abs(), 1e-7)
+    see(mut s, "ode with a pole is refused", if integrate.ode(|t, y| [y[0] * y[0]], one, [0.0, 2.0], 1e-6).is_err() { 0.0 } else { 1.0 }, 0.0)
+    let a = (integrate.rk4(|t, y| [y[0] * math.cos(t)], one, 0.0, 2.0, 10)[0] - math.sin(2.0).exp()).abs()
+    let b = (integrate.rk4(|t, y| [y[0] * math.cos(t)], one, 0.0, 2.0, 40)[0] - math.sin(2.0).exp()).abs()
+    see(mut s, "order of rk4", b / a, 1.0 / 200.0)
+}
+
+fn zeros(mut s: Seen) {
+    see(mut s, "zero of x² - 2", close(optim.root(|x| x * x - 2.0, 0.0, 2.0), math.sqrt(2.0)), 2.3e-16)
+    see(mut s, "zero of cos x - x", close(optim.root(|x| x.cos() - x, 0.0, 1.0), 0.7390851332151607), 2.3e-16)
+    see(mut s, "zero of a flat function", close(optim.root(|x| (x - 0.3) * (x - 0.3) * (x - 0.3), -1.0, 1.0), 0.3), 1e-5)
+    see(mut s, "zero of a jump", close(optim.root(|x| if x < 0.7 { -1.0 } else { 1.0 }, 5.0, -9.0), 0.7), 2.3e-16)
+    see(mut s, "no change of sign is refused", if optim.root(|x| x * x + 1.0, -1.0, 1.0).is_err() { 0.0 } else { 1.0 }, 0.0)
+}
+
+fn valley(x: [f64]) -> f64 {
+    let (a, b) = (1.0 - x[0], x[1] - x[0] * x[0])
+    let (c, d) = (a * a, b * b)
+    c + 100.0 * d
+}
+fn valley_slope(x: [f64]) -> List<f64> {
+    let b = x[1] - x[0] * x[0]
+    [-2.0 * (1.0 - x[0]) - 400.0 * x[0] * b, 200.0 * b]
+}
+
+fn smallest(mut s: Seen) {
+    see(mut s, "golden section", (optim.golden(|x| x.cosh() - x, 3.0, -2.0) - 0.881373587019543).abs(), 3e-8)
+    let start = [-1.2, 1.0]
+    let a = optim.nelder_mead(valley, start)
+    see(mut s, "Rosenbrock's valley, simplex", if a.done { (a.at[0] - 1.0).abs() + (a.at[1] - 1.0).abs() } else { 1.0 }, 1e-4)
+    let b = optim.bfgs(valley, valley_slope, start)
+    see(mut s, "Rosenbrock's valley, bfgs", if b.done { (b.at[0] - 1.0).abs() + (b.at[1] - 1.0).abs() } else { 1.0 }, 1e-8)
+    see(mut s, "rounds of bfgs", f64(b.rounds), 60.0)
+    // With corners, and with a border where the function is NaN
+    let c = optim.nelder_mead(|x| (x[0] - 2.0).abs() + (x[1] + 1.0).abs(), start)
+    see(mut s, "simplex with corners", (c.at[0] - 2.0).abs() + (c.at[1] + 1.0).abs(), 1e-6)
+    let d = optim.bfgs(|x| x[0] - x[0].ln(), |x| [1.0 - 1.0 / x[0]], [0.1])
+    see(mut s, "bfgs beside a border", (d.at[0] - 1.0).abs(), 1e-8)
+    let e = optim.bfgs(|x| -x[0], |x| [-1.0], [0.0], 1e-9, 5)
+    see(mut s, "a function without a smallest value ends", if e.done { 1.0 } else { 0.0 }, 0.0)
+}

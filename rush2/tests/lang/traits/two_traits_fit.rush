@@ -1,0 +1,11 @@
+//! spec: 2.4 if two traits fit, the message lists Trait.name(x) for both
+//! error: E02 at 10:15: Left.name
+trait Left { fn name(self) -> str }
+trait Right { fn name(self) -> str }
+struct A {}
+impl Left for A { fn name(self) -> str { "left" } }
+impl Right for A { fn name(self) -> str { "right" } }
+fn main() {
+    print(Left.name(A()) + Right.name(A()))
+    print(A().name())
+}

@@ -1,0 +1,30 @@
+//! -t
+fn f(xs: [[int; 3]; 2], ys: List<[int; 3]>) {
+    let [a, b] = xs
+    let [p, q, r] = a
+    for [x, y, z] in xs { print(x + y + z) }
+    for [x, y, z] in ys { print(x + y + z) }
+    for [x, y, z] in ys.map(|r| r) { print(x + y + z) }
+    let zs = [1, 2, 3, 4, 5, 6]
+    for [x, y, z] in zs.array_chunks<3>() { print(x + y + z) }
+    let [s, .., t] = zs
+}
+fn g(mut xs: List<int>, ys: [int], mut zs: [int]) {
+    let (a, b) = xs.split_at(2)
+    a[0] = 1
+    let (c, d) = ys.split_at(2)
+    let (e, h) = zs.split_at(2)
+    e[0] = h[0]
+    for p in mut xs.chunks(2) { p[0] = p.sum() ; p.reverse() }
+    for q in xs.chunks(2) { print(q.sum()) }
+    let (r, s) = xs.pair_mut(1, 2)
+    r += s
+    print(c.len() + d.len() + b.len())
+}
+fn bad(ys: [int]) {
+    let (c, d) = ys.split_at(2)
+    c[0] = 1
+    let [k, l] = [1, 2, 3]
+    for q in ys.chunks(2) { q[0] = 1 }
+}
+fn maps(mut m: Map<str, int>) { for (k, v) in mut m { v *= k.len() } }

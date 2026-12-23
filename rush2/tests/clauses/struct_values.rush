@@ -1,0 +1,36 @@
+struct Ring { items: List<int>, head: int = 0, count: int = 0
+    invariant 0 <= head && head < items.len() && 0 <= count && count <= items.len()
+    fn push(mut self, x: int) -> bool
+        ensures self.count == old(self.count) + b2i(result)
+    {
+        if self.count == self.items.len() { return false }
+        self.items[(self.head + self.count) % self.items.len()] = x
+        self.count += 1
+        true
+    }
+    fn pop(mut self) -> int? {
+        if self.count == 0 { return None }
+        let x = self.items[self.head]
+        self.head = (self.head + 1) % self.items.len()
+        self.count -= 1
+        Some(x)
+    }
+}
+fn b2i(b: bool) -> int { if b { 1 } else { 0 } }
+struct Pair<T> { a: T, b: T, n: int
+    invariant match n { 0 => true, k => k > 0 }
+}
+fn wrap(p: Pair<int>) -> (Pair<int>, int) { (p, 1) }
+fn main() -> int {
+    mut r = Ring(items: [0; 3])
+    for i in 1..=4 { out(if r.push(i) { 1 } else { 0 }) }  //> 1
+    //> 1
+    //> 1
+    //> 0
+    out(r.pop() ?? -1)  //> 1
+    out(if r.push(9) { 1 } else { 0 })  //> 1
+    out(r.count)  //> 3
+    let p = Pair(a: 1, b: 2, n: 0)
+    out(wrap(p).0.b)  //> 2
+    0
+}

@@ -1,0 +1,29 @@
+//! spec: 2.3 print writes a value as its source; a text inside of another value has quotes
+//! expect:
+//! | plain
+//! | c
+//! | ["a", "b"]
+//! | ('c', "d", 1.0)
+//! | P(x: 1, name: "n")
+//! | [Num(2.0), Op(sign: '+'), End]
+//! | Some("x")
+//! | Id(7)
+//! | None
+//! | [[1], [], [2, 3]]
+struct P { x: int, name: str }
+enum Tok { Num(f64), Op(sign: char), End }
+struct Id(int)
+fn main() {
+    print("plain")
+    print('c')
+    print(["a", "b"])
+    print(('c', "d", 1.0))
+    print(P(x: 1, name: "n"))
+    print([Num(2.0), Op('+'), End])
+    print(Some("x"))
+    print(Id(7))
+    let none: int? = None
+    print(none)
+    let nested: List<List<int>> = [[1], [], [2, 3]]
+    print(nested)
+}

@@ -1,0 +1,58 @@
+fn step(alive: Set<(int, int)>) -> Set<(int, int)> {
+    mut neighbours = Map<(int, int), int>()
+    for (x, y) in alive {
+        for (dy, dx) in (-1..2, -1..2) {
+            if dx != 0 || dy != 0 {
+                neighbours.entry((x + dx, y + dy), 0) += 1
+            }
+        }
+    }
+    mut next = Set<(int, int)>()
+    for (cell, n) in neighbours {
+        if n == 3 || (n == 2 && alive.contains(cell)) {
+            next.insert(cell)
+        }
+    }
+    next
+}
+
+fn render(alive: Set<(int, int)>) -> String {
+    if alive.is_empty() {
+        return "(empty)\n"
+    }
+    mut left = int.MAX
+    mut top = int.MAX
+    mut right = -int.MAX
+    mut bottom = -int.MAX
+    for (x, y) in alive {
+        left = left.min(x)
+        right = right.max(x)
+        top = top.min(y)
+        bottom = bottom.max(y)
+    }
+    mut out = ""
+    for y in top..bottom + 1 {
+        for x in left..right + 1 {
+            out += if alive.contains((x, y)) { "#" } else { "." }
+        }
+        out += "\n"
+    }
+    out
+}
+
+fn main() {
+    mut alive = Set<(int, int)>()
+    for cell in [(1, 0), (2, 1), (0, 2), (1, 2), (2, 2)] {
+        alive.insert(cell)
+    }
+    let start = alive
+    for generation in 0..4 {
+        print(f"generation {generation}")
+        print(render(alive))
+        alive = step(alive)
+    }
+    assert alive.len() == start.len(), "a glider keeps its size"
+    for (x, y) in start {
+        assert alive.contains((x + 1, y + 1)), "a glider moves diagonally"
+    }
+}

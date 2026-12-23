@@ -1,0 +1,23 @@
+//! spec: 1.2, 2.5 the sequence of a loop is evaluated once, before the first round
+//! expect:
+//! | 0
+//! | 1
+//! | 2
+//! | limit
+//! | 0
+//! | 1
+//! | 2
+//! | 33
+fn limit() -> int {
+    print("limit")
+    3
+}
+fn main() {
+    mut n = 3
+    for i in 0..n {
+        n += 10
+        print(i)
+    }
+    for i in 0..limit() { print(i) }
+    print(n)
+}

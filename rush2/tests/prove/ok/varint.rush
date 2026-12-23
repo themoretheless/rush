@@ -1,0 +1,27 @@
+//! Numbers in seven bits a byte
+
+fn write(mut out: List<u8>, x: u64) {
+    mut v = x
+    while v >= 0x80 {
+        out.push(u8(v & 0x7f) | 0x80)
+        v = v >> 7
+    }
+    out.push(u8(v))
+}
+
+/// The number and the position behind it
+fn read(s: [u8], from: int) -> (u64, int)?
+    requires 0 <= from <= s.len()
+{
+    mut v: u64 = 0
+    mut shift = 0
+    mut i = from
+    while i < s.len() && shift < 64 {
+        let b = s[i]
+        i += 1
+        v = v | (u64(b & 0x7f) << shift)
+        if b < 0x80 { return Some((v, i)) }
+        shift += 7
+    }
+    None
+}

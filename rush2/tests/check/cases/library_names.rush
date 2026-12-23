@@ -1,0 +1,14 @@
+//!
+fn main() ! Error {
+    for e in fs.list("a")? { print(fs.read_text(e)?) }
+    let s = http.serve(8080, |r| Response.text("x"))
+    s.stop()
+    let q = sdf.sphere(1)
+    let m: Mesh = q
+    print(m.positions.len())
+    let r = http.get("https://a.org/x")
+    if r.status == 200 { print(1) }
+    let d = dict(x=5, y: 6)
+    print(d)
+    spawn http.serve("a:80", |r| Response())
+}

@@ -1,0 +1,63 @@
+; cases 0 to 9 without a gap, some share a block, called with numbers on both sides of the range
+; out: -1
+; out: -1
+; out: 100
+; out: 201
+; out: 300
+; out: 100
+; out: 400
+; out: 35
+; out: 600
+; out: 207
+; out: 700
+; out: 800
+; out: -1
+; out: -1
+; out: -1
+; out: -1
+; out: -1
+; expect: 3438
+func @f(i64) -> (i64) noinline {
+b0:
+  %0 = param.i64 0
+  switch %0, b9 [0 b1] [1 b2] [2 b3] [3 b1] [4 b4] [5 b5] [6 b6] [7 b2] [8 b7] [9 b8]
+b1:
+  ret 100
+b2:
+  %1 = add.i64 %0, 200
+  ret %1
+b3:
+  ret 300
+b4:
+  ret 400
+b5:
+  %2 = mul.i64 %0, 7
+  ret %2
+b6:
+  ret 600
+b7:
+  ret 700
+b8:
+  ret 800
+b9:
+  ret -1
+}
+func @main() -> (i64) {
+b0:
+  jmp b1
+b1:
+  %1 = phi.i64 [b0 -2] [b1 %3]
+  %4 = phi.i64 [b0 0] [b1 %5]
+  %2 = call.i64 @f(%1)
+  callx @rt_test_print(%2)
+  %5 = add.i64 %4, %2
+  %3 = add.i64 %1, 1
+  %6 = icmp.lt.i64 %3, 13
+  br %6, b1, b2
+b2:
+  %7 = call.i64 @f(9223372036854775807)
+  callx @rt_test_print(%7)
+  %8 = call.i64 @f(4294967296)
+  callx @rt_test_print(%8)
+  ret %5
+}

@@ -1,0 +1,74 @@
+; an array of structures: strides that are no power of two, fields of several widths, pointers that move
+; out: 1918197515420
+; out: 0
+; expect: 0
+func @f(i64, i64) -> (i64, i64) noinline {
+b0:
+  %0 = param.i64 0
+  %1 = param.i64 1
+  jmp b1
+b1:
+  %2 = phi.i64 [b0 0] [b2 %17]
+  %3 = phi.i64 [b0 0] [b2 %26]
+  %4 = phi.i64 [b0 %0] [b2 %27]
+  %5 = phi.i64 [b0 0] [b2 %28]
+  %6 = icmp.ge.i64 %5, %1
+  br %6, b3, b2
+b2:
+  %7 = mul.i64 %5, 24
+  %8 = add.i64 %0, %7
+  %9 = mul.i64 %2, 3
+  %10 = load.i64 %8[0]
+  %11 = add.i64 %9, %10
+  %12 = load.i16 %8[10]
+  %13 = add.i64 %11, %12
+  %14 = load.u8 %8[12]
+  %15 = add.i64 %13, %14
+  %16 = load.i32 %8[16]
+  %17 = sub.i64 %15, %16
+  %18 = mul.i64 %3, 3
+  %19 = load.i64 %4[0]
+  %20 = add.i64 %18, %19
+  %21 = load.i16 %4[10]
+  %22 = add.i64 %20, %21
+  %23 = load.u8 %4[12]
+  %24 = add.i64 %22, %23
+  %25 = load.i32 %4[16]
+  %26 = sub.i64 %24, %25
+  %27 = add.i64 %4, 24
+  %28 = add.i64 %5, 1
+  jmp b1
+b3:
+  ret %2, %3
+}
+func @main() -> (i64) {
+b0:
+  %0 = slot.i64 240 align 8
+  jmp b1
+b1:
+  %1 = phi.i64 [b0 0] [b2 %10]
+  %2 = icmp.ge.i64 %1, 10
+  br %2, b3, b2
+b2:
+  %3 = mul.i64 %1, 24
+  %4 = add.i64 %0, %3
+  %5 = mul.i64 %1, -1000003
+  store.i64 %5, %4[0]
+  %6 = mul.i64 %1, 5000
+  store.i16 %6, %4[8]
+  %7 = mul.i64 %1, -4000
+  store.i16 %7, %4[10]
+  %8 = mul.i64 %1, 99
+  store.i32 %8, %4[12]
+  %9 = mul.i64 %1, 123456789012
+  store.i64 %9, %4[16]
+  %10 = add.i64 %1, 1
+  jmp b1
+b3:
+  %11 = call.i64 @f(%0, 10)
+  %12 = proj.i64 %11, 1
+  callx @rt_test_print(%11)
+  %13 = sub.i64 %11, %12
+  callx @rt_test_print(%13)
+  ret 0
+}

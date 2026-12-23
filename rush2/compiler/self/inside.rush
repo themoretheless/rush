@@ -1,0 +1,6 @@
+// What stands inside of the compiler besides its code, for a compiler that has compiled itself: tools/inside.S does this for the one from the
+// seed. tools/self.sh puts the files beside the sources, and this function stands for the one of compiler/back.r
+fn back_inside(mut h: Host, first: str, last: str) -> Bytes {
+    let d = u8_from(if first == "rush_runtime" { embed("inside/runtime.a") } else if first == "rush_std" { embed("inside/library.txt") } else if first == "rush_values" { embed("inside/values.bin") } else { [] })
+    return Bytes { d: d, n: len(d) }
+}

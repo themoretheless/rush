@@ -1,0 +1,94 @@
+struct Event { at: int, user: str, login: bool }
+
+struct Total { user: str, seconds: int }
+
+fn clock(text: str) -> int ! Error {
+    let parts = text.split(':')
+    if parts.len() != 3 { return Err("bad time") }
+    let h = int.parse(parts[0])?
+    let m = int.parse(parts[1])?
+    let s = int.parse(parts[2])?
+    if h > 23 || m > 59 || s > 59 { return Err("time out of range") }
+    h * 3600 + m * 60 + s
+}
+
+fn parse_line(line: str) -> Event ! Error {
+    let words = line.split_whitespace()
+    if words.len() != 3 { return Err("expected three fields") }
+    let at = clock(words[0])?
+    let login = if words[2] == "login" {
+        true
+    } else if words[2] == "logout" {
+        false
+    } else {
+        return Err("unknown action")
+    }
+    Event(at: at, user: words[1], login: login)
+}
+
+fn hms(secs: int) -> String {
+    let h = secs / 3600
+    let m = secs % 3600 / 60
+    let s = secs % 60
+    f"{h:02}:{m:02}:{s:02}"
+}
+
+fn main() {
+    let lines = [
+        "09:15:20 anna login",
+        "09:47:05 anna logout",
+        "09:20:00 ben login",
+        "10:05:00 ben logout",
+        "10:00:00 anna login",
+        "10:30:00 anna logout",
+        "11:00:00 carl logout",
+        "25:00:00 dana login",
+        "12:00 eve login",
+        "11:15:00 ben login",
+        "13:00:00 ben login",
+        "14:00:00 ben logout",
+        "12:00:00 carl login",
+    ]
+    mut open = Map<str, int>()
+    mut spent = Map<str, int>()
+    mut broken = List<String>()
+    for (n, line) in lines.enumerate() {
+        match parse_line(line) {
+            Err(e) => broken.push(f"line {n + 1}: {e}"),
+            Ok(ev) => {
+                let start = open.get(ev.user) ?? -1
+                if ev.login {
+                    if start >= 0 {
+                        broken.push(f"line {n + 1}: {ev.user} logged in twice")
+                    } else {
+                        open[ev.user] = ev.at
+                    }
+                } else if start < 0 {
+                    broken.push(f"line {n + 1}: {ev.user} logged out without a login")
+                } else if ev.at < start {
+                    broken.push(f"line {n + 1}: {ev.user} logged out before logging in")
+                    open[ev.user] = -1
+                } else {
+                    spent.entry(ev.user, 0) += ev.at - start
+                    open[ev.user] = -1
+                }
+            }
+        }
+    }
+    for (user, start) in open {
+        if start >= 0 {
+            broken.push(f"{user}: logged in at {hms(start)} and never logged out")
+        }
+    }
+
+    mut totals = List<Total>()
+    for (user, secs) in spent {
+        totals.push(Total(user: user, seconds: secs))
+    }
+    totals.sort_by_key(|t| (-t.seconds, t.user))
+
+    print("time logged in:")
+    for t in totals { print(f"  {t.user:<6} {hms(t.seconds)}") }
+    print("broken lines:")
+    for b in broken { print(f"  {b}") }
+}

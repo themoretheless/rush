@@ -1,0 +1,13 @@
+// A recursive function is called, not expanded: its result goes through the same test
+fn down(xs: [int], n: int) -> int
+    ensures result < xs.len()  //! fails
+{
+    if n == 0 { return xs.len() }
+    if n == 1 { return down(xs, 0) }
+    down(xs, n - 2)
+}
+fn main() -> int {
+    out(1)  //> 1
+    out(down([4, 7, 1], 9))
+    0
+}

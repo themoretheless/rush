@@ -1,0 +1,7 @@
+//! Right, but without the invariant nobody can show it
+fn find(xs: [int], key: int) -> int
+    ensures result == -1 ==> forall i in 0..xs.len(): xs[i] != key    //~ open ensures
+{
+    for i in 0..xs.len() { if xs[i] == key { return i } }
+    -1
+}

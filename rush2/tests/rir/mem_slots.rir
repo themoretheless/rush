@@ -1,0 +1,77 @@
+; many slots of different sizes and alignments; each has its own bytes and the address it asked for
+; out: 0
+; out: 7
+; out: -8
+; out: 6
+; out: -9
+; out: 16843009
+; out: 723401728380766730
+; out: 289360691352306692
+; out: 217020518514230019
+; out: 5
+; out: 144680345676153346
+; expect: 11
+func @main() -> (i64) {
+b0:
+  %1 = slot.i64 1 align 1
+  %2 = slot.i64 2 align 2
+  %3 = slot.i64 3 align 1
+  %4 = slot.i64 4 align 4
+  %5 = slot.i64 100 align 8
+  %6 = slot.i64 16 align 16
+  %7 = slot.i64 32 align 32
+  %8 = slot.i64 64 align 64
+  %9 = slot.i64 7 align 128
+  %10 = slot.i64 4096 align 4096
+  %11 = slot.i64 8 align 8
+  mfill %5, 1, 100
+  mfill %10, 2, 4096
+  mfill %8, 3, 64
+  mfill %7, 4, 32
+  mfill %9, 5, 7
+  mfill %3, 6, 3
+  store.u8 7, %1[0]
+  store.i16 -8, %2[0]
+  store.i32 -9, %4[0]
+  %12 = vsplat.v.16b 10
+  store.v %12, %6[0]
+  store.i64 11, %11[0]
+  %13 = and.i64 %2, 1
+  %14 = and.i64 %4, 3
+  %15 = and.i64 %5, 7
+  %16 = and.i64 %6, 15
+  %17 = and.i64 %7, 31
+  %18 = and.i64 %8, 63
+  %19 = and.i64 %9, 127
+  %20 = and.i64 %10, 4095
+  %21 = or.i64 %13, %14
+  %22 = or.i64 %15, %16
+  %23 = or.i64 %17, %18
+  %24 = or.i64 %19, %20
+  %25 = or.i64 %21, %22
+  %26 = or.i64 %23, %24
+  %27 = or.i64 %25, %26
+  callx @rt_test_print(%27)
+  %30 = load.u8 %1[0]
+  callx @rt_test_print(%30)
+  %31 = load.i16 %2[0]
+  callx @rt_test_print(%31)
+  %32 = load.u8 %3[2]
+  callx @rt_test_print(%32)
+  %33 = load.i32 %4[0]
+  callx @rt_test_print(%33)
+  %34 = load.i32 %5[96]
+  callx @rt_test_print(%34)
+  %35 = load.i64 %6[8]
+  callx @rt_test_print(%35)
+  %36 = load.i64 %7[24]
+  callx @rt_test_print(%36)
+  %37 = load.i64 %8[56]
+  callx @rt_test_print(%37)
+  %38 = load.u8 %9[6]
+  callx @rt_test_print(%38)
+  %39 = load.i64 %10[4088]
+  callx @rt_test_print(%39)
+  %40 = load.i64 %11[0]
+  ret %40
+}

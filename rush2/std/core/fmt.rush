@@ -1,0 +1,266 @@
+//! Values as text: `print`, `Show`, the formats of f-strings
+
+/// What stands behind the colon of `{x:>8.2}`; the compiler fills it in
+@lang("format") pub struct Format {
+    pub fill: char = ' '    // what the free room is filled with
+    pub side: int = 0       // where the text stands: 1 `<` left, 2 `>` right, 3 `^` in the middle, 0 numbers right, the rest left
+    pub sign: int = 0       // 1: numbers above 0 get a `+`
+    pub width: int = 0      // characters it takes at least
+    pub digits: int = -1    // behind the point, -1 = as many as the number needs
+    pub kind: char = '\0'   // `x` `X` `b` `o` `e` `?`
+    pub zero: int = 0       // 1: zeros between the sign and the digits up to the width
+    pub group: char = '\0'  // `,` or `_` between groups of three digits
+    pub prefix: int = 0     // 1: 0x 0b 0o in front
+    pub inner: int = 0      // 1: a part of another value, texts stand in quotes
+}
+impl Format {
+    /// The wishes that a value passes on to its parts
+    pub fn parts(self) -> Format { Format(digits: self.digits, kind: self.kind, group: self.group, prefix: self.prefix, inner: 1) }
+    /// Fills up what was written behind byte `from` of w to the width
+    pub fn pad(self, mut w: String, from: int, number: bool = false) {
+        let free = self.width - w[from..].chars().count()
+        if free <= 0 { return }
+        let left = if self.side == 1 || self.side == 0 && !number { 0 } else if self.side == 3 { free / 2 } else { free }
+        if left > 0 {
+            let (n, more) = (w.len -% from, left *% self.fill.len_utf8())
+            w.reserve(more)
+            mem.shift(w.ptr.add(from +% more), w.ptr.add(from), n)
+            w.len = from
+            for _ in 0..left { w += self.fill }
+            w.len = w.len +% n
+            mem.touch(mut w)
+        }
+        for _ in left..free { w += self.fill }
+    }
+    /// The rest of the work on a number that stands behind byte `from`, its digits begin at `at`
+    fn number(self, mut w: String, from: int, at: int) {
+        if self.group != '\0' {
+            // From the last digit in front of the point to the left
+            mut i = at
+            while i < w.len && w.byte_at(i).is_digit() { i += 1 }
+            i -= 3
+            while i > at { w.insert(i, self.group); i -= 3 }
+        }
+        if self.zero != 0 && self.side == 0 { for _ in w.len - from..self.width { w.insert(at, "0") } }
+        self.pad(mut w, from, true)
+    }
+}
+
+/// How a value becomes text. Every type has it: structures, enums and tuples are written as in a program, an `impl` gives another text
+@lang("show") pub trait Show {
+    /// Appends the text of self to w; this is what `print(x)` and `f"{x}"` write: ```mut w = ""; (1, "a").show(mut w); w == "(1, \"a\")"```
+    fn show(self, mut w: String) { show_parts(self, mut w, Format()) }
+    /// The text as it stands inside of other values and for `{x:?}`: strings and characters in quotes
+    fn show_source(self, mut w: String) { self.show(mut w) }
+    /// What `{x:…}` writes. Digits and `x b o e` go to the numbers inside
+    fn show_with(self, mut w: String, f: Format) {
+        let from = w.len()
+        if f.digits >= 0 || f.kind != '\0' && f.kind != '?' { show_parts(self, mut w, f.parts()) } else { self.show(mut w) }
+        f.pad(mut w, from)
+    }
+    /// The text of `print` as a String: ```(1.5).to_string() == "1.5"```
+    fn to_string(self) -> String { mut w = String(); self.show(mut w); w }
+}
+/// `P(x: 1, name: "n")`, `Some(1.5)`, `(1, 'c')`, `Id(7)`, `None`
+fn show_parts<T>(x: T, mut w: String, f: Format) {
+    if const T.is_enum {
+        for v in variants_of<T>() {
+            if v.is(x) {
+                w += v.name
+                mut n = 0
+                for p in v.fields { w += if n == 0 { "(" } else { ", " }; n += 1; show_part(p.name, p.get(x), mut w, f) }
+                if n > 0 { w += ')' }
+                return
+            }
+        }
+    } else {
+        // The name without type arguments; a tuple has none
+        let name = T.name
+        w += name.slice(0, name.find(if name.starts_with("(") { "(" } else { "<" }) ?? int.MAX)
+        mut n = 0
+        for p in fields_of<T>() { w += if n == 0 { "(" } else { ", " }; n += 1; show_part(p.name, p.get(x), mut w, f) }
+        if n > 0 { w += ')' } else if name.starts_with("(") { w += "()" }
+    }
+}
+fn show_part<T: Show>(name: str, x: T, mut w: String, f: Format) {
+    if !name.byte_at(0).is_digit() { w += name; w += ": " }                  // parts without a name are called by their number
+    if f.inner == 0 { x.show_source(mut w) } else { x.show_with(mut w, f) }
+}
+
+// ---- numbers ---------------------------------------------------------------------------------------------------------------------------
+impl<T: Int> Show for T {
+    fn show(self, mut w: String) { write_whole(mut w, amount(self), self < T(0), 10, false) }
+    fn show_with(self, mut w: String, f: Format) {
+        let from = w.len()
+        if self < T(0) { w += '-' } else if f.sign != 0 { w += '+' }
+        let base = match f.kind { 'x' | 'X' => 16, 'b' => 2, 'o' => 8, _ => 10 }
+        if f.prefix != 0 { w += match base { 16 => "0x", 2 => "0b", 8 => "0o", _ => "" } }
+        let at = w.len()
+        write_whole(mut w, amount(self), false, base, f.kind == 'X')
+        f.number(mut w, from, at)
+    }
+}
+/// The number without its sign
+@inline fn amount<T: Int>(x: T) -> u64 { if x < T(0) { 0 -% u64.wrapping(x) } else { u64.wrapping(x) } }
+/// Appends a whole number, given by amount and sign
+fn write_whole(mut w: String, x: u64, minus: bool, radix: int, upper: bool) {
+    let room = if radix == 10 { 29 } else { 65 }
+    w.reserve(room)
+    let out = free_end(mut w, room)
+    out[0] = '-'
+    w.len = w.len +% int(minus) +% decimal.write_u64(x, mut out[int(minus)..], radix, upper)
+}
+
+impl Show for f64 { fn show(self, mut w: String) { write_float(self, mut w) } fn show_with(self, mut w: String, f: Format) { format_float(self, self, mut w, f) } }
+impl Show for f32 { fn show(self, mut w: String) { write_float(self, mut w) } fn show_with(self, mut w: String, f: Format) { format_float(self, self, mut w, f) } }
+impl Show for f16 { fn show(self, mut w: String) { write_float(self, mut w) } fn show_with(self, mut w: String, f: Format) { format_float(self, self, mut w, f) } }
+impl Show for bf16 { fn show(self, mut w: String) { write_float(self, mut w) } fn show_with(self, mut w: String, f: Format) { format_float(self, self, mut w, f) } }
+/// The fewest digits that read back
+fn write_float<T: Float>(x: T, mut w: String) { w.reserve(32); let out = free_end(mut w, 32); w.len = w.len +% decimal.write_float(x, mut out) }
+/// The free n bytes behind w
+fn free_end(mut w: String, n: int) -> mut [u8] { mem.mrun(w.ptr.add(w.len), n) }
+/// `exact` is the same number
+fn format_float<T: Float>(x: T, exact: f64, mut w: String, f: Format) {
+    let from = w.len()
+    if exact.signum() < 0.0 { w += '-' } else if f.sign != 0 && !x.is_nan() { w += '+' }
+    let (at, a) = (w.len(), exact.abs())
+    if !a.is_finite() || f.digits < 0 && f.kind != 'e' { write_float(x.abs(), mut w) } else {
+        let room = decimal.fixed_room(a, f.digits.max(0)).max(40)
+        w.reserve(room)
+        let out = free_end(mut w, room)
+        w.len = w.len +% if f.kind != 'e' { decimal.write_fixed(a, f.digits, mut out) } else { decimal.write_scientific(a, if f.digits < 0 { None } else { Some(f.digits) }, mut out) }
+    }
+    if a.is_finite() { f.number(mut w, from, at) } else { f.pad(mut w, from, true) }
+}
+
+// ---- texts, truth, containers ----------------------------------------------------------------------------------------------------------
+impl Show for str {
+    fn show(self, mut w: String) { w += self }
+    fn show_source(self, mut w: String) { w += '"'; write_escaped(self, '"', mut w); w += '"' }
+    fn show_with(self, mut w: String, f: Format) { let from = w.len(); if f.kind == '?' || f.inner != 0 { self.show_source(mut w) } else { w += self }; f.pad(mut w, from) }
+}
+impl Show for String {
+    fn show(self, mut w: String) { w += self }
+    fn show_source(self, mut w: String) { let s: str = self; s.show_source(mut w) }
+    fn show_with(self, mut w: String, f: Format) { let s: str = self; s.show_with(mut w, f) }
+}
+impl Show for char {
+    fn show(self, mut w: String) { w += self }
+    fn show_source(self, mut w: String) { w += '\''; write_escaped(self.to_string(), '\'', mut w); w += '\'' }
+    fn show_with(self, mut w: String, f: Format) {
+        if f.kind != '\0' && f.kind != '?' { int(self).show_with(mut w, f); return }
+        let from = w.len()
+        if f.kind == '?' || f.inner != 0 { self.show_source(mut w) } else { w += self }
+        f.pad(mut w, from)
+    }
+}
+/// s as it stands between quotes in a program
+fn write_escaped(s: str, quote: char, mut w: String) {
+    for c in s.chars() {
+        match c {
+            '\n' => w += "\\n", '\t' => w += "\\t", '\r' => w += "\\r", '\0' => w += "\\0", '\\' => w += "\\\\"
+            _ => { if c == quote { w += '\\' }; if c < ' ' || c == '\x7f' { w += f"\\u\{{int(c):x}\}" } else { w += c } }
+        }
+    }
+}
+impl Show for bool { fn show(self, mut w: String) { w += if self { "true" } else { "false" } } }
+impl Show for () { fn show(self, mut w: String) { w += "()" } }
+impl Show for never { fn show(self, mut w: String) { } }
+impl Show for Range { fn show(self, mut w: String) { w += f"{self.from}..{self.to}" } }
+
+impl<T: Show> Show for [T] {
+    fn show(self, mut w: String) { write_all(self.iter(), mut w, "[", "]") }
+    fn show_with(self, mut w: String, f: Format) { format_all(self.iter(), mut w, f, "[", "]") }
+}
+impl<T: Show> Show for List<T> {
+    fn show(self, mut w: String) { write_all(self.iter(), mut w, "[", "]") }
+    fn show_with(self, mut w: String, f: Format) { format_all(self.iter(), mut w, f, "[", "]") }
+}
+impl<T: Show, n> Show for [T; n] {
+    fn show(self, mut w: String) { write_all(self.iter(), mut w, "[", "]") }
+    fn show_with(self, mut w: String, f: Format) { format_all(self.iter(), mut w, f, "[", "]") }
+}
+/// Elements between brackets, entries of a map between braces
+fn write_all<T: Show, I: Iter<T>>(xs: I, mut w: String, open: str, close: str) {
+    w += open
+    mut more = false
+    for x in xs { if more { w += ", " }; more = true; x.show_source(mut w) }
+    w += close
+}
+fn write_pairs<K: Show, V: Show, I: Iter<(K, V)>>(xs: I, mut w: String) {
+    w += '{'
+    mut more = false
+    for (k, v) in xs { if more { w += ", " }; more = true; k.show_source(mut w); w += ": "; v.show_source(mut w) }
+    w += '}'
+}
+/// The same with a format for the parts: `{xs:.2}`
+fn format_all<T: Show, I: Iter<T>>(xs: I, mut w: String, f: Format, open: str, close: str) {
+    let (from, inner) = (w.len(), f.parts())
+    w += open
+    mut more = false
+    for x in xs { if more { w += ", " }; more = true; x.show_with(mut w, inner) }
+    w += close
+    f.pad(mut w, from)
+}
+fn format_pairs<K: Show, V: Show, I: Iter<(K, V)>>(xs: I, mut w: String, f: Format) {
+    let (from, inner) = (w.len(), f.parts())
+    w += '{'
+    mut more = false
+    for (k, v) in xs { if more { w += ", " }; more = true; k.show_with(mut w, inner); w += ": "; v.show_with(mut w, inner) }
+    w += '}'
+    f.pad(mut w, from)
+}
+
+// ---- failed asserts ------------------------------------------------------------------------------------------------------------------------
+/// What `assert a == b` says when it fails; only the compiler calls it. `left` and `right`: how the sides are written; empty, or the same as the value = not worth a line
+@cold fn assert_sides<T: Show, U: Show>(text: str, left: str, a: T, right: str, b: U) -> String {
+    mut (x, y, w) = (String(), String(), String())
+    w += text
+    a.show_source(mut x)
+    b.show_source(mut y)
+    // Where they differ first; in lists also the number of the element
+    let (p, q) = (x.bytes(), y.bytes())
+    mut at = 0
+    while at < p.len() && at < q.len() && p[at] == q[at] { at += 1 }
+    let long = x.len() > 200 || y.len() > 200
+    let from = if long { (at - 60).max(0) } else { 0 }
+    if left != "" && left != x || long { w += f"\n= {if left == "" { "left" } else { left }} = "; show_window(mut w, x, from) }
+    if right != "" && right != y || long { w += f"\n= {if right == "" { "right" } else { right }} = "; show_window(mut w, y, from) }
+    if x.starts_with("[") && y.starts_with("[") && x != y { w += f"\n= first difference at element {commas_before(x, at)}" }
+    w
+}
+/// At most 200 bytes of s from the byte `from` on, whole characters
+fn show_window(mut w: String, s: str, from: int) {
+    mut (i, to) = (from, (from + 200).min(s.len()))
+    while i > 0 && s.byte_at(i) & 0xC0 == 0x80 { i -= 1 }
+    while to < s.len() && s.byte_at(to) & 0xC0 == 0x80 { to += 1 }
+    if i > 0 { w += "…" }
+    w += s.slice(i, to)
+    if to < s.len() { w += "…" }
+}
+/// How many elements of the outermost list end before byte `at`
+fn commas_before(s: str, at: int) -> int {
+    mut (n, depth, quoted, i) = (0, 0, false, 0)
+    let b = s.bytes()
+    while i < at {
+        let c = b[i]
+        if quoted { if c == '\\' { i += 1 } else if c == '"' { quoted = false } }
+        else if c == '"' { quoted = true }
+        else if c == '[' || c == '(' || c == '{' { depth += 1 }
+        else if c == ']' || c == ')' || c == '}' { depth -= 1 }
+        else if c == ',' && depth == 1 { n += 1 }
+        i += 1
+    }
+    n
+}
+
+// ---- output ------------------------------------------------------------------------------------------------------------------------------
+@trusted("docs/runtime.md") @reads(p) extern fn rt_out(p: Ptr<u8>, n: int) uses term
+@trusted("docs/runtime.md") @reads(p) extern fn rt_err(p: Ptr<u8>, n: int) uses term
+@trusted("docs/runtime.md") extern fn rt_proc_exit(status: int) -> never uses term
+/// Ends the program with a status, 0 = everything went well. What print has written comes out first: ```if false { exit(1) }; true```
+pub fn exit(status: int) -> never { rt_proc_exit(status) }
+/// Writes the text of x and `end` to standard output: `print("a"); print(f"{x:.2}", end: "")`
+@lang("print") pub fn print<T>(x: T, end: str = "\n") { mut w = String.with_capacity(64); x.show(mut w); w += end; rt_out(w.ptr, w.len) }
+/// The same to standard error
+pub fn eprint<T>(x: T, end: str = "\n") { mut w = String.with_capacity(64); x.show(mut w); w += end; rt_err(w.ptr, w.len) }

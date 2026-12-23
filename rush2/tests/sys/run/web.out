@@ -1,0 +1,44 @@
+Hello A b, 1&2
+200 application/json {} 2
+Hello end, -
+cannot GET `http://127.0.0.1:PORT/to/0`: more than 5 redirects
+Hello see, other
+cannot GET `http://127.0.0.1:PORT/away`: it leads to `https://127.0.0.1/`; ask for that address
+301
+1000000
+cannot GET `http://127.0.0.1:PORT/big`: the answer has more than 1000 bytes; `max:` allows more
+204
+Status(404) cannot GET `http://127.0.0.1:PORT/gone`: the answer is 404 Not Found: note 7 does not exist; `check: false` gives this answer as a value
+Status(500) cannot GET `http://127.0.0.1:PORT/secret`: the answer is 500 Internal Server Error; `check: false` gives this answer as a value
+Status(500) cannot GET `http://127.0.0.1:PORT/trap`: the answer is 500 Internal Server Error; `check: false` gives this answer as a value
+Status(500) cannot GET `http://127.0.0.1:PORT/inject`: the answer is 500 Internal Server Error; `check: false` gives this answer as a value
+Status(404) cannot GET `http://127.0.0.1:PORT/none`: the answer is 404 Not Found: not found; `check: false` gives this answer as a value
+cannot write the header `a`: its value contains a control character or the end of a line
+cannot write the header `Content-Length`: it follows from the body and the address and is written without you; leave it out
+cannot POST `http://127.0.0.1:PORT/echo`: the answer is 413 Content Too Large: the body is longer than 2000 bytes; `check: false` gives this answer as a value
+two on one connection: HTTP/1.1 200 OK [2]
+HEAD: HTTP/1.1 200 OK [1]
+pieces: HTTP/1.1 200 OK [1]
+pieces, too many: HTTP/1.1 413 Content Too Large [1]
+pieces, damaged: HTTP/1.1 400 Bad Request [1]
+too long: HTTP/1.1 413 Content Too Large [1]
+two lengths: HTTP/1.1 400 Bad Request [1]
+length and pieces: HTTP/1.1 400 Bad Request [1]
+another name: HTTP/1.1 421 Misdirected Request [1]
+no host: HTTP/1.1 400 Bad Request [1]
+dots: HTTP/1.1 400 Bad Request [1]
+a zero byte: HTTP/1.1 400 Bad Request [1]
+LF alone: HTTP/1.1 400 Bad Request [1]
+another method: HTTP/1.1 501 Not Implemented [1]
+asks first: HTTP/1.1 200 OK [1]
+HTTP/2: HTTP/1.1 505 HTTP Version Not Supported [2]
+long head: HTTP/1.1 431 Request Header Fields Too Large [1]
+cut at 100: HTTP/1.1 431 Request Header Fields Too Large
+cut at 4000: HTTP/1.1 431 Request Header Fields Too Large
+cut at 34000: HTTP/1.1 431 Request Header Fields Too Large
+cut at 40000: HTTP/1.1 431 Request Header Fields Too Large
+cut at 60000: HTTP/1.1 431 Request Header Fields Too Large
+TLS: HTTP/1.1 400 Bad Request [1]
+{"time":"$TIME","level":"error","message":"GET /secret: the key is 12345","method":"GET","path":"/secret","error":"the key is 12345"}
+{"time":"$TIME","level":"error","message":"GET /trap: index 5 is outside 0..1","method":"GET","path":"/trap","error":"index 5 is outside 0..1"}
+{"time":"$TIME","level":"error","message":"the answer of a handler: cannot write the header `x`: its value contains a control character or the end of a line","error":"cannot write the header `x`: its value contains a control character or the end of a line"}

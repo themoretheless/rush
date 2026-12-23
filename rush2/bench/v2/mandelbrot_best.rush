@@ -1,0 +1,39 @@
+// Eight pixels at a time in explicit lanes.
+// args: seed w max_iter
+
+/// Sum of the rounds of eight neighbours.
+fn escape(cr: f64x8, ci: f64, limit: int) -> int {
+    mut zr = f64x8.splat(0.0)
+    mut zi = f64x8.splat(0.0)
+    mut total = 0
+    for _ in 0..limit {
+        let r2 = zr * zr
+        let i2 = zi * zi
+        // A lane that has left never comes back: its value only grows or turns into NaN
+        let inside = (r2 + i2 <= 4.0).count()
+        if inside == 0 { break }
+        total += inside
+        zi = 2.0 * zr * zi + ci
+        zr = r2 - i2 + cr
+    }
+    total
+}
+
+fn main() ! Error {
+    let args = env.args()
+    let seed = int.parse(args[0])?
+    let w = int.parse(args[1])?
+    let limit = int.parse(args[2])?
+    assert w % 8 == 0
+    let shift = (seed % 97) * 0.0001
+    let step = 2.5 / w
+    let lane = f64x8.from([0, 1, 2, 3, 4, 5, 6, 7])
+    mut total = 0
+    for y in 0..w {
+        let ci = y * step - 1.25 + shift
+        for x in (0..w).step_by(8) {
+            total += escape((lane + x) * step - 2.0 + shift, ci, limit)
+        }
+    }
+    print(total)
+}

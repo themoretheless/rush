@@ -1,0 +1,18 @@
+//! Loops over chains are walked from inside of library functions: what their bodies and closures change is unknown behind them
+fn filtered(xs: List<int>) { mut n = 0 ; for x in xs.iter().filter(|x| x > 1) { n = n +% 1 } ; assert n == 0 }    //~ kept assert
+fn mapped(xs: List<int>) { mut n = 0 ; for x in xs.map(|x| x + 1) { n = n +% 1 } ; assert n == 0 }    //~ kept assert, kept overflow
+fn anys(xs: List<int>) { mut n = 0 ; let y = xs.map(|x| x).any(|x| { n = n +% 1 ; false }) ; assert n == 0 ; print(y) }    //~ kept assert
+fn folds(xs: List<int>) { let n = xs.map(|x| x).fold(0, |a, x| a +% 1) ; assert n == 0 }    //~ kept assert
+fn place(xs: List<int>) { let i = xs.map(|x| x).position(|x| x == 1) ?? 0 ; assert i == 0 }    //~ kept assert
+fn joins(xs: List<int>) { let s = xs.map(|x| "a").join(" ") ; assert s.len() == 0 }    //~ kept assert
+fn joined(xs: List<int>) { let s = xs.map(|x| "a").join(" ") ; assert s == "a a" }    //~ kept assert
+fn pairs(xs: List<int>, ys: List<int>) { mut n = 0 ; for (x, y) in xs.zip(ys).filter(|p| p.0 < p.1) { n = n +% 1 } ; assert n == 0 }    //~ kept assert
+fn taken(xs: List<int>) { mut n = 0 ; for x in xs.iter().skip(1).take(3).step_by(2) { n = n +% x } ; assert n == 0 }    //~ kept assert
+fn flat(xs: List<List<int>>) { mut n = 0 ; for x in xs.iter().flat_map(|r| r) { n = n +% 1 } ; assert n == 0 }    //~ kept assert
+fn chars(s: str) { mut n = 0 ; for c in s.chars() { n = n +% 1 } ; assert n == 0 }    //~ kept assert
+fn index(xs: List<int>, ys: [int; 1]) -> int { mut n = 0 ; for x in xs.iter().filter(|x| x > 1) { n = n +% 1 } ; ys[n] }    //~ kept index
+fn made(k: int) -> List<int> { mut out = List<int>(); for i in 0..k { out.push(i) }; out }
+fn counted() { let e = made(2); assert e.map(|x| x).fold(0, |a, x| a + 1) == 0 }    //~ refuted assert
+//! `it.next()` changes the chain inside of a loop: the closure in it goes on running
+fn greatest(xs: List<int>) { mut n = 0 ; let y = xs.filter(|x| { n = n +% 1 ; x > 1 }).filter(|x| x > 2).max() ; assert n <= 1 ; print(y) }    //~ kept assert
+fn least(xs: List<int>, k: int) { mut n = 0 ; let y = xs.map(|x| x).map(|x| { n = n +% k ; x }).filter(|x| x < 3).min() ; assert n <= 0 ; print(y) }    //~ kept assert

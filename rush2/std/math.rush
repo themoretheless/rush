@@ -1,0 +1,1179 @@
+//! Elementary functions for `f32` and `f64`.
+//!
+//! One source serves a single number, vector loops and the GPU: no table, no loop and no jump in the main path. An `if`
+//! chooses between two values that are both computed; `rare(c)` marks the few places where one side may be skipped.
+//! `x.exp()` and `math.exp(x)` are the same function. "Error" is the largest one found, in units in the last place: for
+//! `f32` over all 2^32 arguments, for `f64` over ten million arguments and the known hard cases.
+//!
+//! A number that needs more digits than its type has is a sum of two: `LN2 + LN2_LO`, `(hi, lo)`. `a * b + c` rounds
+//! once, so `a * b - p` is the exact error of `let p = a * b`.
+
+// ---- the functions --------------------------------------------------------------------------------------------------
+
+/// e to the power x. Error 0.86, 0.83. ```math.exp(0.0) == 1.0```
+pub fn exp<T: Real>(x: T) -> T { x.exp() }
+
+/// 2 to the power x, exact for whole x. Error 0.85, 0.83. ```math.exp2(10.0) == 1024.0```
+pub fn exp2<T: Real>(x: T) -> T { x.exp2() }
+
+/// e^x - 1, also exact where x is tiny. Error 0.95, 1.04. ```math.exp_m1(1e-20) == 1e-20```
+@alias("expm1")
+pub fn exp_m1<T: Real>(x: T) -> T { x.exp_m1() }
+
+/// The natural logarithm; -infinity for 0, NaN below. Error 0.87, 0.82. ```math.ln(1.0) == 0.0```
+@alias("log", "loge")
+pub fn ln<T: Real>(x: T) -> T { x.ln() }
+
+/// The logarithm to the base 2, exact for powers of two. Error 0.71, 0.69. ```math.log2(1024.0) == 10.0```
+pub fn log2<T: Real>(x: T) -> T { x.log2() }
+
+/// The logarithm to the base 10. Error 0.65, 0.63. ```math.log10(1000.0) == 3.0```
+pub fn log10<T: Real>(x: T) -> T { x.log10() }
+
+/// ln(1 + x), also exact where x is tiny. Error 0.87, 0.84. ```math.ln_1p(1e-20) == 1e-20```
+@alias("log1p")
+pub fn ln_1p<T: Real>(x: T) -> T { x.ln_1p() }
+
+/// The sine of an angle in radians, for angles of any size. Error 0.85, 0.78. ```math.sin(PI / 2.0) == 1.0```
+pub fn sin<T: Real>(x: T) -> T { x.sin() }
+
+/// The cosine of an angle in radians, for angles of any size. Error 0.84, 0.80. ```math.cos(PI) == -1.0```
+pub fn cos<T: Real>(x: T) -> T { x.cos() }
+
+/// (sin x, cos x), as fast as one of them. Error 0.85, 0.80. ```math.sin_cos(0.0) == (0.0, 1.0)```
+@alias("sincos")
+pub fn sin_cos<T: Real>(x: T) -> (T, T) { x.sin_cos() }
+
+/// The tangent of an angle in radians, for angles of any size. Error 0.86, 0.80. ```math.tan(0.0) == 0.0```
+pub fn tan<T: Real>(x: T) -> T { x.tan() }
+
+/// The angle from -pi/2 to pi/2 whose sine is x; NaN outside of -1..=1. Error 0.72, 0.63. ```math.asin(1.0) == PI / 2.0```
+@alias("arcsin")
+pub fn asin<T: Real>(x: T) -> T { x.asin() }
+
+/// The angle from 0 to pi whose cosine is x; NaN outside of -1..=1. Error 0.68, 0.61. ```math.acos(-1.0) == PI```
+@alias("arccos")
+pub fn acos<T: Real>(x: T) -> T { x.acos() }
+
+/// The angle from -pi/2 to pi/2 whose tangent is x. Error 0.93, 0.93. ```math.atan(1.0) == PI / 4.0```
+@alias("arctan")
+pub fn atan<T: Real>(x: T) -> T { x.atan() }
+
+/// The angle of the point (x, y), from -pi to pi. Error 0.92, 0.90. ```math.atan2(1.0, 0.0) == PI / 2.0```
+@alias("arctan2")
+pub fn atan2<T: Real>(y: T, x: T) -> T { y.atan2(x) }
+
+/// (e^x - e^-x) / 2. Error 0.73, 0.77. ```math.sinh(0.0) == 0.0```
+pub fn sinh<T: Real>(x: T) -> T { x.sinh() }
+
+/// (e^x + e^-x) / 2. Error 0.88, 0.88. ```math.cosh(0.0) == 1.0```
+pub fn cosh<T: Real>(x: T) -> T { x.cosh() }
+
+/// sinh x / cosh x, from -1 to 1. Error 0.79, 0.83. ```math.tanh(20.0) == 1.0```
+pub fn tanh<T: Real>(x: T) -> T { x.tanh() }
+
+/// x to the power y; NaN for x < 0 when y is not whole. Error 0.79, 0.75. ```math.pow(2.0, 10.0) == 1024.0```
+@alias("powf")
+pub fn pow<T: Real>(x: T, y: T) -> T { x.pow(y) }
+
+/// The cube root. Error 0.50, 0.51. ```math.cbrt(-27.0) == -3.0```
+pub fn cbrt<T: Real>(x: T) -> T { x.cbrt() }
+
+/// sqrt(x^2 + y^2) without an overflow on the way. Error 0.75, 0.75. ```math.hypot(3.0, 4.0) == 5.0```
+pub fn hypot<T: Real>(x: T, y: T) -> T { x.hypot(y) }
+
+/// The square root, rounded exactly; NaN for x < 0. ```math.sqrt(2.25) == 1.5```
+pub fn sqrt<T: Real>(x: T) -> T { x.sqrt() }
+
+/// 1 / sqrt(x). Error 1.50, 1.49. ```math.rsqrt(4.0) == 0.5```
+@alias("inv_sqrt", "inverse_sqrt", "recip_sqrt")
+pub fn rsqrt<T: Real>(x: T) -> T { 1.0 / x.sqrt() }
+
+/// The next whole number that is not above x. ```math.floor(-1.5) == -2.0```
+pub fn floor<T: Real>(x: T) -> T { x.floor() }
+
+/// The next whole number that is not below x. ```math.ceil(-1.5) == -1.0```
+pub fn ceil<T: Real>(x: T) -> T { x.ceil() }
+
+/// The nearest whole number, halves away from zero. ```math.round(2.5) == 3.0```
+pub fn round<T: Real>(x: T) -> T { x.round() }
+
+/// The nearest whole number, halves to the even neighbour. ```math.round_ties_even(2.5) == 2.0```
+@alias("round_even", "rint", "roundeven")
+pub fn round_ties_even<T: Real>(x: T) -> T { x.round_ties_even() }
+
+/// The size of x with the sign of the other number. ```math.copysign(3.0, -0.0) == -3.0```
+pub fn copysign<T: Real>(x: T, sign: T) -> T { x.copysign(sign) }
+
+/// 1 or -1, after the sign bit: 1 for 0.0, -1 for -0.0; NaN for NaN. ```math.signum(-0.0) == -1.0```
+pub fn signum<T: Real>(x: T) -> T { x.signum() }
+
+/// x without the digits behind the point. ```math.trunc(-1.5) == -1.0```
+pub fn trunc<T: Real>(x: T) -> T { x.trunc() }
+
+/// The digits behind the point, x - trunc(x): negative for x < 0, NaN for an infinity. ```math.fract(-1.5) == -0.5```
+@alias("frac")
+pub fn fract<T: Real>(x: T) -> T { x.fract() }
+
+/// x % y: what x / y leaves when the quotient is rounded towards zero, exact, with the sign of x. ```math.rem(-7.5, 2.0) == -1.5```
+@alias("fmod")
+pub fn rem<T: Real>(x: T, y: T) -> T { x.rem(y) }
+
+/// The error function: the share of a normal distribution within x sqrt(2) standard deviations. Error 0.94, 0.90. ```math.erf(6.0) == 1.0```
+pub fn erf<T: Real>(x: T) -> T { x.erf() }
+
+/// The gamma function: (x - 1)! for whole x; NaN for 0 > x whole. Error 2.34, 1.94. ```math.gamma(5.0) == 24.0```
+@alias("tgamma")
+pub fn gamma<T: Real>(x: T) -> T { x.gamma() }
+
+/// 1 / (1 + e^-x). Error 1.67, 1.50. ```math.sigmoid(0.0) == 0.5```
+pub fn sigmoid<T: Real>(x: T) -> T { x.sigmoid() }
+
+/// x / (1 + e^-x). Error 1.59, 1.61. ```math.silu(0.0) == 0.0```
+@alias("swish")
+pub fn silu<T: Real>(x: T) -> T { x.silu() }
+
+/// x times the share of a normal distribution below x. Error 4.14, 5.81. ```math.gelu(10.0) == 10.0```
+pub fn gelu<T: Real>(x: T) -> T { x.gelu() }
+
+/// ln(1 + e^x), a smooth max(x, 0). Error 1.62, 1.43. ```math.softplus(-1000.0) == 0.0```
+pub fn softplus<T: Real>(x: T) -> T { x.softplus() }
+
+/// The floats, with everything that is computed here. Constants, polynomials and the work on bits differ between `f32`
+/// and `f64`; the functions are written once for both.
+@prelude
+pub trait Real: Float {
+    // limits
+    const SMALL: Self                                   // below it x is the result where the function begins like x
+    const EXP_MIN: Self                                 // e^x is 0 below it, infinite above EXP_MAX
+    const EXP_MAX: Self
+    const EXP2_MIN: Self
+    const EXP2_MAX: Self
+    const SINH_MAX: Self
+    const TANH_MAX: Self                                // tanh is 1 from here on
+    const ERF_MAX: Self                                 // erf is 1 from here on
+    const SIGMOID_MIN: Self
+    const SIGMOID_MAX: Self
+    const TURNS_MAX: Self                               // above it an angle is reduced with more digits of pi
+    const NORMAL_MAX: Self                              // Phi(-a) is 0 from here on
+    const NORMAL_K: Self                                // t = 1 / (1 + k a) in `normal_tail`
+    // powers of two that keep squares in range
+    const BIG: Self
+    const FEW: Self
+    const UP: Self
+    const DOWN: Self
+    const GROW: Self                                    // makes subnormal numbers normal, GROW = 2^GROW_LOG
+    const GROW_LOG: Self
+    const DIGITS: Self                                  // binary digits behind the leading one
+    // numbers in two parts
+    const LN2: Self
+    const LN2_LO: Self
+    const LN2_SHORT: Self                               // so few digits that products with an exponent are exact
+    const LN2_REST: Self
+    const INV_LN2: Self
+    const INV_LN2_LO: Self
+    const INV_LN10: Self
+    const INV_LN10_LO: Self
+    const HALF_PI: Self
+    const HALF_PI_LO: Self
+    const HALF_PI_LO2: Self
+    const INV_HALF_PI: Self
+    const ATANH: Self                                   // 2 / ln 2
+    const ATANH_LO: Self
+    const ATANH3: Self                                  // 2 / (3 ln 2)
+    const ATANH3_LO: Self
+    const LOG2_LOW: Self                                // log2 of 0.796875 and of 1.25, first parts with few digits
+    const LOG2_LOW_LO: Self
+    const LOG2_HIGH: Self
+    const LOG2_HIGH_LO: Self
+    const LOG2_ROOT: Self                               // log2 sqrt(2 pi)
+    const LOG2_ROOT_LO: Self
+
+    // polynomials, see `minimax.py`
+    fn exp_tail(r: Self) -> Self                        // (e^r - 1 - r) / r^2, |r| <= ln(2) / 2
+    fn ln_tail(z: Self) -> Self                         // ln((1 + s) / (1 - s)) = 2 s + s z p(z), z = s^2, |s| <= 0.172
+    fn log2_tail(z: Self) -> Self                       // log2((1 + s) / (1 - s)) = ATANH s + ATANH3 s^3 + s z^2 p(z), |s| <= 0.0595
+    fn sin_tail(z: Self) -> Self                        // sin r = r + r z p(z), z = r^2, |r| <= pi/4
+    fn cos_tail(z: Self) -> Self                        // cos r = 1 - z/2 + z^2 p(z)
+    fn tan_tail(z: Self) -> Self                        // tan r = r + r z p(z)
+    fn asin_tail(z: Self) -> Self                       // asin x = x + x z p(z), |x| <= 1/2
+    fn atan_tail(z: Self) -> Self                       // atan x = x - x z / 3 + x z^2 p(z), |x| <= 1
+    fn sinh_tail(z: Self) -> Self                       // sinh x = x + x z p(z), |x| <= 1
+    fn erf_tail(z: Self) -> Self                        // erf x = x + x p(z), |x| <= 7/8
+    fn erfc_log(x: Self) -> Self                        // erf x = 1 - e^(-x p(x)), x >= 7/8
+    fn normal_tail(t: Self) -> Self                     // Phi(-a) = e^(-a^2 / 2) t p(t), t = 1 / (1 + NORMAL_K a)
+    fn gamma_tail(w: Self) -> Self                      // log2 gamma(y) = Stirling's formula + p(1 / y^2) / y, y >= 3.5
+
+    // the bits
+    fn pow2(n: Self) -> Self                            // 2^n for a whole n when 2^n is normal, 0 or infinite
+    fn split(x: Self) -> (Self, Self)                   // (e, m) with x = 2^e m, sqrt(1/2) <= m < sqrt(2), for finite x > 0
+    fn exponent(x: Self) -> Self                        // e with 2^e <= x < 2^(e + 1) for normal x > 0
+    fn turn(n: Self, s: Self, c: Self) -> (Self, Self)  // (sin, cos) of an angle + n pi/2 from those of the angle
+    fn big_turns(a: Self) -> (Self, Self, Self)         // `quarter_turns` for a > TURNS_MAX
+    fn cbrt_start(x: Self) -> Self                      // x^(-1/3) with an error of 4 percent
+
+    fn exp(self) -> Self {
+        let a = if self > Self.EXP_MAX { Self.EXP_MAX } else { self }
+        let (n, r, r_lo) = reduce_exp(if a < Self.EXP_MIN { Self.EXP_MIN } else { a }, 0.0)
+        scale(1.0 + (r + exp_rest(r, r_lo)), n)
+    }
+
+    fn exp2(self) -> Self {
+        let a = if self > Self.EXP2_MAX { Self.EXP2_MAX } else { self }
+        let b = if a < Self.EXP2_MIN { Self.EXP2_MIN } else { a }
+        let n = b.round_ties_even()
+        let r = b - n
+        let x = r * Self.LN2
+        scale(1.0 + (x + exp_rest(x, (r * Self.LN2 - x) + r * Self.LN2_LO)), n)
+    }
+
+    @alias("expm1") fn exp_m1(self) -> Self {
+        let a = if self > Self.EXP_MAX { Self.EXP_MAX } else { self }
+        let (hi, lo) = half_exp_m1(if a < -Self.DIGITS { -Self.DIGITS } else { a })
+        if self.abs() < Self.SMALL { self } else { 2.0 * (hi + lo) }
+    }
+
+    @alias("log", "loge") fn ln(self) -> Self {
+        let (e, m) = Self.split(self)
+        ln_edges(self, ln_sum(e, m - 1.0, 0.0))
+    }
+
+    fn log2(self) -> Self {
+        let (hi, lo) = ln_parts(self)
+        let c = hi * Self.INV_LN2_LO
+        ln_edges(self, hi * Self.INV_LN2 + (lo * Self.INV_LN2 + c))
+    }
+
+    fn log10(self) -> Self {
+        let (hi, lo) = ln_parts(self)
+        let c = hi * Self.INV_LN10_LO
+        ln_edges(self, hi * Self.INV_LN10 + (lo * Self.INV_LN10 + c))
+    }
+
+    @alias("log1p") fn ln_1p(self) -> Self { ln_edges(1.0 + self, if self == 0.0 { self } else { ln_one_and(self) }) }
+
+    fn sin(self) -> Self { self.sin_cos().0 }
+
+    fn cos(self) -> Self { self.sin_cos().1 }
+
+    @alias("sincos") fn sin_cos(self) -> (Self, Self) {
+        let (n, r, r_lo) = quarter_turns(self.abs())
+        let (s, c) = sin_cos_small(r, r_lo)
+        let (y, x) = Self.turn(n, s, c)
+        (y * self.signum(), x)
+    }
+
+    fn tan(self) -> Self {
+        let (n, r, r_lo) = quarter_turns(self.abs())
+        let z = r * r
+        // r^3 with its error; r_lo counts 1 + tan^2 times, which is about 1 + z + z^2
+        let w = r * z
+        let w_lo = (r * r - z) * r + (r * z - w)
+        let p = Self.tan_tail(z)
+        let (t, t_lo) = fast_sum(r, w * p + (w_lo * p + ((z * z + z) * r_lo + r_lo)))
+        // after an odd number of quarter turns -1 / tan
+        let g = -1.0 / t
+        let h = ((g * t + 1.0) + g * t_lo) * g + g
+        let odd = (n * 0.5).floor() * 2.0 != n
+        (if odd { h } else { t }) * self.signum()
+    }
+
+    fn asin(self) -> Self {
+        let (big, w, v) = asin_parts(self.abs())
+        (if big { add_parts(Self.HALF_PI, Self.HALF_PI_LO, -w, -v) } else { w + v }).copysign(self)
+    }
+
+    fn acos(self) -> Self {
+        let (big, w, v) = asin_parts(self.abs())
+        let neg = self < 0.0
+        let same = big == neg
+        let k: Self = if big { if neg { 2.0 } else { 0.0 } } else { 1.0 }
+        add_parts(k * Self.HALF_PI, k * Self.HALF_PI_LO, if same { -w } else { w }, if same { -v } else { v })
+    }
+
+    fn atan(self) -> Self {
+        let a = self.abs()
+        let b = if a > Self.BIG { Self.BIG } else { a }
+        // above 1 the angle is pi/2 - atan(1 / b)
+        let big = b > 1.0
+        let c = 1.0 / b
+        let q = if big { c } else { b }
+        let v = atan_rest(q, if big { (1.0 - c * b) * c } else { 0.0 })
+        (if big { add_parts(Self.HALF_PI, Self.HALF_PI_LO, -q, -v) } else { q + v }).copysign(self)
+    }
+
+    fn atan2(self, x: Self) -> Self {
+        let ay = self.abs()
+        let ax = x.abs()
+        let swap = ay > ax
+        // tiny arguments grow, so that the remainder of the division is exact
+        let s: Self = if ax + ay < Self.FEW { Self.UP } else { 1.0 }
+        let a = (if swap { ax } else { ay }) * s
+        let b = (if swap { ay } else { ax }) * s
+        // zeros and infinities would give NaN
+        let c = a / b
+        let q: Self = if a == b { if b == 0.0 { 0.0 } else { 1.0 } } else { c }
+        let e = (a - q * b) / b
+        let v = atan_rest(q, if e.abs() < 1.0 { e } else { 0.0 })
+        let neg = x.signum() < 0.0
+        let k: Self = if swap { 1.0 } else { if neg { 2.0 } else { 0.0 } }
+        let minus = swap != neg
+        add_parts(k * Self.HALF_PI, k * Self.HALF_PI_LO, if minus { -q } else { q }, if minus { -v } else { v }).copysign(self)
+    }
+
+    fn sinh(self) -> Self {
+        let a = self.abs()
+        let z = a * a
+        let small = Self.sinh_tail(z) * (a * z) + a
+        // a quarter of e^a, so that nothing overflows before the last step
+        let (hi, lo) = exp_parts(if a > Self.SINH_MAX { Self.SINH_MAX } else { a }, 2.0)
+        (if a < 1.0 { small } else { 2.0 * (hi + (lo - 0.0625 / (hi + lo))) }).copysign(self)
+    }
+
+    fn cosh(self) -> Self {
+        let a = self.abs()
+        let (hi, lo) = exp_parts(if a > Self.SINH_MAX { Self.SINH_MAX } else { a }, 2.0)
+        2.0 * (hi + (lo + 0.0625 / (hi + lo)))
+    }
+
+    fn tanh(self) -> Self {
+        let a = self.abs()
+        let b = if a > Self.TANH_MAX { Self.TANH_MAX } else { a }
+        // e / (e + 1) with e = (exp(2 a) - 1) / 2
+        let (hi, lo) = half_exp_m1(b + b)
+        let (e, e_lo) = fast_sum(hi, lo)
+        let (d, d_lo) = two_sum(e, 1.0)
+        let r = 1.0 / d
+        let q = e * r
+        let y = ((e - q * d) + (e_lo - q * (d_lo + e_lo))) * r + q
+        (if a < Self.SMALL { a } else { y }).copysign(self)
+    }
+
+    @alias("powf") fn pow(self, y: Self) -> Self {
+        let a = self.abs()
+        let (hi, lo) = log2_parts(a)
+        let p = y * hi
+        let r = exp2_sum(p, (y * hi - p) + y * lo, 1.0)
+        // the edges: 0, infinity, and 1 to any power
+        let edge = a == 0.0 || a == Self.INFINITY || y.abs() == Self.INFINITY
+        let up = (a > 1.0) == (y > 0.0)
+        let v: Self = if edge { if up { Self.INFINITY } else { 0.0 } } else { r }
+        let whole = y.trunc() == y
+        let half = y * 0.5
+        let odd = whole && half.trunc() != half
+        // a negative base wants a whole exponent
+        let w = if odd { v.copysign(self) } else { v }
+        let u = if self < 0.0 && !whole && a < Self.INFINITY { Self.NAN } else { w }
+        let one = self == 1.0 || y == 0.0 || (a == 1.0 && y.abs() == Self.INFINITY)
+        if one { 1.0 } else { if self != self || y != y { Self.NAN } else { u } }
+    }
+
+    fn cbrt(self) -> Self {
+        let a = self.abs()
+        let few = a < Self.FEW
+        let x = if few { a * Self.GROW } else { a }
+        // y = x^(-1/3) and r = x^(1/3) without a division, errors 0.04 -> 3e-5 -> 1e-9
+        let y0 = Self.cbrt_start(x)
+        let h = 1.0 - x * y0 * (y0 * y0)
+        let y = ((h * 0.1728395061728395 + 0.2222222222222222) * h + 0.3333333333333333) * h * y0 + y0
+        let r0 = x * y * y
+        let r = (1.0 - r0 * y) * (r0 * 0.6666666666666666) + r0
+        // x - r^3 from exact products, times 1 / (3 r^2) from y and r
+        let s = r * r
+        let e = (x - s * r) - (r * r - s) * r
+        let k = y * y * (1.0 - r * y * 0.6666666666666666)
+        let c = e * k + r
+        let z = if few { c * Self.pow2(Self.GROW_LOG / -3.0) } else { c }
+        if a < Self.INFINITY { z.copysign(self) } else { self }
+    }
+
+    fn hypot(self, y: Self) -> Self {
+        let ax = self.abs()
+        let ay = y.abs()
+        let swap = ay > ax
+        let a = if swap { ay } else { ax }
+        let b = if swap { ax } else { ay }
+        // powers of two keep the squares in range
+        let big = a > Self.BIG
+        let few = a < Self.FEW
+        let s: Self = if big { Self.DOWN } else { if few { Self.UP } else { 1.0 } }
+        let t: Self = if big { Self.UP } else { if few { Self.DOWN } else { 1.0 } }
+        let u = a * s
+        let v = b * s
+        let u2 = u * u
+        let v2 = v * v
+        let w = u2 + v2
+        let w_lo = ((u2 - w) + v2) + ((u * u - u2) + (v * v - v2))
+        let r = w.sqrt()
+        let c = ((w - r * r) + w_lo) / (r + r + Self.MIN_POSITIVE)
+        let h = (r + c) * t
+        if ax == Self.INFINITY || ay == Self.INFINITY { Self.INFINITY } else { h }
+    }
+
+    fn rem(self, y: Self) -> Self {
+        let a = self.abs()
+        let b = y.abs()
+        let r = rem_step(if rare(a * (Self.EPSILON * 0.5) >= b) { rem_big(a, b) } else { a }, b)
+        if a < Self.INFINITY { (if a < b { a } else { r }).copysign(self) } else { Self.NAN }
+    }
+
+    fn erf(self) -> Self {
+        let a = self.abs()
+        let small = Self.erf_tail(a * a) * a + a
+        let x = if a > Self.ERF_MAX { Self.ERF_MAX } else { a }
+        let q = Self.erfc_log(x)
+        let p = x * q
+        let (hi, lo) = exp_parts(-p, 0.0)
+        // e^(-p - p_lo) = (hi + lo) (1 - p_lo) with the error p_lo of the product
+        (if a < 0.875 { small } else { 1.0 - (hi + (lo - (x * q - p) * hi)) }).copysign(self)
+    }
+
+    fn gamma(self) -> Self {
+        // below -1/2 reflection: gamma(x) = pi / (sin(pi x) gamma(1 - x))
+        let neg = self < -0.5
+        let x = if neg { 1.0 - self } else { if self > Self.NORMAL_MAX * 5.0 { Self.NORMAL_MAX * 5.0 } else { self } }
+        let x_lo: Self = if neg { (1.0 - x) - self } else { 0.0 }
+        // below 4 the argument grows by 4: gamma(x) = gamma(x + 4) / k with k = x (x + 1) (x + 2) (x + 3)
+        let low = x < 4.0
+        let y = if low { x + 4.0 } else { x }
+        let y_lo = (if low { (4.0 - y) + x } else { 0.0 }) + x_lo
+        let v = x + 3.0
+        let v_lo = ((3.0 - v) + x) + x_lo
+        let u = x * v
+        let u_lo = (x * v - u) + (x * v_lo + v * x_lo)
+        let m = u + 2.0
+        let m_lo = ((u - m) + 2.0) + u_lo
+        let k: Self = if low { u * m } else { 1.0 }
+        let k_lo: Self = if low { (u * m - k) + (u * m_lo + m * u_lo) } else { 0.0 }
+        // log2 gamma(y) = (y - 1/2) log2 y - y log2 e + log2 sqrt(2 pi) + a series in 1 / y
+        let (l, l_lo) = log2_parts(y)
+        let g = y - 0.5
+        let p = g * l
+        let p_lo = (g * l - p) + g * l_lo
+        let q = y * Self.INV_LN2
+        let q_lo = (y * Self.INV_LN2 - q) + y * Self.INV_LN2_LO
+        let r = 1.0 / y
+        let tail = Self.gamma_tail(r * r) * r + ((l - r * Self.INV_LN2 * 0.5) * y_lo + Self.LOG2_ROOT_LO)
+        let (s, s_lo) = two_sum(p, -q)
+        let (hi, h_lo) = two_sum(s, Self.LOG2_ROOT)
+        let lo = h_lo + (s_lo + ((p_lo - q_lo) + tail))
+        // sin(pi x) from the nearest multiple of 1/2
+        let n = (self * 2.0).round_ties_even()
+        let f = self - n * 0.5
+        let w = f * (Self.HALF_PI * 2.0)
+        let (sn, cs) = sin_cos_small(w, (f * (Self.HALF_PI * 2.0) - w) + f * (Self.HALF_PI_LO * 2.0))
+        let sp = Self.turn(n - (n * 0.25).round_ties_even() * 4.0, sn, cs).0
+        // the factor c = b / d; its relative error goes into the exponent
+        let b: Self = if neg { k * (Self.HALF_PI * 2.0) } else { 1.0 }
+        let kp_lo = k_lo * (Self.HALF_PI * 2.0) + k * (Self.HALF_PI_LO * 2.0)
+        let b_lo: Self = if neg { (k * (Self.HALF_PI * 2.0) - b) + kp_lo } else { 0.0 }
+        let d = if neg { sp } else { k }
+        let c = b / d
+        let e = ((b - c * d) + (b_lo - c * (if neg { 0.0 } else { k_lo }))) / b
+        let c_lo: Self = if e.abs() < 1.0 { e * Self.INV_LN2 } else { 0.0 }
+        let (t, t_lo) = two_sum(if neg { -hi } else { hi }, (if neg { -lo } else { lo }) + c_lo)
+        let z = exp2_sum(t, t_lo, c)
+        let pole = neg && self.trunc() == self
+        if pole { Self.NAN } else { if self == Self.INFINITY { self } else { z } }
+    }
+
+    fn sigmoid(self) -> Self { sigmoid_times(if self < Self.SIGMOID_MIN { Self.SIGMOID_MIN } else { self }, 1.0) }
+
+    @alias("swish") fn silu(self) -> Self {
+        let a = if self < Self.SIGMOID_MIN { Self.SIGMOID_MIN } else { self }
+        sigmoid_times(a, a)
+    }
+
+    fn gelu(self) -> Self {
+        // x Phi(x) = max(x, 0) - a Phi(-a) with a = |x|
+        let b = self.abs()
+        let a = if b > Self.NORMAL_MAX { Self.NORMAL_MAX } else { b }
+        let d = a * Self.NORMAL_K + 1.0
+        let t = 1.0 / d
+        let t_lo = (1.0 - t * d) - t * (a * Self.NORMAL_K + (1.0 - d))
+        // an error of t changes t p(t) about 2.1 times as much; it joins the error of a^2 / 2 in the exponent
+        let h = a * a
+        let (n, r, r_lo) = reduce_exp(h * -0.5, (t_lo * 4.2 - (a * a - h)) * 0.5)
+        let c = a * t * Self.normal_tail(t)
+        let y = scale(c * (r + exp_rest(r, r_lo)) + c, n)
+        let z = if self > 0.0 { self - y } else { -y }
+        if b < Self.SMALL { self * 0.5 } else { z }
+    }
+
+    fn softplus(self) -> Self { (if self < 0.0 { 0.0 } else { self }) + ln_one_and((-self.abs()).exp()) }
+}
+
+// ---- parts of several functions ---------------------------------------------------------------------------------------
+
+/// `c` itself. As the condition of an `if` it says that a vector loop should test whether any lane needs this side before
+/// it computes it.
+@inline
+fn rare(c: bool) -> bool { c }
+
+/// (s, e) with a + b = s + e exactly
+@inline
+fn two_sum<T: Real>(a: T, b: T) -> (T, T) {
+    let s = a + b
+    let v = s - a
+    (s, (a - (s - v)) + (b - v))
+}
+
+/// The same for |a| >= |b| or a = 0
+@inline
+fn fast_sum<T: Real>(a: T, b: T) -> (T, T) {
+    let s = a + b
+    (s, (a - s) + b)
+}
+
+/// The same for 1 + b, |b| <= 1
+@inline
+fn one_and<T: Real>(b: T) -> (T, T) {
+    let s = 1.0 + b
+    (s, (1.0 - s) + b)
+}
+
+/// k + k_lo + (w + v) for |k| >= |w| or k = 0
+@inline
+fn add_parts<T: Real>(k: T, k_lo: T, w: T, v: T) -> T {
+    let (h, e) = fast_sum(k, w)
+    h + (e + (k_lo + v))
+}
+
+/// y * 2^n for a whole n, in two steps, because 2^n may be too small or too large for the type
+@inline
+fn scale<T: Real>(y: T, n: T) -> T {
+    let h = (n * 0.5).floor()
+    y * T.pow2(h) * T.pow2(n - h)
+}
+
+/// (n, r, r_lo) with x + x_lo = n ln(2) + r + r_lo, a whole n and |r| <= ln(2) / 2
+@inline
+fn reduce_exp<T: Real>(x: T, x_lo: T) -> (T, T, T) {
+    let n = (x * T.INV_LN2).round_ties_even()
+    (n, x - n * T.LN2, x_lo - n * T.LN2_LO)
+}
+
+/// e^(r + r_lo) - 1 - r
+@inline
+fn exp_rest<T: Real>(r: T, r_lo: T) -> T {
+    let s = r + r_lo
+    T.exp_tail(s) * (s * s) + r_lo
+}
+
+/// (hi, lo) with e^x / 2^k = hi + lo
+@inline
+fn exp_parts<T: Real>(x: T, k: T) -> (T, T) {
+    let (n, r, r_lo) = reduce_exp(x, 0.0)
+    let t = T.pow2(n - k)
+    let v = t * r
+    let (hi, e) = fast_sum(t, v)
+    (hi, t * exp_rest(r, r_lo) + e)
+}
+
+/// (hi, lo) with (e^x - 1) / 2 = hi + lo
+@inline
+fn half_exp_m1<T: Real>(x: T) -> (T, T) {
+    let (n, r, r_lo) = reduce_exp(x, 0.0)
+    let t = T.pow2(n - 1.0)
+    let u = t - 0.5
+    let v = t * r
+    let (hi, e) = fast_sum(u, v)
+    (hi, (t * exp_rest(r, r_lo) + e) + ((t - u) - 0.5))
+}
+
+/// c 2^(hi + lo)
+@inline
+fn exp2_sum<T: Real>(hi: T, lo: T, c: T) -> T {
+    let a = if hi > T.EXP2_MAX * 1.25 { T.EXP2_MAX * 1.25 } else { hi }
+    let b = if a < T.EXP2_MIN * 1.25 { T.EXP2_MIN * 1.25 } else { a }
+    let n = b.round_ties_even()
+    let r = b - n
+    let x = r * T.LN2
+    let x_lo = ((r * T.LN2 - x) + r * T.LN2_LO) + (if hi == b { lo } else { 0.0 }) * T.LN2
+    let (s, e) = one_and(x)
+    scale((s + (e + exp_rest(x, x_lo))) * c, n)
+}
+
+/// The value y of a logarithm, or that of 0, negative numbers, infinity and NaN
+@inline
+fn ln_edges<T: Real>(x: T, y: T) -> T {
+    let low = if x == 0.0 { -T.INFINITY } else { T.NAN }
+    if x > 0.0 { if x < T.INFINITY { y } else { x } } else { low }
+}
+
+/// e ln(2) + ln(1 + f) + c for sqrt(1/2) <= 1 + f < sqrt(2) and a small c
+@inline
+fn ln_sum<T: Real>(e: T, f: T, c: T) -> T {
+    // ln(1 + f) = f - h + s (h + z p(z)) with s = f / (2 + f)
+    let s = f / (2.0 + f)
+    let z = s * s
+    let h = 0.5 * f * f
+    let (hi, d) = fast_sum(e * T.LN2_SHORT, f)
+    hi + (s * (T.ln_tail(z) * z + h) + (((d + e * T.LN2_REST) + c) - h))
+}
+
+/// (hi, lo) with ln(x) = hi + lo and some digits more than the type has, for finite x > 0
+@inline
+fn ln_parts<T: Real>(x: T) -> (T, T) {
+    let (e, m) = T.split(x)
+    let f = m - 1.0
+    let s = f / (2.0 + f)
+    let z = s * s
+    let g = 0.5 * f
+    let h = g * f
+    let (t, d) = fast_sum(e * T.LN2_SHORT, f)
+    let hi = t - h
+    // what t - h and the square leave behind
+    let r = ((t - hi) - h) - (g * f - h)
+    (hi, s * (T.ln_tail(z) * z + h) + ((d + e * T.LN2_REST) + r))
+}
+
+/// ln(1 + x) for x > -1
+@inline
+fn ln_one_and<T: Real>(x: T) -> T {
+    let k = T.split(1.0 + x).0
+    // 1 + f + d = 2^-k (1 + x), where d is the error of the sum f
+    let h = (k * -0.5).floor()
+    let p = T.pow2(h)
+    let q = T.pow2(-k - h)
+    let t = p * q - 1.0
+    let y = x * p * q
+    let (f, d) = fast_sum(t, y)
+    ln_sum(k, f, d - d * f)
+}
+
+/// (hi, lo) with log2(x) = hi + lo and about ten digits more than the type has, for finite x > 0
+fn log2_parts<T: Real>(x: T) -> (T, T) {
+    let (e, m) = T.split(x)
+    // m = c (1 + s) / (1 - s) with |s| < 0.0595, s in two parts
+    let low = m < 0.89
+    let high = m > 1.12
+    let c: T = if low { 0.796875 } else { if high { 1.25 } else { 1.0 } }
+    let c_hi: T = if low { T.LOG2_LOW } else { if high { T.LOG2_HIGH } else { 0.0 } }
+    let c_lo: T = if low { T.LOG2_LOW_LO } else { if high { T.LOG2_HIGH_LO } else { 0.0 } }
+    let n = m - c
+    let d = m + c
+    let r = 1.0 / d
+    let s = n * r
+    let s_lo = ((n - s * d) - s * ((c - d) + m)) * r
+    let z = s * s
+    let w = s * z
+    let w_lo = (s * s - z) * s + ((s * z - w) + z * s_lo * 3.0)
+    // the first two terms of the series with their errors
+    let p = s * T.ATANH
+    let p_lo = ((s * T.ATANH - p) + s * T.ATANH_LO) + s_lo * T.ATANH
+    let q = w * T.ATANH3
+    let q_lo = ((w * T.ATANH3 - q) + w * T.ATANH3_LO) + w_lo * T.ATANH3
+    let (h, h_lo) = fast_sum(e + c_hi, p)
+    let (g, g_lo) = fast_sum(h, q)
+    // the tiny parts first, so that they lose nothing to the largest one
+    fast_sum(g, T.log2_tail(z) * (w * z) + (g_lo + ((h_lo + c_lo) + (p_lo + q_lo))))
+}
+
+/// (n, r, r_lo) with a = n pi/2 + r + r_lo up to whole turns, |r| <= pi/4, for a >= 0
+@inline
+fn quarter_turns<T: Real>(a: T) -> (T, T, T) {
+    if rare(a > T.TURNS_MAX) { T.big_turns(a) } else {
+        let n = (a * T.INV_HALF_PI).round_ties_even()
+        // pi/2 in three parts; the first step is exact, the errors of the second go into r_lo
+        let w = n * T.HALF_PI_LO
+        let (r, e) = fast_sum(a - n * T.HALF_PI, -w)
+        (n, r, (e - (n * T.HALF_PI_LO - w)) - n * T.HALF_PI_LO2)
+    }
+}
+
+/// (sin, cos) of r + r_lo for |r| <= pi/4
+@inline
+fn sin_cos_small<T: Real>(r: T, r_lo: T) -> (T, T) {
+    let z = r * r
+    let h = z * 0.5
+    let w = 1.0 - h
+    let v = r_lo * w
+    let s = r + (T.sin_tail(z) * (r * z) + v)
+    let c = w + (T.cos_tail(z) * (z * z) + (((1.0 - w) - h) - r * r_lo))
+    (s, c)
+}
+
+/// (big, w, v) with asin(a) = w + v, or asin(a) = pi/2 - (w + v) if big, for 0 <= a <= 1
+@inline
+fn asin_parts<T: Real>(a: T) -> (bool, T, T) {
+    // above 1/2 the half angle: pi/2 - 2 asin(sqrt((1 - a) / 2))
+    let big = a > 0.5
+    let z = if big { (1.0 - a) * 0.5 } else { a * a }
+    let s = if big { z.sqrt() } else { a }
+    let u = T.asin_tail(z) * (s * z)
+    // the error of the root; MIN_POSITIVE only matters for z = 0
+    let c = (z - s * s) / (s + s + T.MIN_POSITIVE)
+    (big, if big { s + s } else { s }, if big { 2.0 * (u + c) } else { u })
+}
+
+/// atan(q + q_lo) - q for 0 <= q <= 1 and a tiny q_lo
+@inline
+fn atan_rest<T: Real>(q: T, q_lo: T) -> T {
+    let z = q * q
+    // the cube of q with its error, and q_lo times about 1 / (1 + z)
+    let w = q * z
+    let w_lo = (q * q - z) * q + (q * z - w)
+    let c = (q_lo - 0.5 * z * q_lo) - 0.2 * w_lo
+    (T.atan_tail(z) * (w * z) + c) - w * 0.3333333333333333
+}
+
+/// c / (1 + e^-x)
+@inline
+fn sigmoid_times<T: Real>(x: T, c: T) -> T {
+    let (n, r, r_lo) = reduce_exp(if x > T.SIGMOID_MAX { -T.SIGMOID_MAX } else { -x }, 0.0)
+    // e^-x = 2^n (1 + p); for n > 0 both sides of the fraction are divided by 2^n, in two steps for small results
+    let p = r + exp_rest(r, r_lo)
+    let j = n.max(0.0)
+    let h = (j * 0.5).floor()
+    let s = T.pow2(-h)
+    let t = T.pow2(h - j)
+    let u = T.pow2(n - j)
+    let (d, e) = one_and(s * t * u)
+    c * s / (d + (u * p + e)) * t
+}
+
+/// r - trunc(r / c) c without an error, for 0 <= r < 2 c / EPSILON
+@inline
+fn rem_step<T: Real>(r: T, c: T) -> T {
+    // The quotient may be rounded up to a whole number, then the difference is below zero, and it may be a subnormal
+    // number, which kernels take for zero. So small numbers grow first.
+    let g: T = if c > 1.0 { 1.0 } else { T.GROW }
+    let a = r * g
+    let b = c * g
+    let s = a - (r / c).trunc() * b
+    (if s < 0.0 { s + b } else { s }) / g
+}
+
+/// `a` minus a multiple of `b`, so that the quotient of the rest is below 2 / EPSILON
+fn rem_big<T: Real>(a: T, b: T) -> T {
+    let e = if b < T.MIN_POSITIVE { T.exponent(b * T.GROW) - T.GROW_LOG } else { T.exponent(b) }
+    mut r = if a < T.INFINITY && b > 0.0 { a } else { T.NAN }
+    while r * (T.EPSILON * 0.5) >= b {
+        // the smallest c = 2^k b whose quotient has no more digits than a float
+        r = rem_step(r, scale(b, T.exponent(r) - e - T.DIGITS))
+    }
+    r
+}
+
+// ---- f32 --------------------------------------------------------------------------------------------------------------
+
+impl Real for f32 {
+    const SMALL: f32 = 1e-9
+    const EXP_MIN: f32 = -104.0
+    const EXP_MAX: f32 = 89.0
+    const EXP2_MIN: f32 = -151.0
+    const EXP2_MAX: f32 = 129.0
+    const SINH_MAX: f32 = 89.5
+    const TANH_MAX: f32 = 10.0
+    const ERF_MAX: f32 = 4.0
+    const SIGMOID_MIN: f32 = -120.0
+    const SIGMOID_MAX: f32 = 80.0
+    const TURNS_MAX: f32 = 131072.0
+    const NORMAL_MAX: f32 = 15.0
+    const NORMAL_K: f32 = 0.3
+    const BIG: f32 = 1.1529215e18
+    const FEW: f32 = 8.881784e-16
+    const UP: f32 = 1.2379401e27
+    const DOWN: f32 = 8.077936e-28
+    const GROW: f32 = 281474976710656.0
+    const GROW_LOG: f32 = 48.0
+    const DIGITS: f32 = 23.0
+
+    // the sum moves n + 127 into the lowest bits
+    fn pow2(n: f32) -> f32 { f32.from_bits(i32.from_bits(n + 12583039.0) << 23) }
+
+    fn split(x: f32) -> (f32, f32) {
+        let tiny = x < f32.MIN_POSITIVE
+        let i = i32.from_bits(if tiny { x * f32.GROW } else { x }) -% 0x3f3504f3
+        (f32(i >> 23) - (if tiny { f32.GROW_LOG } else { 0.0 }), f32.from_bits((i & 0x7fffff) +% 0x3f3504f3))
+    }
+
+    fn exponent(x: f32) -> f32 { f32((i32.from_bits(x) >> 23) -% 127) }
+
+    fn turn(n: f32, s: f32, c: f32) -> (f32, f32) {
+        let q = i32.saturating(n)
+        let odd = (q & 1) != 0
+        let y = if odd { c } else { s }
+        let x = if odd { s } else { c }
+        (f32.from_bits(i32.from_bits(y) ^ ((q & 2) << 30)), f32.from_bits(i32.from_bits(x) ^ (((q +% 1) & 2) << 30)))
+    }
+
+    /// After Payne and Hanek: a = 2^(12 j) b with a whole b, and of 2^(12 j) 2/pi only the bits from 2 down to 2^-94 matter.
+    /// They are chosen from 2/pi without a table, in one step for each bit of j.
+    fn big_turns(a: f32) -> (f32, f32, f32) {
+        let k = (i32.from_bits(a) >> 23) -% 151
+        let j = ((if k > 0 { k } else { 0 }) *% 43) >> 9
+        let b = a * f32.from_bits((127 -% j *% 12) << 23)
+        let w = two_over_pi(j)
+        let w1 = w.1 * 5.9604645e-8
+        let w2 = w.2 * 3.5527137e-15
+        let w3 = w.3 * 2.1175824e-22
+        // b w modulo 4 from the largest part to the smallest one, without an error until the last line
+        let p0 = b * w.0
+        let p1 = b * w1
+        let p2 = b * w2
+        let (m0, e0) = two_sum(mod4(p0), mod4(b * w.0 - p0))
+        let n0 = m0.round_ties_even()
+        let (m1, e1) = two_sum(m0 - n0, mod4(p1))
+        let n1 = m1.round_ties_even()
+        let (s, e2) = two_sum(b * w1 - p1, p2)
+        let (t, e3) = two_sum(s, e0 + e1)
+        let (u, e4) = two_sum(m1 - n1, t)
+        let u_lo = e4 + ((e2 + e3) + (b * w3 + (b * w2 - p2)))
+        // times pi/2
+        let r = u * f32.HALF_PI
+        (n0 + n1, r, (u * f32.HALF_PI - r) + (u_lo * f32.HALF_PI + u * f32.HALF_PI_LO))
+    }
+
+    fn cbrt_start(x: f32) -> f32 { f32.from_bits(0x54a2fa8c -% i32.saturating(f32(i32.from_bits(x)) * 0.33333334)) }
+
+    // made by tools/minimax.py f32
+    const LN2: f32 = 0.6931472
+    const LN2_LO: f32 = -1.9046542e-9
+    const LN2_SHORT: f32 = 0.69314575
+    const LN2_REST: f32 = 1.4286068e-6
+    const INV_LN2: f32 = 1.442695
+    const INV_LN2_LO: f32 = 1.925963e-8
+    const INV_LN10: f32 = 0.4342945
+    const INV_LN10_LO: f32 = -1.010305e-8
+    const HALF_PI: f32 = 1.5707964
+    const HALF_PI_LO: f32 = -4.371139e-8
+    const HALF_PI_LO2: f32 = -1.7151245e-15
+    const INV_HALF_PI: f32 = 0.63661975
+    const ATANH: f32 = 2.88539
+    const ATANH_LO: f32 = 3.851926e-8
+    const ATANH3: f32 = 0.9617967
+    const ATANH3_LO: f32 = -7.028462e-9
+    const LOG2_LOW: f32 = -0.32757568
+    const LOG2_LOW_LO: f32 = 1.0255652e-6
+    const LOG2_HIGH: f32 = 0.32192993
+    const LOG2_HIGH_LO: f32 = -1.8367533e-6
+    const LOG2_ROOT: f32 = 1.3257481
+    const LOG2_ROOT_LO: f32 = -2.1239488e-8
+
+    fn exp_tail(r: f32) -> f32 {        // error 2^-28.2
+        let r2 = r * r
+        let p0 = (0.00015041577 * r + 0.0013930546) * r2 + (0.008341514 * r + 0.04166651)
+        (p0 * r + 0.16666636) * r + 0.5
+    }
+
+    fn ln_tail(z: f32) -> f32 {        // error 2^-30.2
+        (0.29870927 * z + 0.3997758) * z + 0.66666776
+    }
+
+    fn log2_tail(z: f32) -> f32 {        // error 2^-40.9
+        0.41398317 * z + 0.57707566
+    }
+
+    fn sin_tail(z: f32) -> f32 {        // error 2^-27.9
+        (-0.00019517893 * z + 0.008332187) * z - 0.16666655
+    }
+
+    fn cos_tail(z: f32) -> f32 {        // error 2^-33.0
+        (2.4432327e-5 * z - 0.001388731) * z + 0.041666646
+    }
+
+    fn tan_tail(z: f32) -> f32 {        // error 2^-29.5
+        let z2 = z * z
+        let p0 = (8.2696984e-5 * z + 0.0108384285) * z2 + (0.021282576 * z + 0.054059464)
+        let z4 = z2 * z2
+        ((0.0043810466 * z4 + p0) * z + 0.13332672) * z + 0.3333335
+    }
+
+    fn asin_tail(z: f32) -> f32 {        // error 2^-27.6
+        (((0.042160027 * z + 0.024183892) * z + 0.045469295) * z + 0.07495309) * z + 0.16666752
+    }
+
+    fn atan_tail(z: f32) -> f32 {        // error 2^-27.9
+        let z2 = z * z
+        let p0 = (-0.032964494 * z + 0.0598393) * z2 + (-0.08519779 * z + 0.10994793)
+        let p1 = -0.001991988 * z + 0.011834713
+        let z4 = z2 * z2
+        ((p1 * z4 + p0) * z - 0.14273088) * z + 0.19999471
+    }
+
+    fn sinh_tail(z: f32) -> f32 {        // error 2^-31.6
+        ((2.7822134e-6 * z + 0.00019842896) * z + 0.0083333105) * z + 0.16666667
+    }
+
+    fn erf_tail(z: f32) -> f32 {        // error 2^-30.1
+        let z2 = z * z
+        let p0 = (-0.0008026331 * z + 0.0051909396) * z2 + (-0.026855364 * z + 0.11283623)
+        let z4 = z2 * z2
+        ((7.866652e-5 * z4 + p0) * z - 0.3761263) * z + 0.12837917
+    }
+
+    fn erfc_log(x: f32) -> f32 {        // error 2^-28.2
+        let x2 = x * x
+        let p0 = (-0.00021522967 * x + 0.0032251538) * x2 + (-0.022922458 * x + 0.10531218)
+        (p0 * x + 0.6356804) * x + 1.1285255
+    }
+
+    fn normal_tail(t: f32) -> f32 {        // error 2^-28.0
+        let t2 = t * t
+        let p0 = (-0.079513036 * t + 0.09620713) * t2 + (0.07837141 * t + 0.110239536)
+        let p1 = (-0.020628879 * t + 0.11246603) * t2 + (-0.22828786 * t + 0.19188765)
+        let t4 = t2 * t2
+        ((p1 * t4 + p0) * t + 0.1195713) * t + 0.11968672
+    }
+
+    fn gamma_tail(w: f32) -> f32 {        // error 2^-33.5
+        ((-0.0007089359 * w + 0.0011389987) * w - 0.0040074466) * w + 0.12022459
+    }
+    // end of the part made by tools/minimax.py
+}
+
+/// x modulo 4, exact
+@inline
+fn mod4(x: f32) -> f32 { x - (x * 0.25).round_ties_even() * 4.0 }
+
+/// 24 bits of 2/pi each, from the places 12 j, 12 j + 24, 12 j + 48 and 12 j + 72 on, as numbers from 0 to 4
+fn two_over_pi(j: i32) -> (f32, f32, f32, f32) {
+    let b0 = (j & 1) != 0
+    let b1 = (j & 2) != 0
+    let b2 = (j & 4) != 0
+    let b3 = (j & 8) != 0
+    // j = 8 is the last one: b0, b1 and b2 are 0 then
+    let z0: f32 = if b3 { 1.9578378 } else { 0.63661957 }
+    let z2: f32 = if b3 { 1.7533474 } else { 3.4308817 }
+    let z4: f32 = if b3 { 2.5843694 } else { 0.08267188 }
+    let z6: f32 = if b3 { 0.26391983 } else { 0.15368366 }
+    let y0 = if b2 { 0.08267188 } else { z0 }
+    let y1: f32 = if b2 { 2.6240609 } else { 3.5945876 }
+    let y2 = if b2 { 0.15368366 } else { z2 }
+    let y3: f32 = if b2 { 1.488759 } else { 0.8916216 }
+    let y4 = if b2 { 1.9578378 } else { z4 }
+    let y5: f32 = if b2 { 3.304139 } else { 2.6240609 }
+    let y6 = if b2 { 1.7533474 } else { z6 }
+    let y7: f32 = if b2 { 1.7115684 } else { 1.488759 }
+    let y8: f32 = if b2 { 2.5843694 } else { 1.9578378 }
+    let y9: f32 = if b2 { 1.5772128 } else { 3.304139 }
+    let x0 = if b1 { y2 } else { y0 }
+    let x1 = if b1 { y3 } else { y1 }
+    let x2 = if b1 { y4 } else { y2 }
+    let x3 = if b1 { y5 } else { y3 }
+    let x4 = if b1 { y6 } else { y4 }
+    let x5 = if b1 { y7 } else { y5 }
+    let x6 = if b1 { y8 } else { y6 }
+    let x7 = if b1 { y9 } else { y7 }
+    (if b0 { x1 } else { x0 }, if b0 { x3 } else { x2 }, if b0 { x5 } else { x4 }, if b0 { x7 } else { x6 })
+}
+
+// ---- f64 --------------------------------------------------------------------------------------------------------------
+
+impl Real for f64 {
+    const SMALL: f64 = 1e-17
+    const EXP_MIN: f64 = -746.0
+    const EXP_MAX: f64 = 710.0
+    const EXP2_MIN: f64 = -1076.0
+    const EXP2_MAX: f64 = 1025.0
+    const SINH_MAX: f64 = 710.6
+    const TANH_MAX: f64 = 20.0
+    const ERF_MAX: f64 = 6.0
+    const SIGMOID_MIN: f64 = -760.0
+    const SIGMOID_MAX: f64 = 700.0
+    const TURNS_MAX: f64 = 1099511627776.0
+    const NORMAL_MAX: f64 = 39.0
+    const NORMAL_K: f64 = 0.2
+    const BIG: f64 = 3.273390607896142e150
+    const FEW: f64 = 3.4395525670743494e-136
+    const UP: f64 = 4.149515568880993e180
+    const DOWN: f64 = 2.409919865102884e-181
+    const GROW: f64 = 3.2451855365842673e32
+    const GROW_LOG: f64 = 108.0
+    const DIGITS: f64 = 52.0
+
+    // the sum moves n + 1023 into the lowest bits
+    fn pow2(n: f64) -> f64 { f64.from_bits(int.from_bits(n + 6755399441056767.0) << 52) }
+
+    fn split(x: f64) -> (f64, f64) {
+        let tiny = x < f64.MIN_POSITIVE
+        let i = int.from_bits(if tiny { x * f64.GROW } else { x }) -% 0x3fe6a09e667f3bcd
+        (f64(i >> 52) - (if tiny { f64.GROW_LOG } else { 0.0 }), f64.from_bits((i & 0xfffffffffffff) +% 0x3fe6a09e667f3bcd))
+    }
+
+    fn exponent(x: f64) -> f64 { f64((int.from_bits(x) >> 52) -% 1023) }
+
+    fn turn(n: f64, s: f64, c: f64) -> (f64, f64) {
+        let q = int.saturating(n)
+        let odd = (q & 1) != 0
+        let y = if odd { c } else { s }
+        let x = if odd { s } else { c }
+        (f64.from_bits(int.from_bits(y) ^ ((q & 2) << 62)), f64.from_bits(int.from_bits(x) ^ (((q +% 1) & 2) << 62)))
+    }
+
+    /// After Payne and Hanek: a = m 2^q with a whole m, and of 2^q 2/pi only the 192 bits from 2 down matter.
+    fn big_turns(a: f64) -> (f64, f64, f64) {
+        if a.is_nan() || a == f64.INFINITY { return (0.0, f64.NAN, f64.NAN) }
+        let m = u64.from_bits(a) & 0xfffffffffffff | 0x10000000000000
+        let at = (int.from_bits(a) >> 52) - 1013             // q - 2 + 64, because the table begins with a word of zeros
+        let i = at >> 6
+        let k = at & 63
+        // m times three words, modulo 2^192
+        let (l2, h2) = u64.widening_mul(m, bits_at(i + 2, k))
+        let (l1, h1) = u64.widening_mul(m, bits_at(i + 1, k))
+        let p1 = l1 +% h2
+        let p0 = m *% bits_at(i, k) +% h1 +% u64(p1 < h2)
+        // two bits of turns, then the fraction; from 1/2 on it counts down from the next turn
+        let f0 = p0 << 2 | p1 >> 62
+        let f1 = p1 << 2 | l2 >> 62
+        let up = f0 >> 63
+        let x0 = if up == 1 { ~f0 +% u64(f1 == 0) } else { f0 }
+        let x1 = if up == 1 { ~f1 +% 1 } else { f1 }
+        // the first 53 bits of the fraction and the 64 behind them
+        let z = x0.leading_zeros()
+        let y0 = if z == 0 { x0 } else { x0 << z | x1 >> (64 - z) }
+        let y1 = x1 << z
+        let s = f64.pow2(f64(-53 - z)) * (if up == 1 { -1.0 } else { 1.0 })
+        let hi = f64(y0 >> 11) * s
+        let lo = f64(y0 << 53 | y1 >> 11) * 5.421010862427522e-20 * s
+        let r = hi * f64.HALF_PI
+        (f64((p0 >> 62) + up), r, (hi * f64.HALF_PI - r) + (lo * f64.HALF_PI + hi * f64.HALF_PI_LO))
+    }
+
+    fn cbrt_start(x: f64) -> f64 { f64.from_bits(0x553ef0ff289dd796 -% int.saturating(f64(int.from_bits(x)) * 0.3333333333333333)) }
+
+    // made by tools/minimax.py f64
+    const LN2: f64 = 0.6931471805599453
+    const LN2_LO: f64 = 2.3190468138462996e-17
+    const LN2_SHORT: f64 = 0.6931471805598903
+    const LN2_REST: f64 = 5.497923018708371e-14
+    const INV_LN2: f64 = 1.4426950408889634
+    const INV_LN2_LO: f64 = 2.0355273740931033e-17
+    const INV_LN10: f64 = 0.4342944819032518
+    const INV_LN10_LO: f64 = 1.098319650216765e-17
+    const HALF_PI: f64 = 1.5707963267948966
+    const HALF_PI_LO: f64 = 6.123233995736766e-17
+    const HALF_PI_LO2: f64 = -1.4973849048591698e-33
+    const INV_HALF_PI: f64 = 0.6366197723675814
+    const ATANH: f64 = 2.8853900817779268
+    const ATANH_LO: f64 = 4.0710547481862066e-17
+    const ATANH3: f64 = 0.9617966939259756
+    const ATANH3_LO: f64 = 5.0577616648125907e-17
+    const LOG2_LOW: f64 = -0.3275746580284249
+    const LOG2_LOW_LO: f64 = -7.951818330761124e-14
+    const LOG2_HIGH: f64 = 0.3219280948874257
+    const LOG2_HIGH_LO: f64 = -6.33385952568616e-14
+    const LOG2_ROOT: f64 = 1.3257480647361595
+    const LOG2_ROOT_LO: f64 = -7.153413670427599e-17
+
+    fn exp_tail(r: f64) -> f64 {        // error 2^-61.6
+        let r2 = r * r
+        let p0 = (0.00019841269885500232 * r + 0.0013888888888897058) * r2 + (0.008333333333321757 * r + 0.04166666666666668)
+        let p1 = (2.5108770785238267e-8 * r + 2.755733368386798e-7) * r2 + (2.7557244948150603e-6 * r + 2.480158727320426e-5)
+        let r4 = r2 * r2
+        (((2.0892858674484228e-9 * r4 + p1) * r4 + p0) * r + 0.16666666666666677) * r + 0.5
+    }
+
+    fn ln_tail(z: f64) -> f64 {        // error 2^-59.5
+        let z2 = z * z
+        let p0 = (0.15314075038308056 * z + 0.18183563186520377) * z2 + (0.22222198599686077 * z + 0.28571428742067456)
+        let z4 = z2 * z2
+        ((0.1479574233349608 * z4 + p0) * z + 0.3999999999941654) * z + 0.6666666666666734
+    }
+
+    fn log2_tail(z: f64) -> f64 {        // error 2^-72.6
+        (((0.22418214711500659 * z + 0.26229836855121397) * z + 0.3205989183647535) * z + 0.41219858309150476) * z + 0.5770780163555922
+    }
+
+    fn sin_tail(z: f64) -> f64 {        // error 2^-57.9
+        let z2 = z * z
+        let p0 = (1.5895443273456536e-10 * z - 2.5050734545972574e-8) * z2 + (2.755731353939403e-6 * z - 0.00019841269829360607)
+        (p0 * z + 0.008333333333321842) * z - 0.1666666666666663
+    }
+
+    fn cos_tail(z: f64) -> f64 {        // error 2^-63.9
+        let z2 = z * z
+        let p0 = (-1.1358577086846865e-11 * z + 2.087570245449276e-9) * z2 + (-2.755731419881129e-7 * z + 2.480158728895386e-5)
+        (p0 * z - 0.0013888888888873296) * z + 0.041666666666666595
+    }
+
+    fn tan_tail(z: f64) -> f64 {        // error 2^-59.9
+        let z2 = z * z
+        let p0 = (0.003592100884521265 * z + 0.00886323792219223) * z2 + (0.021869488399321586 * z + 0.05396825397290313)
+        let p1 = (8.355740470860631e-5 * z + 0.00024375108887141343) * z2 + (0.0005888646982867744 * z + 0.0014560455171076742)
+        let p2 = (-2.4281663373415576e-5 * z + 4.8648337904277014e-5) * z2 + (-2.564480539177131e-5 * z + 6.722760241454851e-5)
+        let z4 = z2 * z2
+        ((((9.801119354385082e-6 * z4 + p2) * z4 + p1) * z4 + p0) * z + 0.13333333333325342) * z + 0.3333333333333338
+    }
+
+    fn asin_tail(z: f64) -> f64 {        // error 2^-59.9
+        let z2 = z * z
+        let p0 = (0.01735161281129894 * z + 0.022372214938227487) * z2 + (0.030381942709783494 * z + 0.044642857174562574)
+        let p1 = (0.003707631841723187 * z + 0.010779907635876919) * z2 + (0.011398978291807516 * z + 0.013980811811344104)
+        let p2 = 0.032626386060675895 * z2 + (-0.020995299591191084 * z + 0.021704640311654748)
+        let z4 = z2 * z2
+        (((p2 * z4 + p1) * z4 + p0) * z + 0.07499999999970865) * z + 0.1666666666666676
+    }
+
+    fn atan_tail(z: f64) -> f64 {        // error 2^-57.3
+        let z2 = z * z
+        let p0 = (-0.06666451651515955 * z + 0.0769228620408302) * z2 + (-0.09090907608406919 * z + 0.11111111045845407)
+        let p1 = (-0.042279212859305734 * z + 0.04725830353101827) * z2 + (-0.052546127924665044 * z + 0.05880790270672139)
+        let p2 = (-0.01418087746615811 * z + 0.022292236526493075) * z2 + (-0.0301632025051991 * z + 0.03681218766407735)
+        let p3 = (-0.00015921842858027634 * z + 0.0008646350675070183) * z2 + (-0.0029815560165789927 * z + 0.007389271797035838)
+        let z4 = z2 * z2
+        (((((1.391757969001306e-5 * z4 + p3) * z4 + p2) * z4 + p1) * z4 + p0) * z - 0.14285714284117113) * z + 0.19999999999984153
+    }
+
+    fn sinh_tail(z: f64) -> f64 {        // error 2^-61.8
+        let z2 = z * z
+        let p0 = (1.605665912518877e-10 * z + 2.5052130999168826e-8) * z2 + (2.7557319106754762e-6 * z + 0.00019841269841593413)
+        let z4 = z2 * z2
+        ((7.776601563620603e-13 * z4 + p0) * z + 0.008333333333332912) * z + 0.16666666666666669
+    }
+
+    fn erf_tail(z: f64) -> f64 {        // error 2^-56.3
+        let z2 = z * z
+        let p0 = (-0.0008548329287882487 * z + 0.005223977663802857) * z2 + (-0.02686617064891632 * z + 0.11283791670974283)
+        let p1 = (-1.6617032301006227e-7 * z + 1.649067401187557e-6) * z2 + (-1.4927587719923568e-5 * z + 0.00012055415976234224)
+        let p2 = -1.2861324026900002e-9 * z + 1.5906621845137585e-8
+        let z4 = z2 * z2
+        (((p2 * z4 + p1) * z4 + p0) * z - 0.3761263890318413) * z + 0.1283791670955126
+    }
+
+    fn erfc_log(x: f64) -> f64 {        // error 2^-56.9
+        let x2 = x * x
+        let p0 = (0.0016768192179491858 * x - 0.00020037620272460145) * x2 + (-0.019131267218942566 * x + 0.10277317697386604)
+        let p1 = (-5.996007550971634e-5 * x + 0.00010348856271939068) * x2 + (-1.3838517579052713e-5 * x - 0.0005584586748227033)
+        let p2 = (-1.820039567633818e-7 * x + 1.1852342847533314e-6) * x2 + (-5.8430544703878626e-6 * x + 2.1865329413314844e-5)
+        let p3 = (-1.827196583689668e-12 * x + 7.954131969674572e-11) * x2 + (-1.622283658511699e-9 * x + 2.0591119503712872e-8)
+        let x4 = x2 * x2
+        ((((p3 * x4 + p2) * x4 + p1) * x4 + p0) * x + 0.6366197129436588) * x + 1.1283791683728126
+    }
+
+    fn normal_tail(t: f64) -> f64 {        // error 2^-57.2
+        let t2 = t * t
+        let p0 = (0.04976916059413044 * t + 0.06102410719454677) * t2 + (0.07021370096034434 * t + 0.07659692502635426)
+        let p1 = (-0.008359895213446806 * t + 0.019126114377811962) * t2 + (0.02478519983141663 * t + 0.03772649762008685)
+        let p2 = (-0.38574643969392763 * t + 0.23485706360457603) * t2 + (-0.11854221537520943 * t + 0.04845154835437974)
+        let p3 = (-0.18564960299301567 * t + 0.36711053712304387) * t2 + (-0.49357516885426655 * t + 0.49472669016092563)
+        let p4 = (0.0021942572105531685 * t - 0.006701234054925048) * t2 + (0.0015933107272136273 * t + 0.051076607915221596)
+        let t4 = t2 * t2
+        ((((((-0.0002540764528009581 * t4 + p4) * t4 + p3) * t4 + p2) * t4 + p1) * t4 + p0) * t + 0.07978845585338235) * t + 0.07978845608360484
+    }
+
+    fn gamma_tail(w: f64) -> f64 {        // error 2^-58.4
+        let w2 = w * w
+        let p0 = (-0.0027452377254073928 * w + 0.001213908989139261) * w2 + (-0.0008587403278510541 * w + 0.001144996011844323)
+        let p1 = (-0.14615890647040222 * w + 0.0910367141109811) * w2 + (-0.030683427885570262 * w + 0.00863913156667511)
+        let w4 = w2 * w2
+        ((p1 * w4 + p0) * w - 0.004007486224503074) * w + 0.12022458674074675
+    }
+    // end of the part made by tools/minimax.py
+}
+
+/// 2 / pi behind the point, after 64 zeros
+const TWO_OVER_PI: [u64; 20] = [
+    0x0000000000000000, 0xa2f9836e4e441529, 0xfc2757d1f534ddc0, 0xdb6295993c439041, 0xfe5163abdebbc561,
+    0xb7246e3a424dd2e0, 0x06492eea09d1921c, 0xfe1deb1cb129a73e, 0xe88235f52ebb4484, 0xe99c7026b45f7e41,
+    0x3991d639835339f4, 0x9c845f8bbdf9283b, 0x1ff897ffde05980f, 0xef2f118b5a0a6d1f, 0x6d367ecf27cb09b7,
+    0x4f463f669e5fea2d, 0x7527bac7ebe5f17b, 0x3d0739f78a5292ea, 0x6bfb5fb11f8d5d08, 0x56033046fc7b6bab,
+]
+
+/// 64 bits of the table from bit 64 i + k on, k < 64
+@inline
+fn bits_at(i: int, k: int) -> u64 {
+    if k == 0 { TWO_OVER_PI[i] } else { TWO_OVER_PI[i] << k | TWO_OVER_PI[i + 1] >> (64 - k) }
+}

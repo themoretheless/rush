@@ -1,0 +1,15 @@
+//! spec: 4.2 every requires has to hold; its name is used by the message
+//! expect:
+//! | 4
+//! trap: contract at 7?: even
+fn half(n: int) -> int
+    requires positive: n > 0
+    requires even: n % 2 == 0
+{
+    n / 2
+}
+fn main() {
+    print(half(8))
+    let k = int.parse("7") ?? 0
+    print(half(k))
+}

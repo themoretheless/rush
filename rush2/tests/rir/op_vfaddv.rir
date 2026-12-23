@@ -1,0 +1,108 @@
+; vfaddv in 4s and 2d
+; out: 46293e5940000000
+; out: 7ff0000000000000
+; out: 47d2ced320000000
+; out: 4023000000000000
+; out: 7ff8000000000000
+; out: bfe8000000000000
+; out: 7ff0000000000000
+; out: 7fe1ccf385ebc8a0
+; out: c00b333333333333
+; out: 7ff8000000000000
+; out: 432fffffffffffff
+; expect: 11
+data @v7149f2ca3dcccccdc01000003fc00000 align 16 x"0000c03f000010c0cdcccc3dcaf24971"
+data @vc06000007f8000008000000000000000 align 16 x"00000000000000800000807f000060c0"
+data @v7e967699000116c2bf00000040200000 align 16 x"00002040000000bfc21601009976967e"
+data @v4020000040e000000000000080000000 align 16 x"00000080000000000000e04000002040"
+data @v7f7fffffbf800000408000007fc00000 align 16 x"0000c07f00008040000080bfffff7f7f"
+data @vc0020000000000003ff8000000000000 align 16 x"000000000000f83f00000000000002c0"
+data @v7ff00000000000000000000000000000 align 16 x"0000000000000000000000000000f07f"
+data @v7fe1ccf385ebc8a08000000000000000 align 16 x"0000000000000080a0c8eb85f3cce17f"
+data @vc00c0000000000003fb999999999999a align 16 x"9a9999999999b93f0000000000000cc0"
+data @v40220000000000007ff8000000000000 align 16 x"000000000000f87f0000000000002240"
+data @vc0040000000000004330000000000002 align 16 x"020000000000304300000000000004c0"
+func @f_4s(v) -> (f32) noinline {
+b0:
+  %0 = param.v 0
+  %9 = vfaddv.f32.4s %0
+  ret %9
+}
+func @number(f64) -> (f64) {
+b0:
+  %0 = param.f64 0
+  %1 = fcmp.eq.f64 %0, %0
+  %2 = const.f64 0x7ff8000000000000
+  %3 = select.f64 %1, %0, %2
+  ret %3
+}
+func @f_2d(v) -> (f64) noinline {
+b0:
+  %0 = param.v 0
+  %9 = vfaddv.f64.2d %0
+  ret %9
+}
+func @main() -> (i64) {
+b0:
+  %1 = addr.i64 @v7149f2ca3dcccccdc01000003fc00000
+  %2 = load.v %1[0]
+  %3 = call.f32 @f_4s(%2)
+  %4 = fext.f64 %3
+  %5 = call.f64 @number(%4)
+  callx @rt_test_print_f64(%5)
+  %6 = addr.i64 @vc06000007f8000008000000000000000
+  %7 = load.v %6[0]
+  %8 = call.f32 @f_4s(%7)
+  %9 = fext.f64 %8
+  %10 = call.f64 @number(%9)
+  callx @rt_test_print_f64(%10)
+  %11 = addr.i64 @v7e967699000116c2bf00000040200000
+  %12 = load.v %11[0]
+  %13 = call.f32 @f_4s(%12)
+  %14 = fext.f64 %13
+  %15 = call.f64 @number(%14)
+  callx @rt_test_print_f64(%15)
+  %16 = addr.i64 @v4020000040e000000000000080000000
+  %17 = load.v %16[0]
+  %18 = call.f32 @f_4s(%17)
+  %19 = fext.f64 %18
+  %20 = call.f64 @number(%19)
+  callx @rt_test_print_f64(%20)
+  %21 = addr.i64 @v7f7fffffbf800000408000007fc00000
+  %22 = load.v %21[0]
+  %23 = call.f32 @f_4s(%22)
+  %24 = fext.f64 %23
+  %25 = call.f64 @number(%24)
+  callx @rt_test_print_f64(%25)
+  %26 = addr.i64 @vc0020000000000003ff8000000000000
+  %27 = load.v %26[0]
+  %28 = call.f64 @f_2d(%27)
+  %29 = call.f64 @number(%28)
+  callx @rt_test_print_f64(%29)
+  %30 = addr.i64 @v7ff00000000000000000000000000000
+  %31 = load.v %30[0]
+  %32 = call.f64 @f_2d(%31)
+  %33 = call.f64 @number(%32)
+  callx @rt_test_print_f64(%33)
+  %34 = addr.i64 @v7fe1ccf385ebc8a08000000000000000
+  %35 = load.v %34[0]
+  %36 = call.f64 @f_2d(%35)
+  %37 = call.f64 @number(%36)
+  callx @rt_test_print_f64(%37)
+  %38 = addr.i64 @vc00c0000000000003fb999999999999a
+  %39 = load.v %38[0]
+  %40 = call.f64 @f_2d(%39)
+  %41 = call.f64 @number(%40)
+  callx @rt_test_print_f64(%41)
+  %42 = addr.i64 @v40220000000000007ff8000000000000
+  %43 = load.v %42[0]
+  %44 = call.f64 @f_2d(%43)
+  %45 = call.f64 @number(%44)
+  callx @rt_test_print_f64(%45)
+  %46 = addr.i64 @vc0040000000000004330000000000002
+  %47 = load.v %46[0]
+  %48 = call.f64 @f_2d(%47)
+  %49 = call.f64 @number(%48)
+  callx @rt_test_print_f64(%49)
+  ret 11
+}

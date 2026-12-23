@@ -1,0 +1,470 @@
+//! YAML 1.2, the part that configurations use: maps and lists by indentation or in brackets, plain and quoted texts, `|` and `>`, comments, anchors
+//! and aliases, one document. The rules for types are those of JSON.
+//!
+//! Only `true`, `false`, `null`, `~` and numbers are something else than texts: `yes`, `no`, `on` and `2026-05-17` are texts. An error are tabs in the
+//! indentation, a name twice, keys that are no single line, tags other than those of JSON, and aliases that together stand for more than 64 MiB.
+
+/// ```
+/// struct Job { name: str, runs: List<str>, env: Map<str, int> = {} }
+/// let j = yaml.parse<Job>("name: build   # first\nruns:\n- make\n- |\n  a\n  b\nenv: {N: 5}\n")?
+/// assert j.runs == ["make", "a\nb\n"] && j.env["N"] == 5
+/// assert yaml.parse<Job>("name: a\nruns: b").err().unwrap().text == "runs: expected a list, got \"b\" (line 2)"
+/// ```
+@alias("read", "decode", "loads", "safe_load") pub fn parse<T = Json>(text: str, strict: bool = false, depth: int = 128) -> T ! Error notrap {
+    // A mistake in here is an error of kind Trap, not the end of the task
+    attempt { read_text<T>(text, strict, depth)? }
+}
+
+fn read_text<T>(text: str, strict: bool, depth: int) -> T ! Error {
+    mut r = YamlReader(text, text.bytes(), most: depth)
+    let root = r.document()?
+    toml.tree_value<T>(r.tree, root, strict, depth)
+}
+
+/// A value by indentation: ```yaml.stringify({"a": [1, 2], "b": "yes: no"}) == "a:\n- 1\n- 2\nb: \"yes: no\"\n"```
+@alias("write", "encode", "to_string", "dumps", "dump") pub fn stringify<T>(x: T) -> String {
+    mut out = ""
+    write_yaml(Json.from(x), 0, mut out)
+    out
+}
+
+/// `written`: the last plain text as it was written, for `!!str 12`
+struct YamlReader { text: str, b: [u8], most: int, tree: TomlTree = TomlTree(), names: Map<str, int> = {}, at: int = 0, line: int = 1, start: int = 0, written: str = "" }
+
+fn is_indicator(c: u8) -> bool { ",[]{}#&*!|>'\"%@`".bytes().contains(c) }
+
+impl YamlReader {
+    fn wrong(self, what: str) -> Error { Error(f"yaml: {what} (line {self.line})", Format) }
+    fn peek(self, ahead: int = 0) -> u8 { if self.at + ahead < self.b.len() { self.b[self.at + ahead] } else { 0 } }
+    /// Nothing, a blank or a line end stands there
+    fn gap(self, ahead: int = 0) -> bool { self.at + ahead >= self.b.len() || self.peek(ahead) == ' ' || self.peek(ahead) == '\t' || self.peek(ahead) == '\n' || self.peek(ahead) == '\r' }
+    fn at_line_end(self) -> bool { self.at >= self.b.len() || self.peek() == '\n' || self.peek() == '\r' && self.peek(1) == '\n' }
+    fn column(self) -> int { self.at - self.start }
+    fn blanks(mut self) { while self.peek() == ' ' || self.peek() == '\t' { self.at += 1 } }
+    fn next_line(mut self) {
+        if self.peek() == '\r' { self.at += 1 }
+        if self.at < self.b.len() { self.at += 1; self.line += 1; self.start = self.at }
+    }
+    /// `---` or `...` at the start of a line
+    fn mark(self, s: str) -> bool { self.column() == 0 && self.b[self.at..].starts_with(s.bytes()) && self.gap(3) }
+
+    fn comment(mut self) {
+        let from = self.at
+        self.blanks()
+        if self.peek() == '#' && (self.at > from || self.column() == 0 || self.at > 0 && (self.b[self.at - 1] == ' ' || self.b[self.at - 1] == '\t')) { while !self.at_line_end() { self.at += 1 } }
+    }
+
+    /// To the next line that has something; tabs in front of it are an error
+    fn space(mut self) -> () ! Error {
+        loop {
+            self.comment()
+            if !self.at_line_end() { break }
+            if self.at >= self.b.len() { return Ok(()) }
+            self.next_line()
+        }
+        if self.text[self.start..self.at].trim().is_empty() && self.text[self.start..self.at].contains("\t") { return Err(self.wrong("a tab in the indentation")) }
+    }
+
+    fn end_of_line(mut self) -> () ! Error {
+        self.comment()
+        if !self.at_line_end() { return Err(self.wrong(f"the end of the line expected, got {json.stringify(self.text.slice(self.at, self.at + 4))}")) }
+    }
+
+    fn document(mut self) -> int ! Error {
+        for (i, c) in self.b.enumerate() {
+            if c < 0x20 && c != '\t' && c != '\n' && !(c == '\r' && i + 1 < self.b.len() && self.b[i + 1] == '\n') || c == 0x7f || c == 0xc2 && i + 1 < self.b.len() && self.b[i + 1] < 0xa0 && self.b[i + 1] != 0x85 { return Err(self.wrong(f"a control character at byte {i}")) }
+        }
+        if self.text.starts_with("\u{feff}") { self.at = 3; self.start = 3 }
+        self.space()?
+        mut directive = false
+        while self.peek() == '%' && self.column() == 0 { directive = true; while !self.at_line_end() { self.at += 1 }; self.space()? }
+        if self.mark("---") { self.at += 3 } else if directive { return Err(self.wrong("`---` is missing behind a line with %")) }
+        let root = self.node(-1, false, 0)?
+        self.space()?
+        if self.mark("...") { self.at += 3; self.end_of_line()?; self.space()? }
+        if self.at < self.b.len() { return Err(self.wrong(if self.mark("---") { "one document is expected" } else { "something behind the end of the value; is the indentation right?" })) }
+        root
+    }
+
+    fn plain(mut self, json: str, line: int) -> int { self.tree.add(TomlKind.Plain, line, json) }
+    fn words_of(mut self, s: str, line: int) -> int { self.tree.add(TomlKind.Text, line, s) }
+
+    /// The value whose lines stand further to the right than column n. `inside`: it stands behind `key:` in the same line, so no other key may
+    fn node(mut self, n: int, inside: bool, depth: int) -> int ! Error {
+        if depth > self.most { return Err(self.wrong("too many lists and maps in each other")) }
+        let first = self.line
+        self.space()?
+        let same = inside && self.line == first
+        // A list may stand at the column of its key
+        let list = self.peek() == '-' && self.gap(1)
+        if self.at >= self.b.len() || self.mark("---") || self.mark("...") || self.column() <= n && !(inside && !same && list && self.column() == n) { return Ok(self.plain("null", first)) }
+        let c = self.peek()
+        if c == '&' || c == '!' { return self.marked(n, inside, depth) }
+        let (line, column) = (self.line, self.column())
+        if list { return if same { Err(self.wrong("a list behind a key begins in a line of its own")) } else { self.block_list(column, depth) } }
+        if c == '?' && self.gap(1) { return Err(self.wrong("keys with `?` are not read")) }
+        if c == '|' || c == '>' { return self.block_text(n) }
+        let before = (self.at, self.line, self.start)
+        if c != '[' && c != '{' {
+            // A key is a text of one line with a colon and a gap behind it
+            if let Some(key) = self.key()? { return if same { Err(self.wrong("a second key in one line")) } else { self.block_map(column, key, depth) } }
+            self.at = before.0
+            self.line = before.1
+            self.start = before.2
+        }
+        if c == '*' { let i = self.alias()?; self.end_of_line()?; return Ok(i) }
+        if c == '[' || c == '{' { let i = self.flow(depth)?; self.end_of_line()?; return Ok(i) }
+        if c == '"' || c == '\'' { let s = self.quoted(n)?; self.end_of_line()?; return Ok(self.words_of(s, line)) }
+        let s = self.words(n, false)?
+        self.written = s
+        self.end_of_line()?
+        self.plain(meaning(s), line)
+    }
+
+    /// `&name` and `!!str` in front of a value
+    fn marked(mut self, n: int, inside: bool, depth: int) -> int ! Error {
+        mut (name, tag) = ("", "")
+        while self.peek() == '&' || self.peek() == '!' {
+            let from = self.at
+            while !self.gap() && !(self.peek() == ',' || self.peek() == ']' || self.peek() == '}') { self.at += 1 }
+            let word = self.text[from..self.at]
+            if word.len() < 2 && word != "!" || (if word.starts_with("&") { !name.is_empty() } else { !tag.is_empty() }) { return Err(self.wrong("two anchors or tags, or an empty one")) }
+            if word.starts_with("&") && !word[1..].bytes().all(|c| c.is_alphanumeric() || c == '_' || c == '-') { return Err(self.wrong("the name of an anchor is letters, digits, `_` and `-`")) }
+            if word.starts_with("&") { name = word[1..] } else { tag = word }
+            self.blanks()
+        }
+        if !["", "!", "!!str", "!!int", "!!float", "!!bool", "!!null", "!!map", "!!seq"].contains(tag) { return Err(self.wrong(f"the tag {tag} is not known")) }
+        self.written = ""
+        let quoted = self.peek() == '"' || self.peek() == '\'' || self.peek() == '|' || self.peek() == '>'
+        let i = self.node(n, inside, depth)?
+        if (tag == "!!str" || tag == "!") && !quoted && self.tree.nodes[i].kind == TomlKind.Plain {
+            // The text as it was written
+            self.tree.nodes[i].text = self.written
+            self.tree.nodes[i].kind = TomlKind.Text
+        }
+        if !name.is_empty() { self.names.insert(name, i) }
+        i
+    }
+
+    fn alias(mut self) -> int ! Error {
+        self.at += 1
+        let from = self.at
+        while !self.gap() && self.peek() != ',' && self.peek() != ']' && self.peek() != '}' { self.at += 1 }
+        let name = self.text[from..self.at]
+        let i = self.names.get(name) ?? return Err(self.wrong(f"there is no &{name} before this place"))
+        self.tree.add(TomlKind.Same, self.line, first: i)
+    }
+
+    fn block_list(mut self, column: int, depth: int) -> int ! Error {
+        let list = self.tree.add(TomlKind.Items, self.line)
+        loop {
+            self.at += 1
+            let part = self.node(column, false, depth + 1)?
+            self.tree.append(list, part)
+            self.space()?
+            if self.at >= self.b.len() || self.column() != column || self.mark("---") || self.mark("...") { break }
+            if self.peek() != '-' || !self.gap(1) { break }
+        }
+        list
+    }
+
+    /// `first` is the key that has been read already, up to behind its colon
+    fn block_map(mut self, column: int, first: str, depth: int) -> int ! Error {
+        let map = self.tree.add(TomlKind.Closed, self.line)
+        mut key = first
+        loop {
+            if self.tree.find(map, key).is_some() { return Err(self.wrong(f"the name {json.stringify(key)} stands twice")) }
+            let part = self.node(column, true, depth + 1)?
+            self.tree.put(map, key, part)
+            self.space()?
+            if self.at >= self.b.len() || self.column() != column || self.mark("---") || self.mark("...") { break }
+            key = self.key()? ?? return Err(self.wrong("a key and a colon expected"))
+        }
+        map
+    }
+
+    /// A key and its colon, when they stand here
+    fn key(mut self) -> str? ! Error {
+        let line = self.line
+        let c = self.peek()
+        mut s = ""
+        if c == '"' || c == '\'' {
+            s = self.quoted(int.MAX)?
+            if self.line != line { return Ok(None) }
+        } else if is_indicator(c) || (c == '-' || c == '?' || c == ':') && self.gap(1) { return Ok(None) }
+        else { s = self.line_of_words(false) }
+        self.blanks()
+        if self.peek() != ':' || !self.gap(1) { return Ok(None) }
+        self.at += 1
+        Ok(Some(s))
+    }
+
+    /// The part of a plain text that stands in this line, without the blanks at its end
+    fn line_of_words(mut self, flow: bool) -> str {
+        let from = self.at
+        mut end = from
+        while !self.at_line_end() {
+            let c = self.peek()
+            if c == ':' && (self.gap(1) || flow && ",[]{}".bytes().contains(self.peek(1))) || c == '#' && self.at > from && self.gap(-1) || flow && ",[]{}".bytes().contains(c) { break }
+            self.at += 1
+            if c != ' ' && c != '\t' { end = self.at }
+        }
+        self.at = end
+        self.text[from..end]
+    }
+
+    /// A plain text; further lines stand further to the right than column n
+    fn words(mut self, n: int, flow: bool) -> String ! Error {
+        let c = self.peek()
+        if is_indicator(c) || flow && (c == '?' || c == ':') || (c == '-' || c == '?' || c == ':') && (self.gap(1) || flow && ",[]{}".bytes().contains(self.peek(1))) { return Err(self.wrong(f"no text can begin with `{char(c)}`; put it into quotes")) }
+        mut out: String = self.line_of_words(flow)
+        loop {
+            let before = (self.at, self.line, self.start)
+            self.blanks()
+            if !self.at_line_end() || self.at >= self.b.len() { self.at = before.0; return Ok(out) }
+            mut lines = 0
+            while self.at_line_end() && self.at < self.b.len() { self.next_line(); lines += 1; self.blanks() }
+            let c = self.peek()
+            if self.at >= self.b.len() || self.column() <= n || c == '#' || self.mark("---") || self.mark("...") || flow && (",[]{}".bytes().contains(c) || c == ':') {
+                self.at = before.0
+                self.line = before.1
+                self.start = before.2
+                return Ok(out)
+            }
+            out += if lines == 1 { " " } else { "\n".repeat(lines - 1) }
+            out += self.line_of_words(flow)
+        }
+    }
+
+    /// A text in quotes. Line ends in it count as in a plain text
+    fn quoted(mut self, n: int) -> String ! Error {
+        let quote = self.peek()
+        self.at += 1
+        mut out = ""
+        loop {
+            if self.at >= self.b.len() { return Err(self.wrong("a text that nothing closes")) }
+            let c = self.peek()
+            if c == quote {
+                self.at += 1
+                if quote == '\'' && self.peek() == '\'' { out += '\''; self.at += 1; continue }
+                return Ok(out)
+            }
+            if self.at_line_end() {
+                while out.ends_with(" ") || out.ends_with("\t") { out.pop() }
+                mut lines = 0
+                while self.at_line_end() && self.at < self.b.len() { self.next_line(); lines += 1; if self.mark("---") || self.mark("...") { return Err(self.wrong("a text that nothing closes")) }; self.blanks() }
+                if self.at < self.b.len() && n != int.MAX && self.column() <= n { return Err(self.wrong("a line of a text stands too far to the left")) }
+                out += if lines == 1 { " " } else { "\n".repeat(lines - 1) }
+            } else if c == '\\' && quote == '"' { self.at += 1; self.escape(mut out)? }
+            else {
+                let from = self.at
+                while !self.at_line_end() && self.peek() != quote && !(quote == '"' && self.peek() == '\\') { self.at += 1 }
+                out += self.text[from..self.at]
+            }
+        }
+    }
+
+    fn escape(mut self, mut out: String) -> () ! Error {
+        if self.at_line_end() {
+            // The line goes on without a blank; empty lines count
+            self.next_line()
+            self.blanks()
+            while self.at_line_end() && self.at < self.b.len() { out += '\n'; self.next_line(); self.blanks() }
+            return Ok(())
+        }
+        let c = self.peek()
+        self.at += 1
+        let size = if c == 'x' { 2 } else if c == 'u' { 4 } else if c == 'U' { 8 } else {
+            out += match char(c) {
+                '0' => '\0'
+                'a' => '\u{7}'
+                'b' => '\u{8}'
+                't' | '\t' => '\t'
+                'n' => '\n'
+                'v' => '\u{b}'
+                'f' => '\u{c}'
+                'r' => '\r'
+                'e' => '\u{1b}'
+                ' ' => ' '
+                '"' => '"'
+                '/' => '/'
+                '\\' => '\\'
+                'N' => '\u{85}'
+                '_' => '\u{a0}'
+                'L' => '\u{2028}'
+                'P' => '\u{2029}'
+                _ => return Err(self.wrong("an unknown character behind `\\`"))
+            }
+            return Ok(())
+        }
+        mut x = 0
+        for _ in 0..size { x = x * 16 + (self.peek().to_digit(radix: 16) ?? return Err(self.wrong(f"{size} digits expected behind `\\{char(c)}`"))); self.at += 1 }
+        if x > 0x10_ffff || 0xd800 <= x < 0xe000 { return Err(self.wrong("no such character")) }
+        out += char(x)
+    }
+
+    /// `|` keeps the lines, `>` joins them. n is the column of what is around the text
+    fn block_text(mut self, n: int) -> int ! Error {
+        let (line, fold) = (self.line, self.peek() == '>')
+        self.at += 1
+        mut (keep, indent) = (0, -1)
+        for _ in 0..2 {
+            let c = self.peek()
+            if c == '+' || c == '-' { keep = if c == '+' { 1 } else { -1 }; self.at += 1 }
+            else if '1' <= c <= '9' { indent = n.max(0) + int(c - '0'); self.at += 1 }
+        }
+        if !self.gap() { return Err(self.wrong("an unknown character behind `|` or `>`")) }
+        self.end_of_line()?
+        self.next_line()
+        mut lines: List<str> = []
+        // Blanks of empty lines in front of the first one, and whether the text of the last one ends with the document
+        mut (wide, open) = (0, false)
+        loop {
+            if self.at >= self.b.len() || self.mark("---") || self.mark("...") { break }
+            let from = self.at
+            while self.peek() == ' ' && (indent < 0 || self.column() < indent) { self.at += 1 }
+            if self.at >= self.b.len() { break }
+            if self.at_line_end() { lines.push(""); wide = wide.max(self.column()); self.next_line(); continue }
+            if indent < 0 {
+                if self.column() <= n { self.at = from; break }
+                if self.peek() == '\t' { return Err(self.wrong("a tab in the indentation")) }
+                indent = self.column()
+                if wide > indent { return Err(self.wrong("an empty line with more blanks than the first line of the text")) }
+            }
+            if self.column() < indent { self.at = from; break }
+            let start = self.at
+            while !self.at_line_end() { self.at += 1 }
+            lines.push(self.text[start..self.at])
+            open = self.at >= self.b.len()
+            self.next_line()
+        }
+        mut last = lines.len()
+        while last > 0 && lines[last - 1].is_empty() { last -= 1 }
+        mut out = ""
+        for i in 0..last {
+            out += lines[i]
+            if i + 1 == last { break }
+            // Lines that begin with a blank keep their line ends, and so do those around them
+            let bare = |s: str| !s.is_empty() && !s.starts_with(" ") && !s.starts_with("\t")
+            if !fold { out += '\n'; continue }
+            if lines[i].is_empty() { out += '\n'; continue }
+            if bare(lines[i]) && bare(lines[i + 1]) { out += ' '; continue }
+            mut k = i + 1
+            while k < last && lines[k].is_empty() { k += 1 }
+            if !(k > i + 1 && bare(lines[i]) && bare(lines[k])) { out += '\n' }
+        }
+        if last > 0 && keep >= 0 && !open { out += '\n' }
+        if keep > 0 { for _ in last..lines.len() { out += '\n' } }
+        Ok(self.words_of(out, line))
+    }
+
+    /// `[a, b]` and `{a: 1, b}`
+    fn flow(mut self, depth: int) -> int ! Error {
+        if depth > self.most { return Err(self.wrong("too many lists and maps in each other")) }
+        self.space()?
+        let (line, c) = (self.line, self.peek())
+        if self.at >= self.b.len() { return Err(self.wrong("a bracket that nothing closes")) }
+        if c == '&' || c == '!' { return Err(self.wrong("anchors and tags inside of brackets are not read")) }
+        if c == '*' { return self.alias() }
+        if c == '"' || c == '\'' { let s = self.quoted(-1)?; return Ok(self.words_of(s, line)) }
+        if c != '[' && c != '{' { let s = self.words(-1, true)?; return Ok(self.plain(meaning(s), line)) }
+        self.at += 1
+        let close: u8 = if c == '[' { ']' } else { '}' }
+        let map = self.tree.add(if close == ']' { TomlKind.Items } else { TomlKind.Closed }, line)
+        loop {
+            self.space()?
+            if self.peek() == close { self.at += 1; break }
+            if close == ']' { let part = self.flow(depth + 1)?; self.tree.append(map, part) }
+            else {
+                let quoted = self.peek() == '"' || self.peek() == '\''
+                let key: String = if quoted { self.quoted(-1)? } else { self.words(-1, true)? }
+                if self.tree.find(map, key).is_some() { return Err(self.wrong(f"the name {json.stringify(key)} stands twice")) }
+                self.space()?
+                mut value = -1
+                if self.peek() == ':' && (quoted || self.gap(1) || ",[]{}".bytes().contains(self.peek(1))) {
+                    self.at += 1
+                    self.space()?
+                    if self.peek() != ',' && self.peek() != close { value = self.flow(depth + 1)? }
+                }
+                if value < 0 { value = self.plain("null", self.line) }
+                self.tree.put(map, key, value)
+            }
+            self.space()?
+            if self.peek() == ',' { self.at += 1 } else if self.peek() != close { return Err(self.wrong(f"`,` or `{char(close)}` expected")) }
+        }
+        map
+    }
+}
+
+/// A plain text as JSON
+fn meaning(s: str) -> String {
+    if ["", "~", "null", "Null", "NULL"].contains(s) { return "null" }
+    if ["true", "True", "TRUE"].contains(s) { return "true" }
+    if ["false", "False", "FALSE"].contains(s) { return "false" }
+    let minus = s.starts_with("-")
+    let bare = if minus || s.starts_with("+") { s[1..] } else { s }
+    if [".inf", ".Inf", ".INF"].contains(bare) || [".nan", ".NaN", ".NAN"].contains(s) { return "null" }
+    let first: u8 = if bare.is_empty() { 0 } else { bare.byte_at(0) }
+    if s.len() == bare.len() && first == '0' && (s.starts_with("0x") || s.starts_with("0o")) {
+        return match decimal.parse_u64(s, u64.MAX) { Ok(n) if !s.contains("_") => f"{n}", _ => json.stringify(s) }
+    }
+    if !(first.is_digit() || first == '.' && bare.len() > 1 && bare.byte_at(1).is_digit()) { return json.stringify(s) }
+    let n = decimal.scan(bare.bytes(), 0)
+    if n.end != bare.len() { return json.stringify(s) }
+    // JSON wants digits on both sides of a point and no zeros in front
+    mut whole = bare[..n.point]
+    while whole.len() > 1 && whole.starts_with("0") { whole = whole[1..] }
+    let behind = if n.tail > n.point + 1 { bare[n.point..n.tail] } else if n.tail > n.point { ".0" } else { "" }
+    f"{if minus { "-" } else { "" }}{if whole.is_empty() { "0" } else { whole }}{behind}{bare[n.tail..]}"
+}
+
+fn write_yaml(j: Json, column: int, mut out: String) {
+    if let Some(xs) = j.as_array() {
+        if xs.is_empty() { out += "[]\n"; return }
+        for (i, x) in xs.enumerate() {
+            if i > 0 { out.write_spaces(column) }
+            out += "- "
+            write_yaml(x, column + 2, mut out)
+        }
+    } else if j.len() > 0 {
+        for (i, (k, v)) in j.items().enumerate() {
+            if i > 0 { out.write_spaces(column) }
+            out += f"{scalar_text(k)}:"
+            if v.len() == 0 { out += ' '; write_yaml(v, column, mut out); continue }
+            // Lists stand at the column of their key, maps two further
+            let deep = if v.as_array().is_some() { column } else { column + 2 }
+            out += '\n'
+            out.write_spaces(deep)
+            write_yaml(v, deep, mut out)
+        }
+    } else if let Some(s) = j.as_str() { out += f"{scalar_text(s)}\n" }
+    else { out += f"{j}\n" }
+}
+
+/// Without quotes when nobody can take it for something else
+fn scalar_text(s: str) -> String {
+    let b = s.bytes()
+    let good = !b.is_empty() && (b[0].is_alphabetic() || b[0] == '_' || b[0] == '/') && b.all(|c| c.is_alphanumeric() || c == '_' || c == '-' || c == '/' || c == '.' || c == ' ') && !s.ends_with(" ")
+    // Older readers take these for true and false
+    if good && !["y", "n", "yes", "no", "on", "off", "true", "false", "null"].contains(s.to_lowercase()) { s } else { json.stringify(s).replace("\u{7f}", "\\u007f") }
+}
+
+test "a configuration" {
+    let t = "# c\n---\nname: a b  # x\nlist:\n  - 1\n  - - x\n    - y: 1\n      z:\n  -\n  - k: v\n    l: [a, 'b''c', {d: 1.50, e, \"f\":2}]\ntext: |-\n  one\n    two\n\n  three\nfold: >\n  a\n  b\n\n  c\n   d\n  e\nlong: this is\n  folded\n\n  text\nq: \"a\\x41\\\n   b\n  c\"\nbase: &b {x: 1}\nuse: *b\nempty:\nn: 0o17\nlast: !!str 12\n"
+    let want = "{\"name\":\"a b\",\"list\":[1,[\"x\",{\"y\":1,\"z\":null}],null,{\"k\":\"v\",\"l\":[\"a\",\"b'c\",{\"d\":1.50,\"e\":null,\"f\":2}]}],\"text\":\"one\\n  two\\n\\nthree\",\"fold\":\"a b\\nc\\n d\\ne\\n\",\"long\":\"this is folded\\ntext\",\"q\":\"aAb c\",\"base\":{\"x\":1},\"use\":{\"x\":1},\"empty\":null,\"n\":15,\"last\":\"12\"}"
+    assert f"{parse(t)?}" == want, f"{parse(t)?}"
+    assert parse(stringify(parse(t)?))? == parse(t)?
+}
+
+test "what is not read" {
+    for t in ["a: 1\na: 2", "a: b: c", "a: - b", "\ta: 1", "a:\n\t- b", "a: [1", "a: \"x", "- a\nb: 1", "a: 1\n b: 2", "? a", "a: *x", "--- a\n--- b", "a: !x y", "a: @x", "a: 'x' y", "{a: 1, a: 2}", "a: %x"] { assert parse(t).is_err(), t }
+    for (t, want) in [("", "null"), ("yes", "\"yes\""), ("012", "12"), ("+1.", "1.0"), (".5e3", "0.5e3"), ("1.2.3", "\"1.2.3\""), ("-", "[null]"), ("a:b", "\"a:b\""), ("a #b", "\"a\""), ("a#b", "\"a#b\""), ("- a\n- b", "[\"a\",\"b\"]"), ("!!str 0x1F\n and more # c", "\"0x1F and more\""), ("a: !!str", "{\"a\":\"\"}"), ("http://a.org/?a=1#x", "\"http://a.org/?a=1#x\"")] {
+        assert f"{parse(t)?}" == want, f"{t} became {parse(t)?}"
+    }
+}
+
+test "few lines that stand for very many" {
+    mut t = "a0: &a0 [x, x, x, x, x, x, x, x, x]\n"
+    for i in 1..12 { t += f"a{i}: &a{i} [*a{i - 1}, *a{i - 1}, *a{i - 1}, *a{i - 1}, *a{i - 1}, *a{i - 1}, *a{i - 1}, *a{i - 1}, *a{i - 1}]\n" }
+    assert parse(t).err().unwrap().kind == TooBig
+}

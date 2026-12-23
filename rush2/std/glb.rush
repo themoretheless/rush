@@ -1,0 +1,542 @@
+//! Scenes in GLB files, the binary form of glTF 2.0. Written: nodes, meshes, materials with pictures, lights, the camera. Read: the
+//! same, from files of other programs too, without animations and skins. Every number of a file is checked against its size before
+//! memory is taken.
+
+/// What the format calls the kinds of numbers and of triangles
+const FLOAT = 5126
+const UINT = 5125
+const MAGIC = 0x4654_6c67                                             // "glTF"
+const JSON_PART = 0x4e4f_534a
+const BIN_PART = 0x004e_4942
+/// Extensions that a file may demand, because this module follows them or because without them only details are missing
+const KNOWN = ["KHR_materials_transmission", "KHR_materials_ior", "KHR_materials_emissive_strength", "KHR_lights_punctual",
+    "KHR_node_visibility", "KHR_mesh_quantization", "KHR_materials_clearcoat", "KHR_materials_sheen", "KHR_materials_specular",
+    "KHR_materials_volume", "KHR_materials_iridescence", "KHR_materials_anisotropy", "KHR_materials_dispersion"]
+
+// ---- writing ----------------------------------------------------------------------------------------------------------
+
+/// A scene as a GLB file that viewers and Blender open. The sky is not written, and numbers that are none become 0:
+/// ```glb.encode(Scene.from_mesh(geo.cube(1)))[0..4] == b"glTF"```
+@alias("write", "to_glb")
+pub fn encode(s: Scene) -> List<u8> {
+    s.worlds()                                                              // ends with a clear text when a node is its own parent
+    mut w = Writing([], [], [], [], [], [], [])
+    mut place = List<int>()                                                 // the number of a node in the file for each slot
+    mut count = 0
+    for (h, _) in s.nodes.iter() {
+        while place.len() <= h.index() { place.push(-1) }
+        place[h.index()] = count
+        count += 1
+    }
+    mut below = [List<int>(); count]
+    mut roots = List<int>()
+    for (h, n) in s.nodes.iter() {
+        match n.parent { Some(p) => below[place[p.index()]].push(place[h.index()]), None => roots.push(place[h.index()]) }
+    }
+    mut nodes = List<String>()
+    for (h, n) in s.nodes.iter() {
+        mut t = f"{{\"name\":{json.stringify(n.name)}"
+        if n.at != Vec3.ZERO { t += f",\"translation\":{three(n.at)}" }
+        let q = n.turn.normalize()
+        if q != Quat() { t += f",\"rotation\":[{number(q.x)},{number(q.y)},{number(q.z)},{number(q.w)}]" }
+        if n.scale != Vec3.ONE { t += f",\"scale\":{three(n.scale)}" }
+        if let Some(m) = n.mesh { if let Some(k) = w.mesh(s, m, n.material) { t += f",\"mesh\":{k}" } }
+        if !below[nodes.len()].is_empty() { t += f",\"children\":[{below[nodes.len()].join(",")}]" }
+        if !n.visible { t += ",\"extensions\":{\"KHR_node_visibility\":{\"visible\":false}}" }
+        nodes.push(t + "}")
+    }
+    mut lights = List<String>()
+    for l in s.lights {
+        let turn = Quat.from_rotation_arc(-Vec3.Z, if l.kind == Lamp.Sun { l.dir } else { -Vec3.Z })
+        roots.push(nodes.len())
+        nodes.push(f"{{\"name\":\"light {lights.len()}\",\"translation\":{three(l.at)},\"rotation\":[{number(turn.x)},{number(turn.y)},{number(turn.z)},{number(turn.w)}],\"extensions\":{{\"KHR_lights_punctual\":{{\"light\":{lights.len()}}}}}}}")
+        // a colour of the format has no part above 1; what is above goes into the strength
+        let strong = l.color.r.max(l.color.g).max(l.color.b).max(1)
+        let c = l.color / strong
+        lights.push(f"{{\"type\":\"{if l.kind == Lamp.Sun { "directional" } else { "point" }}\",\"color\":{colour(c)},\"intensity\":{number(l.power * strong * PI)},\"extras\":{{\"radius\":{number(l.radius)}}}}}")
+    }
+    mut camera = String()
+    if let Some(c) = s.camera {
+        let a = c.axes()
+        let turn = Quat.from_rotation_arc(Vec3.Z, a.z)
+        let side = turn * Vec3.X
+        // first the direction, then about it until up is up
+        let roll = Quat.from_axis_angle(a.z, a.z.dot(side.cross(a.x)).atan2(side.dot(a.x)))
+        let q = (roll * turn).normalize()
+        roots.push(nodes.len())
+        nodes.push(f"{{\"name\":\"camera\",\"translation\":{three(c.at)},\"rotation\":[{number(q.x)},{number(q.y)},{number(q.z)},{number(q.w)}],\"camera\":0}}")
+        let far = c.at.distance(c.target)
+        camera = f",\"cameras\":[{{\"type\":\"perspective\",\"perspective\":{{\"yfov\":{number(c.fov)},\"znear\":{number((far * 1e-3).max(1e-6))}}},\"extras\":{{\"distance\":{number(far)}}}}}]"
+    }
+    mut t = String()
+    t += "{\"asset\":{\"version\":\"2.0\",\"generator\":\"Rush\"},\"scene\":0"
+    mut used = List<str>()
+    if !lights.is_empty() { used.push("KHR_lights_punctual") }
+    for name in ["KHR_materials_transmission", "KHR_materials_ior", "KHR_materials_emissive_strength"] { if w.materials.any(|m| m.contains(name)) { used.push(name) } }
+    if s.nodes.iter().any(|(_, n)| !n.visible) { used.push("KHR_node_visibility") }
+    if !used.is_empty() { t += f",\"extensionsUsed\":[\"{used.join("\",\"")}\"]" }
+    if !lights.is_empty() { t += f",\"extensions\":{{\"KHR_lights_punctual\":{{\"lights\":[{lights.join(",")}]}}}}" }
+    t += if roots.is_empty() { ",\"scenes\":[{}]" } else { f",\"scenes\":[{{\"nodes\":[{roots.join(",")}]}}]" }
+    t += camera
+    mut pictures = List<String>()
+    for i in 0..w.pictures.len() { pictures.push(f"{{\"source\":{i},\"sampler\":0}}") }
+    for (name, list) in [("nodes", nodes), ("meshes", w.meshes), ("materials", w.materials), ("accessors", w.accessors), ("bufferViews", w.views), ("images", w.pictures), ("textures", pictures)] {
+        if !list.is_empty() { t += f",\"{name}\":[{list.join(",")}]" }
+    }
+    if !pictures.is_empty() { t += ",\"samplers\":[{\"magFilter\":9729,\"minFilter\":9987}]" }
+    if !w.data.is_empty() { t += f",\"buffers\":[{{\"byteLength\":{w.data.len()}}}]" }
+    t += "}"
+    while t.len() % 4 != 0 { t += " " }
+
+    let size = 12 + 8 + t.len() + (if w.data.is_empty() { 0 } else { 8 + w.data.len() })
+    assert size <= u32.MAX, "a GLB file holds at most 4 GiB"
+    mut out = List<u8>.with_capacity(size)
+    for v in [MAGIC, 2, size, t.len(), JSON_PART] { out.extend(u32(v).to_le_bytes()) }
+    out.extend(t.bytes())
+    if !w.data.is_empty() {
+        for v in [w.data.len(), BIN_PART] { out.extend(u32(v).to_le_bytes()) }
+        out.extend(w.data)
+    }
+    out
+}
+
+/// The parts of the file while they grow; `done` holds what is written already, so that nothing is written twice
+struct Writing { data: List<u8>, views: List<String>, accessors: List<String>, meshes: List<String>, materials: List<String>, pictures: List<String>, done: List<Done> }
+struct Done { mesh: Handle<Mesh>?, material: Handle<Material>?, image: Handle<Image<Rgba8>>?, text: String, number: int }
+
+impl Writing {
+    /// Closes a piece of the data that begins at `from`
+    fn view(mut self, from: int, target: int) -> int {
+        let size = self.data.len() - from
+        while self.data.len() % 4 != 0 { self.data.push(0) }
+        self.views.push(f"{{\"buffer\":0,\"byteOffset\":{from},\"byteLength\":{size}{if target > 0 { f",\"target\":{target}" } else { "" }}}}")
+        self.views.len() - 1
+    }
+
+    fn accessor(mut self, view: int, count: int, form: str, kind: int, more: str) -> int {
+        self.accessors.push(f"{{\"bufferView\":{view},\"componentType\":{kind},\"count\":{count},\"type\":\"{form}\"{more}}}")
+        self.accessors.len() - 1
+    }
+
+    /// The number of a mesh with a material; None when it has no triangle that could be written
+    fn mesh(mut self, s: Scene, h: Handle<Mesh>, material: Handle<Material>?) -> int? {
+        if let Some(d) = self.done.find(|d| d.mesh == Some(h) && d.material == material) { return if d.number < 0 { None } else { Some(d.number) } }
+        mut shape = String()
+        if let Some(d) = self.done.find(|d| d.mesh == Some(h)) { shape = d.text } else { shape = self.shape(s.meshes[h]) }
+        mut number = -1
+        if !shape.is_empty() {
+            mut t = f"{{\"primitives\":[{{{shape}"
+            if let Some(m) = material { t += f",\"material\":{self.material(s, m)}" }
+            number = self.meshes.len()
+            self.meshes.push(t + "}]}")
+        }
+        self.done.push(Done(Some(h), material, None, shape, number))
+        if number < 0 { None } else { Some(number) }
+    }
+
+    /// Positions, normals, places in the picture and triangles, once for each mesh
+    fn shape(mut self, m: Mesh) -> String {
+        let n = m.positions.len()
+        let whole = m.triangles.filter(|t| t[0] < n && t[1] < n && t[2] < n).collect()
+        if whole.is_empty() { return "" }
+        mut (from, low, high) = (self.data.len(), Vec3.splat(f32.INFINITY), Vec3.splat(-f32.INFINITY))
+        for p in m.positions {
+            let q = Vec3(real(p.x), real(p.y), real(p.z))
+            low = low.min(q)
+            high = high.max(q)
+            for v in [q.x, q.y, q.z] { self.data.extend(u32.from_bits(v).to_le_bytes()) }
+        }
+        let positions = self.accessor(self.view(from, 34962), n, "VEC3", FLOAT, f",\"min\":{three(low)},\"max\":{three(high)}")
+        mut t = f"\"attributes\":{{\"POSITION\":{positions}"
+        if m.normals.len() == n {
+            from = self.data.len()
+            for v in m.normals {
+                let unit = v.normalize()
+                let q = if unit.is_finite() && unit != Vec3.ZERO { unit } else { Vec3.Y }
+                for x in [q.x, q.y, q.z] { self.data.extend(u32.from_bits(x).to_le_bytes()) }
+            }
+            t += f",\"NORMAL\":{self.accessor(self.view(from, 34962), n, "VEC3", FLOAT, "")}"
+        }
+        if m.uvs.len() == n {
+            from = self.data.len()
+            for v in m.uvs { for x in [real(v.x), real(v.y)] { self.data.extend(u32.from_bits(x).to_le_bytes()) } }
+            t += f",\"TEXCOORD_0\":{self.accessor(self.view(from, 34962), n, "VEC2", FLOAT, "")}"
+        }
+        from = self.data.len()
+        for [a, b, c] in whole { for v in [a, b, c] { self.data.extend(v.to_le_bytes()) } }
+        t += f"}},\"indices\":{self.accessor(self.view(from, 34963), 3 * whole.len(), "SCALAR", UINT, "")}"
+        t
+    }
+
+    fn material(mut self, s: Scene, h: Handle<Material>) -> int {
+        if let Some(d) = self.done.find(|d| d.mesh == None && d.material == Some(h)) { return d.number }
+        let m = s.materials[h]
+        let c = m.color
+        mut t = f"{{\"doubleSided\":true,\"pbrMetallicRoughness\":{{\"baseColorFactor\":[{part(c.r)},{part(c.g)},{part(c.b)},{part(m.alpha)}],\"metallicFactor\":{part(m.metallic)},\"roughnessFactor\":{part(m.roughness)}"
+        if let Some(i) = m.map { if s.images[i].len() > 0 { t += f",\"baseColorTexture\":{{\"index\":{self.picture(s, i)}}}" } }
+        t += "}"
+        if m.alpha < 1 { t += ",\"alphaMode\":\"BLEND\"" }
+        let strong = m.emissive.r.max(m.emissive.g).max(m.emissive.b).max(1)
+        if m.emissive.r > 0 || m.emissive.g > 0 || m.emissive.b > 0 { t += f",\"emissiveFactor\":{colour(m.emissive / strong)}" }
+        mut more = List<String>()
+        if strong > 1 { more.push(f"\"KHR_materials_emissive_strength\":{{\"emissiveStrength\":{number(strong)}}}") }
+        if m.ior != 1.5 { more.push(f"\"KHR_materials_ior\":{{\"ior\":{number(m.ior.max(1))}}}") }
+        if m.transmission > 0 { more.push(f"\"KHR_materials_transmission\":{{\"transmissionFactor\":{part(m.transmission)}}}") }
+        if !more.is_empty() { t += f",\"extensions\":{{{more.join(",")}}}" }
+        self.materials.push(t + "}")
+        self.done.push(Done(None, Some(h), None, "", self.materials.len() - 1))
+        self.materials.len() - 1
+    }
+
+    fn picture(mut self, s: Scene, h: Handle<Image<Rgba8>>) -> int {
+        if let Some(d) = self.done.find(|d| d.image == Some(h)) { return d.number }
+        let from = self.data.len()
+        self.data.extend(png.encode(s.images[h]))
+        self.pictures.push(f"{{\"mimeType\":\"image/png\",\"bufferView\":{self.view(from, 0)}}}")
+        self.done.push(Done(None, None, Some(h), "", self.pictures.len() - 1))
+        self.pictures.len() - 1
+    }
+}
+
+/// A number that a file may hold: 0 for infinite ones and none
+fn real(v: f32) -> f32 noalloc { if v.is_finite() { v } else { 0 } }
+fn number(v: f32) -> String { json.stringify(real(v)) }
+fn part(v: f32) -> String { number(v.max(0).min(1)) }
+fn three(v: Vec3) -> String { f"[{number(v.x)},{number(v.y)},{number(v.z)}]" }
+fn colour(c: Color) -> String { f"[{part(c.r)},{part(c.g)},{part(c.b)}]" }
+
+// ---- reading ----------------------------------------------------------------------------------------------------------
+
+/// Reads a GLB file, or a glTF text that has all its data inside. `max`: bytes of the unpacked result. A mesh with several
+/// materials becomes a node with a child for each: ```let s = Scene.from_mesh(geo.cube(1)); glb.decode(glb.encode(s))?.bounds() == s.bounds()```
+@alias("read", "load", "decode_glb")
+pub fn decode(data: [u8], max: int = 1 * GIB) -> Scene ! Error {
+    let (text, bin) = if data.starts_with(b"glTF") { split(data)? } else { (data, data[0..0]) }
+    if text.is_empty() { return Err(bad("it is empty")) }
+    let j = json.parse<Json>(str.from_utf8(text).context("this is no GLB file")?).context("the description in the GLB file")?
+    if !(j["asset"]["version"].as_str() ?? "").starts_with("2") { return Err(bad("it is not glTF of version 2")) }
+    for e in list(j, "extensionsRequired") {
+        let name = e.as_str() ?? ""
+        if !KNOWN.contains(name) { return Err(Error(f"the GLB file needs the extension {name:?}, which this library does not know; export it without", Unsupported)) }
+    }
+    let files = list(j, "buffers").iter().chain(list(j, "images")).filter_map(|b| b["uri"].as_str()).filter(|u| !u.starts_with("data:")).collect()
+    if !files.is_empty() { return Err(Error(f"the glTF file names other files: {files.iter().take(8).join(", ")}; export it as one GLB file", Unsupported)) }
+    mut r = Reading([], list(j, "bufferViews"), list(j, "accessors"), max)
+    for (i, b) in list(j, "buffers").enumerate() {
+        let own = match b["uri"].as_str() { Some(u) => r.inline(u)?, None => if i == 0 { List<u8>.from(bin) } else { return Err(bad(f"buffer {i} has no data")) } }
+        if whole(b["byteLength"], own.len()) > own.len() { return Err(bad(f"buffer {i} is shorter than it says")) }
+        r.data.push(own)
+    }
+    mut s = Scene()
+    let images = list(j, "images")
+    let textures = list(j, "textures")
+    mut pictures = List<Handle<Image<Rgba8>>?>()
+    pictures.resize(images.len(), None)
+    mut materials = List<Handle<Material>>()
+    for m in list(j, "materials") {
+        let made = r.material(m, textures, images, mut pictures, mut s)?
+        materials.push(s.materials.insert(made))
+    }
+    mut meshes = List<List<(Handle<Mesh>, Handle<Material>?)>>()
+    for m in list(j, "meshes") {
+        mut pieces: List<(Handle<Mesh>, Handle<Material>?)> = []
+        for p in list(m, "primitives") {
+            if let Some(shape) = r.mesh(p)? {
+                let look = match p["material"].as_int() { Some(k) => Some(materials.get(k) ?? return Err(bad(f"material {k} does not exist"))), None => None }
+                pieces.push((s.meshes.insert(shape), look))
+            }
+        }
+        meshes.push(pieces)
+    }
+    r.nodes(j, meshes, mut s)?
+    Ok(s)
+}
+
+fn bad(text: str) -> Error { Error(f"this GLB file cannot be used: {text}", Format) }
+
+/// The elements of a list in the description, none when it is missing
+fn list(j: Json, name: str) -> List<Json> { j[name].as_array() ?? [] }
+
+/// A whole number that is not negative, also written as 3.0; `other` when it is missing, and more than any size when it is wrong
+fn whole(j: Json, other: int) -> int {
+    if j.is_null() { return other }
+    let v = j.as_f64() ?? -1
+    if v >= 0 && v < 1e15 && v == v.floor() { int(v) } else { 1 << 60 }
+}
+
+/// The two parts of a GLB file
+fn split(data: [u8]) -> ([u8], [u8]) ! Error {
+    if data.len() < 20 { return Err(bad("it ends too early")) }
+    let at = |i: int| int(u32.from_le_bytes(data[i..i + 4]))
+    if at(4) != 2 { return Err(bad(f"its version is {at(4)}, not 2")) }
+    let end = at(8)
+    if end > data.len() || end < 20 { return Err(bad(f"it should have {end} bytes and has {data.len()}")) }
+    mut (text, bin) = (data[0..0], data[0..0])
+    mut i = 12
+    while i + 8 <= end {
+        let (size, kind) = (at(i), at(i + 4))
+        if size > end - i - 8 { return Err(bad("a part reaches beyond its end")) }
+        if i == 12 && kind != JSON_PART { return Err(bad("it does not begin with its description")) }
+        if i == 12 { text = data[20..20 + size] } else if kind == BIN_PART && bin.is_empty() { bin = data[i + 8..i + 8 + size] }
+        i += 8 + (size + 3) / 4 * 4
+    }
+    Ok((text, bin))
+}
+
+/// `left`: how many bytes the result may still take
+struct Reading { data: List<List<u8>>, views: List<Json>, accessors: List<Json>, left: int }
+
+impl Reading {
+    fn take(mut self, bytes: int) -> () ! Error {
+        if bytes > self.left { return Err(Error("the unpacked GLB file is larger than allowed; raise max if you trust it", TooBig)) }
+        self.left -= bytes
+        Ok(())
+    }
+
+    /// The bytes of an address that begins with "data:"
+    fn inline(mut self, uri: str) -> List<u8> ! Error {
+        let at = uri.find(";base64,") ?? return Err(bad("data inside of the text is not in base64"))
+        self.take(uri.len())?
+        base64.decode(uri[at + 8..]).context("data inside of the GLB file")
+    }
+
+    /// The bytes of a piece of the data, and how far its elements are apart when it says so
+    fn view(self, i: int) -> ([u8], int) ! Error {
+        let v = self.views.get(i) ?? return Err(bad(f"piece {i} of the data does not exist"))
+        let own = self.data.get(whole(v["buffer"], 1 << 60)) ?? return Err(bad(f"piece {i} belongs to no buffer"))
+        let (from, size) = (whole(v["byteOffset"], 0), whole(v["byteLength"], 1 << 60))
+        if from > own.len() || size > own.len() - from { return Err(bad(f"piece {i} reaches beyond the data")) }
+        Ok((self.data[whole(v["buffer"], 0)][from..from + size], whole(v["byteStride"], 0)))
+    }
+
+    /// Numbers that lie `step` bytes apart in groups of `parts`, checked against the size of their piece before one of them is read
+    fn read(mut self, view: int, offset: int, count: int, parts: int, kind: int, scaled: bool) -> List<f64> ! Error {
+        let size = match kind { 5120 | 5121 => 1, 5122 | 5123 => 2, UINT | FLOAT => 4, _ => return Err(bad(f"numbers of the kind {kind} do not exist")) }
+        let (data, stride) = self.view(view)?
+        let step = if stride == 0 { size * parts } else { stride }
+        if step < size * parts || step > 1 << 20 { return Err(bad("elements lie on top of each other")) }
+        if count > 0 && (offset > data.len() || count > data.len() / step + 1 || offset + (count - 1) * step + size * parts > data.len()) { return Err(bad("a list reaches beyond its piece of the data")) }
+        self.take(8 * count * parts)?
+        mut out = List<f64>.with_capacity(count * parts)
+        for i in 0..count {
+            for k in 0..parts {
+                let b = data[offset + i * step + k * size..offset + i * step + (k + 1) * size]
+                out.push(match kind {
+                    5120 => { let v = f64(i8.from_le_bytes(b)); if scaled { (v / 127).max(-1) } else { v } }
+                    5121 => if scaled { f64(b[0]) / 255 } else { f64(b[0]) }
+                    5122 => { let v = f64(i16.from_le_bytes(b)); if scaled { (v / 32767).max(-1) } else { v } }
+                    5123 => { let v = f64(u16.from_le_bytes(b)); if scaled { v / 65535 } else { v } }
+                    UINT => f64(u32.from_le_bytes(b))
+                    _ => f64(f32.from_bits(u32.from_le_bytes(b)))
+                })
+            }
+        }
+        Ok(out)
+    }
+
+    /// The numbers of accessor i, which has to have this form
+    fn numbers(mut self, i: int, form: str, parts: int) -> List<f64> ! Error {
+        let a = self.accessors.get(i) ?? return Err(bad(f"list {i} does not exist"))
+        if a["type"].as_str() != Some(form) { return Err(bad(f"list {i} should hold {form}")) }
+        let (kind, count) = (whole(a["componentType"], 0), whole(a["count"], 1 << 60))
+        if count > self.left / 8 { self.take(int.MAX)? }                  // also when there is no data and all of it is 0
+        let scaled = a["normalized"].as_bool() ?? false
+        mut out = List<f64>()
+        if a["bufferView"].is_null() {
+            self.take(8 * count * parts)?
+            out.resize(count * parts, 0)
+        } else {
+            out = self.read(whole(a["bufferView"], 0), whole(a["byteOffset"], 0), count, parts, kind, scaled)?
+        }
+        let few = a["sparse"]
+        if !few.is_null() {
+            let n = whole(few["count"], 1 << 60)
+            if n > count { return Err(bad(f"list {i} replaces more elements than it has")) }
+            let (at, by) = (few["indices"], few["values"])
+            let places = self.read(whole(at["bufferView"], 1 << 60), whole(at["byteOffset"], 0), n, 1, whole(at["componentType"], 0), false)?
+            let values = self.read(whole(by["bufferView"], 1 << 60), whole(by["byteOffset"], 0), n, parts, kind, scaled)?
+            for (k, p) in places.enumerate() {
+                if !(p >= 0 && p < f64(count)) { return Err(bad(f"list {i} replaces an element that does not exist")) }
+                for q in 0..parts { out[int(p) * parts + q] = values[k * parts + q] }
+            }
+        }
+        for v in out { if !v.is_finite() { return Err(bad(f"list {i} has a number that is infinite or none")) } }
+        Ok(out)
+    }
+
+    /// The triangles of one piece of a mesh; None for points and lines
+    fn mesh(mut self, p: Json) -> Mesh? ! Error {
+        let mode = whole(p["mode"], 4)
+        if mode < 4 { return Ok(None) }
+        if mode > 6 { return Err(bad(f"triangles of the kind {mode} do not exist")) }
+        for (name, _) in p["extensions"].items() { if name.contains("compression") { return Err(Error(f"the meshes are packed with {name}; export the file without compression", Unsupported)) } }
+        let of = p["attributes"]
+        if of["POSITION"].is_null() { return Ok(None) }
+        let v = self.numbers(whole(of["POSITION"], 1 << 60), "VEC3", 3)?
+        let n = v.len() / 3
+        mut m = Mesh((0..n).map(|i| Vec3(f32(v[3 * i]), f32(v[3 * i + 1]), f32(v[3 * i + 2]))).collect(), [])
+        if !of["NORMAL"].is_null() {
+            let v = self.numbers(whole(of["NORMAL"], 1 << 60), "VEC3", 3)?
+            if v.len() != 3 * n { return Err(bad(f"{v.len() / 3} normals for {n} positions")) }
+            m.normals = (0..n).map(|i| Vec3(f32(v[3 * i]), f32(v[3 * i + 1]), f32(v[3 * i + 2])).normalize()).collect()
+        }
+        if !of["TEXCOORD_0"].is_null() {
+            let v = self.numbers(whole(of["TEXCOORD_0"], 1 << 60), "VEC2", 2)?
+            if v.len() != 2 * n { return Err(bad(f"{v.len() / 2} places in the picture for {n} positions")) }
+            m.uvs = (0..n).map(|i| Vec2(f32(v[2 * i]), f32(v[2 * i + 1]))).collect()
+        }
+        let order = if p["indices"].is_null() { (0..n).map(|i| f64(i)).collect() } else { self.numbers(whole(p["indices"], 1 << 60), "SCALAR", 1)? }
+        for i in order { if !(i >= 0 && i < f64(n)) { return Err(bad(f"a triangle uses position {int(i)} of {n}")) } }
+        let count = if mode == 4 { order.len() / 3 } else { (order.len() - 2).max(0) }
+        self.take(12 * count)?
+        for i in 0..count {
+            // a list, a strip whose every second triangle is turned, or a fan around the first corner
+            let (a, b, c) = match mode { 4 => (3 * i, 3 * i + 1, 3 * i + 2), 5 => (i, i + 1 + i % 2, i + 2 - i % 2), _ => (i + 1, i + 2, 0) }
+            m.triangles.push([u32(int(order[a])), u32(int(order[b])), u32(int(order[c]))])
+        }
+        Ok(Some(m))
+    }
+
+    fn material(mut self, m: Json, textures: [Json], images: [Json], mut pictures: [Handle<Image<Rgba8>>?], mut s: Scene) -> Material ! Error {
+        let (p, e) = (m["pbrMetallicRoughness"], m["extensions"])
+        let c = p["baseColorFactor"]
+        mut out = Material(color: Color(some(c[0], 1)?, some(c[1], 1)?, some(c[2], 1)?), metallic: some(p["metallicFactor"], 1)?, roughness: some(p["roughnessFactor"], 1)?)
+        if m["alphaMode"].as_str() == Some("BLEND") || m["alphaMode"].as_str() == Some("MASK") { out.alpha = some(c[3], 1)? }
+        let (l, k) = (m["emissiveFactor"], some(e["KHR_materials_emissive_strength"]["emissiveStrength"], 1)?)
+        out.emissive = Color(some(l[0], 0)? * k, some(l[1], 0)? * k, some(l[2], 0)? * k)
+        out.ior = some(e["KHR_materials_ior"]["ior"], 1.5)?
+        out.transmission = some(e["KHR_materials_transmission"]["transmissionFactor"], 0)?
+        let map = p["baseColorTexture"]
+        if !map.is_null() {
+            let t = textures.get(whole(map["index"], 1 << 60)) ?? return Err(bad("a material uses a texture that does not exist"))
+            let i = whole(t["source"], 1 << 60)
+            if i < images.len() {
+                if pictures[i] == None { pictures[i] = Some(s.images.insert(self.picture(images[i])?)) }
+                out.map = pictures[i]
+            } else if !t["source"].is_null() { return Err(bad("a texture uses a picture that does not exist")) }
+        }
+        Ok(out)
+    }
+
+    fn picture(mut self, i: Json) -> Image<Rgba8> ! Error {
+        let own = match i["uri"].as_str() { Some(u) => self.inline(u)?, None => List<u8>.from(self.view(whole(i["bufferView"], 1 << 60))?.0) }
+        let img = if own.starts_with(b"\x89PNG") { png.decode(own, max: self.left) } else if own.starts_with(b"\xff\xd8") { jpeg.decode(own, max: self.left) } else { Err(Error("a picture in the GLB file is neither PNG nor JPEG", Unsupported)) }
+        let out = img.context("a picture in the GLB file")?
+        self.take(4 * out.len())?
+        Ok(out)
+    }
+
+    /// The nodes of the scene that the file shows first, each once
+    fn nodes(mut self, j: Json, meshes: [List<(Handle<Mesh>, Handle<Material>?)>], mut s: Scene) -> () ! Error {
+        let all = list(j, "nodes")
+        let scenes = list(j, "scenes")
+        let lamps = list(j["extensions"]["KHR_lights_punctual"], "lights")
+        let cameras = list(j, "cameras")
+        mut below = List<bool>()
+        for _ in all { below.push(false) }
+        mut waiting = List<(int, Handle<scene.Node>?)>()
+        if scenes.is_empty() {
+            for n in all { for c in list(n, "children") { let k = whole(c, 0); if k < all.len() { below[k] = true } } }
+            for i in 0..all.len() { if !below[i] { waiting.push((i, None)) } }
+        } else {
+            let first = scenes.get(whole(j["scene"], 0)) ?? return Err(bad("the scene does not exist"))
+            for r in list(first, "nodes") { waiting.push((whole(r, 1 << 60), None)) }
+        }
+        waiting.reverse()
+        mut seen = List<bool>()
+        for _ in all { seen.push(false) }
+        while let Some((i, parent)) = waiting.pop() {
+            let n = all.get(i) ?? return Err(bad(f"node {i} does not exist"))
+            if seen[i] { return Err(bad(f"node {i} stands at two places or among its own parents")) }
+            seen[i] = true
+            mut node = scene.Node(n["name"].as_str() ?? f"node {i}", parent: parent)
+            place(n, mut node)?
+            if n["extensions"]["KHR_node_visibility"]["visible"].as_bool() == Some(false) { node.visible = false }
+            mut rest: List<(Handle<Mesh>, Handle<Material>?)> = []
+            if !n["mesh"].is_null() {
+                rest = meshes.get(whole(n["mesh"], 1 << 60)) ?? return Err(bad(f"node {i} uses a mesh that does not exist"))
+                if rest.len() == 1 {
+                    node.mesh = Some(rest[0].0)
+                    node.material = rest[0].1
+                    rest = []
+                }
+            }
+            // a node that only carries a lamp or the camera becomes that and no node
+            let lamp = n["extensions"]["KHR_lights_punctual"]["light"]
+            let bare = n["mesh"].is_null() && list(n, "children").is_empty() && parent == None
+            if !bare || lamp.is_null() && n["camera"].is_null() {
+                self.take(64 + node.name.len())?
+                let h = s.nodes.insert(node)
+                for (k, (mesh, look)) in rest.enumerate() { s.nodes.insert(scene.Node(f"{node.name} {k}", mesh: Some(mesh), material: look, parent: Some(h))) }
+                for c in list(n, "children").rev() { waiting.push((whole(c, 1 << 60), Some(h))) }
+                self.lamp_or_camera(n, s.world_transform(h), lamps, cameras, mut s)?
+            } else { self.lamp_or_camera(n, node.place(), lamps, cameras, mut s)? }
+        }
+        Ok(())
+    }
+
+    fn lamp_or_camera(self, n: Json, at: Affine3, lamps: [Json], cameras: [Json], mut s: Scene) -> () ! Error {
+        let lamp = n["extensions"]["KHR_lights_punctual"]["light"]
+        if !lamp.is_null() {
+            let l = lamps.get(whole(lamp, 1 << 60)) ?? return Err(bad("a node carries a light that does not exist"))
+            let c = l["color"]
+            let color = Color(some(c[0], 1)?, some(c[1], 1)?, some(c[2], 1)?)
+            let power = some(l["intensity"], 1)? / PI
+            // a spot shines like a point, only without its cone
+            s.lights.push(if l["type"].as_str() == Some("directional") { Light.sun(-at.z, power, color) } else { Light.point(at.t, power, color, some(l["extras"]["radius"], 0)?) })
+        }
+        if !n["camera"].is_null() && s.camera == None {
+            let c = cameras.get(whole(n["camera"], 1 << 60)) ?? return Err(bad("a node carries a camera that does not exist"))
+            let fov = some(c["perspective"]["yfov"], radians(40))?
+            let far = some(c["extras"]["distance"], 1)?
+            if fov > 0 && fov < PI && far > 0 { s.camera = Some(Camera(at.t, at.t - at.z.normalize() * far, at.y.normalize(), fov)) }
+        }
+        Ok(())
+    }
+}
+
+/// A number of the description that has to be finite; `other` when it is missing
+fn some(j: Json, other: f32) -> f32 ! Error {
+    if j.is_null() { return Ok(other) }
+    let v = f32(j.as_f64() ?? return Err(bad("text where a number is needed")))
+    if v.is_finite() { Ok(v) } else { Err(bad("a number is too large")) }
+}
+
+/// Three of the numbers of a matrix
+fn row(m: Json, i: int) -> Vec3 ! Error { Ok(Vec3(some(m[4 * i], 0)?, some(m[4 * i + 1], 0)?, some(m[4 * i + 2], 0)?)) }
+
+/// Where a node stands: three parts or a matrix; a matrix that shears loses the shear
+fn place(n: Json, mut node: scene.Node) -> () ! Error {
+    let m = n["matrix"]
+    if !m.is_null() {
+        let (at, turn, scale) = Affine3(row(m, 0)?, row(m, 1)?, row(m, 2)?, row(m, 3)?).decompose()
+        node.at = at
+        node.turn = turn
+        node.scale = scale
+    } else {
+        let (t, q, k) = (n["translation"], n["rotation"], n["scale"])
+        node.at = Vec3(some(t[0], 0)?, some(t[1], 0)?, some(t[2], 0)?)
+        node.turn = Quat(some(q[0], 0)?, some(q[1], 0)?, some(q[2], 0)?, some(q[3], 1)?).normalize()
+        node.scale = Vec3(some(k[0], 1)?, some(k[1], 1)?, some(k[2], 1)?)
+    }
+    let whole = node.at.is_finite() && node.scale.is_finite() && node.turn.x.is_finite() && node.turn.y.is_finite() && node.turn.z.is_finite() && node.turn.w.is_finite()
+    if whole { Ok(()) } else { Err(bad("a node has a place that is infinite or none")) }
+}
+
+test "there and back" {
+    mut s = Scene()
+    let map = s.images.insert(Image.new(3, 2, Rgba8(9, 200, 30)))
+    let a = s.add("a \"b\"\n", geo.cylinder(0.04, 0.1), Material(metallic: 0.5, roughness: 0.25, map: Some(map)), at: Vec3(1, 2, 3), turn: Quat.from_axis_angle(Vec3.Z, 0.7))
+    s.add("glass", geo.sphere(0.03), Material(ior: 1.25, transmission: 0.5, alpha: 0.5, emissive: Color(4, 1, 0)), parent: a, scale: Vec3(1, 2, -1))
+    s.instance(a, "again")
+    s[s.add_group("hidden")].visible = false
+    s.add_light(Light.point(Vec3(0, 3, 0), power: 2, radius: 0.125))
+    s.camera = Some(Camera(Vec3(3, 2, 5), Vec3(0, 1, 0), fov: 0.5))
+    let t = decode(encode(s))?
+    assert t.tree() == s.tree().replace("5 materials", "2 materials")
+    assert t.meshes.len() == 2 && t.images.iter().all(|(_, i)| i == s.images[map])
+    let glass = t.materials[t[t.find("glass").unwrap()].material.unwrap()]
+    assert glass.ior == 1.25 && glass.transmission == 0.5 && glass.alpha == 0.5 && glass.emissive == Color(4, 1, 0)
+    assert (t.lights[0].power - 2).abs() < 1e-6 && t.lights[0].radius == 0.125 && t.camera.unwrap().target.distance(Vec3(0, 1, 0)) < 1e-5
+    assert encode(t).len() > 0 && decode(encode(Scene()))?.nodes.len() == 0
+}

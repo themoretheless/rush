@@ -1,0 +1,11 @@
+//! spec: 5.1 listen:PORT is for this machine only: 0.0.0.0 is not covered by it
+//! expect:
+//! | true
+//! allow: listen:18432
+fn main() {
+    let addr = ["0.0.0.0", "18432"].join(":")
+    match net.listen(addr) {
+        Ok(_) => print("open for everybody")
+        Err(e) => print(e.kind == Denied)
+    }
+}

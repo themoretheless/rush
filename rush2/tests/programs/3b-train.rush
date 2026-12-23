@@ -1,0 +1,58 @@
+const CTX = 64
+const DIM = 96
+const HEADS = 4
+
+struct Block { q: Tensor<f32, [_, _]>, k: Tensor<f32, [_, _]>, v: Tensor<f32, [_, _]>, up: Tensor<f32, [_, _]>, down: Tensor<f32, [_, _]> }
+struct Net { table: Tensor<f32, [_, _]>, blocks: List<Block>, out: Tensor<f32, [_, _]> }
+
+fn matrix(n: int, m: int, mut rng: Rng) -> Tensor<f32, [_, _]> {
+    Tensor<f32, [_, _]>.randn([n, m], mut rng, scale: 0.02)
+}
+
+fn new_net(vocabulary: int, layers: int, mut rng: Rng) -> Net {
+    mut blocks = List<Block>()
+    for _ in 0..layers {
+        blocks.push(Block(q: matrix(DIM, DIM, mut rng), k: matrix(DIM, DIM, mut rng), v: matrix(DIM, DIM, mut rng),
+                          up: matrix(DIM, 4 * DIM, mut rng), down: matrix(4 * DIM, DIM, mut rng)))
+    }
+    Net(table: matrix(vocabulary, DIM, mut rng), blocks: blocks, out: matrix(DIM, vocabulary, mut rng))
+}
+
+/// For each position the numbers for the character after it.
+fn logits(net: Net, ids: [int]) -> Tensor<f32, [_, _]> {
+    let heads = [ids.len(), HEADS, DIM / HEADS]
+    mut x = nn.embedding(net.table, ids)
+    for b in net.blocks {
+        let n = nn.rms_norm(x)
+        let q = nn.rope(n.matmul(b.q).reshape(heads))
+        let k = nn.rope(n.matmul(b.k).reshape(heads))
+        x = x + nn.attention(q, k, n.matmul(b.v).reshape(heads)).reshape([ids.len(), DIM])
+        x = x + nn.rms_norm(x).matmul(b.up).silu().matmul(b.down)
+    }
+    nn.rms_norm(x).matmul(net.out)
+}
+
+fn main() ! Error {
+    let text = fs.read_text("input.txt")?
+    let chars = Set.from(text.chars()).sorted()
+    let ids = text.chars().map(|c| chars.binary_search(c) ?? 0).collect()
+    mut rng = Rng(seed: 1)
+    mut net = new_net(chars.len(), 2, mut rng)
+    mut opt = nn.AdamW<Net>(lr: 3e-3)
+    for step in 0..2000 {
+        let at = rng.range(0..ids.len() - CTX)
+        let x = ids[at..at + CTX]
+        let y = ids[at + 1..at + CTX + 1]
+        let (loss, mut g) = nn.value_and_grad(|n| nn.cross_entropy(logits(n, x), y), net)
+        nn.clip_grad_norm(mut g, 1)
+        opt.step(mut net, g)
+        if step % 100 == 0 { print(f"{step:>5} {loss:.3}") }
+    }
+    fs.write_bytes("net.safetensors", safetensors.encode(net))?
+}
+
+test "the gradient is right" {
+    mut rng = Rng(seed: 2)
+    let net = new_net(5, 1, mut rng)
+    assert nn.check_grad(|n| nn.cross_entropy(logits(n, [0, 1, 2]), [1, 2, 3]), net) < 0.01
+}

@@ -1,0 +1,42 @@
+// CRC-32, squares, primes: tables made by functions
+fn crc_table() -> List<u32> {
+    mut t = List<u32>()
+    for i in 0..256 {
+        mut c = u32(i)
+        for _ in 0..8 { c = if c & 1 == 1 { (c >> 1) ^ 0xEDB88320 } else { c >> 1 } }
+        t.push(c)
+    }
+    t
+}
+const CRC = crc_table()
+fn crc(s: str) -> u32 {
+    mut c = u32(0xFFFFFFFF)
+    for b in s.bytes() { c = CRC[int((c ^ u32(b)) & 0xFF)] ^ (c >> 8) }
+    c ^ 0xFFFFFFFF
+}
+fn primes(n: int) -> List<int> {
+    mut out = List<int>()
+    mut composite = List<bool>()
+    composite.resize(n, false)
+    for i in 2..n {
+        if !composite[i] {
+            out.push(i)
+            mut j = i * i
+            while j < n { composite[j] = true; j += i }
+        }
+    }
+    out
+}
+const PRIMES = primes(1000)
+const COUNT = PRIMES.len()
+const LAST = PRIMES[COUNT - 1]
+const SUM = sum_of(PRIMES)
+fn sum_of(xs: [int]) -> int { mut s = 0; for x in xs { s += x }; s }
+fn main() -> int {
+    out(int(crc("123456789")))
+    out(COUNT)
+    out(LAST)
+    out(SUM)
+    out(int(CRC[1]))
+    0
+}

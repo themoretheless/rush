@@ -1,0 +1,16 @@
+//! spec: 1.3 T.f(x) calls a function of a type
+//! expect:
+//! | 100.0
+//! | true
+//! | true
+struct Temp { c: f64 }
+impl Temp {
+    fn from_f(f: f64) -> Temp { Temp(c: (f - 32.0) / 1.8) }
+    fn warm(self) -> bool { self.c > 20.0 }
+}
+fn main() {
+    let t = Temp.from_f(212.0)
+    print(t.c)
+    print(t.warm())
+    print(Temp.warm(t))
+}

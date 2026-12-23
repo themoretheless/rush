@@ -1,0 +1,14 @@
+//! spec: 4.2 where an operation of a clause would end the task the clause is false
+//! expect:
+//! | 4
+//! trap: contract at 6?
+fn first(xs: [int]) -> int
+    requires xs[0] > 0
+{
+    xs[0]
+}
+fn main() {
+    print(first([4, 5]))
+    let none = [1, 2].filter(|x| x > 9).collect()
+    print(first(none))
+}

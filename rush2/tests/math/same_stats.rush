@@ -1,0 +1,35 @@
+// Numbers from the functions of std/stats: the C translation and the reference model have to give the same bits.
+
+pub fn numbers() -> List<u64> {
+    mut out = List<u64>()
+    mut rng = Rng(seed: 3)
+    for n in [0, 1, 2, 3, 15, 16, 33, 100] {
+        mut xs = List<f64>()
+        mut ys = List<f32>()
+        mut zs = List<int>()
+        for i in 0..n {
+            xs.push(rng.normal() * 1e3 + 5.0)
+            ys.push(rng.f32())
+            zs.push(rng.range(0..9))
+        }
+        put(mut out, stats.mean(xs))
+        put(mut out, stats.mean(ys))
+        put(mut out, stats.mean(zs))
+        put(mut out, stats.variance(xs))
+        put(mut out, stats.stddev(ys))
+        put(mut out, stats.variance(zs))
+        put(mut out, stats.correlation(xs, ys))
+        put(mut out, stats.correlation(zs, xs))
+        let (slope, at_0) = stats.linear_fit(xs, zs)
+        put(mut out, slope)
+        put(mut out, at_0)
+        put(mut out, stats.median(xs))
+        put(mut out, stats.median(zs))
+        put(mut out, stats.quantile(ys, 0.99))
+        for c in stats.histogram(xs, 7, -1000.0, 1200.0) { out.push(u64(c)) }
+        for c in stats.histogram(zs, 3, 0.0, 8.0) { out.push(u64(c)) }
+    }
+    out
+}
+
+fn put(mut out: List<u64>, x: f64) { out.push(if x.is_nan() { 1 } else { u64.from_bits(x) }) }

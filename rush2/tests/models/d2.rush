@@ -1,0 +1,72 @@
+struct Interval { lo: int, hi: int }
+
+fn merge(intervals: [Interval]) -> List<Interval> {
+    mut sorted = List<Interval>()
+    for i in intervals {
+        sorted.push(i)
+    }
+    sorted.sort_by_key(|i| (i.lo, i.hi))
+    mut out = List<Interval>()
+    for i in sorted {
+        if !out.is_empty() && i.lo <= out[^1].hi {
+            out[^1].hi = out[^1].hi.max(i.hi)
+        } else {
+            out.push(i)
+        }
+    }
+    out
+}
+
+fn insert(merged: [Interval], added: Interval) -> List<Interval>
+    requires added.lo <= added.hi
+{
+    mut out = List<Interval>()
+    mut current = added
+    mut placed = false
+    for i in merged {
+        if i.hi < current.lo {
+            out.push(i)
+        } else if i.lo > current.hi {
+            if !placed {
+                out.push(current)
+                placed = true
+            }
+            out.push(i)
+        } else {
+            current = Interval(lo: current.lo.min(i.lo), hi: current.hi.max(i.hi))
+        }
+    }
+    if !placed {
+        out.push(current)
+    }
+    out
+}
+
+fn covered(merged: [Interval]) -> int {
+    merged.map(|i| i.hi - i.lo).sum()
+}
+
+fn show(label: str, xs: [Interval]) {
+    mut text = ""
+    for i in xs {
+        text += f" [{i.lo}, {i.hi}]"
+    }
+    print(f"{label:<10}{text}  covered {covered(xs)}")
+}
+
+fn main() {
+    let raw = [
+        Interval(lo: 8, hi: 10),
+        Interval(lo: 1, hi: 3),
+        Interval(lo: 15, hi: 18),
+        Interval(lo: 2, hi: 6),
+        Interval(lo: 10, hi: 11),
+    ]
+    mut merged = merge(raw)
+    show("merged", merged)
+    for added in [Interval(lo: 12, hi: 13), Interval(lo: 5, hi: 9), Interval(lo: -4, hi: -2), Interval(lo: 20, hi: 25)] {
+        merged = insert(merged, added)
+        show(f"+{added.lo}..{added.hi}", merged)
+    }
+    assert covered(merged) == 22, "total length"
+}

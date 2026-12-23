@@ -1,0 +1,146 @@
+//! What a program says about itself while it runs, on standard error: at a terminal a line that is easy to read, otherwise one line of JSON
+//! with the values of the text as fields. `RUSH_LOG` = debug, info, warn, error or off names the least important kind that is written; without
+//! it, that is info.
+
+const KINDS = ["debug", "info", "warn", "error", "off"]
+const DEBUG = 0
+const INFO = 1
+const WARN = 2
+const ERROR = 3
+const UNKNOWN = -1
+
+const COLORS = ["\x1b[2m", "\x1b[36m", "\x1b[33m", "\x1b[31m"]
+const MOST = 1 << 16                     // bytes of one text in a line
+
+/// The number of the least important kind that is written
+static LEAST = Atomic(UNKNOWN)
+
+/// Does a person look at it, and may it have colours?
+static TERMINAL = Once(|| (sys.fd_is_term(2), sys.env_bytes("NO_COLOR") is None && sys.env_bytes("TERM") != Some(b"dumb")))
+
+/// Details for whoever looks for a mistake, written only with `RUSH_LOG=debug`. Otherwise its values are not even computed.
+///
+/// ```
+/// let n = 3
+/// log.debug(f"round {n}")
+/// ```
+@inline pub fn debug(t: fn() -> Template) { if writes(DEBUG) { put(DEBUG, t()) } }
+
+/// What happened, for later: `{"time":"…","level":"info","message":"started on 8080","port":8080}`.
+///
+/// ```
+/// let port = 8080
+/// log.info(f"started on {port}")
+/// ```
+@inline pub fn info(t: fn() -> Template) { if writes(INFO) { put(INFO, t()) } }
+
+/// Something is not as it should be, and the program goes on.
+///
+/// ```
+/// let tries = 3
+/// log.warn(f"the server answered after {tries} tries")
+/// ```
+@alias("warning")
+@inline pub fn warn(t: fn() -> Template) { if writes(WARN) { put(WARN, t()) } }
+
+/// Something that was asked for could not be done.
+///
+/// ```
+/// if let Err(e) = fs.read_text("no such file") { log.error(f"{e}") }
+/// ```
+@inline pub fn error(t: fn() -> Template) { if writes(ERROR) { put(ERROR, t()) } }
+
+@inline fn writes(kind: int) -> bool {
+    let least = LEAST.load()
+    kind >= if least == UNKNOWN { read_least() } else { least }
+}
+
+fn read_least() -> int {
+    let text = str.from_utf8_lossy(sys.env_bytes("RUSH_LOG") ?? b"info")
+    let found = KINDS.position(|k| k == text.trim().to_lowercase())
+    if found is None { sys.note(f"RUSH_LOG is `{text.slice(0, 40)}`; it can be debug, info, warn, error or off") }
+    let least = found ?? INFO
+    LEAST.store(least)
+    least
+}
+
+fn put(kind: int, t: Template) {
+    mut w = ""
+    let now = time.now()
+    let (terminal, colours) = TERMINAL.get()
+    if terminal { for_people(mut w, kind, now, colours, t) } else { for_programs(mut w, kind, now, t) }
+    w += "\n"
+    // One write for the whole line, so that lines of several tasks do not mix
+    sys.err_bytes(w.bytes())
+}
+
+fn for_people(mut w: String, kind: int, now: Instant, colours: bool, t: Template) {
+    let d = now.to_local()
+    let clock = f"{d.hour:02}:{d.minute:02}:{d.second:02}.{d.nanos / 1_000_000:03}"
+    w += if colours { f"\x1b[2m{clock}\x1b[0m {COLORS[kind]}{KINDS[kind]:5}\x1b[0m " } else { f"{clock} {KINDS[kind]:5} " }
+    for (i, part) in t.parts.enumerate() {
+        w += part
+        if i == t.values.len() { break }
+        // A text from outside must not look like a line of its own or change the colours
+        for c in plain(t.values[i]).chars() {
+            if c == '\n' { w += "\n    " } else if c != '\t' && sys.is_hidden(c) { w += f"\\u{{{int(c):x}}}" } else { w += c }
+        }
+    }
+}
+
+fn for_programs(mut w: String, kind: int, now: Instant, t: Template) {
+    let seconds = now.to_utc()
+    w += "{\"time\":\""
+    w += f"{seconds.format("%Y-%m-%dT%H:%M:%S")}.{seconds.nanos / 1_000_000:03}Z\",\"level\":\"{KINDS[kind]}\",\"message\":"
+    mut message = ""
+    for (i, part) in t.parts.enumerate() {
+        message += part
+        if i < t.values.len() { message += plain(t.values[i]) }
+    }
+    quote(mut w, message)
+    for (i, name) in t.names.enumerate() {
+        if t.names[..i].contains(name) { continue }
+        w += ","
+        quote(mut w, if ["time", "level", "message"].contains(name) { name + "_" } else { name })
+        w += ":"
+        match t.values[i] {
+            Nothing => w += "null"
+            Bool(b) => w += f"{b}"
+            Int(n) => w += f"{n}"
+            Float(x) => w += if x.is_finite() { f"{x}" } else { "null" }
+            Text(s) => quote(mut w, s)
+            Html(s) => quote(mut w, s)
+            Bytes(b) => quote(mut w, base64.encode(b[..b.len().min(MOST)]))
+            Json(s) => w += s.replace("\n", " ")
+        }
+    }
+    w += "}"
+}
+
+/// A value inside of the text
+fn plain(v: Value) -> String {
+    match v {
+        Nothing => "None"
+        Bool(b) => f"{b}"
+        Int(n) => f"{n}"
+        Float(x) => f"{x}"
+        Text(s) => s.slice(0, MOST)
+        Bytes(b) => base64.encode(b[..b.len().min(MOST)])
+        Json(s) => s
+        Html(s) => s
+    }
+}
+
+/// A text of JSON
+fn quote(mut w: String, s: str) {
+    w += "\""
+    mut from = 0
+    for (i, c) in s.bytes().enumerate() {
+        if c >= 32 && c != '"' && c != '\\' { continue }
+        w += s[from..i]
+        w += match c { '"' => "\\\"", '\\' => "\\\\", '\n' => "\\n", '\r' => "\\r", '\t' => "\\t", _ => f"\\u{c:04x}" }
+        from = i + 1
+    }
+    w += s[from..]
+    w += "\""
+}

@@ -1,0 +1,12 @@
+//! spec: 7.1 f.at(mut x) is the field as a place
+//! expect:
+//! | P(x: 6, y: 8)
+struct P { x: int, y: int }
+fn double(mut p: P) {
+    for f in fields_of<P>() { f.at(mut p) *= 2 }
+}
+fn main() {
+    mut p = P(3, 4)
+    double(mut p)
+    print(p)
+}

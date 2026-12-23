@@ -1,0 +1,26 @@
+//! all and any: what they must not say
+fn quiet(xs: List<int>, k: int) {
+    mut n = 0
+    let r = xs.all(|x| { n = n +% 1; x > k })
+    if r && xs.len() == 2 { assert n == 0 }    //~ kept assert
+    if xs.any(|x| x > 3) { assert xs.len() > 0 }
+    if !xs.any(|x| x > 3) && xs.len() > 1 { assert xs[1] <= 3 }
+    if xs.all(|x| x > 3) { assert xs.len() > 0 }    //~ kept assert
+}
+fn stops(xs: List<int>) {
+    if xs.all(|x| 10 / x > 1) && xs.len() == 1 { print(7 / xs[0]) }    //~ kept division
+}
+fn snapshot(xs: List<int>, k0: int) {
+    mut k = k0
+    let f = |x: int| x > k
+    k = 100
+    if xs.all(f) && xs.len() == 1 { assert xs[0] > 100 }    //~ kept assert
+}
+fn taken(xs: List<int>) {
+    mut it = xs.iter()
+    it.next()
+    if it.all(|x| x > 3) && xs.len() > 1 { assert xs[0] > 3 }    //~ kept assert
+}
+fn ranges(n: int) { if (2..n).all(|i| i < 9) && n > 5 { assert n > 9 } }    //~ refuted assert
+fn doubled(xs: List<int>) { if xs.map(|x| x *% 2).all(|x| x > 3) && xs.len() == 1 { assert xs[0] > 3 } }    //~ kept assert
+fn texts(s: str) { if s.chars().all(|c| c == 'a') && s.len() == 1 { assert false } }    //~ kept assert

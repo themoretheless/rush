@@ -1,0 +1,19 @@
+struct Box2<T> { v: T }
+impl<T> Box2<T> {
+    const SIZE = size_of<T>() * 2
+    const NAME = "box"
+}
+trait Shape { const SIDES: int; const TWICE: int = Self.SIDES * 2; fn name(self) -> str }
+struct Tri { x: int }
+struct Quad { x: int }
+impl Shape for Tri { const SIDES = 3; fn name(self) -> str { "tri" } }
+impl Shape for Quad { const SIDES = sides(); const TWICE = 80; fn name(self) -> str { "quad" } }
+fn sides() -> int { 2 + 2 }
+fn count<S: Shape>(s: S) -> int { S.SIDES * 100 + S.TWICE + s.name().len() }
+fn main() -> int {
+    out(Box2<int>.SIZE)
+    out(Box2<u8>.SIZE)
+    out(count(Tri(x: 1)))
+    out(count(Quad(x: 1)))
+    0
+}

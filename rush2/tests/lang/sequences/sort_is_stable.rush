@@ -1,0 +1,13 @@
+//! spec: 2.5 sort is stable
+//! expect:
+//! | cebad
+//! | badce
+//! | badce
+fn main() {
+    mut ps = [("b", 1), ("a", 1), ("c", 0), ("d", 1), ("e", 0)]
+    ps.sort_by_key(|p| p.1)
+    print(ps.map(|p| p.0).join(""))
+    ps.sort_by(|a, b| a.1 > b.1)
+    print(ps.map(|p| p.0).join(""))
+    print(ps.sorted_by_key(|p| 0).map(|p| p.0).join(""))
+}

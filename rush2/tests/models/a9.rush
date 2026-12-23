@@ -1,0 +1,44 @@
+struct Point { x: f64, y: f64 }
+
+fn edge(a: Point, b: Point, p: Point) -> f64 {
+    (p.x - a.x) * (b.y - a.y) - (p.y - a.y) * (b.x - a.x)
+}
+
+fn fill_triangle(mut pixels: List<u8>, width: int, height: int, a: Point, b: Point, c: Point) {
+    let area = edge(a, b, c)
+    for y in 0..height {
+        for x in 0..width {
+            let p = Point(x: f64(x) + 0.5, y: f64(y) + 0.5)
+            let w0 = edge(b, c, p) / area
+            let w1 = edge(c, a, p) / area
+            let w2 = edge(a, b, p) / area
+            if w0 >= 0.0 && w1 >= 0.0 && w2 >= 0.0 {
+                let i = (y * width + x) * 3
+                pixels[i] = u8(int(w0 * 255.0))
+                pixels[i + 1] = u8(int(w1 * 255.0))
+                pixels[i + 2] = u8(int(w2 * 255.0))
+            }
+        }
+    }
+}
+
+fn main() ! Error {
+    let width = 256
+    let height = 256
+    mut pixels = List<u8>()
+    for i in 0..width * height * 3 {
+        pixels.push(0)
+    }
+    fill_triangle(mut pixels, width, height,
+        Point(x: 20.0, y: 20.0), Point(x: 230.0, y: 60.0), Point(x: 90.0, y: 240.0))
+    mut file = List<u8>()
+    let header = f"P6\n{width} {height}\n255\n"
+    for i in 0..header.len() {
+        file.push(header.byte(i))
+    }
+    for b in pixels {
+        file.push(b)
+    }
+    fs.write_bytes("triangle.ppm", file)?
+    print(f"wrote triangle.ppm, {file.len()} bytes")
+}

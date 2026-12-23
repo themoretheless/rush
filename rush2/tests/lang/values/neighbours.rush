@@ -1,0 +1,15 @@
+//! spec: 3.6 x[i] and x[i - 1] never overlap: the row before stays valid while a row is written
+//! expect:
+//! | [1, 4, 6, 4, 1]
+fn main() {
+    let n = 5
+    mut t = [[0; 5]; 5]
+    for i in 0..n {
+        t[i][0] = 1
+        if i > 0 {
+            let above = t[i - 1]
+            for j in 1..=i { t[i][j] = above[j - 1] + above[j] }
+        }
+    }
+    print(t[4])
+}

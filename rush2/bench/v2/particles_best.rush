@@ -1,0 +1,64 @@
+// The particles in columns, one axis after the other: every axis is a loop without jumps.
+// args: seed n steps
+
+/// Upper 31 bits of a 64-bit linear congruential generator, the same in every implementation.
+struct Rng(u64)
+
+impl Rng {
+    fn next(mut self) -> int {
+        self.0 = self.0 *% 6364136223846793005 +% 1442695040888963407
+        int(self.0 >> 33)
+    }
+}
+
+struct Particle {
+    x: f64
+    y: f64
+    z: f64
+    vx: f64
+    vy: f64
+    vz: f64
+    mass: f64
+    hits: int = 0
+}
+
+fn axis(mut x: [f64], mut v: [f64], mut hits: [int], dt: f64)
+    requires x.len() == v.len() && x.len() == hits.len()
+{
+    for i in 0..x.len() {
+        x[i] += v[i] * dt
+        if x[i] < 0.0 || x[i] > 1.0 {
+            v[i] = -v[i]
+            hits[i] += 1
+        }
+    }
+}
+
+fn main() ! Error {
+    let args = env.args()
+    let seed = u64.parse(args[0])?
+    let n = int.parse(args[1])?
+    let steps = int.parse(args[2])?
+    mut rng = Rng(seed)
+    let unit = || (rng.next() & 0xffff) / 65536.0
+    mut ps = Soa<Particle>()
+    for i in 0..n {
+        ps.push(Particle(
+            x: unit(),
+            y: unit(),
+            z: unit(),
+            vx: unit() - 0.5,
+            vy: unit() - 0.5,
+            vz: unit() - 0.5,
+            mass: 1.0 + (i & 7),
+        ))
+    }
+    let dt = 0.0078125
+    for _ in 0..steps {
+        axis(mut ps.x, mut ps.vx, mut ps.hits, dt)
+        axis(mut ps.y, mut ps.vy, mut ps.hits, dt)
+        axis(mut ps.z, mut ps.vz, mut ps.hits, dt)
+    }
+    let energy = ps.map(|p| p.mass * (p.x + p.y + p.z)).sum()
+    print(int(energy * 1e6) ^ ps.hits.sum())
+}

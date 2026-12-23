@@ -1,0 +1,41 @@
+enum Risk { Low, Medium, High }
+struct Report { summary: str, issues: List<int>, risk: Risk }
+
+/// Writes a line into the file of the day.
+fn note(text: str) ! Error uses fs.write("triage.log") { fs.append_text("triage.log", f"{text}\n") }
+
+/// Looks for the cause and gives a report. The model is a parameter, so a test can play it.
+fn triage<S: Speaker>(model: S, on: fn(Event)) -> Report ! Error {
+    let tools = [
+        tool(mcp.github.list_issues), tool(mcp.github.get_issue),
+        tool(mcp.grafana.query), tool(note),
+        tool(mcp.slack.read_channel),
+    ]
+    mut chat = llm.chat(model, system: "You find out why the shop was slow. Use the tools.", tools: tools, limits: Limits(max_rounds: 20))
+    chat.send("What happened last night?", on: on)?
+    chat.ask<Report>("Sum it up.")
+}
+
+fn main() ! Error {
+    let model = llm.remote(Messages, model: env.get("MODEL") ?? "default", key: env.secret("API_KEY")?)
+    let r = triage(model, |e| match e {
+        Called(c) => log.info(f"{c.name} {c.input}")
+        Answered(a) => if a.failed { log.warn(f"{a.text}") }
+        _ => {}
+    })?
+    print(json.stringify(r, indent: 2))
+    if r.risk == High { mcp.slack.post_message(channel: "ops", text: r.summary)? }
+}
+
+struct Script { answers: List<Message> }
+impl Speaker for Script {
+    fn turn(mut self, messages: [Message], tools: [Tool], how: Sampler, limits: Limits, on: fn(Event)) -> (Message, Reply) ! Error {
+        (self.answers.remove(0), Reply(text: "", stop_reason: End, input_tokens: 0, output_tokens: 0))
+    }
+}
+test "a tool that fails does not end the program" {
+    let ask = Message(role: Assistant, calls: [Call(id: "1", name: "get_issue", input: json.parse("{}")?)])
+    let end = Message(role: Assistant, text: "{\"summary\": \"cache\", \"issues\": [], \"risk\": \"Low\"}")
+    let r = triage(Script(answers: [ask, end, end]), |e| {})?
+    assert r.risk == Low
+}

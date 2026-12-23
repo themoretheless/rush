@@ -1,0 +1,57 @@
+// Every query of Bvh against all triangles one by one; no ray leaves a closed body
+fn soup(mut r: Rng, n: int, kind: int) -> Mesh {
+    mut m = Mesh([], [])
+    for i in 0..n {
+        let c = Vec3(r.f32(), r.f32(), r.f32()) * 10
+        let s: f32 = match kind { 0 => 0.5, 1 => 5, _ => 0 }
+        let c2 = if kind == 2 { Vec3(1, 2, 3) } else if kind == 3 { Vec3(2.0.pow(-(i % 100)), 0, 0) } else { c }
+        for _ in 0..3 { m.positions.push(c2 + Vec3(r.f32(), r.f32(), r.f32()) * (if kind >= 2 { 1e-3 * f32(i % 7) } else { s })) }
+        m.triangles.push([3 * i, 3 * i + 1, 3 * i + 2])
+    }
+    m
+}
+fn main() {
+    mut r = Rng(5)
+    for (kind, n) in [(0, 2000), (1, 300), (2, 500), (3, 3000), (0, 1), (0, 5), (0, 9000), (0, 0)] {
+        let m = soup(mut r, n, kind)
+        mut b = Bvh.build(m)
+        for round in 0..2 {
+            // Every triangle in exactly one leaf
+            mut hits = 0
+            for _ in 0..300 {
+                let o = Vec3(r.f32() * 14 - 2, r.f32() * 14 - 2, r.f32() * 14 - 2)
+                let d = if r.range(0..4) == 0 { [Vec3.X, -Vec3.Y, Vec3.Z][r.range(0..3)] } else { Vec3(r.normal_f32(), r.normal_f32(), r.normal_f32()) }
+                let ray = Ray(o, d)
+                mut want = (f32.INFINITY, -1)
+                for (i, f) in b.faces.enumerate() { if let Some(h) = f.meets(bvh.View.of(ray), 0, f32.INFINITY) { if h.t < want.0 { want = (h.t, i) } } }
+                let got = b.raycast(ray)
+                match got {
+                    Some(h) => { hits += 1; assert h.t == want.0; assert (b.point(h) - ray.at(h.t)).length() < 1e-3 }
+                    None => { assert want.1 < 0 }
+                }
+                assert b.occluded(ray) == (want.1 >= 0)
+                assert !b.occluded(Ray(o, d, far: want.0 * 0.999)) || want.1 < 0
+                mut near: f32 = f32.INFINITY
+                for f in b.faces { let (u, v) = f.nearest(o); near = near.min((f.at(u, v) - o).length()) }
+                match b.closest_point(o) { Some(h) => { assert (h.t - near).abs() <= 1e-5 * near; assert ((b.point(h) - o).length() - h.t).abs() <= 1e-5 * (1 + h.t) }, None => { assert n == 0 } }
+                if near > 0 && near < 1e9 { assert b.closest_point(o, within: near * 0.99).is_none(); assert b.closest_point(o, within: near * 1.01).is_some() }
+                let box = Aabb(o, o + Vec3(r.f32(), r.f32(), r.f32()) * 2)
+                mut found = List<int>()
+                b.query(box, mut found)
+                mut all = (0..b.faces.len()).filter(|i| b.faces[i].touches(box)).map(|i| int(b.triangles[i])).collect()
+                all.sort()
+                assert found == all
+            }
+            print(f"{kind} {n} hits {hits} nodes {b.nodes.len()} faces {b.faces.len()}")
+            let t = m.translate(Vec3(1, 0, 0.5)).rotate(Quat.from_axis_angle(Vec3.Y, 0.2))
+            b.refit(t)
+        }
+    }
+    // A closed body from inside: no ray gets out through edges and corners
+    let ball = geo.icosphere(1, levels: 4)
+    let tree = Bvh.build(ball)
+    mut out = 0
+    for i in 0..ball.positions.len() { if !tree.occluded(Ray(Vec3(0.1, 0.05, -0.02), ball.positions[i] - Vec3(0.1, 0.05, -0.02))) { out += 1 } }
+    for [a, b, _] in ball.triangles { for k in 1..8 { let p = ball.positions[a].lerp(ball.positions[b], f32(k) / 8); if !tree.occluded(Ray(Vec3.ZERO, p)) { out += 1 } } }
+    print(f"rays that escape: {out}")
+}

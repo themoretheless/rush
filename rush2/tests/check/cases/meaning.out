@@ -1,0 +1,51 @@
+error[E0308]: expected `u64`, found `int`
+  --> ../cases/meaning.rush:13:10 in main
+13 |     seed(n)
+              ^
+  wanted `u64`, found `int`
+  5:9 the parameter is `x: u64`
+  fix F1: seed(u64(n))
+error[E0308]: expected `u64`, found `int`
+  --> ../cases/meaning.rush:14:10 in main
+14 |     seed(n *% 33 ^ 5)
+              ^^^^^^^^^^^
+  wanted `u64`, found `int`
+  5:9 the parameter is `x: u64`
+  try F2: seed(u64(n *% 33 ^ 5))
+error[E0308]: expected `str`, found `[int; 2]`
+  --> ../cases/meaning.rush:15:18 in main
+15 |     let a: str = [1, 2]
+                      ^^^^^^
+  wanted `str`, found `[int; 2]`
+  15:12 the type is written here
+error[E0308]: expected `str`, found `[u8]`
+  --> ../cases/meaning.rush:16:18 in main
+16 |     let b: str = b"ab"
+                      ^^^^^
+  wanted `str`, found `[u8]`
+  16:12 the type is written here
+  try F3: the type of the value: let b: [u8] = b"ab"
+  try F4: let b: str = str.from_utf8(b"ab").unwrap()
+error[E0308]: expected `str`, found `P`
+  --> ../cases/meaning.rush:17:18 in main
+17 |     let c: str = P("x", 1)
+                      ^^^^^^^^^
+  wanted `str`, found `P`
+  17:12 the type is written here
+  try F5: the type of the value: let c: P = P("x", 1)
+  try F6: let c: str = P("x", 1).name
+error[E0308]: expected `str`, found `Level`
+  --> ../cases/meaning.rush:18:18 in main
+18 |     let d: str = Low
+                      ^^^
+  wanted `str`, found `Level`
+  18:12 the type is written here
+  try F7: the type of the value: let d: Level = Low
+error[E0308]: expected `str`, found `int`
+  --> ../cases/meaning.rush:19:18 in main
+19 |     let e: str = 3
+                      ^
+  wanted `str`, found `int`
+  19:12 the type is written here
+  try F8: the type of the value: let e: int = 3
+  try F9: let e: str = f"{3}"

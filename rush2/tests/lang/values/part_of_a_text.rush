@@ -1,0 +1,13 @@
+//! spec: 3.4 rule S: a part of a text stays what it was when the text is replaced or cleared
+//! expect:
+//! | hello|world|hello world|other text!
+fn main() {
+    mut s = "hello"
+    s += " world"
+    let first = s[..5]
+    let last = s.split(" ").last() ?? ""
+    let cut = s.trim()
+    s = "other text"
+    s += "!"
+    print(f"{first}|{last}|{cut}|{s}")
+}

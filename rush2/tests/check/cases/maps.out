@@ -1,0 +1,156 @@
+== P: 
+== f: m: Map<str, int>
+3:24	{ print(m.len()) }	()
+3:26	print(m.len())	()  = decl print<int>
+3:26	print	-  = decl print
+3:32	m.len()	-  = field 0
+3:32	m.len()	int  = method Map<K, V>.len<str, int>
+3:32	m.len	()  = method Map<K, V>.len
+3:32	m	Map<str, int>  = local m
+== g: j: Json
+4:20	{ print(j.len()) }	()
+4:22	print(j.len())	()  = decl print<int>
+4:22	print	-  = decl print
+4:28	j.len()	-  = field 0
+4:28	j.len()	int  = method Json.len
+4:28	j.len	()  = method Json.len
+4:28	j	Json  = local j
+== plain: m: Map<str, int>, mut e: Map<int, str>, s: SortedMap<int, f64>, l: Map<str, [int]>
+5:12	{...	()
+6:5	let m = {"x": 1, "y": 2}	()
+6:13	{"x": 1, "y": 2}	Map<str, int>
+6:14	"x": 1	()
+6:14	"x"	str
+6:19	1	int
+6:22	"y": 2	()
+6:22	"y"	str
+6:27	2	int
+6:9	m	Map<str, int>  = local m
+7:5	print(m["x"])	()
+7:5	print(m["x"])	()  = decl print<int>
+7:5	print	-  = decl print
+7:11	m["x"]	-  = field 0
+7:11	m["x"]	int  = method Index.index<Map<str, int>, str, int>
+7:11	m	Map<str, int>  = local m
+7:13	"x"	str
+8:5	mut e = {}	()
+8:13	{}	Map<int, str>
+8:9	e	Map<int, str>  = local e
+9:5	e[3] = "a"	()
+9:5	e[3]	str  = method IndexMut.index_set<Map<int, str>, int, str>
+9:5	e	Map<int, str>  = local e
+9:7	3	int
+9:12	"a"	str
+10:5	f({})	()
+10:5	f({})	()  = decl f
+10:5	f	-  = decl f
+10:7	{}	-  = field 0
+10:7	{}	Map<str, int>
+11:5	f({"a": 1})	()
+11:5	f({"a": 1})	()  = decl f
+11:5	f	-  = decl f
+11:7	{"a": 1}	-  = field 0
+11:7	{"a": 1}	Map<str, int>
+11:8	"a": 1	()
+11:8	"a"	str
+11:13	1	int
+12:5	let s: SortedMap<int, f64> = {1: 2, 3: 4.5}	()
+12:34	{1: 2, 3: 4.5}	SortedMap<int, f64>
+12:35	1: 2	()
+12:35	1	int
+12:38	2	f64
+12:41	3: 4.5	()
+12:41	3	int
+12:44	4.5	f64
+12:9	s	SortedMap<int, f64>  = local s
+13:5	let l = {"a": [1], "b": [2, 3]}	()
+13:13	{"a": [1], "b": [2, 3]}	Map<str, [int]>
+13:14	"a": [1]	()
+13:14	"a"	str
+13:19	[1]	[int; 1]  > freeze to [int]
+13:20	1	int
+13:24	"b": [2, 3]	()
+13:24	"b"	str
+13:29	[2, 3]	[int; 2]  > freeze to [int]
+13:30	2	int
+13:33	3	int
+13:9	l	Map<str, [int]>  = local l
+14:5	print(f"{e} {s} {l}")	()  = decl print<str>
+14:5	print	-  = decl print
+14:11	f"{e} {s} {l}"	-  = field 0
+14:11	f"{e} {s} {l}"	str
+14:13	{e}	Map<int, str>
+14:14	e	Map<int, str>  = local e
+14:16	 	str
+14:17	{s}	SortedMap<int, f64>
+14:18	s	SortedMap<int, f64>  = local s
+14:20	 	str
+14:21	{l}	Map<str, [int]>
+14:22	l	Map<str, [int]>  = local l
+== values: mixed: Map<str, Json>, j: Json, o: Json?
+16:13	{...	()
+17:5	let mixed = {"a": 1, "b": "x"}	()
+17:17	{"a": 1, "b": "x"}	Map<str, Json>
+17:18	"a": 1	()
+17:18	"a"	str
+17:23	1	int  > json to Json
+17:26	"b": "x"	()
+17:26	"b"	str
+17:31	"x"	str  > json to Json
+17:9	mixed	Map<str, Json>  = local mixed
+18:5	g({"n": 1, "l": [1, "two", None], "p": P(1, "q"), "o": {}})	()
+18:5	g({"n": 1, "l": [1, "two", None], "p": P(1, "q"), "o": {}})	()  = decl g
+18:5	g	-  = decl g
+18:7	{"n": 1, "l": [1, "two", None], "p": P(1, "q"), "o": {}}	-  = field 0
+18:7	{"n": 1, "l": [1, "two", None], "p": P(1, "q"), "o": {}}	Map<str, Json>  > json to Json
+18:8	"n": 1	()
+18:8	"n"	str
+18:13	1	int  > json to Json
+18:16	"l": [1, "two", None]	()
+18:16	"l"	str
+18:21	[1, "two", None]	[Json; 3]  > json to Json
+18:22	1	int  > json to Json
+18:25	"two"	str  > json to Json
+18:32	None	bool?  > json to Json
+18:39	"p": P(1, "q")	()
+18:39	"p"	str
+18:44	P(1, "q")	P  = new  > json to Json
+18:44	P	-  = type
+18:46	1	-  = field 0
+18:46	1	int
+18:49	"q"	-  = field 1
+18:49	"q"	str
+18:55	"o": {}	()
+18:55	"o"	str
+18:60	{}	Map<str, Json>  > json to Json
+19:5	g(None)	()
+19:5	g(None)	()  = decl g
+19:5	g	-  = decl g
+19:7	None	-  = field 0
+19:7	None	bool?  > json to Json
+20:5	let j: json.Json = [1, 2]	()
+20:24	[1, 2]	[Json; 2]  > json to Json
+20:25	1	int  > json to Json
+20:28	2	int  > json to Json
+20:9	j	Json  = local j
+21:5	let o: json.Json? = None	()
+21:25	None	Json?
+21:9	o	Json?  = local o
+22:5	print(f"{mixed} {j} {o}")	()  = decl print<str>
+22:5	print	-  = decl print
+22:11	f"{mixed} {j} {o}"	-  = field 0
+22:11	f"{mixed} {j} {o}"	str
+22:13	{mixed}	Map<str, Json>
+22:14	mixed	Map<str, Json>  = local mixed
+22:20	 	str
+22:21	{j}	Json
+22:22	j	Json  = local j
+22:24	 	str
+22:25	{o}	Json?
+22:26	o	Json?  = local o
+== none: 
+24:28	{ {} }	Map<str, int>
+24:30	{}	Map<str, int>
+== nothing: 
+25:14	{ {} }	()
+25:16	{}	()

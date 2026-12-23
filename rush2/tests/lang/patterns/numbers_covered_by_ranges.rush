@@ -1,0 +1,15 @@
+//! spec: 2.3 match covers every case or has _
+//! expect:
+//! | low high 1 -1 0 1
+fn half(b: u8) -> str { match b { 0..=127 => "low", 128..=255 => "high" } }
+fn yes(b: bool) -> int { match b { true => 1, false => 0 } }
+fn sign(n: i8) -> int {
+    match n {
+        -128..=-1 => -1
+        0 => 0
+        1..=127 => 1
+    }
+}
+fn main() {
+    print(f"{half(127)} {half(128)} {yes(true)} {sign(-7)} {sign(0)} {sign(127)}")
+}

@@ -1,0 +1,18 @@
+//! spec: 2.6 arguments whose parameters are the same type parameter alone get their common type; a constant takes the type of the others
+//! expect:
+//! | 300
+//! | 300
+//! | 2.5
+//! | 0.1
+//! | 0.1
+fn larger<T: Ord>(a: T, b: T) -> T { if a < b { b } else { a } }
+fn main() {
+    let byte: u8 = 7
+    let n = "abc".len() * 100
+    print(larger(byte, n))
+    print(larger(n, byte))
+    print(larger(1, 2.5))
+    let half: f32 = 0.1
+    print(larger(half, 0))
+    print(larger(0.05, half))
+}

@@ -1,0 +1,163 @@
+//! Raw memory: the operations of the machine under the containers of the library. Nothing here is checked; only native packages may use it
+
+impl<T> Ptr<T> {
+    /// An address that is not 0 and has no memory: the content of an empty container
+    @builtin("empty") pub extern fn empty() -> Ptr<T>
+    /// The address of a variable, field or element
+    @builtin("ptr_of") pub extern fn of(mut place: T) -> Ptr<T>
+    /// Element i, which stays where it is
+    @builtin("load") pub extern fn load(self, i: int) -> T
+    /// Element i leaves its place, which counts as empty from then on
+    @builtin("take") pub extern fn take(self, i: int) -> T
+    /// Puts v into place i, whose old content nobody owns
+    @builtin("store") pub extern fn store(self, i: int, v: T)
+    /// The same for a place that nobody reads before it is written again, behind the end of a list: the write may be done early, or in vain
+    @builtin("store_free") pub extern fn store_free(self, i: int, v: T)
+    /// A second name for place i
+    @builtin("at") pub extern fn at(self, i: int) -> mut T
+    /// The address of element n
+    @builtin("add") pub extern fn add(self, n: int) -> Ptr<T>
+    /// How many elements further than `from`
+    @builtin("minus") pub extern fn minus(self, from: Ptr<T>) -> int
+    /// The same address for elements of another type
+    @builtin("cast") pub extern fn cast<U>(self) -> Ptr<U>
+}
+
+/// Room for n elements. 0 <= n and the size below 2^47: see `fit`
+@builtin("alloc") pub extern fn alloc<T>(r: Region, n: int) -> Ptr<T>
+/// The memory of n elements goes back to the region
+@builtin("give") pub extern fn give<T>(r: Region, p: Ptr<T>, n: int)
+/// Copies the bits of n elements to a place that does not overlap
+@builtin("copy") pub extern fn copy<T>(to: Ptr<T>, from: Ptr<T>, n: int)
+/// Copies the bits of n elements; the places may overlap
+@builtin("move") pub extern fn shift<T>(to: Ptr<T>, from: Ptr<T>, n: int)
+/// Every byte of n elements becomes `byte`
+@builtin("fill") pub extern fn fill<T>(p: Ptr<T>, byte: int, n: int)
+/// The home of a container that is going to grow, and whether its old buffer may be given back
+@builtin("region_of") pub extern fn region_of<T>(mut place: T) -> (Region, bool)
+/// Element i of a Soa whose block with `cap` elements begins at p (soa.rush): as a place, read, written; the bytes of an element in all columns
+@builtin("c_at") pub extern fn c_at<T>(p: Ptr<u8>, cap: int, i: int) -> mut T
+@builtin("c_load") pub extern fn c_load<T>(p: Ptr<u8>, cap: int, i: int) -> T
+@builtin("c_store") pub extern fn c_store<T>(p: Ptr<u8>, cap: int, i: int, v: T)
+@builtin("c_size") pub extern fn c_size<T>() -> int
+/// The number of the variant x of an enum without parts
+@builtin("number") pub extern fn number<T>(x: T) -> int
+/// The elements behind the place were changed through an address, or the container got shorter
+@builtin("touch") pub extern fn touch<T>(mut place: T)
+/// Has T parts that own memory or resources?
+@builtin("owned") pub extern fn owned<T>() -> bool
+/// Is a value of T nothing but its bits: no memory, no view of any, no file or task?
+@builtin("plain") pub extern fn plain<T>() -> bool
+/// Everything x refers to, copied into the region
+@builtin("copy_to") pub extern fn copy_to<T>(x: T, r: Region) -> T
+/// What x owns goes back to the region, its resources are closed
+@builtin("give_value") pub extern fn drop<T>(x: T, r: Region)
+/// A value whose bytes are 0, to be filled part by part
+@builtin("zero") pub extern fn zero<T>() -> T
+/// The number of the variant of x, counted from 0
+@builtin("tag") pub extern fn tag<T>(x: T) -> int
+/// Did somebody write an `impl Eq` for T or for one of its parts?
+@builtin("own_eq") pub extern fn own_eq<T>() -> bool
+/// Memory that nobody frees while it is looked at, as a run or a text
+@builtin("run") pub extern fn run<T>(p: Ptr<T>, n: int) -> [T]
+@builtin("mrun") pub extern fn mrun<T>(p: Ptr<T>, n: int) -> mut [T]
+@builtin("text") pub extern fn text(p: Ptr<u8>, n: int) -> str
+/// Elements a to a + n - 1 of a run without a test
+@builtin("part") pub extern fn part<T>(xs: [T], a: int, n: int) -> [T]
+@builtin("mpart") pub extern fn mpart<T>(mut xs: [T], a: int, n: int) -> mut [T]
+@builtin("text_part") pub extern fn text_part(s: str, a: int, n: int) -> str
+/// The character with this number, which is known to be one
+@builtin("bits") pub extern fn char_of(x: u32) -> char
+/// Where the elements of a run, the bytes of a text begin
+@builtin("run_ptr") pub extern fn ptr<T>(xs: [T]) -> Ptr<T>
+@builtin("text_ptr") pub extern fn text_ptr(s: str) -> Ptr<u8>
+/// A structure with `@resource("routine")`: it exists once, and the routine closes it when its owner ends
+@lang("resource") trait Resource { }
+impl<T: Resource> T {
+    /// Closes it now. The answer is that of its routine: 0, or minus the number of the system's error
+    @builtin("close") pub extern fn close(self) -> int
+}
+/// `x.close()` for a type that has a `close` of its own
+@builtin("close") pub extern fn close<T: Resource>(x: T) -> int
+
+/// Room for n more elements behind those of xs: the address of the first free place. `grew` tells how many were written
+pub fn room<T>(mut xs: List<T>, n: int) -> Ptr<T> { xs.reserve(n); xs.ptr.add(xs.len) }
+pub fn grew<T>(mut xs: List<T>, n: int) requires 0 <= n && n <= xs.cap - xs.len { xs.len = xs.len +% n; touch(mut xs) }
+
+/// Ends the task with a kind of failure from docs/ir.md, section 3
+@builtin("stop") pub extern fn stop(kind: int, text: str) -> never
+
+/// The place in the program of the expression around it, `file:line`
+@builtin("here") pub extern fn here() -> str
+/// Does this code run while compiling? There are no native functions then: `if !mem.computing() { return rk_crc32(…) }`, the plain way behind it
+@builtin("computing") pub extern fn computing() -> bool
+/// Bytes of a T, and what its address is a multiple of: ```size_of<int>() == 8```
+@builtin("size_of") @prelude pub extern fn size_of<T>() -> int
+@builtin("align_of") @prelude pub extern fn align_of<T>() -> int
+/// The bytes of a file of the package, read while compiling; its name begins at the folder of the package
+@builtin("embed") @prelude pub extern fn embed(file: str) -> [u8]
+/// The same for a text in UTF-8
+@builtin("embed_text") @prelude pub extern fn embed_text(file: str) -> str
+
+/// The largest number of bytes one object may have
+const LARGEST = 1 << 47
+
+/// n when n elements of T can exist, otherwise the task ends
+@inline pub fn fit<T>(n: int) -> int {
+    if u64.from_bits(n) > u64(LARGEST / max(size_of<T>(), 1)) { stop(13, "no object has this size") }
+    n
+}
+
+/// Room for `more` elements behind the `used` ones of a buffer: its new address and capacity
+@cold pub fn grow<T>(home: (Region, bool), p: Ptr<T>, used: int, cap: int, more: int) -> (Ptr<T>, int) {
+    let least = if size_of<T>() == 1 { 32 } else if size_of<T>() <= 8 { 8 } else { 4 }
+    let want = fit<T>((used +% fit<T>(more)).max(cap *% 2).max(least))
+    let q = alloc<T>(home.0, want)
+    copy(q, p, used)
+    if home.1 { give(home.0, p, cap) }
+    (q, want)
+}
+
+/// Are n bytes equal?
+pub fn same(p: Ptr<u8>, q: Ptr<u8>, n: int) -> bool {
+    if n >= 8 {
+        mut i = 0
+        while i <= n -% 16 {
+            if (word(p, i) ^ word(q, i)) | (word(p, i +% 8) ^ word(q, i +% 8)) != 0 { return false }
+            i = i +% 16
+        }
+        if i <= n -% 8 && word(p, i) != word(q, i) { return false }
+        return word(p, n -% 8) == word(q, n -% 8)
+    }
+    if n >= 4 { return half(p, 0) == half(q, 0) && half(p, n -% 4) == half(q, n -% 4) }
+    mut i = 0
+    while i < n { if p.load(i) != q.load(i) { return false }; i = i +% 1 }
+    true
+}
+
+/// The order of n bytes, read as unsigned numbers: below 0, 0, above 0
+pub fn order(p: Ptr<u8>, q: Ptr<u8>, n: int) -> int {
+    mut i = 0
+    while i <= n -% 8 {
+        let a = word(p, i)
+        let b = word(q, i)
+        if a != b { return if a.swap_bytes() < b.swap_bytes() { -1 } else { 1 } }
+        i = i +% 8
+    }
+    while i < n {
+        let d = int(p.load(i)) - int(q.load(i))
+        if d != 0 { return d }
+        i = i +% 1
+    }
+    0
+}
+
+/// Eight, four, two bytes from byte i on, the lowest one first
+@inline pub fn word(p: Ptr<u8>, i: int) -> u64 { p.add(i).cast<u64>().load(0) }
+@inline pub fn half(p: Ptr<u8>, i: int) -> u32 { p.add(i).cast<u32>().load(0) }
+@inline pub fn pair(p: Ptr<u8>, i: int) -> u16 { p.add(i).cast<u16>().load(0) }
+
+/// Element j of `from` moves to place i, whose old content nobody owns
+@inline fn set<T>(to: Ptr<T>, i: int, from: Ptr<T>, j: int) { if const owned<T>() { copy(to.add(i), from.add(j), 1) } else { to.store(i, from.load(j)) } }
+/// Two elements change their places
+@inline fn exchange<T>(p: Ptr<T>, i: int, j: int) { let x = p.take(i); set(p, i, p, j); p.store(j, x) }

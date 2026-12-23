@@ -1,0 +1,16 @@
+// None as a `mut` argument of a function that is called: nothing stands in the parts of the missing value
+struct Hit { t: f32, id: int }
+fn put(mut best: Hit?, mut n: int, xs: List<int>, from: int) {
+    if from >= xs.len() { return }
+    if xs[from] % 2 == 1 { n += 1; best = match best { Some(h) => if xs[from] > h.id { Some(Hit(0.5, xs[from])) } else { best }, None => Some(Hit(1.5, xs[from])) } }
+    put(mut best, mut n, xs, from + 1)
+    if from == 0 && n > 2 { put(mut best, mut n, xs, 3) }
+}
+fn main() {
+    mut n = 0
+    for xs in [[1, 3, 2, 5, 4], [2, 4], [7]] {
+        mut best: Hit? = None
+        put(mut best, mut n, xs, 0)
+        print(f"{best} {n}")
+    }
+}

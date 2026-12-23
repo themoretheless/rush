@@ -1,0 +1,52 @@
+fn step(live: Set<(int, int)>) -> Set<(int, int)> {
+    mut counts = Map<(int, int), int>()
+    for (x, y) in live {
+        for dy in -1..2 {
+            for dx in -1..2 {
+                if dx != 0 || dy != 0 {
+                    counts.entry((x + dx, y + dy), 0) += 1
+                }
+            }
+        }
+    }
+    mut next = Set<(int, int)>()
+    for (cell, n) in counts {
+        if n == 3 || (n == 2 && live.contains(cell)) {
+            next.insert(cell)
+        }
+    }
+    next
+}
+
+fn render(live: Set<(int, int)>) -> String {
+    mut x0 = int.MAX
+    mut y0 = int.MAX
+    mut x1 = -int.MAX
+    mut y1 = -int.MAX
+    for (x, y) in live {
+        x0 = x0.min(x)
+        y0 = y0.min(y)
+        x1 = x1.max(x)
+        y1 = y1.max(y)
+    }
+    mut out = ""
+    for y in y0..y1 + 1 {
+        for x in x0..x1 + 1 {
+            if live.contains((x, y)) { out += "#" } else { out += "." }
+        }
+        out += "\n"
+    }
+    out
+}
+
+fn main() {
+    mut board = Set<(int, int)>()
+    for c in [(1, 0), (2, 1), (0, 2), (1, 2), (2, 2)] {
+        board.insert(c)
+    }
+    for gen in 0..4 {
+        print(f"generation {gen}, {board.len()} alive")
+        print(render(board), end: "")
+        board = step(board)
+    }
+}

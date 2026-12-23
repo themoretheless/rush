@@ -1,0 +1,15 @@
+//! spec: 6.1 an accumulator may be a field of a variable that the body does not use as a whole
+//! expect:
+//! | 62.0 64
+struct Stats { total: f64 = 0.0, count: int = 0 }
+fn main() {
+    let big = 1e16
+    mut xs = [1.0; 64]
+    xs[0] = big
+    mut a = Stats()
+    for x in xs {
+        a.total += x
+        a.count += 1
+    }
+    print(f"{a.total - big} {a.count}")
+}

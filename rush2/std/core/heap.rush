@@ -1,0 +1,79 @@
+//! MinHeap and MaxHeap: the smallest or the greatest of changing values. A list in which no element comes before its parent (i - 1) / 2
+
+/// Gives the smallest first: ```mut h = MinHeap.from([3, 1, 2]); h.push(0); (h.pop(), h.pop()) == (Some(0), Some(1))```
+pub struct MinHeap<T> { items: List<T> = List() }
+/// Gives the greatest first: ```mut h = MaxHeap.from([3, 1, 2]); h.push(7); (h.pop(), h.pop()) == (Some(7), Some(3))```
+pub struct MaxHeap<T> { items: List<T> = List() }
+impl<T> MinHeap<T> {
+    /// ```MinHeap<int>.new().is_empty()```
+    pub fn new() -> MinHeap<T> { MinHeap() }
+    /// Costs as much as the elements are: ```MinHeap.from([3, 1, 2]).peek() == Some(1)```
+    pub fn from(xs: [T]) -> MinHeap<T> { mut h = MinHeap(xs.collect()); build(mut h.items, |a: T, b: T| a.below(b)); h }
+    /// ```mut h = MinHeap<int>(); h.push(2); h.len() == 1```
+    @alias("insert", "heappush", "add") pub fn push(mut self, v: T) { self.items.push(v); rise(mut self.items, |a: T, b: T| a.below(b)) }
+    /// Takes the smallest out: ```mut h = MinHeap.from([3, 1]); h.pop() == Some(1) && h.len() == 1```
+    @alias("heappop", "extract_min", "pop_min") pub fn pop(mut self) -> T? { take_first(mut self.items, |a: T, b: T| a.below(b)) }
+    /// The smallest stays: ```MinHeap.from([3, 1]).peek() == Some(1)```
+    pub fn peek(self) -> T? { self.items.first() }
+    /// ```MinHeap.from([3, 1]).len() == 2```
+    pub fn len(self) -> int { self.items.len() }
+    pub fn is_empty(self) -> bool { self.items.len() == 0 }
+    /// Removes everything, the room stays: ```mut h = MinHeap.from([3, 1]); h.clear(); h.is_empty()```
+    pub fn clear(mut self) { self.items.clear() }
+}
+impl<T> MaxHeap<T> {
+    /// ```MaxHeap<int>.new().is_empty()```
+    pub fn new() -> MaxHeap<T> { MaxHeap() }
+    /// Costs as much as the elements are: ```MaxHeap.from([3, 1, 2]).peek() == Some(3)```
+    pub fn from(xs: [T]) -> MaxHeap<T> { mut h = MaxHeap(xs.collect()); build(mut h.items, |a: T, b: T| b.below(a)); h }
+    /// ```mut h = MaxHeap<int>(); h.push(2); h.len() == 1```
+    @alias("insert", "add") pub fn push(mut self, v: T) { self.items.push(v); rise(mut self.items, |a: T, b: T| b.below(a)) }
+    /// Takes the greatest out: ```mut h = MaxHeap.from([3, 1]); h.pop() == Some(3) && h.len() == 1```
+    @alias("extract_max", "pop_max") pub fn pop(mut self) -> T? { take_first(mut self.items, |a: T, b: T| b.below(a)) }
+    /// The greatest stays: ```MaxHeap.from([3, 1]).peek() == Some(3)```
+    pub fn peek(self) -> T? { self.items.first() }
+    /// ```MaxHeap.from([3, 1]).len() == 2```
+    pub fn len(self) -> int { self.items.len() }
+    pub fn is_empty(self) -> bool { self.items.len() == 0 }
+    /// Removes everything, the room stays: ```mut h = MaxHeap.from([3, 1]); h.clear(); h.is_empty()```
+    pub fn clear(mut self) { self.items.clear() }
+}
+impl<T> MinHeap<T> { fn ordered(self) -> List<T> { mut (h, out) = (self, List<T>()); while let Some(x) = h.pop() { out.push(x) } out } }
+/// In the order in which pop gives the elements
+impl<T: Show> Show for MinHeap<T> {
+    fn show(self, mut w: String) { self.ordered().show(mut w) }
+    fn show_with(self, mut w: String, f: Format) { self.ordered().show_with(mut w, f) }
+}
+impl<T> MaxHeap<T> { fn ordered(self) -> List<T> { mut (h, out) = (self, List<T>()); while let Some(x) = h.pop() { out.push(x) } out } }
+/// In the order in which pop gives the elements
+impl<T: Show> Show for MaxHeap<T> {
+    fn show(self, mut w: String) { self.ordered().show(mut w) }
+    fn show_with(self, mut w: String, f: Format) { self.ordered().show_with(mut w, f) }
+}
+
+fn build<T>(mut xs: List<T>, before: fn(T, T) -> bool) { for i in (0..xs.len / 2).rev() { sink(xs.ptr, i, xs.len, before) } mem.touch(mut xs) }
+/// Element i sinks until none of its children in p[..n] comes before it
+fn sink<T>(p: Ptr<T>, i: int, n: int, before: fn(T, T) -> bool) {
+    mut i = i
+    while 2 *% i +% 1 < n {
+        let k = 2 *% i +% 1
+        let child = k +% int(k +% 1 < n && before(p.load(k +% 1), p.load(k)))
+        if !before(p.load(child), p.load(i)) { return }
+        mem.exchange(p, i, child)
+        i = child
+    }
+}
+/// The last element rises to its place
+fn rise<T>(mut xs: List<T>, before: fn(T, T) -> bool) {
+    let p = xs.ptr
+    mut i = xs.len -% 1
+    while i > 0 && before(p.load(i), p.load((i -% 1) / 2)) { mem.exchange(p, i, (i -% 1) / 2); i = (i -% 1) / 2 }
+    mem.touch(mut xs)
+}
+fn take_first<T>(mut xs: List<T>, before: fn(T, T) -> bool) -> T? {
+    if xs.len == 0 { return None }
+    let first = xs.swap_remove(0)
+    sink(xs.ptr, 0, xs.len, before)
+    mem.touch(mut xs)
+    Some(first)
+}

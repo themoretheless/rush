@@ -1,0 +1,9 @@
+//! spec: 1.4 m[k] += v where m began empty in this function and gets no entry elsewhere -> m.entry(k, 0) += v
+//! expect:
+//! | {"a": 2, "b": 1}
+//! fixed: 7:         for w in ["a", "b", "a"] { m.entry(w, 0) += 1 }
+fn main() {
+    mut m = Map<str, int>()
+    for w in ["a", "b", "a"] { m[w] += 1 }
+    print(m)
+}

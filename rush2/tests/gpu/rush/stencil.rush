@@ -1,0 +1,16 @@
+fn step(a: [f32], mut b: [f32], w: int, h: int) {
+    par(gpu: always) for (y, x) in (1..h - 1, 1..w - 1) {
+        let i = y * w + x
+        b[i] = (a[i - 1] + a[i + 1] + a[i - w] + a[i + w]) * 0.25
+    }
+}
+fn main() {
+    let (w, h) = (200, 100)
+    mut a: List<f32> = [0.0; w * h]
+    mut b: List<f32> = [0.0; w * h]
+    for i in 0..w { a[i] = 1; b[i] = 1 }
+    for k in 0..200 { step(a, mut b, w, h); step(b, mut a, w, h) }
+    // The same numbers as rush --no-gpu gives
+    let good = f"{a[5 * w + 100]:.6} {a.sum():.4}" == "0.723863 2220.8438"
+    print(f"{if good { 0 } else { 1 }} wrong, {gpu.stats().launches} launches")
+}

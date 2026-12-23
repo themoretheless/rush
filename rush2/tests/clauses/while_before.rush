@@ -1,0 +1,13 @@
+// Before the first round, although no round follows
+fn f(n: int) -> int {
+    mut i = n
+    while i > 0
+        invariant i >= 0  //! fails
+    { i -= 1 }
+    i
+}
+fn main() -> int {
+    out(f(3))  //> 0
+    out(f(-1))
+    0
+}

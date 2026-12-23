@@ -1,0 +1,214 @@
+// What a loop adds up (06, 6.1). sums.py puts the two functions of the specification in place of DEFINITION and f32 or
+// f64 in place of Num; every way to write a sum must have the bits that they give.
+// args: n
+
+DEFINITION
+
+/// The same for products that go to their lane with one rounding.
+fn add_products(v: Num, x: [Num], y: [Num]) -> Num {
+    if x.len() < SHORT { return products_in_order(v, x, y) }
+    let blocks = (0..x.len()).step_by(16384).map(|at| {
+        mut l = [Num(-0.0); 32]
+        strict for i in at..x.len().min(at + 16384) { l[i % 32] = fma(x[i], y[i], l[i % 32]) }
+        for w in [16, 8, 4, 2, 1] { for j in 0..w { l[j] += l[j + w] } }
+        l[0]
+    }).collect()
+    v + add_up(-0.0, blocks)
+}
+
+fn products_in_order(v: Num, x: [Num], y: [Num]) -> Num {
+    mut s = v
+    strict for i in 0..x.len() { s = fma(x[i], y[i], s) }
+    s
+}
+
+fn in_order(v: Num, x: [Num]) -> Num {
+    mut s = v
+    strict for e in x { s += e }
+    s
+}
+
+struct Tally { count: int = 0, sum: Num = 0.0 }
+
+fn same(name: str, a: Num, b: Num) {
+    if Bits.from_bits(a) != Bits.from_bits(b) { print(f"{name}: {a} and {b}") }
+}
+
+fn main() ! Error {
+    let n = int.parse(env.args()[0])?
+    mut seed: u64 = 12345
+    let noise = || {
+        seed = seed *% 6364136223846793005 +% 1442695040888963407
+        Num(int.wrapping(seed >> 40)) * 0.0001 - 700.0
+    }
+    let x = (0..n).map(|_| noise()).collect()
+    let y = (0..n).map(|_| noise() * 0.01).collect()
+
+    // Plain loops, from two values in front of the loop
+    mut a: Num = 0.0
+    for e in x { a += e }
+    same("for x", a, add_up(0.0, x))
+    mut b: Num = 0.1
+    for i in 0..n { b += x[i] }
+    same("for i, from 0.1", b, add_up(0.1, x))
+    same("sum()", x.sum(), add_up(0.0, x))
+    same("sum of a chain", x.map(|e| e * 0.5).sum(), add_up(0.0, x.map(|e| e * 0.5).collect()))
+    mut c: Num = 0.0
+    for (i, e) in x.enumerate() { c -= e }
+    same("-=", c, add_up(0.0, x.map(|e| -e).collect()))
+    mut back: Num = 0.0
+    for i in (0..n).rev() { back += x[i] }
+    same("rev", back, add_up(0.0, x.rev().collect()))
+    mut several: Num = 0.0
+    par for e in x { several += e }
+    same("par for", several, add_up(0.0, x))
+
+    // Products
+    mut d: Num = 0.0
+    for i in 0..n { d += x[i] * y[i] }
+    same("a loop of products", d, add_products(0.0, x, y))
+    same("dot", x.dot(y), add_products(0.0, x, y))
+    mut named: Num = 0.0
+    for (p, q) in x.zip(y) {
+        let part = p * q
+        named += part
+    }
+    same("a product with a name", named, add_up(0.0, x.zip(y).map(|(p, q)| p * q).collect()))
+
+    // Rounds with several terms, with none, and with a loop inside
+    mut two: Num = 0.0
+    for i in 0..n {
+        two += x[i]
+        two += y[i]
+    }
+    same("two terms", two, add_up(0.0, x.zip(y).map(|(p, q)| p + q).collect()))
+    mut some: Num = 0.0
+    for e in x { if e > 0.0 { some += e } }
+    same("a condition", some, add_up(0.0, x.map(|e| if e > 0.0 { e } else { -0.0 }).collect()))
+    same("filter", x.filter(|e| e > 0.0).sum(), some)
+    same("filter and map", x.filter(|e| e > 0.0).map(|e| e * 0.1).sum(), add_up(0.0, x.map(|e| if e > 0.0 { e * 0.1 } else { -0.0 }).collect()))
+    mut rest: Num = 0.0
+    for e in x {
+        if e <= 0.0 { continue }
+        rest += e
+    }
+    same("continue", rest, some)
+    let rows = n / 7
+    mut nested: Num = 0.0
+    for r in 0..rows { for k in 0..7 { nested += x[7 * r + k] } }
+    same("a loop inside", nested, add_up(0.0, (0..rows).map(|r| add_up(-0.0, x[7 * r..7 * r + 7])).collect()))
+    mut wide: Num = 0.0
+    for r in 0..3 { for k in 0..n { wide += x[k] * y[k] } }
+    same("a long loop inside", wide, add_up(0.0, (0..3).map(|_| add_products(-0.0, x, y)).collect()))
+    mut t = Tally()
+    for e in x {
+        t.count += 1
+        t.sum += e
+    }
+    same("a field", t.sum, add_up(0.0, x))
+    assert t.count == n
+    mut m: Num = 1.0
+    for e in x { m *= 1.0 + e * 0.00001 }
+    mut l = [Num(1.0); 32]
+    if n >= SHORT && n <= 16384 {
+        strict for i in 0..n { l[i % 32] *= 1.0 + x[i] * 0.00001 }
+        for w in [16, 8, 4, 2, 1] { for j in 0..w { l[j] *= l[j + w] } }
+        same("*=", m, l[0])
+    }
+
+    // Across rows once for each column: in order
+    let g = Tensor.from(x[..rows * 7], [rows, 7])
+    let column = (0..rows).map(|k| x[7 * k + 3]).collect()
+    mut down: Num = 0.0
+    for j in 3..4 { for k in 0..rows { down += g[k, j] } }
+    same("down the columns", down, 0.0 + in_order(-0.0, column))
+    mut stride: Num = 0.0
+    for j in 3..4 { for k in 0..rows { stride += x[k * 7 + j] * y[k] } }
+    same("the same by hand", stride, 0.0 + products_in_order(-0.0, column, y[..rows]))
+    let col[j] = sum[k](g[k, j])
+    same("sum[k] down the columns", col[3], in_order(0.0, column))
+    let closed = (3..4).map(|j| {
+        mut s: Num = 0.0
+        for k in 0..rows { s += g[k, j] }
+        s
+    }).collect()
+    same("in a closure", closed[0], in_order(0.0, column))
+    let square[i, j] = sum[k](g[i, k] * g[j, k])
+    if rows > 1 { same("a product of matrices", square[0, 1], products_in_order(0.0, x[..7], x[7..14])) }
+    // More than 16 columns, so that lanes would give another result; a matrix with a vector is one `dot` for each row
+    let few = min(n / 40, 3)
+    let long = Tensor.from(x[..few * 40], [few, 40])
+    let weights = y[..few * 40]
+    let product[i, j] = sum[k](long[i, k] * long[j, k])
+    let turned[i] = sum[k in 0..40](long[i, k] * weights[k])
+    if few > 1 {
+        same("a product of long rows", product[0, 1], products_in_order(0.0, x[..40], x[40..80]))
+        same("a matrix with a vector", turned[1], add_products(0.0, x[40..80], y[..40]))
+    }
+
+    // One column, a constant distance: in lanes
+    mut one: Num = 0.0
+    for k in 0..rows { one += g[k, 3] }
+    same("one column", one, add_up(0.0, column))
+    let seven = 7
+    mut far: Num = 0.0
+    for k in 0..rows { far += x[k * seven + 3] }
+    same("one column by hand", far, add_up(0.0, column))
+    let along[i] = sum[k](g[i, k])
+    let total[i in 0..1] = sum[k in 0..n](x[k])
+    same("sum[k]", total[0], add_up(0.0, x))
+    if rows > 0 { same("sum[k] along a row", along[0], add_up(0.0, x[..7])) }
+    mut early: Num = 0.0
+    for e in x {
+        early += e
+        if early > 1e30 { break }
+    }
+    same("the sum is read in the loop", early, in_order(0.0, x))
+    mut left: Num = 0.0
+    for e in x {
+        left += e
+        if e > 1e30 { break }
+    }
+    same("left early", left, in_order(0.0, x))
+    mut words: Num = 0.0
+    mut at = 0
+    let text = "w ".repeat(n)
+    for w in text.split_whitespace() {
+        words += x[at]
+        at += 1
+    }
+    same("over an Iter", words, in_order(0.0, x))
+    same("fold", x.fold(Num(0.0), |s, e| s + e), in_order(0.0, x))
+    mut turning: Num = 0.0
+    mut i = 0
+    while i < n {
+        turning += x[i]
+        i += 1
+    }
+    same("while", turning, in_order(0.0, x))
+
+    // Integers: exact in every loop, only the total has to fit
+    let big = [int.MAX, 5, -7, 1]
+    mut t1 = 0
+    for b in big { t1 += b }
+    mut t2 = 0
+    mut k = 0
+    while k < 4 {
+        t2 += big[k]
+        k += 1
+    }
+    mut t3 = 0
+    for b in big {
+        t3 += b
+        if b == 1 { break }
+    }
+    mut t4 = 0
+    mut turn = 0
+    loop {
+        t4 += big[turn]
+        turn += 1
+        if turn == 4 { break }
+    }
+    assert t1 == int.MAX - 1 && t2 == t1 && t3 == t1 && t4 == t1 && big.sum() == t1
+    print("done")
+}

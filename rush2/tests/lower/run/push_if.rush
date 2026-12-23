@@ -1,0 +1,52 @@
+// if c { xs.push(x) } without a jump: the same lists as with one, nothing behind the end shows
+struct P { a: int, b: f64 }
+fn odd(xs: [int]) -> List<int> { mut out = []; for x in xs { if x & 1 == 1 { out.push(x) } } out }
+fn small(xs: [int]) -> List<u8> { mut out = List<u8>(); for x in xs { if x & 7 != 0 { out.push(u8.wrapping(x)) } } out }
+fn count(xs: [int]) -> (List<int>, int, int) {
+    mut out = []
+    mut n = 0
+    mut last = -1
+    for x in xs { if x % 3 == 0 { out.push(x * 2); n += 1; last = x } }
+    (out, n, last)
+}
+fn halves(xs: [int]) -> (List<int>, List<int>) {
+    mut a = []
+    mut b = []
+    for x in xs { if x & 4 == 0 { a.push(x) } else { b.push(x) } }
+    (a, b)
+}
+fn pairs(xs: [int]) -> List<P> { mut out = List<P>(); for x in xs { if x & 2 == 2 { out.push(P(a: x, b: f64(x) / 2.0)) } } out }
+fn texts(xs: [int]) -> List<str> { mut out = List<str>(); for x in xs { if x & 63 == 5 { out.push(f"t{x}") } } out }
+fn in_and_out(xs: [int]) -> List<int> {
+    mut out = [7]
+    for x in xs { if x & 1 == 0 { out.push(x) }; if x & 15 == 3 { let _ = out.pop() }; if x & 31 == 8 { out[out.len() - 1] += 1 } }
+    out
+}
+fn mix(h: u64, x: int) -> u64 { h *% 31 +% u64.wrapping(x) }
+fn main() {
+    mut h: u64 = 0
+    mut bad = 0
+    for n in [0, 1, 2, 3, 15, 16, 17, 64, 1000] {
+        mut s: u64 = 9
+        let xs = (0..n).map(|_| { s = s *% 6364136223846793005 +% 1442695040888963407; int(s >> 40) }).collect()
+        let o = odd(xs)
+        mut k = 0
+        for x in xs { if x & 1 == 1 { if o[k] != x { bad += 1 }; k += 1 } }
+        if k != o.len() { bad += 1 }
+        for x in o { h = mix(h, x) }
+        for x in small(xs) { h = mix(h, int(x)) }
+        let (c, m, last) = count(xs)
+        if c.len() != m { bad += 1 }
+        h = mix(mix(h, m), last)
+        for x in c { h = mix(h, x) }
+        let (a, b) = halves(xs)
+        if a.len() + b.len() != n { bad += 1 }
+        for x in a { h = mix(h, x) }
+        for x in b { h = mix(h, x) }
+        for p in pairs(xs) { h = mix(mix(h, p.a), int(p.b)) }
+        for t in texts(xs) { h = mix(h, t.len()) }
+        for x in in_and_out(xs) { h = mix(h, x) }
+        for x in xs.filter(|x| x & 3 == 1).collect() { h = mix(h, x) }
+    }
+    print(f"wrong {bad} {h}")
+}

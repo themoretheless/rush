@@ -1,0 +1,316 @@
+; all comparisons of f32, one bit for each
+; out: 50
+; out: 14
+; out: 41
+; out: 41
+; out: 41
+; out: 14
+; out: 50
+; out: 50
+; out: 50
+; out: 41
+; out: 50
+; out: 2
+; out: 2
+; out: 2
+; out: 41
+; out: 50
+; out: 50
+; out: 41
+; out: 41
+; out: 50
+; out: 50
+; out: 41
+; out: 50
+; out: 14
+; out: 14
+; out: 50
+; out: 41
+; out: 41
+; out: 41
+; out: 50
+; out: 14
+; out: 14
+; out: 14
+; out: 41
+; out: 14
+; out: 2
+; out: 2
+; out: 2
+; out: 41
+; out: 14
+; out: 14
+; out: 41
+; out: 41
+; out: 14
+; out: 14
+; out: 41
+; out: 14
+; out: 50
+; expect: 48
+func @f(f32, f32) -> (i32) noinline {
+b0:
+  %0 = param.f32 0
+  %1 = param.f32 1
+  %10 = fcmp.eq.f32 %0, %1
+  %11 = fcmp.ne.f32 %0, %1
+  %12 = fcmp.lt.f32 %0, %1
+  %13 = fcmp.le.f32 %0, %1
+  %14 = fcmp.gt.f32 %0, %1
+  %15 = fcmp.ge.f32 %0, %1
+  %101 = shl.i32 %11, 1
+  %201 = or.i32 %10, %101
+  %102 = shl.i32 %12, 2
+  %202 = or.i32 %201, %102
+  %103 = shl.i32 %13, 3
+  %203 = or.i32 %202, %103
+  %104 = shl.i32 %14, 4
+  %204 = or.i32 %203, %104
+  %105 = shl.i32 %15, 5
+  %9 = or.i32 %204, %105
+  ret %9
+}
+func @main() -> (i64) {
+b0:
+  %1 = const.f32 0x3f800000
+  %2 = const.f32 0x3dcccccd
+  %3 = call.i32 @f(%1, %2)
+  %4 = sext.i64 %3
+  callx @rt_test_print(%4)
+  %5 = const.f32 0x3dcccccd
+  %6 = const.f32 0x3eaaaaab
+  %7 = call.i32 @f(%5, %6)
+  %8 = sext.i64 %7
+  callx @rt_test_print(%8)
+  %9 = const.f32 0x0
+  %10 = const.f32 0x80000000
+  %11 = call.i32 @f(%9, %10)
+  %12 = sext.i64 %11
+  callx @rt_test_print(%12)
+  %13 = const.f32 0x80000000
+  %14 = const.f32 0x0
+  %15 = call.i32 @f(%13, %14)
+  %16 = sext.i64 %15
+  callx @rt_test_print(%16)
+  %17 = const.f32 0x80000000
+  %18 = const.f32 0x80000000
+  %19 = call.i32 @f(%17, %18)
+  %20 = sext.i64 %19
+  callx @rt_test_print(%20)
+  %21 = const.f32 0xbfc00000
+  %22 = const.f32 0x40200000
+  %23 = call.i32 @f(%21, %22)
+  %24 = sext.i64 %23
+  callx @rt_test_print(%24)
+  %25 = const.f32 0x7149f2ca
+  %26 = const.f32 0xbfc00000
+  %27 = call.i32 @f(%25, %26)
+  %28 = sext.i64 %27
+  callx @rt_test_print(%28)
+  %29 = const.f32 0x7f800000
+  %30 = const.f32 0x3f800000
+  %31 = call.i32 @f(%29, %30)
+  %32 = sext.i64 %31
+  callx @rt_test_print(%32)
+  %33 = const.f32 0x7f800000
+  %34 = const.f32 0xff800000
+  %35 = call.i32 @f(%33, %34)
+  %36 = sext.i64 %35
+  callx @rt_test_print(%36)
+  %37 = const.f32 0x7f800000
+  %38 = const.f32 0x7f800000
+  %39 = call.i32 @f(%37, %38)
+  %40 = sext.i64 %39
+  callx @rt_test_print(%40)
+  %41 = const.f32 0x7f800000
+  %42 = const.f32 0x0
+  %43 = call.i32 @f(%41, %42)
+  %44 = sext.i64 %43
+  callx @rt_test_print(%44)
+  %45 = const.f32 0x7fc00000
+  %46 = const.f32 0x3f800000
+  %47 = call.i32 @f(%45, %46)
+  %48 = sext.i64 %47
+  callx @rt_test_print(%48)
+  %49 = const.f32 0x3f800000
+  %50 = const.f32 0x7fc00000
+  %51 = call.i32 @f(%49, %50)
+  %52 = sext.i64 %51
+  callx @rt_test_print(%52)
+  %53 = const.f32 0x7fc00000
+  %54 = const.f32 0x7fc00000
+  %55 = call.i32 @f(%53, %54)
+  %56 = sext.i64 %55
+  callx @rt_test_print(%56)
+  %57 = const.f32 0x1
+  %58 = const.f32 0x1
+  %59 = call.i32 @f(%57, %58)
+  %60 = sext.i64 %59
+  callx @rt_test_print(%60)
+  %61 = const.f32 0x7fffff
+  %62 = const.f32 0x1
+  %63 = call.i32 @f(%61, %62)
+  %64 = sext.i64 %63
+  callx @rt_test_print(%64)
+  %65 = const.f32 0x800000
+  %66 = const.f32 0xc0200000
+  %67 = call.i32 @f(%65, %66)
+  %68 = sext.i64 %67
+  callx @rt_test_print(%68)
+  %69 = const.f32 0x7f7fffff
+  %70 = const.f32 0x7f7fffff
+  %71 = call.i32 @f(%69, %70)
+  %72 = sext.i64 %71
+  callx @rt_test_print(%72)
+  %73 = const.f32 0xfe967699
+  %74 = const.f32 0xfe967699
+  %75 = call.i32 @f(%73, %74)
+  %76 = sext.i64 %75
+  callx @rt_test_print(%76)
+  %77 = const.f32 0x4b800001
+  %78 = const.f32 0x3f800000
+  %79 = call.i32 @f(%77, %78)
+  %80 = sext.i64 %79
+  callx @rt_test_print(%80)
+  %81 = const.f32 0x3f800000
+  %82 = const.f32 0x0
+  %83 = call.i32 @f(%81, %82)
+  %84 = sext.i64 %83
+  callx @rt_test_print(%84)
+  %85 = const.f32 0x0
+  %86 = const.f32 0x0
+  %87 = call.i32 @f(%85, %86)
+  %88 = sext.i64 %87
+  callx @rt_test_print(%88)
+  %89 = const.f32 0x800000
+  %90 = const.f32 0x7fffff
+  %91 = call.i32 @f(%89, %90)
+  %92 = sext.i64 %91
+  callx @rt_test_print(%92)
+  %93 = const.f32 0x3eaaaaab
+  %94 = const.f32 0x40200000
+  %95 = call.i32 @f(%93, %94)
+  %96 = sext.i64 %95
+  callx @rt_test_print(%96)
+  %97 = const.f32 0x3dcccccd
+  %98 = const.f32 0x3f800000
+  %99 = call.i32 @f(%97, %98)
+  %100 = sext.i64 %99
+  callx @rt_test_print(%100)
+  %101 = const.f32 0x3eaaaaab
+  %102 = const.f32 0x3dcccccd
+  %103 = call.i32 @f(%101, %102)
+  %104 = sext.i64 %103
+  callx @rt_test_print(%104)
+  %105 = const.f32 0x80000000
+  %106 = const.f32 0x0
+  %107 = call.i32 @f(%105, %106)
+  %108 = sext.i64 %107
+  callx @rt_test_print(%108)
+  %109 = const.f32 0x0
+  %110 = const.f32 0x80000000
+  %111 = call.i32 @f(%109, %110)
+  %112 = sext.i64 %111
+  callx @rt_test_print(%112)
+  %113 = const.f32 0x80000000
+  %114 = const.f32 0x80000000
+  %115 = call.i32 @f(%113, %114)
+  %116 = sext.i64 %115
+  callx @rt_test_print(%116)
+  %117 = const.f32 0x40200000
+  %118 = const.f32 0xbfc00000
+  %119 = call.i32 @f(%117, %118)
+  %120 = sext.i64 %119
+  callx @rt_test_print(%120)
+  %121 = const.f32 0xbfc00000
+  %122 = const.f32 0x7149f2ca
+  %123 = call.i32 @f(%121, %122)
+  %124 = sext.i64 %123
+  callx @rt_test_print(%124)
+  %125 = const.f32 0x3f800000
+  %126 = const.f32 0x7f800000
+  %127 = call.i32 @f(%125, %126)
+  %128 = sext.i64 %127
+  callx @rt_test_print(%128)
+  %129 = const.f32 0xff800000
+  %130 = const.f32 0x7f800000
+  %131 = call.i32 @f(%129, %130)
+  %132 = sext.i64 %131
+  callx @rt_test_print(%132)
+  %133 = const.f32 0x7f800000
+  %134 = const.f32 0x7f800000
+  %135 = call.i32 @f(%133, %134)
+  %136 = sext.i64 %135
+  callx @rt_test_print(%136)
+  %137 = const.f32 0x0
+  %138 = const.f32 0x7f800000
+  %139 = call.i32 @f(%137, %138)
+  %140 = sext.i64 %139
+  callx @rt_test_print(%140)
+  %141 = const.f32 0x3f800000
+  %142 = const.f32 0x7fc00000
+  %143 = call.i32 @f(%141, %142)
+  %144 = sext.i64 %143
+  callx @rt_test_print(%144)
+  %145 = const.f32 0x7fc00000
+  %146 = const.f32 0x3f800000
+  %147 = call.i32 @f(%145, %146)
+  %148 = sext.i64 %147
+  callx @rt_test_print(%148)
+  %149 = const.f32 0x7fc00000
+  %150 = const.f32 0x7fc00000
+  %151 = call.i32 @f(%149, %150)
+  %152 = sext.i64 %151
+  callx @rt_test_print(%152)
+  %153 = const.f32 0x1
+  %154 = const.f32 0x1
+  %155 = call.i32 @f(%153, %154)
+  %156 = sext.i64 %155
+  callx @rt_test_print(%156)
+  %157 = const.f32 0x1
+  %158 = const.f32 0x7fffff
+  %159 = call.i32 @f(%157, %158)
+  %160 = sext.i64 %159
+  callx @rt_test_print(%160)
+  %161 = const.f32 0xc0200000
+  %162 = const.f32 0x800000
+  %163 = call.i32 @f(%161, %162)
+  %164 = sext.i64 %163
+  callx @rt_test_print(%164)
+  %165 = const.f32 0x7f7fffff
+  %166 = const.f32 0x7f7fffff
+  %167 = call.i32 @f(%165, %166)
+  %168 = sext.i64 %167
+  callx @rt_test_print(%168)
+  %169 = const.f32 0xfe967699
+  %170 = const.f32 0xfe967699
+  %171 = call.i32 @f(%169, %170)
+  %172 = sext.i64 %171
+  callx @rt_test_print(%172)
+  %173 = const.f32 0x3f800000
+  %174 = const.f32 0x4b800001
+  %175 = call.i32 @f(%173, %174)
+  %176 = sext.i64 %175
+  callx @rt_test_print(%176)
+  %177 = const.f32 0x0
+  %178 = const.f32 0x3f800000
+  %179 = call.i32 @f(%177, %178)
+  %180 = sext.i64 %179
+  callx @rt_test_print(%180)
+  %181 = const.f32 0x0
+  %182 = const.f32 0x0
+  %183 = call.i32 @f(%181, %182)
+  %184 = sext.i64 %183
+  callx @rt_test_print(%184)
+  %185 = const.f32 0x7fffff
+  %186 = const.f32 0x800000
+  %187 = call.i32 @f(%185, %186)
+  %188 = sext.i64 %187
+  callx @rt_test_print(%188)
+  %189 = const.f32 0x40200000
+  %190 = const.f32 0x3eaaaaab
+  %191 = call.i32 @f(%189, %190)
+  %192 = sext.i64 %191
+  callx @rt_test_print(%192)
+  ret 48
+}

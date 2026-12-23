@@ -1,0 +1,27 @@
+; status 6
+; memory of a region, resources that are closed with it by functions of the program
+func @closed(i64) -> () {
+b0:
+  %0 = param.i64 0
+  callx @rt_test_print(%0)
+  ret
+}
+
+func @main() -> (i64) {
+b0:
+  %0 = slot.i64 48 align 16
+  mfill %0, 0, 48
+  %1 = callx.i64 @rt_region_more(%0, 64, 16)
+  store.i64 5, %1[0]
+  %2 = callx.i64 @rt_region_more(%0, 3000000, 16)
+  store.i64 6, %2[2999992]
+  %3 = addr.i64 @closed
+  callx @rt_region_close(%0, %3, 100)
+  callx @rt_region_close(%0, %3, 200)
+  %4 = load.i64 %1[0]
+  %5 = load.i64 %2[2999992]
+  callx @rt_test_print(%4)
+  callx @rt_region_free(%0)
+  callx @rt_test_print(%5)
+  ret %5
+}

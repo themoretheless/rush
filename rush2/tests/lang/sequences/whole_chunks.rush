@@ -1,0 +1,16 @@
+//! spec: 2.5 array_chunks<3>() gives [T; 3] only, remainder(3) the run behind the last whole one
+//! expect:
+//! | 123
+//! | 456
+//! | [7, 8]
+//! | 0
+//! | 0
+//! | [1, 2]
+fn main() {
+    let xs = [1, 2, 3, 4, 5, 6, 7, 8]
+    for [a, b, c] in xs.array_chunks<3>() { print(a * 100 + b * 10 + c) }
+    print(xs.remainder(3))
+    print(xs[..6].remainder(3).len())
+    print(xs[..2].array_chunks<3>().count())
+    print(xs[..2].remainder(3))
+}

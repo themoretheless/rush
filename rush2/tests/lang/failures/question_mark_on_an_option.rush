@@ -1,0 +1,9 @@
+//! spec: 1.3 x? on an option in a function that gives a result is an error with the repair x ?? return Err("…")
+//! error: E03 at 4:13: ?? return Err(
+fn head(xs: [int]) -> int ! Error {
+    let x = xs.first()?
+    x + 1
+}
+fn main() {
+    print(head([1]).is_ok())
+}

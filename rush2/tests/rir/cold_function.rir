@@ -1,0 +1,35 @@
+; a cold function keeps its loops and calls, what it computes stays the same; what must be expanded still is
+; out: 285
+; out: 14
+; expect: 0
+func @square(i64) -> (i64) inline {
+b0:
+  %0 = param.i64 0
+  %1 = mul.i64 %0, %0
+  ret %1
+}
+func @squares(i64) -> (i64) cold noinline {
+b1:
+  %10 = param.i64 0
+  jmp b2
+b2:
+  %11 = phi.i64 [b1 0] [b3 %15]
+  %12 = phi.i64 [b1 0] [b3 %16]
+  %13 = icmp.lt.i64 %12, %10
+  br %13, b3, b4
+b3:
+  %14 = call.i64 @square(%12)
+  %15 = saddt.i64 %11, %14, site 0
+  %16 = add.i64 %12, 1
+  jmp b2
+b4:
+  ret %11
+}
+func @main() -> (i64) {
+b5:
+  %20 = call.i64 @squares(10)
+  callx @rt_test_print(%20)
+  %21 = call.i64 @squares(4)
+  callx @rt_test_print(%21)
+  ret 0
+}

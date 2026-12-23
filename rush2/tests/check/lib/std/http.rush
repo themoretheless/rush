@@ -1,0 +1,21 @@
+//! Module http of the library, written by tests/check/mklib.py from spec/api
+pub enum Method { Get, Post, Put, Patch, Delete, Head, Options }
+pub struct Request { pub method: Method = Get, pub url: str = "/", pub headers: Map<str, str> = Map(), pub body: List<u8> = [] }
+pub struct Response { pub status: int = 200, pub headers: Map<str, str> = Map(), pub body: List<u8> = [] }
+impl Request {
+    @alias("segments", "parts") pub fn path_segments(self) -> List<str> { panic("") }
+    @alias("query_param") pub fn query(self, name: str) -> str? { panic("") }
+    @alias("body_text") pub fn text(self) -> str ! Error { panic("") }
+    @alias("body_json") pub fn json<T>(self) -> T ! Error { panic("") }
+}
+impl Response {
+    @alias("body_text") pub fn text(self) -> str ! Error { panic("") }
+    @alias("body_json") pub fn json<T>(self) -> T ! Error { panic("") }
+}
+pub fn get(url: str, headers: Map<str, str> = Map(), timeout: Duration = Duration.from_secs(30), max: int = 64 * MIB, check: bool = true) -> Response ! Error uses net(url) { panic("") }
+pub fn post(url: str, body: [u8], kind: str = "application/json", headers: Map<str, str> = Map(), timeout: Duration = Duration.from_secs(30), max: int = 64 * MIB, check: bool = true) -> Response ! Error uses net(url) { panic("") }
+pub fn send(r: Request, timeout: Duration = Duration.from_secs(30), max: int = 64 * MIB, check: bool = true) -> Response ! Error uses net { panic("") }
+pub fn json<T>(x: T, status: int = 200) -> Response { panic("") }
+pub fn text(s: str, status: int = 200) -> Response { panic("") }
+pub fn html(h: Html, status: int = 200) -> Response { panic("") }
+pub fn serve(addr: str, handle: fn(Request) -> Response ! Error, max: int = 8 * MIB, timeout: Duration = Duration.from_secs(30)) ! Error uses listen(addr), term, waits { panic("") }

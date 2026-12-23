@@ -1,0 +1,499 @@
+struct Point
+  flags pub
+  field x pub
+    type: type
+      name f64
+  field name pub
+    type: type
+      name str
+enum Shape
+  variant Circle
+    field r
+      type: type
+        name f64
+  variant Rect
+    field w
+      type: type
+        name f64
+    field h
+      type: type
+        name f64
+  variant Empty
+impl
+  trait: type
+    name Display
+  for: type
+    name Point
+  fn show
+    flags self
+    param self
+    param f mut
+      type: type
+        name String
+    body: block
+      value: call
+        field write
+          name f
+        arg: arg
+          ftext
+            str "("
+            value
+              field name
+                name self
+            str ", "
+            value
+              field x
+                name self
+              format
+                digits: int 2
+            str ")"
+impl
+  trait: type
+    name Iterator
+  for: type
+    name Counter
+  fn next
+    flags self
+    param self mut
+    result: T?
+      _
+    body: block
+      assign +
+        field n
+          name self
+        value: int 1
+      value: if
+        binary >
+          field n
+            name self
+          int 3
+        then: block
+          value: none
+        else: block
+          value: call
+            name Some
+            arg: arg
+              field n
+                name self
+impl
+  trait: type
+    name Add
+  for: type
+    name V
+  fn add
+    flags self
+    param self
+    param o
+      type: type
+        name V
+    result: _
+    body: block
+      value: call
+        name V
+        arg: arg spread
+          name self
+        arg: arg x
+          binary +
+            field x
+              name self
+            field x
+              name o
+fn apply
+  generic F
+    bound: fn(T)
+      type
+        name i32
+      result: type
+        name i32
+  param f
+    type: type
+      name F
+  param x
+    type: type
+      name i32
+  result: type
+    name i32
+  body: block
+    value: call
+      name f
+      arg: arg
+        name x
+fn twice
+  generic T
+  generic G
+  where
+    type
+      name G
+    bound: fn(T)
+      type
+        name T
+      result: type
+        name T
+  where
+    type
+      name T
+    bound: type
+      name Clone
+  param g
+    type: type
+      name G
+  param x
+    type: type
+      name T
+  result: type
+    name T
+  body: block
+    value: call
+      name g
+      arg: arg
+        call
+          name g
+          arg: arg
+            name x
+fn area
+  param s
+    type: type
+      name Shape
+  result: type
+    name f64
+  body: block
+    value: match
+      name s
+      arm
+        variant
+          field Circle
+            name Shape
+          arg r
+            bind r
+        do: binary *
+          binary *
+            name PI
+            name r
+          name r
+      arm
+        variant
+          field Rect
+            name Shape
+          arg w
+            bind w
+          arg h
+            bind h
+        do: binary *
+          name w
+          name h
+      arm
+        variant
+          field Empty
+            name Shape
+        do: float 0000000000000000
+fn run
+  result: T!
+    (T)
+    error: type
+      name Box
+      arg: type
+        name Error
+  body: block
+    let
+      bind m mut
+      type: type
+        name HashMap
+        arg: type
+          name String
+        arg: type
+          name Vec
+          arg: type
+            name i32
+      value: call
+        field new
+          name HashMap
+    let
+      bind p
+      value: call
+        name Point
+        arg: arg x
+          float 3ff8000000000000
+        arg: arg name
+          str "a"
+    let
+      bind v
+      type: type
+        name Vec
+        arg: type
+          name i32
+      value: array
+        int 1
+        int 2
+        int 3
+    let
+      bind s
+      type: type
+        name i32
+      value: call
+        inst
+          field sum
+            call
+              field map
+                call
+                  field iter
+                    name v
+              arg: arg
+                closure
+                  par: cpar
+                    bind x
+                  do: binary *
+                    name x
+                    int 2
+          type: type
+            name i32
+    do
+      if
+        letcond
+          pat: variant
+            name Some
+            arg
+              variant open
+                name Point
+                arg x
+                  bind x
+          value: call
+            name find
+            arg: arg
+              name p
+        then: block
+          value: call
+            name print
+            arg: arg
+              name x
+    for
+      bind i
+      in: range
+        from: int 0
+        to: int 10
+      do: block
+        for
+          bind j
+          in: call
+            field rev
+              range
+                from: int 0
+                to: name i
+          do: block
+            value: if
+              binary ==
+                name j
+                int 3
+              then: block
+                continue outer
+      label outer
+    do
+      call
+        name print
+        arg: arg
+          ftext
+            value
+              name s
+            str " "
+            value
+              name v
+              format kind=63
+            str " "
+            value
+              field x
+                name p
+              format align=2
+                width: int 8
+                digits: int 2
+    do
+      call
+        name print
+        arg: arg
+          str ""
+    do
+      call
+        name print
+        arg: arg
+          str "no line"
+        arg: arg end
+          str ""
+    assert
+      is
+        name p
+        pat: variant open
+          name Point
+      text: ftext
+        str "bad "
+        value
+          name s
+    let
+      bind t
+      value: call
+        name f64
+        arg: arg
+          call
+            name i32
+            arg: arg
+              binary +
+                call
+                  name f64
+                  arg: arg
+                    name s
+                float 3fe0000000000000
+fn adds
+  body: block
+    assert
+      binary ==
+        binary +
+          int 1
+          int 1
+        int 2
+---- messages
+note[N527]: nothing is imported: the library and the other files of the program are known by their names (foreign_rust.rush:1:1, 2:1, 73:5)
+note[N523]: structures can be compared, copied and printed by themselves: nothing is derived (foreign_rust.rush:4:1, 71:1)
+note[N510]: how long a value lives is found by the compiler: there are no `'a` (foreign_rust.rush:5:18, 16:29, 17:42)
+note[N524]: `pub(crate)` is written `pub` (foreign_rust.rush:7:8)
+note[N510]: `&T` is written `T`, `&mut T` is written `mut T`: nobody handles addresses (foreign_rust.rush:7:22, 43:12)
+note[N508]: the parts of a variant stand in parentheses: `Box(w: f32, h: f32)` (foreign_rust.rush:11:12, 12:10)
+note[N506]: names of the library and of other files need no `std::` or `crate::` in front (foreign_rust.rush:16:6, 17:27, 29:6, 45:32, 51:32)
+note[N542]: how a value is written as text is told by `impl Show for T { fn show(self, mut w: String) { … } }` (foreign_rust.rush:17:8, 17:32)
+note[N505]: `&self` is written `self`, `&mut self` is written `mut self` (foreign_rust.rush:17:12, 24:13)
+note[N505]: a parameter that the function changes is written `mut x: T` (foreign_rust.rush:17:22)
+and 47 more notes
+---- repaired
+
+
+
+
+pub struct Point {
+    pub x: f64,
+    pub name: str,
+}
+
+enum Shape {
+    Circle(r: f64),
+    Rect(w: f64, h: f64),
+    Empty,
+}
+
+impl Display for Point {
+    fn show(self, mut f: String) {
+        f.write(f"({self.name}, {self.x:.2})")
+    }
+}
+
+impl Iterator<u32> for Counter {
+
+    fn next(mut self) -> u32? {
+        self.n += 1
+        if self.n > 3 { None } else { Some(self.n) }
+    }
+}
+impl Add<V, V> for V {
+
+    fn add(self, o: V) -> V { V(..self, x: self.x + o.x) }
+}
+
+fn apply(f: fn(i32) -> i32, x: i32) -> i32 { f(x) }
+fn twice<T>(g: fn(T) -> T, x: T) -> T
+where
+    T: Clone,
+{
+    g(g(x))
+}
+
+fn area(s: Shape) -> f64 {
+    match s {
+        Shape.Circle(r: r) => PI * r * r,
+        Shape.Rect(w: w, h: h) => w * h,
+        Shape.Empty => 0.0,
+    }
+}
+
+fn run() ! Box<Error> {
+    mut m: HashMap<String, Vec<i32>> = HashMap.new()
+    let p = Point(
+        x: 1.5,
+        name: "a",
+    )
+    let v: Vec<i32> = [1, 2, 3]
+    let s: i32 = v.iter().map(|x| x * 2).sum<i32>()
+    if let Some(Point(x: x, ..)) = find(p) { print(x) }
+    outer: for i in 0..10 {
+        for j in (0..i).rev() { if j == 3 { continue outer } }
+    }
+    print(f"{s} {v:?} {p.x:>8.2}")
+    print("")
+    print("no line", end: "")
+    assert p is Point(..), f"bad {s}"
+    let t = f64((f64(s) + 0.5) as i32)
+
+}
+
+
+
+
+
+    test "adds" {
+        assert 1 + 1 == 2
+    }
+
+---- formatted
+pub struct Point {
+    pub x: f64
+    pub name: str
+}
+
+enum Shape {
+    Circle(r: f64)
+    Rect(w: f64, h: f64)
+    Empty
+}
+
+impl Display for Point {
+    fn show(self, mut f: String) {
+        f.write(f"({self.name}, {self.x:.2})")
+    }
+}
+
+impl Iterator<u32> for Counter {
+    fn next(mut self) -> u32? {
+        self.n += 1
+        if self.n > 3 { None } else { Some(self.n) }
+    }
+}
+impl Add<V, V> for V {
+    fn add(self, o: V) -> V { V(..self, x: self.x + o.x) }
+}
+
+fn apply(f: fn(i32) -> i32, x: i32) -> i32 { f(x) }
+fn twice<T>(g: fn(T) -> T, x: T) -> T where T: Clone {
+    g(g(x))
+}
+
+fn area(s: Shape) -> f64 {
+    match s {
+        Shape.Circle(r: r) => PI * r * r
+        Shape.Rect(w: w, h: h) => w * h
+        Shape.Empty => 0.0
+    }
+}
+
+fn run() ! Box<Error> {
+    mut m: HashMap<String, Vec<i32>> = HashMap.new()
+    let p = Point(x: 1.5, name: "a")
+    let v: Vec<i32> = [1, 2, 3]
+    let s: i32 = v.iter().map(|x| x * 2).sum<i32>()
+    if let Some(Point(x: x, ..)) = find(p) { print(x) }
+    outer: for i in 0..10 {
+        for j in (0..i).rev() { if j == 3 { continue outer } }
+    }
+    print(f"{s} {v:?} {p.x:>8.2}")
+    print("")
+    print("no line", end: "")
+    assert p is Point(..), f"bad {s}"
+    let t = f64(i32(f64(s) + 0.5))
+}
+
+test "adds" {
+    assert 1 + 1 == 2
+}

@@ -1,0 +1,22 @@
+// Channels between functions of one task, a content that contains itself
+struct Node { v: int, next: Node? }
+fn note(c: Channel<String>, i: int) { c.send(f"v{i}") }
+static LOG = Channel<int>(8)
+fn main() {
+    let c = Channel<String>(100)
+    for i in 0..5 { note(c, i) }
+    print(c.len())
+    mut all = List<String?>()
+    for i in 0..3 { all.push(c.recv()) }
+    print(f"{all}")
+    print(c.try_send("z"))
+    c.close()
+    print(c.try_send("w"))
+    for x in c { print(x) }
+    print(c.recv() == None)
+    LOG.send(4); LOG.send(5)
+    print(LOG.recv() ?? 0)
+    let h = Mutex(Node(1, None))
+    h.lock(|mut n| { n.next = Some(Node(2, None)) })
+    print(h.lock(|n| if let Some(k) = n.next { k.v } else { 0 }))
+    }

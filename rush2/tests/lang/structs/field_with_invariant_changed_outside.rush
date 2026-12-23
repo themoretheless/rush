@@ -1,0 +1,12 @@
+//! spec: 2.3 fields of a structure with an invariant are changed only by functions inside of its braces or in an impl in the same file
+//! error: E04 at 10:5
+struct Span {
+    low: int
+    high: int
+    invariant low <= high
+}
+fn main() {
+    mut s = Span(1, 5)
+    s.low = 3
+    print(s)
+}

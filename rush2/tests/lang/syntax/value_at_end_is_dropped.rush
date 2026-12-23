@@ -1,0 +1,16 @@
+//! spec: 1.3 the last expression of a function without a result is dropped
+//! expect:
+//! | [1, 7, 8]
+fn push(mut xs: List<int>, x: int) -> int {
+    xs.push(x)
+    xs.len()
+}
+fn add(mut xs: List<int>) {
+    push(mut xs, 7)
+}
+fn main() {
+    mut xs = [1]
+    add(mut xs)
+    push(mut xs, 8)
+    print(xs)
+}

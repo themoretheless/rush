@@ -1,0 +1,145 @@
+//! Model files in the format GGUF, version 2 and 3, little endian. The file is read where it lies: decode checks everything that
+//! names a place or a number in it, so nothing that a damaged file says can lead outside of it, and copies nothing but the names.
+//!
+//! The file: "GGUF", version, number of tensors, number of values; the values (name, type, bytes); for each tensor its name, dimensions
+//! (the shortest step first), kind and place; the data, each tensor at a multiple of `general.alignment` (32 when it is not there)
+
+const MOST_DIMENSIONS: int = 8
+
+/// The tensors and metadata of a file. A kind that 6.4 does not know stays in the list as Other, with its bytes:
+/// ```mut w = weights.Weights(); w.add("a", Tensor<f32, [_, _]>.full([2, 3], 1.5)); gguf.decode(gguf.encode(w))?.get("a").unwrap().to_tensor<[_, _]>()?[1, 2] == 1.5```
+@alias("parse", "read", "load") pub fn decode(data: [u8]) -> weights.Weights ! Error {
+    let w = read(data).context("gguf")?
+    Ok(w)
+}
+
+fn read(data: [u8]) -> weights.Weights ! Error {
+    mut r = bytes.Reader(data)
+    if r.take(4)? != b"GGUF" { return Err(Error("this is no GGUF file, its first bytes differ", Format)) }
+    let version = r.read_le<u32>()?
+    if version != 2 && version != 3 { return Err(Error(f"version {version} is not known, only 2 and 3 with the lowest byte first", Unsupported)) }
+    let (tensors, values) = (count_of(mut r, 24, "tensors")?, count_of(mut r, 13, "values")?)
+    mut w = weights.Weights(file: data)
+    for _ in 0..values {
+        let at = r.at
+        let (key, kind) = (weights.text(mut r)?, int(r.read_le<u32>()?))
+        let from = r.at
+        weights.skip_value(mut r, kind).context(f"the value `{key}`")?
+        if w.meta.insert(key, weights.Meta(kind: kind, from: from, len: r.at - from, own: false)) != None {
+            return Err(Error(f"the value `{key}` stands twice, at {at}", Format))
+        }
+    }
+    mut infos: List<Info> = []
+    for _ in 0..tensors { infos.push(info(mut r)?) }
+    let step = alignment(w)?
+    let start = (r.at + step - 1) / step * step
+    let room = data.len() - start                                 // may be below 0 when there is no tensor
+    let ends = ends_of(infos, room)
+    for (i, t) in infos.enumerate() {
+        let known = t.kind.bytes(tensor.count(t.shape))
+        if t.at % step != 0 { return Err(Error(f"`{t.name}` begins at {t.at}, which is no multiple of {step}", Format)) }
+        let len = match (t.kind, known) {
+            (Other(_), _) => ends[i] - t.at
+            (_, Some(n)) => n
+            (_, None) => return Err(Error(f"rows of `{t.name}` with the shape {t.shape} cannot be cut into blocks of {t.kind.text()}", Format))
+        }
+        if t.at > room || len < 0 || len > room - t.at { return Err(Error(f"`{t.name}` has {len} bytes at {start} + {t.at}, the file has {data.len()}", Format)) }
+        if w.places.contains(t.name) { return Err(Error(f"the tensor `{t.name}` stands twice", Format)) }
+        w.enter(weights.Entry(name: t.name, kind: t.kind, shape: t.shape, from: start + t.at, len: len, own: false))
+    }
+    Ok(w)
+}
+
+/// A number of things that take at least `least` bytes each, compared with what is left
+fn count_of(mut r: bytes.Reader, least: int, what: str) -> int ! Error {
+    let n = r.read_le<u64>()?
+    if n > u64(r.remaining().len() / least) { return Err(Error(f"{n} {what} cannot stand in {r.remaining().len()} bytes", Format)) }
+    Ok(int(n))
+}
+
+/// What the file says about a tensor; at: from the start of the data
+struct Info { name: String, kind: weights.Kind, shape: List<int>, at: int }
+
+fn info(mut r: bytes.Reader) -> Info ! Error {
+    let name = weights.text(mut r)?
+    let rank = int(r.read_le<u32>()?)
+    if rank > MOST_DIMENSIONS { return Err(Error(f"`{name}` has {rank} dimensions", Format)) }
+    mut shape: List<int> = []
+    mut total = 1
+    for _ in 0..rank {
+        let d = r.read_le<u64>()?
+        if d > 1 << 50 || total *| int(d) > 1 << 50 { return Err(Error(f"the dimensions of `{name}` are too large, at {r.at}", Format)) }
+        shape.push(int(d))
+        total *= int(d)
+    }
+    shape.reverse()
+    let kind = weights.Kind.from_gguf(int(r.read_le<u32>()?))
+    let (block, _) = kind.block()
+    if block > 1 && (rank == 0 || shape[^1] % block != 0) { return Err(Error(f"`{name}` has the shape {shape}, but {kind.text()} has blocks of {block}", Format)) }
+    let at = r.read_le<u64>()?
+    if at > 1 << 50 { return Err(Error(f"`{name}` begins at {at}", Format)) }
+    Ok(Info(name: name, kind: kind, shape: shape, at: int(at)))
+}
+
+/// For each tensor the place where the next one begins, or the end: all that is known about the size of an unknown kind
+fn ends_of(infos: [Info], room: int) -> List<int> {
+    let order = (0..infos.len()).collect().sorted_by_key(|i| infos[i].at)
+    mut ends = [room; infos.len()]
+    for p in order.windows(2) { ends[p[0]] = infos[p[1]].at }
+    ends
+}
+
+fn alignment(w: weights.Weights) -> int ! Error {
+    let Some(j) = w.metadata("general.alignment") else { return Ok(32) }
+    match j.as_int() {
+        Some(n) if 1 <= n && n <= 1 << 20 && n & n - 1 == 0 => Ok(n)
+        _ => Err(Error(f"general.alignment is {j}, not a power of two", Format))
+    }
+}
+
+/// The bytes of a file, version 3. What decode has read comes out with the same types; tensors stand in the order of `tensors()`:
+/// ```gguf.encode(weights.Weights())[0..8] == b"GGUF\x03\x00\x00\x00"```
+@alias("write", "save", "dump") pub fn encode(w: weights.Weights) -> List<u8> {
+    let step = alignment(w).ok() ?? 32
+    let all = w.tensors()
+    mut out = List.from(b"GGUF")
+    out.push_le(u32(3))
+    out.push_le(u64(all.len()))
+    out.push_le(u64(w.meta.len()))
+    for (key, m) in w.meta {
+        weights.put_text(mut out, key)
+        out.push_le(u32(m.kind))
+        out.extend(w.bytes(m.from, m.len, m.own))
+    }
+    mut at = 0
+    for t in all {
+        weights.put_text(mut out, t.name)
+        out.push_le(u32(t.shape.len()))
+        for i in 1..=t.shape.len() { out.push_le(u64(t.shape[^i])) }
+        out.push_le(u32(t.kind.gguf()))
+        out.push_le(u64(at))
+        at += (t.data.len() + step - 1) / step * step
+    }
+    for t in all {
+        while out.len() % step != 0 { out.push(0) }
+        out.extend(t.data)
+    }
+    while out.len() % step != 0 { out.push(0) }
+    out
+}
+
+test "a file that is written again is the same" {
+    mut w = weights.Weights()
+    w.set_metadata("general.name", "small")
+    w.set_metadata("list", [1, 2, 3])
+    w.set_metadata("general.alignment", 64)
+    w.add("a", Tensor<f32, [_, _]>.full([3, 5], 0.5))
+    w.add("b", Tensor<f32, [_, _]>.full([2, 64], -1.0).quantize<q4_0>())
+    w.add("empty", Tensor<f32, [_]>.zeros([0]))
+    let file = encode(w)
+    let back = decode(file).unwrap()
+    assert encode(back) == file
+    assert back.tensors().map(|t| t.name).collect() == ["a", "b", "empty"] && back.get("b").unwrap().shape == [2, 64]
+    assert back.metadata("list") == Some([1, 2, 3])
+    for n in 0..file.len() - 64 { assert decode(file[0..n]).is_err(), f"{n}" }
+}

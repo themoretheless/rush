@@ -1,0 +1,1748 @@
+; a loop stores in one format and loads the same bytes in another one: the value in a register is not what the load gives
+; out: -1048821
+; out: 14073099
+; out: -985845
+; out: 3502963467
+; out: 194179775780508
+; out: 229566076417692
+; out: 9319808
+; out: -5469568
+; out: 937498496
+; out: 937498496
+; out: 61438689822776
+; out: 9637104
+; out: -3577104
+; out: 960502512
+; out: 960502512
+; out: 63134865645831
+; out: 2972826891
+; out: 2957767947
+; out: 6461717259
+; out: 2617637643
+; out: 194182734534300
+; out: 229569035171484
+; out: 17387288984331
+; out: 17387288984331
+; out: 1090977792
+; out: 1090977792
+; out: 1090977792
+; out: 1090977792
+; out: 1090977792
+; out: 1090977792
+; out: 62947492626432
+; out: 62947492626432
+; out: 409927646096506123
+; out: 409927646081447179
+; out: 409927649585396491
+; out: 409927645741316875
+; out: 410121825858213532
+; out: 410157212158850716
+; out: 409945030412663563
+; out: 409913449518136075
+; out: 409945030412663563
+; out: -7706639742721393909
+; out: 4620939508286750720
+; out: 4620939508286750720
+; out: 4620939508286750720
+; out: 4620939508286750720
+; out: 4620939508286750720
+; out: 4620939508286750720
+; out: 4620939508286750720
+; out: 4620939508286750720
+; out: 4620939508286750720
+; out: -333829322378838016
+; expect: 3321103104797656121
+func @u8_i8(i64, f64, i64) -> (i64) noinline {
+b0:
+  %0 = param.i64 0
+  %1 = param.f64 1
+  %2 = param.i64 2
+  jmp b1
+b1:
+  %3 = phi.i64 [b0 0] [b2 %10]
+  %4 = phi.i64 [b0 0] [b2 %11]
+  %5 = icmp.ge.i64 %4, %0
+  br %5, b3, b2
+b2:
+  %6 = mul.i64 %4, 81985529216486895
+  %7 = add.i64 %6, 61681
+  store.u8 %7, %2[0]
+  %8 = mul.i64 %3, 7
+  %9 = load.i8 %2[0]
+  %10 = add.i64 %8, %9
+  %11 = add.i64 %4, 1
+  jmp b1
+b3:
+  %12 = mul.i64 %3, 3
+  %13 = load.i64 %2[0]
+  %14 = add.i64 %12, %13
+  ret %14
+}
+func @i16_u8(i64, f64, i64) -> (i64) noinline {
+b0:
+  %0 = param.i64 0
+  %1 = param.f64 1
+  %2 = param.i64 2
+  jmp b1
+b1:
+  %3 = phi.i64 [b0 0] [b2 %10]
+  %4 = phi.i64 [b0 0] [b2 %11]
+  %5 = icmp.ge.i64 %4, %0
+  br %5, b3, b2
+b2:
+  %6 = mul.i64 %4, 81985529216486895
+  %7 = add.i64 %6, 61681
+  store.i16 %7, %2[0]
+  %8 = mul.i64 %3, 7
+  %9 = load.u8 %2[0]
+  %10 = add.i64 %8, %9
+  %11 = add.i64 %4, 1
+  jmp b1
+b3:
+  %12 = mul.i64 %3, 3
+  %13 = load.i64 %2[0]
+  %14 = add.i64 %12, %13
+  ret %14
+}
+func @i16_i8(i64, f64, i64) -> (i64) noinline {
+b0:
+  %0 = param.i64 0
+  %1 = param.f64 1
+  %2 = param.i64 2
+  jmp b1
+b1:
+  %3 = phi.i64 [b0 0] [b2 %10]
+  %4 = phi.i64 [b0 0] [b2 %11]
+  %5 = icmp.ge.i64 %4, %0
+  br %5, b3, b2
+b2:
+  %6 = mul.i64 %4, 81985529216486895
+  %7 = add.i64 %6, 61681
+  store.i16 %7, %2[0]
+  %8 = mul.i64 %3, 7
+  %9 = load.i8 %2[0]
+  %10 = add.i64 %8, %9
+  %11 = add.i64 %4, 1
+  jmp b1
+b3:
+  %12 = mul.i64 %3, 3
+  %13 = load.i64 %2[0]
+  %14 = add.i64 %12, %13
+  ret %14
+}
+func @i16_u16(i64, f64, i64) -> (i64) noinline {
+b0:
+  %0 = param.i64 0
+  %1 = param.f64 1
+  %2 = param.i64 2
+  jmp b1
+b1:
+  %3 = phi.i64 [b0 0] [b2 %10]
+  %4 = phi.i64 [b0 0] [b2 %11]
+  %5 = icmp.ge.i64 %4, %0
+  br %5, b3, b2
+b2:
+  %6 = mul.i64 %4, 81985529216486895
+  %7 = add.i64 %6, 61681
+  store.i16 %7, %2[0]
+  %8 = mul.i64 %3, 7
+  %9 = load.u16 %2[0]
+  %10 = add.i64 %8, %9
+  %11 = add.i64 %4, 1
+  jmp b1
+b3:
+  %12 = mul.i64 %3, 3
+  %13 = load.i64 %2[0]
+  %14 = add.i64 %12, %13
+  ret %14
+}
+func @i16_f16(i64, f64, i64) -> (i64) noinline {
+b0:
+  %0 = param.i64 0
+  %1 = param.f64 1
+  %2 = param.i64 2
+  jmp b1
+b1:
+  %3 = phi.i64 [b0 0] [b2 %12]
+  %4 = phi.i64 [b0 0] [b2 %13]
+  %5 = icmp.ge.i64 %4, %0
+  br %5, b3, b2
+b2:
+  %6 = mul.i64 %4, 81985529216486895
+  %7 = add.i64 %6, 61681
+  store.i16 %7, %2[0]
+  %8 = mul.i64 %3, 7
+  %9 = load.f16 %2[0]
+  %10 = bits.i32.f32 %9
+  %11 = zext.i64 %10
+  %12 = add.i64 %8, %11
+  %13 = add.i64 %4, 1
+  jmp b1
+b3:
+  %14 = mul.i64 %3, 3
+  %15 = load.i64 %2[0]
+  %16 = add.i64 %14, %15
+  ret %16
+}
+func @i16_bf16(i64, f64, i64) -> (i64) noinline {
+b0:
+  %0 = param.i64 0
+  %1 = param.f64 1
+  %2 = param.i64 2
+  jmp b1
+b1:
+  %3 = phi.i64 [b0 0] [b2 %12]
+  %4 = phi.i64 [b0 0] [b2 %13]
+  %5 = icmp.ge.i64 %4, %0
+  br %5, b3, b2
+b2:
+  %6 = mul.i64 %4, 81985529216486895
+  %7 = add.i64 %6, 61681
+  store.i16 %7, %2[0]
+  %8 = mul.i64 %3, 7
+  %9 = load.bf16 %2[0]
+  %10 = bits.i32.f32 %9
+  %11 = zext.i64 %10
+  %12 = add.i64 %8, %11
+  %13 = add.i64 %4, 1
+  jmp b1
+b3:
+  %14 = mul.i64 %3, 3
+  %15 = load.i64 %2[0]
+  %16 = add.i64 %14, %15
+  ret %16
+}
+func @f16_u8(i64, f64, i64) -> (i64) noinline {
+b0:
+  %0 = param.i64 0
+  %1 = param.f64 1
+  %2 = param.i64 2
+  jmp b1
+b1:
+  %3 = phi.i64 [b0 0] [b2 %12]
+  %4 = phi.i64 [b0 0] [b2 %13]
+  %5 = icmp.ge.i64 %4, %0
+  br %5, b3, b2
+b2:
+  %6 = add.i64 %4, 1
+  %7 = sitof.f64.i64 %6
+  %8 = fmul.f64 %1, %7
+  %9 = fcut.f32 %8
+  store.f16 %9, %2[0]
+  %10 = mul.i64 %3, 7
+  %11 = load.u8 %2[0]
+  %12 = add.i64 %10, %11
+  %13 = add.i64 %4, 1
+  jmp b1
+b3:
+  %14 = mul.i64 %3, 3
+  %15 = load.i64 %2[0]
+  %16 = add.i64 %14, %15
+  ret %16
+}
+func @f16_i8(i64, f64, i64) -> (i64) noinline {
+b0:
+  %0 = param.i64 0
+  %1 = param.f64 1
+  %2 = param.i64 2
+  jmp b1
+b1:
+  %3 = phi.i64 [b0 0] [b2 %12]
+  %4 = phi.i64 [b0 0] [b2 %13]
+  %5 = icmp.ge.i64 %4, %0
+  br %5, b3, b2
+b2:
+  %6 = add.i64 %4, 1
+  %7 = sitof.f64.i64 %6
+  %8 = fmul.f64 %1, %7
+  %9 = fcut.f32 %8
+  store.f16 %9, %2[0]
+  %10 = mul.i64 %3, 7
+  %11 = load.i8 %2[0]
+  %12 = add.i64 %10, %11
+  %13 = add.i64 %4, 1
+  jmp b1
+b3:
+  %14 = mul.i64 %3, 3
+  %15 = load.i64 %2[0]
+  %16 = add.i64 %14, %15
+  ret %16
+}
+func @f16_u16(i64, f64, i64) -> (i64) noinline {
+b0:
+  %0 = param.i64 0
+  %1 = param.f64 1
+  %2 = param.i64 2
+  jmp b1
+b1:
+  %3 = phi.i64 [b0 0] [b2 %12]
+  %4 = phi.i64 [b0 0] [b2 %13]
+  %5 = icmp.ge.i64 %4, %0
+  br %5, b3, b2
+b2:
+  %6 = add.i64 %4, 1
+  %7 = sitof.f64.i64 %6
+  %8 = fmul.f64 %1, %7
+  %9 = fcut.f32 %8
+  store.f16 %9, %2[0]
+  %10 = mul.i64 %3, 7
+  %11 = load.u16 %2[0]
+  %12 = add.i64 %10, %11
+  %13 = add.i64 %4, 1
+  jmp b1
+b3:
+  %14 = mul.i64 %3, 3
+  %15 = load.i64 %2[0]
+  %16 = add.i64 %14, %15
+  ret %16
+}
+func @f16_i16(i64, f64, i64) -> (i64) noinline {
+b0:
+  %0 = param.i64 0
+  %1 = param.f64 1
+  %2 = param.i64 2
+  jmp b1
+b1:
+  %3 = phi.i64 [b0 0] [b2 %12]
+  %4 = phi.i64 [b0 0] [b2 %13]
+  %5 = icmp.ge.i64 %4, %0
+  br %5, b3, b2
+b2:
+  %6 = add.i64 %4, 1
+  %7 = sitof.f64.i64 %6
+  %8 = fmul.f64 %1, %7
+  %9 = fcut.f32 %8
+  store.f16 %9, %2[0]
+  %10 = mul.i64 %3, 7
+  %11 = load.i16 %2[0]
+  %12 = add.i64 %10, %11
+  %13 = add.i64 %4, 1
+  jmp b1
+b3:
+  %14 = mul.i64 %3, 3
+  %15 = load.i64 %2[0]
+  %16 = add.i64 %14, %15
+  ret %16
+}
+func @f16_bf16(i64, f64, i64) -> (i64) noinline {
+b0:
+  %0 = param.i64 0
+  %1 = param.f64 1
+  %2 = param.i64 2
+  jmp b1
+b1:
+  %3 = phi.i64 [b0 0] [b2 %14]
+  %4 = phi.i64 [b0 0] [b2 %15]
+  %5 = icmp.ge.i64 %4, %0
+  br %5, b3, b2
+b2:
+  %6 = add.i64 %4, 1
+  %7 = sitof.f64.i64 %6
+  %8 = fmul.f64 %1, %7
+  %9 = fcut.f32 %8
+  store.f16 %9, %2[0]
+  %10 = mul.i64 %3, 7
+  %11 = load.bf16 %2[0]
+  %12 = bits.i32.f32 %11
+  %13 = zext.i64 %12
+  %14 = add.i64 %10, %13
+  %15 = add.i64 %4, 1
+  jmp b1
+b3:
+  %16 = mul.i64 %3, 3
+  %17 = load.i64 %2[0]
+  %18 = add.i64 %16, %17
+  ret %18
+}
+func @bf16_u8(i64, f64, i64) -> (i64) noinline {
+b0:
+  %0 = param.i64 0
+  %1 = param.f64 1
+  %2 = param.i64 2
+  jmp b1
+b1:
+  %3 = phi.i64 [b0 0] [b2 %12]
+  %4 = phi.i64 [b0 0] [b2 %13]
+  %5 = icmp.ge.i64 %4, %0
+  br %5, b3, b2
+b2:
+  %6 = add.i64 %4, 1
+  %7 = sitof.f64.i64 %6
+  %8 = fmul.f64 %1, %7
+  %9 = fcut.f32 %8
+  store.bf16 %9, %2[0]
+  %10 = mul.i64 %3, 7
+  %11 = load.u8 %2[0]
+  %12 = add.i64 %10, %11
+  %13 = add.i64 %4, 1
+  jmp b1
+b3:
+  %14 = mul.i64 %3, 3
+  %15 = load.i64 %2[0]
+  %16 = add.i64 %14, %15
+  ret %16
+}
+func @bf16_i8(i64, f64, i64) -> (i64) noinline {
+b0:
+  %0 = param.i64 0
+  %1 = param.f64 1
+  %2 = param.i64 2
+  jmp b1
+b1:
+  %3 = phi.i64 [b0 0] [b2 %12]
+  %4 = phi.i64 [b0 0] [b2 %13]
+  %5 = icmp.ge.i64 %4, %0
+  br %5, b3, b2
+b2:
+  %6 = add.i64 %4, 1
+  %7 = sitof.f64.i64 %6
+  %8 = fmul.f64 %1, %7
+  %9 = fcut.f32 %8
+  store.bf16 %9, %2[0]
+  %10 = mul.i64 %3, 7
+  %11 = load.i8 %2[0]
+  %12 = add.i64 %10, %11
+  %13 = add.i64 %4, 1
+  jmp b1
+b3:
+  %14 = mul.i64 %3, 3
+  %15 = load.i64 %2[0]
+  %16 = add.i64 %14, %15
+  ret %16
+}
+func @bf16_u16(i64, f64, i64) -> (i64) noinline {
+b0:
+  %0 = param.i64 0
+  %1 = param.f64 1
+  %2 = param.i64 2
+  jmp b1
+b1:
+  %3 = phi.i64 [b0 0] [b2 %12]
+  %4 = phi.i64 [b0 0] [b2 %13]
+  %5 = icmp.ge.i64 %4, %0
+  br %5, b3, b2
+b2:
+  %6 = add.i64 %4, 1
+  %7 = sitof.f64.i64 %6
+  %8 = fmul.f64 %1, %7
+  %9 = fcut.f32 %8
+  store.bf16 %9, %2[0]
+  %10 = mul.i64 %3, 7
+  %11 = load.u16 %2[0]
+  %12 = add.i64 %10, %11
+  %13 = add.i64 %4, 1
+  jmp b1
+b3:
+  %14 = mul.i64 %3, 3
+  %15 = load.i64 %2[0]
+  %16 = add.i64 %14, %15
+  ret %16
+}
+func @bf16_i16(i64, f64, i64) -> (i64) noinline {
+b0:
+  %0 = param.i64 0
+  %1 = param.f64 1
+  %2 = param.i64 2
+  jmp b1
+b1:
+  %3 = phi.i64 [b0 0] [b2 %12]
+  %4 = phi.i64 [b0 0] [b2 %13]
+  %5 = icmp.ge.i64 %4, %0
+  br %5, b3, b2
+b2:
+  %6 = add.i64 %4, 1
+  %7 = sitof.f64.i64 %6
+  %8 = fmul.f64 %1, %7
+  %9 = fcut.f32 %8
+  store.bf16 %9, %2[0]
+  %10 = mul.i64 %3, 7
+  %11 = load.i16 %2[0]
+  %12 = add.i64 %10, %11
+  %13 = add.i64 %4, 1
+  jmp b1
+b3:
+  %14 = mul.i64 %3, 3
+  %15 = load.i64 %2[0]
+  %16 = add.i64 %14, %15
+  ret %16
+}
+func @bf16_f16(i64, f64, i64) -> (i64) noinline {
+b0:
+  %0 = param.i64 0
+  %1 = param.f64 1
+  %2 = param.i64 2
+  jmp b1
+b1:
+  %3 = phi.i64 [b0 0] [b2 %14]
+  %4 = phi.i64 [b0 0] [b2 %15]
+  %5 = icmp.ge.i64 %4, %0
+  br %5, b3, b2
+b2:
+  %6 = add.i64 %4, 1
+  %7 = sitof.f64.i64 %6
+  %8 = fmul.f64 %1, %7
+  %9 = fcut.f32 %8
+  store.bf16 %9, %2[0]
+  %10 = mul.i64 %3, 7
+  %11 = load.f16 %2[0]
+  %12 = bits.i32.f32 %11
+  %13 = zext.i64 %12
+  %14 = add.i64 %10, %13
+  %15 = add.i64 %4, 1
+  jmp b1
+b3:
+  %16 = mul.i64 %3, 3
+  %17 = load.i64 %2[0]
+  %18 = add.i64 %16, %17
+  ret %18
+}
+func @i32_u8(i64, f64, i64) -> (i64) noinline {
+b0:
+  %0 = param.i64 0
+  %1 = param.f64 1
+  %2 = param.i64 2
+  jmp b1
+b1:
+  %3 = phi.i64 [b0 0] [b2 %10]
+  %4 = phi.i64 [b0 0] [b2 %11]
+  %5 = icmp.ge.i64 %4, %0
+  br %5, b3, b2
+b2:
+  %6 = mul.i64 %4, 81985529216486895
+  %7 = add.i64 %6, 61681
+  store.i32 %7, %2[0]
+  %8 = mul.i64 %3, 7
+  %9 = load.u8 %2[0]
+  %10 = add.i64 %8, %9
+  %11 = add.i64 %4, 1
+  jmp b1
+b3:
+  %12 = mul.i64 %3, 3
+  %13 = load.i64 %2[0]
+  %14 = add.i64 %12, %13
+  ret %14
+}
+func @i32_i8(i64, f64, i64) -> (i64) noinline {
+b0:
+  %0 = param.i64 0
+  %1 = param.f64 1
+  %2 = param.i64 2
+  jmp b1
+b1:
+  %3 = phi.i64 [b0 0] [b2 %10]
+  %4 = phi.i64 [b0 0] [b2 %11]
+  %5 = icmp.ge.i64 %4, %0
+  br %5, b3, b2
+b2:
+  %6 = mul.i64 %4, 81985529216486895
+  %7 = add.i64 %6, 61681
+  store.i32 %7, %2[0]
+  %8 = mul.i64 %3, 7
+  %9 = load.i8 %2[0]
+  %10 = add.i64 %8, %9
+  %11 = add.i64 %4, 1
+  jmp b1
+b3:
+  %12 = mul.i64 %3, 3
+  %13 = load.i64 %2[0]
+  %14 = add.i64 %12, %13
+  ret %14
+}
+func @i32_u16(i64, f64, i64) -> (i64) noinline {
+b0:
+  %0 = param.i64 0
+  %1 = param.f64 1
+  %2 = param.i64 2
+  jmp b1
+b1:
+  %3 = phi.i64 [b0 0] [b2 %10]
+  %4 = phi.i64 [b0 0] [b2 %11]
+  %5 = icmp.ge.i64 %4, %0
+  br %5, b3, b2
+b2:
+  %6 = mul.i64 %4, 81985529216486895
+  %7 = add.i64 %6, 61681
+  store.i32 %7, %2[0]
+  %8 = mul.i64 %3, 7
+  %9 = load.u16 %2[0]
+  %10 = add.i64 %8, %9
+  %11 = add.i64 %4, 1
+  jmp b1
+b3:
+  %12 = mul.i64 %3, 3
+  %13 = load.i64 %2[0]
+  %14 = add.i64 %12, %13
+  ret %14
+}
+func @i32_i16(i64, f64, i64) -> (i64) noinline {
+b0:
+  %0 = param.i64 0
+  %1 = param.f64 1
+  %2 = param.i64 2
+  jmp b1
+b1:
+  %3 = phi.i64 [b0 0] [b2 %10]
+  %4 = phi.i64 [b0 0] [b2 %11]
+  %5 = icmp.ge.i64 %4, %0
+  br %5, b3, b2
+b2:
+  %6 = mul.i64 %4, 81985529216486895
+  %7 = add.i64 %6, 61681
+  store.i32 %7, %2[0]
+  %8 = mul.i64 %3, 7
+  %9 = load.i16 %2[0]
+  %10 = add.i64 %8, %9
+  %11 = add.i64 %4, 1
+  jmp b1
+b3:
+  %12 = mul.i64 %3, 3
+  %13 = load.i64 %2[0]
+  %14 = add.i64 %12, %13
+  ret %14
+}
+func @i32_f16(i64, f64, i64) -> (i64) noinline {
+b0:
+  %0 = param.i64 0
+  %1 = param.f64 1
+  %2 = param.i64 2
+  jmp b1
+b1:
+  %3 = phi.i64 [b0 0] [b2 %12]
+  %4 = phi.i64 [b0 0] [b2 %13]
+  %5 = icmp.ge.i64 %4, %0
+  br %5, b3, b2
+b2:
+  %6 = mul.i64 %4, 81985529216486895
+  %7 = add.i64 %6, 61681
+  store.i32 %7, %2[0]
+  %8 = mul.i64 %3, 7
+  %9 = load.f16 %2[0]
+  %10 = bits.i32.f32 %9
+  %11 = zext.i64 %10
+  %12 = add.i64 %8, %11
+  %13 = add.i64 %4, 1
+  jmp b1
+b3:
+  %14 = mul.i64 %3, 3
+  %15 = load.i64 %2[0]
+  %16 = add.i64 %14, %15
+  ret %16
+}
+func @i32_bf16(i64, f64, i64) -> (i64) noinline {
+b0:
+  %0 = param.i64 0
+  %1 = param.f64 1
+  %2 = param.i64 2
+  jmp b1
+b1:
+  %3 = phi.i64 [b0 0] [b2 %12]
+  %4 = phi.i64 [b0 0] [b2 %13]
+  %5 = icmp.ge.i64 %4, %0
+  br %5, b3, b2
+b2:
+  %6 = mul.i64 %4, 81985529216486895
+  %7 = add.i64 %6, 61681
+  store.i32 %7, %2[0]
+  %8 = mul.i64 %3, 7
+  %9 = load.bf16 %2[0]
+  %10 = bits.i32.f32 %9
+  %11 = zext.i64 %10
+  %12 = add.i64 %8, %11
+  %13 = add.i64 %4, 1
+  jmp b1
+b3:
+  %14 = mul.i64 %3, 3
+  %15 = load.i64 %2[0]
+  %16 = add.i64 %14, %15
+  ret %16
+}
+func @i32_u32(i64, f64, i64) -> (i64) noinline {
+b0:
+  %0 = param.i64 0
+  %1 = param.f64 1
+  %2 = param.i64 2
+  jmp b1
+b1:
+  %3 = phi.i64 [b0 0] [b2 %10]
+  %4 = phi.i64 [b0 0] [b2 %11]
+  %5 = icmp.ge.i64 %4, %0
+  br %5, b3, b2
+b2:
+  %6 = mul.i64 %4, 81985529216486895
+  %7 = add.i64 %6, 61681
+  store.i32 %7, %2[0]
+  %8 = mul.i64 %3, 7
+  %9 = load.u32 %2[0]
+  %10 = add.i64 %8, %9
+  %11 = add.i64 %4, 1
+  jmp b1
+b3:
+  %12 = mul.i64 %3, 3
+  %13 = load.i64 %2[0]
+  %14 = add.i64 %12, %13
+  ret %14
+}
+func @i32_f32(i64, f64, i64) -> (i64) noinline {
+b0:
+  %0 = param.i64 0
+  %1 = param.f64 1
+  %2 = param.i64 2
+  jmp b1
+b1:
+  %3 = phi.i64 [b0 0] [b2 %12]
+  %4 = phi.i64 [b0 0] [b2 %13]
+  %5 = icmp.ge.i64 %4, %0
+  br %5, b3, b2
+b2:
+  %6 = mul.i64 %4, 81985529216486895
+  %7 = add.i64 %6, 61681
+  store.i32 %7, %2[0]
+  %8 = mul.i64 %3, 7
+  %9 = load.f32 %2[0]
+  %10 = bits.i32.f32 %9
+  %11 = zext.i64 %10
+  %12 = add.i64 %8, %11
+  %13 = add.i64 %4, 1
+  jmp b1
+b3:
+  %14 = mul.i64 %3, 3
+  %15 = load.i64 %2[0]
+  %16 = add.i64 %14, %15
+  ret %16
+}
+func @f32_u8(i64, f64, i64) -> (i64) noinline {
+b0:
+  %0 = param.i64 0
+  %1 = param.f64 1
+  %2 = param.i64 2
+  jmp b1
+b1:
+  %3 = phi.i64 [b0 0] [b2 %12]
+  %4 = phi.i64 [b0 0] [b2 %13]
+  %5 = icmp.ge.i64 %4, %0
+  br %5, b3, b2
+b2:
+  %6 = add.i64 %4, 1
+  %7 = sitof.f64.i64 %6
+  %8 = fmul.f64 %1, %7
+  %9 = fcut.f32 %8
+  store.f32 %9, %2[0]
+  %10 = mul.i64 %3, 7
+  %11 = load.u8 %2[0]
+  %12 = add.i64 %10, %11
+  %13 = add.i64 %4, 1
+  jmp b1
+b3:
+  %14 = mul.i64 %3, 3
+  %15 = load.i64 %2[0]
+  %16 = add.i64 %14, %15
+  ret %16
+}
+func @f32_i8(i64, f64, i64) -> (i64) noinline {
+b0:
+  %0 = param.i64 0
+  %1 = param.f64 1
+  %2 = param.i64 2
+  jmp b1
+b1:
+  %3 = phi.i64 [b0 0] [b2 %12]
+  %4 = phi.i64 [b0 0] [b2 %13]
+  %5 = icmp.ge.i64 %4, %0
+  br %5, b3, b2
+b2:
+  %6 = add.i64 %4, 1
+  %7 = sitof.f64.i64 %6
+  %8 = fmul.f64 %1, %7
+  %9 = fcut.f32 %8
+  store.f32 %9, %2[0]
+  %10 = mul.i64 %3, 7
+  %11 = load.i8 %2[0]
+  %12 = add.i64 %10, %11
+  %13 = add.i64 %4, 1
+  jmp b1
+b3:
+  %14 = mul.i64 %3, 3
+  %15 = load.i64 %2[0]
+  %16 = add.i64 %14, %15
+  ret %16
+}
+func @f32_u16(i64, f64, i64) -> (i64) noinline {
+b0:
+  %0 = param.i64 0
+  %1 = param.f64 1
+  %2 = param.i64 2
+  jmp b1
+b1:
+  %3 = phi.i64 [b0 0] [b2 %12]
+  %4 = phi.i64 [b0 0] [b2 %13]
+  %5 = icmp.ge.i64 %4, %0
+  br %5, b3, b2
+b2:
+  %6 = add.i64 %4, 1
+  %7 = sitof.f64.i64 %6
+  %8 = fmul.f64 %1, %7
+  %9 = fcut.f32 %8
+  store.f32 %9, %2[0]
+  %10 = mul.i64 %3, 7
+  %11 = load.u16 %2[0]
+  %12 = add.i64 %10, %11
+  %13 = add.i64 %4, 1
+  jmp b1
+b3:
+  %14 = mul.i64 %3, 3
+  %15 = load.i64 %2[0]
+  %16 = add.i64 %14, %15
+  ret %16
+}
+func @f32_i16(i64, f64, i64) -> (i64) noinline {
+b0:
+  %0 = param.i64 0
+  %1 = param.f64 1
+  %2 = param.i64 2
+  jmp b1
+b1:
+  %3 = phi.i64 [b0 0] [b2 %12]
+  %4 = phi.i64 [b0 0] [b2 %13]
+  %5 = icmp.ge.i64 %4, %0
+  br %5, b3, b2
+b2:
+  %6 = add.i64 %4, 1
+  %7 = sitof.f64.i64 %6
+  %8 = fmul.f64 %1, %7
+  %9 = fcut.f32 %8
+  store.f32 %9, %2[0]
+  %10 = mul.i64 %3, 7
+  %11 = load.i16 %2[0]
+  %12 = add.i64 %10, %11
+  %13 = add.i64 %4, 1
+  jmp b1
+b3:
+  %14 = mul.i64 %3, 3
+  %15 = load.i64 %2[0]
+  %16 = add.i64 %14, %15
+  ret %16
+}
+func @f32_f16(i64, f64, i64) -> (i64) noinline {
+b0:
+  %0 = param.i64 0
+  %1 = param.f64 1
+  %2 = param.i64 2
+  jmp b1
+b1:
+  %3 = phi.i64 [b0 0] [b2 %14]
+  %4 = phi.i64 [b0 0] [b2 %15]
+  %5 = icmp.ge.i64 %4, %0
+  br %5, b3, b2
+b2:
+  %6 = add.i64 %4, 1
+  %7 = sitof.f64.i64 %6
+  %8 = fmul.f64 %1, %7
+  %9 = fcut.f32 %8
+  store.f32 %9, %2[0]
+  %10 = mul.i64 %3, 7
+  %11 = load.f16 %2[0]
+  %12 = bits.i32.f32 %11
+  %13 = zext.i64 %12
+  %14 = add.i64 %10, %13
+  %15 = add.i64 %4, 1
+  jmp b1
+b3:
+  %16 = mul.i64 %3, 3
+  %17 = load.i64 %2[0]
+  %18 = add.i64 %16, %17
+  ret %18
+}
+func @f32_bf16(i64, f64, i64) -> (i64) noinline {
+b0:
+  %0 = param.i64 0
+  %1 = param.f64 1
+  %2 = param.i64 2
+  jmp b1
+b1:
+  %3 = phi.i64 [b0 0] [b2 %14]
+  %4 = phi.i64 [b0 0] [b2 %15]
+  %5 = icmp.ge.i64 %4, %0
+  br %5, b3, b2
+b2:
+  %6 = add.i64 %4, 1
+  %7 = sitof.f64.i64 %6
+  %8 = fmul.f64 %1, %7
+  %9 = fcut.f32 %8
+  store.f32 %9, %2[0]
+  %10 = mul.i64 %3, 7
+  %11 = load.bf16 %2[0]
+  %12 = bits.i32.f32 %11
+  %13 = zext.i64 %12
+  %14 = add.i64 %10, %13
+  %15 = add.i64 %4, 1
+  jmp b1
+b3:
+  %16 = mul.i64 %3, 3
+  %17 = load.i64 %2[0]
+  %18 = add.i64 %16, %17
+  ret %18
+}
+func @f32_u32(i64, f64, i64) -> (i64) noinline {
+b0:
+  %0 = param.i64 0
+  %1 = param.f64 1
+  %2 = param.i64 2
+  jmp b1
+b1:
+  %3 = phi.i64 [b0 0] [b2 %12]
+  %4 = phi.i64 [b0 0] [b2 %13]
+  %5 = icmp.ge.i64 %4, %0
+  br %5, b3, b2
+b2:
+  %6 = add.i64 %4, 1
+  %7 = sitof.f64.i64 %6
+  %8 = fmul.f64 %1, %7
+  %9 = fcut.f32 %8
+  store.f32 %9, %2[0]
+  %10 = mul.i64 %3, 7
+  %11 = load.u32 %2[0]
+  %12 = add.i64 %10, %11
+  %13 = add.i64 %4, 1
+  jmp b1
+b3:
+  %14 = mul.i64 %3, 3
+  %15 = load.i64 %2[0]
+  %16 = add.i64 %14, %15
+  ret %16
+}
+func @f32_i32(i64, f64, i64) -> (i64) noinline {
+b0:
+  %0 = param.i64 0
+  %1 = param.f64 1
+  %2 = param.i64 2
+  jmp b1
+b1:
+  %3 = phi.i64 [b0 0] [b2 %12]
+  %4 = phi.i64 [b0 0] [b2 %13]
+  %5 = icmp.ge.i64 %4, %0
+  br %5, b3, b2
+b2:
+  %6 = add.i64 %4, 1
+  %7 = sitof.f64.i64 %6
+  %8 = fmul.f64 %1, %7
+  %9 = fcut.f32 %8
+  store.f32 %9, %2[0]
+  %10 = mul.i64 %3, 7
+  %11 = load.i32 %2[0]
+  %12 = add.i64 %10, %11
+  %13 = add.i64 %4, 1
+  jmp b1
+b3:
+  %14 = mul.i64 %3, 3
+  %15 = load.i64 %2[0]
+  %16 = add.i64 %14, %15
+  ret %16
+}
+func @i64_u8(i64, f64, i64) -> (i64) noinline {
+b0:
+  %0 = param.i64 0
+  %1 = param.f64 1
+  %2 = param.i64 2
+  jmp b1
+b1:
+  %3 = phi.i64 [b0 0] [b2 %10]
+  %4 = phi.i64 [b0 0] [b2 %11]
+  %5 = icmp.ge.i64 %4, %0
+  br %5, b3, b2
+b2:
+  %6 = mul.i64 %4, 81985529216486895
+  %7 = add.i64 %6, 61681
+  store.i64 %7, %2[0]
+  %8 = mul.i64 %3, 7
+  %9 = load.u8 %2[0]
+  %10 = add.i64 %8, %9
+  %11 = add.i64 %4, 1
+  jmp b1
+b3:
+  %12 = mul.i64 %3, 3
+  %13 = load.i64 %2[0]
+  %14 = add.i64 %12, %13
+  ret %14
+}
+func @i64_i8(i64, f64, i64) -> (i64) noinline {
+b0:
+  %0 = param.i64 0
+  %1 = param.f64 1
+  %2 = param.i64 2
+  jmp b1
+b1:
+  %3 = phi.i64 [b0 0] [b2 %10]
+  %4 = phi.i64 [b0 0] [b2 %11]
+  %5 = icmp.ge.i64 %4, %0
+  br %5, b3, b2
+b2:
+  %6 = mul.i64 %4, 81985529216486895
+  %7 = add.i64 %6, 61681
+  store.i64 %7, %2[0]
+  %8 = mul.i64 %3, 7
+  %9 = load.i8 %2[0]
+  %10 = add.i64 %8, %9
+  %11 = add.i64 %4, 1
+  jmp b1
+b3:
+  %12 = mul.i64 %3, 3
+  %13 = load.i64 %2[0]
+  %14 = add.i64 %12, %13
+  ret %14
+}
+func @i64_u16(i64, f64, i64) -> (i64) noinline {
+b0:
+  %0 = param.i64 0
+  %1 = param.f64 1
+  %2 = param.i64 2
+  jmp b1
+b1:
+  %3 = phi.i64 [b0 0] [b2 %10]
+  %4 = phi.i64 [b0 0] [b2 %11]
+  %5 = icmp.ge.i64 %4, %0
+  br %5, b3, b2
+b2:
+  %6 = mul.i64 %4, 81985529216486895
+  %7 = add.i64 %6, 61681
+  store.i64 %7, %2[0]
+  %8 = mul.i64 %3, 7
+  %9 = load.u16 %2[0]
+  %10 = add.i64 %8, %9
+  %11 = add.i64 %4, 1
+  jmp b1
+b3:
+  %12 = mul.i64 %3, 3
+  %13 = load.i64 %2[0]
+  %14 = add.i64 %12, %13
+  ret %14
+}
+func @i64_i16(i64, f64, i64) -> (i64) noinline {
+b0:
+  %0 = param.i64 0
+  %1 = param.f64 1
+  %2 = param.i64 2
+  jmp b1
+b1:
+  %3 = phi.i64 [b0 0] [b2 %10]
+  %4 = phi.i64 [b0 0] [b2 %11]
+  %5 = icmp.ge.i64 %4, %0
+  br %5, b3, b2
+b2:
+  %6 = mul.i64 %4, 81985529216486895
+  %7 = add.i64 %6, 61681
+  store.i64 %7, %2[0]
+  %8 = mul.i64 %3, 7
+  %9 = load.i16 %2[0]
+  %10 = add.i64 %8, %9
+  %11 = add.i64 %4, 1
+  jmp b1
+b3:
+  %12 = mul.i64 %3, 3
+  %13 = load.i64 %2[0]
+  %14 = add.i64 %12, %13
+  ret %14
+}
+func @i64_f16(i64, f64, i64) -> (i64) noinline {
+b0:
+  %0 = param.i64 0
+  %1 = param.f64 1
+  %2 = param.i64 2
+  jmp b1
+b1:
+  %3 = phi.i64 [b0 0] [b2 %12]
+  %4 = phi.i64 [b0 0] [b2 %13]
+  %5 = icmp.ge.i64 %4, %0
+  br %5, b3, b2
+b2:
+  %6 = mul.i64 %4, 81985529216486895
+  %7 = add.i64 %6, 61681
+  store.i64 %7, %2[0]
+  %8 = mul.i64 %3, 7
+  %9 = load.f16 %2[0]
+  %10 = bits.i32.f32 %9
+  %11 = zext.i64 %10
+  %12 = add.i64 %8, %11
+  %13 = add.i64 %4, 1
+  jmp b1
+b3:
+  %14 = mul.i64 %3, 3
+  %15 = load.i64 %2[0]
+  %16 = add.i64 %14, %15
+  ret %16
+}
+func @i64_bf16(i64, f64, i64) -> (i64) noinline {
+b0:
+  %0 = param.i64 0
+  %1 = param.f64 1
+  %2 = param.i64 2
+  jmp b1
+b1:
+  %3 = phi.i64 [b0 0] [b2 %12]
+  %4 = phi.i64 [b0 0] [b2 %13]
+  %5 = icmp.ge.i64 %4, %0
+  br %5, b3, b2
+b2:
+  %6 = mul.i64 %4, 81985529216486895
+  %7 = add.i64 %6, 61681
+  store.i64 %7, %2[0]
+  %8 = mul.i64 %3, 7
+  %9 = load.bf16 %2[0]
+  %10 = bits.i32.f32 %9
+  %11 = zext.i64 %10
+  %12 = add.i64 %8, %11
+  %13 = add.i64 %4, 1
+  jmp b1
+b3:
+  %14 = mul.i64 %3, 3
+  %15 = load.i64 %2[0]
+  %16 = add.i64 %14, %15
+  ret %16
+}
+func @i64_u32(i64, f64, i64) -> (i64) noinline {
+b0:
+  %0 = param.i64 0
+  %1 = param.f64 1
+  %2 = param.i64 2
+  jmp b1
+b1:
+  %3 = phi.i64 [b0 0] [b2 %10]
+  %4 = phi.i64 [b0 0] [b2 %11]
+  %5 = icmp.ge.i64 %4, %0
+  br %5, b3, b2
+b2:
+  %6 = mul.i64 %4, 81985529216486895
+  %7 = add.i64 %6, 61681
+  store.i64 %7, %2[0]
+  %8 = mul.i64 %3, 7
+  %9 = load.u32 %2[0]
+  %10 = add.i64 %8, %9
+  %11 = add.i64 %4, 1
+  jmp b1
+b3:
+  %12 = mul.i64 %3, 3
+  %13 = load.i64 %2[0]
+  %14 = add.i64 %12, %13
+  ret %14
+}
+func @i64_i32(i64, f64, i64) -> (i64) noinline {
+b0:
+  %0 = param.i64 0
+  %1 = param.f64 1
+  %2 = param.i64 2
+  jmp b1
+b1:
+  %3 = phi.i64 [b0 0] [b2 %10]
+  %4 = phi.i64 [b0 0] [b2 %11]
+  %5 = icmp.ge.i64 %4, %0
+  br %5, b3, b2
+b2:
+  %6 = mul.i64 %4, 81985529216486895
+  %7 = add.i64 %6, 61681
+  store.i64 %7, %2[0]
+  %8 = mul.i64 %3, 7
+  %9 = load.i32 %2[0]
+  %10 = add.i64 %8, %9
+  %11 = add.i64 %4, 1
+  jmp b1
+b3:
+  %12 = mul.i64 %3, 3
+  %13 = load.i64 %2[0]
+  %14 = add.i64 %12, %13
+  ret %14
+}
+func @i64_f32(i64, f64, i64) -> (i64) noinline {
+b0:
+  %0 = param.i64 0
+  %1 = param.f64 1
+  %2 = param.i64 2
+  jmp b1
+b1:
+  %3 = phi.i64 [b0 0] [b2 %12]
+  %4 = phi.i64 [b0 0] [b2 %13]
+  %5 = icmp.ge.i64 %4, %0
+  br %5, b3, b2
+b2:
+  %6 = mul.i64 %4, 81985529216486895
+  %7 = add.i64 %6, 61681
+  store.i64 %7, %2[0]
+  %8 = mul.i64 %3, 7
+  %9 = load.f32 %2[0]
+  %10 = bits.i32.f32 %9
+  %11 = zext.i64 %10
+  %12 = add.i64 %8, %11
+  %13 = add.i64 %4, 1
+  jmp b1
+b3:
+  %14 = mul.i64 %3, 3
+  %15 = load.i64 %2[0]
+  %16 = add.i64 %14, %15
+  ret %16
+}
+func @i64_f64(i64, f64, i64) -> (i64) noinline {
+b0:
+  %0 = param.i64 0
+  %1 = param.f64 1
+  %2 = param.i64 2
+  jmp b1
+b1:
+  %3 = phi.i64 [b0 0] [b2 %11]
+  %4 = phi.i64 [b0 0] [b2 %12]
+  %5 = icmp.ge.i64 %4, %0
+  br %5, b3, b2
+b2:
+  %6 = mul.i64 %4, 81985529216486895
+  %7 = add.i64 %6, 61681
+  store.i64 %7, %2[0]
+  %8 = mul.i64 %3, 7
+  %9 = load.f64 %2[0]
+  %10 = bits.i64.f64 %9
+  %11 = add.i64 %8, %10
+  %12 = add.i64 %4, 1
+  jmp b1
+b3:
+  %13 = mul.i64 %3, 3
+  %14 = load.i64 %2[0]
+  %15 = add.i64 %13, %14
+  ret %15
+}
+func @f64_u8(i64, f64, i64) -> (i64) noinline {
+b0:
+  %0 = param.i64 0
+  %1 = param.f64 1
+  %2 = param.i64 2
+  jmp b1
+b1:
+  %3 = phi.i64 [b0 0] [b2 %11]
+  %4 = phi.i64 [b0 0] [b2 %12]
+  %5 = icmp.ge.i64 %4, %0
+  br %5, b3, b2
+b2:
+  %6 = add.i64 %4, 1
+  %7 = sitof.f64.i64 %6
+  %8 = fmul.f64 %1, %7
+  store.f64 %8, %2[0]
+  %9 = mul.i64 %3, 7
+  %10 = load.u8 %2[0]
+  %11 = add.i64 %9, %10
+  %12 = add.i64 %4, 1
+  jmp b1
+b3:
+  %13 = mul.i64 %3, 3
+  %14 = load.i64 %2[0]
+  %15 = add.i64 %13, %14
+  ret %15
+}
+func @f64_i8(i64, f64, i64) -> (i64) noinline {
+b0:
+  %0 = param.i64 0
+  %1 = param.f64 1
+  %2 = param.i64 2
+  jmp b1
+b1:
+  %3 = phi.i64 [b0 0] [b2 %11]
+  %4 = phi.i64 [b0 0] [b2 %12]
+  %5 = icmp.ge.i64 %4, %0
+  br %5, b3, b2
+b2:
+  %6 = add.i64 %4, 1
+  %7 = sitof.f64.i64 %6
+  %8 = fmul.f64 %1, %7
+  store.f64 %8, %2[0]
+  %9 = mul.i64 %3, 7
+  %10 = load.i8 %2[0]
+  %11 = add.i64 %9, %10
+  %12 = add.i64 %4, 1
+  jmp b1
+b3:
+  %13 = mul.i64 %3, 3
+  %14 = load.i64 %2[0]
+  %15 = add.i64 %13, %14
+  ret %15
+}
+func @f64_u16(i64, f64, i64) -> (i64) noinline {
+b0:
+  %0 = param.i64 0
+  %1 = param.f64 1
+  %2 = param.i64 2
+  jmp b1
+b1:
+  %3 = phi.i64 [b0 0] [b2 %11]
+  %4 = phi.i64 [b0 0] [b2 %12]
+  %5 = icmp.ge.i64 %4, %0
+  br %5, b3, b2
+b2:
+  %6 = add.i64 %4, 1
+  %7 = sitof.f64.i64 %6
+  %8 = fmul.f64 %1, %7
+  store.f64 %8, %2[0]
+  %9 = mul.i64 %3, 7
+  %10 = load.u16 %2[0]
+  %11 = add.i64 %9, %10
+  %12 = add.i64 %4, 1
+  jmp b1
+b3:
+  %13 = mul.i64 %3, 3
+  %14 = load.i64 %2[0]
+  %15 = add.i64 %13, %14
+  ret %15
+}
+func @f64_i16(i64, f64, i64) -> (i64) noinline {
+b0:
+  %0 = param.i64 0
+  %1 = param.f64 1
+  %2 = param.i64 2
+  jmp b1
+b1:
+  %3 = phi.i64 [b0 0] [b2 %11]
+  %4 = phi.i64 [b0 0] [b2 %12]
+  %5 = icmp.ge.i64 %4, %0
+  br %5, b3, b2
+b2:
+  %6 = add.i64 %4, 1
+  %7 = sitof.f64.i64 %6
+  %8 = fmul.f64 %1, %7
+  store.f64 %8, %2[0]
+  %9 = mul.i64 %3, 7
+  %10 = load.i16 %2[0]
+  %11 = add.i64 %9, %10
+  %12 = add.i64 %4, 1
+  jmp b1
+b3:
+  %13 = mul.i64 %3, 3
+  %14 = load.i64 %2[0]
+  %15 = add.i64 %13, %14
+  ret %15
+}
+func @f64_f16(i64, f64, i64) -> (i64) noinline {
+b0:
+  %0 = param.i64 0
+  %1 = param.f64 1
+  %2 = param.i64 2
+  jmp b1
+b1:
+  %3 = phi.i64 [b0 0] [b2 %13]
+  %4 = phi.i64 [b0 0] [b2 %14]
+  %5 = icmp.ge.i64 %4, %0
+  br %5, b3, b2
+b2:
+  %6 = add.i64 %4, 1
+  %7 = sitof.f64.i64 %6
+  %8 = fmul.f64 %1, %7
+  store.f64 %8, %2[0]
+  %9 = mul.i64 %3, 7
+  %10 = load.f16 %2[0]
+  %11 = bits.i32.f32 %10
+  %12 = zext.i64 %11
+  %13 = add.i64 %9, %12
+  %14 = add.i64 %4, 1
+  jmp b1
+b3:
+  %15 = mul.i64 %3, 3
+  %16 = load.i64 %2[0]
+  %17 = add.i64 %15, %16
+  ret %17
+}
+func @f64_bf16(i64, f64, i64) -> (i64) noinline {
+b0:
+  %0 = param.i64 0
+  %1 = param.f64 1
+  %2 = param.i64 2
+  jmp b1
+b1:
+  %3 = phi.i64 [b0 0] [b2 %13]
+  %4 = phi.i64 [b0 0] [b2 %14]
+  %5 = icmp.ge.i64 %4, %0
+  br %5, b3, b2
+b2:
+  %6 = add.i64 %4, 1
+  %7 = sitof.f64.i64 %6
+  %8 = fmul.f64 %1, %7
+  store.f64 %8, %2[0]
+  %9 = mul.i64 %3, 7
+  %10 = load.bf16 %2[0]
+  %11 = bits.i32.f32 %10
+  %12 = zext.i64 %11
+  %13 = add.i64 %9, %12
+  %14 = add.i64 %4, 1
+  jmp b1
+b3:
+  %15 = mul.i64 %3, 3
+  %16 = load.i64 %2[0]
+  %17 = add.i64 %15, %16
+  ret %17
+}
+func @f64_u32(i64, f64, i64) -> (i64) noinline {
+b0:
+  %0 = param.i64 0
+  %1 = param.f64 1
+  %2 = param.i64 2
+  jmp b1
+b1:
+  %3 = phi.i64 [b0 0] [b2 %11]
+  %4 = phi.i64 [b0 0] [b2 %12]
+  %5 = icmp.ge.i64 %4, %0
+  br %5, b3, b2
+b2:
+  %6 = add.i64 %4, 1
+  %7 = sitof.f64.i64 %6
+  %8 = fmul.f64 %1, %7
+  store.f64 %8, %2[0]
+  %9 = mul.i64 %3, 7
+  %10 = load.u32 %2[0]
+  %11 = add.i64 %9, %10
+  %12 = add.i64 %4, 1
+  jmp b1
+b3:
+  %13 = mul.i64 %3, 3
+  %14 = load.i64 %2[0]
+  %15 = add.i64 %13, %14
+  ret %15
+}
+func @f64_i32(i64, f64, i64) -> (i64) noinline {
+b0:
+  %0 = param.i64 0
+  %1 = param.f64 1
+  %2 = param.i64 2
+  jmp b1
+b1:
+  %3 = phi.i64 [b0 0] [b2 %11]
+  %4 = phi.i64 [b0 0] [b2 %12]
+  %5 = icmp.ge.i64 %4, %0
+  br %5, b3, b2
+b2:
+  %6 = add.i64 %4, 1
+  %7 = sitof.f64.i64 %6
+  %8 = fmul.f64 %1, %7
+  store.f64 %8, %2[0]
+  %9 = mul.i64 %3, 7
+  %10 = load.i32 %2[0]
+  %11 = add.i64 %9, %10
+  %12 = add.i64 %4, 1
+  jmp b1
+b3:
+  %13 = mul.i64 %3, 3
+  %14 = load.i64 %2[0]
+  %15 = add.i64 %13, %14
+  ret %15
+}
+func @f64_f32(i64, f64, i64) -> (i64) noinline {
+b0:
+  %0 = param.i64 0
+  %1 = param.f64 1
+  %2 = param.i64 2
+  jmp b1
+b1:
+  %3 = phi.i64 [b0 0] [b2 %13]
+  %4 = phi.i64 [b0 0] [b2 %14]
+  %5 = icmp.ge.i64 %4, %0
+  br %5, b3, b2
+b2:
+  %6 = add.i64 %4, 1
+  %7 = sitof.f64.i64 %6
+  %8 = fmul.f64 %1, %7
+  store.f64 %8, %2[0]
+  %9 = mul.i64 %3, 7
+  %10 = load.f32 %2[0]
+  %11 = bits.i32.f32 %10
+  %12 = zext.i64 %11
+  %13 = add.i64 %9, %12
+  %14 = add.i64 %4, 1
+  jmp b1
+b3:
+  %15 = mul.i64 %3, 3
+  %16 = load.i64 %2[0]
+  %17 = add.i64 %15, %16
+  ret %17
+}
+func @f64_i64(i64, f64, i64) -> (i64) noinline {
+b0:
+  %0 = param.i64 0
+  %1 = param.f64 1
+  %2 = param.i64 2
+  jmp b1
+b1:
+  %3 = phi.i64 [b0 0] [b2 %11]
+  %4 = phi.i64 [b0 0] [b2 %12]
+  %5 = icmp.ge.i64 %4, %0
+  br %5, b3, b2
+b2:
+  %6 = add.i64 %4, 1
+  %7 = sitof.f64.i64 %6
+  %8 = fmul.f64 %1, %7
+  store.f64 %8, %2[0]
+  %9 = mul.i64 %3, 7
+  %10 = load.i64 %2[0]
+  %11 = add.i64 %9, %10
+  %12 = add.i64 %4, 1
+  jmp b1
+b3:
+  %13 = mul.i64 %3, 3
+  %14 = load.i64 %2[0]
+  %15 = add.i64 %13, %14
+  ret %15
+}
+func @main() -> (i64) {
+b0:
+  %0 = slot.i64 16 align 16
+  mfill %0, 0, 16
+  %1 = const.f64 0x3ff6800000000000
+  %2 = call.i64 @u8_i8(6, %1, %0)
+  callx @rt_test_print(%2)
+  %3 = add.i64 0, %2
+  %4 = const.f64 0x3ff6800000000000
+  %5 = call.i64 @i16_u8(6, %4, %0)
+  callx @rt_test_print(%5)
+  %6 = mul.i64 %3, 5
+  %7 = add.i64 %6, %5
+  %8 = const.f64 0x3ff6800000000000
+  %9 = call.i64 @i16_i8(6, %8, %0)
+  callx @rt_test_print(%9)
+  %10 = mul.i64 %7, 5
+  %11 = add.i64 %10, %9
+  %12 = const.f64 0x3ff6800000000000
+  %13 = call.i64 @i16_u16(6, %12, %0)
+  callx @rt_test_print(%13)
+  %14 = mul.i64 %11, 5
+  %15 = add.i64 %14, %13
+  %16 = const.f64 0x3ff6800000000000
+  %17 = call.i64 @i16_f16(6, %16, %0)
+  callx @rt_test_print(%17)
+  %18 = mul.i64 %15, 5
+  %19 = add.i64 %18, %17
+  %20 = const.f64 0x3ff6800000000000
+  %21 = call.i64 @i16_bf16(6, %20, %0)
+  callx @rt_test_print(%21)
+  %22 = mul.i64 %19, 5
+  %23 = add.i64 %22, %21
+  %24 = const.f64 0x3ff6800000000000
+  %25 = call.i64 @f16_u8(6, %24, %0)
+  callx @rt_test_print(%25)
+  %26 = mul.i64 %23, 5
+  %27 = add.i64 %26, %25
+  %28 = const.f64 0x3ff6800000000000
+  %29 = call.i64 @f16_i8(6, %28, %0)
+  callx @rt_test_print(%29)
+  %30 = mul.i64 %27, 5
+  %31 = add.i64 %30, %29
+  %32 = const.f64 0x3ff6800000000000
+  %33 = call.i64 @f16_u16(6, %32, %0)
+  callx @rt_test_print(%33)
+  %34 = mul.i64 %31, 5
+  %35 = add.i64 %34, %33
+  %36 = const.f64 0x3ff6800000000000
+  %37 = call.i64 @f16_i16(6, %36, %0)
+  callx @rt_test_print(%37)
+  %38 = mul.i64 %35, 5
+  %39 = add.i64 %38, %37
+  %40 = const.f64 0x3ff6800000000000
+  %41 = call.i64 @f16_bf16(6, %40, %0)
+  callx @rt_test_print(%41)
+  %42 = mul.i64 %39, 5
+  %43 = add.i64 %42, %41
+  %44 = const.f64 0x3ff6800000000000
+  %45 = call.i64 @bf16_u8(6, %44, %0)
+  callx @rt_test_print(%45)
+  %46 = mul.i64 %43, 5
+  %47 = add.i64 %46, %45
+  %48 = const.f64 0x3ff6800000000000
+  %49 = call.i64 @bf16_i8(6, %48, %0)
+  callx @rt_test_print(%49)
+  %50 = mul.i64 %47, 5
+  %51 = add.i64 %50, %49
+  %52 = const.f64 0x3ff6800000000000
+  %53 = call.i64 @bf16_u16(6, %52, %0)
+  callx @rt_test_print(%53)
+  %54 = mul.i64 %51, 5
+  %55 = add.i64 %54, %53
+  %56 = const.f64 0x3ff6800000000000
+  %57 = call.i64 @bf16_i16(6, %56, %0)
+  callx @rt_test_print(%57)
+  %58 = mul.i64 %55, 5
+  %59 = add.i64 %58, %57
+  %60 = const.f64 0x3ff6800000000000
+  %61 = call.i64 @bf16_f16(6, %60, %0)
+  callx @rt_test_print(%61)
+  %62 = mul.i64 %59, 5
+  %63 = add.i64 %62, %61
+  %64 = const.f64 0x3ff6800000000000
+  %65 = call.i64 @i32_u8(6, %64, %0)
+  callx @rt_test_print(%65)
+  %66 = mul.i64 %63, 5
+  %67 = add.i64 %66, %65
+  %68 = const.f64 0x3ff6800000000000
+  %69 = call.i64 @i32_i8(6, %68, %0)
+  callx @rt_test_print(%69)
+  %70 = mul.i64 %67, 5
+  %71 = add.i64 %70, %69
+  %72 = const.f64 0x3ff6800000000000
+  %73 = call.i64 @i32_u16(6, %72, %0)
+  callx @rt_test_print(%73)
+  %74 = mul.i64 %71, 5
+  %75 = add.i64 %74, %73
+  %76 = const.f64 0x3ff6800000000000
+  %77 = call.i64 @i32_i16(6, %76, %0)
+  callx @rt_test_print(%77)
+  %78 = mul.i64 %75, 5
+  %79 = add.i64 %78, %77
+  %80 = const.f64 0x3ff6800000000000
+  %81 = call.i64 @i32_f16(6, %80, %0)
+  callx @rt_test_print(%81)
+  %82 = mul.i64 %79, 5
+  %83 = add.i64 %82, %81
+  %84 = const.f64 0x3ff6800000000000
+  %85 = call.i64 @i32_bf16(6, %84, %0)
+  callx @rt_test_print(%85)
+  %86 = mul.i64 %83, 5
+  %87 = add.i64 %86, %85
+  %88 = const.f64 0x3ff6800000000000
+  %89 = call.i64 @i32_u32(6, %88, %0)
+  callx @rt_test_print(%89)
+  %90 = mul.i64 %87, 5
+  %91 = add.i64 %90, %89
+  %92 = const.f64 0x3ff6800000000000
+  %93 = call.i64 @i32_f32(6, %92, %0)
+  callx @rt_test_print(%93)
+  %94 = mul.i64 %91, 5
+  %95 = add.i64 %94, %93
+  %96 = const.f64 0x3ff6800000000000
+  %97 = call.i64 @f32_u8(6, %96, %0)
+  callx @rt_test_print(%97)
+  %98 = mul.i64 %95, 5
+  %99 = add.i64 %98, %97
+  %100 = const.f64 0x3ff6800000000000
+  %101 = call.i64 @f32_i8(6, %100, %0)
+  callx @rt_test_print(%101)
+  %102 = mul.i64 %99, 5
+  %103 = add.i64 %102, %101
+  %104 = const.f64 0x3ff6800000000000
+  %105 = call.i64 @f32_u16(6, %104, %0)
+  callx @rt_test_print(%105)
+  %106 = mul.i64 %103, 5
+  %107 = add.i64 %106, %105
+  %108 = const.f64 0x3ff6800000000000
+  %109 = call.i64 @f32_i16(6, %108, %0)
+  callx @rt_test_print(%109)
+  %110 = mul.i64 %107, 5
+  %111 = add.i64 %110, %109
+  %112 = const.f64 0x3ff6800000000000
+  %113 = call.i64 @f32_f16(6, %112, %0)
+  callx @rt_test_print(%113)
+  %114 = mul.i64 %111, 5
+  %115 = add.i64 %114, %113
+  %116 = const.f64 0x3ff6800000000000
+  %117 = call.i64 @f32_bf16(6, %116, %0)
+  callx @rt_test_print(%117)
+  %118 = mul.i64 %115, 5
+  %119 = add.i64 %118, %117
+  %120 = const.f64 0x3ff6800000000000
+  %121 = call.i64 @f32_u32(6, %120, %0)
+  callx @rt_test_print(%121)
+  %122 = mul.i64 %119, 5
+  %123 = add.i64 %122, %121
+  %124 = const.f64 0x3ff6800000000000
+  %125 = call.i64 @f32_i32(6, %124, %0)
+  callx @rt_test_print(%125)
+  %126 = mul.i64 %123, 5
+  %127 = add.i64 %126, %125
+  %128 = const.f64 0x3ff6800000000000
+  %129 = call.i64 @i64_u8(6, %128, %0)
+  callx @rt_test_print(%129)
+  %130 = mul.i64 %127, 5
+  %131 = add.i64 %130, %129
+  %132 = const.f64 0x3ff6800000000000
+  %133 = call.i64 @i64_i8(6, %132, %0)
+  callx @rt_test_print(%133)
+  %134 = mul.i64 %131, 5
+  %135 = add.i64 %134, %133
+  %136 = const.f64 0x3ff6800000000000
+  %137 = call.i64 @i64_u16(6, %136, %0)
+  callx @rt_test_print(%137)
+  %138 = mul.i64 %135, 5
+  %139 = add.i64 %138, %137
+  %140 = const.f64 0x3ff6800000000000
+  %141 = call.i64 @i64_i16(6, %140, %0)
+  callx @rt_test_print(%141)
+  %142 = mul.i64 %139, 5
+  %143 = add.i64 %142, %141
+  %144 = const.f64 0x3ff6800000000000
+  %145 = call.i64 @i64_f16(6, %144, %0)
+  callx @rt_test_print(%145)
+  %146 = mul.i64 %143, 5
+  %147 = add.i64 %146, %145
+  %148 = const.f64 0x3ff6800000000000
+  %149 = call.i64 @i64_bf16(6, %148, %0)
+  callx @rt_test_print(%149)
+  %150 = mul.i64 %147, 5
+  %151 = add.i64 %150, %149
+  %152 = const.f64 0x3ff6800000000000
+  %153 = call.i64 @i64_u32(6, %152, %0)
+  callx @rt_test_print(%153)
+  %154 = mul.i64 %151, 5
+  %155 = add.i64 %154, %153
+  %156 = const.f64 0x3ff6800000000000
+  %157 = call.i64 @i64_i32(6, %156, %0)
+  callx @rt_test_print(%157)
+  %158 = mul.i64 %155, 5
+  %159 = add.i64 %158, %157
+  %160 = const.f64 0x3ff6800000000000
+  %161 = call.i64 @i64_f32(6, %160, %0)
+  callx @rt_test_print(%161)
+  %162 = mul.i64 %159, 5
+  %163 = add.i64 %162, %161
+  %164 = const.f64 0x3ff6800000000000
+  %165 = call.i64 @i64_f64(6, %164, %0)
+  callx @rt_test_print(%165)
+  %166 = mul.i64 %163, 5
+  %167 = add.i64 %166, %165
+  %168 = const.f64 0x3ff6800000000000
+  %169 = call.i64 @f64_u8(6, %168, %0)
+  callx @rt_test_print(%169)
+  %170 = mul.i64 %167, 5
+  %171 = add.i64 %170, %169
+  %172 = const.f64 0x3ff6800000000000
+  %173 = call.i64 @f64_i8(6, %172, %0)
+  callx @rt_test_print(%173)
+  %174 = mul.i64 %171, 5
+  %175 = add.i64 %174, %173
+  %176 = const.f64 0x3ff6800000000000
+  %177 = call.i64 @f64_u16(6, %176, %0)
+  callx @rt_test_print(%177)
+  %178 = mul.i64 %175, 5
+  %179 = add.i64 %178, %177
+  %180 = const.f64 0x3ff6800000000000
+  %181 = call.i64 @f64_i16(6, %180, %0)
+  callx @rt_test_print(%181)
+  %182 = mul.i64 %179, 5
+  %183 = add.i64 %182, %181
+  %184 = const.f64 0x3ff6800000000000
+  %185 = call.i64 @f64_f16(6, %184, %0)
+  callx @rt_test_print(%185)
+  %186 = mul.i64 %183, 5
+  %187 = add.i64 %186, %185
+  %188 = const.f64 0x3ff6800000000000
+  %189 = call.i64 @f64_bf16(6, %188, %0)
+  callx @rt_test_print(%189)
+  %190 = mul.i64 %187, 5
+  %191 = add.i64 %190, %189
+  %192 = const.f64 0x3ff6800000000000
+  %193 = call.i64 @f64_u32(6, %192, %0)
+  callx @rt_test_print(%193)
+  %194 = mul.i64 %191, 5
+  %195 = add.i64 %194, %193
+  %196 = const.f64 0x3ff6800000000000
+  %197 = call.i64 @f64_i32(6, %196, %0)
+  callx @rt_test_print(%197)
+  %198 = mul.i64 %195, 5
+  %199 = add.i64 %198, %197
+  %200 = const.f64 0x3ff6800000000000
+  %201 = call.i64 @f64_f32(6, %200, %0)
+  callx @rt_test_print(%201)
+  %202 = mul.i64 %199, 5
+  %203 = add.i64 %202, %201
+  %204 = const.f64 0x3ff6800000000000
+  %205 = call.i64 @f64_i64(6, %204, %0)
+  callx @rt_test_print(%205)
+  %206 = mul.i64 %203, 5
+  %207 = add.i64 %206, %205
+  ret %207
+}

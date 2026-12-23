@@ -1,0 +1,12 @@
+// Containers as parts of other values: their own text, also with a format
+struct Node { d: Deque<String>, m: Map<str, f64>, s: Set<int>, p: Pool<int> }
+fn main() {
+    mut n = Node(Deque(), Map(), Set(), Pool())
+    n.d.push_back("a"); n.m["x"] = 1.25; n.s.insert(7); n.p.insert(3)
+    print(n)
+    print([n.m, n.m])
+    print(f"{n.m:.1} {Some(n.m):.3} {n.d:?}")
+    mut h = MinHeap<f64>()
+    h.push(2.5)
+    print(f"{h} {h:.2}")
+}

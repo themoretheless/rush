@@ -1,0 +1,22 @@
+//! spec: 2.4 Add Sub Mul Div Rem Neg
+//! expect:
+//! | V(x: 21, y: 42)
+//! | V(x: 9, y: 18)
+//! | V(x: -1, y: -2)
+//! | V(x: 33, y: 66)
+struct V { x: int, y: int }
+impl Add for V { fn add(self, o: V) -> V { V(self.x + o.x, self.y + o.y) } }
+impl Sub for V { fn sub(self, o: V) -> V { V(self.x - o.x, self.y - o.y) } }
+impl Mul<int> for V { fn mul(self, k: int) -> V { V(self.x * k, self.y * k) } }
+impl Neg for V { fn neg(self) -> V { V(-self.x, -self.y) } }
+fn main() {
+    let a = V(1, 2)
+    let b = V(10, 20)
+    print(a + b * 2)
+    print(b - a)
+    print(-a)
+    mut c = a
+    c += b
+    c *= 3
+    print(c)
+}

@@ -1,0 +1,11 @@
+//! spec: 1.1 comments: // to the end of the line, /* */ may be nested, /// documents the next declaration
+//! expect:
+//! | 9
+/// Doubles x. The text after three slashes belongs to the function.
+fn twice(x: int) -> int { x * 2 }   // the rest of a line
+/* a comment /* with another one inside */ still the comment
+fn twice(x: int) -> int { 0 } */
+fn main() {
+    print(twice(4) /* in the middle */ + 1)
+    // print("not this one")
+}

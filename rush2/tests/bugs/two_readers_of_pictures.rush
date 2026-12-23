@@ -1,0 +1,9 @@
+// The same function gives other pixels when the program also has png.decode: what qoi.decode writes through `let row = mut img[y]` is lost.
+// Also with --raw and --interp; with -m the memory analysis says that it cannot read what the lowering tells it. Expected:
+// Rgba8(r: 9, g: 9, b: 9, a: 255)
+// true
+fn main() {
+    let q = qoi.encode(Image.new(3, 2, Rgba8(9, 9, 9)))
+    print(qoi.decode(q).unwrap()[1, 1])
+    print(png.decode(q).is_err())
+}

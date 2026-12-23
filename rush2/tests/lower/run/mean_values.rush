@@ -1,0 +1,24 @@
+// Values: order and number of evaluations (spec 1.5)
+fn say(n: int) -> int { print(n); n }
+struct S { a: int, b: int = say(50), c: int = say(60) }
+fn f(a: int, b: int = say(70), c: int = say(80)) -> int { a * 100 + b * 10 + c }
+fn main() {
+    print(f(say(1)))
+    print(f(c: say(2), a: say(3)))
+    let s = S(c: say(4), a: say(5))
+    print(s.a); print(s.b); print(s.c)
+    let t = S(..s, a: say(6))
+    print(t.a); print(t.b); print(t.c)
+    let none = [say(7); 0]
+    print(none.len())
+    let three = [say(8); say(3)]
+    print(three)
+    let ys = [1, 2, 3, 4, 5]
+    print(ys[^say(1)])
+    print(ys[say(1)..^say(1)])
+    let w = 5
+    print(f"{say(1)} and {say(2):{w}} end")
+    let line = f"{say(3)}{say(4)}"
+    print(line)
+    assert say(1) == 1, f"{say(99)}"
+}

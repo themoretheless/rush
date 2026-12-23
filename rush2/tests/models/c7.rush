@@ -1,0 +1,54 @@
+enum Align { Left, Right, Center }
+
+fn wrap(text: str, width: int) -> List<String> {
+    mut lines = List<String>()
+    mut line = ""
+    for word in text.split_whitespace() {
+        if line.is_empty() {
+            line += word
+        } else if line.chars().count() + 1 + word.chars().count() <= width {
+            line += " "
+            line += word
+        } else {
+            lines.push(line)
+            line = ""
+            line += word
+        }
+    }
+    if !line.is_empty() { lines.push(line) }
+    lines
+}
+
+fn pad(s: str, width: int, align: Align) -> String {
+    let gap = width - s.chars().count()
+    let before = match align {
+        Left => 0,
+        Right => gap,
+        Center => gap / 2,
+    }
+    let left = " ".repeat(before)
+    let right = " ".repeat(gap - before)
+    f"{left}{s}{right}"
+}
+
+fn frame(lines: [String], width: int, align: Align) {
+    let border = "-".repeat(width + 2)
+    print(f"+{border}+")
+    for line in lines {
+        let row = pad(line, width, align)
+        print(f"| {row} |")
+    }
+    print(f"+{border}+")
+}
+
+fn main() {
+    let text = "Привет, мир! Ёжик и Ångström пишут «длинные» строки, чтобы проверить перенос слов по ширине. Κάθε γραμμή έχει το δικό της μήκος."
+    let width = 30
+    let lines = wrap(text, width)
+    print(f"{lines.len()} lines, width {width}")
+    frame(lines, width, Left)
+    frame(lines, width, Right)
+    frame(lines, width, Center)
+    let longest = lines.max_by_key(|l| l.chars().count()) ?? return
+    print(f"longest line has {longest.chars().count()} characters")
+}

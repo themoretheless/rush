@@ -1,0 +1,142 @@
+//! ChaCha20 and Poly1305 (RFC 8439). Internal: `crypto` is the module to use. Nothing but additions, xor, shifts and products, so the time
+//! does not depend on the key or the data
+
+/// A number of 128 bits that adds up products
+struct Wide { low: u64 = 0, high: u64 = 0 }
+impl Wide {
+    @inline fn add(mut self, a: u64, b: u64) noalloc {
+        let (l, h) = u64.widening_mul(a, b)
+        self.more(l)
+        self.high = self.high +% h
+    }
+    @inline fn more(mut self, x: u64) noalloc {
+        let (l, c) = u64.carrying_add(self.low, x, 0)
+        self.low = l
+        self.high = self.high +% c
+    }
+    /// The bits from n on, 1 to 63; the higher ones than fit are 0
+    @inline fn above(self, n: int) -> u64 noalloc { self.low >> n | self.high << (64 - n) }
+}
+
+/// Four blocks of the stream, for the numbers from `number` on
+fn stream(key: [u8], nonce: [u8], number: u32, mut out: [u8; 256]) noalloc {
+    let word = |b: [u8], i: int| u32x4.splat(u32.from_le_bytes(b[4 * i..4 * i + 4]))
+    mut s: [u32x4; 16] = [u32x4.splat(0); 16]
+    s[0] = u32x4.splat(0x6170_7865)
+    s[1] = u32x4.splat(0x3320_646e)
+    s[2] = u32x4.splat(0x7962_2d32)
+    s[3] = u32x4.splat(0x6b20_6574)
+    for i in 0..8 { s[4 + i] = word(key, i) }
+    s[12] = u32x4.from([number, number +% 1, number +% 2, number +% 3])
+    for i in 0..3 { s[13 + i] = word(nonce, i) }
+    mut v: [u32x4; 16] = s
+    for _ in 0..10 {
+        for i in 0..4 { quarter(mut v, i, i + 4, i + 8, i + 12) }
+        for i in 0..4 { quarter(mut v, i, (i + 1) % 4 + 4, (i + 2) % 4 + 8, (i + 3) % 4 + 12) }
+    }
+    for i in 0..16 {
+        let x = v[i] +% s[i]
+        for k in 0..4 { out[64 * k + 4 * i..64 * k + 4 * i + 4] = x[k].to_le_bytes() }
+    }
+    crypto.rt_wipe(Ptr.of(mut s).cast<u8>(), 256)
+    crypto.rt_wipe(Ptr.of(mut v).cast<u8>(), 256)
+}
+
+@inline fn quarter(mut v: [u32x4; 16], a: int, b: int, c: int, d: int) noalloc {
+    let turn = |z: u32x4, n: int| (z << n) | (z >> (32 - n))
+    v[a] = v[a] +% v[b]
+    v[d] = turn(v[d] ^ v[a], 16)
+    v[c] = v[c] +% v[d]
+    v[b] = turn(v[b] ^ v[c], 12)
+    v[a] = v[a] +% v[b]
+    v[d] = turn(v[d] ^ v[a], 8)
+    v[c] = v[c] +% v[d]
+    v[b] = turn(v[b] ^ v[c], 7)
+}
+
+/// Encrypts or decrypts in place, beginning with block 1
+fn chacha_xor(key: [u8], nonce: [u8], mut data: [u8]) noalloc {
+    mut pad: [u8; 256] = [0; 256]
+    mut number: u32 = 1
+    for from in (0..data.len()).step_by(256) {
+        stream(key, nonce, number, mut pad)
+        let n = (data.len() - from).min(256)
+        for i in 0..n { data[from + i] ^= pad[i] }
+        number = number +% 4
+    }
+    crypto.rt_wipe(mem.ptr(pad), 256)
+}
+
+const M44: u64 = 0xfff_ffff_ffff
+const M42: u64 = 0x3ff_ffff_ffff
+
+/// Poly1305: the blocks are the digits of a number for r, modulo 2^130 - 5. In parts of 44, 44 and 42 bits
+struct Poly { r: [u64; 3], h: [u64; 3] = [0; 3], s: [u64; 2] }
+impl Poly {
+    fn new(key: [u8]) -> Poly noalloc {
+        let word = |i: int| u64.from_le_bytes(key[i..i + 8])
+        let (a, b) = (word(0) & 0x0fff_fffc_0fff_ffff, word(8) & 0x0fff_fffc_0fff_fffc)
+        Poly(r: [a & M44, (a >> 44 | b << 20) & M44, b >> 24], s: [word(16), word(24)])
+    }
+    /// The data, the last block filled up with zeros
+    fn update(mut self, data: [u8]) noalloc {
+        for part in data.chunks(16) {
+            mut block: [u8; 16] = [0; 16]
+            block[0..part.len()] = part
+            let (a, b) = (u64.from_le_bytes(block[0..8]), u64.from_le_bytes(block[8..16]))
+            let h0 = self.h[0] +% (a & M44)
+            let h1 = self.h[1] +% ((a >> 44 | b << 20) & M44)
+            let h2 = self.h[2] +% (b >> 24 | 1 << 40)
+            let (r0, r1, r2) = (self.r[0], self.r[1], self.r[2])
+            let (s1, s2) = (r1 *% 20, r2 *% 20)
+            mut (x, y, z) = (Wide(), Wide(), Wide())
+            x.add(h0, r0); x.add(h1, s2); x.add(h2, s1)
+            y.add(h0, r1); y.add(h1, r0); y.add(h2, s2)
+            z.add(h0, r2); z.add(h1, r1); z.add(h2, r0)
+            y.more(x.above(44))
+            z.more(y.above(44))
+            let g0 = (x.low & M44) +% z.above(42) *% 5
+            self.h = [g0 & M44, (y.low & M44) +% (g0 >> 44), z.low & M42]
+        }
+    }
+    fn finish(mut self) -> [u8; 16] noalloc {
+        mut [a, b, c] = self.h
+        for _ in 0..2 {
+            b = b +% (a >> 44); a &= M44
+            c = c +% (b >> 44); b &= M44
+            a = a +% (c >> 42) *% 5; c &= M42
+        }
+        b = b +% (a >> 44); a &= M44
+        // Less 2^130 - 5 when that is not below 0
+        let x = a +% 5
+        let y = b +% (x >> 44)
+        let z = c +% (y >> 44) -% (1 << 42)
+        let keep = 0 -% (z >> 63)
+        a = a & keep | x & M44 & ~keep
+        b = b & keep | y & M44 & ~keep
+        c = c & keep | z & M42 & ~keep
+        let (low, carry) = u64.carrying_add(a | b << 44, self.s[0], 0)
+        let high = (b >> 20 | c << 24) +% self.s[1] +% carry
+        mut out: [u8; 16] = [0; 16]
+        out[0..8] = low.to_le_bytes()
+        out[8..16] = high.to_le_bytes()
+        out
+    }
+}
+
+/// The tag of RFC 8439: both parts filled up to 16 bytes, then their lengths
+fn chacha_tag(key: [u8], nonce: [u8], data: [u8], with: [u8]) -> [u8; 16] noalloc {
+    mut pad: [u8; 256] = [0; 256]
+    stream(key, nonce, 0, mut pad)
+    mut p = Poly.new(pad[0..32])
+    p.update(with)
+    p.update(data)
+    mut sizes: [u8; 16] = [0; 16]
+    sizes[0..8] = with.len().to_le_bytes()
+    sizes[8..16] = data.len().to_le_bytes()
+    p.update(sizes)
+    let tag = p.finish()
+    crypto.rt_wipe(mem.ptr(pad), 256)
+    crypto.rt_wipe(Ptr.of(mut p).cast<u8>(), 64)
+    tag
+}

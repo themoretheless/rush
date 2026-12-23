@@ -1,0 +1,19 @@
+//! spec: 2.1 rule 5: a + or - with exactly one side written as a product rounds once
+//! expect:
+//! | true
+//! | true
+//! | true
+//! | true
+//! | true
+//! | true
+fn main() {
+    let a = 1.0 + 1.0 / 1073741824.0            // a * a is 1 + 2^-29 + 2^-60; the last part does not fit into an f64
+    let c = a * a
+    let tiny = 1.0 / 1152921504606846976.0      // 2^-60
+    print(a * a - c == tiny)
+    print(c - a * a == -tiny)
+    print(a * a + -c == tiny)
+    print(-c + a * a == tiny)
+    print(-a * a + c == -tiny)
+    print(fma(a, a, -c) == tiny)
+}

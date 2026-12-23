@@ -1,0 +1,17 @@
+; nobody uses the sum, the check stays
+; out: 5
+; trap: 2
+func @f(i64) -> (i64) noinline {
+b0:
+  %0 = param.i64 0
+  %1 = saddt.i64 %0, 1, site 2
+  ret 5
+}
+func @main() -> (i64) {
+b0:
+  %1 = call.i64 @f(9223372036854775806)
+  callx @rt_test_print(%1)
+  %2 = call.i64 @f(9223372036854775807)
+  callx @rt_test_print(%2)
+  ret 0
+}

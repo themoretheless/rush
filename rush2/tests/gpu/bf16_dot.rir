@@ -1,0 +1,58 @@
+; Numbers of 16 bits with the range of f32
+; kernel @bf16_dot$gpu 200 1 1
+; buf a bf16 800 rand 145 -50 50
+; env 0 ptr a 0
+; env 8 i64 800
+; buf b f16 800 rand 146 -50 50
+; env 16 ptr b 0
+; env 24 i64 800
+; buf o f32 200 zero
+; env 32 ptr o 0
+; env 40 i64 200
+func @bf16_dot$gpu(i64, i64, i64, i64) -> () {
+b0:
+  %0 = param.i64 0
+  %1 = param.i64 1
+  %2 = param.i64 2
+  %3 = param.i64 3
+  %4 = const.f32 0
+  %5 = const.i64 0
+  %6 = const.i64 4
+  jmp b1
+b1:
+  %7 = phi.f32 [b0 %4] [b3 %23]
+  %8 = phi.i64 [b0 %5] [b3 %26]
+  %9 = icmp.lt.i64 %8, %6
+  br %9, b2, b4
+b2:
+  %10 = const.i64 4
+  %11 = mul.i64 %0, %10
+  %12 = add.i64 %11, %8
+  %13 = load.i64 %3[8]
+  chkidx %12, %13, site 1
+  %14 = load.i64 %3[0]
+  %15 = load.bf16 %14[%12*2]
+  %16 = const.i64 4
+  %17 = mul.i64 %0, %16
+  %18 = add.i64 %17, %8
+  %19 = load.i64 %3[24]
+  chkidx %18, %19, site 2
+  %20 = load.i64 %3[16]
+  %21 = load.f16 %20[%18*2]
+  %22 = fma.f32 %15, %21, %7
+  jmp b3
+b3:
+  %23 = phi.f32 [b2 %22]
+  %24 = phi.i64 [b2 %8]
+  %25 = const.i64 1
+  %26 = add.i64 %24, %25
+  jmp b1
+b4:
+  %27 = phi.f32 [b1 %7]
+  %28 = phi.i64 [b1 %8]
+  %29 = load.i64 %3[40]
+  chkidx %0, %29, site 3
+  %30 = load.i64 %3[32]
+  store.f32 %27, %30[%0*4]
+  ret
+}

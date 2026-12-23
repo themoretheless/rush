@@ -1,0 +1,135 @@
+struct Graph<T> { names: List<T>, out: Map<T, List<T>> }
+
+impl<T> Graph<T> {
+    fn new() -> Graph<T> {
+        Graph(names: List<T>(), out: Map<T, List<T>>())
+    }
+
+    fn node(mut self, name: T) {
+        match self.out.get(name) {
+            Some(_) => {}
+            None => {
+                self.names.push(name)
+                self.out[name] = List<T>()
+            }
+        }
+    }
+
+    fn edge(mut self, from: T, to: T) {
+        self.node(from)
+        self.node(to)
+        self.out[from].push(to)
+    }
+
+    fn distances(self, start: T) -> Map<T, int> {
+        mut dist = Map<T, int>()
+        dist[start] = 0
+        mut queue = Deque<T>()
+        queue.push_back(start)
+        while let Some(v) = queue.pop_front() {
+            let d = dist[v]
+            for w in self.out[v] {
+                match dist.get(w) {
+                    Some(_) => {}
+                    None => {
+                        dist[w] = d + 1
+                        queue.push_back(w)
+                    }
+                }
+            }
+        }
+        dist
+    }
+
+    fn topo(self) -> List<T> ! Error {
+        mut indeg = Map<T, int>()
+        for n in self.names { indeg[n] = 0 }
+        for n in self.names {
+            for m in self.out[n] { indeg.entry(m, 0) += 1 }
+        }
+        mut ready = Deque<T>()
+        for n in self.names {
+            if indeg[n] == 0 { ready.push_back(n) }
+        }
+        mut sorted = List<T>()
+        while let Some(n) = ready.pop_front() {
+            sorted.push(n)
+            for m in self.out[n] {
+                indeg[m] = indeg[m] - 1
+                if indeg[m] == 0 { ready.push_back(m) }
+            }
+        }
+        if sorted.len() < self.names.len() {
+            mut stuck = List<T>()
+            for n in self.names {
+                if indeg[n] > 0 { stuck.push(n) }
+            }
+            return Err(f"cycle: {self.cycle_text(stuck)}")
+        }
+        sorted
+    }
+
+    fn pred(self, v: T, stuck: [T]) -> T {
+        for n in stuck {
+            if self.out[n].any(|w| w == v) { return n }
+        }
+        v
+    }
+
+    fn cycle_text(self, stuck: [T]) -> String {
+        mut pos = Map<T, int>()
+        mut walk = List<T>()
+        mut cur = stuck[0]
+        while (pos.get(cur) ?? -1) < 0 {
+            pos[cur] = walk.len()
+            walk.push(cur)
+            cur = self.pred(cur, stuck)
+        }
+        let s = pos[cur]
+        let from = s + 1
+        let to = walk.len()
+        mut names = List<String>()
+        names.push(f"{cur}")
+        for i in (from..to).rev() { names.push(f"{walk[i]}") }
+        names.push(f"{cur}")
+        names.join(" -> ")
+    }
+}
+
+fn main() {
+    mut g = Graph<str>.new()
+    g.edge("core", "util")
+    g.edge("core", "net")
+    g.edge("util", "app")
+    g.edge("net", "app")
+    g.edge("net", "cli")
+    g.edge("cli", "app")
+    g.node("docs")
+
+    let dist = g.distances("core")
+    for n in g.names {
+        let d = dist.get(n) ?? -1
+        if d < 0 {
+            print(f"{n:<6} unreachable")
+        } else {
+            print(f"{n:<6} {d}")
+        }
+    }
+    match g.topo() {
+        Ok(order) => {
+            let line = order.join(", ")
+            print(f"build order: {line}")
+        }
+        Err(e) => print(f"error: {e}"),
+    }
+
+    mut h = Graph<str>.new()
+    h.edge("a", "b")
+    h.edge("b", "c")
+    h.edge("c", "b")
+    h.edge("c", "d")
+    match h.topo() {
+        Ok(order) => print(f"order: {order.join(", ")}"),
+        Err(e) => print(f"error: {e}"),
+    }
+}

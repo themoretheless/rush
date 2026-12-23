@@ -1,0 +1,28 @@
+//! spec: 1.4 a small program in the spelling of Rust
+//! expect:
+//! | b: 2
+//! | a: 1
+//! fixed: 13:
+//! fixed: 15: fn count(text: str) -> Map<str, int> {
+//! fixed: 16:     mut m = Map()
+//! fixed: 17:     for w in text.split(" ") {
+//! fixed: 18:         m.entry(w, 0) += 1
+//! fixed: 24:     let m = count("b a b")
+//! fixed: 25:     for (k, v) in m {
+//! fixed: 26:         print(f"{k}: {v}")
+use std::collections::HashMap;
+
+fn count(text: &str) -> HashMap<&str, i64> {
+    let mut m = HashMap::new();
+    for w in text.split(" ") {
+        *m.entry(w).or_insert(0) += 1;
+    }
+    m
+}
+
+fn main() {
+    let m = count("b a b");
+    for (k, v) in &m {
+        println!("{}: {}", k, v);
+    }
+}

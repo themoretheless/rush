@@ -1,0 +1,44 @@
+// Dot product of f64: `while` with an index, no word about the lengths.
+// args: seed n reps
+
+/// Upper 31 bits of a 64-bit linear congruential generator, the same in every implementation.
+struct Rng(u64)
+
+impl Rng {
+    fn next(mut self) -> int {
+        self.0 = self.0 *% 6364136223846793005 +% 1442695040888963407
+        int(self.0 >> 33)
+    }
+}
+
+fn dot(a: [f64], b: [f64]) -> f64 {
+    mut sum = 0.0
+    mut i = 0
+    while i < a.len() {
+        sum += a[i] * b[i]
+        i += 1
+    }
+    sum
+}
+
+fn main() ! Error {
+    let args = env.args()
+    let seed = u64.parse(args[0])?
+    let n = int.parse(args[1])?
+    let reps = int.parse(args[2])?
+    mut rng = Rng(seed)
+    mut a = List<f64>()
+    for _ in 0..n {
+        a.push(f64(rng.next() & 0xfff))
+    }
+    mut b = List<f64>()
+    for _ in 0..n {
+        b.push(f64(rng.next() & 0xfff))
+    }
+    mut h = 0
+    for r in 0..reps {
+        h = h *% 31 +% int(dot(a, b))
+        a[r % n] = f64(h & 0xfff)
+    }
+    print(h)
+}

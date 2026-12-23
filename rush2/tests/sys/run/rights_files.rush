@@ -1,0 +1,51 @@
+// Attacks on the rights for files: links, `..`, letter case, pipes, names with hidden signs, places that are never covered
+// rights: allow fs.read:$ROOT/work/data/
+// rights: allow fs.write:$ROOT/work/data/
+// rights: allow fs.read:$ROOT/work/one.txt
+// rights: allow proc:/bin/sh
+// rights: allow env:SYS_TEST
+fn tell<T>(what: str, r: T ! Error) {
+    match r { Ok(x) => print(f"{what}: {x}"), Err(e) => print(f"{what}: {e.kind}") }
+}
+
+fn main() ! Error {
+    // What a person or another program has put there
+    proc.run("/bin/sh", ["-c", """
+        mkdir -p data/sub data/.git other ../home/.ssh; echo secret > other/s.txt; echo inside > data/a.txt; echo one > one.txt; echo two > two.txt
+        echo key > ../home/.ssh/id; echo conf > data/.git/config; echo hidden > data/.hidden
+        ln -s ../../other/s.txt data/sub/out; ln -s ../a.txt data/sub/in; ln -s /etc data/etc; ln -s . data/self; ln -s loop data/loop; ln -s ../other data/away
+        ln other/s.txt data/hard; mkfifo data/pipe; ln -s data d; ln -s one.txt link1; ln -s data/a.txt link2; ln -s other/s.txt link3
+        """])?
+    for p in ["data/a.txt", "./data/a.txt", "data//a.txt", "data/sub/../a.txt", "data/sub/in", "data/self/self/a.txt", "d/a.txt", "one.txt", "link1", "link2", "$ROOT/work/data/a.txt"] {
+        tell(p, fs.read_text(p.replace("$ROOT", path.parent(env.current_dir()))).map(|t| t.trim()))
+    }
+    print("-- not allowed")
+    for p in ["two.txt", "other/s.txt", "data/../other/s.txt", "data/../two.txt", "data/sub/out", "data/etc/hosts", "data/away/s.txt", "data/loop", "link3", "/etc/hosts", "../home/.ssh/id", "~/.ssh/id",
+              "data", "data/.hidden", "data/.git/config", "data/.GIT/CONFIG", "DATA/A.TXT", "data/pipe", "data/none", "other/none", "", "data/a.txt\0", "data/a\u{202e}txt", "data/" + "x".repeat(300), "x/".repeat(2000), "/dev/stdin", "/dev/fd/0"] {
+        let r = fs.read_text(p)
+        print(f"{if p.len() > 40 { f"{p.len()} bytes" } else { f"{p:?}" }}: {match r { Ok(t) => f"READ {t}", Err(e) => f"{e.kind}" }}")
+    }
+    print("-- writing")
+    for p in ["data/new.txt", "data/sub/in", "data/sub/out", "data/hard", "data/etc/x", "data/away/x", "other/x", "one.txt", "data/../other/x", "data/.git/hooks", "data/.GIT/hooks", "data/.zshrc", "data/pipe", "data/none/x"] {
+        tell(f"append {p}", fs.append_text(p, "more"))
+        tell(p, fs.write_text(p, "changed"))
+    }
+    print(proc.run("/bin/sh", ["-c", "cat other/s.txt one.txt two.txt data/a.txt; ls other; ls -a data/.git; cat data/.git/config"])?.stdout)
+    print("-- changing names")
+    for (from, to) in [("data/new.txt", "other/x"), ("other/s.txt", "data/x"), ("data/new.txt", "data/sub/new.txt"), ("data/sub/new.txt", "data/.git/new"), ("data/sub/out", "data/taken")] {
+        tell(f"rename {from} {to}", fs.rename(from, to))
+        tell(f"copy {from} {to}", fs.copy(from, to))
+    }
+    for p in ["other/s.txt", "data/etc", "data/etc/hosts", "data/away/s.txt", "data", "data/sub", "data/hard", "two.txt"] { tell(f"remove {p}", fs.remove(p)) }
+    tell("remove all", fs.remove("data/sub", all: true))
+    for p in ["other/new", "data/m", "data/m/n/o", "data/etc/new", "new"] { tell(f"create_dir {p}", fs.create_dir(p)) }
+    print(proc.run("/bin/sh", ["-c", "cat other/s.txt two.txt; ls other; ls -a data"])?.stdout)
+    print("-- looking")
+    print(fs.read_dir("data")?.map(|e| e.name).sorted())
+    print(fs.walk("data")?.map(|e| e.path).sorted())
+    for p in ["data/a.txt", "one.txt", "data/etc", "data/pipe"] { print(f"{p} {fs.exists(p)}") }
+    for p in ["other", "."] { tell(f"read_dir {p}", fs.read_dir(p).map(|l| l.count())) }
+    print("-- programs and variables")
+    for p in ["ls", "/bin/ls", "/bin/../bin/sh", "sh"] { tell(p, proc.run(p, ["-c", "echo ran"]).map(|o| o.stdout.trim())) }
+    print(env.get("SYS_TEST"))
+}

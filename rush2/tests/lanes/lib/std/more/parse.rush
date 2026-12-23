@@ -1,0 +1,11 @@
+//! What the programs of tests/lang need and std/core does not have yet
+impl int {
+    pub fn parse(text: str) -> int? {
+        mut x = 0
+        for b in text.bytes() {
+            if b < 48 || b > 57 { return None }
+            x = x * 10 + int(b - 48)
+        }
+        Some(x)
+    }
+}

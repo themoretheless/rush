@@ -1,0 +1,10 @@
+//! spec: 9.3 with @tag("type") the name of the variant stands beside its parts
+//! expect:
+//! | {"type":"Box","w":3,"h":4}
+//! | Circle(r: 1)
+@tag("type")
+enum E { Circle(r: int), Box(w: int, h: int) }
+fn main() ! Error {
+    print(json.stringify(E.Box(3, 4)).replace(" ", ""))
+    print(json.parse<E>("{\"type\": \"Circle\", \"r\": 1}")?)
+}

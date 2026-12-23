@@ -1,0 +1,22 @@
+error[E0606]: the values of this text are computed when the function asks for them, or never; they may not change anything
+  --> ../cases/templates_wrong.rush:7:16 in main
+7 |     later(f"{ {n += 1; n} }")
+                   ^^^^^^
+  try F1: computed before the call:
+       let value = {n += 1; n}
+       later(f"{ value }")
+error[E0606]: the values of this text are computed when the function asks for them, or never; they may not change anything
+  --> ../cases/templates_wrong.rush:8:14 in main
+8 |     later(f"{shout()}")
+                 ^^^^^^^
+  try F2: computed before the call:
+       let value = shout()
+       later(f"{value}")
+error[E0308]: expected `Template`, found `str`
+  --> ../cases/templates_wrong.rush:10:10 in main
+10 |     take(s)
+              ^
+  wanted `Template`, found `str`
+  2:9 the parameter is `t: Template`
+  a template keeps texts and values apart, which a finished text does not; as one value it is written `{…}`
+  try F3: the whole text is one value: take(f"{s}")

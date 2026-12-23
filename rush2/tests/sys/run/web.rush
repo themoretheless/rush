@@ -1,0 +1,98 @@
+// A server and its clients on this machine: good requests, damaged ones, limits, redirects, errors of handlers
+fn handle(req: Request) -> Response ! Error {
+    match (req.method, req.path_segments()) {
+        (Get, ["hello", name]) => http.text(f"Hello {name}, {req.query("x") ?? "-"}")
+        (Head, ["hello", _]) => http.text("never seen")
+        (Post, ["echo"]) => Response(200, {"content-type": req.headers.get("content-type") ?? "none"}, req.body)
+        (Get, ["to", n]) => Response(302, {"location": if n == "0" { "/hello/end" } else { f"{int.parse(n)? - 1}" }})
+        (Post, ["see"]) => Response(303, {"location": "/hello/see?x=other"})
+        (Get, ["away"]) => Response(301, {"location": "https://127.0.0.1/"})
+        (Get, ["big"]) => Response(200, {}, List.from("x".repeat(1_000_000).bytes()))
+        (Get, ["nothing"]) => Response(204)
+        (Get, ["cookies"]) => Response(200, {"set-cookie": "a=1"})
+        (Get, ["inject"]) => Response(200, {"x": "a\r\nset-cookie: evil=1"})
+        (Get, ["gone"]) => Err(Error("note 7 does not exist", Status(404)))
+        (Get, ["secret"]) => Err("the key is 12345")
+        (Get, ["trap"]) => { let xs = req.path_segments(); http.text(xs[req.url.len()]) }
+        _ => http.text("not found", status: 404)
+    }
+}
+
+/// Sends bytes as they are and shows the first line of what comes back, and how often an answer begins in it
+fn raw(port: int, data: [u8]) -> String ! Error {
+    let s = net.connect("127.0.0.1", port, timeout: Duration.from_secs(20))?
+    s.write(data)?
+    mut all = List<u8>()
+    mut part = [u8(0); 4096]
+    loop {
+        let n = s.read(mut part)?
+        if n == 0 { break }
+        all.extend(part[..n])
+    }
+    let t = str.from_utf8_lossy(all)
+    Ok(f"{t.split_once("\r\n").map(|x| x.0) ?? "(closed)"} [{t.split("HTTP/1.1 ").count() - 1}]")
+}
+
+fn free_port() -> int ! Error { let l = net.listen("127.0.0.1:0")?; let port = l.port(); l.close(); port }
+
+fn main() ! Error {
+    let port = free_port()?
+    spawn http.serve(f"127.0.0.1:{port}", handle, max: 2000, timeout: Duration.from_secs(20))
+    let at = f"http://127.0.0.1:{port}"
+    let slow = Duration.from_secs(60)
+    for _ in 0..100 { if net.connect("127.0.0.1", port).is_ok() { break }; time.sleep(Duration.from_millis(50)) }
+
+    print(http.get(f"{at}/hello/A%20b?x=1%262", timeout: slow)?.text()?)
+    let e = http.post(f"{at}/echo", "{}", timeout: slow)?
+    print(f"{e.status} {e.headers["content-type"]} {e.text()?} {e.headers["content-length"]}")
+    print(http.get(f"{at}/to/4", timeout: slow)?.text()?)
+    print(http.get(f"{at}/to/5", timeout: slow).err().unwrap().text.replace(f"{port}", "PORT"))
+    print(http.post(f"{at}/see", "x", timeout: slow)?.text()?)
+    print(http.get(f"{at}/away", timeout: slow).err().unwrap().text.replace(f"{port}", "PORT"))
+    print(http.get(f"{at}/away", timeout: slow, check: false)?.status)
+    print(http.get(f"{at}/big", timeout: slow)?.body.len())
+    print(http.get(f"{at}/big", timeout: slow, max: 1000).err().unwrap().text.replace(f"{port}", "PORT"))
+    print(http.get(f"{at}/nothing", timeout: slow)?.status)
+    for p in ["gone?key=1", "secret", "trap", "inject", "none"] {
+        let e = http.get(f"{at}/{p}", timeout: slow).err().unwrap()
+        print(f"{e.kind} {e.text.replace(f"{port}", "PORT")}")
+    }
+    print(http.get(f"{at}/hello/x", headers: {"a": "b\r\nc: d"}).err().unwrap())
+    print(http.get(f"{at}/hello/x", headers: {"Content-Length": "5"}).err().unwrap())
+    print(http.post(f"{at}/echo", "x".repeat(3000), timeout: slow).err().unwrap().text.replace(f"{port}", "PORT"))
+
+    let host = f"Host: localhost:{port}\r\n"
+    let end = "Connection: close\r\n\r\n"
+    for (what, text) in [
+        ("two on one connection", f"GET /hello/1 HTTP/1.1\r\n{host}\r\nGET /hello/2 HTTP/1.1\r\n{host}{end}"),
+        ("HEAD", f"HEAD /hello/1 HTTP/1.1\r\n{host}{end}"),
+        ("pieces", f"POST /echo HTTP/1.1\r\n{host}Transfer-Encoding: chunked\r\n{end}3\r\nabc\r\n0\r\n\r\n"),
+        ("pieces, too many", f"POST /echo HTTP/1.1\r\n{host}Transfer-Encoding: chunked\r\n\r\n7D1\r\n"),
+        ("pieces, damaged", f"POST /echo HTTP/1.1\r\n{host}Transfer-Encoding: chunked\r\n\r\n3\r\nabcd\r\n0\r\n\r\n"),
+        ("too long", f"POST /echo HTTP/1.1\r\n{host}Content-Length: 2001\r\n\r\n"),
+        ("two lengths", f"POST /echo HTTP/1.1\r\n{host}Content-Length: 3\r\nContent-Length: 4\r\n\r\nabcd"),
+        ("length and pieces", f"POST /echo HTTP/1.1\r\n{host}Content-Length: 3\r\nTransfer-Encoding: chunked\r\n\r\n0\r\n\r\nGET /hello/hidden HTTP/1.1\r\n{host}\r\n"),
+        ("another name", f"GET /hello/1 HTTP/1.1\r\nHost: evil.org\r\n\r\n"),
+        ("no host", "GET /hello/1 HTTP/1.1\r\n\r\n"),
+        ("dots", f"GET /hello/%2e%2E HTTP/1.1\r\n{host}\r\n"),
+        ("a zero byte", f"GET /hello/%00 HTTP/1.1\r\n{host}\r\n"),
+        ("LF alone", f"GET /hello/1 HTTP/1.1\n{host}\n"),
+        ("another method", f"BREW /hello/1 HTTP/1.1\r\n{host}\r\n"),
+        ("asks first", f"POST /echo HTTP/1.1\r\n{host}Expect: 100-continue\r\nContent-Length: 0\r\n{end}"),
+        ("HTTP/2", "PRI * HTTP/2.0\r\n\r\nSM\r\n\r\n"),
+        ("long head", f"GET / HTTP/1.1\r\n{host}A: {"b".repeat(70000)}"),
+    ] { print(f"{what}: {raw(port, text.bytes())?}") }
+    // The same long head in two parts, wherever the border is
+    for cut in [100, 4000, 34000, 40000, 60000] {
+        let s = net.connect("127.0.0.1", port, timeout: Duration.from_secs(20))?
+        let long = f"GET / HTTP/1.1\r\n{host}A: {"b".repeat(70000)}"
+        s.write(long.bytes()[..cut])?
+        time.sleep(Duration.from_millis(30))
+        s.write(long.bytes()[cut..])?
+        mut answer = [u8(0); 100]
+        let n = s.read(mut answer)?
+        print(f"cut at {cut}: {str.from_utf8_lossy(answer[..n]).split_once("\r\n").map(|x| x.0) ?? ""}")
+    }
+    print("TLS: " + raw(port, b"\x16\x03\x01\x02\x00\x01\x00\x01\xfc\x03\x03")?)
+    exit(0)
+}

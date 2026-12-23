@@ -1,0 +1,9 @@
+//! spec: 2.4 dyn fn can be stored in a field
+//! expect:
+//! | add 7
+//! | mul 12
+struct Op { name: str, run: dyn fn(int, int) -> int }
+fn main() {
+    let ops = [Op(name: "add", run: |a, b| a + b), Op(name: "mul", run: |a, b| a * b)]
+    for o in ops { print(f"{o.name} {(o.run)(3, 4)}") }
+}

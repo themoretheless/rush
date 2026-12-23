@@ -1,0 +1,58 @@
+; three blocks that all lead to each other, entered everywhere; every path costs fuel
+; out: 236192
+; out: 590486
+; out: 1141610
+; expect: 7
+func @f(i64, i64) -> (i64) noinline {
+b0:
+  %0 = param.i64 0
+  %1 = param.i64 1
+  switch %0, b1 [1 b2] [2 b3]
+b1:
+  %2 = phi.i64 [b0 %1] [b6 %11] [b7 %21]
+  %3 = phi.i64 [b0 0] [b6 %12] [b7 %22]
+  %4 = sub.i64 %2, 1
+  %5 = mul.i64 %3, 3
+  %6 = add.i64 %5, 1
+  %7 = icmp.le.i64 %4, 0
+  br %7, b4, b5
+b5:
+  %8 = and.i64 %6, 1
+  %9 = trunc.i32 %8
+  br %9, b2, b3
+b2:
+  %10 = phi.i64 [b0 %1] [b5 %4] [b7 %21]
+  %13 = phi.i64 [b0 0] [b5 %6] [b7 %22]
+  %11 = sub.i64 %10, 1
+  %12 = add.i64 %13, 7
+  %14 = icmp.le.i64 %11, 0
+  br %14, b4, b6
+b6:
+  %15 = urem.i64 %12, 3
+  switch %15, b1 [0 b3]
+b3:
+  %20 = phi.i64 [b0 %1] [b5 %4] [b6 %11]
+  %23 = phi.i64 [b0 0] [b5 %6] [b6 %12]
+  %21 = sub.i64 %20, 1
+  %22 = xor.i64 %23, 12
+  %24 = icmp.le.i64 %21, 0
+  br %24, b4, b7
+b7:
+  %25 = and.i64 %21, 2
+  %26 = trunc.i32 %25
+  br %26, b1, b2
+b4:
+  %30 = phi.i64 [b1 %6] [b2 %12] [b3 %22]
+  ret %30
+}
+func @main() -> (i64) {
+b0:
+  %1 = call.i64 @f(0, 20)
+  callx @rt_test_print(%1)
+  %2 = call.i64 @f(1, 21)
+  callx @rt_test_print(%2)
+  %3 = call.i64 @f(2, 22)
+  callx @rt_test_print(%3)
+  %4 = call.i64 @f(1, 1)
+  ret %4
+}

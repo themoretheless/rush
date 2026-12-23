@@ -1,0 +1,14 @@
+; needs: strict
+; misuse: writing 8 bytes at offset 0 of data @a with 8 bytes, as soon as the operands are known
+data @a align 8 x"0000000000000000"
+func @main() -> (i64) {
+b0:
+  %1 = addr.i64 @a
+  %2 = icmp.eq.i64 %1, 0
+  br %2, b1, b2
+b1:
+  store.i64 1, %1[0] nt
+  jmp b2
+b2:
+  ret 0
+}

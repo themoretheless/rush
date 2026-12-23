@@ -1,0 +1,20 @@
+//! spec: 9.3 the elements leave a heap in the order in which sort would put them
+//! expect:
+//! | 400 0
+fn main() {
+    mut h = MinHeap<int>()
+    mut xs: List<int> = []
+    mut k = 1
+    for i in 0..500 {
+        k = k * 75 % 65537
+        h.push(k)
+        xs.push(k)
+        if i % 5 == 4 {
+            xs.sort()
+            if h.pop() != Some(xs.remove(0)) { print("wrong") }
+        }
+    }
+    xs.sort()
+    for x in xs { if h.pop() != Some(x) { print("wrong") } }
+    print(f"{xs.len()} {h.len()}")
+}

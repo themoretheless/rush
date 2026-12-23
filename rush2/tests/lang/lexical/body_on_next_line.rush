@@ -1,0 +1,23 @@
+//! spec: 1.1 (d) a head without a body: the next line may begin with { or with a clause
+//! expect:
+//! | 6
+fn half(n: int) -> int
+    requires n >= 0
+    requires n % 2 == 0
+{
+    n / 2
+}
+fn main()
+{
+    mut i = 0
+    while i < 3
+        invariant i <= 3
+        decreases 3 - i
+    {
+        i += 1
+    }
+    for k in 0..1
+    {
+        print(half(i * 4) + k)
+    }
+}

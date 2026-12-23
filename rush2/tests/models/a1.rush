@@ -1,0 +1,31 @@
+fn top_words(text: str, n: int) -> List<(str, int)> {
+    mut clean = ""
+    for c in text.chars() {
+        if c.is_alphanumeric() {
+            clean += c.to_lower()
+        } else {
+            clean += " "
+        }
+    }
+    mut counts = Map<str, int>()
+    for w in clean.split(" ") {
+        if w.len() > 0 {
+            counts.entry(w, 0) += 1
+        }
+    }
+    mut pairs: List<(str, int)> = []
+    for (w, c) in counts {
+        pairs.push((w, c))
+    }
+    pairs.sort_by_key(|p| (-p.1, p.0))
+    pairs.take(n).collect()
+}
+
+fn main() {
+    let text = "The cat and the hat. The cat sat; and sat, and sat! Isn't it fun?"
+    let top = top_words(text, 10)
+    assert top.len() > 0, "no words found"
+    for (w, c) in top {
+        print(f"{w:<10} {c:>3}")
+    }
+}

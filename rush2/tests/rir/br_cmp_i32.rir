@@ -1,0 +1,1226 @@
+; comparisons of i32 that decide a branch, and their opposite
+; out: 10
+; out: 10
+; out: 20
+; out: 10
+; out: 20
+; out: 10
+; out: 20
+; out: 10
+; out: 10
+; out: 10
+; out: 20
+; out: 10
+; out: 20
+; out: 10
+; out: 20
+; out: 20
+; out: 20
+; out: 20
+; out: 10
+; out: 20
+; out: 10
+; out: 20
+; out: 10
+; out: 20
+; out: 20
+; out: 20
+; out: 10
+; out: 20
+; out: 10
+; out: 20
+; out: 10
+; out: 10
+; out: 20
+; out: 20
+; out: 20
+; out: 20
+; out: 10
+; out: 10
+; out: 20
+; out: 20
+; out: 20
+; out: 10
+; out: 10
+; out: 20
+; out: 20
+; out: 20
+; out: 20
+; out: 10
+; out: 10
+; out: 20
+; out: 20
+; out: 20
+; out: 10
+; out: 10
+; out: 20
+; out: 20
+; out: 10
+; out: 10
+; out: 10
+; out: 20
+; out: 20
+; out: 20
+; out: 20
+; out: 20
+; out: 20
+; out: 10
+; out: 10
+; out: 10
+; out: 20
+; out: 20
+; out: 10
+; out: 10
+; out: 20
+; out: 20
+; out: 20
+; out: 10
+; out: 10
+; out: 10
+; out: 10
+; out: 10
+; out: 10
+; out: 10
+; out: 10
+; out: 10
+; out: 20
+; out: 20
+; out: 10
+; out: 10
+; out: 10
+; out: 20
+; out: 20
+; out: 10
+; out: 10
+; out: 10
+; out: 10
+; out: 20
+; out: 20
+; out: 10
+; out: 20
+; out: 20
+; out: 20
+; out: 20
+; out: 10
+; out: 10
+; out: 20
+; out: 10
+; out: 10
+; out: 10
+; out: 10
+; out: 10
+; out: 20
+; out: 10
+; out: 10
+; out: 10
+; out: 20
+; out: 20
+; out: 20
+; out: 20
+; out: 10
+; out: 10
+; out: 10
+; out: 10
+; out: 10
+; out: 10
+; out: 10
+; out: 10
+; out: 20
+; out: 20
+; out: 20
+; out: 20
+; out: 10
+; out: 10
+; out: 10
+; out: 10
+; out: 20
+; out: 20
+; out: 20
+; out: 20
+; out: 20
+; out: 20
+; out: 20
+; out: 20
+; out: 10
+; out: 10
+; out: 10
+; out: 20
+; out: 10
+; out: 10
+; out: 10
+; out: 10
+; out: 20
+; out: 20
+; out: 10
+; out: 20
+; out: 20
+; out: 20
+; out: 20
+; out: 20
+; out: 10
+; out: 20
+; expect: 160
+func @eq0(i32, i32) -> (i32) noinline {
+b0:
+  %0 = param.i32 0
+  %1 = param.i32 1
+  %2 = icmp.eq.i32 %0, %1
+  br %2, b1, b2
+b1:
+  %3 = const.i32 10
+  ret %3
+b2:
+  %4 = const.i32 20
+  ret %4
+}
+func @eq1(i32, i32) -> (i32) noinline {
+b0:
+  %0 = param.i32 0
+  %1 = param.i32 1
+  %2 = icmp.eq.i32 %0, %1
+  br %2, b2, b1
+b1:
+  %3 = const.i32 10
+  ret %3
+b2:
+  %4 = const.i32 20
+  ret %4
+}
+func @ne0(i32, i32) -> (i32) noinline {
+b0:
+  %0 = param.i32 0
+  %1 = param.i32 1
+  %2 = icmp.ne.i32 %0, %1
+  br %2, b1, b2
+b1:
+  %3 = const.i32 10
+  ret %3
+b2:
+  %4 = const.i32 20
+  ret %4
+}
+func @ne1(i32, i32) -> (i32) noinline {
+b0:
+  %0 = param.i32 0
+  %1 = param.i32 1
+  %2 = icmp.ne.i32 %0, %1
+  br %2, b2, b1
+b1:
+  %3 = const.i32 10
+  ret %3
+b2:
+  %4 = const.i32 20
+  ret %4
+}
+func @lt0(i32, i32) -> (i32) noinline {
+b0:
+  %0 = param.i32 0
+  %1 = param.i32 1
+  %2 = icmp.lt.i32 %0, %1
+  br %2, b1, b2
+b1:
+  %3 = const.i32 10
+  ret %3
+b2:
+  %4 = const.i32 20
+  ret %4
+}
+func @lt1(i32, i32) -> (i32) noinline {
+b0:
+  %0 = param.i32 0
+  %1 = param.i32 1
+  %2 = icmp.lt.i32 %0, %1
+  br %2, b2, b1
+b1:
+  %3 = const.i32 10
+  ret %3
+b2:
+  %4 = const.i32 20
+  ret %4
+}
+func @le0(i32, i32) -> (i32) noinline {
+b0:
+  %0 = param.i32 0
+  %1 = param.i32 1
+  %2 = icmp.le.i32 %0, %1
+  br %2, b1, b2
+b1:
+  %3 = const.i32 10
+  ret %3
+b2:
+  %4 = const.i32 20
+  ret %4
+}
+func @le1(i32, i32) -> (i32) noinline {
+b0:
+  %0 = param.i32 0
+  %1 = param.i32 1
+  %2 = icmp.le.i32 %0, %1
+  br %2, b2, b1
+b1:
+  %3 = const.i32 10
+  ret %3
+b2:
+  %4 = const.i32 20
+  ret %4
+}
+func @gt0(i32, i32) -> (i32) noinline {
+b0:
+  %0 = param.i32 0
+  %1 = param.i32 1
+  %2 = icmp.gt.i32 %0, %1
+  br %2, b1, b2
+b1:
+  %3 = const.i32 10
+  ret %3
+b2:
+  %4 = const.i32 20
+  ret %4
+}
+func @gt1(i32, i32) -> (i32) noinline {
+b0:
+  %0 = param.i32 0
+  %1 = param.i32 1
+  %2 = icmp.gt.i32 %0, %1
+  br %2, b2, b1
+b1:
+  %3 = const.i32 10
+  ret %3
+b2:
+  %4 = const.i32 20
+  ret %4
+}
+func @ge0(i32, i32) -> (i32) noinline {
+b0:
+  %0 = param.i32 0
+  %1 = param.i32 1
+  %2 = icmp.ge.i32 %0, %1
+  br %2, b1, b2
+b1:
+  %3 = const.i32 10
+  ret %3
+b2:
+  %4 = const.i32 20
+  ret %4
+}
+func @ge1(i32, i32) -> (i32) noinline {
+b0:
+  %0 = param.i32 0
+  %1 = param.i32 1
+  %2 = icmp.ge.i32 %0, %1
+  br %2, b2, b1
+b1:
+  %3 = const.i32 10
+  ret %3
+b2:
+  %4 = const.i32 20
+  ret %4
+}
+func @ult0(i32, i32) -> (i32) noinline {
+b0:
+  %0 = param.i32 0
+  %1 = param.i32 1
+  %2 = icmp.ult.i32 %0, %1
+  br %2, b1, b2
+b1:
+  %3 = const.i32 10
+  ret %3
+b2:
+  %4 = const.i32 20
+  ret %4
+}
+func @ult1(i32, i32) -> (i32) noinline {
+b0:
+  %0 = param.i32 0
+  %1 = param.i32 1
+  %2 = icmp.ult.i32 %0, %1
+  br %2, b2, b1
+b1:
+  %3 = const.i32 10
+  ret %3
+b2:
+  %4 = const.i32 20
+  ret %4
+}
+func @ule0(i32, i32) -> (i32) noinline {
+b0:
+  %0 = param.i32 0
+  %1 = param.i32 1
+  %2 = icmp.ule.i32 %0, %1
+  br %2, b1, b2
+b1:
+  %3 = const.i32 10
+  ret %3
+b2:
+  %4 = const.i32 20
+  ret %4
+}
+func @ule1(i32, i32) -> (i32) noinline {
+b0:
+  %0 = param.i32 0
+  %1 = param.i32 1
+  %2 = icmp.ule.i32 %0, %1
+  br %2, b2, b1
+b1:
+  %3 = const.i32 10
+  ret %3
+b2:
+  %4 = const.i32 20
+  ret %4
+}
+func @ugt0(i32, i32) -> (i32) noinline {
+b0:
+  %0 = param.i32 0
+  %1 = param.i32 1
+  %2 = icmp.ugt.i32 %0, %1
+  br %2, b1, b2
+b1:
+  %3 = const.i32 10
+  ret %3
+b2:
+  %4 = const.i32 20
+  ret %4
+}
+func @ugt1(i32, i32) -> (i32) noinline {
+b0:
+  %0 = param.i32 0
+  %1 = param.i32 1
+  %2 = icmp.ugt.i32 %0, %1
+  br %2, b2, b1
+b1:
+  %3 = const.i32 10
+  ret %3
+b2:
+  %4 = const.i32 20
+  ret %4
+}
+func @uge0(i32, i32) -> (i32) noinline {
+b0:
+  %0 = param.i32 0
+  %1 = param.i32 1
+  %2 = icmp.uge.i32 %0, %1
+  br %2, b1, b2
+b1:
+  %3 = const.i32 10
+  ret %3
+b2:
+  %4 = const.i32 20
+  ret %4
+}
+func @uge1(i32, i32) -> (i32) noinline {
+b0:
+  %0 = param.i32 0
+  %1 = param.i32 1
+  %2 = icmp.uge.i32 %0, %1
+  br %2, b2, b1
+b1:
+  %3 = const.i32 10
+  ret %3
+b2:
+  %4 = const.i32 20
+  ret %4
+}
+func @main() -> (i64) {
+b0:
+  %1 = const.i32 1
+  %2 = const.i32 1
+  %3 = call.i32 @eq0(%1, %2)
+  %4 = sext.i64 %3
+  callx @rt_test_print(%4)
+  %5 = const.i32 -1
+  %6 = const.i32 1
+  %7 = call.i32 @eq1(%5, %6)
+  %8 = sext.i64 %7
+  callx @rt_test_print(%8)
+  %9 = const.i32 7
+  %10 = const.i32 2
+  %11 = call.i32 @eq0(%9, %10)
+  %12 = sext.i64 %11
+  callx @rt_test_print(%12)
+  %13 = const.i32 1
+  %14 = const.i32 7
+  %15 = call.i32 @eq1(%13, %14)
+  %16 = sext.i64 %15
+  callx @rt_test_print(%16)
+  %17 = const.i32 -128
+  %18 = const.i32 7
+  %19 = call.i32 @eq0(%17, %18)
+  %20 = sext.i64 %19
+  callx @rt_test_print(%20)
+  %21 = const.i32 7
+  %22 = const.i32 -128
+  %23 = call.i32 @eq1(%21, %22)
+  %24 = sext.i64 %23
+  callx @rt_test_print(%24)
+  %25 = const.i32 305419896
+  %26 = const.i32 -559038737
+  %27 = call.i32 @eq0(%25, %26)
+  %28 = sext.i64 %27
+  callx @rt_test_print(%28)
+  %29 = const.i32 -559038737
+  %30 = const.i32 305419896
+  %31 = call.i32 @eq1(%29, %30)
+  %32 = sext.i64 %31
+  callx @rt_test_print(%32)
+  %33 = const.i32 -559038737
+  %34 = const.i32 -559038737
+  %35 = call.i32 @eq0(%33, %34)
+  %36 = sext.i64 %35
+  callx @rt_test_print(%36)
+  %37 = const.i32 2147483647
+  %38 = const.i32 1
+  %39 = call.i32 @eq1(%37, %38)
+  %40 = sext.i64 %39
+  callx @rt_test_print(%40)
+  %41 = const.i32 -2147483648
+  %42 = const.i32 -1
+  %43 = call.i32 @eq0(%41, %42)
+  %44 = sext.i64 %43
+  callx @rt_test_print(%44)
+  %45 = const.i32 -2147483648
+  %46 = const.i32 1
+  %47 = call.i32 @eq1(%45, %46)
+  %48 = sext.i64 %47
+  callx @rt_test_print(%48)
+  %49 = const.i32 2147483647
+  %50 = const.i32 -2147483647
+  %51 = call.i32 @eq0(%49, %50)
+  %52 = sext.i64 %51
+  callx @rt_test_print(%52)
+  %53 = const.i32 -2147483648
+  %54 = const.i32 2147483647
+  %55 = call.i32 @eq1(%53, %54)
+  %56 = sext.i64 %55
+  callx @rt_test_print(%56)
+  %57 = const.i32 305419896
+  %58 = const.i32 0
+  %59 = call.i32 @eq0(%57, %58)
+  %60 = sext.i64 %59
+  callx @rt_test_print(%60)
+  %61 = const.i32 0
+  %62 = const.i32 0
+  %63 = call.i32 @eq1(%61, %62)
+  %64 = sext.i64 %63
+  callx @rt_test_print(%64)
+  %65 = const.i32 1
+  %66 = const.i32 1
+  %67 = call.i32 @ne0(%65, %66)
+  %68 = sext.i64 %67
+  callx @rt_test_print(%68)
+  %69 = const.i32 -1
+  %70 = const.i32 1
+  %71 = call.i32 @ne1(%69, %70)
+  %72 = sext.i64 %71
+  callx @rt_test_print(%72)
+  %73 = const.i32 7
+  %74 = const.i32 2
+  %75 = call.i32 @ne0(%73, %74)
+  %76 = sext.i64 %75
+  callx @rt_test_print(%76)
+  %77 = const.i32 1
+  %78 = const.i32 7
+  %79 = call.i32 @ne1(%77, %78)
+  %80 = sext.i64 %79
+  callx @rt_test_print(%80)
+  %81 = const.i32 -128
+  %82 = const.i32 7
+  %83 = call.i32 @ne0(%81, %82)
+  %84 = sext.i64 %83
+  callx @rt_test_print(%84)
+  %85 = const.i32 7
+  %86 = const.i32 -128
+  %87 = call.i32 @ne1(%85, %86)
+  %88 = sext.i64 %87
+  callx @rt_test_print(%88)
+  %89 = const.i32 305419896
+  %90 = const.i32 -559038737
+  %91 = call.i32 @ne0(%89, %90)
+  %92 = sext.i64 %91
+  callx @rt_test_print(%92)
+  %93 = const.i32 -559038737
+  %94 = const.i32 305419896
+  %95 = call.i32 @ne1(%93, %94)
+  %96 = sext.i64 %95
+  callx @rt_test_print(%96)
+  %97 = const.i32 -559038737
+  %98 = const.i32 -559038737
+  %99 = call.i32 @ne0(%97, %98)
+  %100 = sext.i64 %99
+  callx @rt_test_print(%100)
+  %101 = const.i32 2147483647
+  %102 = const.i32 1
+  %103 = call.i32 @ne1(%101, %102)
+  %104 = sext.i64 %103
+  callx @rt_test_print(%104)
+  %105 = const.i32 -2147483648
+  %106 = const.i32 -1
+  %107 = call.i32 @ne0(%105, %106)
+  %108 = sext.i64 %107
+  callx @rt_test_print(%108)
+  %109 = const.i32 -2147483648
+  %110 = const.i32 1
+  %111 = call.i32 @ne1(%109, %110)
+  %112 = sext.i64 %111
+  callx @rt_test_print(%112)
+  %113 = const.i32 2147483647
+  %114 = const.i32 -2147483647
+  %115 = call.i32 @ne0(%113, %114)
+  %116 = sext.i64 %115
+  callx @rt_test_print(%116)
+  %117 = const.i32 -2147483648
+  %118 = const.i32 2147483647
+  %119 = call.i32 @ne1(%117, %118)
+  %120 = sext.i64 %119
+  callx @rt_test_print(%120)
+  %121 = const.i32 305419896
+  %122 = const.i32 0
+  %123 = call.i32 @ne0(%121, %122)
+  %124 = sext.i64 %123
+  callx @rt_test_print(%124)
+  %125 = const.i32 0
+  %126 = const.i32 0
+  %127 = call.i32 @ne1(%125, %126)
+  %128 = sext.i64 %127
+  callx @rt_test_print(%128)
+  %129 = const.i32 1
+  %130 = const.i32 1
+  %131 = call.i32 @lt0(%129, %130)
+  %132 = sext.i64 %131
+  callx @rt_test_print(%132)
+  %133 = const.i32 -1
+  %134 = const.i32 1
+  %135 = call.i32 @lt1(%133, %134)
+  %136 = sext.i64 %135
+  callx @rt_test_print(%136)
+  %137 = const.i32 7
+  %138 = const.i32 2
+  %139 = call.i32 @lt0(%137, %138)
+  %140 = sext.i64 %139
+  callx @rt_test_print(%140)
+  %141 = const.i32 1
+  %142 = const.i32 7
+  %143 = call.i32 @lt1(%141, %142)
+  %144 = sext.i64 %143
+  callx @rt_test_print(%144)
+  %145 = const.i32 -128
+  %146 = const.i32 7
+  %147 = call.i32 @lt0(%145, %146)
+  %148 = sext.i64 %147
+  callx @rt_test_print(%148)
+  %149 = const.i32 7
+  %150 = const.i32 -128
+  %151 = call.i32 @lt1(%149, %150)
+  %152 = sext.i64 %151
+  callx @rt_test_print(%152)
+  %153 = const.i32 305419896
+  %154 = const.i32 -559038737
+  %155 = call.i32 @lt0(%153, %154)
+  %156 = sext.i64 %155
+  callx @rt_test_print(%156)
+  %157 = const.i32 -559038737
+  %158 = const.i32 305419896
+  %159 = call.i32 @lt1(%157, %158)
+  %160 = sext.i64 %159
+  callx @rt_test_print(%160)
+  %161 = const.i32 -559038737
+  %162 = const.i32 -559038737
+  %163 = call.i32 @lt0(%161, %162)
+  %164 = sext.i64 %163
+  callx @rt_test_print(%164)
+  %165 = const.i32 2147483647
+  %166 = const.i32 1
+  %167 = call.i32 @lt1(%165, %166)
+  %168 = sext.i64 %167
+  callx @rt_test_print(%168)
+  %169 = const.i32 -2147483648
+  %170 = const.i32 -1
+  %171 = call.i32 @lt0(%169, %170)
+  %172 = sext.i64 %171
+  callx @rt_test_print(%172)
+  %173 = const.i32 -2147483648
+  %174 = const.i32 1
+  %175 = call.i32 @lt1(%173, %174)
+  %176 = sext.i64 %175
+  callx @rt_test_print(%176)
+  %177 = const.i32 2147483647
+  %178 = const.i32 -2147483647
+  %179 = call.i32 @lt0(%177, %178)
+  %180 = sext.i64 %179
+  callx @rt_test_print(%180)
+  %181 = const.i32 -2147483648
+  %182 = const.i32 2147483647
+  %183 = call.i32 @lt1(%181, %182)
+  %184 = sext.i64 %183
+  callx @rt_test_print(%184)
+  %185 = const.i32 305419896
+  %186 = const.i32 0
+  %187 = call.i32 @lt0(%185, %186)
+  %188 = sext.i64 %187
+  callx @rt_test_print(%188)
+  %189 = const.i32 0
+  %190 = const.i32 0
+  %191 = call.i32 @lt1(%189, %190)
+  %192 = sext.i64 %191
+  callx @rt_test_print(%192)
+  %193 = const.i32 1
+  %194 = const.i32 1
+  %195 = call.i32 @le0(%193, %194)
+  %196 = sext.i64 %195
+  callx @rt_test_print(%196)
+  %197 = const.i32 -1
+  %198 = const.i32 1
+  %199 = call.i32 @le1(%197, %198)
+  %200 = sext.i64 %199
+  callx @rt_test_print(%200)
+  %201 = const.i32 7
+  %202 = const.i32 2
+  %203 = call.i32 @le0(%201, %202)
+  %204 = sext.i64 %203
+  callx @rt_test_print(%204)
+  %205 = const.i32 1
+  %206 = const.i32 7
+  %207 = call.i32 @le1(%205, %206)
+  %208 = sext.i64 %207
+  callx @rt_test_print(%208)
+  %209 = const.i32 -128
+  %210 = const.i32 7
+  %211 = call.i32 @le0(%209, %210)
+  %212 = sext.i64 %211
+  callx @rt_test_print(%212)
+  %213 = const.i32 7
+  %214 = const.i32 -128
+  %215 = call.i32 @le1(%213, %214)
+  %216 = sext.i64 %215
+  callx @rt_test_print(%216)
+  %217 = const.i32 305419896
+  %218 = const.i32 -559038737
+  %219 = call.i32 @le0(%217, %218)
+  %220 = sext.i64 %219
+  callx @rt_test_print(%220)
+  %221 = const.i32 -559038737
+  %222 = const.i32 305419896
+  %223 = call.i32 @le1(%221, %222)
+  %224 = sext.i64 %223
+  callx @rt_test_print(%224)
+  %225 = const.i32 -559038737
+  %226 = const.i32 -559038737
+  %227 = call.i32 @le0(%225, %226)
+  %228 = sext.i64 %227
+  callx @rt_test_print(%228)
+  %229 = const.i32 2147483647
+  %230 = const.i32 1
+  %231 = call.i32 @le1(%229, %230)
+  %232 = sext.i64 %231
+  callx @rt_test_print(%232)
+  %233 = const.i32 -2147483648
+  %234 = const.i32 -1
+  %235 = call.i32 @le0(%233, %234)
+  %236 = sext.i64 %235
+  callx @rt_test_print(%236)
+  %237 = const.i32 -2147483648
+  %238 = const.i32 1
+  %239 = call.i32 @le1(%237, %238)
+  %240 = sext.i64 %239
+  callx @rt_test_print(%240)
+  %241 = const.i32 2147483647
+  %242 = const.i32 -2147483647
+  %243 = call.i32 @le0(%241, %242)
+  %244 = sext.i64 %243
+  callx @rt_test_print(%244)
+  %245 = const.i32 -2147483648
+  %246 = const.i32 2147483647
+  %247 = call.i32 @le1(%245, %246)
+  %248 = sext.i64 %247
+  callx @rt_test_print(%248)
+  %249 = const.i32 305419896
+  %250 = const.i32 0
+  %251 = call.i32 @le0(%249, %250)
+  %252 = sext.i64 %251
+  callx @rt_test_print(%252)
+  %253 = const.i32 0
+  %254 = const.i32 0
+  %255 = call.i32 @le1(%253, %254)
+  %256 = sext.i64 %255
+  callx @rt_test_print(%256)
+  %257 = const.i32 1
+  %258 = const.i32 1
+  %259 = call.i32 @gt0(%257, %258)
+  %260 = sext.i64 %259
+  callx @rt_test_print(%260)
+  %261 = const.i32 -1
+  %262 = const.i32 1
+  %263 = call.i32 @gt1(%261, %262)
+  %264 = sext.i64 %263
+  callx @rt_test_print(%264)
+  %265 = const.i32 7
+  %266 = const.i32 2
+  %267 = call.i32 @gt0(%265, %266)
+  %268 = sext.i64 %267
+  callx @rt_test_print(%268)
+  %269 = const.i32 1
+  %270 = const.i32 7
+  %271 = call.i32 @gt1(%269, %270)
+  %272 = sext.i64 %271
+  callx @rt_test_print(%272)
+  %273 = const.i32 -128
+  %274 = const.i32 7
+  %275 = call.i32 @gt0(%273, %274)
+  %276 = sext.i64 %275
+  callx @rt_test_print(%276)
+  %277 = const.i32 7
+  %278 = const.i32 -128
+  %279 = call.i32 @gt1(%277, %278)
+  %280 = sext.i64 %279
+  callx @rt_test_print(%280)
+  %281 = const.i32 305419896
+  %282 = const.i32 -559038737
+  %283 = call.i32 @gt0(%281, %282)
+  %284 = sext.i64 %283
+  callx @rt_test_print(%284)
+  %285 = const.i32 -559038737
+  %286 = const.i32 305419896
+  %287 = call.i32 @gt1(%285, %286)
+  %288 = sext.i64 %287
+  callx @rt_test_print(%288)
+  %289 = const.i32 -559038737
+  %290 = const.i32 -559038737
+  %291 = call.i32 @gt0(%289, %290)
+  %292 = sext.i64 %291
+  callx @rt_test_print(%292)
+  %293 = const.i32 2147483647
+  %294 = const.i32 1
+  %295 = call.i32 @gt1(%293, %294)
+  %296 = sext.i64 %295
+  callx @rt_test_print(%296)
+  %297 = const.i32 -2147483648
+  %298 = const.i32 -1
+  %299 = call.i32 @gt0(%297, %298)
+  %300 = sext.i64 %299
+  callx @rt_test_print(%300)
+  %301 = const.i32 -2147483648
+  %302 = const.i32 1
+  %303 = call.i32 @gt1(%301, %302)
+  %304 = sext.i64 %303
+  callx @rt_test_print(%304)
+  %305 = const.i32 2147483647
+  %306 = const.i32 -2147483647
+  %307 = call.i32 @gt0(%305, %306)
+  %308 = sext.i64 %307
+  callx @rt_test_print(%308)
+  %309 = const.i32 -2147483648
+  %310 = const.i32 2147483647
+  %311 = call.i32 @gt1(%309, %310)
+  %312 = sext.i64 %311
+  callx @rt_test_print(%312)
+  %313 = const.i32 305419896
+  %314 = const.i32 0
+  %315 = call.i32 @gt0(%313, %314)
+  %316 = sext.i64 %315
+  callx @rt_test_print(%316)
+  %317 = const.i32 0
+  %318 = const.i32 0
+  %319 = call.i32 @gt1(%317, %318)
+  %320 = sext.i64 %319
+  callx @rt_test_print(%320)
+  %321 = const.i32 1
+  %322 = const.i32 1
+  %323 = call.i32 @ge0(%321, %322)
+  %324 = sext.i64 %323
+  callx @rt_test_print(%324)
+  %325 = const.i32 -1
+  %326 = const.i32 1
+  %327 = call.i32 @ge1(%325, %326)
+  %328 = sext.i64 %327
+  callx @rt_test_print(%328)
+  %329 = const.i32 7
+  %330 = const.i32 2
+  %331 = call.i32 @ge0(%329, %330)
+  %332 = sext.i64 %331
+  callx @rt_test_print(%332)
+  %333 = const.i32 1
+  %334 = const.i32 7
+  %335 = call.i32 @ge1(%333, %334)
+  %336 = sext.i64 %335
+  callx @rt_test_print(%336)
+  %337 = const.i32 -128
+  %338 = const.i32 7
+  %339 = call.i32 @ge0(%337, %338)
+  %340 = sext.i64 %339
+  callx @rt_test_print(%340)
+  %341 = const.i32 7
+  %342 = const.i32 -128
+  %343 = call.i32 @ge1(%341, %342)
+  %344 = sext.i64 %343
+  callx @rt_test_print(%344)
+  %345 = const.i32 305419896
+  %346 = const.i32 -559038737
+  %347 = call.i32 @ge0(%345, %346)
+  %348 = sext.i64 %347
+  callx @rt_test_print(%348)
+  %349 = const.i32 -559038737
+  %350 = const.i32 305419896
+  %351 = call.i32 @ge1(%349, %350)
+  %352 = sext.i64 %351
+  callx @rt_test_print(%352)
+  %353 = const.i32 -559038737
+  %354 = const.i32 -559038737
+  %355 = call.i32 @ge0(%353, %354)
+  %356 = sext.i64 %355
+  callx @rt_test_print(%356)
+  %357 = const.i32 2147483647
+  %358 = const.i32 1
+  %359 = call.i32 @ge1(%357, %358)
+  %360 = sext.i64 %359
+  callx @rt_test_print(%360)
+  %361 = const.i32 -2147483648
+  %362 = const.i32 -1
+  %363 = call.i32 @ge0(%361, %362)
+  %364 = sext.i64 %363
+  callx @rt_test_print(%364)
+  %365 = const.i32 -2147483648
+  %366 = const.i32 1
+  %367 = call.i32 @ge1(%365, %366)
+  %368 = sext.i64 %367
+  callx @rt_test_print(%368)
+  %369 = const.i32 2147483647
+  %370 = const.i32 -2147483647
+  %371 = call.i32 @ge0(%369, %370)
+  %372 = sext.i64 %371
+  callx @rt_test_print(%372)
+  %373 = const.i32 -2147483648
+  %374 = const.i32 2147483647
+  %375 = call.i32 @ge1(%373, %374)
+  %376 = sext.i64 %375
+  callx @rt_test_print(%376)
+  %377 = const.i32 305419896
+  %378 = const.i32 0
+  %379 = call.i32 @ge0(%377, %378)
+  %380 = sext.i64 %379
+  callx @rt_test_print(%380)
+  %381 = const.i32 0
+  %382 = const.i32 0
+  %383 = call.i32 @ge1(%381, %382)
+  %384 = sext.i64 %383
+  callx @rt_test_print(%384)
+  %385 = const.i32 1
+  %386 = const.i32 1
+  %387 = call.i32 @ult0(%385, %386)
+  %388 = sext.i64 %387
+  callx @rt_test_print(%388)
+  %389 = const.i32 -1
+  %390 = const.i32 1
+  %391 = call.i32 @ult1(%389, %390)
+  %392 = sext.i64 %391
+  callx @rt_test_print(%392)
+  %393 = const.i32 7
+  %394 = const.i32 2
+  %395 = call.i32 @ult0(%393, %394)
+  %396 = sext.i64 %395
+  callx @rt_test_print(%396)
+  %397 = const.i32 1
+  %398 = const.i32 7
+  %399 = call.i32 @ult1(%397, %398)
+  %400 = sext.i64 %399
+  callx @rt_test_print(%400)
+  %401 = const.i32 -128
+  %402 = const.i32 7
+  %403 = call.i32 @ult0(%401, %402)
+  %404 = sext.i64 %403
+  callx @rt_test_print(%404)
+  %405 = const.i32 7
+  %406 = const.i32 -128
+  %407 = call.i32 @ult1(%405, %406)
+  %408 = sext.i64 %407
+  callx @rt_test_print(%408)
+  %409 = const.i32 305419896
+  %410 = const.i32 -559038737
+  %411 = call.i32 @ult0(%409, %410)
+  %412 = sext.i64 %411
+  callx @rt_test_print(%412)
+  %413 = const.i32 -559038737
+  %414 = const.i32 305419896
+  %415 = call.i32 @ult1(%413, %414)
+  %416 = sext.i64 %415
+  callx @rt_test_print(%416)
+  %417 = const.i32 -559038737
+  %418 = const.i32 -559038737
+  %419 = call.i32 @ult0(%417, %418)
+  %420 = sext.i64 %419
+  callx @rt_test_print(%420)
+  %421 = const.i32 2147483647
+  %422 = const.i32 1
+  %423 = call.i32 @ult1(%421, %422)
+  %424 = sext.i64 %423
+  callx @rt_test_print(%424)
+  %425 = const.i32 -2147483648
+  %426 = const.i32 -1
+  %427 = call.i32 @ult0(%425, %426)
+  %428 = sext.i64 %427
+  callx @rt_test_print(%428)
+  %429 = const.i32 -2147483648
+  %430 = const.i32 1
+  %431 = call.i32 @ult1(%429, %430)
+  %432 = sext.i64 %431
+  callx @rt_test_print(%432)
+  %433 = const.i32 2147483647
+  %434 = const.i32 -2147483647
+  %435 = call.i32 @ult0(%433, %434)
+  %436 = sext.i64 %435
+  callx @rt_test_print(%436)
+  %437 = const.i32 -2147483648
+  %438 = const.i32 2147483647
+  %439 = call.i32 @ult1(%437, %438)
+  %440 = sext.i64 %439
+  callx @rt_test_print(%440)
+  %441 = const.i32 305419896
+  %442 = const.i32 0
+  %443 = call.i32 @ult0(%441, %442)
+  %444 = sext.i64 %443
+  callx @rt_test_print(%444)
+  %445 = const.i32 0
+  %446 = const.i32 0
+  %447 = call.i32 @ult1(%445, %446)
+  %448 = sext.i64 %447
+  callx @rt_test_print(%448)
+  %449 = const.i32 1
+  %450 = const.i32 1
+  %451 = call.i32 @ule0(%449, %450)
+  %452 = sext.i64 %451
+  callx @rt_test_print(%452)
+  %453 = const.i32 -1
+  %454 = const.i32 1
+  %455 = call.i32 @ule1(%453, %454)
+  %456 = sext.i64 %455
+  callx @rt_test_print(%456)
+  %457 = const.i32 7
+  %458 = const.i32 2
+  %459 = call.i32 @ule0(%457, %458)
+  %460 = sext.i64 %459
+  callx @rt_test_print(%460)
+  %461 = const.i32 1
+  %462 = const.i32 7
+  %463 = call.i32 @ule1(%461, %462)
+  %464 = sext.i64 %463
+  callx @rt_test_print(%464)
+  %465 = const.i32 -128
+  %466 = const.i32 7
+  %467 = call.i32 @ule0(%465, %466)
+  %468 = sext.i64 %467
+  callx @rt_test_print(%468)
+  %469 = const.i32 7
+  %470 = const.i32 -128
+  %471 = call.i32 @ule1(%469, %470)
+  %472 = sext.i64 %471
+  callx @rt_test_print(%472)
+  %473 = const.i32 305419896
+  %474 = const.i32 -559038737
+  %475 = call.i32 @ule0(%473, %474)
+  %476 = sext.i64 %475
+  callx @rt_test_print(%476)
+  %477 = const.i32 -559038737
+  %478 = const.i32 305419896
+  %479 = call.i32 @ule1(%477, %478)
+  %480 = sext.i64 %479
+  callx @rt_test_print(%480)
+  %481 = const.i32 -559038737
+  %482 = const.i32 -559038737
+  %483 = call.i32 @ule0(%481, %482)
+  %484 = sext.i64 %483
+  callx @rt_test_print(%484)
+  %485 = const.i32 2147483647
+  %486 = const.i32 1
+  %487 = call.i32 @ule1(%485, %486)
+  %488 = sext.i64 %487
+  callx @rt_test_print(%488)
+  %489 = const.i32 -2147483648
+  %490 = const.i32 -1
+  %491 = call.i32 @ule0(%489, %490)
+  %492 = sext.i64 %491
+  callx @rt_test_print(%492)
+  %493 = const.i32 -2147483648
+  %494 = const.i32 1
+  %495 = call.i32 @ule1(%493, %494)
+  %496 = sext.i64 %495
+  callx @rt_test_print(%496)
+  %497 = const.i32 2147483647
+  %498 = const.i32 -2147483647
+  %499 = call.i32 @ule0(%497, %498)
+  %500 = sext.i64 %499
+  callx @rt_test_print(%500)
+  %501 = const.i32 -2147483648
+  %502 = const.i32 2147483647
+  %503 = call.i32 @ule1(%501, %502)
+  %504 = sext.i64 %503
+  callx @rt_test_print(%504)
+  %505 = const.i32 305419896
+  %506 = const.i32 0
+  %507 = call.i32 @ule0(%505, %506)
+  %508 = sext.i64 %507
+  callx @rt_test_print(%508)
+  %509 = const.i32 0
+  %510 = const.i32 0
+  %511 = call.i32 @ule1(%509, %510)
+  %512 = sext.i64 %511
+  callx @rt_test_print(%512)
+  %513 = const.i32 1
+  %514 = const.i32 1
+  %515 = call.i32 @ugt0(%513, %514)
+  %516 = sext.i64 %515
+  callx @rt_test_print(%516)
+  %517 = const.i32 -1
+  %518 = const.i32 1
+  %519 = call.i32 @ugt1(%517, %518)
+  %520 = sext.i64 %519
+  callx @rt_test_print(%520)
+  %521 = const.i32 7
+  %522 = const.i32 2
+  %523 = call.i32 @ugt0(%521, %522)
+  %524 = sext.i64 %523
+  callx @rt_test_print(%524)
+  %525 = const.i32 1
+  %526 = const.i32 7
+  %527 = call.i32 @ugt1(%525, %526)
+  %528 = sext.i64 %527
+  callx @rt_test_print(%528)
+  %529 = const.i32 -128
+  %530 = const.i32 7
+  %531 = call.i32 @ugt0(%529, %530)
+  %532 = sext.i64 %531
+  callx @rt_test_print(%532)
+  %533 = const.i32 7
+  %534 = const.i32 -128
+  %535 = call.i32 @ugt1(%533, %534)
+  %536 = sext.i64 %535
+  callx @rt_test_print(%536)
+  %537 = const.i32 305419896
+  %538 = const.i32 -559038737
+  %539 = call.i32 @ugt0(%537, %538)
+  %540 = sext.i64 %539
+  callx @rt_test_print(%540)
+  %541 = const.i32 -559038737
+  %542 = const.i32 305419896
+  %543 = call.i32 @ugt1(%541, %542)
+  %544 = sext.i64 %543
+  callx @rt_test_print(%544)
+  %545 = const.i32 -559038737
+  %546 = const.i32 -559038737
+  %547 = call.i32 @ugt0(%545, %546)
+  %548 = sext.i64 %547
+  callx @rt_test_print(%548)
+  %549 = const.i32 2147483647
+  %550 = const.i32 1
+  %551 = call.i32 @ugt1(%549, %550)
+  %552 = sext.i64 %551
+  callx @rt_test_print(%552)
+  %553 = const.i32 -2147483648
+  %554 = const.i32 -1
+  %555 = call.i32 @ugt0(%553, %554)
+  %556 = sext.i64 %555
+  callx @rt_test_print(%556)
+  %557 = const.i32 -2147483648
+  %558 = const.i32 1
+  %559 = call.i32 @ugt1(%557, %558)
+  %560 = sext.i64 %559
+  callx @rt_test_print(%560)
+  %561 = const.i32 2147483647
+  %562 = const.i32 -2147483647
+  %563 = call.i32 @ugt0(%561, %562)
+  %564 = sext.i64 %563
+  callx @rt_test_print(%564)
+  %565 = const.i32 -2147483648
+  %566 = const.i32 2147483647
+  %567 = call.i32 @ugt1(%565, %566)
+  %568 = sext.i64 %567
+  callx @rt_test_print(%568)
+  %569 = const.i32 305419896
+  %570 = const.i32 0
+  %571 = call.i32 @ugt0(%569, %570)
+  %572 = sext.i64 %571
+  callx @rt_test_print(%572)
+  %573 = const.i32 0
+  %574 = const.i32 0
+  %575 = call.i32 @ugt1(%573, %574)
+  %576 = sext.i64 %575
+  callx @rt_test_print(%576)
+  %577 = const.i32 1
+  %578 = const.i32 1
+  %579 = call.i32 @uge0(%577, %578)
+  %580 = sext.i64 %579
+  callx @rt_test_print(%580)
+  %581 = const.i32 -1
+  %582 = const.i32 1
+  %583 = call.i32 @uge1(%581, %582)
+  %584 = sext.i64 %583
+  callx @rt_test_print(%584)
+  %585 = const.i32 7
+  %586 = const.i32 2
+  %587 = call.i32 @uge0(%585, %586)
+  %588 = sext.i64 %587
+  callx @rt_test_print(%588)
+  %589 = const.i32 1
+  %590 = const.i32 7
+  %591 = call.i32 @uge1(%589, %590)
+  %592 = sext.i64 %591
+  callx @rt_test_print(%592)
+  %593 = const.i32 -128
+  %594 = const.i32 7
+  %595 = call.i32 @uge0(%593, %594)
+  %596 = sext.i64 %595
+  callx @rt_test_print(%596)
+  %597 = const.i32 7
+  %598 = const.i32 -128
+  %599 = call.i32 @uge1(%597, %598)
+  %600 = sext.i64 %599
+  callx @rt_test_print(%600)
+  %601 = const.i32 305419896
+  %602 = const.i32 -559038737
+  %603 = call.i32 @uge0(%601, %602)
+  %604 = sext.i64 %603
+  callx @rt_test_print(%604)
+  %605 = const.i32 -559038737
+  %606 = const.i32 305419896
+  %607 = call.i32 @uge1(%605, %606)
+  %608 = sext.i64 %607
+  callx @rt_test_print(%608)
+  %609 = const.i32 -559038737
+  %610 = const.i32 -559038737
+  %611 = call.i32 @uge0(%609, %610)
+  %612 = sext.i64 %611
+  callx @rt_test_print(%612)
+  %613 = const.i32 2147483647
+  %614 = const.i32 1
+  %615 = call.i32 @uge1(%613, %614)
+  %616 = sext.i64 %615
+  callx @rt_test_print(%616)
+  %617 = const.i32 -2147483648
+  %618 = const.i32 -1
+  %619 = call.i32 @uge0(%617, %618)
+  %620 = sext.i64 %619
+  callx @rt_test_print(%620)
+  %621 = const.i32 -2147483648
+  %622 = const.i32 1
+  %623 = call.i32 @uge1(%621, %622)
+  %624 = sext.i64 %623
+  callx @rt_test_print(%624)
+  %625 = const.i32 2147483647
+  %626 = const.i32 -2147483647
+  %627 = call.i32 @uge0(%625, %626)
+  %628 = sext.i64 %627
+  callx @rt_test_print(%628)
+  %629 = const.i32 -2147483648
+  %630 = const.i32 2147483647
+  %631 = call.i32 @uge1(%629, %630)
+  %632 = sext.i64 %631
+  callx @rt_test_print(%632)
+  %633 = const.i32 305419896
+  %634 = const.i32 0
+  %635 = call.i32 @uge0(%633, %634)
+  %636 = sext.i64 %635
+  callx @rt_test_print(%636)
+  %637 = const.i32 0
+  %638 = const.i32 0
+  %639 = call.i32 @uge1(%637, %638)
+  %640 = sext.i64 %639
+  callx @rt_test_print(%640)
+  ret 160
+}

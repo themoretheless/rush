@@ -1,0 +1,185 @@
+//! BLAKE2b (RFC 7693), which argon2id is built on, and BLAKE3. Internal: `crypto` is the module to use
+
+// The fractional parts of the square roots of the first primes, as in SHA-2
+const START_64: [u64; 8] = [0x6a09_e667_f3bc_c908, 0xbb67_ae85_84ca_a73b, 0x3c6e_f372_fe94_f82b, 0xa54f_f53a_5f1d_36f1,
+    0x510e_527f_ade6_82d1, 0x9b05_688c_2b3e_6c1f, 0x1f83_d9ab_fb41_bd6b, 0x5be0_cd19_137e_2179]
+const START_32: [u32; 8] = START_64.map(|x| u32(x >> 32)).collect()
+
+const ORDER: [[u8; 16]; 10] = [
+    [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15],
+    [14, 10, 4, 8, 9, 15, 13, 6, 1, 12, 0, 2, 11, 7, 5, 3],
+    [11, 8, 12, 0, 5, 2, 15, 13, 10, 14, 3, 6, 7, 1, 9, 4],
+    [7, 9, 3, 1, 13, 12, 11, 14, 2, 6, 5, 10, 4, 0, 15, 8],
+    [9, 0, 5, 7, 2, 4, 10, 15, 14, 1, 11, 12, 6, 8, 3, 13],
+    [2, 12, 6, 10, 0, 11, 8, 3, 4, 13, 7, 5, 15, 14, 1, 9],
+    [12, 5, 1, 15, 14, 13, 4, 10, 0, 7, 6, 3, 9, 2, 8, 11],
+    [13, 11, 7, 14, 12, 1, 3, 9, 5, 0, 15, 4, 8, 6, 2, 10],
+    [6, 15, 14, 9, 11, 3, 0, 8, 12, 2, 13, 7, 1, 4, 10, 5],
+    [10, 2, 8, 4, 7, 6, 1, 5, 15, 11, 9, 14, 3, 12, 13, 0],
+]
+
+struct Blake2b { size: int, state: [u64; 8], total: int = 0, rest: [u8; 128] = [0; 128], held: int = 0 }
+impl Blake2b {
+    /// For a hash of `size` bytes, 1 to 64
+    fn new(size: int) -> Blake2b noalloc {
+        mut h = Blake2b(size, START_64)
+        h.state[0] ^= 0x0101_0000 ^ u64(size)
+        h
+    }
+    fn update(mut self, data: [u8]) noalloc {
+        for b in data {
+            // The last block is marked, so a full one waits until more comes
+            if self.held == 128 { self.block(false); self.held = 0 }
+            self.rest[self.held] = b
+            self.held += 1
+        }
+    }
+    /// The hash is the first `size` bytes
+    fn finish(mut self) -> [u8; 64] noalloc {
+        self.rest[self.held..].fill(0)
+        self.block(true)
+        mut out: [u8; 64] = [0; 64]
+        for i in 0..8 { out[8 * i..8 * i + 8] = self.state[i].to_le_bytes() }
+        out
+    }
+    fn block(mut self, last: bool) noalloc {
+        self.total += self.held
+        mut m: [u64; 16] = [0; 16]
+        for i in 0..16 { m[i] = u64.from_le_bytes(self.rest[8 * i..8 * i + 8]) }
+        mut v: [u64; 16] = [0; 16]
+        v[0..8] = self.state
+        v[8..16] = START_64
+        v[12] ^= u64(self.total)
+        if last { v[14] = ~v[14] }
+        for r in 0..12 {
+            let s = ORDER[r % 10]
+            for i in 0..4 { mix(mut v, i, i + 4, i + 8, i + 12, m[s[2 * i]], m[s[2 * i + 1]]) }
+            for i in 0..4 { mix(mut v, i, (i + 1) % 4 + 4, (i + 2) % 4 + 8, (i + 3) % 4 + 12, m[s[2 * i + 8]], m[s[2 * i + 9]]) }
+        }
+        for i in 0..8 { self.state[i] ^= v[i] ^ v[i + 8] }
+    }
+}
+
+@inline fn mix(mut v: [u64; 16], a: int, b: int, c: int, d: int, x: u64, y: u64) noalloc {
+    v[a] = v[a] +% v[b] +% x
+    v[d] = (v[d] ^ v[a]).rotate_right(32)
+    v[c] = v[c] +% v[d]
+    v[b] = (v[b] ^ v[c]).rotate_right(24)
+    v[a] = v[a] +% v[b] +% y
+    v[d] = (v[d] ^ v[a]).rotate_right(16)
+    v[c] = v[c] +% v[d]
+    v[b] = (v[b] ^ v[c]).rotate_right(63)
+}
+
+// ---- BLAKE3: pieces of 1024 bytes are hashed for themselves, then pairs of hashes, until one is left
+
+const FIRST: u32 = 1                                             // the first block of a piece, the last one, two hashes, the last step of all
+const LAST: u32 = 2
+const PAIR: u32 = 4
+const ROOT: u32 = 8
+const NEXT_ORDER: [int; 16] = [2, 6, 3, 10, 7, 0, 4, 13, 1, 11, 12, 5, 9, 14, 15, 8]
+
+/// One block for each of four hashes at once
+fn four_blocks(mut h: [u32x4; 8], block: [u32x4; 16], number: int, step: int, size: int, flags: u32) noalloc {
+    mut m: [u32x4; 16] = block
+    mut v: [u32x4; 16] = [u32x4.splat(0); 16]
+    for i in 0..8 { v[i] = h[i] }
+    for i in 0..4 { v[8 + i] = u32x4.splat(START_32[i]) }
+    let at = [number, number + step, number + 2 * step, number + 3 * step]
+    v[12] = u32x4.from([u32.wrapping(at[0]), u32.wrapping(at[1]), u32.wrapping(at[2]), u32.wrapping(at[3])])
+    v[13] = u32x4.from([u32.wrapping(at[0] >> 32), u32.wrapping(at[1] >> 32), u32.wrapping(at[2] >> 32), u32.wrapping(at[3] >> 32)])
+    v[14] = u32x4.splat(u32(size))
+    v[15] = u32x4.splat(flags)
+    for r in 0..7 {
+        for i in 0..4 { mix_four(mut v, i, i + 4, i + 8, i + 12, m[2 * i], m[2 * i + 1]) }
+        for i in 0..4 { mix_four(mut v, i, (i + 1) % 4 + 4, (i + 2) % 4 + 8, (i + 3) % 4 + 12, m[2 * i + 8], m[2 * i + 9]) }
+        let old = m
+        for i in 0..16 { m[i] = old[NEXT_ORDER[i]] }
+    }
+    for i in 0..8 { h[i] = v[i] ^ v[i + 8] }
+}
+
+@inline fn mix_four(mut v: [u32x4; 16], a: int, b: int, c: int, d: int, x: u32x4, y: u32x4) noalloc {
+    let turn = |z: u32x4, n: int| (z >> n) | (z << (32 - n))
+    v[a] = v[a] +% v[b] +% x
+    v[d] = turn(v[d] ^ v[a], 16)
+    v[c] = v[c] +% v[d]
+    v[b] = turn(v[b] ^ v[c], 12)
+    v[a] = v[a] +% v[b] +% y
+    v[d] = turn(v[d] ^ v[a], 8)
+    v[c] = v[c] +% v[d]
+    v[b] = turn(v[b] ^ v[c], 7)
+}
+
+/// The same block of four pieces that lie `stride` bytes apart
+@inline fn load_four(data: [u8], stride: int) -> [u32x4; 16] noalloc {
+    let word = |i: int| u32.from_le_bytes(data[i..i + 4])
+    mut m: [u32x4; 16] = [u32x4.splat(0); 16]
+    for i in 0..16 { m[i] = u32x4.from([word(4 * i), word(stride + 4 * i), word(2 * stride + 4 * i), word(3 * stride + 4 * i)]) }
+    m
+}
+
+/// The bytes of hash k of four
+fn hash_of(h: [u32x4; 8], k: int) -> [u8; 32] noalloc {
+    mut out: [u8; 32] = [0; 32]
+    for i in 0..8 { out[4 * i..4 * i + 4] = h[i][k].to_le_bytes() }
+    out
+}
+
+fn start_four() -> [u32x4; 8] noalloc {
+    mut h: [u32x4; 8] = [u32x4.splat(0); 8]
+    for i in 0..8 { h[i] = u32x4.splat(START_32[i]) }
+    h
+}
+
+fn blake3_hash(data: [u8]) -> [u8; 32] {
+    // All pieces but the last are full
+    let full = (data.len() - 1).max(0) / 1024
+    mut hashes: List<u8> = [0; 32 * (full + 1)]
+    for from in (0..full).step_by(4) {
+        // Behind the last full one the first of the four stands in for those that are missing
+        let four = from + 4 <= full
+        mut h: [u32x4; 8] = start_four()
+        for b in 0..16 {
+            let flags = (if b == 0 { FIRST } else { 0 }) | (if b == 15 { LAST } else { 0 })
+            if four { four_blocks(mut h, load_four(data[1024 * from + 64 * b..], 1024), from, 1, 64, flags) }
+            else {
+                mut rest: [u8; 256] = [0; 256]
+                for k in 0..full - from { let at = 1024 * (from + k) + 64 * b; rest[64 * k..64 * k + 64] = data[at..at + 64] }
+                four_blocks(mut h, load_four(rest, 64), from, 1, 64, flags)
+            }
+        }
+        for k in 0..4.min(full - from) { hashes[32 * (from + k)..32 * (from + k) + 32] = hash_of(h, k) }
+    }
+    // The last piece
+    let last = data[1024 * full..]
+    mut h: [u32x4; 8] = start_four()
+    let blocks = (last.len() + 63) / 64
+    for b in 0..blocks.max(1) {
+        let part = last[64 * b..last.len().min(64 * b + 64)]
+        mut block: [u8; 64] = [0; 64]
+        block[0..part.len()] = part
+        let end = b + 1 >= blocks
+        let flags = (if b == 0 { FIRST } else { 0 }) | (if end { LAST } else { 0 }) | (if end && full == 0 { ROOT } else { 0 })
+        four_blocks(mut h, load_four(block, 0), full, 0, part.len(), flags)
+    }
+    hashes[32 * full..32 * full + 32] = hash_of(h, 0)
+    // Pairs; one without a partner waits for the next round
+    mut n = full + 1
+    while n > 1 {
+        let pairs = n / 2
+        for from in (0..pairs).step_by(4) {
+            mut h: [u32x4; 8] = start_four()
+            mut rest: [u8; 256] = [0; 256]
+            let bytes = 64 * (pairs - from).min(4)
+            rest[0..bytes] = hashes[64 * from..64 * from + bytes]
+            four_blocks(mut h, load_four(rest, 64), 0, 0, 64, PAIR | (if n == 2 { ROOT } else { 0 }))
+            for k in 0..4.min(pairs - from) { hashes[32 * (from + k)..32 * (from + k) + 32] = hash_of(h, k) }
+        }
+        if n % 2 == 1 { let odd = u8x32.load(hashes, 32 * (n - 1)); odd.store(mut hashes, 32 * pairs) }
+        n = (n + 1) / 2
+    }
+    mut out: [u8; 32] = [0; 32]
+    out[..] = hashes[0..32]
+    out
+}

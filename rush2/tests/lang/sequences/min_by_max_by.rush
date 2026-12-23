@@ -1,0 +1,16 @@
+//! spec: 2.5 the closure of every _by answers: does a come before b?
+//! expect:
+//! | c
+//! | b
+//! | c
+//! | c
+//! | true
+struct P { name: str, age: int }
+fn main() {
+    let ps = [P("a", 30), P("b", 20), P("c", 40)]
+    print(ps.max_by(|a, b| a.age < b.age).unwrap().name)
+    print(ps.min_by(|a, b| a.age < b.age).unwrap().name)
+    print(ps.min_by(|a, b| a.age > b.age).unwrap().name)
+    print(ps.max_by_key(|p| p.age).unwrap().name)
+    print(ps[..0].max_by(|a, b| a.age < b.age).is_none())
+}

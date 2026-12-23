@@ -1,0 +1,17 @@
+//! spec: 4.2 invariant at loop: before the first and after every round
+//! expect:
+//! | 20
+//! | 10
+//! | 5
+//! | 2
+//! trap: contract at 11?
+fn main() {
+    mut x = int.parse("40") ?? 0
+    loop
+        invariant x > 2
+    {
+        x = x / 2
+        print(x)
+        if x > 100 { break }
+    }
+}

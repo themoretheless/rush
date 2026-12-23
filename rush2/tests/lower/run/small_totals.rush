@@ -1,0 +1,37 @@
+// Totals of small numbers are added as bytes in vectors: the same as one by one, for all lengths and at the ends of a byte
+fn ones(a: [u64]) -> int { a.map(|x| x.count_ones()).sum() }
+fn ones32(a: [u32]) -> int { a.map(|x| x.count_ones()).sum() }
+fn low(a: [u64]) -> int { a.map(|x| int(x & 127)).sum() }
+fn over(a: [u64]) -> int { a.map(|x| int(x & 128)).sum() }
+fn signed(a: [i8]) -> int { a.map(|x| int(x)).sum() }
+fn bytes(a: [u8]) -> int { a.map(|x| int(x)).sum() }
+fn both(a: [u64]) -> int { a.map(|x| x.count_ones() + int(x & 31)).sum() }
+fn main() {
+    mut bad = 0
+    for n in [0, 1, 2, 7, 15, 16, 17, 31, 33, 63, 64, 65, 99] {
+        for kind in 0..3 {
+            let a = (0..n).map(|i| if kind == 0 { u64.MAX } else if kind == 1 { u64(i) *% 6364136223846793005 } else { u64(0) }).collect()
+            let b = a.map(|x| u32.wrapping(x)).collect()
+            let c = a.map(|x| i8.wrapping(x >> 5)).collect()
+            let d = a.map(|x| u8.wrapping(x >> 7)).collect()
+            mut t = [0; 7]
+            for i in 0..n {
+                mut k = 0
+                for j in 0..64 { k += int(a[i] >> j & 1) }
+                mut l = 0
+                for j in 0..32 { l += int(b[i] >> j & 1) }
+                t[0] += k
+                t[1] += l
+                t[2] += int(a[i] & 127)
+                t[3] += int(a[i] & 128)
+                t[4] += int(c[i])
+                t[5] += int(d[i])
+                t[6] += k + int(a[i] & 31)
+            }
+            if ones(a) != t[0] || ones32(b) != t[1] || low(a) != t[2] || over(a) != t[3] { bad += 1 }
+            if signed(c) != t[4] || bytes(d) != t[5] || both(a) != t[6] { bad += 1 }
+        }
+    }
+    let many = [u64.MAX; 5000]
+    print(f"wrong {bad} {ones(many)} {low(many)} {over(many)} {both(many)}")
+}

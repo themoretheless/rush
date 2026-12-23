@@ -1,0 +1,12 @@
+//! spec: 1.1 types begin with a capital letter; a name that does not is repaired everywhere
+//! expect:
+//! | 5
+//! fixed: 7: struct Point { x: int }
+//! fixed: 8: fn right(p: Point) -> int { p.x + 1 }
+//! fixed: 10:     let p = Point(4)
+struct point { x: int }
+fn right(p: point) -> int { p.x + 1 }
+fn main() {
+    let p = point(4)
+    print(right(p))
+}

@@ -1,0 +1,30 @@
+fn f
+  param x
+    type: T?
+      type
+        name int
+  body: block
+    let
+      bind null
+      value: int 3
+    value: match
+      name x
+      arm
+        const
+          none
+        do: int 1
+      arm
+        any
+        do: name null
+---- messages
+note[N515]: a missing value is `None` (name_null.rush:3:15)
+---- repaired
+fn f(x: int?) {
+    let null = 3
+    match x { None => 1, _ => null }
+}
+---- formatted
+fn f(x: int?) {
+    let null = 3
+    match x { None => 1, _ => null }
+}

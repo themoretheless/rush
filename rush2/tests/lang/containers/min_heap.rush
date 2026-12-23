@@ -1,0 +1,14 @@
+//! spec: 9.3 MinHeap: the smallest first
+//! expect:
+//! | Some(1) 5
+//! | [1, 1, 3, 4, 5]
+//! | None None 0
+fn main() {
+    mut h = MinHeap<int>()
+    for x in [5, 1, 4, 1, 3] { h.push(x) }
+    print(f"{h.peek()} {h.len()}")
+    mut out: List<int> = []
+    while let Some(x) = h.pop() { out.push(x) }
+    print(out)
+    print(f"{h.pop()} {h.peek()} {h.len()}")
+}

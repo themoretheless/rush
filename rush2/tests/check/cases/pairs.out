@@ -1,0 +1,24 @@
+error[E0321]: two names over a list of pairs: the parts of each pair, or the number of the round and the pair?
+  --> ../cases/pairs.rush:16:9 in main
+16 |     for a, c in points { print(f"{a}{c}") }
+             ^^^^
+  try F1: the parts of each pair: for (a, c) in points { print(f"{a}{c}") }
+  try F2: the number of the round and the pair: for (a, c) in points.enumerate() { print(f"{a}{c}") }
+-- after 1 rounds
+//! -f
+fn main() {
+    let xs = [7, 8]
+    let d = {"a": 1}
+    for (i, x) in xs.enumerate() { print(i + x) }
+    for (k, v) in d { print(f"{k}{v}") }
+    for (i, x) in xs.map(|y| y + 1).enumerate() { print(i + x) }
+    mut out: List<u8> = []
+    let n = 0x1234_5678
+    let b: u8 = 9
+    out.push(u8.wrapping(n >> 8))
+    out.push(u8.saturating(300.7))
+    print(u16(b))
+    print(out)
+    let points = [(1, 2)]
+    for a, c in points { print(f"{a}{c}") }
+}

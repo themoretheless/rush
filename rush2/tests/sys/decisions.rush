@@ -1,0 +1,29 @@
+// The same questions as tests/mcp/rightstest.r, answered by std/rights.rush. One argument: a file with lines "KIND<TAB>A<TAB>B":
+// n = normal form of a right, N = the same for a person, c = does A cover B, i = is the address public
+fn main() ! Error {
+    mut data = List<u8>()
+    let file = sys.any_open(str.from_utf8(sys.arg_bytes(1))?, sys.READ, 0)
+    while sys.fd_read(file, mut data, 65536) > 0 { }
+    let places = rights.Places("/Users/ann".bytes(), "/Users/ann/shop".bytes(), "/Users/ann/.config/rush".bytes())
+    for line in str.from_utf8(data)?.lines() {
+        let kind = line.byte(0)
+        let (first, second) = line[2..].split_once("\t") ?? (line[2..], "")
+        let (a, b) = (first.bytes(), second.bytes())
+        mut (o, e) = (List<u8>(), List<u8>())
+        print(match kind {
+            'n' | 'N' => if rights.right_norm(places, a, 0, a.len(), kind == 'N', mut o, mut e) {
+                mut shown = List<u8>()
+                rights.put_right(places, o, 0, o.len(), mut shown)
+                f"ok {text(o)} | {text(shown)}"
+            } else { f"no {text(e)}" }
+            'c' => if rights.right_covers(a, b) { "yes" } else { "no" }
+            _ => {
+                mut known = rights.ip4_read(a, 0, a.len(), mut o)
+                if !known { o.clear(); known = rights.ip6_read(a, 0, a.len(), mut o) }
+                if !known { "bad" } else if rights.ip_public(o, 0, o.len()) { "public" } else { "private" }
+            }
+        })
+    }
+}
+
+fn text(b: [u8]) -> String { f"{str.from_utf8(b) ?? "?"}" }

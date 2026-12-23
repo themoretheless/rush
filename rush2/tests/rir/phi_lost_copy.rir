@@ -1,0 +1,18 @@
+; the old value of a phi is needed behind the loop although its new value exists already
+; out: 729
+; out: 2187
+; expect: 1458
+func @main() -> (i64) {
+b0:
+  jmp b1
+b1:
+  %1 = phi.i64 [b0 1] [b1 %2]
+  %2 = mul.i64 %1, 3
+  %3 = icmp.lt.i64 %2, 1000
+  br %3, b1, b2
+b2:
+  callx @rt_test_print(%1)
+  callx @rt_test_print(%2)
+  %4 = sub.i64 %2, %1
+  ret %4
+}

@@ -1,0 +1,20 @@
+; needs: strict
+; misuse: which were never written
+func @f(i64) -> (i64) { b0:
+  %0 = param.i64 0
+  %1 = slot.i64 8 align 8
+  br 1, b1, b2
+b1:
+  store.i64 %0, %1[0]
+  jmp b2
+b2:
+  %2 = load.i64 %1[0]
+  ret %2 }
+func @g() -> (i64) { b0:
+  %1 = slot.i64 8 align 8
+  %2 = load.i64 %1[0]
+  ret %2 }
+func @main() -> (i64) { b0:
+  %1 = call.i64 @f(1)
+  %2 = call.i64 @g()
+  ret %2 }

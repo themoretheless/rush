@@ -1,0 +1,105 @@
+//! Structures in columns
+
+/// A list of structures of numbers that keeps every number in a column of its own, for loops that read a few of them. `ps[i].x`,
+/// `for p in mut ps` and the methods work as with a List; `ps.x` is the whole column as a run: ```struct P { x: int, y: int }; mut ps = Soa<P>(); ps.push(P(1, 2)); ps[0].y += 3; ps.y == [5]```
+@lang("soa") pub struct Soa<T> { ptr: Ptr<u8> = Ptr.empty(), len: int = 0, cap: int = 0 }
+impl<T> Soa<T> {
+    pub fn new() -> Soa<T> { Soa() }
+    pub fn with_capacity(n: int) -> Soa<T> { mut s = Soa<T>(); s.reserve(n); s }
+    /// The elements of a run in columns: ```struct P { x: int }; Soa.from([P(1), P(2)]).x == [1, 2]```
+    pub fn from(xs: [T]) -> Soa<T> { mut s = Soa<T>(); s.extend(xs); s }
+    @inline pub fn len(self) -> int ensures result >= 0 { self.len }
+    /// Appends v
+    @inline @alias("append", "add", "push_back") pub fn push(mut self, v: T) {
+        if self.len >= self.cap { self.grow(1) }
+        mem.c_store<T>(self.ptr, self.cap, self.len, v)
+        self.len = self.len +% 1
+    }
+    /// Takes the last element out
+    @alias("pop_back") pub fn pop(mut self) -> T? { if self.len == 0 { return None }; self.len = self.len -% 1; let v = mem.c_load<T>(self.ptr, self.cap, self.len); mem.touch(mut self); Some(v) }
+    /// Appends copies of all elements of a run
+    @alias("append_all", "add_all") pub fn extend(mut self, xs: [T]) { self.reserve(xs.len()); for x in xs { self.push(x) } }
+    /// Puts v in front of element i
+    pub fn insert(mut self, i: int, v: T) requires 0 <= i && i <= self.len() {
+        self.push(v)
+        for k in (i + 1..self.len).rev() { self.put(k, self.at(k - 1)) }
+        self.put(i, v)
+        mem.touch(mut self)
+    }
+    /// Takes element i out, the others move up
+    @alias("remove_at", "erase") pub fn remove(mut self, i: int) -> T {
+        let v = self.at(self.inside(i))
+        for k in i + 1..self.len { self.put(k - 1, self.at(k)) }
+        self.len = self.len -% 1
+        mem.touch(mut self)
+        v
+    }
+    /// Takes element i out, the last one takes its place
+    pub fn swap_remove(mut self, i: int) -> T {
+        let v = self.at(self.inside(i))
+        self.len = self.len -% 1
+        self.put(i, self.at(self.len))
+        mem.touch(mut self)
+        v
+    }
+    /// Exchanges two elements
+    pub fn swap(mut self, i: int, j: int) { let (a, b) = (self.at(self.inside(i)), self.at(self.inside(j))); self.put(i, b); self.put(j, a); mem.touch(mut self) }
+    pub fn truncate(mut self, n: int) requires n >= 0 { if n < self.len { self.len = n; mem.touch(mut self) } }
+    pub fn clear(mut self) { self.len = 0; mem.touch(mut self) }
+    /// Keeps the elements for which `keep` holds
+    @alias("remove_if_not", "keep") pub fn retain(mut self, keep: fn(T) -> bool) {
+        mut to = 0
+        for i in 0..self.len { let v = self.at(i); if keep(v) { self.put(to, v); to = to +% 1 } }
+        self.len = to
+        mem.touch(mut self)
+    }
+    pub fn reserve(mut self, extra: int) { if mem.fit<T>(extra) > self.cap -% self.len { self.grow(extra) } }
+    /// Element i, None when there is none
+    pub fn get(self, i: int) -> T? { if 0 <= i && i < self.len { Some(self.at(i)) } else { None } }
+    pub fn last(self) -> T? { self.get(self.len -% 1) }
+    /// All elements as a list
+    pub fn to_list(self) -> List<T> { (0..self.len).map(|i| self.at(i)).collect() }
+    /// `mut ps` in the head of a loop
+    @inline pub fn iter_mut(mut self) -> SoaPlaces<T> { SoaPlaces(self.ptr, self.len, self.cap) }
+
+    @inline fn put(mut self, i: int, v: T) { mem.c_store<T>(self.ptr, self.cap, i, v) }
+    @inline fn inside(self, i: int) -> int { if u64.from_bits(i) >= u64.from_bits(self.len) { outside(i, self.len) }; i }
+    /// Columns of a multiple of 64 elements, so every column begins at a multiple of 64 bytes from the first one
+    @cold fn grow(mut self, more: int) {
+        let want = (self.len +% mem.fit<T>(more)).max(self.cap *% 2).max(64) +% 63 & -64
+        let home = mem.region_of(mut self)
+        let p: Ptr<u8> = mem.alloc(home.0, mem.fit<u8>(want * mem.c_size<T>()))
+        for i in 0..self.len { mem.c_store<T>(p, want, i, mem.c_load<T>(self.ptr, self.cap, i)) }
+        if home.1 && self.cap > 0 { mem.give(home.0, self.ptr, self.cap *% mem.c_size<T>()) }
+        (self.ptr, self.cap) = (p, want)
+        mem.touch(mut self)
+    }
+}
+@cold fn outside(i: int, len: int) { mem.stop(1, f"there is no element {i} in a Soa of {len}") }
+
+impl<T> Seq<T> for Soa<T> {
+    @inline fn len(self) -> int { self.len }
+    @inline fn at(self, i: int) -> T { mem.c_load<T>(self.ptr, self.cap, i) }
+}
+impl<T> Index<int, T> for Soa<T> { @inline fn index(self, key: int) -> T { mem.c_load<T>(self.ptr, self.cap, self.inside(key)) } }
+impl<T> IndexMut<int, T> for Soa<T> { @inline fn index_mut(mut self, key: int) -> mut T { let i = self.inside(key); return mut mem.c_at<T>(self.ptr, self.cap, i) } }
+impl<T> Copy for Soa<T> {
+    fn copy(self) -> Soa<T> {
+        mut s = Soa<T>()
+        if self.cap == 0 { return s }
+        let bytes = self.cap *% mem.c_size<T>()
+        s.ptr = mem.alloc(mem.region_of(mut s).0, bytes)
+        mem.copy(s.ptr, self.ptr, bytes)
+        (s.len, s.cap) = (self.len, self.cap)
+        s
+    }
+}
+impl<T: Eq> Eq for Soa<T> { fn eq(self, o: Soa<T>) -> bool { self.len == o.len && (0..self.len).all(|i| self.at(i) == o.at(i)) } }
+impl<T: Show> Show for Soa<T> { fn show(self, mut w: String) { write_all(self.iter(), mut w, "[", "]") } }
+impl<T> Gather<T> for Soa<T> { fn gather<I: Iter<T>>(it: I) -> Soa<T> { mut s = Soa<T>(); for x in it { s.push(x) } s } }
+
+struct SoaPlaces<T> { ptr: Ptr<u8>, len: int, cap: int }
+impl<T> Seq<mut T> for SoaPlaces<T> {
+    @inline fn len(self) -> int { self.len }
+    @inline fn at(self, i: int) -> mut T { return mut mem.c_at<T>(self.ptr, self.cap, i) }
+}

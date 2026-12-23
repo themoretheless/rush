@@ -1,0 +1,51 @@
+// What loops mean (spec 1.5)
+fn say(n: int) -> int { print(n); n }
+fn up(a: int, b: int) -> int {
+    mut n = 0
+    for i in a..=b {
+        if n == 5 { break }
+        n += 1
+        print(i)
+    }
+    n
+}
+fn main() {
+    // The last number may be the largest there is
+    print(up(int.MAX - 2, int.MAX))
+    print(up(int.MAX, int.MAX))
+    print(up(3, 2))
+    print(up(int.MIN, int.MIN))
+    print(up(1, int.MAX))
+    for i in int.MAX - 1..=int.MAX { print(i -% 1) }
+    // Bounds once, from left to right
+    for i in say(100)..say(102) { print(i) }
+    for i in say(200)..=say(201) { print(i) }
+    // The length once, the elements as they were at the start
+    mut xs = [1, 2, 3]
+    for x in xs { xs.push(x + 10); xs[2] = 7; print(x) }
+    print(xs)
+    mut ys = [1, 2, 3]
+    for y in ys { ys.clear(); print(y) }
+    print(ys)
+    // Places
+    mut zs = [1, 2, 3]
+    for z in mut zs { if z == 2 { z = 20; continue } ; z += 100 }
+    print(zs)
+    // Pairs of ranges: `break` leaves both, `continue` goes to the next pair
+    for (y, x) in (0..3, 0..3) {
+        if x == 1 { continue }
+        if y == 2 { break }
+        print(10 * y + x)
+    }
+    for (y, x) in (int.MAX - 1..=int.MAX, 1..=2) { print((int.MAX - y) * 10 + x) }
+    // A counter cannot be changed from inside
+    mut n = 0
+    for i in 0..n + 3 { n += 1; print(i) }
+    // while with continue
+    mut k = 0
+    while k < 5 { k += 1; if k % 2 == 0 { continue } ; print(k) }
+    // The value of loop
+    let r = loop { k += 1; if k > 8 { break k * 2 } }
+    print(r)
+    outer: for i in 0..3 { for j in 0..3 { if j == 2 { continue outer } ; if i == 2 { break outer } ; print(100 * i + j) } }
+}

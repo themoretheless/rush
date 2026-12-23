@@ -1,0 +1,20 @@
+// Inputs for tests: what fails is made as small as it can be
+struct P { name: str, at: (int, f64), tags: List<u8> }
+enum Tree { Leaf(int), Node(left: Tree, right: Tree), Empty }
+fn depth(t: Tree) -> int { match t { Leaf(_) => 1, Node(a, b) => 1 + depth(a).max(depth(b)), Empty => 0 } }
+fn say<T: Show>(what: str, f: fn(T) -> bool ! Error) { let r = attempt { inputs.test_inputs<T>(f) }; print(what, end: ": "); if let Err(e) = r { print(e) } else { print("content") } }
+fn main() {
+    say<int>("below 1000", |x| { assert x < 1000; true })
+    say<[int]>("sorted", |xs| { assert xs.sorted().sorted() == xs.sorted(); true })
+    say<[int]>("no 7 or more", |xs| { assert xs.all(|x| x < 7); true })
+    say<(int, int)>("sum", |(a, b)| { assert a + b == b + a; true })
+    say<str>("short", |s| { assert s.len() < 4; true })
+    say<f64>("itself", |x| { assert x == x; true })
+    say<P>("tags", |p| { assert p.tags.len() < 2; true })
+    say<Tree>("flat", |t| { assert depth(t) < 3; true })
+    say<Map<u8, bool>>("map", |m| { assert m.len() < 2; true })
+    say<char>("ascii", |c| { assert u32(c) < 128; true })
+    say<int?>("option", |c| { assert c != Some(5); true })
+    say<[u8; 4]>("bytes", |b| { assert b.sum() < 100; true })
+    say<u8>("always", |x| { assert false; true })
+}

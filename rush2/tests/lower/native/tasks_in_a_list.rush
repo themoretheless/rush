@@ -1,0 +1,17 @@
+fn sum(xs: [int], lo: int, hi: int) -> int { xs[lo..hi].sum() }
+fn main() ! Error {
+    mut xs = List<int>()
+    for i in 0..1000 { xs.push(i) }
+    let size = xs.len() / 4
+    mut tasks = List<Task<int>>()
+    for c in 0..4 {
+        let lo = c * size
+        let t = spawn sum(xs, lo, lo + size)
+        tasks.push(t)
+    }
+    mut total = 0
+    for t in tasks { total += t.join() }
+    let direct = xs.sum()
+    print(f"{total} {direct}")
+    assert total == direct, "differs"
+}

@@ -1,0 +1,172 @@
+; Operations with one operand, i32 and i64
+; kernel @int_one$gpu 1000 1 1
+; buf a i32 1000 edge 5
+; env 0 ptr a 0
+; env 8 i64 1000
+; buf b i64 1000 edge 6
+; env 16 ptr b 0
+; env 24 i64 1000
+; buf o i32 12000 zero
+; env 32 ptr o 0
+; env 40 i64 12000
+; buf p i64 12000 zero
+; env 48 ptr p 0
+; env 56 i64 12000
+func @int_one$gpu(i64, i64, i64, i64) -> () {
+b0:
+  %0 = param.i64 0
+  %1 = param.i64 1
+  %2 = param.i64 2
+  %3 = param.i64 3
+  %4 = load.i64 %3[0]
+  %5 = load.i32.i32 %4[%0*4]
+  %6 = load.i64 %3[16]
+  %7 = load.i64 %6[%0*8]
+  %8 = const.i64 12
+  %9 = mul.i64 %0, %8
+  %10 = const.i64 0
+  %11 = add.i64 %9, %10
+  %12 = neg.i32 %5
+  %13 = load.i64 %3[32]
+  store.i32 %12, %13[%11*4]
+  %14 = const.i64 12
+  %15 = mul.i64 %0, %14
+  %16 = const.i64 0
+  %17 = add.i64 %15, %16
+  %18 = neg.i64 %7
+  %19 = load.i64 %3[48]
+  store.i64 %18, %19[%17*8]
+  %20 = const.i64 12
+  %21 = mul.i64 %0, %20
+  %22 = const.i64 1
+  %23 = add.i64 %21, %22
+  %24 = not.i32 %5
+  store.i32 %24, %13[%23*4]
+  %25 = const.i64 12
+  %26 = mul.i64 %0, %25
+  %27 = const.i64 1
+  %28 = add.i64 %26, %27
+  %29 = not.i64 %7
+  store.i64 %29, %19[%28*8]
+  %30 = const.i64 12
+  %31 = mul.i64 %0, %30
+  %32 = const.i64 2
+  %33 = add.i64 %31, %32
+  %34 = clz.i32 %5
+  store.i32 %34, %13[%33*4]
+  %35 = const.i64 12
+  %36 = mul.i64 %0, %35
+  %37 = const.i64 2
+  %38 = add.i64 %36, %37
+  %39 = clz.i64 %7
+  store.i64 %39, %19[%38*8]
+  %40 = const.i64 12
+  %41 = mul.i64 %0, %40
+  %42 = const.i64 3
+  %43 = add.i64 %41, %42
+  %44 = ctz.i32 %5
+  store.i32 %44, %13[%43*4]
+  %45 = const.i64 12
+  %46 = mul.i64 %0, %45
+  %47 = const.i64 3
+  %48 = add.i64 %46, %47
+  %49 = ctz.i64 %7
+  store.i64 %49, %19[%48*8]
+  %50 = const.i64 12
+  %51 = mul.i64 %0, %50
+  %52 = const.i64 4
+  %53 = add.i64 %51, %52
+  %54 = popcnt.i32 %5
+  store.i32 %54, %13[%53*4]
+  %55 = const.i64 12
+  %56 = mul.i64 %0, %55
+  %57 = const.i64 4
+  %58 = add.i64 %56, %57
+  %59 = popcnt.i64 %7
+  store.i64 %59, %19[%58*8]
+  %60 = const.i64 12
+  %61 = mul.i64 %0, %60
+  %62 = const.i64 5
+  %63 = add.i64 %61, %62
+  %64 = bswap.i32 %5
+  store.i32 %64, %13[%63*4]
+  %65 = const.i64 12
+  %66 = mul.i64 %0, %65
+  %67 = const.i64 5
+  %68 = add.i64 %66, %67
+  %69 = bswap.i64 %7
+  store.i64 %69, %19[%68*8]
+  %70 = const.i64 12
+  %71 = mul.i64 %0, %70
+  %72 = const.i64 6
+  %73 = add.i64 %71, %72
+  %74 = rbit.i32 %5
+  store.i32 %74, %13[%73*4]
+  %75 = const.i64 12
+  %76 = mul.i64 %0, %75
+  %77 = const.i64 6
+  %78 = add.i64 %76, %77
+  %79 = rbit.i64 %7
+  store.i64 %79, %19[%78*8]
+  %80 = const.i64 12
+  %81 = mul.i64 %0, %80
+  %82 = const.i64 7
+  %83 = add.i64 %81, %82
+  %84 = abs.i32 %5
+  store.i32 %84, %13[%83*4]
+  %85 = const.i64 12
+  %86 = mul.i64 %0, %85
+  %87 = const.i64 7
+  %88 = add.i64 %86, %87
+  %89 = abs.i64 %7
+  store.i64 %89, %19[%88*8]
+  %90 = const.i64 12
+  %91 = mul.i64 %0, %90
+  %92 = const.i64 8
+  %93 = add.i64 %91, %92
+  %94 = sext8.i32 %5
+  store.i32 %94, %13[%93*4]
+  %95 = const.i64 12
+  %96 = mul.i64 %0, %95
+  %97 = const.i64 8
+  %98 = add.i64 %96, %97
+  %99 = sext8.i64 %7
+  store.i64 %99, %19[%98*8]
+  %100 = const.i64 12
+  %101 = mul.i64 %0, %100
+  %102 = const.i64 9
+  %103 = add.i64 %101, %102
+  %104 = sext16.i32 %5
+  store.i32 %104, %13[%103*4]
+  %105 = const.i64 12
+  %106 = mul.i64 %0, %105
+  %107 = const.i64 9
+  %108 = add.i64 %106, %107
+  %109 = sext16.i64 %7
+  store.i64 %109, %19[%108*8]
+  %110 = const.i64 12
+  %111 = mul.i64 %0, %110
+  %112 = const.i64 10
+  %113 = add.i64 %111, %112
+  %114 = zext8.i32 %5
+  store.i32 %114, %13[%113*4]
+  %115 = const.i64 12
+  %116 = mul.i64 %0, %115
+  %117 = const.i64 10
+  %118 = add.i64 %116, %117
+  %119 = zext8.i64 %7
+  store.i64 %119, %19[%118*8]
+  %120 = const.i64 12
+  %121 = mul.i64 %0, %120
+  %122 = const.i64 11
+  %123 = add.i64 %121, %122
+  %124 = zext16.i32 %5
+  store.i32 %124, %13[%123*4]
+  %125 = const.i64 12
+  %126 = mul.i64 %0, %125
+  %127 = const.i64 11
+  %128 = add.i64 %126, %127
+  %129 = zext16.i64 %7
+  store.i64 %129, %19[%128*8]
+  ret
+}

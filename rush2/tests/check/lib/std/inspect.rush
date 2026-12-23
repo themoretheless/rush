@@ -1,0 +1,8 @@
+//! Module inspect of the library, written by tests/check/mklib.py from spec/api
+pub struct Measures { pub size: Vec3, pub center: Vec3, pub volume: f64, pub area: f64, pub components: int, pub watertight: bool, pub triangles: int, pub open_edges: int }
+pub enum Rule { Closed(str), OnePart(str), Touches(str, str, within: f32), Apart(str, str, by: f32), Inside(str, str), Size(str, least: Vec3, most: Vec3), Thickness(str, least: f32) }
+@alias("stats", "analyze", "report") pub fn measure(m: Mesh) -> Measures { panic("") }
+@alias("contact_sheet", "overview", "views") pub fn sheet(s: Scene, views: int = 6) -> Image<Rgba8> { panic("") }
+@alias("lint", "validate") pub fn check(s: Scene, rules: [Rule] = []) -> List<Finding> { panic("") }
+@alias("compare") pub fn diff(a: Scene, b: Scene) -> Difference { panic("") }
+pub struct Difference { pub moved: List<str>, pub resized: List<str>, pub added: List<str>, pub removed: List<str>, pub picture: Image<Rgba8> }

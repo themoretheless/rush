@@ -1,0 +1,20 @@
+// Copies in loops and what is made for a call lie in the region of the round: all of this fits into 64 MB
+struct Row { name: String, n: int }
+fn total(xs: List<int>) -> int { mut s = 0; for x in xs { s += x } s }
+fn twice(xs: List<int>) -> List<int> { mut out = List<int>(); for x in xs { out.push(x * 2) } out }
+fn label(r: Row) -> str { f"{r.name}:{r.n}" }
+fn main() {
+    let a: List<int> = (0..10000).collect()
+    mut h = 0
+    for r in 0..20000 { h += total(a) }
+    print(h)
+    for r in 0..20000 { let b = twice(a); h += b[r % 10000] }
+    print(h)
+    mut rows = List<Row>()
+    for i in 0..100 { rows.push(Row(f"r{i}", i)) }
+    for r in 0..20000 { let x = rows[r % 100]; h += label(x).len(); let copy = rows; h += copy.len() }
+    print(h)
+    mut m = Map<int, List<int>>()
+    for r in 0..100000 { m.entry(r % 50, []).push(r); if r % 5000 == 0 { m = Map() } }
+    print(m.len())
+}

@@ -1,0 +1,8 @@
+//! spec: 2.4 each closure of a loop owns the value of its round
+//! expect:
+//! | [0, 10, 20]
+fn main() {
+    mut fs = List<dyn fn() -> int>()
+    for i in 0..3 { fs.push(|| i * 10) }
+    print(fs.map(|f| f()).collect())
+}

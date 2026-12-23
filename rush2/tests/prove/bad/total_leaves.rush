@@ -1,0 +1,28 @@
+//! The total is given away in the middle
+fn f(xs: [int]) -> int {
+    mut s = 0
+    for x in xs { s += x ; if x == 0 { return s } }    //~ kept overflow
+    0
+}
+//! Behind the loop it is 0, at the return it does not fit
+fn g(xs: [int], d: int) -> int {
+    mut s = 0
+    for x in xs { if x == 7 { s += d ; s += d ; return s } }    //~ kept overflow
+    s
+}
+fn w(xs: [int], d: int) -> int {
+    mut s = 0
+    mut i = 0
+    while i < xs.len() { if xs[i] == 7 { s += d ; s += d ; return s } ; i += 1 }    //~ kept overflow
+    s
+}
+//! Nobody reads it at the `return`, but the caller gets it
+fn out(mut s: int, xs: [int], d: int) {
+    s = 0
+    for x in xs { if x == 7 { s += d ; s += d ; return } }    //~ kept overflow
+}
+struct Sum { small: u8 }
+fn field(mut s: Sum, n: int) {
+    s.small = 0
+    for i in 0..n { s.small += 80 ; if i == 3 { return } }    //~ kept overflow
+}

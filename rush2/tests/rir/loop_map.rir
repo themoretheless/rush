@@ -1,0 +1,486 @@
+; maps over arrays with a rest that does not fill a vector, 0 to 19 elements: u8, i16, i32, f32, f64, and between types
+; out: 9190134739436721879
+; out: -8187987321796677223
+; out: -3047068365608869619
+; out: 514459060846361383
+; out: 3476232239452106080
+; out: -547035777583763721
+; out: 1939733633832225831
+; out: -5576592254347803585
+; out: 2486494008074348420
+; out: 6104330943379098585
+; expect: 0
+data @a align 16 x"479ff72c86cea0434229f17d2bdb7d8d1ffc7f186692bf3224d7a0c20092430ee2490918da8936c342a4219c564686fea59211200e0e3e1942b6df840876db40b967a9b706535330895749e4dedb3caaa2e474ecde57e21852f2fb003540d61a6a001078f6b5c9ed6e678d669bb67bbbb47f1ffdcdb249497afac3133056cb329066a5f4f02e65c005355ec70ba20d9fc4f3cce61f4bd5b9"
+func @map_u8(i64, i64, i64) -> () noinline {
+b0:
+  %0 = param.i64 0
+  %1 = param.i64 1
+  %2 = param.i64 2
+  jmp b1
+b1: independent
+  %3 = phi.i64 [b0 0] [b2 %9]
+  %4 = icmp.ge.i64 %3, %2
+  br %4, b3, b2
+b2:
+  %5 = load.u8 %0[%3*1+0] ro
+  %6 = mul.i64 %5, 3
+  %7 = add.i64 %6, 7
+  %8 = xor.i64 %7, 85
+  store.u8 %8, %1[%3*1+0] tag 1
+  %9 = add.i64 %3, 1
+  jmp b1
+b3:
+  ret
+}
+func @map_i16(i64, i64, i64) -> () noinline {
+b0:
+  %0 = param.i64 0
+  %1 = param.i64 1
+  %2 = param.i64 2
+  jmp b1
+b1: independent
+  %3 = phi.i64 [b0 0] [b2 %8]
+  %4 = icmp.ge.i64 %3, %2
+  br %4, b3, b2
+b2:
+  %5 = load.i16 %0[%3*2+0] ro
+  %6 = mul.i64 %5, -2
+  %7 = smax.i64 %6, 100
+  store.i16 %7, %1[%3*2+0] tag 1
+  %8 = add.i64 %3, 1
+  jmp b1
+b3:
+  ret
+}
+func @map_i32(i64, i64, i64) -> () noinline {
+b0:
+  %0 = param.i64 0
+  %1 = param.i64 1
+  %2 = param.i64 2
+  jmp b1
+b1: independent
+  %3 = phi.i64 [b0 0] [b2 %8]
+  %4 = icmp.ge.i64 %3, %2
+  br %4, b3, b2
+b2:
+  %5 = load.i32 %0[%3*4+0] ro
+  %6 = mul.i64 %5, %5
+  %7 = sub.i64 %6, 1
+  store.i32 %7, %1[%3*4+0] tag 1
+  %8 = add.i64 %3, 1
+  jmp b1
+b3:
+  ret
+}
+func @map_i64(i64, i64, i64) -> () noinline {
+b0:
+  %0 = param.i64 0
+  %1 = param.i64 1
+  %2 = param.i64 2
+  jmp b1
+b1: independent
+  %3 = phi.i64 [b0 0] [b2 %8]
+  %4 = icmp.ge.i64 %3, %2
+  br %4, b3, b2
+b2:
+  %5 = load.i64 %0[%3*8+0] ro
+  %6 = abs.i64 %5
+  %7 = sar.i64 %6, 1
+  store.i64 %7, %1[%3*8+0] tag 1
+  %8 = add.i64 %3, 1
+  jmp b1
+b3:
+  ret
+}
+func @map_widen(i64, i64, i64) -> () noinline {
+b0:
+  %0 = param.i64 0
+  %1 = param.i64 1
+  %2 = param.i64 2
+  jmp b1
+b1: independent
+  %3 = phi.i64 [b0 0] [b2 %8]
+  %4 = icmp.ge.i64 %3, %2
+  br %4, b3, b2
+b2:
+  %5 = load.u8 %0[%3*1+0] ro
+  %6 = mul.i64 %5, 1000
+  %7 = sub.i64 %6, 5
+  store.i32 %7, %1[%3*4+0] tag 1
+  %8 = add.i64 %3, 1
+  jmp b1
+b3:
+  ret
+}
+func @map_cut(i64, i64, i64) -> () noinline {
+b0:
+  %0 = param.i64 0
+  %1 = param.i64 1
+  %2 = param.i64 2
+  jmp b1
+b1: independent
+  %3 = phi.i64 [b0 0] [b2 %7]
+  %4 = icmp.ge.i64 %3, %2
+  br %4, b3, b2
+b2:
+  %5 = load.i32 %0[%3*4+0] ro
+  %6 = sar.i64 %5, 7
+  store.u8 %6, %1[%3*1+0] tag 1
+  %7 = add.i64 %3, 1
+  jmp b1
+b3:
+  ret
+}
+func @map_to_f32(i64, i64, i64) -> () noinline {
+b0:
+  %0 = param.i64 0
+  %1 = param.i64 1
+  %2 = param.i64 2
+  jmp b1
+b1: independent
+  %3 = phi.i64 [b0 0] [b2 %9]
+  %4 = icmp.ge.i64 %3, %2
+  br %4, b3, b2
+b2:
+  %5 = load.i32 %0[%3*4+0] ro
+  %6 = sitof.f32.i64 %5
+  %7 = const.f32 0x3f000000
+  %8 = fmul.f32 %6, %7
+  store.f32 %8, %1[%3*4+0] tag 1
+  %9 = add.i64 %3, 1
+  jmp b1
+b3:
+  ret
+}
+func @map_from_f32(i64, i64, i64) -> () noinline {
+b0:
+  %0 = param.i64 0
+  %1 = param.i64 1
+  %2 = param.i64 2
+  jmp b1
+b1: independent
+  %3 = phi.i64 [b0 0] [b2 %10]
+  %4 = icmp.ge.i64 %3, %2
+  br %4, b3, b2
+b2:
+  %5 = load.i32 %0[%3*4+0] ro
+  %6 = sitof.f64.i64 %5
+  %7 = const.f64 0x4008000000000000
+  %8 = fdiv.f64 %6, %7
+  %9 = ftosi.i64.f64 %8
+  store.i32 %9, %1[%3*4+0] tag 1
+  %10 = add.i64 %3, 1
+  jmp b1
+b3:
+  ret
+}
+func @map_choose(i64, i64, i64) -> () noinline {
+b0:
+  %0 = param.i64 0
+  %1 = param.i64 1
+  %2 = param.i64 2
+  jmp b1
+b1: independent
+  %3 = phi.i64 [b0 0] [b2 %9]
+  %4 = icmp.ge.i64 %3, %2
+  br %4, b3, b2
+b2:
+  %5 = load.i32 %0[%3*4+0] ro
+  %6 = icmp.gt.i64 %5, 0
+  %7 = xor.i64 %5, 1
+  %8 = select.i64 %6, %5, %7
+  store.i32 %8, %1[%3*4+0] tag 1
+  %9 = add.i64 %3, 1
+  jmp b1
+b3:
+  ret
+}
+func @map_f32(i64, i64, i64) -> () noinline {
+b0:
+  %0 = param.i64 0
+  %1 = param.i64 1
+  %2 = param.i64 2
+  jmp b1
+b1: independent
+  %3 = phi.i64 [b0 0] [b2 %11]
+  %4 = icmp.ge.i64 %3, %2
+  br %4, b3, b2
+b2:
+  %5 = load.i16 %0[%3*2+0] ro
+  %6 = sitof.f32.i64 %5
+  %7 = fabs.f32 %6
+  %8 = fsqrt.f32 %7
+  %9 = const.f32 0x3f800000
+  %10 = fadd.f32 %8, %9
+  store.f32 %10, %1[%3*4+0] tag 1
+  %11 = add.i64 %3, 1
+  jmp b1
+b3:
+  ret
+}
+func @main() -> (i64) {
+b0:
+  %0 = addr.i64 @a
+  %1 = slot.i64 160 align 16
+  jmp b1
+b1:
+  %2 = phi.i64 [b0 0] [b5 %5]
+  %3 = phi.i64 [b0 0] [b5 %12]
+  %4 = icmp.ge.i64 %3, 20
+  br %4, b6, b2
+b2:
+  mfill %1, 7, 160
+  call @map_u8(%0, %1, %3)
+  jmp b3
+b3:
+  %5 = phi.i64 [b2 %2] [b4 %10]
+  %6 = phi.i64 [b2 0] [b4 %11]
+  %7 = icmp.ge.i64 %6, 20
+  br %7, b5, b4
+b4:
+  %8 = mul.i64 %5, 31
+  %9 = load.i64 %1[%6*8+0]
+  %10 = add.i64 %8, %9
+  %11 = add.i64 %6, 1
+  jmp b3
+b5:
+  %12 = add.i64 %3, 1
+  jmp b1
+b6:
+  callx @rt_test_print(%2)
+  jmp b7
+b7:
+  %13 = phi.i64 [b6 0] [b11 %16]
+  %14 = phi.i64 [b6 0] [b11 %23]
+  %15 = icmp.ge.i64 %14, 20
+  br %15, b12, b8
+b8:
+  mfill %1, 7, 160
+  call @map_i16(%0, %1, %14)
+  jmp b9
+b9:
+  %16 = phi.i64 [b8 %13] [b10 %21]
+  %17 = phi.i64 [b8 0] [b10 %22]
+  %18 = icmp.ge.i64 %17, 20
+  br %18, b11, b10
+b10:
+  %19 = mul.i64 %16, 31
+  %20 = load.i64 %1[%17*8+0]
+  %21 = add.i64 %19, %20
+  %22 = add.i64 %17, 1
+  jmp b9
+b11:
+  %23 = add.i64 %14, 1
+  jmp b7
+b12:
+  callx @rt_test_print(%13)
+  jmp b13
+b13:
+  %24 = phi.i64 [b12 0] [b17 %27]
+  %25 = phi.i64 [b12 0] [b17 %34]
+  %26 = icmp.ge.i64 %25, 20
+  br %26, b18, b14
+b14:
+  mfill %1, 7, 160
+  call @map_i32(%0, %1, %25)
+  jmp b15
+b15:
+  %27 = phi.i64 [b14 %24] [b16 %32]
+  %28 = phi.i64 [b14 0] [b16 %33]
+  %29 = icmp.ge.i64 %28, 20
+  br %29, b17, b16
+b16:
+  %30 = mul.i64 %27, 31
+  %31 = load.i64 %1[%28*8+0]
+  %32 = add.i64 %30, %31
+  %33 = add.i64 %28, 1
+  jmp b15
+b17:
+  %34 = add.i64 %25, 1
+  jmp b13
+b18:
+  callx @rt_test_print(%24)
+  jmp b19
+b19:
+  %35 = phi.i64 [b18 0] [b23 %38]
+  %36 = phi.i64 [b18 0] [b23 %45]
+  %37 = icmp.ge.i64 %36, 20
+  br %37, b24, b20
+b20:
+  mfill %1, 7, 160
+  call @map_i64(%0, %1, %36)
+  jmp b21
+b21:
+  %38 = phi.i64 [b20 %35] [b22 %43]
+  %39 = phi.i64 [b20 0] [b22 %44]
+  %40 = icmp.ge.i64 %39, 20
+  br %40, b23, b22
+b22:
+  %41 = mul.i64 %38, 31
+  %42 = load.i64 %1[%39*8+0]
+  %43 = add.i64 %41, %42
+  %44 = add.i64 %39, 1
+  jmp b21
+b23:
+  %45 = add.i64 %36, 1
+  jmp b19
+b24:
+  callx @rt_test_print(%35)
+  jmp b25
+b25:
+  %46 = phi.i64 [b24 0] [b29 %49]
+  %47 = phi.i64 [b24 0] [b29 %56]
+  %48 = icmp.ge.i64 %47, 20
+  br %48, b30, b26
+b26:
+  mfill %1, 7, 160
+  call @map_widen(%0, %1, %47)
+  jmp b27
+b27:
+  %49 = phi.i64 [b26 %46] [b28 %54]
+  %50 = phi.i64 [b26 0] [b28 %55]
+  %51 = icmp.ge.i64 %50, 20
+  br %51, b29, b28
+b28:
+  %52 = mul.i64 %49, 31
+  %53 = load.i64 %1[%50*8+0]
+  %54 = add.i64 %52, %53
+  %55 = add.i64 %50, 1
+  jmp b27
+b29:
+  %56 = add.i64 %47, 1
+  jmp b25
+b30:
+  callx @rt_test_print(%46)
+  jmp b31
+b31:
+  %57 = phi.i64 [b30 0] [b35 %60]
+  %58 = phi.i64 [b30 0] [b35 %67]
+  %59 = icmp.ge.i64 %58, 20
+  br %59, b36, b32
+b32:
+  mfill %1, 7, 160
+  call @map_cut(%0, %1, %58)
+  jmp b33
+b33:
+  %60 = phi.i64 [b32 %57] [b34 %65]
+  %61 = phi.i64 [b32 0] [b34 %66]
+  %62 = icmp.ge.i64 %61, 20
+  br %62, b35, b34
+b34:
+  %63 = mul.i64 %60, 31
+  %64 = load.i64 %1[%61*8+0]
+  %65 = add.i64 %63, %64
+  %66 = add.i64 %61, 1
+  jmp b33
+b35:
+  %67 = add.i64 %58, 1
+  jmp b31
+b36:
+  callx @rt_test_print(%57)
+  jmp b37
+b37:
+  %68 = phi.i64 [b36 0] [b41 %71]
+  %69 = phi.i64 [b36 0] [b41 %78]
+  %70 = icmp.ge.i64 %69, 20
+  br %70, b42, b38
+b38:
+  mfill %1, 7, 160
+  call @map_to_f32(%0, %1, %69)
+  jmp b39
+b39:
+  %71 = phi.i64 [b38 %68] [b40 %76]
+  %72 = phi.i64 [b38 0] [b40 %77]
+  %73 = icmp.ge.i64 %72, 20
+  br %73, b41, b40
+b40:
+  %74 = mul.i64 %71, 31
+  %75 = load.i64 %1[%72*8+0]
+  %76 = add.i64 %74, %75
+  %77 = add.i64 %72, 1
+  jmp b39
+b41:
+  %78 = add.i64 %69, 1
+  jmp b37
+b42:
+  callx @rt_test_print(%68)
+  jmp b43
+b43:
+  %79 = phi.i64 [b42 0] [b47 %82]
+  %80 = phi.i64 [b42 0] [b47 %89]
+  %81 = icmp.ge.i64 %80, 20
+  br %81, b48, b44
+b44:
+  mfill %1, 7, 160
+  call @map_from_f32(%0, %1, %80)
+  jmp b45
+b45:
+  %82 = phi.i64 [b44 %79] [b46 %87]
+  %83 = phi.i64 [b44 0] [b46 %88]
+  %84 = icmp.ge.i64 %83, 20
+  br %84, b47, b46
+b46:
+  %85 = mul.i64 %82, 31
+  %86 = load.i64 %1[%83*8+0]
+  %87 = add.i64 %85, %86
+  %88 = add.i64 %83, 1
+  jmp b45
+b47:
+  %89 = add.i64 %80, 1
+  jmp b43
+b48:
+  callx @rt_test_print(%79)
+  jmp b49
+b49:
+  %90 = phi.i64 [b48 0] [b53 %93]
+  %91 = phi.i64 [b48 0] [b53 %100]
+  %92 = icmp.ge.i64 %91, 20
+  br %92, b54, b50
+b50:
+  mfill %1, 7, 160
+  call @map_choose(%0, %1, %91)
+  jmp b51
+b51:
+  %93 = phi.i64 [b50 %90] [b52 %98]
+  %94 = phi.i64 [b50 0] [b52 %99]
+  %95 = icmp.ge.i64 %94, 20
+  br %95, b53, b52
+b52:
+  %96 = mul.i64 %93, 31
+  %97 = load.i64 %1[%94*8+0]
+  %98 = add.i64 %96, %97
+  %99 = add.i64 %94, 1
+  jmp b51
+b53:
+  %100 = add.i64 %91, 1
+  jmp b49
+b54:
+  callx @rt_test_print(%90)
+  jmp b55
+b55:
+  %101 = phi.i64 [b54 0] [b59 %104]
+  %102 = phi.i64 [b54 0] [b59 %111]
+  %103 = icmp.ge.i64 %102, 20
+  br %103, b60, b56
+b56:
+  mfill %1, 7, 160
+  call @map_f32(%0, %1, %102)
+  jmp b57
+b57:
+  %104 = phi.i64 [b56 %101] [b58 %109]
+  %105 = phi.i64 [b56 0] [b58 %110]
+  %106 = icmp.ge.i64 %105, 20
+  br %106, b59, b58
+b58:
+  %107 = mul.i64 %104, 31
+  %108 = load.i64 %1[%105*8+0]
+  %109 = add.i64 %107, %108
+  %110 = add.i64 %105, 1
+  jmp b57
+b59:
+  %111 = add.i64 %102, 1
+  jmp b55
+b60:
+  callx @rt_test_print(%101)
+  ret 0
+}

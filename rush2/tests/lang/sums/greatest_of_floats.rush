@@ -1,0 +1,26 @@
+//! spec: 6.1 with > NaN never wins, and the first of equal ones stays, also of 0.0 and -0.0
+//! expect:
+//! | 2.5 20
+//! | true
+//! | -0.0
+//! | 0.0
+fn main() {
+    let none = 0.0 / [0.0][0]
+    mut xs = [none; 40]
+    xs[7] = -3.0
+    xs[20] = 2.5
+    xs[33] = 2.5
+    mut v = -1.0
+    mut at = -1
+    for i in 0..40 { if xs[i] > v { v = xs[i]; at = i } }
+    print(f"{v} {at}")
+    mut w = none
+    for x in xs { if x > w { w = x } }          // nothing is greater than NaN
+    print(w.is_nan())
+    mut z = -1.0
+    for x in [-1.0, -0.0, 0.0, -0.0] { if x > z { z = x } }
+    print(z)
+    z = 1.0
+    for x in [0.5, 0.0, -0.0, 0.0] { if x < z { z = x } }
+    print(z)
+}

@@ -1,0 +1,12 @@
+//! spec: 6.1 the sum of floats cannot stand in an invariant (error with the repair strict for)
+//! error: E0 at 7:19: strict for
+fn main() {
+    let xs = [1.0; 64]
+    mut a = 0.0
+    for x in xs
+        invariant a >= 0.0
+    {
+        a += x
+    }
+    print(a)
+}

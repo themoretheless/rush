@@ -1,0 +1,25 @@
+//! spec: 2.2 a mut variable that begins with a text is a String; the text does not change
+//! expect:
+//! | Ann|Ann and Bob.
+//! | Ann and Bob.|Ann and Bob.?
+//! | Ann!
+//! | Ann nna
+fn greet(name: str) -> str {
+    mut s = name
+    s += "!"
+    s
+}
+fn main() {
+    let name = "Ann"
+    mut s = name
+    s += " and Bob"
+    s += '.'
+    print(f"{name}|{s}")
+    mut t = s
+    t += "?"
+    print(f"{s}|{t}")
+    print(greet(name))
+    mut u = name[1..]
+    u += "a"
+    print(f"{name} {u}")
+}

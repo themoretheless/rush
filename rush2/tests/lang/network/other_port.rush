@@ -1,0 +1,11 @@
+//! spec: 5.1 a right names the port: another one is not covered
+//! expect:
+//! | true
+//! allow: net:127.0.0.1:18434
+fn main() {
+    let port = int.parse("18435") ?? 0
+    match net.connect("127.0.0.1", port) {
+        Ok(_) => print("connected")
+        Err(e) => print(e.kind == Denied)
+    }
+}

@@ -1,0 +1,9 @@
+//! Module window of the library, written by tests/check/mklib.py from spec/api
+pub struct Window { hidden: int = 0 }
+pub struct Input { pub dt: f32 = 1.0 / 60, pub width: int = 1280, pub height: int = 720, pub down: Set<Key> = Set(), pub pressed: Set<Key> = Set(), pub mouse: Vec2 = Vec2(), pub wheel: f32 = 0, pub text: str = "" }
+pub enum Key { Left, Right, Up, Down, Space, Enter, Escape, Tab, Shift, Control, Alt, MouseLeft, MouseRight, Letter(char) }
+@alias("create") pub fn open(title: str, width: int = 1280, height: int = 720) -> Window ! Error uses term { panic("") }
+impl Window {
+    @alias("next", "poll") pub fn next_frame(mut self) -> Input? { panic("") }
+    @alias("show", "draw") pub fn present(mut self, img: Image<Rgba8>) { }
+}

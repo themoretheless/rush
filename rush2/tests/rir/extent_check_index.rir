@@ -1,0 +1,79 @@
+; a loop with checks of its own: one index is too large, the round before is still fine
+; out: 0
+; out: 0
+; out: 240
+; out: 1131
+; out: 1140
+; out: 619
+; trap: 1
+func @pick(i64, i64, i64, i64, i64) -> (i64) noinline {
+b0:
+  %0 = param.i64 0
+  %1 = param.i64 1
+  %2 = param.i64 2
+  %3 = param.i64 3
+  %4 = param.i64 4
+  extent %2, %3, 4
+  extent %0, %1, 8
+  jmp b1
+b1:
+  %5 = phi.i64 [b0 0] [b2 %10]
+  %6 = phi.i64 [b0 0] [b2 %12]
+  %7 = icmp.ge.i64 %6, %3
+  br %7, b3, b2
+b2:
+  %8 = load.i32 %2[%6*4+0]
+  chkidx %8, %1, site 1
+  %9 = load.i64 %0[%8*8+0]
+  %10 = saddt.i64 %5, %9, site 2
+  %11 = icmp.lt.i64 %10, %4
+  chk %11, site 3
+  %12 = add.i64 %6, 1
+  jmp b1
+b3:
+  ret %5
+}
+func @main() -> (i64) {
+b0:
+  %0 = callx.i64 @rt_test_alloc(80)
+  %1 = callx.i64 @rt_test_alloc(160)
+  jmp b1
+b1:
+  %2 = phi.i64 [b0 0] [b2 %5]
+  %3 = icmp.ge.i64 %2, 10
+  br %3, b3, b2
+b2:
+  %4 = mul.i64 %2, %2
+  store.i64 %4, %0[%2*8+0]
+  %5 = add.i64 %2, 1
+  jmp b1
+b3:
+  jmp b4
+b4:
+  %6 = phi.i64 [b3 0] [b5 %10]
+  %7 = icmp.ge.i64 %6, 40
+  br %7, b6, b5
+b5:
+  %8 = mul.i64 %6, 7
+  %9 = srem.i64 %8, 10
+  store.i32 %9, %1[%6*4+0]
+  %10 = add.i64 %6, 1
+  jmp b4
+b6:
+  %11 = call.i64 @pick(%0, 10, %1, 0, 100000)
+  callx @rt_test_print(%11)
+  %12 = call.i64 @pick(%0, 10, %1, 1, 100000)
+  callx @rt_test_print(%12)
+  %13 = call.i64 @pick(%0, 10, %1, 8, 100000)
+  callx @rt_test_print(%13)
+  %14 = call.i64 @pick(%0, 10, %1, 39, 100000)
+  callx @rt_test_print(%14)
+  %15 = call.i64 @pick(%0, 10, %1, 40, 100000)
+  callx @rt_test_print(%15)
+  %16 = const.i32 10
+  store.i32 %16, %1[88]
+  %17 = call.i64 @pick(%0, 10, %1, 22, 1000000)
+  callx @rt_test_print(%17)
+  %18 = call.i64 @pick(%0, 10, %1, 23, 1000000)
+  ret %18
+}

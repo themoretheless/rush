@@ -1,0 +1,19 @@
+; needs: strict
+; misuse: writing 9 bytes at offset 8 of slot
+func @main() -> (i64) {
+b0:
+  %1 = slot.i64 80 align 8
+  mfill %1, 0, 80
+  jmp b1
+b1: independent
+  %2 = phi.i64 [b0 0] [b1 %9]
+  %3 = add.i64 %1, %2
+  %4 = mul.i64 %2, 7
+  %5 = add.i64 %3, %4
+  mfill %5, 1, 9
+  %9 = add.i64 %2, 1
+  %10 = icmp.lt.i64 %9, 9
+  br %10, b1, b2
+b2:
+  ret 0
+}

@@ -1,0 +1,18 @@
+//! spec: 2.5 a mut chain can be moved by hand; other uses go on behind it
+//! expect:
+//! | Some(10)
+//! | Some(20)
+//! | Some(20)
+//! | Some(30)
+//! | [30, 40]
+//! | [40]
+fn main() {
+    mut it = [1, 2, 3, 4].map(|x| x * 10)
+    print(it.next())
+    print(it.peek())
+    print(it.next())
+    let rest = it
+    print(it.next())
+    print(rest.collect())
+    print(it.collect())
+}

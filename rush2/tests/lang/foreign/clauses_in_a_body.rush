@@ -1,0 +1,28 @@
+//! spec: 1.4 requires and ensures as the first lines of a body, invariant and decreases as the first lines of a loop -> in front of the brace
+//! expect:
+//! | 4
+//! | 10
+//! fixed: 9: fn half(n: int) -> int
+//! fixed: 11:     ensures result < n {
+//! fixed: 17:     while i < n
+//! fixed: 19:         decreases n - i {
+fn half(n: int) -> int {
+    requires n > 0
+    ensures result < n
+    n / 2
+}
+fn sum(n: int) -> int {
+    mut i = 0
+    mut s = 0
+    while i < n {
+        invariant i <= n
+        decreases n - i
+        i += 1
+        s += i
+    }
+    s
+}
+fn main() {
+    print(half(9))
+    print(sum(4))
+}

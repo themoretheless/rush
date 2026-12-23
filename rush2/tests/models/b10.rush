@@ -1,0 +1,69 @@
+struct Ring { slots: List<int?>, head: int, count: int }
+
+impl Ring {
+    fn new(capacity: int) -> Ring
+    requires capacity > 0
+    ensures result.valid() && result.count == 0
+    {
+        mut slots = List<int?>()
+        for _ in 0..capacity { slots.push(None) }
+        Ring(slots: slots, head: 0, count: 0)
+    }
+
+    fn capacity(self) -> int { self.slots.len() }
+
+    fn valid(self) -> bool {
+        let cap = self.capacity()
+        cap > 0 && self.head >= 0 && self.head < cap && self.count >= 0 && self.count <= cap
+            && (0..cap).all(|i| self.slots[(self.head + i) % cap].is_some() == (i < self.count))
+    }
+
+    fn push(mut self, value: int) -> bool
+    requires self.valid()
+    ensures self.valid()
+    ensures result == (old(self.count) < self.capacity())
+    {
+        if self.count == self.capacity() { return false }
+        let tail = (self.head + self.count) % self.capacity()
+        self.slots[tail] = Some(value)
+        self.count += 1
+        true
+    }
+
+    fn pop(mut self) -> int?
+    requires self.valid()
+    ensures self.valid()
+    ensures result.is_some() == (old(self.count) > 0)
+    {
+        if self.count == 0 { return None }
+        let value = self.slots[self.head]
+        self.slots[self.head] = None
+        self.head = (self.head + 1) % self.capacity()
+        self.count -= 1
+        value
+    }
+}
+
+fn main() {
+    mut ring = Ring.new(3)
+    for i in 1..6 {
+        let ok = ring.push(i)
+        print(f"push {i}: {ok}")
+    }
+    while let Some(v) = ring.pop() { print(f"pop {v}") }
+}
+
+test "behaves like a bounded queue" for ops: [int] {
+    mut ring = Ring.new(4)
+    mut model = Deque<int>()
+    for op in ops {
+        if op % 3 == 0 {
+            assert ring.pop() == model.pop_front()
+        } else {
+            let fits = model.len() < 4
+            assert ring.push(op) == fits
+            if fits { model.push_back(op) }
+        }
+        assert ring.valid() && ring.count == model.len()
+    }
+}

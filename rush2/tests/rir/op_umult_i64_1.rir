@@ -1,0 +1,26 @@
+; umult.i64: results that just fit, then one that does not
+; out: -2
+; out: -1
+; out: 0
+; out: 21
+; trap: 3
+func @f(i64, i64) -> (i64) noinline {
+b0:
+  %0 = param.i64 0
+  %1 = param.i64 1
+  %9 = umult.i64 %0, %1, site 3
+  ret %9
+}
+func @main() -> (i64) {
+b0:
+  %1 = call.i64 @f(9223372036854775807, 2)
+  callx @rt_test_print(%1)
+  %2 = call.i64 @f(-1, 1)
+  callx @rt_test_print(%2)
+  %3 = call.i64 @f(0, -1)
+  callx @rt_test_print(%3)
+  %4 = call.i64 @f(3, 7)
+  callx @rt_test_print(%4)
+  %900 = call.i64 @f(-9223372036854775808, 2)
+  ret 0
+}

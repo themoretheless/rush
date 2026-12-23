@@ -1,0 +1,17 @@
+//! spec: 2.5 fold begins with a value, reduce with the first element
+//! expect:
+//! | 94
+//! | ba
+//! | Some(2)
+//! | Some(5)
+//! | 7
+//! | None
+fn main() {
+    print([1, 2, 3].fold(100, |a, x| a - x))
+    print(["a", "b"].fold("", |a, x| x + a))
+    print([5, 2, 1].reduce(|a, x| a - x))
+    print([5].reduce(|a, x| a - x))
+    let none: [int] = []
+    print(none.fold(7, |a, x| a * x))
+    print(none.reduce(|a, x| a * x))
+}

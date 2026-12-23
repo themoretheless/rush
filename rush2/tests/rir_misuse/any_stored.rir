@@ -1,0 +1,13 @@
+; What is stored was never written, so the place where it is stored is not either
+; needs: strict
+; misuse: reading 8 bytes at offset 0 of slot %
+func @main() -> (i64) {
+b0:
+  %1 = slot.i64 16 align 8
+  store.i64 0, %1[0]
+  %2 = load.i64 %1[8] any
+  %3 = slot.i64 8 align 8
+  store.i64 %2, %3[0]
+  %4 = load.i64 %3[0]
+  ret %4
+}

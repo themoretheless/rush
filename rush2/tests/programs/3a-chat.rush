@@ -1,0 +1,23 @@
+struct Line { text: str, count: int, price: f64 }
+struct Invoice { number: str, lines: List<Line>, total: f64 }
+
+fn main() ! Error {
+    let w = gguf.decode(fs.mmap("model.gguf")?)?
+    let plan = llm.plan(w, context: 16384, memory: 8 * GIB)?
+    print(plan)
+    let model = llm.load(w, plan)?
+
+    mut chat = llm.chat(model.session(), system: "You answer briefly.")
+    chat.send("What is a fillet?", on: |e| if let Text(t) = e { print(t, end: "") })?
+
+    let scan = fs.read_text("scan.txt")?
+    let invoice = chat.ask<Invoice>(f"Copy the data of this invoice:\n{scan}")?
+    let sum = invoice.lines.map(|l| l.price * l.count).sum()
+    if (sum - invoice.total).abs() > 0.005 { print(f"the lines give {sum:.2}, the invoice says {invoice.total:.2}") }
+
+    mut s = model.session()
+    s.feed(model.tokenizer.encode("Once upon a time"))?
+    mut text = model.tokenizer.decoder()
+    let how = Sampler(temperature: 0.8, seed: 7)
+    while let Some(id) = s.next(how)? { print(text.push(id), end: "") }
+}

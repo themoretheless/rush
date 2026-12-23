@@ -1,0 +1,14 @@
+//! spec: 6.1 integers: the total has to fit when the loop ends
+//! expect:
+//! trap: addition at 10?
+fn main() {
+    let big = int.parse("9223372036854775807") ?? 0
+    let xs = [big, 1, 1]
+    mut a = 0
+    mut i = 0
+    while i < 3 {
+        a += xs[i]
+        i += 1
+    }
+    print(a)
+}

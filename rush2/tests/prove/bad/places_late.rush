@@ -1,0 +1,8 @@
+//! `mut` arguments and receivers are looked up behind all other arguments
+fn shrink(mut xs: List<int>, r: int) -> int { xs.clear() ; r }
+fn put(mut xs: List<int>, i: int)
+    requires 0 <= i < xs.len()
+{ xs[i] = 9 }
+fn a(mut xs: List<int>) { if xs.len() == 1 { put(mut xs, shrink(mut xs, 0)) } }    //~ kept requires
+fn b(mut xs: List<List<int>>) { if xs.len() == 1 { xs[0].push(cut(mut xs, 0)) } }    //~ kept index
+fn cut(mut xs: List<List<int>>, r: int) -> int { xs.clear() ; r }

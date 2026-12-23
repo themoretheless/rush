@@ -1,0 +1,94 @@
+; a function that closes a resource has resources of its own: closing calls closing, 40 deep, with values that live across it
+; needs: region
+; out: 0
+; out: 1
+; out: 2
+; out: 3
+; out: 4
+; out: 5
+; out: 6
+; out: 7
+; out: 8
+; out: 9
+; out: 10
+; out: 11
+; out: 12
+; out: 13
+; out: 14
+; out: 15
+; out: 16
+; out: 17
+; out: 18
+; out: 19
+; out: 20
+; out: 21
+; out: 22
+; out: 23
+; out: 24
+; out: 25
+; out: 26
+; out: 27
+; out: 28
+; out: 29
+; out: 30
+; out: 31
+; out: 32
+; out: 33
+; out: 34
+; out: 35
+; out: 36
+; out: 37
+; out: 38
+; out: 39
+; out: 40
+; out: 41
+; expect: 161006993
+func @deep(i64) -> (i64) noinline {
+b0:
+  %0 = param.i64 0
+  %1 = icmp.gt.i64 %0, 0
+  br %1, b1, b5
+b1:
+  %2 = slot.i64 48 align 16
+  mfill %2, 0, 48
+  %3 = slot.i64 64 align 16
+  %4 = mul.i64 %0, %0
+  store.i64 %4, %3[40]
+  %5 = mul.i64 %0, 1000003
+  %6 = add.i64 %5, 5
+  %7 = addr.i64 @deep
+  %8 = sub.i64 %0, 1
+  %9 = callx.i64 @rt_region_close(%2, %7, %8)
+  %10 = and.i64 %0, 1
+  %11 = icmp.eq.i64 %10, 1
+  br %11, b2, b3
+b2:
+  %12 = callx.i64 @rt_entry_close(%9)
+  jmp b4
+b3:
+  callx @rt_entry_end(%9)
+  %13 = const.i64 1
+  jmp b4
+b4:
+  %14 = phi.i64 [b2 %12] [b3 %13]
+  callx @rt_region_free(%2)
+  %15 = mul.i64 %14, 3
+  %16 = add.i64 %15, %6
+  %17 = load.i64 %3[40]
+  %18 = add.i64 %16, %17
+  jmp b5
+b5:
+  %19 = phi.i64 [b0 0] [b4 %18]
+  callx @rt_test_print(%0)
+  ret %19
+}
+func @main() -> (i64) {
+b0:
+  %0 = slot.i64 48 align 16
+  mfill %0, 0, 48
+  %1 = addr.i64 @deep
+  %2 = callx.i64 @rt_region_close(%0, %1, 41)
+  %3 = callx.i64 @rt_entry_close(%2)
+  callx @rt_region_free(%0)
+  ret %3
+}

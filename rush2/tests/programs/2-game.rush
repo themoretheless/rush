@@ -1,0 +1,54 @@
+struct Game { world: World = World(), scene: Scene = Scene(), balls: List<(Handle<Node>, Handle<Body>)> = [] }
+
+fn new_game(count: int) -> Game {
+    mut g = Game()
+    g.world.add_body(Body(Ground, mass: 0))
+    g.scene.add("floor", geo.plane(Vec2(8, 8)), Material(color: Color.hex("#50565c")))
+    g.scene.add_light(Light.sun(Vec3(-0.4, -1, -0.5), power: 2))
+    g.scene.camera = Camera(at: Vec3(4, 3, 6), target: Vec3(0, 0.5, 0))
+    mut rng = Rng(seed: 1)
+    for i in 0..count {
+        let at = Vec3(rng.f32() * 2 - 1, 1 + 0.5 * i, rng.f32() * 2 - 1)
+        let node = match g.balls.first() {
+            Some((first, _)) => g.scene.instance(first, f"ball{i}", at: at)
+            None => g.scene.add(f"ball{i}", geo.sphere(0.2), at: at)
+        }
+        g.balls.push((node, g.world.add_body(Body(Ball(0.2), at: at, bounce: 0.6))))
+    }
+    g
+}
+
+fn update(mut g: Game, input: Input) {
+    if input.pressed.contains(Space) {
+        for (_, b) in g.balls { g.world.bodies[b].velocity.y += 4 }
+    }
+    g.world.step(input.dt)
+    for (n, b) in g.balls {
+        g.scene[n].at = g.world.bodies[b].at
+        g.scene[n].turn = g.world.bodies[b].turn
+    }
+}
+
+fn main() ! Error {
+    mut g = new_game(20)
+    mut win = window.open("Balls")?
+    while let Some(input) = win.next_frame() {
+        update(mut g, input)
+        win.present(render.raster(g.scene, input.width, input.height))
+    }
+}
+
+/// The same game without a window: 120 pictures.
+fn film() ! Error {
+    mut g = new_game(20)
+    for i in 0..120 {
+        update(mut g, Input())
+        fs.write_bytes(f"out/{i:04}.png", png.encode(render.raster(g.scene)))?
+    }
+}
+
+test "the balls come to rest on the floor" {
+    mut g = new_game(5)
+    for _ in 0..1200 { update(mut g, Input()) }
+    for (_, b) in g.balls { assert (g.world.bodies[b].at.y - 0.2).abs() < 0.01 }
+}

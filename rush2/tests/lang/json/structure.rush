@@ -1,0 +1,9 @@
+//! spec: 9.3 an object with the fields in order; None is not written
+//! expect:
+//! | {"name":"a","size":3,"ok":true}
+//! | {"name":"b","size":4,"note":"n","ok":false}
+struct P { name: str, size: int, note: str? = None, ok: bool = true }
+fn main() {
+    print(json.stringify(P("a", 3)).replace(" ", ""))
+    print(json.stringify(P("b", 4, note: Some("n"), ok: false)).replace(" ", ""))
+}

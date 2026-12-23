@@ -1,0 +1,133 @@
+; dot product of signed bytes with sdot and four sums, the rest one by one; the plain loop must give the same
+; out: 0
+; out: 0
+; out: -15097
+; out: 0
+; out: -12468
+; out: 0
+; out: -15306
+; out: 0
+; out: -15460
+; out: 0
+; out: 26653
+; out: 0
+; out: 100835
+; out: 0
+; expect: 0
+data @a align 16 x"e7eee7615ef35f30e49b482e15cae75007201e12617b0feda7e1647796ff022bea8ed02a82a175930f2337cd3794c52208006d6b1af0c0cbd625658aac2c9faa07d13c447e33051eeef95a60e56143d6c43bcad76c008a9b0a6b5fc933154a6de28404a897c525262e6a7c07bcbee841f745c55d4e9f747f615164c6f728d718353713827ac883d7fb9659234074f5258f6c68082389d2e47f1e175a90bc432fb946e6a9471109f3b79f110a26f6229fa3452526e7bc1642aeb42bf227d50fff07c3c20624292e3b83d5a9c6eae1ec2a0f9e2cf60b7539fef88205bc9a496756afe2ff7ba7cf8065dc666dc470a26b4544feb314208d5639e6f18c6dd3c3fca1e7a426108e158fb59e0945cfe8610c887948183be437bc276566f3835b05f1125b738bb151c9722cd2c642e6"
+data @b align 16 x"e86403c0afeda768323f6d7cc72c9ea48608b22a13e1afd78cf90e6f20db1158ab47f04ce1fc2c71e09454839fc36a9b488bfe66d23a02c10e16cd3efb2f5521ead3ce897ef2fc41addef3a23762d60f85420b12634f740691a4b57dff35ff3e8065df0bc0d351686f6e4577b15ca1a1636f6331447a432d84c631ded74066ce093166b7b83baf6024f6360c13f64b615e3a68585090301f44ec2731a7c8efdab5dc6bbf0614665cd0e8b8bdcf63543007a52bcf61ae848f3b51cf44a8bddd5ccf695e24ae9af03305b619768b99ac6ecf5d27c7fe6d3dca0b3a377983e3cd1964c0053284808daed433e32717c551c5f156fd1ddbfdd791cc9fbb92f78a91970d077d1550d1c71ba1cb19a32572dbf4807c1732ef497d3a19d5e93c681ab64f3fbae247d5e986d6ba469441"
+func @fast(i64, i64, i64) -> (i64) noinline {
+b0:
+  %0 = param.i64 0
+  %1 = param.i64 1
+  %2 = param.i64 2
+  %3 = vsplat.v.4s 0
+  jmp b1
+b1:
+  %4 = phi.v [b0 %3] [b2 %13]
+  %5 = phi.v [b0 %3] [b2 %16]
+  %6 = phi.v [b0 %3] [b2 %19]
+  %7 = phi.v [b0 %3] [b2 %22]
+  %8 = phi.i64 [b0 0] [b2 %23]
+  %9 = add.i64 %8, 64
+  %10 = icmp.gt.i64 %9, %2
+  br %10, b3, b2
+b2:
+  %11 = load.v %0[%8*1+0] ro
+  %12 = load.v %1[%8*1+0] ro
+  %13 = vsdot.v.4s %11, %12, %4
+  %14 = load.v %0[%8*1+16] ro
+  %15 = load.v %1[%8*1+16] ro
+  %16 = vsdot.v.4s %14, %15, %5
+  %17 = load.v %0[%8*1+32] ro
+  %18 = load.v %1[%8*1+32] ro
+  %19 = vsdot.v.4s %17, %18, %6
+  %20 = load.v %0[%8*1+48] ro
+  %21 = load.v %1[%8*1+48] ro
+  %22 = vsdot.v.4s %20, %21, %7
+  %23 = add.i64 %8, 64
+  jmp b1
+b3:
+  %24 = vadd.v.4s %4, %5
+  %25 = vadd.v.4s %6, %7
+  %26 = vadd.v.4s %24, %25
+  %27 = vaddv.i32.4s %26
+  %28 = sext.i64 %27
+  jmp b4
+b4:
+  %29 = phi.i64 [b3 %8] [b5 %36]
+  %30 = phi.i64 [b3 %28] [b5 %35]
+  %31 = icmp.ge.i64 %29, %2
+  br %31, b6, b5
+b5:
+  %32 = load.i8 %0[%29*1+0] ro
+  %33 = load.i8 %1[%29*1+0] ro
+  %34 = mul.i64 %32, %33
+  %35 = add.i64 %30, %34
+  %36 = add.i64 %29, 1
+  jmp b4
+b6:
+  ret %30
+}
+func @plain(i64, i64, i64) -> (i64) noinline {
+b0:
+  %0 = param.i64 0
+  %1 = param.i64 1
+  %2 = param.i64 2
+  jmp b1
+b1:
+  %3 = phi.i64 [b0 0] [b2 %9]
+  %4 = phi.i64 [b0 0] [b2 %10]
+  %5 = icmp.ge.i64 %4, %2
+  br %5, b3, b2
+b2:
+  %6 = load.i8 %0[%4*1+0] ro
+  %7 = load.i8 %1[%4*1+0] ro
+  %8 = mul.i64 %6, %7
+  %9 = add.i64 %3, %8
+  %10 = add.i64 %4, 1
+  jmp b1
+b3:
+  ret %3
+}
+func @main() -> (i64) {
+b0:
+  %0 = addr.i64 @a
+  %1 = addr.i64 @b
+  %2 = call.i64 @fast(%0, %1, 0)
+  callx @rt_test_print(%2)
+  %3 = call.i64 @plain(%0, %1, 0)
+  %4 = sub.i64 %2, %3
+  callx @rt_test_print(%4)
+  %5 = call.i64 @fast(%0, %1, 5)
+  callx @rt_test_print(%5)
+  %6 = call.i64 @plain(%0, %1, 5)
+  %7 = sub.i64 %5, %6
+  callx @rt_test_print(%7)
+  %8 = call.i64 @fast(%0, %1, 63)
+  callx @rt_test_print(%8)
+  %9 = call.i64 @plain(%0, %1, 63)
+  %10 = sub.i64 %8, %9
+  callx @rt_test_print(%10)
+  %11 = call.i64 @fast(%0, %1, 64)
+  callx @rt_test_print(%11)
+  %12 = call.i64 @plain(%0, %1, 64)
+  %13 = sub.i64 %11, %12
+  callx @rt_test_print(%13)
+  %14 = call.i64 @fast(%0, %1, 65)
+  callx @rt_test_print(%14)
+  %15 = call.i64 @plain(%0, %1, 65)
+  %16 = sub.i64 %14, %15
+  callx @rt_test_print(%16)
+  %17 = call.i64 @fast(%0, %1, 200)
+  callx @rt_test_print(%17)
+  %18 = call.i64 @plain(%0, %1, 200)
+  %19 = sub.i64 %17, %18
+  callx @rt_test_print(%19)
+  %20 = call.i64 @fast(%0, %1, 291)
+  callx @rt_test_print(%20)
+  %21 = call.i64 @plain(%0, %1, 291)
+  %22 = sub.i64 %20, %21
+  callx @rt_test_print(%22)
+  ret 0
+}

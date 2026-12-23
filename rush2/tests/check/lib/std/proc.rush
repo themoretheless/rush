@@ -1,0 +1,9 @@
+//! Module proc of the library, written by tests/check/mklib.py from spec/api
+pub struct Output { pub status: int, pub stdout: String, pub stderr: String }
+@alias("exec") pub fn run(program: str, args: [str] = [], input: str = "", dir: str = ".", timeout: Duration? = None, check: bool = true) -> Output ! Error uses proc(program), waits { panic("") }
+@alias("start", "popen") pub fn spawn(program: str, args: [str] = [], dir: str = ".") -> Child ! Error uses proc(program) { panic("") }
+pub struct Child { hidden: int = 0 }
+impl Child {
+    @alias("join") pub fn wait(self) -> int ! Error uses waits { panic("") }
+    pub fn kill(self) { }
+}

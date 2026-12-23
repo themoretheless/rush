@@ -1,0 +1,17 @@
+//! spec: 2.4 lower-case parameters are integers
+//! expect:
+//! | 32
+//! | 2
+//! | 0
+fn dot<n>(a: [int; n], b: [int; n]) -> int {
+    mut s = 0
+    for i in 0..n { s += a[i] * b[i] }
+    s
+}
+fn size<n>(xs: [str; n]) -> int { n }
+fn main() {
+    print(dot([1, 2, 3], [4, 5, 6]))
+    let names = ["a", "b"]
+    print(size(names))
+    print(size([]))
+}

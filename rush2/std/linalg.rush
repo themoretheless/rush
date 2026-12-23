@@ -1,0 +1,712 @@
+//! Linear algebra: systems of equations, inverse, determinant, and the decompositions of Cholesky, QR, eigenvalues and
+//! singular values, as methods of `Tensor<f64, …>` and `Tensor<f32, …>`.
+//!
+//! A large matrix is halved until a part is small; what lies between the halves is a product of matrices, `subtract`, and that
+//! is almost all of the work. No method changes its matrix. Numbers that rounding alone could have made count as zero where a
+//! decision has to be taken, so a matrix that is singular in exact arithmetic is almost always found to be singular.
+
+/// Parts with at most this many columns are not halved
+const SMALL: int = 16
+/// So many reflections are joined into one product
+const JOINED: int = 32
+/// A rotation of two rows is made for so many columns at a time, which stay in the nearest cache
+const STRIP: int = 128
+
+// ---- systems of equations -----------------------------------------------------------------------------------------------------
+
+impl<T: Real, n> Tensor<T, [n, n]> {
+    /// The x with `self x = b`, by elimination with the greatest pivot of each column. Err when the matrix is singular.
+    /// ```Tensor<f64, [_, _]>.from([2.0, 1.0, 1.0, 3.0], [2, 2]).solve([3.0, 4.0]).unwrap().flatten() == [1.0, 1.0]```
+    @alias("lstsq_square", "linsolve")
+    pub fn solve(self, b: Tensor<T, [n]>) -> Tensor<T, [n]> ! Error {
+        mut a = self.copy()
+        mut order: List<int> = (0..n).collect()
+        if eliminate(mut a, mut order, 0, n) == 0.0 { return Err(SINGULAR) }
+        let y[i in 0..n] = b[order[i]]
+        mut x = y
+        for i in 0..n {
+            mut s = x[i]
+            for k in 0..i { s -= a[i, k] * x[k] }
+            x[i] = s
+        }
+        for i in (0..n).rev() {
+            mut s = x[i]
+            for k in i + 1..n { s -= a[i, k] * x[k] }
+            x[i] = s / a[i, i]
+        }
+        x
+    }
+
+    /// `solve` for every column of b at once: the x with `self x = b`.
+    /// ```let a = Tensor<f64, [_, _]>.from([2.0, 0.0, 0.0, 4.0], [2, 2]); a.solve_all(a).unwrap().flatten() == [1.0, 0.0, 0.0, 1.0]```
+    @alias("solve_many", "solve_matrix")
+    pub fn solve_all<m>(self, b: Tensor<T, [n, m]>) -> Tensor<T, [n, m]> ! Error {
+        mut a = self.copy()
+        mut order: List<int> = (0..n).collect()
+        if eliminate(mut a, mut order, 0, n) == 0.0 { return Err(SINGULAR) }
+        let y[i in 0..n, j] = b[order[i], j]
+        mut x = y
+        forward(mut x, a, 0, n, Lower.Ones)
+        backward(mut x, a, 0, n)
+        x
+    }
+
+    /// The matrix that undoes this one. Err when the matrix is singular. To solve equations `solve` is faster and more exact.
+    /// ```Tensor<f64, [_, _]>.from([2.0, 0.0, 0.0, 4.0], [2, 2]).inverse().unwrap().flatten() == [0.5, 0.0, 0.0, 0.25]```
+    @alias("inv")
+    pub fn inverse(self) -> Tensor<T, [n, n]> ! Error {
+        mut a = self.copy()
+        mut order: List<int> = (0..n).collect()
+        if eliminate(mut a, mut order, 0, n) == 0.0 { return Err(SINGULAR) }
+        mut x = unit<T>(n, n)
+        forward(mut x, a, 0, n, Lower.OnesUnit)
+        backward(mut x, a, 0, n)
+        // The exchanges of rows are exchanges of columns now
+        mut r = Tensor<T, [n, n]>.zeros([n, n])
+        for i in 0..n { for j in 0..n { r[i, order[j]] = x[i, j] } }
+        r
+    }
+
+    /// The determinant, 0 for a singular matrix. ```Tensor<f64, [_, _]>.from([1.0, 2.0, 3.0, 4.0], [2, 2]).det() == -2.0```
+    @alias("determinant")
+    pub fn det(self) -> T {
+        mut a = self.copy()
+        mut order: List<int> = (0..n).collect()
+        mut p = eliminate(mut a, mut order, 0, n)
+        if p == 0.0 { return if self.flatten().all(|x| x.is_finite()) { 0.0 } else { T.NAN } }
+        // Large and small factors in turn, so that nothing overflows on the way
+        mut (small, large) = (0, 0)
+        loop {
+            while small < n && a[small, small].abs() > 1.0 { small += 1 }
+            while large < n && !(a[large, large].abs() > 1.0) { large += 1 }
+            if small == n && large == n { return p }
+            if large < n && (small == n || p.abs() <= 1.0) {
+                p *= a[large, large]
+                large += 1
+            } else {
+                p *= a[small, small]
+                small += 1
+            }
+        }
+    }
+
+    /// (l, u, order): row i of the product `l u` is row `order[i]` of this matrix; l is 1 on its diagonal and 0 above it, u is 0
+    /// below it. Err when the matrix is singular.
+    /// ```let (l, u, order) = Tensor<f64, [_, _]>.from([1.0, 2.0, 4.0, 4.0], [2, 2]).lu().unwrap(); u[1, 1] == 1.0 && order == [1, 0]```
+    @alias("lu_factor", "plu")
+    pub fn lu(self) -> (Tensor<T, [n, n]>, Tensor<T, [n, n]>, List<int>) ! Error {
+        mut a = self.copy()
+        mut order: List<int> = (0..n).collect()
+        if eliminate(mut a, mut order, 0, n) == 0.0 { return Err(SINGULAR) }
+        mut l = Tensor<T, [n, n]>.zeros([n, n])
+        for i in 0..n {
+            l[i, i] = 1.0
+            for j in 0..i { l[i, j] = a[i, j]; a[i, j] = 0.0 }
+        }
+        (l, a, order)
+    }
+
+    /// The lower triangle l with `self = l lᵀ`. Only the elements on and below the diagonal are read. Err when the matrix is not
+    /// positive definite. ```Tensor<f64, [_, _]>.from([4.0, 0.0, 2.0, 5.0], [2, 2]).cholesky().unwrap().flatten() == [2.0, 0.0, 1.0, 2.0]```
+    @alias("chol")
+    pub fn cholesky(self) -> Tensor<T, [n, n]> ! Error {
+        mut a = self.copy()
+        if !take_roots(mut a, 0, n) { return Err("the matrix is not positive definite") }
+        for i in 0..n { for j in i + 1..n { a[i, j] = 0.0 } }
+        a
+    }
+}
+
+const SINGULAR: str = "the matrix is singular"
+
+/// Elimination of the columns from..to, from which the columns in front have been taken off: they become L, without the ones of its
+/// diagonal, and U. Rows are exchanged as a whole, and in `order`. Gives the sign that the exchanges make, 0 for a singular matrix.
+fn eliminate<T: Real, n>(mut a: Tensor<T, [n, n]>, mut order: [int], from: int, to: int) -> T {
+    if to - from > SMALL {
+        let mid = (from + to) / 2
+        let sign = eliminate(mut a, mut order, from, mid)
+        if sign == 0.0 { return 0.0 }
+        mut u = part(a, from..mid, mid..to)
+        forward(mut u, part(a, from..mid, from..mid), 0, mid - from, Lower.Ones)
+        put(mut a, from, mid, u)
+        let l = part(a, mid..n, from..mid)
+        subtract(mut a, mid, mid, l, u)
+        return sign * eliminate(mut a, mut order, mid, to)
+    }
+    mut sign = T(1.0)
+    for k in from..to {
+        mut (most, at) = (T(-1.0), k)
+        for i in k..n {
+            let x = a[i, k].abs()
+            if x > most { most = x; at = i }
+        }
+        // The rounding of the terms that were added up here: a pivot below it may be a zero
+        mut terms = T(0.0)
+        for j in 0..k { terms += (a[at, j] * a[j, k]).abs() }
+        if !(most > 4.0 * T.EPSILON * terms) { return 0.0 }
+        if at != k {
+            for j in 0..n {
+                let x = a[k, j]
+                a[k, j] = a[at, j]
+                a[at, j] = x
+            }
+            order.swap(k, at)
+            sign = -sign
+        }
+        let d = a[k, k]
+        for i in k + 1..n {
+            let f = a[i, k] / d
+            a[i, k] = f
+            for j in k + 1..to { a[i, j] -= f * a[k, j] }
+        }
+    }
+    sign
+}
+
+/// A lower triangle: with its diagonal; with ones on the diagonal that are not stored; the same for an x that began as the unit
+/// matrix, so that row i of x has nothing behind column i
+enum Lower { Full, Ones, OnesUnit }
+
+/// x = l⁻¹ x for the rows from..to
+fn forward<T: Real, n, m>(mut x: Tensor<T, [n, m]>, l: Tensor<T, [n, n]>, from: int, to: int, kind: Lower) {
+    if to - from > SMALL {
+        let mid = (from + to) / 2
+        forward(mut x, l, from, mid, kind)
+        let done = part(x, from..mid, 0..(if kind == OnesUnit { mid } else { m }))
+        subtract(mut x, mid, 0, part(l, mid..to, from..mid), done)
+        forward(mut x, l, mid, to, kind)
+        return
+    }
+    for i in from..to {
+        let width = if kind == OnesUnit { i } else { m }
+        for k in from..i {
+            let f = l[i, k]
+            for j in 0..width { x[i, j] -= f * x[k, j] }
+        }
+        if kind == Full {
+            let d = l[i, i]
+            for j in 0..m { x[i, j] /= d }
+        }
+    }
+}
+
+/// x = u⁻¹ x for the rows from..to; what lies below the diagonal of u is not looked at
+fn backward<T: Real, n, m>(mut x: Tensor<T, [n, m]>, u: Tensor<T, [n, n]>, from: int, to: int) {
+    if to - from > SMALL {
+        let mid = (from + to) / 2
+        backward(mut x, u, mid, to)
+        let done = part(x, mid..to, 0..m)
+        subtract(mut x, from, 0, part(u, from..mid, mid..to), done)
+        backward(mut x, u, from, mid)
+        return
+    }
+    for i in (from..to).rev() {
+        for k in i + 1..to {
+            let f = u[i, k]
+            for j in 0..m { x[i, j] -= f * x[k, j] }
+        }
+        let d = u[i, i]
+        for j in 0..m { x[i, j] /= d }
+    }
+}
+
+/// The square from..to of a, from which the columns in front have been taken off, becomes its Cholesky factor. False: it has none
+fn take_roots<T: Real, n>(mut a: Tensor<T, [n, n]>, from: int, to: int) -> bool {
+    if to - from > SMALL {
+        let mid = (from + to) / 2
+        if !take_roots(mut a, from, mid) { return false }
+        // The part below is x with x lᵀ = part, so l xᵀ = partᵀ
+        mut u = turned(a, mid..to, from..mid)
+        forward(mut u, part(a, from..mid, from..mid), 0, mid - from, Lower.Full)
+        let x = turned(u, 0..mid - from, 0..to - mid)
+        put(mut a, mid, from, x)
+        subtract_below(mut a, mid, x, u)
+        return take_roots(mut a, mid, to)
+    }
+    for j in from..to {
+        mut s = a[j, j]
+        for k in from..j { s -= a[j, k] * a[j, k] }
+        if !(s > 0.0) { return false }
+        let d = s.sqrt()
+        a[j, j] = d
+        for i in j + 1..to {
+            mut s = a[i, j]
+            for k in from..j { s -= a[i, k] * a[j, k] }
+            a[i, j] = s / d
+        }
+    }
+    true
+}
+
+/// a[at + i, at + j] -= sum[k](x[i, k] * u[k, j]) on and below the diagonal, and for some elements above it
+fn subtract_below<T: Real, n, m, k>(mut a: Tensor<T, [n, n]>, at: int, x: Tensor<T, [m, k]>, u: Tensor<T, [k, m]>) {
+    if m <= 4 * SMALL {
+        subtract(mut a, at, at, x, u)
+        return
+    }
+    let half = m / 2
+    let first = part(u, 0..k, 0..half)
+    let low = part(x, half..m, 0..k)
+    subtract_below(mut a, at, part(x, 0..half, 0..k), first)
+    subtract(mut a, at + half, at, low, first)
+    subtract_below(mut a, at + half, low, part(u, 0..k, half..m))
+}
+
+// ---- reflections ----------------------------------------------------------------------------------------------------------------
+
+impl<T: Real, n, m> Tensor<T, [n, m]> {
+    /// (q, r) with `self = q r`: the columns of q have length 1 and stand at right angles to each other, r is 0 below its diagonal
+    /// and has no negative number on it. With k = the smaller side q is [n, k] and r is [k, m].
+    /// ```let (q, r) = Tensor<f64, [_, _]>.from([3.0, 4.0], [2, 1]).qr(); r[0, 0] == 5.0 && (q[1, 0] - 0.8).abs() < 1e-15```
+    pub fn qr(self) -> (Tensor<T, [n, _]>, Tensor<T, [_, m]>) {
+        mut a = part(self, 0..n, 0..m)
+        let k = n.min(m)
+        let steps = clear_columns(mut a, k)
+        mut q = unit<T>(n, k)
+        mirror_back(steps, mut q, true)
+        let down = (0..k).map(|i| a[i, i] < 0.0).collect()
+        for i in 0..n { for j in 0..k { if down[j] { q[i, j] = -q[i, j] } } }
+        let r[i in 0..k, j] = if i > j { 0.0 } else if down[i] { -a[i, j] } else { a[i, j] }
+        (q, r)
+    }
+
+    /// The x for which `self x` comes nearest to b, measured by the sum of the squares of the differences: more equations than
+    /// unknowns. Err when there are fewer, or when a column is a combination of the others, so that many x are equally good.
+    /// ```Tensor<f64, [_, _]>.from([1.0, 1.0, 1.0], [3, 1]).least_squares([1.0, 2.0, 6.0]).unwrap()[0] - 3.0 < 1e-15```
+    @alias("lstsq")
+    pub fn least_squares(self, b: Tensor<T, [n]>) -> Tensor<T, [m]> ! Error {
+        if n < m { return Err(f"{n} equations are too few for {m} unknowns") }
+        // The reflections that turn the matrix into r turn b into the right side of r x = qᵀ b
+        let both[i, j in 0..m + 1] = if j < m { self[i, j] } else { b[i] }
+        mut a = both
+        clear_columns(mut a, m)
+        mut x = Tensor<T, [m]>.zeros([m])
+        for i in (0..m).rev() {
+            mut most = T(0.0)
+            for k in 0..i + 1 { most = most.max(a[k, i].abs()) }
+            if !(a[i, i].abs() > 8.0 * T.EPSILON * most) { return Err("the columns of the matrix depend on each other") }
+            mut s = a[i, m]
+            for k in i + 1..m { s -= a[i, k] * x[k] }
+            x[i] = s / a[i, i]
+        }
+        x
+    }
+}
+
+/// Several reflections one after the other, H0 H1 … = 1 - vᵀ t v, for the rows from `from` on: row j of v is the vector of Hj
+struct Mirrors<T> { from: int, v: Tensor<T, [_, _]>, t: Tensor<T, [_, _]> }
+
+/// The reflection H = 1 - tau v vᵀ that turns x, the row of a from `at` on, into (beta, 0, 0, …): x becomes v, with v[0] = 1.
+/// Gives (tau, beta)
+fn mirror<T: Real, n, m>(mut a: Tensor<T, [n, m]>, row: int, at: int) -> (T, T) noalloc {
+    mut rest = T(0.0)
+    for i in at + 1..m { rest += a[row, i] * a[row, i] }
+    mut size = T(1.0)
+    let sum = a[row, at] * a[row, at] + rest
+    if !(sum >= T.MIN_POSITIVE / T.EPSILON && sum < T.INFINITY) {
+        // Squares were lost or too large: once more with the greatest element between 1 and 2
+        mut most = T(0.0)
+        for i in at..m { most = most.max(a[row, i].abs()) }
+        if most < T.INFINITY { size = if most < T.MIN_POSITIVE { T.MIN_POSITIVE } else { T.pow2(T.exponent(most)) } }
+        for i in at..m { a[row, i] /= size }
+        rest = 0.0
+        for i in at + 1..m { rest += a[row, i] * a[row, i] }
+    }
+    let first = a[row, at]
+    a[row, at] = 1.0
+    if rest == 0.0 { return (0.0, first * size) }
+    // Away from the first number, so that nothing cancels
+    let beta = -(first * first + rest).sqrt().copysign(first)
+    let f = 1.0 / (first - beta)
+    for i in at + 1..m { a[row, i] *= f }
+    ((beta - first) / beta, beta * size)
+}
+
+/// The sum of the products of two rows from `at` on
+fn dot_rows<T: Real, n, m, k>(a: Tensor<T, [n, m]>, i: int, b: Tensor<T, [k, m]>, j: int, at: int) -> T noalloc {
+    mut s = T(0.0)
+    for p in at..m { s += a[i, p] * b[j, p] }
+    s
+}
+
+/// Joins the reflections of the rows of v
+fn join<T: Real, k, h>(from: int, v: Tensor<T, [k, h]>, tau: [T]) -> Mirrors<T> {
+    mut t = Tensor<T, [_, _]>.zeros([k, k])
+    for j in 0..k {
+        t[j, j] = tau[j]
+        for i in 0..j { t[i, j] = dot_rows(v, i, v, j, 0) }
+        // t[..j, j] = -tau t[..j, ..j] w for the w that stands there now; w[i] is not used behind row i
+        for i in 0..j {
+            mut s = T(0.0)
+            for p in i..j { s += t[i, p] * t[p, j] }
+            t[i, j] = -tau[j] * s
+        }
+    }
+    Mirrors(from: from, v: v, t: t)
+}
+
+/// a = (1 - vᵀ t v) a for the columns from `col` on; back: with the transposed t, which undoes it
+fn reflect<T: Real, n, m>(mut a: Tensor<T, [n, m]>, col: int, h: Mirrors<T>, back: bool) {
+    let k = h.v.shape[0]
+    if col >= m { return }
+    // Both products are subtracted from 0, so the two signs cancel
+    mut w = Tensor<T, [_, _]>.zeros([k, m - col])
+    subtract(mut w, 0, 0, h.v, part(a, h.from..n, col..m))
+    mut z = Tensor<T, [_, _]>.zeros([k, m - col])
+    subtract(mut z, 0, 0, if back { turned(h.t, 0..k, 0..k) } else { h.t }, w)
+    subtract(mut a, h.from, col, turned(h.v, 0..k, 0..n - h.from), z)
+}
+
+/// q = H0 H1 … q. For the unit matrix every step leaves the columns in front of its first row as they are
+fn mirror_back<T: Real, n, m>(steps: [Mirrors<T>], mut q: Tensor<T, [n, m]>, is_unit: bool) {
+    for h in steps.rev() { reflect(mut q, if is_unit { h.from } else { 0 }, h, false) }
+}
+
+/// Reflections clear the first k columns of a below the diagonal; the others are turned with them. H0 H1 … r = a
+fn clear_columns<T: Real, n, m>(mut a: Tensor<T, [n, m]>, k: int) -> List<Mirrors<T>> {
+    mut steps = List<Mirrors<T>>()
+    for from in (0..k).step_by(JOINED) {
+        let wide = JOINED.min(k - from)
+        // Columns as rows, so that all work runs along the memory
+        mut c = turned(a, from..n, from..from + wide)
+        mut tau = [T(0.0); wide]
+        for j in 0..wide {
+            let (t, beta) = mirror(mut c, j, j)
+            tau[j] = t
+            for i in j + 1..wide {
+                let f = t * dot_rows(c, i, c, j, j)
+                for p in j..n - from { c[i, p] -= f * c[j, p] }
+            }
+            // What is finished goes back; before its place the vector is 0
+            for i in 0..j {
+                a[from + i, from + j] = c[j, i]
+                c[j, i] = 0.0
+            }
+            a[from + j, from + j] = beta
+        }
+        let h = join(from, c, tau)
+        reflect(mut a, from + wide, h, true)
+        steps.push(h)
+    }
+    steps
+}
+
+// ---- eigenvalues ----------------------------------------------------------------------------------------------------------------
+
+impl<T: Real, n> Tensor<T, [n, n]> {
+    /// (values, vectors) of a symmetric matrix: the eigenvalues in rising order, column j of the vectors belongs to value j, has
+    /// length 1 and stands at right angles to the others. Only the elements on and below the diagonal are read.
+    /// ```let (values, vectors) = Tensor<f64, [_, _]>.from([3.0, 0.0, 0.0, 1.0], [2, 2]).eigh(); values[0] == 1.0 && vectors[1, 0].abs() == 1.0```
+    @alias("eigen_symmetric", "symmetric_eigen", "eig_sym")
+    pub fn eigh(self) -> (Tensor<T, [n]>, Tensor<T, [n, n]>) {
+        mut a = part(self, 0..n, 0..n)
+        for i in 0..n { for j in i + 1..n { a[i, j] = a[j, i] } }
+        mut d = [T(0.0); n]
+        mut e = [T(0.0); n]
+        let steps = to_tridiagonal(mut a, mut d, mut e)
+        mut q = unit<T>(n, n)
+        mirror_back(steps, mut q, true)
+        // Rows of z are the vectors, so that a rotation of two of them runs along the memory
+        mut z = turned(q, 0..n, 0..n)
+        clear_beside(mut d, mut e, mut z)
+        let order = (0..n).sorted_by_key(|i| d[i])
+        let values[j in 0..n] = d[order[j]]
+        let vectors[i in 0..n, j in 0..n] = z[order[j], i]
+        (values, vectors)
+    }
+}
+
+/// qᵀ a q = the matrix with d on the diagonal and e[i] between d[i] and d[i + 1]; gives the reflections of q and uses a up
+fn to_tridiagonal<T: Real, n>(mut a: Tensor<T, [n, n]>, mut d: [T], mut e: [T]) -> List<Mirrors<T>> {
+    mut steps = List<Mirrors<T>>()
+    for from in (0..n - 1).step_by(JOINED) {
+        let wide = JOINED.min(n - 1 - from)
+        // The matrix is a - vᵀ u - uᵀ v until this block of rows is done
+        mut v = Tensor<T, [_, _]>.zeros([wide, n])
+        mut u = Tensor<T, [_, _]>.zeros([wide, n])
+        mut tau = [T(0.0); wide]
+        for j in 0..wide {
+            let k = from + j
+            for p in 0..j {
+                let (f, g) = (v[p, k], u[p, k])
+                for i in k..n {
+                    a[k, i] -= f * u[p, i]
+                    a[k, i] -= g * v[p, i]
+                }
+            }
+            d[k] = a[k, k]
+            for i in k + 1..n { v[j, i] = a[k, i] }
+            let (t, beta) = mirror(mut v, j, k + 1)
+            (tau[j], e[k]) = (t, beta)
+            // u[j] = t (w - (t / 2) (w · v[j]) v[j]) with w = the matrix as it is now, applied to v[j]
+            for i in k + 1..n { u[j, i] = dot_rows(a, i, v, j, k + 1) }
+            for p in 0..j {
+                let (f, g) = (dot_rows(u, p, v, j, k + 1), dot_rows(v, p, v, j, k + 1))
+                for i in k + 1..n {
+                    u[j, i] -= f * v[p, i]
+                    u[j, i] -= g * u[p, i]
+                }
+            }
+            let h = 0.5 * t * dot_rows(u, j, v, j, k + 1)
+            for i in k + 1..n { u[j, i] = t * (u[j, i] - h * v[j, i]) }
+        }
+        let rest = from + wide
+        subtract(mut a, rest, rest, turned(v, 0..wide, rest..n), part(u, 0..wide, rest..n))
+        subtract(mut a, rest, rest, turned(u, 0..wide, rest..n), part(v, 0..wide, rest..n))
+        steps.push(join(from + 1, part(v, 0..wide, from + 1..n), tau))
+    }
+    if n > 0 { d[n - 1] = a[n - 1, n - 1] }
+    steps
+}
+
+/// The QL method with implicit shifts: e becomes 0, d the eigenvalues, and every rotation is made with the rows of z as well
+fn clear_beside<T: Real, n>(mut d: [T], mut e: [T], mut z: Tensor<T, [n, n]>) {
+    mut turns = List<Turn<T>>()
+    let size = level(mut d, mut e)
+    for first in 0..n {
+        for _ in 0..60 {
+            // The block ends where e counts as zero
+            mut last = first
+            while last < n - 1 && !gone(d, e, last) { last += 1 }
+            if last == first { break }
+            // Shift: the eigenvalue of the first two rows that is nearer to d[first]
+            let h = (d[first + 1] - d[first]) / (2.0 * e[first])
+            mut g = d[last] - d[first] + e[first] / (h + h.hypot(1.0).copysign(h))
+            mut (s, c, p) = (T(1.0), T(1.0), T(0.0))
+            for i in (first..last).rev() {
+                let (f, b) = (s * e[i], c * e[i])
+                let r = f.hypot(g)
+                e[i + 1] = r
+                if r == 0.0 { (s, c) = (0.0, 1.0) } else { (s, c) = (f / r, g / r) }
+                let x = d[i + 1] - p
+                let y = (d[i] - x) * s + 2.0 * c * b
+                p = s * y
+                d[i + 1] = x + p
+                g = c * y - b
+                turns.push(Turn(i: i, j: i + 1, c: c, s: s))
+            }
+            d[first] -= p
+            e[first] = g
+            e[last] = 0.0
+            if turns.len() >= 4 * n { turn(mut z, turns); turns.clear() }
+        }
+    }
+    turn(mut z, turns)
+    for i in 0..n { d[i] *= size }
+}
+
+/// Divides d and e by a power of two, which it gives back, so that the greatest of them is about 1: a rotation that is made of
+/// subnormal numbers would change lengths
+fn level<T: Real>(mut d: [T], mut e: [T]) -> T noalloc {
+    mut most = T(0.0)
+    for i in 0..d.len() { most = most.max(d[i].abs()).max(e[i].abs()) }
+    if most == 0.0 || !most.is_finite() { return 1.0 }
+    let size = if most < T.MIN_POSITIVE { T.MIN_POSITIVE } else { T.pow2(T.exponent(most)) }
+    for i in 0..d.len() { d[i] /= size; e[i] /= size }
+    size
+}
+
+/// Does e[i] count as zero beside d[i] and d[i + 1]?
+fn gone<T: Real>(d: [T], e: [T], i: int) -> bool noalloc {
+    !(e[i].abs() > T.EPSILON * (d[i].abs() + d[i + 1].abs() + T.EPSILON))
+}
+
+/// The rows i and j of a matrix become c i - s j and s i + c j
+struct Turn<T> { i: int, j: int, c: T, s: T }
+
+fn turn<T: Real, n, m>(mut z: Tensor<T, [n, m]>, turns: [Turn<T>]) noalloc {
+    for from in (0..m).step_by(STRIP) {
+        let to = (from + STRIP).min(m)
+        for t in turns {
+            for k in from..to {
+                let (x, y) = (z[t.i, k], z[t.j, k])
+                let (p, q) = (t.s * y, t.s * x)
+                z[t.i, k] = t.c * x - p
+                z[t.j, k] = t.c * y + q
+            }
+        }
+    }
+}
+
+// ---- singular values ------------------------------------------------------------------------------------------------------------
+
+impl<T: Real, n, m> Tensor<T, [n, m]> {
+    /// (u, s, v) with `self[i, j] = sum[k](u[i, k] * s[k] * v[k, j])`: s are the singular values, the greatest first, none negative;
+    /// the columns of u and the rows of v have length 1 and stand at right angles to each other. With k = the smaller side u is
+    /// [n, k], s [k] and v [k, m]. ```Tensor<f64, [_, _]>.from([0.0, 2.0, 3.0, 0.0], [2, 2]).svd().1.flatten() == [3.0, 2.0]```
+    pub fn svd(self) -> (Tensor<T, [n, _]>, Tensor<T, [_]>, Tensor<T, [_, m]>) {
+        if n < m {
+            let (u, s, v) = turned(self, 0..n, 0..m).svd()
+            return (turned(v, 0..n, 0..n), s, turned(u, 0..m, 0..n))
+        }
+        mut a = part(self, 0..n, 0..m)
+        // More rows than columns: the singular values of r in a = q r, and u = q u'
+        let steps = if n > m { clear_columns(mut a, m) } else { List<Mirrors<T>>() }
+        mut r = part(a, 0..m, 0..m)
+        if n > m { for i in 0..m { for j in 0..i { r[i, j] = 0.0 } } }
+        mut d = [T(0.0); m]
+        mut e = [T(0.0); m]
+        let (left, right) = to_bidiagonal(mut r, mut d, mut e)
+        mut (p, q) = (unit<T>(m, m), unit<T>(m, m))
+        mirror_back(left, mut p, true)
+        mirror_back(right, mut q, true)
+        mut (x, y) = (turned(p, 0..m, 0..m), turned(q, 0..m, 0..m))
+        clear_above(mut d, mut e, mut x, mut y)
+        let order = (0..m).sorted_by_key(|i| -d[i].abs())
+        let s[k] = d[order[k]].abs()
+        // A negative value gives its sign to the row of v
+        let v[k, j in 0..m] = if d[order[k]] < 0.0 { -y[order[k], j] } else { y[order[k], j] }
+        let square[i in 0..n, k] = if i < m { x[order[k], i] } else { 0.0 }
+        mut u = square
+        mirror_back(steps, mut u, false)
+        (u, s, v)
+    }
+}
+
+/// lᵀ a r = the matrix with d on the diagonal and e[i] behind d[i] in its row; gives the reflections of l and of r and uses a up
+fn to_bidiagonal<T: Real, n>(mut a: Tensor<T, [n, n]>, mut d: [T], mut e: [T]) -> (List<Mirrors<T>>, List<Mirrors<T>>) {
+    mut (l, r) = (Tensor<T, [_, _]>.zeros([n, n]), Tensor<T, [_, _]>.zeros([n, n]))
+    mut left = [T(0.0); n]
+    mut right = [T(0.0); n]
+    mut w = [T(0.0); n]
+    for k in 0..n {
+        for i in k..n { l[k, i] = a[i, k] }
+        (left[k], d[k]) = mirror(mut l, k, k)
+        if k == n - 1 { break }
+        // w = the reflection of column k applied to the columns behind it, of which row k is finished with that
+        for j in k + 1..n { w[j] = 0.0 }
+        for i in k..n {
+            let f = l[k, i]
+            for j in k + 1..n { w[j] += f * a[i, j] }
+        }
+        for j in k + 1..n { w[j] *= left[k] }
+        for j in k + 1..n { r[k, j] = a[k, j] - w[j] }
+        (right[k], e[k]) = mirror(mut r, k, k + 1)
+        // Both reflections of the rest in one walk over its rows
+        mut g = T(0.0)
+        for j in k + 1..n { g += w[j] * r[k, j] }
+        for i in k + 1..n {
+            let f = l[k, i]
+            let x = dot_rows(a, i, r, k, k + 1)
+            let y = right[k] * (x - f * g)
+            for j in k + 1..n {
+                a[i, j] -= f * w[j]
+                a[i, j] -= y * r[k, j]
+            }
+        }
+    }
+    mut (first, second) = (List<Mirrors<T>>(), List<Mirrors<T>>())
+    for from in (0..n).step_by(JOINED) {
+        let to = (from + JOINED).min(n)
+        first.push(join(from, part(l, from..to, from..n), left[from..to]))
+        if from + 1 < n { second.push(join(from + 1, part(r, from..to, from + 1..n), right[from..to])) }
+    }
+    (first, second)
+}
+
+/// The QR method for the singular values: e becomes 0, the absolute values of d the singular values, and the rotations are made with
+/// the rows of x (from the left) and of y (from the right)
+fn clear_above<T: Real, n>(mut d: [T], mut e: [T], mut x: Tensor<T, [n, n]>, mut y: Tensor<T, [n, n]>) {
+    mut (left, right) = (List<Turn<T>>(), List<Turn<T>>())
+    let size = level(mut d, mut e)
+    for last in (0..n).rev() {
+        for _ in 0..60 {
+            // The block begins behind an e, or behind a d, that counts as zero
+            mut first = last
+            while first > 0 && !gone(d, e, first - 1) && d[first - 1].abs() > T.EPSILON { first -= 1 }
+            if first > 0 && !gone(d, e, first - 1) {
+                // d[first - 1] is zero: rotations of its row with the rows below clear the e in it
+                let top = first - 1
+                mut f = e[top]
+                (d[top], e[top]) = (0.0, 0.0)
+                for i in first..last + 1 {
+                    let (c, s, r) = givens(d[i], f)
+                    d[i] = r
+                    f = -s * e[i]
+                    e[i] = c * e[i]
+                    left.push(Turn(i: top, j: i, c: c, s: s))
+                }
+                continue
+            }
+            if first == last { break }
+            // The shift is the smaller singular value of the last two rows
+            let shift = smaller(d[last - 1], e[last - 1], d[last])
+            mut f = (d[first].abs() - shift) * (T(1.0).copysign(d[first]) + shift / d[first])
+            mut g = e[first]
+            for i in first..last {
+                let (c, s, r) = givens(f, g)
+                if i > first { e[i - 1] = r }
+                let (h, k) = (s * e[i], s * d[i])
+                f = c * d[i] + h
+                e[i] = c * e[i] - k
+                g = s * d[i + 1]
+                d[i + 1] = c * d[i + 1]
+                right.push(Turn(i: i, j: i + 1, c: c, s: -s))
+                let (c, s, r) = givens(f, g)
+                d[i] = r
+                let (h, k) = (s * d[i + 1], s * e[i])
+                f = c * e[i] + h
+                d[i + 1] = c * d[i + 1] - k
+                if i + 1 < last {
+                    g = s * e[i + 1]
+                    e[i + 1] = c * e[i + 1]
+                }
+                left.push(Turn(i: i, j: i + 1, c: c, s: -s))
+            }
+            e[last - 1] = f
+            if left.len() >= 4 * n {
+                turn(mut x, left)
+                turn(mut y, right)
+                left.clear()
+                right.clear()
+            }
+        }
+    }
+    turn(mut x, left)
+    turn(mut y, right)
+    for i in 0..n { d[i] *= size }
+}
+
+/// (c, s, r) with c f + s g = r and c g - s f = 0
+fn givens<T: Real>(f: T, g: T) -> (T, T, T) noalloc {
+    let r = f.hypot(g)
+    if r == 0.0 { (1.0, 0.0, 0.0) } else { (f / r, g / r, r) }
+}
+
+/// The smaller singular value of the triangle with the rows (f, g) and (0, h)
+fn smaller<T: Real>(f: T, g: T, h: T) -> T noalloc {
+    let (low, high) = (f.abs().min(h.abs()), f.abs().max(h.abs()))
+    if low == 0.0 { return 0.0 }
+    let (a, b, c) = (1.0 + low / high, (high - low) / high, g.abs() / high)
+    // The sum of both values is high sqrt(a² + c²), their difference high sqrt(b² + c²), their product low high
+    2.0 * low / (a.hypot(c) + b.hypot(c))
+}
+
+// ---- parts of matrices ----------------------------------------------------------------------------------------------------------
+
+/// a[row + i, col + j] -= sum[p](l[i, p] * u[p, j]), the terms in rising order of p
+fn subtract<T: Real, n, m, h, k, q>(mut a: Tensor<T, [n, m]>, row: int, col: int, l: Tensor<T, [h, k]>, u: Tensor<T, [k, q]>) noalloc {
+    for i in 0..h { for p in 0..k { for j in 0..q { a[row + i, col + j] -= l[i, p] * u[p, j] } } }
+}
+
+fn part<T: Real, n, m>(a: Tensor<T, [n, m]>, rows: Range, cols: Range) -> Tensor<T, [_, _]> {
+    let c[i in 0..rows.len(), j in 0..cols.len()] = a[rows.at(i), cols.at(j)]
+    c
+}
+
+/// A part with rows and columns exchanged
+fn turned<T: Real, n, m>(a: Tensor<T, [n, m]>, rows: Range, cols: Range) -> Tensor<T, [_, _]> {
+    let c[j in 0..cols.len(), i in 0..rows.len()] = a[rows.at(i), cols.at(j)]
+    c
+}
+
+fn put<T: Real, n, m, h, w>(mut a: Tensor<T, [n, m]>, row: int, col: int, c: Tensor<T, [h, w]>) noalloc {
+    for i in 0..h { for j in 0..w { a[row + i, col + j] = c[i, j] } }
+}
+
+/// Ones on the diagonal
+fn unit<T: Real>(n: int, m: int) -> Tensor<T, [_, _]> {
+    mut a = Tensor<T, [_, _]>.zeros([n, m])
+    for i in 0..n.min(m) { a[i, i] = 1.0 }
+    a
+}

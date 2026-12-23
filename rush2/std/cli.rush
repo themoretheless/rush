@@ -1,0 +1,374 @@
+//! The arguments of a program as a structure. What it says about itself is the declaration:
+//!
+//! - a field without default is a position: `prog photos`
+//! - one with a default or a `T?` is an option: `--max-width 5`, `--max-width=5`, `-m 5` when no other name begins with m
+//! - a `bool` is a switch: `--verbose`, `-v`; `--no-color` when its default is true
+//! - a `List<T>` without default takes all other positions; one with a default is an option that may be repeated
+//! - an enum is a choice of words, or a subcommand when its variants have parts, which are the fields of that command by the same rules;
+//!   a variant with one structure, `Add(AddArgs)`, has the fields of that structure
+//! - `///` in front of a field or variant is its help text
+//!
+//! Behind `--` everything is a position. The structure is described by its JSON Schema, and the arguments become JSON that `json.parse`
+//! reads, so names, types and invariants are those of JSON.
+
+/// The arguments of this program. When they are wrong it says why, prints the usage to standard error and ends with status 2; `--help` prints the usage and ends with 0:
+///
+/// ```
+/// struct Args { /// folder with the photos
+///     dir: str = ".", verbose: bool = false }
+/// if false { print(cli.parse<Args>().dir) }
+/// ```
+@alias("subcommand", "subcommands", "argparse", "parse_args", "argv", "clap") pub fn parse<T>() -> T {
+    let form = form_of_args(json.schema<T>())
+    match read_args<T>(form, env.args()) {
+        Ok(x) => x
+        Err(e) if e.kind == Cancelled => { print(e.text, end: ""); exit(0) }
+        Err(e) => { eprint(f"{e.text}\n\n{usage(form, "")}", end: ""); exit(2) }
+    }
+}
+
+/// The same with these arguments, which do not begin with the name of the program; everything that would end the program is an `Err`, the text of `--help` too:
+///
+/// ```
+/// struct Args { file: str, max: int = 10, dry_run: bool = false }
+/// assert cli.parse_from<Args>(["a.txt", "--max", "5", "-d"])? == Args("a.txt", 5, true)
+/// assert cli.parse_from<Args>(["--max=x", "a.txt"]).err().unwrap().text == "max: expected a number, got \"x\""
+/// ```
+@alias("read", "try_parse_from") pub fn parse_from<T>(args: [str]) -> T ! Error notrap { attempt { read_args<T>(form_of_args(json.schema<T>()), args)? } }
+
+fn read_args<T>(form: CliForm, args: [str]) -> T ! Error {
+    let text = arguments(form, args, "")?
+    match json.parse<T>(text) {
+        Ok(x) => Ok(x)
+        // The place is one in our JSON, nobody has seen that; neither has the variant whose part it is
+        Err(e) => {
+            let text = (e.text.rsplit_once(" (line ") ?? (e.text, "")).0
+            let (path, what) = text.split_once(": ") ?? ("", text)
+            Err(Error(if path.is_empty() || path.contains(" ") { text } else { f"{(path.rsplit_once(".") ?? ("", path)).1}: {what}" }, e.kind))
+        }
+    }
+}
+
+// ---- what is expected ------------------------------------------------------------------------------------------------
+
+enum CliKind { Position, Option, Switch, Rest, Command }
+
+/// `key`: the name in JSON, `name`: on the command line. `text`: takes any word as it is. `most`: may be repeated
+struct CliField { key: str, name: String, doc: str, kind: CliKind, text: bool, many: bool = false, usual: str = "", words: List<str> = [], commands: List<CliForm> = [] }
+
+/// The fields of a structure or of one variant. `whole`: the structure is itself the command, its only field. `wrap`: the variant has one part, a
+/// structure, whose fields these are; its name, or "" without one
+struct CliForm { key: str, name: String, doc: str, fields: List<CliField>, list: bool = false, whole: bool = false, wrap: str? = None }
+
+fn form_of_args(s: Json) -> CliForm {
+    if s["type"].as_str() == Some("object") { return CliForm("", "", "", fields_of_schema(s)) }
+    CliForm("", "", "", [field_of_schema("command", s, "", true)], whole: true)
+}
+
+fn fields_of_schema(s: Json) -> List<CliField> {
+    let required = s["required"].as_array() ?? []
+    s["properties"].items().map(|(key, p)| field_of_schema(key, p, s["description"].as_str() ?? "", required.any(|r| r.as_str() == Some(key)))).collect()
+}
+
+fn field_of_schema(key: str, p: Json, _doc: str, required: bool) -> CliField {
+    // `T?` is a choice between T and null
+    let inner = if p["anyOf"].len() == 2 && p["anyOf"][1]["type"].as_str() == Some("null") { p["anyOf"][0] } else { p }
+    let list = inner["type"].as_str() == Some("array") && !inner["items"].is_null()
+    let item = if list { inner["items"] } else { inner }
+    mut f = CliField(key, key.replace("_", "-"), p["description"].as_str() ?? "", if required { CliKind.Position } else { CliKind.Option }, item["type"].as_str() == Some("string"))
+    if inner["type"].as_str() == Some("boolean") && (required || !p["default"].is_null()) { f.kind = CliKind.Switch }
+    if list { f.many = true; if required { f.kind = CliKind.Rest } }
+    if let Some(d) = p.get("default") { f.usual = d.as_str() ?? f"{d}" }
+    add_words(item, mut f)
+    for c in item["anyOf"].as_array() ?? [] { add_words(c, mut f) }
+    if !f.commands.is_empty() { f.kind = CliKind.Command }
+    f
+}
+
+/// Variants without parts are words; the others are commands, and then the words are commands without fields
+fn add_words(s: Json, mut f: CliField) {
+    for w in s["enum"].as_array() ?? [] { f.words.push(w.as_str() ?? "") }
+    if s["type"].as_str() != Some("object") { return }
+    for (key, parts) in s["properties"].items().take(1) {
+        let doc = s["description"].as_str() ?? ""
+        let name = json.in_form(key, "kebab")
+        // One structure: Add(AddArgs) or Add(args: AddArgs)
+        let single = if parts["type"].as_str() == Some("array") { ("", parts["prefixItems"][0], parts["prefixItems"].len()) } else {
+            let (k, v) = parts["properties"].items().first() ?? ("", Json())
+            (k, v, parts["properties"].len())
+        }
+        if single.2 == 1 && single.1["type"].as_str() == Some("object") && !single.1["properties"].is_null() {
+            f.commands.push(CliForm(key, name, doc, fields_of_schema(single.1), wrap: Some(single.0)))
+            continue
+        }
+        if parts["type"].as_str() == Some("array") {
+            let types = parts["prefixItems"].as_array() ?? []
+            f.commands.push(CliForm(key, name, doc, types.map(|t| field_of_schema("value", t, "", true)).collect(), list: true))
+        } else { f.commands.push(CliForm(key, name, doc, fields_of_schema(parts))) }
+    }
+}
+
+// ---- reading ---------------------------------------------------------------------------------------------------------
+
+fn wrong(what: str) -> Error { Error(what, Format) }
+
+/// The arguments of one form as JSON. `path`: the commands in front of them
+fn arguments(form: CliForm, args: [str], path: str) -> String ! Error {
+    let fields = form.fields
+    mut given: List<List<String>> = fields.map(|_| List<String>()).collect()
+    mut plain: List<str> = []
+    let command = fields.position(|f| f.kind == CliKind.Command)
+    let before = fields.filter(|f| f.kind == CliKind.Position).count()
+    mut (i, ended) = (0, false)
+    while i < args.len() {
+        let a = args[i]
+        i += 1
+        if !ended && a == "--" { ended = true; continue }
+        if !ended && a.starts_with("--") {
+            let (name, behind) = a[2..].split_once("=") ?? (a[2..], "")
+            let value = if name.len() + 2 < a.len() { Some(behind) } else { None }
+            if let Some(k) = fields.position(|f| f.name == name && is_option(f)) { take_option(fields[k], a, value, args, mut i, mut given[k])? }
+            else if let Some(k) = fields.position(|f| f.kind == CliKind.Switch && f"no-{f.name}" == name) {
+                if value.is_some() || !given[k].is_empty() { return Err(wrong(f"{a}: once and without a value")) }
+                given[k].push("false")
+            }
+            else if name == "help" { return Err(Error(usage(form, path), Cancelled)) }
+            else { return Err(wrong(f"there is no option --{name}{nearest(name, fields)}")) }
+            continue
+        }
+        if !ended && a.starts_with("-") && a.len() > 1 && (short_of(fields, a[1..]).is_some() || !a.byte_at(1).is_digit() && a.byte_at(1) != '.') {
+            mut rest = a[1..]
+            while !rest.is_empty() {
+                let Some(k) = short_of(fields, rest) else {
+                    if rest == "h" { return Err(Error(usage(form, path), Cancelled)) }
+                    return Err(wrong(f"there is no option -{rest.slice(0, 1)}, or several names begin with it"))
+                }
+                rest = rest[1..]
+                if fields[k].kind == CliKind.Switch && !rest.starts_with("=") { take_option(fields[k], a, None, args, mut i, mut given[k])?; continue }
+                let value = if rest.is_empty() { None } else { Some(rest.strip_prefix("=") ?? rest) }
+                take_option(fields[k], a, value, args, mut i, mut given[k])?
+                rest = ""
+            }
+            continue
+        }
+        if let Some(k) = command {
+            if plain.len() == before && given[k].is_empty() {
+                given[k].push(command_json(fields[k], a, args[i..], path)?)
+                break
+            }
+        }
+        plain.push(a)
+    }
+
+    // The positions: one word for each, and what is left for the list
+    let left = plain.len() - before
+    let has_rest = fields.any(|f| f.kind == CliKind.Rest)
+    mut at = 0
+    for (k, f) in fields.enumerate() {
+        if f.kind == CliKind.Position {
+            if at >= plain.len() { return Err(wrong(f"{place_name(f)} is missing")) }
+            given[k].push(as_json(f, plain[at])?)
+            at += 1
+        } else if f.kind == CliKind.Rest {
+            for _ in 0..left.max(0) { given[k].push(as_json(f, plain[at])?); at += 1 }
+        } else if f.kind == CliKind.Command && given[k].is_empty() { return Err(wrong(f"{place_name(f)} is missing: {f.words.map(|w| json.in_form(w, "kebab")).collect().join(", ")}{if f.words.is_empty() || f.commands.is_empty() { "" } else { ", " }}{f.commands.map(|c| c.name).collect().join(", ")}")) }
+    }
+    if left > 0 && !has_rest { return Err(wrong(f"nothing is expected for {json.stringify(plain[at])}")) }
+
+    if form.whole { return Ok(given[0][0]) }
+    mut parts: List<String> = []
+    for (k, f) in fields.enumerate() {
+        if given[k].is_empty() && f.kind != CliKind.Rest && !(f.kind == CliKind.Switch && f.usual.is_empty()) { continue }
+        let value = if f.many { f"[{given[k].join(",")}]" } else if given[k].is_empty() { "false" } else { given[k][0] }
+        parts.push(if form.list { value } else { f"{json.stringify(f.key)}:{value}" })
+    }
+    let all = if form.list { f"[{parts.join(",")}]" } else { f"{{{parts.join(",")}}}" }
+    match form.wrap { None => all, Some("") => f"[{all}]", Some(k) => f"{{{json.stringify(k)}:{all}}}" }
+}
+
+fn is_option(f: CliField) -> bool { f.kind == CliKind.Option || f.kind == CliKind.Switch }
+
+/// The option whose name is the only one that begins with the first character of `rest`
+fn short_of(fields: [CliField], rest: str) -> int? {
+    mut found: int? = None
+    for (k, f) in fields.enumerate() {
+        if is_option(f) && !rest.is_empty() && f.name.byte_at(0) == rest.byte_at(0) { if found.is_some() { return None }; found = Some(k) }
+    }
+    found
+}
+
+/// `value` is what stands behind `=`; otherwise the next argument is it, whatever it looks like
+fn take_option(f: CliField, a: str, value: str?, args: [str], mut i: int, mut given: List<String>) -> () ! Error {
+    if !given.is_empty() && !f.many { return Err(wrong(f"--{f.name} stands twice")) }
+    if f.kind == CliKind.Switch {
+        let v = value ?? "true"
+        if v != "true" && v != "false" { return Err(wrong(f"{a}: a switch is true or false")) }
+        given.push(v)
+        return Ok(())
+    }
+    if value.is_none() && i >= args.len() { return Err(wrong(f"--{f.name} needs a value")) }
+    let v = if let Some(v) = value { v } else { i += 1; args[i - 1] }
+    given.push(as_json(f, v)?)
+}
+
+/// A word as JSON: numbers, true and false as they are, everything else as a text
+fn as_json(f: CliField, word: str) -> String ! Error {
+    if !f.words.is_empty() {
+        for w in f.words { if w == word || json.in_form(w, "kebab") == word { return Ok(json.stringify(w)) } }
+        return Err(wrong(f"{f.name}: expected {f.words.map(|w| json.in_form(w, "kebab")).collect().join(", ")}, got {json.stringify(word)}"))
+    }
+    if !f.text && json.parse(word).is_ok() { Ok(word) } else { Ok(json.stringify(word)) }
+}
+
+fn command_json(f: CliField, name: str, args: [str], path: str) -> String ! Error {
+    for c in f.commands {
+        if c.name == name || c.key == name { return Ok(f"{{{json.stringify(c.key)}:{arguments(c, args, f"{path} {c.name}")?}}}") }
+    }
+    for w in f.words {
+        if w != name && json.in_form(w, "kebab") != name { continue }
+        if args.is_empty() { return Ok(json.stringify(w)) }
+        return Err(if args[0] == "--help" || args[0] == "-h" { Error(usage(CliForm(w, "", "", []), f"{path} {name}"), Cancelled) } else { wrong(f"nothing is expected for {json.stringify(args[0])}") })
+    }
+    Err(wrong(f"there is no command {json.stringify(name)}"))
+}
+
+/// The name that was perhaps meant: at most two letters are others
+fn nearest(name: str, fields: [CliField]) -> String {
+    mut (best, least) = ("", 3)
+    for f in fields {
+        let d = distance(name.bytes(), f.name.bytes())
+        if is_option(f) && d < least { best = f.name; least = d }
+    }
+    if best.is_empty() { "" } else { f"; did you mean --{best}?" }
+}
+
+/// Letters to change, put in or take out
+fn distance(a: [u8], b: [u8]) -> int {
+    if a.len() > 40 { return a.len() }
+    mut row = (0..=b.len()).collect()
+    for i in 0..a.len() {
+        mut corner = row[0]
+        row[0] = i + 1
+        for j in 0..b.len() {
+            let above = row[j + 1]
+            row[j + 1] = (corner + int(a[i] != b[j])).min(above + 1).min(row[j] + 1)
+            corner = above
+        }
+    }
+    row[b.len()]
+}
+
+// ---- help ------------------------------------------------------------------------------------------------------------
+
+fn place_name(f: CliField) -> String { if f.kind == CliKind.Rest { f"[{f.name}...]" } else { f"<{f.name}>" } }
+
+fn usage(form: CliForm, path: str) -> String {
+    mut out = f"usage:{path}"
+    for f in form.fields { if !is_option(f) { out += f" {place_name(f)}" } }
+    if form.fields.any(|f| is_option(f)) { out += " [options]" }
+    out += "\n"
+    if !form.doc.is_empty() { out += f"{form.doc}\n" }
+    mut rows: List<(String, String)> = []
+    for f in form.fields { if !is_option(f) && !(f.doc.is_empty() && f.words.is_empty()) && f.kind != CliKind.Command { rows.push((place_name(f), help_of(f))) } }
+    section("", rows, mut out)
+    rows.clear()
+    for f in form.fields {
+        if f.kind != CliKind.Command { continue }
+        for c in f.commands { rows.push((c.name, c.doc)) }
+        for w in f.words { rows.push((json.in_form(w, "kebab"), "")) }
+    }
+    section("commands:", rows, mut out)
+    rows.clear()
+    for f in form.fields {
+        if !is_option(f) { continue }
+        let short = if short_of(form.fields, f.name) == None { "    " } else { f"-{f.name.slice(0, 1)}, " }
+        let name = if f.usual == "true" && f.kind == CliKind.Switch { f"no-{f.name}" } else { f.name }
+        rows.push((f"{short}--{name}{if f.kind == CliKind.Switch { "" } else if f.text { " TEXT" } else { " VALUE" }}", help_of(f)))
+    }
+    rows.push((if short_of(form.fields, "h").is_some() { "    --help" } else { "-h, --help" }, "this text"))
+    section("options:", rows, mut out)
+    out
+}
+
+fn help_of(f: CliField) -> String {
+    mut parts: List<String> = []
+    if !f.doc.is_empty() { parts.push(f.doc) }
+    if !f.words.is_empty() { parts.push(f.words.map(|w| json.in_form(w, "kebab")).collect().join(", ")) }
+    if !f.usual.is_empty() && f.kind != CliKind.Switch && f.usual != "null" && f.usual != "[]" { parts.push(f"({f.usual})") }
+    parts.join(" ")
+}
+
+fn section(head: str, rows: [(String, String)], mut out: String) {
+    if rows.is_empty() { return }
+    out += '\n'
+    if !head.is_empty() { out += f"{head}\n" }
+    let width = rows.map(|r| r.0.len()).max() ?? 0
+    for (name, text) in rows {
+        out += f"  {name}"
+        if !text.is_empty() { out.write_spaces(width + 2 - name.len()); out += text }
+        out += '\n'
+    }
+}
+
+enum CliLevel { Low, VeryHigh }
+struct CliTest {
+    /// where the photos are
+    dir: str
+    files: List<int>
+    to: str
+    max_size: int = 5
+    level: CliLevel = CliLevel.Low
+    name: str?
+    tag: List<str> = []
+    color: bool = true
+    verbose: bool = false
+}
+enum CliGit {
+    /// puts files into the index
+    Add(paths: List<str>, force: bool)
+    Commit(message: str?, amend: bool)
+    LogAll
+    Seek(int, str)
+}
+struct CliTool { root: str = ".", what: CliGit }
+struct CliAdd { path: str, force: bool = false, depth: int = 1 }
+enum CliBoth { Add(CliAdd), Copy(args: CliAdd), Price(product: str, count: int = 1, loud: bool = false), Nothing }
+
+fn text_of_err<T>(r: T ! Error) -> String { match r { Ok(_) => "no error", Err(e) => e.text } }
+
+test "options and positions" {
+    let a = parse_from<CliTest>(["d", "--max-size", "-3", "1", "-2", "out", "-n=x", "--level=very-high", "--tag", "a", "-tb", "--no-color", "-v"])?
+    assert a == CliTest("d", [1, -2], "out", -3, CliLevel.VeryHigh, Some("x"), ["a", "b"], false, true)
+    let b = parse_from<CliTest>(["d", "--", "--to", "--name", "null"]).err().unwrap().text
+    assert b == "files[0]: expected a number, got \"--to\"", b
+    assert parse_from<CliTest>(["d", "t", "--name", "null"])?.name == Some("null") && parse_from<CliTest>(["", "-"])?.to == "-"
+}
+
+test "what is wrong" {
+    let cases: [(List<str>, str)] = [(["d"], "<to> is missing"), (["d", "t", "--max-siz=1"], "there is no option --max-siz; did you mean --max-size?"), (["d", "t", "--max-size"], "--max-size needs a value"),
+                         (["d", "t", "-v", "--verbose"], "--verbose stands twice"), (["d", "t", "-vx"], "there is no option -x, or several names begin with it"), (["d", "t", "--level", "x"], "level: expected low, very-high, got \"x\""),
+                         (["d", "t", "--max-size", "1.5"], "max_size: expected a whole number, got 1.5"), (["d", "t", "--verbose=1"], "--verbose=1: a switch is true or false")]
+    for (args, text) in cases {
+        let got = text_of_err(parse_from<CliTest>(args))
+        assert got == text, got
+    }
+}
+
+test "commands" {
+    assert parse_from<CliTool>(["-r", "x", "add", "a", "--force", "b"])? == CliTool("x", CliGit.Add(["a", "b"], true)) && parse_from<CliGit>(["log-all"])? == CliGit.LogAll
+    assert parse_from<CliGit>(["commit", "--message=null"])? == CliGit.Commit(Some("null"), false) && parse_from<CliGit>(["seek", "4", "5"])? == CliGit.Seek(4, "5")
+    assert text_of_err(parse_from<CliGit>(["push"])) == "there is no command \"push\"" && text_of_err(parse_from<CliTool>([])) == "<what> is missing: log-all, add, commit, seek"
+}
+
+test "variants with one structure, and defaults in variants" {
+    assert parse_from<CliBoth>(["add", "x", "--force"])? == CliBoth.Add(CliAdd("x", true)) && parse_from<CliBoth>(["copy", "-d", "3", "x"])? == CliBoth.Copy(CliAdd("x", false, 3))
+    assert parse_from<CliBoth>(["price", "tea"])? == CliBoth.Price("tea", 1, false) && parse_from<CliBoth>(["price", "--count=4", "tea", "-l"])? == CliBoth.Price("tea", 4, true)
+    assert text_of_err(parse_from<CliBoth>(["price", "tea", "3"])) == "nothing is expected for \"3\""
+    assert text_of_err(parse_from<CliBoth>(["add", "--help"])).starts_with("usage: add <path> [options]\n\noptions:\n  -f, --force\n  -d, --depth VALUE  (1)\n"), text_of_err(parse_from<CliBoth>(["add", "--help"]))
+}
+
+test "help" {
+    let t = text_of_err(parse_from<CliTest>(["--help"]))
+    assert t.starts_with("usage: <dir> [files...] <to> [options]\n\n  <dir>  where the photos are\n\noptions:\n  -m, --max-size VALUE  (5)\n  -l, --level TEXT      low, very-high (Low)\n"), t
+    assert text_of_err(parse_from<CliTool>(["add", "-h"])).starts_with("usage: add [paths...] [options]\nputs files into the index\n"), text_of_err(parse_from<CliTool>(["add", "-h"]))
+}

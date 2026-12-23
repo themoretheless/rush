@@ -1,0 +1,6 @@
+//! spec: 7.3 requires of a property test filters its inputs; a return ends the test with this input
+//! mode: test
+//! failed: too strict
+test "difference" for a: u8, b: u8 requires a < b { if b == 255 { return }; assert int(b) - int(a) > 0 }
+test "a changed input" for mut xs: List<int>, n: int { xs.push(n); assert xs.last() == Some(n) }
+test "too strict" for n: int requires n == 123456 { assert true }

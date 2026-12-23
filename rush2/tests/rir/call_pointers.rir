@@ -1,0 +1,43 @@
+; functions that write through addresses of slots of their callers
+; out: -1024
+; out: 300
+; expect: -724
+func @minmax(i64, i64, i64, i64) -> () noinline {
+b0:
+  %0 = param.i64 0
+  %1 = param.i64 1
+  %2 = param.i64 2
+  %3 = param.i64 3
+  %4 = load.i64 %0[0]
+  jmp b1
+b1:
+  %5 = phi.i64 [b0 1] [b2 %11]
+  %6 = phi.i64 [b0 %4] [b2 %9]
+  %7 = phi.i64 [b0 %4] [b2 %10]
+  %12 = icmp.lt.i64 %5, %1
+  br %12, b2, b3
+b2:
+  %8 = load.i64 %0[%5*8]
+  %9 = smin.i64 %6, %8
+  %10 = smax.i64 %7, %8
+  %11 = add.i64 %5, 1
+  jmp b1
+b3:
+  store.i64 %6, %2[0]
+  store.i64 %7, %3[0]
+  ret
+}
+data @numbers align 8 x"0500000000000000f7ffffffffffffff2c010000000000000000000000000000070000000000000000fcffffffffffff"
+func @main() -> (i64) {
+b0:
+  %1 = slot.i64 8 align 8
+  %2 = slot.i64 8 align 8
+  %3 = addr.i64 @numbers
+  call @minmax(%3, 6, %1, %2)
+  %4 = load.i64 %1[0]
+  %5 = load.i64 %2[0]
+  callx @rt_test_print(%4)
+  callx @rt_test_print(%5)
+  %6 = add.i64 %4, %5
+  ret %6
+}

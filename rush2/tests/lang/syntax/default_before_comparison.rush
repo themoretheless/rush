@@ -1,0 +1,14 @@
+//! spec: 1.2 ?? binds weaker than | and stronger than comparisons
+//! expect:
+//! | 3
+//! | 4
+//! | true
+//! | true
+fn main() {
+    let none: int? = None
+    let four: int? = 4
+    print(none ?? 1 + 2)
+    print(four ?? 1 | 2)
+    print(none ?? 7 == 7)
+    print(four ?? 7 < 5)
+}

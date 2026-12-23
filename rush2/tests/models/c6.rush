@@ -1,0 +1,87 @@
+enum Tree { Leaf, Node(left: Tree, value: int, right: Tree) }
+
+fn insert(t: Tree, v: int) -> Tree {
+    match t {
+        Leaf => Node(Leaf, v, Leaf),
+        Node(left, x, right) => {
+            if v < x { Node(insert(left, v), x, right) }
+            else if v > x { Node(left, x, insert(right, v)) }
+            else { t }
+        }
+    }
+}
+
+fn contains(t: Tree, v: int) -> bool {
+    match t {
+        Leaf => false,
+        Node(left, x, right) => {
+            if v == x { true } else if v < x { contains(left, v) } else { contains(right, v) }
+        }
+    }
+}
+
+fn in_order(t: Tree) -> List<int> {
+    match t {
+        Leaf => List<int>(),
+        Node(left, x, right) => {
+            mut out = in_order(left)
+            out.push(x)
+            for v in in_order(right) { out.push(v) }
+            out
+        }
+    }
+}
+
+fn height(t: Tree) -> int {
+    match t {
+        Leaf => 0,
+        Node(left, _, right) => 1 + height(left).max(height(right)),
+    }
+}
+
+fn min_value(t: Tree) -> int? {
+    match t {
+        Leaf => None,
+        Node(left, x, right) => match left {
+            Leaf => Some(x),
+            _ => min_value(left),
+        },
+    }
+}
+
+fn remove(t: Tree, v: int) -> Tree {
+    match t {
+        Leaf => Leaf,
+        Node(left, x, right) => {
+            if v < x { Node(remove(left, v), x, right) }
+            else if v > x { Node(left, x, remove(right, v)) }
+            else {
+                match min_value(right) {
+                    None => left,
+                    Some(m) => Node(left, m, remove(right, m)),
+                }
+            }
+        }
+    }
+}
+
+fn main() {
+    mut tree = Leaf
+    for v in [50, 30, 70, 20, 40, 60, 80, 30] {
+        tree = insert(tree, v)
+    }
+    let values = in_order(tree).map(|v| f"{v}").join(", ")
+    print(f"in order: {values}")
+    print(f"height: {height(tree)}")
+    for probe in [40, 45] {
+        print(f"contains {probe}: {contains(tree, probe)}")
+    }
+    tree = remove(tree, 50)
+    tree = remove(tree, 20)
+    tree = remove(tree, 99)
+    let rest = in_order(tree).map(|v| f"{v}").join(", ")
+    print(f"after removing 50 and 20: {rest}")
+    print(f"height now: {height(tree)}")
+    let least = min_value(tree) ?? -1
+    print(f"smallest: {least}")
+}

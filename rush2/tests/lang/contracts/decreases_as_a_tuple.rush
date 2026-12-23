@@ -1,0 +1,18 @@
+//! spec: 4.2 decreases: a tuple shrinks when its first different part shrinks
+//! expect:
+//! | 9
+fn main() {
+    mut a = 3
+    mut b = 0
+    mut rounds = 0
+    while a > 0 || b > 0
+        decreases (a, b)
+    {
+        if b > 0 { b -= 1 } else {
+            a -= 1
+            b = a * 2
+        }
+        rounds += 1
+    }
+    print(rounds)
+}

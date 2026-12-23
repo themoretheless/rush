@@ -1,0 +1,810 @@
+//! Numbers as text and text as numbers: the digits behind `print`, `f"{x:.2}"` and `T.parse`.
+//!
+//! A float is written with the fewest digits that read back as the same number, and of these texts with the nearest one. A text
+//! is read as the float next to it, halves to the even neighbour, however long it is. Nothing here takes memory: the caller gives
+//! the place for the text and gets its length back.
+
+/// 10^0 to 10^19
+pub const TENS: [u64; 20] = [
+    1, 10, 100, 1_000, 10_000, 100_000, 1_000_000, 10_000_000, 100_000_000, 1_000_000_000
+    10_000_000_000, 100_000_000_000, 1_000_000_000_000, 10_000_000_000_000, 100_000_000_000_000, 1_000_000_000_000_000
+    10_000_000_000_000_000, 100_000_000_000_000_000, 1_000_000_000_000_000_000, 10_000_000_000_000_000_000
+]
+const HALF: u64 = 0x8000_0000_0000_0000
+/// The digit 0 in all eight bytes
+const ZEROS: u64 = 0x3030_3030_3030_3030
+
+// ---- digits, eight at a time ----------------------------------------------------------------------------------------
+
+/// How many digits x has: ```decimal.width(0) == 1 && decimal.width(999) == 3 && decimal.width(1000) == 4```
+pub fn width(x: u64) -> int noalloc {
+    let n = (64 - (x | 1).leading_zeros()) * 1233 >> 12
+    n + int(x | 1 >= TENS[n])
+}
+
+/// The eight digits of x, which is below 10^8, as numbers from 0 to 9; the first one is the lowest byte
+@inline fn spread(x: u64) -> u64 noalloc {
+    // Twice four digits, four times two, eight times one. A step moves the quotient into the upper half and leaves the rest
+    // below; it is the product with 2^40 / 10^4, 2^19 / 100 and 2^10 / 10, rounded up
+    let four = x +% (0x1_0000_0000 - 10_000) *% (x *% 109_951_163 >> 40)
+    let two = four +% (0x1_0000 - 100) *% (four *% 5243 >> 19 & 0x7f_0000_007f)
+    let one = two +% (0x100 - 10) *% (two *% 103 >> 10 & 0xf_000f_000f_000f)
+    one.swap_bytes()
+}
+
+/// The number that eight digits in the bytes of x make, the first one in the lowest byte
+fn gather(x: u64) -> u64 noalloc {
+    let two = (x & 0x0f0f_0f0f_0f0f_0f0f) *% (10 << 8 | 1) >> 8 & 0xff_00ff_00ff_00ff
+    let four = two *% (100 << 16 | 1) >> 16 & 0xffff_0000_ffff
+    four *% (10_000 << 32 | 1) >> 32
+}
+
+/// Are all eight bytes digits?
+fn are_digits(x: u64) -> bool noalloc { no_digits(x) == 0 }
+/// 0 when they are
+fn no_digits(x: u64) -> u64 noalloc { ((x +% 0x4646_4646_4646_4646) | (x -% ZEROS)) & 0x8080_8080_8080_8080 }
+
+// ---- whole numbers --------------------------------------------------------------------------------------------------
+
+/// Writes x and returns the length.
+///
+/// ```
+/// mut out: [u8; 32] = [0; 32]
+/// let n = decimal.write_int(-120, mut out)
+/// assert out[..n] == b"-120"
+/// ```
+pub fn write_int(x: int, mut out: [u8]) -> int noalloc
+    requires out.len() >= 32
+{
+    out[0] = '-'
+    let at = int(x < 0)
+    at + write_u64(if x < 0 { 0 -% u64.wrapping(x) } else { u64.wrapping(x) }, mut out[at..])
+}
+
+/// Writes x in the base `radix` from 2 to 36 and returns the length.
+///
+/// ```
+/// mut out: [u8; 64] = [0; 64]
+/// let n = decimal.write_u64(255, mut out, 16)
+/// assert out[..n] == b"ff"
+/// ```
+pub fn write_u64(x: u64, mut out: [u8], radix: int = 10, upper: bool = false) -> int noalloc
+    requires 2 <= radix <= 36 && out.len() >= (if radix == 10 { 28 } else { 64 })
+{
+    if radix == 10 { write_decimal(x, mut out) } else { write_radix(x, mut out, u64(radix), upper) }
+}
+
+/// Up to eight digits, then groups of eight
+fn write_decimal(x: u64, mut out: [u8]) -> int noalloc
+    requires out.len() >= 28
+{
+    if x < TENS[8] { return write_first(x, mut out) }
+    let n = write_decimal(x / TENS[8], mut out)
+    set_word(mut out, n, spread(x % TENS[8]) | ZEROS)
+    n + 8
+}
+
+/// Writes a number below 10^8. It changes eight bytes, whatever the length is
+fn write_first(x: u64, mut out: [u8]) -> int noalloc
+    requires out.len() >= 8
+{
+    let d = spread(x)
+    // Zeros in front of the first digit; the last digit stays
+    let zeros = (d | HALF).trailing_zeros() >> 3
+    set_word(mut out, 0, (d | ZEROS) >> 8 *% zeros)
+    8 - zeros
+}
+
+/// Eight bytes from place i on, the lowest one first
+@inline fn set_word(mut out: [u8], i: int, w: u64) noalloc
+    requires 0 <= i && i <= out.len() - 8
+{ mem.ptr(out).add(i).cast<u64>().store(0, w) }
+
+fn write_radix(x: u64, mut out: [u8], radix: u64, upper: bool) -> int noalloc
+    requires out.len() >= 64
+{
+    let ten: u8 = if upper { 'A' } else { 'a' }
+    mut n = 1
+    mut rest = x / radix
+    while rest > 0 { rest = rest / radix; n += 1 }
+    rest = x
+    for i in (0..n).rev() {
+        let d = int(rest % radix)
+        out[i] = if d < 10 { '0' + d } else { ten + d - 10 }
+        rest = rest / radix
+    }
+    n
+}
+
+/// Reads a whole number from `least` to `most`: digits, a sign in front, `0x 0b 0o`, `_` between digits. ```decimal.parse_int("-0x1_0", -100, 100)? == -16```
+pub fn parse_int(text: str, least: int, most: int) -> int ! Error {
+    let (p, n) = (mem.text_ptr(text), text.len())
+    if n == 0 { return parse_any(text, least, most) }
+    // Up to 16 digits: the first and the last eight bytes, which may be the same in part. The length decides once, no digit does
+    let minus = p.load(0) == '-'
+    let (q, m) = (p.add(int(minus)), n -% int(minus))
+    mut (x, wrong) = (u64(0), u64(1))
+    if 9 <= m <= 16 {
+        let (head, tail) = (mem.word(q, 0), mem.word(q, m -% 8))
+        let s = 8 *% (16 -% m)
+        x = gather(head) *% TENS[m - 8] +% gather((tail ^ ZEROS) >> s << s)
+        wrong = no_digits(head) | no_digits(tail)
+    } else if 4 <= m <= 8 {
+        let s = 8 *% (8 -% m)
+        let all = u64(mem.half(q, 0)) | u64(mem.half(q, m -% 4)) << (32 -% s)
+        x = gather((all ^ ZEROS >> s) << s)
+        wrong = no_digits(all | ~(~u64(0) >> s) & ZEROS)
+    } else if 1 <= m <= 3 {
+        let (i, j) = (m >> 1, m -% 1)
+        let all = u64(q.load(0)) | u64(q.load(i)) << (8 *% i) | u64(q.load(j)) << (8 *% j)
+        let s = 8 *% (8 -% m)
+        x = gather((all ^ ZEROS >> s) << s)
+        wrong = no_digits(all | ~(~u64(0) >> s) & ZEROS)
+    }
+    let v = int.wrapping(if minus { 0 -% x } else { x })
+    if wrong == 0 && least <= v <= most { return Ok(v) }
+    parse_any(text, least, most)
+}
+
+/// All other forms and lengths, and what is no number
+@cold fn parse_any(text: str, least: int, most: int) -> int ! Error {
+    let b = text.bytes()
+    let minus = b.len() > 0 && b[0] == '-'
+    // The amount goes up to 2^63, which has no counterpart above 0
+    let limit = if minus { 0 -% u64.wrapping(least.min(0)) } else { u64(most.max(0)) }
+    match read_amount(b[int(minus || b.len() > 0 && b[0] == '+')..], limit) {
+        Some(x) => Ok(if minus { int.wrapping(0 -% x) } else { int.wrapping(x) })
+        None => bad(text, f"a whole number from {least} to {most}")
+    }
+}
+
+/// The same for numbers up to 2^64 - 1. ```decimal.parse_u64("18446744073709551615", u64.MAX)? == u64.MAX```
+pub fn parse_u64(text: str, most: u64) -> u64 ! Error {
+    let b = text.bytes()
+    match read_amount(b[int(b.len() > 0 && b[0] == '+')..], most) {
+        Some(x) => Ok(x)
+        None => bad(text, f"a whole number from 0 to {most}")
+    }
+}
+
+/// A number up to `limit` without a sign; None when it is larger or no number
+fn read_amount(b: [u8], limit: u64) -> u64? noalloc {
+    mut all: u64 = 0
+    if 0 < b.len() <= 19 && scan_digits(b, 0, false, mut all) == b.len() { return if all <= limit { Some(all) } else { None } }
+    mut (from, radix) = (0, u64(10))
+    if b.len() > 2 && b[0] == '0' {
+        radix = match b[1] { 'x' | 'X' => 16, 'b' | 'B' => 2, 'o' | 'O' => 8, _ => 10 }
+        if radix != 10 { from = 2 }
+    }
+    mut x: u64 = 0
+    mut gap = true                                          // no `_` in front, behind or twice
+    for c in b[from..] {
+        if c == '_' && !gap { gap = true; continue }
+        let (low, over) = u64.widening_mul(x, radix)
+        let (sum, carry) = u64.carrying_add(low, digit_of(c), 0)
+        if digit_of(c) >= radix || over + carry > 0 { return None }
+        x = sum
+        gap = false
+    }
+    if gap || x > limit { None } else { Some(x) }
+}
+
+/// The value of a digit up to z, 255 for everything else
+fn digit_of(c: u8) -> u64 noalloc {
+    let letter = c | 0x20
+    if '0' <= c <= '9' { u64(c - '0') } else if 'a' <= letter <= 'z' { u64(letter - 'a' + 10) } else { 255 }
+}
+
+fn bad<T>(text: str, wanted: str) -> T ! Error {
+    let more = if text.len() > 40 { " ..." } else { "" }
+    Err(Error(f"{text.slice(0, 40):?}{more} is not {wanted}", Format))
+}
+
+// ---- floats are m * 2^e ---------------------------------------------------------------------------------------------
+
+/// How a float type divides its bits: `digits` for the fraction, above them the exponent, above that the sign. Without the
+/// sign they count the numbers from 0 to `infinity`; the first one above 0 is 2^least
+struct FloatForm { digits: int, least: int, infinity: u64 }
+
+fn form_of<T: Float>() -> FloatForm noalloc {
+    let infinity = bits_of(T.INFINITY)
+    let digits = infinity.trailing_zeros()
+    FloatForm(digits, 2 - (1 << infinity.count_ones() - 1) - digits, infinity)
+}
+
+fn bits_of<T: Float>(x: T) -> u64 noalloc {
+    if const size_of<T>() == 8 { u64.from_bits(x) } else if const size_of<T>() == 4 { u64(u32.from_bits(x)) } else { u64(u16.from_bits(x)) }
+}
+
+fn of_bits<T: Float>(b: u64) -> T noalloc {
+    if const size_of<T>() == 8 { T.from_bits(b) } else if const size_of<T>() == 4 { T.from_bits(u32(b)) } else { T.from_bits(u16(b)) }
+}
+
+impl FloatForm {
+    /// The bits of a number as (m, e): its value is m * 2^e
+    fn split(self, b: u64) -> (u64, int) noalloc {
+        let (m, e) = (b & (u64(1) << self.digits) - 1, int(b >> self.digits))
+        if e == 0 { (m, self.least) } else { (m | u64(1) << self.digits, self.least + e - 1) }
+    }
+    /// The float with these bits and a sign, whose bit comes next above the exponent
+    fn signed<T: Float>(self, b: u64, minus: bool) -> T noalloc { of_bits(if minus { b + self.infinity + (u64(1) << self.digits) } else { b }) }
+}
+
+/// The first 128 bits of a power of ten: it is (hi * 2^64 + lo) * 2^(log2_of(q) - 127) and something behind that
+struct PowerOfTen { hi: u64, lo: u64 }
+
+/// 10^-342 to 10^324: every other power gives 0 or infinity with nineteen digits
+const POWERS: [PowerOfTen; 667] = make_powers()
+const FIRST = -342
+
+/// floor(q * log2(10)) and floor(e * log10(2)), right for all exponents of `f64`
+fn log2_of(q: int) -> int noalloc { q * 217706 >> 16 }
+fn log10_of(e: int) -> int noalloc { e * 1262611 >> 22 }
+
+/// From 10^0 up and down in 256 bits. The highest bit is 1 all the time, and 2^64 is 5 * 0x3333_3333_3333_3333 + 1
+fn make_powers() -> [PowerOfTen; 667] {
+    mut out = [PowerOfTen(0, 0); 667]
+    let one: [u64; 4] = [HALF, 0, 0, 0]
+    mut d = one
+    for q in 0..325 {
+        out[q - FIRST] = PowerOfTen(d[0], d[1])
+        mut over: u64 = 0
+        for i in (0..4).rev() {
+            let (low, high) = u64.widening_mul(d[i], 5)
+            let (sum, carry) = u64.carrying_add(low, over, 0)
+            d[i] = sum
+            over = high + carry
+        }
+        let by = if over >= 4 { 3 } else { 2 }
+        for i in (0..4).rev() { d[i] = d[i] >> by | (if i > 0 { d[i - 1] } else { over }) << 64 - by }
+    }
+    d = one
+    for q in 1..343 {
+        let by = if d[0] >> 61 == 4 { 3 } else { 2 }
+        mut rest = d[0] >> 64 - by
+        for i in 0..4 {
+            let x = d[i] << by | (if i < 3 { d[i + 1] >> 64 - by } else { 0 })
+            d[i] = rest * 0x3333_3333_3333_3333 + x / 5 + (rest + x % 5) / 5
+            rest = (rest + x % 5) % 5
+        }
+        out[-FIRST - q] = PowerOfTen(d[0], d[1])
+    }
+    out
+}
+
+/// a * p without the lowest 64 bits, as (high, low)
+fn times(a: u64, p: PowerOfTen) -> (u64, u64) noalloc {
+    let (low, high) = u64.widening_mul(a, p.hi)
+    let (sum, carry) = u64.carrying_add(low, u64.widening_mul(a, p.lo).1, 0)
+    (high +% carry, sum)
+}
+
+// ---- the shortest text ----------------------------------------------------------------------------------------------
+
+/// The fewest digits d and the exponent k such that d * 10^k is nearer to m * 2^e than to every other number of the type.
+/// d has up to 17 digits, zeros at its end are allowed. `closer`: the next number below is only half as far away
+fn shortest(m: u64, e: int, closer: bool) -> (u64, int) noalloc {
+    if closer { return shortest_always(m, e, closer) }
+    // m * 2^e is x * 10^k with x = whole + part / 2^64, and the distance between two numbers of the type becomes 1 to 10
+    let k = log10_of(e)
+    let p = POWERS[-k - FIRST]
+    let by = e + log2_of(-k)                                // 0 to 3
+    let (whole, part) = times(m << by + 1, p)
+    // Does the interval around x, half that distance to both sides, contain a multiple of ten? In units of 2^-60
+    let last = whole % 10
+    let above = last << 60 | part >> 4                      // from the multiple of ten below
+    let reach = p.hi >> 4 - by
+    let ten: u64 = 0xa000_0000_0000_0000                    // 10 * 2^60
+    // Both are up to one unit too small. Where that could change an answer the exact way decides
+    if above +% 1 -% reach <= 1 || ten -% (above +% reach) <= 2 || part +% 1 -% HALF <= 1 { return shortest_always(m, e, closer) }
+    if above < reach { return (whole - last, k) }
+    if above + reach > ten && whole >= 10 { return (whole - last + 10, k) }     // 9 and 10 have one digit both
+    (whole + u64(part > HALF), k)
+}
+
+/// The same for every number. Raffaello Giulietti, "The Schubfach way to render doubles", 2021
+fn shortest_always(m: u64, e: int, closer: bool) -> (u64, int) noalloc {
+    let k = if closer { e * 1262611 - 524031 >> 22 } else { log10_of(e) }        // floor(log10(3/4 * 2^e))
+    let p = POWERS[-k - FIRST]
+    let p = if 0 <= -k <= 55 { p } else { PowerOfTen(p.hi, p.lo + 1) }           // rounded up where it is not exact
+    let by = e + log2_of(-k) + 1
+    // Four times the number and the ends of its interval, in units of 10^k; the lowest bit is 1 when something was cut
+    let odd = m & 1                                                              // an even m owns the ends
+    let low = times_odd(4 * m - (if closer { 1 } else { 2 }) << by, p) + odd
+    let x = times_odd(4 * m << by, p)
+    let high = times_odd(4 * m + 2 << by, p) - odd
+    let whole = x / 4
+    // One multiple of ten in the interval, or one whole number, or the nearer one of two
+    let tens = whole / 10 * 10
+    let (below, above) = (low <= 4 * tens, 4 * tens + 40 <= high)
+    if below != above && tens > 0 { return (if above { tens + 10 } else { tens }, k) }
+    let (below, above) = (low <= 4 * whole, 4 * whole + 4 <= high)
+    if below != above { return (whole + u64(above), k) }
+    let middle = 4 * whole + 2
+    (whole + u64(x > middle || x == middle && whole & 1 == 1), k)
+}
+
+fn times_odd(a: u64, p: PowerOfTen) -> u64 noalloc {
+    let (high, low) = times(a, p)
+    high | u64(low > 1)
+}
+
+/// Writes x with the fewest digits that read back as x and returns the length: `7.0`, `0.001`, `1.5e-7`, `inf`, `-inf`, `NaN`.
+/// Numbers from 1e16 on and below 1e-4 have an exponent.
+///
+/// ```
+/// mut out: [u8; 32] = [0; 32]
+/// let n = decimal.write_float(1.0 / 3.0, mut out)
+/// assert out[..n] == b"0.3333333333333333"
+/// ```
+pub fn write_float<T: Float>(x: T, mut out: [u8]) -> int noalloc
+    requires out.len() >= 32
+{
+    let f = form_of<T>()
+    let (b, minus) = without_sign(x, f)
+    if b >= f.infinity { return write_special(b > f.infinity, minus, mut out) }
+    out[0] = '-'
+    let at = int(minus)
+    let (m, e) = f.split(b)
+    // Whole numbers in the range where the type has all of them
+    if b == 0 || -f.digits <= e <= 0 && m & (u64(1) << -e) - 1 == 0 {
+        let n = at + write_u64(if b == 0 { 0 } else { m >> -e }, mut out[at..])
+        out[n] = '.'
+        out[n + 1] = '0'
+        return n + 2
+    }
+    let (d, k) = shortest(m, e, m == u64(1) << f.digits && e > f.least)
+    let n = width(d)
+    at + write_digits(d * TENS[17 - n], k + n - 1, false, mut out[at..])
+}
+
+/// The bits of x without its sign, and whether it has one
+fn without_sign<T: Float>(x: T, f: FloatForm) -> (u64, bool) noalloc {
+    let b = bits_of(x)
+    let all = f.infinity | (u64(1) << f.digits) - 1
+    (b & all, b > all)
+}
+
+fn write_special(nan: bool, minus: bool, mut out: [u8]) -> int noalloc {
+    if nan { out[0..3] = "NaN".bytes(); return 3 }
+    if minus { out[0..4] = "-inf".bytes(); return 4 }
+    out[0..3] = "inf".bytes()
+    3
+}
+
+/// Writes d, which has 17 digits, without the zeros at its end; the first digit stands for 10^e
+fn write_digits(d: u64, e: int, scientific: bool, mut out: [u8]) -> int noalloc
+    requires TENS[16] <= d < TENS[17] && out.len() >= 31
+{
+    let first: u8 = '0' + int(d / TENS[16])
+    let rest = d % TENS[16]
+    let (a, b) = (spread(rest / TENS[8]), spread(rest % TENS[8]))
+    // How many of the other sixteen digits are needed
+    let n = if b != 0 { 16 - b.leading_zeros() / 8 } else { 8 - a.leading_zeros() / 8 }
+    let (a, b) = (a | ZEROS, b | ZEROS)
+    if -4 <= e < 0 && !scientific {
+        out[0..8] = "0.000000".bytes()
+        let at = 1 - e
+        out[at] = first
+        out[at + 1..at + 9] = a.to_le_bytes()
+        out[at + 9..at + 17] = b.to_le_bytes()
+        return at + 1 + n
+    }
+    // The point goes between the digits, what is behind it moves by one byte
+    let plain = 0 <= e < 16 && !scientific
+    let point = if plain { e } else { 0 }
+    let (a2, b2) = if point < 8 { (with_point(a, point), a >> 56 | b << 8) } else { (a, with_point(b, point - 8)) }
+    out[0] = first
+    out[1..9] = a2.to_le_bytes()
+    out[9..17] = b2.to_le_bytes()
+    out[17] = u8(b >> 56)
+    if plain { return point + 2 + (n - point).max(1) }
+    write_exponent(e, mut out, if n == 0 { 1 } else { n + 2 })
+}
+
+/// Eight digits with a point in front of digit i; the last one falls out
+fn with_point(x: u64, i: int) -> u64 noalloc {
+    let front = (u64(1) << 8 * i) - 1
+    x & front | u64('.') << 8 * i | (x & ~front) << 8
+}
+
+/// Writes `e-7` behind the first n bytes
+fn write_exponent(e: int, mut out: [u8], n: int) -> int noalloc {
+    out[n] = 'e'
+    out[n + 1] = '-'
+    let at = n + 1 + int(e < 0)
+    at + write_first(u64(e.abs()), mut out[at..])
+}
+
+// ---- a given number of digits ---------------------------------------------------------------------------------------
+
+/// How many bytes `write_fixed` wants for this number. ```decimal.fixed_room(1.5, 2) >= 4```
+pub fn fixed_room(x: f64, places: int) -> int noalloc {
+    let e = int(u64.from_bits(x) >> 52 & 0x7ff) - 1023
+    32 + places.max(0) + (if e > 0 { log10_of(e) } else { 0 })
+}
+
+/// Writes x with exactly `places` digits behind the point, rounded from its exact value, halves to the even digit.
+///
+/// ```
+/// mut out: [u8; 40] = [0; 40]
+/// let n = decimal.write_fixed(2.675, 2, mut out)          // the f64 next to 2.675 is a little smaller
+/// assert out[..n] == b"2.67"
+/// ```
+pub fn write_fixed(x: f64, places: int, mut out: [u8]) -> int noalloc
+    requires places >= 0 && out.len() >= fixed_room(x, places)
+{
+    let f = form_of<f64>()
+    let (b, minus) = without_sign(x, f)
+    if b >= f.infinity { return write_special(b > f.infinity, minus, mut out) }
+    out[0] = '-'
+    let at = int(minus)
+    let (m, e) = f.split(b)
+    if places <= 19 && e <= 11 { return at + write_fixed_quick(m, e, places, mut out[at..]) }
+    mut d = DigitGroups.new(m, e)
+    d.round(places)
+    d.write(-d.exponent().max(0), places, 1, mut out, at)
+}
+
+/// The way for up to 19 places and numbers below 2^64: one product gives all digits behind the point
+fn write_fixed_quick(m: u64, e: int, places: int, mut out: [u8]) -> int noalloc {
+    // m * 2^e is whole + (high * 2^64 + low) / 2^128; what is smaller than that rounds to 0
+    let by = -e
+    mut whole: u64 = if by <= 0 { m << e } else if by < 64 { m >> by } else { 0 }
+    let high: u64 = if by <= 0 || by >= 128 { 0 } else if by <= 64 { m << 64 - by } else { m >> by - 64 }
+    let low: u64 = if 64 < by < 128 { m << 128 - by } else { 0 }
+    let (rest, up) = u64.widening_mul(low, TENS[places])
+    let (part, digits) = u64.widening_mul(high, TENS[places])
+    let (part, carry) = u64.carrying_add(part, up, 0)
+    mut digits = digits + carry
+    let odd = (if places == 0 { whole } else { digits }) & 1 == 1
+    if part > HALF || part == HALF && (rest > 0 || odd) { digits += 1 }
+    if digits == TENS[places] { digits = 0; whole += 1 }
+    let n = write_u64(whole, mut out)
+    if places == 0 { return n }
+    out[n] = '.'
+    mut left = digits
+    for i in (n + 1..n + 1 + places).rev() {
+        out[i] = '0' + int(left % 10)
+        left = left / 10
+    }
+    n + 1 + places
+}
+
+/// Writes x with an exponent and `places` digits behind the point, or as few as are needed.
+///
+/// ```
+/// mut out: [u8; 40] = [0; 40]
+/// let n = decimal.write_scientific(1234.5, 2, mut out)
+/// assert out[..n] == b"1.23e3"
+/// ```
+pub fn write_scientific<T: Float>(x: T, places: int?, mut out: [u8]) -> int noalloc
+    requires (places ?? 0) >= 0 && out.len() >= 32 + (places ?? 0)
+{
+    let f = form_of<T>()
+    let (b, minus) = without_sign(x, f)
+    if b >= f.infinity { return write_special(b > f.infinity, minus, mut out) }
+    out[0] = '-'
+    let at = int(minus)
+    let (m, e) = f.split(b)
+    let Some(places) = places else {
+        if b == 0 { out[at..at + 3] = "0e0".bytes(); return at + 3 }
+        return at + write_shortest_scientific(m, e, m == u64(1) << f.digits && e > f.least, mut out[at..])
+    }
+    mut d = DigitGroups.new(m, e)
+    d.round(places - d.exponent())
+    let lead = d.exponent()                                 // again: 9.99 may have become 10.0
+    let n = d.write(-lead, places - lead, 1 - lead, mut out, at)
+    write_exponent(lead, mut out, n)
+}
+
+/// Writes the shortest digits of m * 2^e with an exponent
+fn write_shortest_scientific(m: u64, e: int, closer: bool, mut out: [u8]) -> int noalloc {
+    let (d, k) = shortest(m, e, closer)
+    let n = width(d)
+    write_digits(d * TENS[17 - n], k + n - 1, true, mut out)
+}
+
+/// A float with all its digits, in groups of nine: 35 groups in front of the point and 120 behind it. No `f64` has more, and
+/// no number in the middle between two of them
+struct DigitGroups {
+    groups: [u32; 156]
+    first: int              // groups[first] is the first one that is not 0
+    end: int                // from here on all are 0
+}
+
+const WHOLE = 35
+const GROUP: u64 = 1_000_000_000
+
+impl DigitGroups {
+    /// The digits of m * 2^e, m below 2^55
+    fn new(m: u64, e: int) -> DigitGroups noalloc {
+        mut x = DigitGroups([0; 156], WHOLE - 2, WHOLE)
+        x.groups[WHOLE - 2] = u32(m / GROUP)
+        x.groups[WHOLE - 1] = u32(m % GROUP)
+        mut left = e
+        while left > 0 {
+            // Times 2^by, from the last group to the first
+            let by = left.min(29)
+            mut over: u64 = 0
+            for i in (x.first..x.end).rev() {
+                let v = (u64(x.groups[i]) << by) + over
+                over = v / GROUP
+                x.groups[i] = u32(v % GROUP)
+            }
+            if over > 0 { x.first -= 1; x.groups[x.first] = u32(over) }
+            left -= by
+        }
+        while left < 0 {
+            // Divided by 2^by, from the first group to the last; what is left goes into new groups
+            let by = (-left).min(29)
+            let low = (u64(1) << by) - 1
+            mut rest: u64 = 0
+            for i in x.first..x.end {
+                let v = rest * GROUP + u64(x.groups[i])
+                x.groups[i] = u32(v >> by)
+                rest = v & low
+            }
+            while rest > 0 {
+                let v = rest * GROUP
+                x.groups[x.end] = u32(v >> by)
+                rest = v & low
+                x.end += 1
+            }
+            x.skip_zeros()
+            left += by
+        }
+        x.skip_zeros()
+        x
+    }
+
+    fn skip_zeros(mut self) noalloc { while self.first < self.end - 1 && self.groups[self.first] == 0 { self.first += 1 } }
+
+    /// The power of ten of the first digit, 0 for the number 0
+    fn exponent(self) -> int noalloc {
+        let g = self.groups[self.first]
+        if g == 0 { 0 } else { 9 * (WHOLE - 1 - self.first) + width(u64(g)) - 1 }
+    }
+
+    /// The digit for 10^-place: 1 is the first one behind the point, 0 the last one in front of it
+    fn digit(self, place: int) -> int noalloc {
+        let i = place + 9 * WHOLE - 1
+        if i < 0 || i >= 9 * self.end { return 0 }
+        int(u64(self.groups[i / 9]) / TENS[8 - i % 9] % 10)
+    }
+
+    /// Keeps the digits up to `place`, halves go to the even digit
+    fn round(mut self, place: int) noalloc {
+        let i = place + 9 * WHOLE                           // the first digit that goes
+        let at = i / 9
+        if at >= self.end { return }
+        let unit = TENS[9 - i % 9]                          // of the last digit that stays, up to 10^9: it is in the group before
+        let g = u64(self.groups[at])
+        let rest = g % unit
+        let odd = self.digit(place) % 2 == 1
+        let more = self.groups[at + 1..self.end].any(|x| x != 0)
+        self.groups[at] = u32(g - rest)
+        self.end = at + 1
+        if 2 * rest < unit || 2 * rest == unit && !more && !odd { return }
+        mut (j, add) = (at, unit)
+        while u64(self.groups[j]) + add >= GROUP {
+            self.groups[j] = u32(u64(self.groups[j]) + add - GROUP)
+            add = 1
+            j -= 1
+        }
+        self.groups[j] = u32(u64(self.groups[j]) + add)
+        self.first = self.first.min(j)
+        self.skip_zeros()
+    }
+
+    /// Writes the digits from one place to another behind the first n bytes, with a point in front of the digit at `point`
+    fn write(self, from: int, to: int, point: int, mut out: [u8], n: int) -> int noalloc {
+        mut at = n
+        for place in from..=to {
+            if place == point { out[at] = '.'; at += 1 }
+            out[at] = '0' + self.digit(place)
+            at += 1
+        }
+        at
+    }
+}
+
+// ---- reading --------------------------------------------------------------------------------------------------------
+
+/// A number as it stands in a text, without its sign: digits * 10^exponent, from byte `start` to byte `end`. Readers of JSON and
+/// other formats look at the places in it where their rules are stricter
+pub struct NumberText {
+    pub start: int
+    /// Where the digits in front of the point end
+    pub point: int
+    /// Where the digits behind the point end; equal to `point` without a point
+    pub tail: int
+    pub end: int
+    /// The first nineteen digits
+    pub digits: u64
+    pub exponent: int
+    /// The number has more digits than that, and not all of them are 0
+    pub more: bool
+}
+
+/// Takes the number apart that begins at byte `start`, without a sign: digits, a point, digits, `e` with a sign and digits. Each
+/// part may be missing. `gaps`: `_` may stand between two digits.
+///
+/// ```
+/// let s = decimal.scan(b"x=12.50e3;", 2)
+/// assert s.digits == 1250 && s.exponent == 1 && s.point == 4 && s.tail == 7 && s.end == 9
+/// ```
+pub fn scan(b: [u8], start: int, gaps: bool = false) -> NumberText noalloc
+    requires 0 <= start <= b.len()
+{
+    mut digits: u64 = 0
+    let point = scan_digits(b, start, gaps, mut digits)
+    mut (tail, exponent, count) = (point, 0, point - start)
+    if point < b.len() && b[point] == '.' {
+        tail = scan_digits(b, point + 1, gaps, mut digits)
+        exponent = point + 1 - tail
+        count += tail - point - 1
+    }
+    mut end = tail
+    mut shift = 0
+    if tail < b.len() && b[tail] | 0x20 == 'e' && tail > start {
+        let sign = tail + 1 < b.len() && (b[tail + 1] == '-' || b[tail + 1] == '+')
+        let from = tail + 1 + int(sign)
+        mut size: u64 = 0
+        let stop = scan_digits(b, from, gaps, mut size)
+        if stop > from {
+            end = stop
+            // No text has 10^15 digits: a larger exponent cannot be taken back by them
+            if stop - from > 18 { size = saturated(b[from..stop]) }
+            shift = if b[from - 1] == '-' { -int(size) } else { int(size) }
+        }
+    }
+    if count <= 19 && !gaps { return NumberText(start, point, tail, end, digits, exponent + shift, false) }
+    scan_long(b, NumberText(start, point, tail, end, 0, shift, false))
+}
+
+/// Appends the digits from byte `from` on to x, which keeps the low 64 bits; returns the place behind them
+fn scan_digits(b: [u8], from: int, gaps: bool, mut x: u64) -> int noalloc {
+    mut i = from
+    loop {
+        while i + 8 <= b.len() {
+            let eight = u64.from_le_bytes(b[i..i + 8])
+            if !are_digits(eight) { break }
+            x = x *% TENS[8] +% gather(eight)
+            i += 8
+        }
+        while i < b.len() && b[i].is_digit() { x = x *% 10 +% u64(b[i] - '0'); i += 1 }
+        if !(gaps && from < i < b.len() - 1 && b[i] == '_' && b[i + 1].is_digit()) { return i }
+        i += 1
+    }
+}
+
+/// The number that digits make, as long as it is below 10^15
+fn saturated(b: [u8]) -> u64 noalloc {
+    mut x: u64 = 0
+    for c in b { if c != '_' && x < TENS[15] { x = x * 10 + u64(c - '0') } }
+    x
+}
+
+/// The same number, digit by digit: only the first nineteen that count go into `digits`
+fn scan_long(b: [u8], s: NumberText) -> NumberText noalloc {
+    mut out = s
+    for i in s.start..s.tail {
+        if !b[i].is_digit() { continue }
+        let d = b[i] - '0'
+        if out.digits < TENS[18] { out.digits = out.digits * 10 + u64(d) } else { out.exponent += 1; out.more = out.more || d != 0 }
+        if i > s.point { out.exponent -= 1 }
+    }
+    out
+}
+
+impl NumberText {
+    /// The float next to the number, below 0 with `minus`; b is the text it was taken from. ```let b = b"0.1"; decimal.scan(b, 0).to_float<f64>(b) == 0.1```
+    pub fn to_float<T: Float>(self, b: [u8], minus: bool = false) -> T noalloc {
+        let f = form_of<T>()
+        let low = nearest(self.digits, self.exponent, f)
+        if !self.more { return f.signed(low, minus) }
+        // Between w and w + 1 there is at most one point where the answer changes
+        let high = nearest(self.digits + 1, self.exponent, f)
+        let (m, e) = f.split(low)
+        f.signed(if high == low || !self.passes_middle(b, m, e) { low } else { high }, minus)
+    }
+
+    /// Is the number nearer to the float behind m * 2^e than to this one? Compares it with the middle, digit by digit
+    fn passes_middle(self, b: [u8], m: u64, e: int) -> bool noalloc {
+        let middle = DigitGroups.new(2 * m + 1, e - 1)
+        mut place = -(self.exponent + 18)                   // of the first digit that counts
+        if middle.digit(place - 1) != 0 { return false }
+        mut begun = false
+        for c in b[self.start..self.tail] {
+            if !c.is_digit() || c == '0' && !begun { continue }
+            begun = true
+            let (d, mid) = (int(c - '0'), middle.digit(place))
+            if d != mid { return d > mid }
+            place += 1
+        }
+        // All digits are the same. The middle goes on, or the even number wins
+        m & 1 == 1 && (place..9 * (middle.end - WHOLE) + 1).all(|p| middle.digit(p) == 0)
+    }
+}
+
+/// The bits of the float next to w * 10^q. Daniel Lemire, "Number parsing at a gigabyte per second", 2021; that 128 bits of the
+/// power are always enough is shown in Noble Mushtak and Daniel Lemire, "Fast number parsing without fallback", 2022
+fn nearest(w: u64, q: int, f: FloatForm) -> u64 noalloc {
+    if w == 0 || q < FIRST { return 0 }
+    if q > 308 { return f.infinity }
+    // Down to 10^-27 a whole number can be a multiple of the divisor: there the power must not be too small
+    let p = POWERS[q - FIRST]
+    let zeros = w.leading_zeros()
+    let (high, low) = times(w << zeros, if -27 <= q < 0 { PowerOfTen(p.hi, p.lo + 1) } else { p })
+    // The number is high * 2^e and has digits + 1 bits when `by` of them go. Below 2^least there are fewer
+    mut by = 63 - f.digits - high.leading_zeros()
+    mut e = log2_of(q) + 1 - zeros + by
+    if e < f.least { by += f.least - e; e = f.least }
+    if by > 64 { return 0 }
+    let m = high >> 1 >> by - 1
+    let rest = high << 64 - by
+    let exact = low <= 1 && -27 <= q <= 27
+    let up = rest > HALF || rest == HALF && (!exact || m & 1 == 1)
+    // A sum: when m becomes the next power of two, the exponent grows by itself
+    ((u64(e - f.least) << f.digits) + m + u64(up)).min(f.infinity)
+}
+
+/// Reads a float: digits with or without a point and an exponent, a sign, `_` between digits, `inf`, `NaN`. A number that is too large
+/// becomes infinity. ```decimal.parse_float<f64>("-1.5e-3")? == -0.0015```
+pub fn parse_float<T: Float>(text: str) -> T ! Error {
+    let b = text.bytes()
+    let minus = b.len() > 0 && b[0] == '-'
+    let start = int(minus || b.len() > 0 && b[0] == '+')
+    let s = scan(b, start)
+    let s = if s.end < b.len() { scan(b, start, gaps: true) } else { s }
+    // A point needs a digit beside it
+    if s.end == b.len() && s.tail - start > int(s.tail > s.point) {
+        return Ok(s.to_float(b, minus))
+    }
+    let word = b[start..]
+    if is_word(word, "inf") || is_word(word, "infinity") { let f = form_of<T>(); return Ok(f.signed(f.infinity, minus)) }
+    if is_word(word, "nan") { return Ok(T.NAN) }
+    bad(text, "a number")
+}
+
+/// The same letters, large or small
+fn is_word(b: [u8], small: str) -> bool noalloc { b.len() == small.len() && b.zip(small.bytes()).all(|(x, y)| x | 0x20 == y) }
+
+// ---- tests ----------------------------------------------------------------------------------------------------------
+// More of them, against exact fractions and the formatter of the system, are in tests/std/decimal
+
+test "the shortest text of a float" {
+    let text = |x: f64| { mut out: [u8; 32] = [0; 32]; let n = write_float(x, mut out); f"{str.from_utf8(out[..n]) ?? "?"}" }
+    // Numbers that were hard for others: Ryu, Grisu and Errol print them as examples; the texts are those of Python 3
+    for (x, t) in [(2.98023223876953125e-8, "2.9802322387695312e-8"), (-2.109808898695963e16, "-2.109808898695963e16"), (4.940656e-318, "4.940656e-318"),
+                   (9.0608011534336e15, "9060801153433600.0"), (4.708356024711512e18, "4.708356024711512e18"), (1.0, "1.0"), (0.001, "0.001"), (1e23, "1e23"),
+                   (9.5367431640625e-7, "9.5367431640625e-7"), (5e-324, "5e-324"), (f64.MAX, "1.7976931348623157e308"), (-0.0, "-0.0"), (1e16, "1e16"),
+                   (0.0001, "0.0001"), (0.00001, "1e-5"), (4503599627370495.5, "4503599627370495.5"), (f64.INFINITY, "inf"), (f64.NAN, "NaN")] {
+        assert text(x) == t, f"{t} became {text(x)}"
+    }
+}
+
+test "the shortest text belongs to the type" {
+    let text = |x: f32| { mut out: [u8; 32] = [0; 32]; let n = write_float(x, mut out); f"{str.from_utf8(out[..n]) ?? "?"}" }
+    assert text(0.1) == "0.1" && text(f32.MAX) == "3.4028235e38" && text(1e-45) == "1e-45" && text(16777216.0) == "16777216.0"
+    assert text(33554448.0) == "33554450.0"                 // both texts are this number, and the second one has fewer digits
+}
+
+test "numbers in the middle of two floats" {
+    // 2^53 + 1 is between two numbers and goes to the even one; one more digit, however late, decides
+    assert parse_float<f64>("9007199254740993")? == 9007199254740992.0 && parse_float<f64>("9007199254740993.0000000000000000000000000000001")? == 9007199254740994.0
+    assert parse_float<f64>("9007199254740992.99999999999999999999999999")? == 9007199254740992.0 && parse_float<f64>("9007199254740995")? == 9007199254740996.0
+    // Half of the smallest number, 2^-1075
+    assert parse_float<f64>("2.4703282292062327e-324")? == 0.0 && parse_float<f64>("2.4703282292062328e-324")? == 5e-324
+    assert parse_float<f64>("1.7976931348623158e308")? == f64.MAX && parse_float<f64>("1.7976931348623159e308")? == f64.INFINITY
+    assert parse_float<f32>("16777217")? == 16777216.0 && parse_float<f32>("16777217.000000000000000000001")? == 16777218.0
+}
+
+test "what is no number" {
+    for t in ["", "-", ".", "-.", "e5", "1e", "1e+", " 1", "1 ", "1.2.3", "--1", "1_", "_1", "1__0", "1_.5", "1e5_", "0x10", "infinit", "1,5"] {
+        assert parse_float<f64>(t).is_err(), t
+    }
+    for t in ["", "-", "+", "0x", "0b2", "1_", "_1", "128", "-129", "1.0", "99999999999999999999"] { assert parse_int(t, -128, 127).is_err(), t }
+    assert parse_int("-128", -128, 127)? == -128 && parse_int("+0b101", 0, 5)? == 5 && parse_int("-0", 0, 255)? == 0
+}

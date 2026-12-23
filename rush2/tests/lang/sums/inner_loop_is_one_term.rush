@@ -1,0 +1,20 @@
+//! spec: 6.1 an inner loop counts as one term of the round around it
+//! expect:
+//! | 6.0
+//! | 12.0
+//! | 0.0
+fn main() {
+    let big = 1e16
+    mut a = big
+    for _ in 0..3 { for _ in 0..2 { a += 1.0 } }
+    print(a - big)
+    mut b = big
+    for _ in 0..3 {
+        b += 1.0
+        for _ in 0..3 { b += 1.0 }
+    }
+    print(b - big)
+    mut c = big
+    for (i, j) in (0..3, 0..2) { c += 1.0 }     // six rounds
+    print(c - big)
+}

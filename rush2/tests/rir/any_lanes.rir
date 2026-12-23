@@ -1,0 +1,387 @@
+; vectors hold tags and parts, also parts that were never written; masks made from the tags take these away
+; out: -32
+; out: 0
+; out: 0
+; out: 344
+; out: 0
+; out: 1
+; out: 32
+; out: 25
+; out: 0
+; out: 784
+; out: 119
+; out: 1
+; out: 32
+; out: 25
+; out: 0
+; out: 784
+; out: 119
+; out: 1
+; out: 192
+; out: 73
+; out: 0
+; out: 160
+; out: 125
+; out: 1
+; expect: 3648810
+func @make_2d(i64, i64, i64) -> () noinline {
+b0:
+  %0 = param.i64 0
+  %1 = param.i64 1
+  %2 = param.i64 2
+  jmp b1
+b1:
+  %3 = phi.i64 [b0 0] [b4 %9]
+  %4 = icmp.ge.i64 %3, %1
+  br %4, b5, b2
+b2:
+  %5 = srem.i64 %3, 2
+  store.i64 %5, %0[%3*16+0]
+  %6 = icmp.eq.i64 %5, 1
+  br %6, b3, b4
+b3:
+  %7 = mul.i64 %3, 3
+  %8 = sub.i64 %7, %2
+  store.i64 %8, %0[%3*16+8]
+  jmp b4
+b4:
+  %9 = add.i64 %3, 1
+  jmp b1
+b5:
+  ret
+}
+func @sum_2d(i64, i64) -> (i64, i64, i32) noinline {
+b0:
+  %0 = param.i64 0
+  %1 = param.i64 1
+  %2 = vsplat.v.2d 1
+  %3 = vsplat.v.2d 0
+  jmp b1
+b1:
+  %4 = phi.v [b0 %3] [b2 %14]
+  %5 = phi.v [b0 %3] [b2 %18]
+  %6 = phi.i64 [b0 0] [b2 %19]
+  %7 = icmp.ge.i64 %6, %1
+  br %7, b3, b2
+b2:
+  %8 = load.v %0[%6*16+0] any
+  %9 = load.v %0[%6*16+16] any
+  %10 = vuzp1.v.2d %8, %9
+  %11 = vuzp2.v.2d %8, %9
+  %12 = vcmeq.v.2d %10, %2
+  %13 = vand.v.16b %11, %12
+  %14 = vadd.v.2d %4, %13
+  %15 = vsplat.v.2d 77
+  %16 = vcmeq.v.2d %11, %15
+  %17 = vand.v.16b %12, %16
+  %18 = vor.v.16b %5, %17
+  %19 = add.i64 %6, 2
+  jmp b1
+b3:
+  %20 = vaddv.i64.2d %4
+  %21 = const.i64 0
+  %22 = vumaxv.i32.4s %5
+  %23 = const.i32 0
+  %24 = icmp.ne.i32 %22, %23
+  ret %20, %21, %24
+}
+func @make_4s(i64, i64, i64) -> () noinline {
+b0:
+  %0 = param.i64 0
+  %1 = param.i64 1
+  %2 = param.i64 2
+  jmp b1
+b1:
+  %3 = phi.i64 [b0 0] [b4 %9]
+  %4 = icmp.ge.i64 %3, %1
+  br %4, b5, b2
+b2:
+  %5 = srem.i64 %3, 2
+  store.u32 %5, %0[%3*8+0]
+  %6 = icmp.eq.i64 %5, 1
+  br %6, b3, b4
+b3:
+  %7 = mul.i64 %3, 3
+  %8 = sub.i64 %7, %2
+  store.i32 %8, %0[%3*8+4]
+  jmp b4
+b4:
+  %9 = add.i64 %3, 1
+  jmp b1
+b5:
+  ret
+}
+func @sum_4s(i64, i64) -> (i64, i64, i32) noinline {
+b0:
+  %0 = param.i64 0
+  %1 = param.i64 1
+  %2 = vsplat.v.4s 1
+  %3 = vsplat.v.4s 0
+  %4 = vsplat.v.4s -2147483648
+  jmp b1
+b1:
+  %5 = phi.v [b0 %3] [b2 %16]
+  %6 = phi.v [b0 %4] [b2 %18]
+  %7 = phi.v [b0 %3] [b2 %22]
+  %8 = phi.i64 [b0 0] [b2 %23]
+  %9 = icmp.ge.i64 %8, %1
+  br %9, b3, b2
+b2:
+  %10 = load.v %0[%8*8+0] any
+  %11 = load.v %0[%8*8+16] any
+  %12 = vuzp1.v.4s %10, %11
+  %13 = vuzp2.v.4s %10, %11
+  %14 = vcmeq.v.4s %12, %2
+  %15 = vand.v.16b %13, %14
+  %16 = vadd.v.4s %5, %15
+  %17 = vbsl.v.16b %14, %13, %4
+  %18 = vsmax.v.4s %6, %17
+  %19 = vsplat.v.4s 77
+  %20 = vcmeq.v.4s %13, %19
+  %21 = vand.v.16b %14, %20
+  %22 = vor.v.16b %7, %21
+  %23 = add.i64 %8, 4
+  jmp b1
+b3:
+  %24 = vaddv.i32.4s %5
+  %25 = vsmaxv.i32.4s %6
+  %26 = sext.i64 %24
+  %27 = sext.i64 %25
+  %28 = vumaxv.i32.4s %7
+  %29 = const.i32 0
+  %30 = icmp.ne.i32 %28, %29
+  ret %26, %27, %30
+}
+func @make_8h(i64, i64, i64) -> () noinline {
+b0:
+  %0 = param.i64 0
+  %1 = param.i64 1
+  %2 = param.i64 2
+  jmp b1
+b1:
+  %3 = phi.i64 [b0 0] [b4 %9]
+  %4 = icmp.ge.i64 %3, %1
+  br %4, b5, b2
+b2:
+  %5 = srem.i64 %3, 2
+  store.u16 %5, %0[%3*4+0]
+  %6 = icmp.eq.i64 %5, 1
+  br %6, b3, b4
+b3:
+  %7 = mul.i64 %3, 3
+  %8 = sub.i64 %7, %2
+  store.i16 %8, %0[%3*4+2]
+  jmp b4
+b4:
+  %9 = add.i64 %3, 1
+  jmp b1
+b5:
+  ret
+}
+func @sum_8h(i64, i64) -> (i64, i64, i32) noinline {
+b0:
+  %0 = param.i64 0
+  %1 = param.i64 1
+  %2 = vsplat.v.8h 1
+  %3 = vsplat.v.8h 0
+  %4 = vsplat.v.8h -32768
+  jmp b1
+b1:
+  %5 = phi.v [b0 %3] [b2 %16]
+  %6 = phi.v [b0 %4] [b2 %18]
+  %7 = phi.v [b0 %3] [b2 %22]
+  %8 = phi.i64 [b0 0] [b2 %23]
+  %9 = icmp.ge.i64 %8, %1
+  br %9, b3, b2
+b2:
+  %10 = load.v %0[%8*4+0] any
+  %11 = load.v %0[%8*4+16] any
+  %12 = vuzp1.v.8h %10, %11
+  %13 = vuzp2.v.8h %10, %11
+  %14 = vcmeq.v.8h %12, %2
+  %15 = vand.v.16b %13, %14
+  %16 = vadd.v.8h %5, %15
+  %17 = vbsl.v.16b %14, %13, %4
+  %18 = vsmax.v.8h %6, %17
+  %19 = vsplat.v.8h 77
+  %20 = vcmeq.v.8h %13, %19
+  %21 = vand.v.16b %14, %20
+  %22 = vor.v.16b %7, %21
+  %23 = add.i64 %8, 8
+  jmp b1
+b3:
+  %24 = vaddv.i32.8h %5
+  %25 = vsmaxv.i32.8h %6
+  %26 = sext.i64 %24
+  %27 = sext.i64 %25
+  %28 = vumaxv.i32.4s %7
+  %29 = const.i32 0
+  %30 = icmp.ne.i32 %28, %29
+  ret %26, %27, %30
+}
+func @make_16b(i64, i64, i64) -> () noinline {
+b0:
+  %0 = param.i64 0
+  %1 = param.i64 1
+  %2 = param.i64 2
+  jmp b1
+b1:
+  %3 = phi.i64 [b0 0] [b4 %9]
+  %4 = icmp.ge.i64 %3, %1
+  br %4, b5, b2
+b2:
+  %5 = srem.i64 %3, 2
+  store.u8 %5, %0[%3*2+0]
+  %6 = icmp.eq.i64 %5, 1
+  br %6, b3, b4
+b3:
+  %7 = mul.i64 %3, 3
+  %8 = sub.i64 %7, %2
+  store.i8 %8, %0[%3*2+1]
+  jmp b4
+b4:
+  %9 = add.i64 %3, 1
+  jmp b1
+b5:
+  ret
+}
+func @sum_16b(i64, i64) -> (i64, i64, i32) noinline {
+b0:
+  %0 = param.i64 0
+  %1 = param.i64 1
+  %2 = vsplat.v.16b 1
+  %3 = vsplat.v.16b 0
+  %4 = vsplat.v.16b -128
+  jmp b1
+b1:
+  %5 = phi.v [b0 %3] [b2 %16]
+  %6 = phi.v [b0 %4] [b2 %18]
+  %7 = phi.v [b0 %3] [b2 %22]
+  %8 = phi.i64 [b0 0] [b2 %23]
+  %9 = icmp.ge.i64 %8, %1
+  br %9, b3, b2
+b2:
+  %10 = load.v %0[%8*2+0] any
+  %11 = load.v %0[%8*2+16] any
+  %12 = vuzp1.v.16b %10, %11
+  %13 = vuzp2.v.16b %10, %11
+  %14 = vcmeq.v.16b %12, %2
+  %15 = vand.v.16b %13, %14
+  %16 = vadd.v.16b %5, %15
+  %17 = vbsl.v.16b %14, %13, %4
+  %18 = vsmax.v.16b %6, %17
+  %19 = vsplat.v.16b 77
+  %20 = vcmeq.v.16b %13, %19
+  %21 = vand.v.16b %14, %20
+  %22 = vor.v.16b %7, %21
+  %23 = add.i64 %8, 16
+  jmp b1
+b3:
+  %24 = vaddv.i32.16b %5
+  %25 = vsmaxv.i32.16b %6
+  %26 = sext.i64 %24
+  %27 = sext.i64 %25
+  %28 = vumaxv.i32.4s %7
+  %29 = const.i32 0
+  %30 = icmp.ne.i32 %28, %29
+  ret %26, %27, %30
+}
+func @main() -> (i64) {
+b0:
+  %0 = callx.i64 @rt_test_alloc(128)
+  call @make_2d(%0, 8, 20)
+  %1 = call.i64 @sum_2d(%0, 8)
+  %2 = proj.i64 %1, 1
+  %3 = proj.i32 %1, 2
+  callx @rt_test_print(%1)
+  callx @rt_test_print(%2)
+  %4 = sext.i64 %3
+  callx @rt_test_print(%4)
+  %5 = add.i64 0, %1
+  %6 = add.i64 %5, %2
+  %7 = callx.i64 @rt_test_alloc(128)
+  call @make_2d(%7, 8, -74)
+  %8 = call.i64 @sum_2d(%7, 8)
+  %9 = proj.i64 %8, 1
+  %10 = proj.i32 %8, 2
+  callx @rt_test_print(%8)
+  callx @rt_test_print(%9)
+  %11 = sext.i64 %10
+  callx @rt_test_print(%11)
+  %12 = mul.i64 %6, 5
+  %13 = add.i64 %12, %8
+  %14 = add.i64 %13, %9
+  %15 = callx.i64 @rt_test_alloc(128)
+  call @make_4s(%15, 16, 20)
+  %16 = call.i64 @sum_4s(%15, 16)
+  %17 = proj.i64 %16, 1
+  %18 = proj.i32 %16, 2
+  callx @rt_test_print(%16)
+  callx @rt_test_print(%17)
+  %19 = sext.i64 %18
+  callx @rt_test_print(%19)
+  %20 = mul.i64 %14, 5
+  %21 = add.i64 %20, %16
+  %22 = add.i64 %21, %17
+  %23 = callx.i64 @rt_test_alloc(128)
+  call @make_4s(%23, 16, -74)
+  %24 = call.i64 @sum_4s(%23, 16)
+  %25 = proj.i64 %24, 1
+  %26 = proj.i32 %24, 2
+  callx @rt_test_print(%24)
+  callx @rt_test_print(%25)
+  %27 = sext.i64 %26
+  callx @rt_test_print(%27)
+  %28 = mul.i64 %22, 5
+  %29 = add.i64 %28, %24
+  %30 = add.i64 %29, %25
+  %31 = callx.i64 @rt_test_alloc(64)
+  call @make_8h(%31, 16, 20)
+  %32 = call.i64 @sum_8h(%31, 16)
+  %33 = proj.i64 %32, 1
+  %34 = proj.i32 %32, 2
+  callx @rt_test_print(%32)
+  callx @rt_test_print(%33)
+  %35 = sext.i64 %34
+  callx @rt_test_print(%35)
+  %36 = mul.i64 %30, 5
+  %37 = add.i64 %36, %32
+  %38 = add.i64 %37, %33
+  %39 = callx.i64 @rt_test_alloc(64)
+  call @make_8h(%39, 16, -74)
+  %40 = call.i64 @sum_8h(%39, 16)
+  %41 = proj.i64 %40, 1
+  %42 = proj.i32 %40, 2
+  callx @rt_test_print(%40)
+  callx @rt_test_print(%41)
+  %43 = sext.i64 %42
+  callx @rt_test_print(%43)
+  %44 = mul.i64 %38, 5
+  %45 = add.i64 %44, %40
+  %46 = add.i64 %45, %41
+  %47 = callx.i64 @rt_test_alloc(64)
+  call @make_16b(%47, 32, 20)
+  %48 = call.i64 @sum_16b(%47, 32)
+  %49 = proj.i64 %48, 1
+  %50 = proj.i32 %48, 2
+  callx @rt_test_print(%48)
+  callx @rt_test_print(%49)
+  %51 = sext.i64 %50
+  callx @rt_test_print(%51)
+  %52 = mul.i64 %46, 5
+  %53 = add.i64 %52, %48
+  %54 = add.i64 %53, %49
+  %55 = callx.i64 @rt_test_alloc(64)
+  call @make_16b(%55, 32, -74)
+  %56 = call.i64 @sum_16b(%55, 32)
+  %57 = proj.i64 %56, 1
+  %58 = proj.i32 %56, 2
+  callx @rt_test_print(%56)
+  callx @rt_test_print(%57)
+  %59 = sext.i64 %58
+  callx @rt_test_print(%59)
+  %60 = mul.i64 %54, 5
+  %61 = add.i64 %60, %56
+  %62 = add.i64 %61, %57
+  ret %62
+}

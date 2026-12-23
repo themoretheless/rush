@@ -1,0 +1,15 @@
+//! spec: 7.1 name, is_struct, is_enum and size of a type
+//! expect:
+//! | P true false
+//! | E false true
+//! | int false false
+//! | 1 8 8 20
+struct P { a: i32, b: i32 }
+enum E { A, B }
+fn ask<T>() { print(f"{T.name} {T.is_struct} {T.is_enum}") }
+fn main() {
+    ask<P>()
+    ask<E>()
+    ask<int>()
+    print(f"{size_of<u8>()} {size_of<int>()} {size_of<P>()} {size_of<[i32; 5]>()}")
+}

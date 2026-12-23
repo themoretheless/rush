@@ -1,0 +1,16 @@
+//! spec: 2.1 rule 1: u64 with u64 stays u64, checked
+//! expect:
+//! | 9223372036854775808
+//! | 18446744073709551615
+//! trap: addition at 15
+fn top() -> u64 {
+    mut x: u64 = 1
+    for _ in 0..63 { x = x * 2 }
+    x
+}
+fn main() {
+    let a = top()
+    print(a)
+    print(a + (a - 1))
+    print(a + a)
+}

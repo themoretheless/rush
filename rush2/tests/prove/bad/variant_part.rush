@@ -1,0 +1,4 @@
+//! A part of a variant that is given by its default, and one way that gives another number
+enum Step { Go(n: int, m: int = 9), Stay }
+fn step(x: int) -> Step { if x > 0 { Go(1) } else { Go(1, 0) } }
+fn f(x: int, xs: [int; 4]) -> int { match step(x) { Go(n, m) => xs[m], Stay => 0 } }    //~ kept index

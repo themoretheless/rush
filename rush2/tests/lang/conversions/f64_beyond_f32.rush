@@ -1,0 +1,7 @@
+//! spec: 2.1 an f64 beyond the limits of f32 becomes infinity, NaN stays NaN
+//! expect:
+//! | inf -inf NaN
+fn main() {
+    let big = f64.parse("1e300") ?? 0.0
+    print(f"{f32(big)} {f32(-big)} {f32(f64.NAN)}")
+}

@@ -1,0 +1,21 @@
+; vuqxtn, then chkqc: it traps
+; trap: 5
+data @v0f0e0d0c0b0a09080706050403020100 align 16 x"000102030405060708090a0b0c0d0e0f"
+func @f(v, v) -> (v) noinline {
+b0:
+  %0 = param.v 0
+  %1 = param.v 1
+  qcclr
+  %9 = vuqxtn.v.8h %0, %1
+  chkqc site 5
+  ret %9
+}
+func @main() -> (i64) {
+b0:
+  %1 = addr.i64 @v0f0e0d0c0b0a09080706050403020100
+  %2 = load.v %1[0]
+  %3 = addr.i64 @v0f0e0d0c0b0a09080706050403020100
+  %4 = load.v %3[0]
+  %900 = call.v @f(%2, %4)
+  ret 0
+}

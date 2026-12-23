@@ -1,0 +1,6 @@
+fn five() -> int { 5 + 6 }
+fn keeps(n: int) -> dyn fn() -> int { || n + 6 }
+static GOOD = Once(five)
+static FINE = Once(|| 5 + 6)
+static BAD = Once(keeps(5))
+fn main() -> int { 0 }

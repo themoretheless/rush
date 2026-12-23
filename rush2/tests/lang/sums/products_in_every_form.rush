@@ -1,0 +1,25 @@
+//! spec: 6.1 dot is the loop with s += x[i] * y[i]: each product goes to its lane with one rounding
+//! expect:
+//! | 4602921220711032077 true
+//! | 4603417117638512549 true
+//! | 4603434176728010166 true
+//! | 4603449314878018134 true
+//! | 4603632344904730658 true
+//! | 4603680554682098758 true
+fn main() {
+    let x = (0..200).map(|i| 1.0 / f64(i + 1)).collect()
+    let y = (0..200).map(|i| 1.0 / f64(2 * i + 3)).collect()
+    for n in [5, 15, 16, 17, 63, 200] {
+        let (u, v) = (x[..n], y[..n])
+        mut a = 0.0
+        for i in 0..n { a += u[i] * v[i] }
+        mut b = 0.0
+        for (p, q) in u.zip(v) { b += p * q }
+        mut c = 0.0
+        par for i in 0..n { c += u[i] * v[i] }
+        mut d = 0.0
+        for i in 0..n { d -= u[i] * v[i] }
+        let same = [b, c, -d, u.dot(v), sum[k](u[k] * v[k])].all(|s| u64.from_bits(s) == u64.from_bits(a))
+        print(f"{u64.from_bits(a)} {same}")
+    }
+}

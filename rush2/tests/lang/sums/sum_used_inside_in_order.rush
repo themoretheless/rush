@@ -1,0 +1,23 @@
+//! spec: 6.1 a loop that uses its sum inside adds in the order of the rounds
+//! expect:
+//! | 0.0
+//! | 62.0 64
+fn main() {
+    let big = 1e16
+    mut xs = [1.0; 64]
+    xs[0] = big
+    mut a = 0.0
+    mut largest = 0.0
+    for x in xs {
+        a += x
+        largest = largest.max(a)
+    }
+    print(a - big)
+    mut b = 0.0
+    mut seen = 0
+    for x in xs {
+        b += x
+        seen += 1
+    }
+    print(f"{b - big} {seen}")
+}

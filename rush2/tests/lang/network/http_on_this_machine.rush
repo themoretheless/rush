@@ -1,0 +1,23 @@
+//! spec: 9.3 http.start serves beside the program; a status from 400 on is an Err unless check is false
+//! expect:
+//! | hello ann
+//! | true
+//! | 404
+//! allow: listen:18439
+//! allow: net:127.0.0.1:18439
+fn handle(req: http.Request) -> http.Response ! Error {
+    match req.path_segments() {
+        ["hello", name] => http.text(f"hello {name}")
+        _ => http.text("nothing here", status: 404)
+    }
+}
+fn main() ! Error {
+    let server = http.start("127.0.0.1:18439", handle)?
+    print(http.get("http://127.0.0.1:18439/hello/ann")?.text()?)
+    match http.get("http://127.0.0.1:18439/none") {
+        Ok(_) => print("found")
+        Err(e) => print(e.kind == Status(404))
+    }
+    print(http.get("http://127.0.0.1:18439/none", check: false)?.status)
+    server.stop()
+}

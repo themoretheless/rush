@@ -1,0 +1,7 @@
+fn sum(a: int, b: int) -> int { a + b }    //~ kept overflow
+fn low(a: int, b: int) -> int { if a < b { a } else { b } }
+fn deep(a: int) -> int { sum(a, 1) }
+fn twice(a: int) -> int notrap { sum(a, a) }    //~ refuted calm
+fn through(a: int) -> int notrap { deep(a) }    //~ refuted calm
+fn good(a: int) -> int notrap { low(a, 7) }
+fn value(f: fn(int) -> int) -> int notrap { good(f(1)) }    //~ refuted calm

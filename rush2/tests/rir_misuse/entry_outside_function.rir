@@ -1,0 +1,8 @@
+; misuse: the function that closes a resource does not belong to this module
+func @main() -> (i64) {
+b0:
+  %1 = slot.i64 48 align 16
+  mfill %1, 0, 48
+  %2 = callx.i64 @rt_region_close(%1, 77, 5)
+  ret 0
+}

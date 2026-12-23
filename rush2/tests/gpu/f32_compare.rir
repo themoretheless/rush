@@ -1,0 +1,104 @@
+; Comparisons of floats, NaN and both zeros among them
+; kernel @f32_compare$gpu 1500 1 1
+; buf a f32 1500 edge 46
+; env 0 ptr a 0
+; env 8 i64 1500
+; buf b f32 1500 edge 47
+; env 16 ptr b 0
+; env 24 i64 1500
+; buf o i32 1500 zero
+; env 32 ptr o 0
+; env 40 i64 1500
+func @f32_compare$gpu(i64, i64, i64, i64) -> () {
+b0:
+  %0 = param.i64 0
+  %1 = param.i64 1
+  %2 = param.i64 2
+  %3 = param.i64 3
+  %4 = load.i64 %3[0]
+  %5 = load.f32 %4[%0*4]
+  %6 = load.i64 %3[16]
+  %7 = load.f32 %6[%0*4]
+  %8 = const.i32 0
+  %9 = fcmp.eq.f32 %5, %7
+  %10 = const.i32 0
+  %11 = shl.i32 %9, %10
+  %12 = or.i32 %8, %11
+  %13 = fcmp.eq.f32 %5, %5
+  %14 = const.i32 8
+  %15 = shl.i32 %13, %14
+  %16 = or.i32 %12, %15
+  %17 = const.f32 0
+  %18 = fcmp.eq.f32 %7, %17
+  %19 = const.i32 16
+  %20 = shl.i32 %18, %19
+  %21 = or.i32 %16, %20
+  %22 = fcmp.ne.f32 %5, %7
+  %23 = const.i32 1
+  %24 = shl.i32 %22, %23
+  %25 = or.i32 %21, %24
+  %26 = fcmp.ne.f32 %5, %5
+  %27 = const.i32 9
+  %28 = shl.i32 %26, %27
+  %29 = or.i32 %25, %28
+  %30 = const.f32 0
+  %31 = fcmp.ne.f32 %7, %30
+  %32 = const.i32 17
+  %33 = shl.i32 %31, %32
+  %34 = or.i32 %29, %33
+  %35 = fcmp.lt.f32 %5, %7
+  %36 = const.i32 2
+  %37 = shl.i32 %35, %36
+  %38 = or.i32 %34, %37
+  %39 = fcmp.lt.f32 %5, %5
+  %40 = const.i32 10
+  %41 = shl.i32 %39, %40
+  %42 = or.i32 %38, %41
+  %43 = const.f32 0
+  %44 = fcmp.lt.f32 %7, %43
+  %45 = const.i32 18
+  %46 = shl.i32 %44, %45
+  %47 = or.i32 %42, %46
+  %48 = fcmp.le.f32 %5, %7
+  %49 = const.i32 3
+  %50 = shl.i32 %48, %49
+  %51 = or.i32 %47, %50
+  %52 = fcmp.le.f32 %5, %5
+  %53 = const.i32 11
+  %54 = shl.i32 %52, %53
+  %55 = or.i32 %51, %54
+  %56 = const.f32 0
+  %57 = fcmp.le.f32 %7, %56
+  %58 = const.i32 19
+  %59 = shl.i32 %57, %58
+  %60 = or.i32 %55, %59
+  %61 = fcmp.gt.f32 %5, %7
+  %62 = const.i32 4
+  %63 = shl.i32 %61, %62
+  %64 = or.i32 %60, %63
+  %65 = fcmp.gt.f32 %5, %5
+  %66 = const.i32 12
+  %67 = shl.i32 %65, %66
+  %68 = or.i32 %64, %67
+  %69 = const.f32 0
+  %70 = fcmp.gt.f32 %7, %69
+  %71 = const.i32 20
+  %72 = shl.i32 %70, %71
+  %73 = or.i32 %68, %72
+  %74 = fcmp.ge.f32 %5, %7
+  %75 = const.i32 5
+  %76 = shl.i32 %74, %75
+  %77 = or.i32 %73, %76
+  %78 = fcmp.ge.f32 %5, %5
+  %79 = const.i32 13
+  %80 = shl.i32 %78, %79
+  %81 = or.i32 %77, %80
+  %82 = const.f32 0
+  %83 = fcmp.ge.f32 %7, %82
+  %84 = const.i32 21
+  %85 = shl.i32 %83, %84
+  %86 = or.i32 %81, %85
+  %87 = load.i64 %3[32]
+  store.i32 %86, %87[%0*4]
+  ret
+}

@@ -1,0 +1,14 @@
+//! spec: 3.1 the variable of a loop is a value; a changeable copy of it does not change the list
+//! expect:
+//! | 30 [P(x: 1), P(x: 2)]
+struct P { x: int }
+fn main() {
+    let ps = [P(1), P(2)]
+    mut sum = 0
+    for p in ps {
+        mut q = p
+        q.x *= 10
+        sum += q.x
+    }
+    print(f"{sum} {ps}")
+}

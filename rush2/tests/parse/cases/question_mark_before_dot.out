@@ -1,0 +1,110 @@
+fn f
+  param path
+    type: type
+      name str
+  result: T!
+    type
+      name int
+    error: type
+      name Error
+  body: block
+    let
+      bind total
+      value: int 3
+    for
+      bind i
+      in: range
+        from: int 0
+        to: name total
+      do: block
+        value: call
+          name print
+          arg: arg
+            name i
+    let
+      bind n
+      value: call
+        field count
+          call
+            field lines
+              try
+                call
+                  field read_text
+                    name fs
+                  arg: arg
+                    name path
+    let
+      bind m
+      value: call
+        field lines
+          try
+            call
+              name open
+              arg: arg
+                name path
+    value: name n
+fn g
+  param xs
+    type: [T]
+      type
+        name int
+  param where_from
+    type: type
+      name int
+  result: type
+    name int
+  body: block
+    for
+      bind i
+      in: range
+        from: int 0
+        to: name uses
+      do: block
+    for
+      bind i
+      in: range
+        from: int 0
+        to: name invariant
+      do: block
+    while
+      bool 1
+      invariant
+        binary <
+          int 0
+          int 1
+      decreases: int 5
+      do: block
+    for
+      bind i
+      in: range
+        from: int 0
+      do: block
+        return
+      invariant
+        binary >=
+          name i
+          int 0
+    value: int 0
+---- formatted
+fn f(path: str) -> int ! Error {
+    let total = 3
+    for i in 0..total { print(i) }
+    let n = fs.read_text(path)?.lines().count()
+    let m = open(path)?.lines()
+    n
+}
+fn g(xs: [int], where_from: int) -> int {
+    // names that begin a clause elsewhere are ordinary names behind a range
+    for i in 0..uses {}
+    for i in 0..invariant {}
+    while true
+        invariant 0 < 1
+        decreases 5
+    {}
+    for i in 0..
+        invariant i >= 0
+    {
+        return
+    }
+    0
+}

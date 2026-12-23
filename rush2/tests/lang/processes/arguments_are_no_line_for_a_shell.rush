@@ -1,0 +1,7 @@
+//! spec: 9.3 proc.run takes a list of arguments, never a line for a shell
+//! expect:
+//! | $HOME a;b c d *
+//! allow: proc:echo
+fn main() ! Error {
+    print(proc.run("echo", ["$HOME", "a;b", "c d", "*"])?.stdout.trim())
+}

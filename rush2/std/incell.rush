@@ -1,0 +1,75 @@
+//! What the server writes around the text of a cell. No program needs it: these functions exist only where a cell runs.
+//! Variables of a session have numbers. What one refers to lies in a region of its own, which ends when the variable gets another value
+
+@trusted("docs/agents.md") @reads(p) extern fn rt_cell_show(p: Ptr<u8>, n: int) uses none
+@trusted("docs/agents.md") @reads(p) extern fn rt_cell_view(p: Ptr<u8>, n: int) uses none
+@trusted("docs/agents.md") extern fn rt_cell_region(i: int) -> Region uses none
+@trusted("docs/agents.md") extern fn rt_cell_new(i: int, size: int) -> Ptr<u8> uses none
+@trusted("docs/agents.md") extern fn rt_cell_old(i: int) -> Ptr<u8> uses none
+
+/// The value of the last expression, as `print` writes it, goes to the server
+pub fn show<T>(x: T) { mut w = String.with_capacity(64); x.show(mut w); rt_cell_show(w.ptr, w.len) }
+
+/// What a reader sees of a value that is a picture
+trait Seen { fn seen(self) -> Image<Rgba8> }
+impl Seen for Image<Rgba8> { fn seen(self) -> Image<Rgba8> { self } }
+impl Seen for Image<Color> { fn seen(self) -> Image<Rgba8> { self.tonemap() } }
+
+/// The value of the last expression is a picture: it goes to the server as PNG, at most 1,600 pixels wide and high
+pub fn view<T: Seen>(x: T) {
+    let whole = x.seen()
+    let long = whole.width().max(whole.height())
+    if whole.width() == 0 || whole.height() == 0 { return }
+    let img = if long > 1600 { whole.resize((whole.width() * 1600 / long).max(1), (whole.height() * 1600 / long).max(1)) } else { whole }
+    if img.width() > 0 && img.height() > 0 { let b = png.encode(img); rt_cell_view(mem.ptr(b), b.len()) }
+}
+
+@trusted("docs/agents.md") @writes(p) extern fn rt_cell_hold(p: Ptr<u8>) uses none
+
+/// The work of a bench: its value goes where the compiler cannot look, so it has to be computed. The process that measures repeats the whole
+pub fn hold<T>(x: T) {
+    mut got = x
+    rt_cell_hold(Ptr.of(mut got).cast<u8>())
+}
+
+/// The same value, but the compiler does not know that: what is computed with it cannot move out of a loop
+pub fn hide<T>(x: T) -> T {
+    mut got = x
+    rt_cell_hold(Ptr.of(mut got).cast<u8>())
+    got
+}
+
+/// Variable i has the value x when the cell has ended well
+pub fn keep<T>(i: int, x: T) {
+    let r = rt_cell_region(i)
+    let p = rt_cell_new(i, size_of<T>())
+    p.cast<T>().store(0, mem.copy_to(x, r))
+}
+
+/// The value that variable i got in an earlier cell
+pub fn take<T>(i: int) -> T { rt_cell_old(i).cast<T>().load(0) }
+
+/// Asks the toolchain (`["dev", name]`) or a tool of another server (`["mcp", server, tool]`). The answer is JSON
+pub fn ask_text(what: [str], args: Json? = None) -> str ! Error {
+    let text = if let Some(a) = args { json.stringify(a) } else { "{}" }
+    mut fields = what
+    fields.push(text)
+    let q = door.question(fields, "ask", what[1])?
+    mut a = DoorReply([], [-1, -1, -1, -1])
+    sys.done(tell(q, mut a), "ask", what[1])?
+    let first = door.reply(a, "ask", what[1])?
+    if first.fields.len() > 0 && first.fields[0] == "later" && first.fds.len() > 0 {
+        sys.done(sys.answer_wait(first.fds[0].n, sys.FOREVER, mut a), "ask", what[1])?
+        return first_field(door.reply(a, "ask", what[1])?)
+    }
+    first_field(first)
+}
+fn first_field(a: DoorAnswer) -> str { if a.fields.len() > 0 { a.fields[0] } else { "null" } }
+// The question itself opens nothing: the server decides about the right of the tool, with the bounds that stand in the question
+@trusted("docs/agents.md") @reads(question) @writes(answer) extern fn rt_ask(question: Ptr<u8>, n: int, kind: int, answer: Ptr<RawAnswer>) -> int uses none
+fn tell(question: [u8], mut out: DoorReply) -> int {
+    mut raw = RawAnswer()
+    sys.answer_take(rt_ask(mem.ptr(question), question.len(), 'Q', Ptr.of(mut raw)), raw, mut out)
+}
+/// The same with an answer that has a type
+pub fn ask<T>(server: str, tool: str, args: Json? = None) -> T ! Error { json.parse<T>(ask_text(["mcp", server, tool], args)?) }

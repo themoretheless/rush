@@ -1,0 +1,18 @@
+// `return` out of loops and blocks whose variables own memory
+fn text(n: int) -> String
+    ensures result.len() == n  //! fails
+{
+    mut s = String.new()
+    for i in 0..10 {
+        mut t = s
+        t.push('a')
+        if i == 5 { return t }
+        s = t
+    }
+    s
+}
+fn main() -> int {
+    out(text(6).len())  //> 6
+    out(text(10).len())
+    0
+}

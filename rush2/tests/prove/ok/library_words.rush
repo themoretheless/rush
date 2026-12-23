@@ -1,0 +1,76 @@
+//! Contracts as they are written first: with functions of the library, equal calls, fields that nobody touches, one step around a ring
+prove fn either(a: [int], b: [int], x: int) -> bool
+    ensures result == (a.contains(x) || b.contains(x))
+{ a.contains(x) || b.contains(x) }
+struct Ring { buf: List<int>, head: int, count: int }
+impl Ring {
+    prove fn pop(mut self) -> int?
+        requires 0 <= self.head < self.buf.len()
+        requires self.count >= 0
+        ensures self.buf == old(self.buf)
+    {
+        if self.count == 0 { return None }
+        let v = self.buf[self.head]
+        self.head = (self.head + 1) % self.buf.len()
+        self.count -= 1
+        Some(v)
+    }
+}
+struct R { h: int, n: int }
+impl R {
+    prove fn step(mut self)
+        requires self.n > 0 && 0 <= self.h < self.n
+        ensures self.h == (old(self.h) + 1) % self.n
+        ensures 0 <= self.h < self.n
+    { self.h = if self.h + 1 == self.n { 0 } else { self.h + 1 } }
+}
+prove fn copied(a: [int]) -> List<int>
+    ensures forall k in 0..result.len(): exists j in 0..a.len(): a[j] == result[k]
+{
+    mut out = List<int>()
+    for i in 0..a.len()
+        invariant forall k in 0..out.len(): exists j in 0..a.len(): a[j] == out[k]
+    { if a[i] != 0 { out.push(a[i]) } }
+    out
+}
+prove fn keep(mut xs: List<int>, v: int)
+    requires exists j in 0..xs.len(): xs[j] == v
+    ensures exists j in 0..xs.len(): xs[j] == v
+{ xs.push(7) }
+prove fn both(a: [int], b: [int]) -> List<int>
+    ensures forall k in 0..result.len(): a.contains(result[k]) || b.contains(result[k])
+{
+    mut out = List<int>()
+    for x in a
+        invariant forall k in 0..out.len(): a.contains(out[k]) || b.contains(out[k])
+    { out.push(x) }
+    for i in 0..b.len()
+        invariant forall k in 0..out.len(): a.contains(out[k]) || b.contains(out[k])
+    { out.push(b[i]) }
+    out
+}
+prove fn largest_said(xs: [int]) -> int
+    requires xs.len() > 0
+    ensures xs.contains(result)
+    ensures xs.all(|x| x <= result)
+{
+    mut best = xs[0]
+    for i in 1..xs.len()
+        invariant exists j in 0..i: xs[j] == best
+        invariant forall j in 0..i: xs[j] <= best
+    { if xs[i] > best { best = xs[i] } }
+    best
+}
+prove fn first_said(xs: [int], v: int) -> int
+    requires xs.contains(v)
+    requires xs.all(|x| x >= 0)
+    ensures result >= 0
+{ v }
+prove fn has_said(xs: [int]) -> bool
+    ensures result == xs.any(|x| x == 0)
+{
+    for i in 0..xs.len()
+        invariant forall j in 0..i: xs[j] != 0
+    { if xs[i] == 0 { return true } }
+    false
+}

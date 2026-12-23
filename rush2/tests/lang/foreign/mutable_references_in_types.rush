@@ -1,0 +1,17 @@
+//! spec: 1.4 &mut [T], &mut T -> mut [T], mut T: the variable of the caller changes
+//! expect:
+//! | [9, 2] 2 ["a", "b"]
+//! fixed: 6?: fn change(mut xs: [int], mut n: int, mut names: List<str>) {
+//! fixed: 15:     change(mut xs, mut n, mut names)
+fn change(xs: &mut [int], n: &mut int, names: &mut List<str>) {
+    xs[0] = 9
+    n += 1
+    names.push("b")
+}
+fn main() {
+    mut xs = [1, 2]
+    mut n = 1
+    mut names = ["a"]
+    change(&mut xs, &mut n, &mut names)
+    print(f"{xs} {n} {names}")
+}

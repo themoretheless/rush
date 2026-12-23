@@ -1,0 +1,299 @@
+error[E0205]: `len` is called `count` here
+  --> ../cases/chains.rush:15:13 in main
+15 |     print(n.len())
+                 ^^^
+  fix F1: print(n.count())
+note[N201]: the elements of `twice` are stored here, because they are used more than once (../cases/chains.rush:7:17)
+note[N201]: the elements of `loop1` are stored here, because they are used more than once (../cases/chains.rush:10:17)
+note[N501]: iter is not needed here (../cases/chains.rush:17:20)
+note[N201]: the elements of `c` are stored here, because a function that computes them may do something else as well: change a variable, print (../cases/chains.rush:36:13)
+== sq: x: int
+2:22	{ x * x }	int
+2:24	x * x	int
+2:24	x	int  = local x
+2:28	x	int  = local x
+== main: xs: [int; 3], |: fn(int) -> int, x: int, once: Mapped<Cursor<[int; 3], int>, int, int>, |: fn(int) -> int, x: int, twice: List<int>, |: fn(int) -> bool, x: int, loop1: List<int>, i: int, |: fn(int) -> int, x: int, source: Mapped<Cursor<[int; 3], int>, int, int>, y: int, |: fn(int) -> int, x: int, n: Mapped<Cursor<[int; 3], int>, int, int>, cheap: Taken<Cursor<[int; 3], int>>, own: Mapped<Cursor<[int; 3], int>, int, int>, r: Range, |: fn(int) -> int, i: int, endless: Mapped<Cursor<Range, int>, int, int>, |: fn(int) -> int, x: int, mut it: Mapped<Cursor<[int; 3], int>, int, int>, m: Map<str, int>
+3:11	{...	()
+4:5	let xs = [1, 2, 3]	()
+4:14	[1, 2, 3]	[int; 3]
+4:15	1	int
+4:18	2	int
+4:21	3	int
+4:9	xs	[int; 3]  = local xs
+5:5	let once = xs.map(|x| x + 1)	()
+5:16	xs.map(|x| x + 1)	Mapped<Cursor<[int; 3], int>, int, int>  = method Iter.map<Cursor<[int; 3], int>, int, int>
+5:16	xs.map	()  = method Iter.map
+5:16	xs	[int; 3]  = local xs  > iter to Cursor<[int; 3], int>
+5:23	|x| x + 1	-  = field 1
+5:23	|x| x + 1	fn(int) -> int
+5:24	x	int
+5:24	x	int  = local x
+5:27	x + 1	int
+5:27	x	int  = local x
+5:31	1	int
+5:9	once	Mapped<Cursor<[int; 3], int>, int, int>  = local once
+6:5	print(once.sum())	()
+6:5	print(once.sum())	()  = decl print<int>
+6:5	print	-  = decl print
+6:11	once.sum()	-  = field 0
+6:11	once.sum()	int  = method Iter.sum<Mapped<Cursor<[int; 3], int>, int, int>, int>
+6:11	once.sum	()  = method Iter.sum
+6:11	once	Mapped<Cursor<[int; 3], int>, int, int>  = local once
+7:5	let twice = xs.map(|x| x + 1)	()
+7:17	xs.map(|x| x + 1)	List<int>  = method Iter.collect<Mapped<Cursor<[int; 3], int>, int, int>, int, List<int>>
+7:17	xs.map(|x| x + 1)	()  = method Iter.collect
+7:17	xs.map(|x| x + 1)	Mapped<Cursor<[int; 3], int>, int, int>  = method Iter.map<Cursor<[int; 3], int>, int, int>
+7:17	xs.map	()  = method Iter.map
+7:17	xs	[int; 3]  = local xs  > iter to Cursor<[int; 3], int>
+7:24	|x| x + 1	-  = field 1
+7:24	|x| x + 1	fn(int) -> int
+7:25	x	int
+7:25	x	int  = local x
+7:28	x + 1	int
+7:28	x	int  = local x
+7:32	1	int
+7:9	twice	List<int>  = local twice
+8:5	print(twice.sum())	()
+8:5	print(twice.sum())	()  = decl print<int>
+8:5	print	-  = decl print
+8:11	twice.sum()	-  = field 0
+8:11	twice.sum()	int  = method Iter.sum<Cursor<List<int>, int>, int>
+8:11	twice.sum	()  = method Iter.sum
+8:11	twice	List<int>  = local twice  > iter to Cursor<List<int>, int>
+9:5	print(twice.max())	()
+9:5	print(twice.max())	()  = decl print<int?>
+9:5	print	-  = decl print
+9:11	twice.max()	-  = field 0
+9:11	twice.max()	int?  = method Iter.max<Cursor<List<int>, int>, int>
+9:11	twice.max	()  = method Iter.max
+9:11	twice	List<int>  = local twice  > iter to Cursor<List<int>, int>
+10:5	let loop1 = xs.filter(|x| x > 1)	()
+10:17	xs.filter(|x| x > 1)	List<int>  = method Iter.collect<Filtered<Cursor<[int; 3], int>, int>, int, List<int>>
+10:17	xs.filter(|x| x > 1)	()  = method Iter.collect
+10:17	xs.filter(|x| x > 1)	Filtered<Cursor<[int; 3], int>, int>  = method Iter.filter<Cursor<[int; 3], int>, int>
+10:17	xs.filter	()  = method Iter.filter
+10:17	xs	[int; 3]  = local xs  > iter to Cursor<[int; 3], int>
+10:27	|x| x > 1	-  = field 1
+10:27	|x| x > 1	fn(int) -> bool
+10:28	x	int
+10:28	x	int  = local x
+10:31	x > 1	bool
+10:31	x	int  = local x
+10:35	1	int
+10:9	loop1	List<int>  = local loop1
+11:5	for i in 0..2 { print(loop1.sum() + i) }	int
+11:14	0..2	int
+11:14	0	int
+11:17	2	int
+11:9	i	int  = local i
+11:19	{ print(loop1.sum() + i) }	()
+11:21	print(loop1.sum() + i)	()  = decl print<int>
+11:21	print	-  = decl print
+11:27	loop1.sum() + i	-  = field 0
+11:27	loop1.sum() + i	int
+11:27	loop1.sum()	int  = method Iter.sum<Cursor<List<int>, int>, int>
+11:27	loop1.sum	()  = method Iter.sum
+11:27	loop1	List<int>  = local loop1  > iter to Cursor<List<int>, int>
+11:41	i	int  = local i
+12:5	let source = xs.map(|x| x * 2)	()
+12:18	xs.map(|x| x * 2)	Mapped<Cursor<[int; 3], int>, int, int>  = method Iter.map<Cursor<[int; 3], int>, int, int>
+12:18	xs.map	()  = method Iter.map
+12:18	xs	[int; 3]  = local xs  > iter to Cursor<[int; 3], int>
+12:25	|x| x * 2	-  = field 1
+12:25	|x| x * 2	fn(int) -> int
+12:26	x	int
+12:26	x	int  = local x
+12:29	x * 2	int
+12:29	x	int  = local x
+12:33	2	int
+12:9	source	Mapped<Cursor<[int; 3], int>, int, int>  = local source
+13:5	for y in source { print(y) }	int  = decl Iter<int>
+13:14	source	Mapped<Cursor<[int; 3], int>, int, int>  = local source
+13:9	y	int  = local y
+13:21	{ print(y) }	()
+13:23	print(y)	()  = decl print<int>
+13:23	print	-  = decl print
+13:29	y	-  = field 0
+13:29	y	int  = local y
+14:5	let n = xs.map(|x| x * 2)	()
+14:13	xs.map(|x| x * 2)	Mapped<Cursor<[int; 3], int>, int, int>  = method Iter.map<Cursor<[int; 3], int>, int, int>
+14:13	xs.map	()  = method Iter.map
+14:13	xs	[int; 3]  = local xs  > iter to Cursor<[int; 3], int>
+14:20	|x| x * 2	-  = field 1
+14:20	|x| x * 2	fn(int) -> int
+14:21	x	int
+14:21	x	int  = local x
+14:24	x * 2	int
+14:24	x	int  = local x
+14:28	2	int
+14:9	n	Mapped<Cursor<[int; 3], int>, int, int>  = local n
+15:5	print(n.len())	()
+15:5	print(n.len())	()  = decl print<int>
+15:5	print	-  = decl print
+15:11	n.len()	-  = field 0
+15:11	n.len()	int  = method Iter.count<Mapped<Cursor<[int; 3], int>, int, int>, int>
+15:11	n.len	()  = method Iter.count
+15:11	n	Mapped<Cursor<[int; 3], int>, int, int>  = local n
+16:5	print(n.sum())	()
+16:5	print(n.sum())	()  = decl print<int>
+16:5	print	-  = decl print
+16:11	n.sum()	-  = field 0
+16:11	n.sum()	int  = method Iter.sum<Mapped<Cursor<[int; 3], int>, int, int>, int>
+16:11	n.sum	()  = method Iter.sum
+16:11	n	Mapped<Cursor<[int; 3], int>, int, int>  = local n
+17:5	let cheap = xs.iter().rev()	()
+17:17	xs.iter().rev()	Taken<Cursor<[int; 3], int>>  = method Iter.rev<Cursor<[int; 3], int>, int>
+17:17	xs.iter().rev	()  = method Iter.rev
+17:17	xs.iter()	[int; 3]  > iter to Cursor<[int; 3], int>
+17:17	xs.iter	-
+17:17	xs	[int; 3]  = local xs
+17:9	cheap	Taken<Cursor<[int; 3], int>>  = local cheap
+18:5	print(cheap.sum())	()
+18:5	print(cheap.sum())	()  = decl print<int>
+18:5	print	-  = decl print
+18:11	cheap.sum()	-  = field 0
+18:11	cheap.sum()	int  = method Iter.sum<Taken<Cursor<[int; 3], int>>, int>
+18:11	cheap.sum	()  = method Iter.sum
+18:11	cheap	Taken<Cursor<[int; 3], int>>  = local cheap
+19:5	print(cheap.sum())	()
+19:5	print(cheap.sum())	()  = decl print<int>
+19:5	print	-  = decl print
+19:11	cheap.sum()	-  = field 0
+19:11	cheap.sum()	int  = method Iter.sum<Taken<Cursor<[int; 3], int>>, int>
+19:11	cheap.sum	()  = method Iter.sum
+19:11	cheap	Taken<Cursor<[int; 3], int>>  = local cheap
+20:5	let own = xs.map(sq)	()
+20:15	xs.map(sq)	Mapped<Cursor<[int; 3], int>, int, int>  = method Iter.map<Cursor<[int; 3], int>, int, int>
+20:15	xs.map	()  = method Iter.map
+20:15	xs	[int; 3]  = local xs  > iter to Cursor<[int; 3], int>
+20:22	sq	-  = field 1
+20:22	sq	fn(int) -> int  = decl sq
+20:9	own	Mapped<Cursor<[int; 3], int>, int, int>  = local own
+21:5	print(own.sum())	()
+21:5	print(own.sum())	()  = decl print<int>
+21:5	print	-  = decl print
+21:11	own.sum()	-  = field 0
+21:11	own.sum()	int  = method Iter.sum<Mapped<Cursor<[int; 3], int>, int, int>, int>
+21:11	own.sum	()  = method Iter.sum
+21:11	own	Mapped<Cursor<[int; 3], int>, int, int>  = local own
+22:5	let r = 0..5	()
+22:13	0..5	Range
+22:13	0	int
+22:16	5	int
+22:9	r	Range  = local r
+23:5	print(r.sum())	()
+23:5	print(r.sum())	()  = decl print<int>
+23:5	print	-  = decl print
+23:11	r.sum()	-  = field 0
+23:11	r.sum()	int  = method Iter.sum<Cursor<Range, int>, int>
+23:11	r.sum	()  = method Iter.sum
+23:11	r	Range  = local r  > iter to Cursor<Range, int>
+24:5	print(r.sum())	()
+24:5	print(r.sum())	()  = decl print<int>
+24:5	print	-  = decl print
+24:11	r.sum()	-  = field 0
+24:11	r.sum()	int  = method Iter.sum<Cursor<Range, int>, int>
+24:11	r.sum	()  = method Iter.sum
+24:11	r	Range  = local r  > iter to Cursor<Range, int>
+25:5	let endless = (0..).map(|i| i * 2)	()
+25:19	(0..).map(|i| i * 2)	Mapped<Cursor<Range, int>, int, int>  = method Iter.map<Cursor<Range, int>, int, int>
+25:19	(0..).map	()  = method Iter.map
+25:20	0..	Range  > iter to Cursor<Range, int>
+25:20	0	int
+25:29	|i| i * 2	-  = field 1
+25:29	|i| i * 2	fn(int) -> int
+25:30	i	int
+25:30	i	int  = local i
+25:33	i * 2	int
+25:33	i	int  = local i
+25:37	2	int
+25:9	endless	Mapped<Cursor<Range, int>, int, int>  = local endless
+26:5	print(endless.take(2).sum())	()
+26:5	print(endless.take(2).sum())	()  = decl print<int>
+26:5	print	-  = decl print
+26:11	endless.take(2).sum()	-  = field 0
+26:11	endless.take(2).sum()	int  = method Iter.sum<Taken<Mapped<Cursor<Range, int>, int, int>>, int>
+26:11	endless.take(2).sum	()  = method Iter.sum
+26:11	endless.take(2)	Taken<Mapped<Cursor<Range, int>, int, int>>  = method Iter.take<Mapped<Cursor<Range, int>, int, int>, int>
+26:11	endless.take	()  = method Iter.take
+26:11	endless	Mapped<Cursor<Range, int>, int, int>  = local endless
+26:24	2	-  = field 1
+26:24	2	int
+27:5	print(endless.take(3).sum())	()
+27:5	print(endless.take(3).sum())	()  = decl print<int>
+27:5	print	-  = decl print
+27:11	endless.take(3).sum()	-  = field 0
+27:11	endless.take(3).sum()	int  = method Iter.sum<Taken<Mapped<Cursor<Range, int>, int, int>>, int>
+27:11	endless.take(3).sum	()  = method Iter.sum
+27:11	endless.take(3)	Taken<Mapped<Cursor<Range, int>, int, int>>  = method Iter.take<Mapped<Cursor<Range, int>, int, int>, int>
+27:11	endless.take	()  = method Iter.take
+27:11	endless	Mapped<Cursor<Range, int>, int, int>  = local endless
+27:24	3	-  = field 1
+27:24	3	int
+28:5	mut it = xs.map(|x| x * 10)	()
+28:14	xs.map(|x| x * 10)	Mapped<Cursor<[int; 3], int>, int, int>  = method Iter.map<Cursor<[int; 3], int>, int, int>
+28:14	xs.map	()  = method Iter.map
+28:14	xs	[int; 3]  = local xs  > iter to Cursor<[int; 3], int>
+28:21	|x| x * 10	-  = field 1
+28:21	|x| x * 10	fn(int) -> int
+28:22	x	int
+28:22	x	int  = local x
+28:25	x * 10	int
+28:25	x	int  = local x
+28:29	10	int
+28:9	it	Mapped<Cursor<[int; 3], int>, int, int>  = local it
+29:5	print(it.next())	()
+29:5	print(it.next())	()  = decl print<int?>
+29:5	print	-  = decl print
+29:11	it.next()	-  = field 0
+29:11	it.next()	int?  = method Iter.next<Mapped<Cursor<[int; 3], int>, int, int>, int>
+29:11	it.next	()  = method Iter.next
+29:11	it	Mapped<Cursor<[int; 3], int>, int, int>  = local it
+30:5	let m = {"a": 1}	()
+30:13	{"a": 1}	Map<str, int>
+30:14	"a": 1	()
+30:14	"a"	str
+30:19	1	int
+30:9	m	Map<str, int>  = local m
+31:5	print(m)	()
+31:5	print(m)	()  = decl print<Map<str, int>>
+31:5	print	-  = decl print
+31:11	m	-  = field 0
+31:11	m	Map<str, int>  = local m
+32:5	print(m)	()  = decl print<Map<str, int>>
+32:5	print	-  = decl print
+32:11	m	-  = field 0
+32:11	m	Map<str, int>  = local m
+== acts: mut n: int, mut |: fn(int) -> int, x: int, c: List<int>
+34:11	{...	()
+35:5	mut n = 0	()
+35:13	0	int
+35:9	n	int  = local n
+36:5	let c = [5, 6].map(|x| {...	()
+36:13	[5, 6].map(|x| {...	List<int>  = method Iter.collect<Mapped<Cursor<[int; 2], int>, int, int>, int, List<int>>
+36:13	[5, 6].map(|x| {...	()  = method Iter.collect
+36:13	[5, 6].map(|x| {...	Mapped<Cursor<[int; 2], int>, int, int>  = method Iter.map<Cursor<[int; 2], int>, int, int>
+36:13	[5, 6].map	()  = method Iter.map
+36:13	[5, 6]	[int; 2]  > iter to Cursor<[int; 2], int>
+36:14	5	int
+36:17	6	int
+36:24	|x| {...	-  = field 1
+36:24	|x| {...	fn(int) -> int
+36:25	x	int
+36:25	x	int  = local x
+36:28	{...	int
+37:9	n += 1	()
+37:9	n	int  = local n
+37:14	1	int
+38:9	x * n	int
+38:9	x	int  = local x
+38:13	n	int  = local n
+36:9	c	List<int>  = local c
+40:5	print(c.sum() + n)	()  = decl print<int>
+40:5	print	-  = decl print
+40:11	c.sum() + n	-  = field 0
+40:11	c.sum() + n	int
+40:11	c.sum()	int  = method Iter.sum<Cursor<List<int>, int>, int>
+40:11	c.sum	()  = method Iter.sum
+40:11	c	List<int>  = local c  > iter to Cursor<List<int>, int>
+40:21	n	int  = local n

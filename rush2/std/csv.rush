@@ -1,0 +1,202 @@
+//! Tables as text (RFC 4180): one row to a line, cells between commas. A cell with a comma, a quote or a line end stands in quotes,
+//! and a quote in it is written twice. Lines end with `\n` or `\r\n`; an empty line is no row, except in a table with one column.
+//!
+//! Every row must have as many cells as the first one: most damaged files show there. Errors tell row and line.
+
+/// The rows as structures. The cells of the first row are the names of the fields, in any order (`@name` and `@names` as in JSON);
+/// a column that no field has is left out. An empty cell is `None` for a `T?` and the default of a field that has one:
+///
+/// ```
+/// struct Nail { name: str, size: f64, count: int = 1 }
+/// assert csv.parse<Nail>("size,name,count\n2.5,\"long, thin\",\n")? == [Nail("long, thin", 2.5)]
+/// assert csv.parse<Nail>("size,name\nbig,x\n").err().unwrap().text == "size: expected a number, got \"big\" (line 2)"
+/// ```
+@alias("read", "decode") pub fn parse<T>(text: str, sep: char = ',') -> List<T> ! Error notrap {
+    // A mistake in here is an error of kind Trap, not the end of the task
+    attempt { structures<T>(text, sep)? }
+}
+
+fn structures<T>(text: str, sep: char) -> List<T> ! Error {
+    mut r = CsvReader(text, text.bytes(), f"{sep}".bytes())
+    mut names: List<str> = []
+    mut out: List<T> = []
+    if !r.row(mut names)? { return Err(Error("csv: a row with the names is missing", Format)) }
+    // For each field the column it stands in, -1: none
+    mut columns: List<int> = []
+    for f in fields_of<T>() {
+        let name = json.form_name(f.name, f.attr("name"), T.attr("names"))
+        let at = names.position(|n| n == name) ?? -1
+        if at >= 0 && names[at + 1..].contains(name) { return Err(Error(f"csv: two columns have the name {name}", Format)) }
+        if at < 0 && !f.has_default && f.Type.missing().is_none() { return Err(Error(f"csv: the column {name} is missing", Format)) }
+        columns.push(at)
+    }
+    mut cells: List<str> = []
+    while r.row(mut cells)? {
+        mut p = Partial<T>()
+        for f in fields_of<T>() {
+            let at = columns[f.index]
+            let cell = if at >= 0 { cells[at] } else { "" }
+            if !cell.is_empty() {
+                match cell_value<f.Type>(cell) {
+                    Ok(x) => p.set(f, x)
+                    Err(e) => return Err(Error(f"{names[at]}: {e.text} (line {r.start})", Format))
+                }
+            } else if !f.has_default {
+                match f.Type.missing() {
+                    Some(x) => p.set(f, x)
+                    None => match cell_value<f.Type>("") {
+                        Ok(x) => p.set(f, x)
+                        Err(e) => return Err(Error(f"{names[at]}: {e.text} (line {r.start})", Format))
+                    }
+                }
+            }
+        }
+        match p.finish() { Ok(x) => out.push(x), Err(e) => return Err(Error(f"csv: {e.text} (line {r.start})", Format)) }
+    }
+    out
+}
+
+/// All cells as texts, the first row included: ```csv.rows("a;\"b;c\"\n1;2\n", sep: ';')?[0][1] == "b;c"```
+@alias("parse_rows", "reader") pub fn rows(text: str, sep: char = ',') -> List<List<str>> ! Error notrap { attempt { all_rows(text, sep)? } }
+
+fn all_rows(text: str, sep: char) -> List<List<str>> ! Error {
+    mut r = CsvReader(text, text.bytes(), f"{sep}".bytes())
+    mut out: List<List<str>> = []
+    loop {
+        mut cells: List<str> = []
+        if !r.row(mut cells)? { return Ok(out) }
+        out.push(cells)
+    }
+}
+
+/// Structures as a table with a row of names in front. What is no number and no text is written as JSON:
+///
+/// ```
+/// struct Mark { x: int, note: str }
+/// let marks = [Mark(1, "a\"b"), Mark(2, "")]
+/// assert csv.stringify(marks) == "x,note\n1,\"a\"\"b\"\n2,\n"
+/// ```
+@alias("write", "encode", "to_string") pub fn stringify<T>(rows: [T], sep: char = ',') -> String {
+    mut out = ""
+    for f in fields_of<T>() { write_cell(json.form_name(f.name, f.attr("name"), T.attr("names")), f.index == 0, sep, mut out) }
+    out += '\n'
+    for x in rows {
+        for f in fields_of<T>() {
+            let v = f.get(x)
+            let cell = if v.is_missing() { "" } else if let Some(s) = v.as_key() { s } else { cell_text(v) }
+            write_cell(cell, f.index == 0, sep, mut out)
+        }
+        // A row that is one empty cell would be no row
+        if out.ends_with("\n") { out += "\"\"" }
+        out += '\n'
+    }
+    out
+}
+
+/// A text is the cell itself; so is what JSON writes in quotes, a time for example. The rest reads its JSON
+fn cell_value<T>(cell: str) -> T ! Error {
+    if let Some(x) = T.of_text(cell) { return Ok(x) }
+    match json.parse<T>(cell) {
+        Ok(x) => Ok(x)
+        Err(_) => match json.parse<T>(json.stringify(cell)) {
+            Ok(x) => Ok(x)
+            // The place is that of the cell, so the one behind the message goes
+            Err(e) => Err(Error((e.text.rsplit_once(" (line") ?? (e.text, "")).0, Format))
+        }
+    }
+}
+
+fn cell_text<T>(x: T) -> String {
+    let s = json.stringify(x)
+    if !s.starts_with("\"") { return s }
+    json.parse<String>(s).ok() ?? s
+}
+
+fn write_cell(cell: str, first: bool, sep: char, mut out: String) {
+    if !first { out += sep }
+    if cell.contains(sep) || cell.contains("\"") || cell.contains("\n") || cell.contains("\r") { out += f"\"{cell.replace("\"", "\"\"")}\"" } else { out += cell }
+}
+
+/// `line` is where it stands, `start` where the last row began, `width` how many cells each row has
+struct CsvReader { text: str, b: [u8], sep: [u8], at: int = 0, line: int = 1, start: int = 1, width: int = 0 }
+
+impl CsvReader {
+    /// The next row; false at the end of the text
+    fn row(mut self, mut cells: List<str>) -> bool ! Error {
+        cells.clear()
+        while self.width != 1 && self.line_end() { }
+        if self.at >= self.b.len() { return Ok(false) }
+        self.start = self.line
+        loop {
+            cells.push(self.cell()?)
+            if self.at >= self.b.len() || self.line_end() { break }
+            self.at += self.sep.len()
+        }
+        if self.width == 0 { self.width = cells.len() }
+        if cells.len() != self.width { return Err(Error(f"csv: {cells.len()} cells among rows of {self.width} (line {self.start})", Format)) }
+        true
+    }
+
+    fn line_end(mut self) -> bool {
+        let n = line_end_at(self.b, self.at)
+        self.at += n
+        self.line += int(n > 0)
+        n > 0
+    }
+
+    /// Up to the comma or the end of the line. Without quotes twice it is a view of the text
+    fn cell(mut self) -> str ! Error {
+        let from = self.at
+        if from < self.b.len() && self.b[from] == '"' {
+            mut i = from + 1
+            mut twice = false
+            loop {
+                while i < self.b.len() && self.b[i] != '"' { if self.b[i] == '\n' { self.line += 1 }; i += 1 }
+                if i >= self.b.len() { return Err(Error(f"csv: a quote that nothing closes (line {self.start})", Format)) }
+                if i + 1 >= self.b.len() || self.b[i + 1] != '"' { break }
+                twice = true
+                i += 2
+            }
+            self.at = i + 1
+            if self.at < self.b.len() && line_end_at(self.b, self.at) == 0 && !self.b[self.at..].starts_with(self.sep) { return Err(Error(f"csv: text behind a closing quote (line {self.line})", Format)) }
+            let s = self.text[from + 1..i]
+            return Ok(if twice { s.replace("\"\"", "\"") } else { s })
+        }
+        let first = self.sep[0]
+        mut i = from
+        while i < self.b.len() {
+            let c = self.b[i]
+            if c == first && (self.sep.len() == 1 || self.b[i..].starts_with(self.sep)) || c == '\n' || c == '\r' && line_end_at(self.b, i) > 0 { break }
+            if c == '"' { return Err(Error(f"csv: a quote inside of a cell without quotes (line {self.line})", Format)) }
+            i += 1
+        }
+        self.at = i
+        self.text[from..i]
+    }
+}
+
+/// How many bytes the line end has that stands there, 0: none
+fn line_end_at(b: [u8], i: int) -> int noalloc {
+    if i >= b.len() { return 0 }
+    if b[i] == '\n' { 1 } else if b[i] == '\r' && i + 1 < b.len() && b[i + 1] == '\n' { 2 } else { 0 }
+}
+
+struct CsvPart { id: int, name: str, at: Date?, tags: List<str> = [], ok: bool = true }
+
+test "structures come back" {
+    let xs = [CsvPart(1, "a,b", Some(Date.new(2026, 5, 17)?), ["x", "y"], false), CsvPart(-2, "line\nend \"q\"", None, []), CsvPart(3, "", None, [])]
+    let t = stringify(xs)
+    assert t == "id,name,at,tags,ok\n1,\"a,b\",2026-05-17,\"[\"\"x\"\",\"\"y\"\"]\",false\n-2,\"line\nend \"\"q\"\"\",,[],true\n3,,,[],true\n"
+    assert parse<CsvPart>(t)? == xs && parse<CsvPart>(t.replace("\n", "\r\n"))?.len() == 3
+}
+
+test "rows" {
+    for (t, all) in [("", "[]"), ("a\n\nb", "a||b"), ("a,b\n\n1,2", "a,b|1,2"), (",\n\"\",x", ",|,x")] {
+        let got = rows(t)?.map(|r| r.join(",")).collect().join("|")
+        assert got == if all == "[]" { "" } else { all }, got
+    }
+    for t in ["a,b\n1", "a\n1,2", "\"a", "\"a\"b", "a\"b\"", "\"a\"\"", "a,b\n1,2,"] { assert rows(t).is_err(), t }
+    let e = parse<CsvPart>("id,name\n1,a\n\"\n\",b\n").err().unwrap().text
+    assert e == "id: expected a number, got \"\\n\" (line 3)", e
+    for t in ["", "id\n1", "id,name,id\n1,a,2", "id,name\n,a"] { assert parse<CsvPart>(t).is_err(), t }
+}

@@ -1,0 +1,18 @@
+//! spec: 3.1, 8.1 a let that the text changes is repaired to mut: an element, the whole value, a function with mut self
+//! expect:
+//! | [5, 2, 3, 4] 7 1
+//! fixed: 10:         mut xs = [1, 2, 3]
+//! fixed: 13:         mut n = 1
+//! fixed: 15:         mut c = Counter()
+struct Counter { n: int = 0 }
+impl Counter { fn add(mut self) { self.n += 1 } }
+fn main() {
+    let xs = [1, 2, 3]
+    xs[0] = 5
+    xs.push(4)
+    let n = 1
+    n = 7
+    let c = Counter()
+    c.add()
+    print(f"{xs} {n} {c.n}")
+}

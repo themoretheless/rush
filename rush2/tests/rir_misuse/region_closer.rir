@@ -1,0 +1,10 @@
+; misuse: a function that closes a resource takes one i64
+func @f() -> () { b0:
+  ret }
+func @main() -> (i64) { b0:
+  %1 = slot.i64 48 align 16
+  mfill %1, 0, 48
+  %2 = addr.i64 @f
+  callx @rt_region_close(%1, %2, 5)
+  callx @rt_region_free(%1)
+  ret 0 }

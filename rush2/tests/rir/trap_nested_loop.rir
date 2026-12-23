@@ -1,0 +1,42 @@
+; a sum with checked additions and checked indexes in nested loops, the last addition does not fit
+; out: 42
+; trap: 2
+func @total(i64, i64, i64) -> (i64) noinline {
+b0:
+  %0 = param.i64 0
+  %1 = param.i64 1
+  %2 = param.i64 2
+  jmp b1
+b1:
+  %3 = phi.i64 [b0 0] [b4 %15]
+  %4 = phi.i64 [b0 0] [b4 %12]
+  %5 = icmp.lt.i64 %3, %1
+  br %5, b2, b5
+b2:
+  %6 = phi.i64 [b1 0] [b3 %13]
+  %7 = phi.i64 [b1 %4] [b3 %11]
+  %8 = icmp.lt.i64 %6, %2
+  br %8, b3, b4
+b3:
+  %9 = add.i64 %3, %6
+  chkidx %9, 8, site 1
+  %10 = load.i64 %0[%9*8] ro
+  %11 = saddt.i64 %7, %10, site 2
+  %13 = saddt.i64 %6, 1, site 3
+  jmp b2
+b4:
+  %12 = phi.i64 [b2 %7]
+  %15 = saddt.i64 %3, 1, site 4
+  jmp b1
+b5:
+  callx @rt_test_print(%4)
+  ret %4
+}
+data @numbers align 8 x"0100000000000000020000000000000003000000000000000400000000000000050000000000000006000000000000000700000000000000ffffffffffffff7f"
+func @main() -> (i64) {
+b0:
+  %0 = addr.i64 @numbers
+  %1 = call.i64 @total(%0, 3, 4)
+  %2 = call.i64 @total(%0, 1, 8)
+  ret %2
+}

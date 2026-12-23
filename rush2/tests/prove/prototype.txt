@@ -1,0 +1,69 @@
+# Statements of the prototype (research report on proofs)
+for i in 0..n: a[i] | proved | i>=0; i<n; n==len |- i<len
+for i in 0..n-1: a[i+1] | proved | i>=0; i<n-1; n==len |- i+1<len
+binary search: a[m] | proved | lo>=0; lo<hi; hi<=n; 2*m<=lo+hi; lo+hi<=2*m+1 |- m<n
+binary search: lo+hi no overflow | proved | lo>=0; lo<hi; hi<=n; n<=9223372036854775807 |- lo+hi<=18446744073709551615
+binary search: lo=m+1 keeps lo<=hi | proved | lo>=0; lo<hi; hi<=n; 2*m<=lo+hi; lo+hi<=2*m+1 |- m+1<=hi
+binary search: measure falls (hi=m) | proved | lo>=0; lo<hi; 2*m<=lo+hi; lo+hi<=2*m+1 |- m-lo<hi-lo
+binary search: measure falls (lo=m+1) | proved | lo>=0; lo<hi; 2*m<=lo+hi; lo+hi<=2*m+1 |- hi-(m+1)<hi-lo
+reverse: a[j] | proved | i>=0; i<j; j<n |- j<n
+reverse: next step stays in range | proved | i>=0; i<j; j<n; i1==i+1; j1==j-1 |- i1<=j1+1
+sub-slice a[lo..hi][k] | proved | lo>=0; lo<=hi; hi<=n; m==hi-lo; k>=0; k<m |- lo+k<n
+split_at(mid).1[k] | proved | mid>=0; mid<=n; r==n-mid; k>=0; k<r |- mid+k<n
+8 lanes: a[i+7] | proved | i>=0; i+8<=n |- i+7<n
+chunks of 4: a[4k+3] | proved | k>=0; k<c; 4*c<=n; n<4*c+4 |- 4*k+3<n
+image: y*w+x < h*w | proved | y>=0; y<h; x>=0; x<w; w>=0; h>=0 |- y*w+x<h*w
+image rgba: 4*(y*w+x)+3 | proved | y>=0; y<h; x>=0; x<w; w>=0; h>=0; len==4*w*h |- 4*(y*w+x)+3<len
+volume: (z*h+y)*w+x | proved | z>=0; z<d; y>=0; y<h; x>=0; x<w; w>=0; h>=0; d>=0 |- (z*h+y)*w+x<d*h*w
+tensor 4d: ((l*H+h)*S+s)*D+d | proved | l>=0; l<L; h>=0; h<H; s>=0; s<S; d>=0; d<D; L>=0; H>=0; S>=0; D>=0 |- ((l*H+h)*S+s)*D+d<L*H*S*D
+matmul block: bi*B+i | proved | bi>=0; bi<nb; i>=0; i<B; nb*B<=n; B>=0 |- bi*B+i<n
+ring buffer: head & (cap-1) | proved | head>=0; r>=0; r<=head; r<=cap-1; cap>=1; cap==len |- r<len
+heap: left child | proved | i>=0; 2*i+2<n |- 2*i+1<n
+heap: parent (i-1)/2 < i | proved | i>0; 2*p<=i-1; i-1<=2*p+1 |- p<i
+cast to u8 after min | proved | x>=0; y<=x; y<=255 |- y<=255
+merge: a[i] when k=i+j | proved | i>=0; j>=0; k==i+j; k<n; n==na+nb; j>=nb; j<=nb |- i<na
+convolution: x[i+k-r] | proved | r>=0; i>=r; i<n-r; k>=0; k<=2*r |- i+k-r<n
+convolution: x[i+k-r] >= 0 | proved | r>=0; i>=r; i<n-r; k>=0; k<=2*r |- i+k-r>=0
+tail after 16-wide loop | proved | i>=0; i<=n; i+16>n; t==n-i |- t<16
+alias: a[i], a[j], i!=j, i<=j | proved | i!=j; i<=j |- i<j
+index u32 fits: y*w+x < 2^32 | proved | y>=0; y<h; x>=0; x<w; w>=0; h>=0; h*w<=4294967296 |- y*w+x<4294967296
+parity: 2x = 2y+1 impossible | proved | 2*x==2*y+1 |- x<x
+Pugh 1991: needs integer splits | proved | 27<=11*x+13*y; 11*x+13*y<=45; -10<=7*x-9*y; 7*x-9*y<=4 |- x<x
+varint: shift < 64 | proved | s>=0; s<=63; s==7*k; k>=0; k<=9 |- s<64
+utf8: 3 more bytes | proved | i>=0; i+need<=n; need>=0; need<=3; j>=0; j<need |- i+j<n
+arena: bump stays inside | proved | top>=0; top<=cap; pad>=0; pad<al; size>=0; size+pad<=cap-top |- top+pad+size<=cap
+row pitch: y*p + 4*x + 3 | proved | y>=0; y<h; x>=0; x<w; p>=4*w; h>=1; p>=0; len==h*p |- y*p+4*x+3<len
+parallel: rows of t<u disjoint | proved | t>=0; t<u; u<T; r>=0; r<k; s>=0; s<k; k>=0 |- t*k+r<u*k+s
+parallel: 2d tiles, same row | proved | tx>=0; tx<ux; x>=0; x<B; z>=0; z<B; B>=1; y>=0; y<h; W>=0; ux*B+z<W |- y*W+tx*B+x<y*W+ux*B+z
+gather: table[ix[i]] (element fact) | proved | i>=0; i<n; v>=0; v<rows; j>=0; j<dim; rows>=0; dim>=0; len==rows*dim |- v*dim+j<len
+sum of n u8 fits u32 | proved | i>=0; i<n; n<=16777216; s>=0; s<=255*i; x>=0; x<=255 |- s+x<=4294967295
+int8 dot in i32, n <= 131071 | proved | i>=0; i<n; n<=131071; s<=16384*i; p<=16384 |- s+p<=2147483647
+BUG int8 dot in i32, n <= 131072 | refuted | i>=0; i<n; n<=131072; s<=16384*i; p<=16384 |- s+p<=2147483647
+BUG a[i+1] for i in 0..n | refuted | i>=0; i<n; n==len |- i+1<len
+BUG dst[i], lengths unrelated | refuted | i>=0; i<sl; dl>=0; sl>=0 |- i<dl
+BUG (lo+hi)/2 for u64 indexes | refuted | lo>=0; lo<hi; hi<=18446744073709551615 |- lo+hi<=18446744073709551615
+BUG (lo+hi)/2 for u32 | refuted | lo>=0; lo<hi; hi<=4294967295 |- lo+hi<=4294967295
+BUG image x*w+y | refuted | y>=0; y<h; x>=0; x<w; w>=0; h>=0 |- x*w+y<h*w
+OUT OF REACH i*i < n*n | proved | i>=0; i<n |- i*i<n*n
+OUT OF REACH square >= 0 | proved | x>=x |- x*x>=0
+binary search, instance 1 | proved | k>=0; k<m+1; m<n |- k<=m
+binary search, instance 2 | proved | k>=0; k<=m; xk<=xm; xm<key |- xk<key
+binary search, instance 3 | proved | k>=m; k<n; xm<=xk; xm>=key |- xk>=key
+binary search, instance 4 | proved | i>=0; i<n; i<lo; xi<key; xi>=key |- 1<=0
+binary search, instance 5 | proved | i>=0; i<n; i>=lo; lo<n; xi>=key; xlo>=key; xlo!=key; xlo<=xi; xi<=key |- 1<=0
+binary search, instance 6 | proved | i>=0; i<n; lo>=n; i>=lo |- 1<=0
+binary search, instance 7 | proved | lo>=0; lo<=hi; hi<=n; lo>=hi |- lo==hi
+binary search, instance 8 | proved | y>=0; y<h; i==y*w+x; x>=0; x<w; w>=0; h>=0; len==w*h; y>=1 |- i-w>=0
+binary search, instance 9 | proved | y>=0; y+1<h; i==y*w+x; x>=0; x<w; w>=0; h>=0; len==w*h |- i+w<len
+binary search, instance 10 | proved | off>=0; off<=size; n>=0; n<=size-off; k>=0; k<n; size<=len |- off+k<len
+binary search, instance 11 | proved | cnt>=0; sz>=1; cnt*sz<=rem; i>=0; i<cnt; b>=0; b<sz; pos>=0; pos+rem==len |- pos+i*sz+b<len
+binary search, instance 12 | proved | q==x-10*d; q>=0; q<=9; x>=0; x<=255 |- d<=25
+binary search, instance 13 | proved | r>=x; r>=0-x; x>=-9223372036854775807; r<=9223372036854775807; x<0; r==0-x |- r>=1
+sample 1 | proved | y>=0; y<h; x>=1; x<w-1; w>=0; h>=0; i==y*w+x; sl==w*h; dl==sl |- i-1>=0
+sample 2 | proved | y>=0; y<h; x>=1; x<w-1; w>=0; h>=0; i==y*w+x; sl==w*h; dl==sl |- i+1<sl
+sample 3 | proved | y>=0; y<h; x>=1; x<w-1; w>=0; h>=0; i==y*w+x; sl==w*h; dl==sl |- i<dl
+sample 4 | proved | i>=0; i<n; dim>=1; ol==n*dim |- i*dim+dim<=ol
+sample 5 | proved | v>=0; v<rows; dim>=1; tl==rows*dim |- v*dim+dim<=tl
+sample 6 | proved | t>=0; t<u; u<n; r>=0; r<dim; s>=0; s<dim; dim>=1 |- t*dim+r<u*dim+s
+sample 7 | proved | a>=0; a<=b; k>=0 |- a*k<=b*k
+sample 8 | proved | i>=0; i<h; j>=0; j<w; i1==i+1; i1*w<=h*w; n==h*w |- i*w+j<n

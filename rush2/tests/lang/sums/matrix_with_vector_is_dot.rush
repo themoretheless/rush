@@ -1,0 +1,14 @@
+//! spec: 6.4 a matrix with a vector is one dot for each row
+//! expect:
+//! | true
+//! | true
+//! | 4600504065205722445
+fn main() {
+    let n = 70
+    let a[i in 0..2, k in 0..n] = 1.0 / f64(i + k + 1)
+    let x[k in 0..n] = 1.0 / f64(2 * k + 3)
+    let y[i] = sum[k](a[i, k] * x[k])
+    print(u64.from_bits(y[0]) == u64.from_bits(a[0].flatten().dot(x.flatten())))
+    print(u64.from_bits(y[1]) == u64.from_bits(a[1].flatten().dot(x.flatten())))
+    print(u64.from_bits(y[1]))
+}

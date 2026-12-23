@@ -1,0 +1,216 @@
+; sums of floating point numbers: the order of the additions decides, also for f32; minimum and maximum
+; out: 0000000000000000
+; out: 3ff0000000000000
+; out: 46293e5939a08cea
+; out: c6293e5939a08cea
+; out: 4197d78400000000
+; out: 4187d78408000000
+; out: 4197d78400000000
+; out: 4197d78400000000
+; out: 3ff0000000000000
+; out: 3ff8000000000000
+; out: c197d78400000000
+; out: 4197d78400000000
+; out: 4013343958333333
+; out: 400b343958333333
+; out: c197d78400000000
+; out: 4197d78400000000
+; out: 4034676c8b19999a
+; out: 4026676c8b19999a
+; out: c197d78400000000
+; out: 4197d78400000000
+; out: 0000000000000000
+; out: 3ff0000000000000
+; out: 46293e5940000000
+; out: c6293e5940000000
+; out: 4197d78400000000
+; out: 4187d78400000000
+; out: 4197d78400000000
+; out: 4197d78400000000
+; out: 0000000000000000
+; out: 0000000000000000
+; out: c197d78400000000
+; out: 4197d78400000000
+; out: 3fd3333340000000
+; out: 3fc3333340000000
+; out: c197d78400000000
+; out: 4197d78400000000
+; out: 3fe3333340000000
+; out: 3fd3333340000000
+; out: c197d78400000000
+; out: 4197d78400000000
+; expect: 0
+data @a align 16 x"0000000084d79741000000000000f03f0000000084d797c10000000000000c40fca9f1d24d62503f0000000076b090410000000076b090c19a9999999999b93f9a9999999999c93f333333333333d33f0000000084d79741000000000000f03f0000000084d797c10000000000000c40fca9f1d24d62503f0000000076b090410000000076b090c19a9999999999b93f9a9999999999c93f333333333333d33f0000000084d79741000000000000f03f0000000084d797c10000000000000c40fca9f1d24d62503f0000000076b090410000000076b090c19a9999999999b93f9a9999999999c93f333333333333d33f0000000084d79741000000000000f03f0000000084d797c10000000000000c40fca9f1d24d62503f0000000076b090410000000076b090c19a9999999999b93f9a9999999999c93f333333333333d33f"
+data @b align 16 x"20bcbe4c0000803f20bcbecc000060406f12833ab083854cb08385cccdcccc3dcdcc4c3e9a99993e20bcbe4c0000803f20bcbecc000060406f12833ab083854cb08385cccdcccc3dcdcc4c3e9a99993e20bcbe4c0000803f20bcbecc000060406f12833ab083854cb08385cccdcccc3dcdcc4c3e9a99993e20bcbe4c0000803f20bcbecc000060406f12833ab083854cb08385cccdcccc3dcdcc4c3e9a99993e"
+func @sum_f64(i64, i64) -> (f64, f64, f64, f64) noinline {
+b0:
+  %0 = param.i64 0
+  %1 = param.i64 1
+  %2 = const.f64 0x0
+  %3 = const.f64 0x3ff0000000000000
+  %4 = const.f64 0x46293e5939a08cea
+  %5 = const.f64 0xc6293e5939a08cea
+  jmp b1
+b1:
+  %6 = phi.f64 [b0 %2] [b2 %13]
+  %7 = phi.f64 [b0 %3] [b2 %15]
+  %8 = phi.f64 [b0 %4] [b2 %16]
+  %9 = phi.f64 [b0 %5] [b2 %17]
+  %10 = phi.i64 [b0 0] [b2 %18]
+  %11 = icmp.ge.i64 %10, %1
+  br %11, b3, b2
+b2:
+  %12 = load.f64 %0[%10*8+0] ro
+  %13 = fadd.f64 %6, %12
+  %14 = const.f64 0x3fe0000000000000
+  %15 = fma.f64 %12, %14, %7
+  %16 = fmin.f64 %8, %12
+  %17 = fmax.f64 %9, %12
+  %18 = add.i64 %10, 1
+  jmp b1
+b3:
+  ret %6, %7, %8, %9
+}
+func @sum_f32(i64, i64) -> (f32, f32, f32, f32) noinline {
+b0:
+  %0 = param.i64 0
+  %1 = param.i64 1
+  %2 = const.f32 0x0
+  %3 = const.f32 0x3f800000
+  %4 = const.f32 0x7149f2ca
+  %5 = const.f32 0xf149f2ca
+  jmp b1
+b1:
+  %6 = phi.f32 [b0 %2] [b2 %13]
+  %7 = phi.f32 [b0 %3] [b2 %15]
+  %8 = phi.f32 [b0 %4] [b2 %16]
+  %9 = phi.f32 [b0 %5] [b2 %17]
+  %10 = phi.i64 [b0 0] [b2 %18]
+  %11 = icmp.ge.i64 %10, %1
+  br %11, b3, b2
+b2:
+  %12 = load.f32 %0[%10*4+0] ro
+  %13 = fadd.f32 %6, %12
+  %14 = const.f32 0x3f000000
+  %15 = fma.f32 %12, %14, %7
+  %16 = fmin.f32 %8, %12
+  %17 = fmax.f32 %9, %12
+  %18 = add.i64 %10, 1
+  jmp b1
+b3:
+  ret %6, %7, %8, %9
+}
+func @main() -> (i64) {
+b0:
+  %0 = addr.i64 @a
+  %1 = call.f64 @sum_f64(%0, 0)
+  %2 = proj.f64 %1, 1
+  %3 = proj.f64 %1, 2
+  %4 = proj.f64 %1, 3
+  callx @rt_test_print_f64(%1)
+  callx @rt_test_print_f64(%2)
+  callx @rt_test_print_f64(%3)
+  callx @rt_test_print_f64(%4)
+  %5 = addr.i64 @a
+  %6 = call.f64 @sum_f64(%5, 1)
+  %7 = proj.f64 %6, 1
+  %8 = proj.f64 %6, 2
+  %9 = proj.f64 %6, 3
+  callx @rt_test_print_f64(%6)
+  callx @rt_test_print_f64(%7)
+  callx @rt_test_print_f64(%8)
+  callx @rt_test_print_f64(%9)
+  %10 = addr.i64 @a
+  %11 = call.f64 @sum_f64(%10, 3)
+  %12 = proj.f64 %11, 1
+  %13 = proj.f64 %11, 2
+  %14 = proj.f64 %11, 3
+  callx @rt_test_print_f64(%11)
+  callx @rt_test_print_f64(%12)
+  callx @rt_test_print_f64(%13)
+  callx @rt_test_print_f64(%14)
+  %15 = addr.i64 @a
+  %16 = call.f64 @sum_f64(%15, 9)
+  %17 = proj.f64 %16, 1
+  %18 = proj.f64 %16, 2
+  %19 = proj.f64 %16, 3
+  callx @rt_test_print_f64(%16)
+  callx @rt_test_print_f64(%17)
+  callx @rt_test_print_f64(%18)
+  callx @rt_test_print_f64(%19)
+  %20 = addr.i64 @a
+  %21 = call.f64 @sum_f64(%20, 40)
+  %22 = proj.f64 %21, 1
+  %23 = proj.f64 %21, 2
+  %24 = proj.f64 %21, 3
+  callx @rt_test_print_f64(%21)
+  callx @rt_test_print_f64(%22)
+  callx @rt_test_print_f64(%23)
+  callx @rt_test_print_f64(%24)
+  %25 = addr.i64 @b
+  %26 = call.f32 @sum_f32(%25, 0)
+  %27 = proj.f32 %26, 1
+  %28 = proj.f32 %26, 2
+  %29 = proj.f32 %26, 3
+  %30 = fext.f64 %26
+  callx @rt_test_print_f64(%30)
+  %31 = fext.f64 %27
+  callx @rt_test_print_f64(%31)
+  %32 = fext.f64 %28
+  callx @rt_test_print_f64(%32)
+  %33 = fext.f64 %29
+  callx @rt_test_print_f64(%33)
+  %34 = addr.i64 @b
+  %35 = call.f32 @sum_f32(%34, 1)
+  %36 = proj.f32 %35, 1
+  %37 = proj.f32 %35, 2
+  %38 = proj.f32 %35, 3
+  %39 = fext.f64 %35
+  callx @rt_test_print_f64(%39)
+  %40 = fext.f64 %36
+  callx @rt_test_print_f64(%40)
+  %41 = fext.f64 %37
+  callx @rt_test_print_f64(%41)
+  %42 = fext.f64 %38
+  callx @rt_test_print_f64(%42)
+  %43 = addr.i64 @b
+  %44 = call.f32 @sum_f32(%43, 3)
+  %45 = proj.f32 %44, 1
+  %46 = proj.f32 %44, 2
+  %47 = proj.f32 %44, 3
+  %48 = fext.f64 %44
+  callx @rt_test_print_f64(%48)
+  %49 = fext.f64 %45
+  callx @rt_test_print_f64(%49)
+  %50 = fext.f64 %46
+  callx @rt_test_print_f64(%50)
+  %51 = fext.f64 %47
+  callx @rt_test_print_f64(%51)
+  %52 = addr.i64 @b
+  %53 = call.f32 @sum_f32(%52, 9)
+  %54 = proj.f32 %53, 1
+  %55 = proj.f32 %53, 2
+  %56 = proj.f32 %53, 3
+  %57 = fext.f64 %53
+  callx @rt_test_print_f64(%57)
+  %58 = fext.f64 %54
+  callx @rt_test_print_f64(%58)
+  %59 = fext.f64 %55
+  callx @rt_test_print_f64(%59)
+  %60 = fext.f64 %56
+  callx @rt_test_print_f64(%60)
+  %61 = addr.i64 @b
+  %62 = call.f32 @sum_f32(%61, 40)
+  %63 = proj.f32 %62, 1
+  %64 = proj.f32 %62, 2
+  %65 = proj.f32 %62, 3
+  %66 = fext.f64 %62
+  callx @rt_test_print_f64(%66)
+  %67 = fext.f64 %63
+  callx @rt_test_print_f64(%67)
+  %68 = fext.f64 %64
+  callx @rt_test_print_f64(%68)
+  %69 = fext.f64 %65
+  callx @rt_test_print_f64(%69)
+  ret 0
+}

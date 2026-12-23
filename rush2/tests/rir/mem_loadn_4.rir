@@ -1,0 +1,176 @@
+; records of 4 numbers of every width, read and written
+; out: -6521151626208865315
+; out: -1312658872629699731
+; out: 3823775183104943101
+; out: 9031986461690620813
+; out: -4206265957951458531
+; out: 1002226795627707309
+; out: 6138660851345572669
+; out: -7099873043273217075
+; out: 0
+; out: -3854658828337067336
+; out: 1353833611709504328
+; out: 6489986987019561688
+; out: -6748265741860079000
+; out: -1539773301813572872
+; out: 3668719142511123336
+; out: 8804872517838023448
+; out: -4433380211041682776
+; out: 0
+; out: -6603663773497360018
+; out: 6634869334810244845
+; out: 3813320013787635854
+; out: -1395172429016349059
+; out: -4288778242139930450
+; out: 8949754865628698125
+; out: 6056147951107137742
+; out: 919713101802104477
+; out: 0
+; out: -2862119878104486694
+; out: 1209073795040762385
+; out: 6345508641049387609
+; out: -9207628519153874303
+; out: 1767369708538932506
+; out: 3523959321564248625
+; out: 8660394171851063929
+; out: -6893024463312131423
+; out: 0
+; expect: 36
+data @from align 16 x"81ca135ca5ee3780c9125ba4ed367fc8115aa3ec357ec71059a2eb347dc60f58a1ea337cc50e57a0e9327bc40d569fe8317ac30c559ee73079c20b549de62f78"
+data @to align 16 rw zero 80
+func @f_16b(i64, i64) -> () noinline {
+b0:
+  %0 = param.i64 0
+  %1 = param.i64 1
+  %2 = loadn.v.16b %0, 4
+  %3 = proj.v %2, 1
+  %4 = proj.v %2, 2
+  %5 = proj.v %2, 3
+  %20 = vadd.v.16b %2, %5
+  storen.16b %1, %20, %4, %5, %2
+  ret
+}
+func @f_8h(i64, i64) -> () noinline {
+b0:
+  %0 = param.i64 0
+  %1 = param.i64 1
+  %2 = loadn.v.8h %0, 4
+  %3 = proj.v %2, 1
+  %4 = proj.v %2, 2
+  %5 = proj.v %2, 3
+  %20 = vadd.v.8h %2, %5
+  storen.8h %1, %20, %4, %5, %2
+  ret
+}
+func @f_4s(i64, i64) -> () noinline {
+b0:
+  %0 = param.i64 0
+  %1 = param.i64 1
+  %2 = loadn.v.4s %0, 4
+  %3 = proj.v %2, 1
+  %4 = proj.v %2, 2
+  %5 = proj.v %2, 3
+  %20 = vadd.v.4s %2, %5
+  storen.4s %1, %20, %4, %5, %2
+  ret
+}
+func @f_2d(i64, i64) -> () noinline {
+b0:
+  %0 = param.i64 0
+  %1 = param.i64 1
+  %2 = loadn.v.2d %0, 4
+  %3 = proj.v %2, 1
+  %4 = proj.v %2, 2
+  %5 = proj.v %2, 3
+  %20 = vadd.v.2d %2, %5
+  storen.2d %1, %20, %4, %5, %2
+  ret
+}
+func @main() -> (i64) {
+b0:
+  %1 = addr.i64 @from
+  %2 = addr.i64 @to
+  call @f_16b(%1, %2)
+  %3 = load.i64 %2[0]
+  callx @rt_test_print(%3)
+  %4 = load.i64 %2[8]
+  callx @rt_test_print(%4)
+  %5 = load.i64 %2[16]
+  callx @rt_test_print(%5)
+  %6 = load.i64 %2[24]
+  callx @rt_test_print(%6)
+  %7 = load.i64 %2[32]
+  callx @rt_test_print(%7)
+  %8 = load.i64 %2[40]
+  callx @rt_test_print(%8)
+  %9 = load.i64 %2[48]
+  callx @rt_test_print(%9)
+  %10 = load.i64 %2[56]
+  callx @rt_test_print(%10)
+  %11 = load.i64 %2[64]
+  callx @rt_test_print(%11)
+  %12 = addr.i64 @from
+  %13 = addr.i64 @to
+  call @f_8h(%12, %13)
+  %14 = load.i64 %13[0]
+  callx @rt_test_print(%14)
+  %15 = load.i64 %13[8]
+  callx @rt_test_print(%15)
+  %16 = load.i64 %13[16]
+  callx @rt_test_print(%16)
+  %17 = load.i64 %13[24]
+  callx @rt_test_print(%17)
+  %18 = load.i64 %13[32]
+  callx @rt_test_print(%18)
+  %19 = load.i64 %13[40]
+  callx @rt_test_print(%19)
+  %20 = load.i64 %13[48]
+  callx @rt_test_print(%20)
+  %21 = load.i64 %13[56]
+  callx @rt_test_print(%21)
+  %22 = load.i64 %13[64]
+  callx @rt_test_print(%22)
+  %23 = addr.i64 @from
+  %24 = addr.i64 @to
+  call @f_4s(%23, %24)
+  %25 = load.i64 %24[0]
+  callx @rt_test_print(%25)
+  %26 = load.i64 %24[8]
+  callx @rt_test_print(%26)
+  %27 = load.i64 %24[16]
+  callx @rt_test_print(%27)
+  %28 = load.i64 %24[24]
+  callx @rt_test_print(%28)
+  %29 = load.i64 %24[32]
+  callx @rt_test_print(%29)
+  %30 = load.i64 %24[40]
+  callx @rt_test_print(%30)
+  %31 = load.i64 %24[48]
+  callx @rt_test_print(%31)
+  %32 = load.i64 %24[56]
+  callx @rt_test_print(%32)
+  %33 = load.i64 %24[64]
+  callx @rt_test_print(%33)
+  %34 = addr.i64 @from
+  %35 = addr.i64 @to
+  call @f_2d(%34, %35)
+  %36 = load.i64 %35[0]
+  callx @rt_test_print(%36)
+  %37 = load.i64 %35[8]
+  callx @rt_test_print(%37)
+  %38 = load.i64 %35[16]
+  callx @rt_test_print(%38)
+  %39 = load.i64 %35[24]
+  callx @rt_test_print(%39)
+  %40 = load.i64 %35[32]
+  callx @rt_test_print(%40)
+  %41 = load.i64 %35[40]
+  callx @rt_test_print(%41)
+  %42 = load.i64 %35[48]
+  callx @rt_test_print(%42)
+  %43 = load.i64 %35[56]
+  callx @rt_test_print(%43)
+  %44 = load.i64 %35[64]
+  callx @rt_test_print(%44)
+  ret 36
+}

@@ -1,0 +1,406 @@
+; f32 computed through f64 and back
+; f0: fcut.f32(fadd.f64(fext.f64(a), fext.f64(b)))
+; out: 3fdbbbbbc0000000
+; out: 3810000000000000
+; out: 7ff0000000000000
+; out: 4170000040000000
+; out: 8000000000000000
+; out: 7ff0000000000000
+; f3: fcut.f32(fmul.f64(fext.f64(a), fext.f64(b)))
+; out: 3fa1111120000000
+; out: 0000000000000000
+; out: 7ff0000000000000
+; out: 4170000020000000
+; out: 0000000000000000
+; out: 7ff0000000000000
+; f4: fcut.f32(fdiv.f64(fext.f64(a), fext.f64(b)))
+; out: 3fd3333320000000
+; out: 3e80000020000000
+; out: 3ff0000000000000
+; out: 4170000020000000
+; out: 7ff8000000000000
+; out: 7ff0000000000000
+; f5: fcut.f32(fsqrt.f64(fext.f64(a)))
+; out: 3fd43d1360000000
+; out: 3b46a09e60000000
+; out: 43efffffe0000000
+; out: 40b0000000000000
+; out: 8000000000000000
+; out: 7ff0000000000000
+; f7: fcut.f32(fext.f64(a))
+; out: 3fb99999a0000000
+; out: 36a0000000000000
+; out: 47efffffe0000000
+; out: 4170000020000000
+; out: 8000000000000000
+; out: 7ff0000000000000
+; f8: fadd.f64(fext.f64(a), fext.f64(b))
+; out: 3fdbbbbbc8000000
+; out: 3810000000000000
+; out: 47ffffffe0000000
+; out: 4170000030000000
+; out: 8000000000000000
+; out: 7ff0000000000000
+; f10: fcut.f32(fadd.f64(fmul.f64(fext.f64(a), fext.f64(b)), fext.f64(c)))
+; out: bff7777780000000
+; out: 3810000000000000
+; out: 7ff0000000000000
+; out: 4178000040000000
+; out: 0000000000000000
+; out: 7ff0000000000000
+; f12: fcut.f32(fma.f64(fext.f64(a), fext.f64(b), fext.f64(c)))
+; out: bff7777780000000
+; out: 3810000000000000
+; out: 7ff0000000000000
+; out: 4178000040000000
+; out: 0000000000000000
+; out: 7ff0000000000000
+; f13: fext.f64(fadd.f32(a, b))
+; out: 3fdbbbbbc0000000
+; out: 3810000000000000
+; out: 7ff0000000000000
+; out: 4170000040000000
+; out: 8000000000000000
+; out: 7ff0000000000000
+; f14: fcmp.lt.f64(fext.f64(a), fext.f64(b))
+; out: 1
+; out: 1
+; out: 0
+; out: 0
+; out: 0
+; out: 0
+; f16: fcut.f32(ffloor.f64(fext.f64(a)))
+; out: 0000000000000000
+; out: 0000000000000000
+; out: 47efffffe0000000
+; out: 4170000020000000
+; out: 8000000000000000
+; out: 7ff0000000000000
+; f17: ftosi.i64.f64(fext.f64(a))
+; out: 0
+; out: 0
+; out: 9223372036854775807
+; out: 16777218
+; out: 0
+; out: 9223372036854775807
+; f19: fcut.f32(fmul.f64(fext.f64(a), 0.1))
+; out: 3f847ae140000000
+; out: 0000000000000000
+; out: 47b9999980000000
+; out: 41399999c0000000
+; out: 8000000000000000
+; out: 7ff0000000000000
+; expect: 78
+data @t0 align 16 x"cdcccc3d00000000abaaaa3e000000000100000000000000ffff7f0000000000ffff7f7f00000000ffff7f7f000000000100804b000000000000803f00000000000000800000000000000080000000000000807f000000000000803f00000000"
+data @t1 align 16 x"cdcccc3d000000000100000000000000ffff7f7f000000000100804b0000000000000080000000000000807f00000000"
+data @t2 align 16 x"cdcccc3d00000000abaaaa3e000000000000c0bf000000000100000000000000ffff7f00000000000000800000000000ffff7f7f00000000ffff7f7f0000000000002040000000000100804b000000000000803f000000000100004b000000000000008000000000000000800000000000000000000000000000807f000000000000803f000000000000c0bf00000000"
+func @f0(f32, f32) -> (f32) noinline {
+b0:
+  %0 = param.f32 0
+  %1 = param.f32 1
+  %10 = fext.f64 %0
+  %11 = fext.f64 %1
+  %12 = fadd.f64 %10, %11
+  %9 = fcut.f32 %12
+  ret %9
+}
+func @number(f64) -> (f64) {
+b0:
+  %0 = param.f64 0
+  %1 = fcmp.eq.f64 %0, %0
+  %2 = const.f64 0x7ff8000000000000
+  %3 = select.f64 %1, %0, %2
+  ret %3
+}
+func @each_f32_f32_to_f32(i64, i64, i64) -> () noinline {
+b0:
+  %0 = param.i64 0
+  %1 = param.i64 1
+  %2 = param.i64 2
+  jmp b1
+b1:
+  %3 = phi.i64 [b0 0] [b1 %5]
+  %4 = phi.i64 [b0 %1] [b1 %6]
+  %7 = phi.i64 [b0 0] [b1 %8]
+  %20 = load.f32 %4[0] ro
+  %21 = load.f32 %4[8] ro
+  %9 = callp.f32(%0, %20, %21)
+  %101 = fext.f64 %9
+  %102 = call.f64 @number(%101)
+  callx @rt_test_print_f64(%102)
+  %8 = add.i64 %7, 1
+  %5 = add.i64 %3, 1
+  %6 = add.i64 %4, 16
+  %12 = icmp.lt.i64 %5, %2
+  br %12, b1, b2
+b2:
+  ret
+}
+func @f3(f32, f32) -> (f32) noinline {
+b0:
+  %0 = param.f32 0
+  %1 = param.f32 1
+  %10 = fext.f64 %0
+  %11 = fext.f64 %1
+  %12 = fmul.f64 %10, %11
+  %9 = fcut.f32 %12
+  ret %9
+}
+func @f4(f32, f32) -> (f32) noinline {
+b0:
+  %0 = param.f32 0
+  %1 = param.f32 1
+  %10 = fext.f64 %0
+  %11 = fext.f64 %1
+  %12 = fdiv.f64 %10, %11
+  %9 = fcut.f32 %12
+  ret %9
+}
+func @f5(f32) -> (f32) noinline {
+b0:
+  %0 = param.f32 0
+  %10 = fext.f64 %0
+  %11 = fsqrt.f64 %10
+  %9 = fcut.f32 %11
+  ret %9
+}
+func @each_f32_to_f32(i64, i64, i64) -> () noinline {
+b0:
+  %0 = param.i64 0
+  %1 = param.i64 1
+  %2 = param.i64 2
+  jmp b1
+b1:
+  %3 = phi.i64 [b0 0] [b1 %5]
+  %4 = phi.i64 [b0 %1] [b1 %6]
+  %7 = phi.i64 [b0 0] [b1 %8]
+  %20 = load.f32 %4[0] ro
+  %9 = callp.f32(%0, %20)
+  %109 = fext.f64 %9
+  %110 = call.f64 @number(%109)
+  callx @rt_test_print_f64(%110)
+  %8 = add.i64 %7, 1
+  %5 = add.i64 %3, 1
+  %6 = add.i64 %4, 8
+  %12 = icmp.lt.i64 %5, %2
+  br %12, b1, b2
+b2:
+  ret
+}
+func @f7(f32) -> (f32) noinline {
+b0:
+  %0 = param.f32 0
+  %10 = fext.f64 %0
+  %9 = fcut.f32 %10
+  ret %9
+}
+func @f8(f32, f32) -> (f64) noinline {
+b0:
+  %0 = param.f32 0
+  %1 = param.f32 1
+  %10 = fext.f64 %0
+  %11 = fext.f64 %1
+  %9 = fadd.f64 %10, %11
+  ret %9
+}
+func @each_f32_f32_to_f64(i64, i64, i64) -> () noinline {
+b0:
+  %0 = param.i64 0
+  %1 = param.i64 1
+  %2 = param.i64 2
+  jmp b1
+b1:
+  %3 = phi.i64 [b0 0] [b1 %5]
+  %4 = phi.i64 [b0 %1] [b1 %6]
+  %7 = phi.i64 [b0 0] [b1 %8]
+  %20 = load.f32 %4[0] ro
+  %21 = load.f32 %4[8] ro
+  %9 = callp.f64(%0, %20, %21)
+  %115 = call.f64 @number(%9)
+  callx @rt_test_print_f64(%115)
+  %8 = add.i64 %7, 1
+  %5 = add.i64 %3, 1
+  %6 = add.i64 %4, 16
+  %12 = icmp.lt.i64 %5, %2
+  br %12, b1, b2
+b2:
+  ret
+}
+func @f10(f32, f32, f32) -> (f32) noinline {
+b0:
+  %0 = param.f32 0
+  %1 = param.f32 1
+  %2 = param.f32 2
+  %10 = fext.f64 %0
+  %11 = fext.f64 %1
+  %12 = fmul.f64 %10, %11
+  %13 = fext.f64 %2
+  %14 = fadd.f64 %12, %13
+  %9 = fcut.f32 %14
+  ret %9
+}
+func @each_f32_f32_f32_to_f32(i64, i64, i64) -> () noinline {
+b0:
+  %0 = param.i64 0
+  %1 = param.i64 1
+  %2 = param.i64 2
+  jmp b1
+b1:
+  %3 = phi.i64 [b0 0] [b1 %5]
+  %4 = phi.i64 [b0 %1] [b1 %6]
+  %7 = phi.i64 [b0 0] [b1 %8]
+  %20 = load.f32 %4[0] ro
+  %21 = load.f32 %4[8] ro
+  %22 = load.f32 %4[16] ro
+  %9 = callp.f32(%0, %20, %21, %22)
+  %118 = fext.f64 %9
+  %119 = call.f64 @number(%118)
+  callx @rt_test_print_f64(%119)
+  %8 = add.i64 %7, 1
+  %5 = add.i64 %3, 1
+  %6 = add.i64 %4, 24
+  %12 = icmp.lt.i64 %5, %2
+  br %12, b1, b2
+b2:
+  ret
+}
+func @f12(f32, f32, f32) -> (f32) noinline {
+b0:
+  %0 = param.f32 0
+  %1 = param.f32 1
+  %2 = param.f32 2
+  %10 = fext.f64 %0
+  %11 = fext.f64 %1
+  %12 = fext.f64 %2
+  %13 = fma.f64 %10, %11, %12
+  %9 = fcut.f32 %13
+  ret %9
+}
+func @f13(f32, f32) -> (f64) noinline {
+b0:
+  %0 = param.f32 0
+  %1 = param.f32 1
+  %10 = fadd.f32 %0, %1
+  %9 = fext.f64 %10
+  ret %9
+}
+func @f14(f32, f32) -> (i32) noinline {
+b0:
+  %0 = param.f32 0
+  %1 = param.f32 1
+  %10 = fext.f64 %0
+  %11 = fext.f64 %1
+  %9 = fcmp.lt.f64 %10, %11
+  ret %9
+}
+func @each_f32_f32_to_i32(i64, i64, i64) -> () noinline {
+b0:
+  %0 = param.i64 0
+  %1 = param.i64 1
+  %2 = param.i64 2
+  jmp b1
+b1:
+  %3 = phi.i64 [b0 0] [b1 %5]
+  %4 = phi.i64 [b0 %1] [b1 %6]
+  %7 = phi.i64 [b0 0] [b1 %8]
+  %20 = load.f32 %4[0] ro
+  %21 = load.f32 %4[8] ro
+  %9 = callp.i32(%0, %20, %21)
+  %126 = sext.i64 %9
+  callx @rt_test_print(%126)
+  %8 = add.i64 %7, 1
+  %5 = add.i64 %3, 1
+  %6 = add.i64 %4, 16
+  %12 = icmp.lt.i64 %5, %2
+  br %12, b1, b2
+b2:
+  ret
+}
+func @f16(f32) -> (f32) noinline {
+b0:
+  %0 = param.f32 0
+  %10 = fext.f64 %0
+  %11 = ffloor.f64 %10
+  %9 = fcut.f32 %11
+  ret %9
+}
+func @f17(f32) -> (i64) noinline {
+b0:
+  %0 = param.f32 0
+  %10 = fext.f64 %0
+  %9 = ftosi.i64.f64 %10
+  ret %9
+}
+func @each_f32_to_i64(i64, i64, i64) -> () noinline {
+b0:
+  %0 = param.i64 0
+  %1 = param.i64 1
+  %2 = param.i64 2
+  jmp b1
+b1:
+  %3 = phi.i64 [b0 0] [b1 %5]
+  %4 = phi.i64 [b0 %1] [b1 %6]
+  %7 = phi.i64 [b0 0] [b1 %8]
+  %20 = load.f32 %4[0] ro
+  %9 = callp.i64(%0, %20)
+  callx @rt_test_print(%9)
+  %8 = add.i64 %7, 1
+  %5 = add.i64 %3, 1
+  %6 = add.i64 %4, 8
+  %12 = icmp.lt.i64 %5, %2
+  br %12, b1, b2
+b2:
+  ret
+}
+func @f19(f32) -> (f32) noinline {
+b0:
+  %0 = param.f32 0
+  %10 = fext.f64 %0
+  %11 = const.f64 0x3fb999999999999a
+  %12 = fmul.f64 %10, %11
+  %9 = fcut.f32 %12
+  ret %9
+}
+func @main() -> (i64) {
+b0:
+  %103 = addr.i64 @f0
+  %104 = addr.i64 @t0
+  call @each_f32_f32_to_f32(%103, %104, 6)
+  %105 = addr.i64 @f3
+  %106 = addr.i64 @t0
+  call @each_f32_f32_to_f32(%105, %106, 6)
+  %107 = addr.i64 @f4
+  %108 = addr.i64 @t0
+  call @each_f32_f32_to_f32(%107, %108, 6)
+  %111 = addr.i64 @f5
+  %112 = addr.i64 @t1
+  call @each_f32_to_f32(%111, %112, 6)
+  %113 = addr.i64 @f7
+  %114 = addr.i64 @t1
+  call @each_f32_to_f32(%113, %114, 6)
+  %116 = addr.i64 @f8
+  %117 = addr.i64 @t0
+  call @each_f32_f32_to_f64(%116, %117, 6)
+  %120 = addr.i64 @f10
+  %121 = addr.i64 @t2
+  call @each_f32_f32_f32_to_f32(%120, %121, 6)
+  %122 = addr.i64 @f12
+  %123 = addr.i64 @t2
+  call @each_f32_f32_f32_to_f32(%122, %123, 6)
+  %124 = addr.i64 @f13
+  %125 = addr.i64 @t0
+  call @each_f32_f32_to_f64(%124, %125, 6)
+  %127 = addr.i64 @f14
+  %128 = addr.i64 @t0
+  call @each_f32_f32_to_i32(%127, %128, 6)
+  %129 = addr.i64 @f16
+  %130 = addr.i64 @t1
+  call @each_f32_to_f32(%129, %130, 6)
+  %131 = addr.i64 @f17
+  %132 = addr.i64 @t1
+  call @each_f32_to_i64(%131, %132, 6)
+  %133 = addr.i64 @f19
+  %134 = addr.i64 @t1
+  call @each_f32_to_f32(%133, %134, 6)
+  ret 78
+}

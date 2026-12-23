@@ -1,0 +1,33 @@
+//! Module image of the library, written by tests/check/mklib.py from spec/api
+pub type Image<P> = Tensor<P, [_, _]>
+pub enum Curve { Neutral, Linear, Agx }
+impl<P> Image<P> {
+    @alias("filled") pub fn new(width: int, height: int, fill: P) -> Image<P> { panic("") }
+    pub fn width(self) -> int { panic("") }
+    pub fn height(self) -> int { panic("") }
+    pub fn crop(self, x: int, y: int, width: int, height: int) -> Image<P> { panic("") }
+    @alias("turned", "rotate_quarter", "rot90") pub fn rotate90(self, times: int = 1) -> Image<P> { panic("") }
+    @alias("flipped", "flip_h", "flip_x", "mirror") pub fn flip_horizontal(self) -> Image<P> { panic("") }
+    @alias("flip_y", "flip_v", "flip") pub fn flip_vertical(self) -> Image<P> { panic("") }
+    @alias("paste", "copy_from_image", "overlay") pub fn blit(mut self, o: Image<P>, x: int, y: int) { }
+}
+impl Image<Rgba8> {
+    @alias("resized") pub fn resize(self, width: int, height: int) -> Image<Rgba8> { panic("") }
+    @alias("blurred", "gaussian_blur") pub fn blur(self, radius: f32) -> Image<Rgba8> { panic("") }
+    @alias("sharpened", "unsharp") pub fn sharpen(self, amount: f32 = 0.5) -> Image<Rgba8> { panic("") }
+    @alias("adjusted") pub fn adjust(self, exposure: f32 = 0, contrast: f32 = 1, saturation: f32 = 1) -> Image<Rgba8> { panic("") }
+    @alias("linear", "to_float") pub fn to_linear(self) -> Image<Color> { panic("") }
+    @alias("gray", "to_gray", "greyscale", "luminance") pub fn grayscale(self) -> Image<f32> { panic("") }
+    @alias("compare") pub fn diff(self, o: Image<Rgba8>) -> ImageDiff ! Error { panic("") }
+    @alias("line") pub fn draw_line(mut self, x0: int, y0: int, x1: int, y1: int, color: Color, width: int = 1) { }
+    @alias("rect", "fill_rect") pub fn draw_rect(mut self, x: int, y: int, width: int, height: int, color: Color) { }
+    @alias("circle", "fill_circle") pub fn draw_circle(mut self, x: int, y: int, radius: int, color: Color) { }
+    @alias("text", "label") pub fn draw_text(mut self, x: int, y: int, text: str, color: Color, scale: int = 1) { }
+}
+impl Image<Color> {
+    @alias("tone_map", "tone_mapped") pub fn tonemap(self, exposure: f32 = 0, curve: Curve = Neutral) -> Image<Rgba8> { panic("") }
+}
+impl Image<f32> {
+    @alias("picture", "to_image") pub fn to_u8(self, low: f32 = 0, high: f32 = 1) -> Image<Rgba8> { panic("") }
+}
+pub struct ImageDiff { pub max: int, pub mean: f64, pub psnr: f64, pub pixels: int }

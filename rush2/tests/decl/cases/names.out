@@ -1,0 +1,18 @@
+module more.geo
+    pub fn min(a: int, b: int) -> int
+    pub struct Mapped { from: f64, to: f64 }
+    pub fn area(x: f64) -> f64
+    pub fn only_here() -> int
+module more.mesh
+    pub fn area(x: f64) -> f64
+module cases.names
+    struct Map { own: int }
+    struct A { a: Map, b: Map<int, int>, c: _, d: Mapped, e: Mapped<int, int, int>, f: _ }
+cases/names.rush:3:45 E203: `Mapped` is a name of the library and of the package
+    more/geo.rush:2:12 one of them
+    std/core/base.rush:30:12 one of them
+    3:45 maybe: Mapped => std.Mapped
+    3:45 maybe: Mapped => geo.Mapped
+cases/names.rush:3:101 E211: `Result` needs 2 arguments
+    std/core/base.rush:14:26 declared here
+    3:101 maybe: Result => Result<T, E>

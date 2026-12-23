@@ -1,0 +1,17 @@
+//! spec: 6.1 strict for adds in the order of the rounds
+//! expect:
+//! | 0.0
+//! | 0.0
+//! | 0.0
+fn main() {
+    let big = 1e16
+    mut xs = [1.0; 64]
+    xs[0] = big
+    mut a = 0.0
+    strict for x in xs { a += x }
+    print(a - big)
+    mut b = 0.0
+    strict for i in 0..64 { b += xs[i] }
+    print(b - big)
+    print(xs.sum_strict() - big)
+}

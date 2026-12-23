@@ -1,0 +1,46 @@
+error[E0205]: `=` gives a new value; two values are compared with `==`
+  --> ../cases/compare_meant.rush:6:63 in Q.get
+6 |     fn get(self, id: int) -> Task? { self.tasks.find(|t| t.id = id) }
+                                                                  ^
+  fix F1: fn get(self, id: int) -> Task? { self.tasks.find(|t| t.id == id) }
+error[E0308]: expected `int`, found `int?`
+  --> ../cases/compare_meant.rush:7:43 in Q.cyc
+7 |     fn cyc(self) -> int ! Bad { Err(Cycle(self.order.last())) }
+                                              ^^^^^^^^^^^^^^^^^
+  wanted `int`, found `int?`
+  4:18 the part is `int`
+  try F2: an error when there is none: fn cyc(self) -> int ! Bad { Err(Cycle(self.order.last().ok_or(?error)?)) }
+  try F3: another value instead: fn cyc(self) -> int ! Bad { Err(Cycle(self.order.last() ?? ?value)) }
+  try F4: it is always there; otherwise the task ends: fn cyc(self) -> int ! Bad { Err(Cycle(self.order.last().unwrap())) }
+error[E0308]: expected `int`, found `f64`
+  --> ../cases/compare_meant.rush:12:39 in main
+12 |     for n in 0..2 { start = start.max(end[n]) }
+                                           ^^^^^^
+  wanted `int`, found `f64`
+  std/core/api.rush:15:22 the parameter is `o: T`
+  fix F5: it is a float from the beginning: mut start = 0.0
+error[E0205]: `=` gives a new value; two values are compared with `==`
+  --> ../cases/compare_meant.rush:15:10 in main
+15 |     if a = 2 { print(1) }
+              ^
+  fix F6: if a == 2 { print(1) }
+error[E0205]: `=` gives a new value; two values are compared with `==`
+  --> ../cases/compare_meant.rush:16:13 in main
+16 |     while a = 2 && true { a += 1 }
+                 ^
+  fix F7: while a == 2 && true { a += 1 }
+error[E0205]: `=` gives a new value; two values are compared with `==`
+  --> ../cases/compare_meant.rush:17:14 in main
+17 |     assert a = 2
+                  ^
+  fix F8: assert a == 2
+error[E0205]: `=` gives a new value; two values are compared with `==`
+  --> ../cases/compare_meant.rush:19:13 in main
+19 |     if t.id = 1 && a = 1 { print(2) }
+                 ^
+  fix F9: if t.id == 1 && a = 1 { print(2) }
+error[E0205]: `=` gives a new value; two values are compared with `==`
+  --> ../cases/compare_meant.rush:19:22 in main
+19 |     if t.id = 1 && a = 1 { print(2) }
+                          ^
+  fix F10: if t.id = 1 && a == 1 { print(2) }

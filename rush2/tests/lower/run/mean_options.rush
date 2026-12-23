@@ -1,0 +1,26 @@
+// Options, results and conditions (spec 1.5)
+fn say(n: int) -> int { print(n); n }
+fn some(n: int) -> int? { print(n); if n > 0 { Some(n) } else { None } }
+fn first(a: int?, b: int) -> int? { let x = a?; print(b); Some(x + b) }
+fn pick(n: int) -> int {
+    let Some(x) = some(n) else { return 0 - 1 }
+    x * 2
+}
+fn main() {
+    print(first(Some(1), 2))
+    print(first(None, 2))
+    print(some(1) ?? say(2))
+    print(some(0) ?? say(3))
+    print(some(0 - 1) ?? some(0) ?? say(4))
+    print(pick(5)); print(pick(0))
+    print(say(1) <= say(2) < say(3))
+    print(say(5) <= say(2) < say(3))
+    if let Some(x) = some(4) && x > say(3) { print(x) } else { print(0) }
+    if let Some(x) = some(4) && x > say(9) { print(x) } else { print(0) }
+    if let Some(x) = some(0) && x > say(9) { print(x) } else { print(0) }
+    print(some(7) is Some(_))
+    print(some(0) is Some(_))
+    print(say(1) == 1 && say(2) == 1 && say(3) == 3)
+    print(say(1) == 2 || say(2) == 2 || say(3) == 3)
+    match say(6) { n if n < 6 => print(100), 6 => print(200), _ => print(300) }
+}

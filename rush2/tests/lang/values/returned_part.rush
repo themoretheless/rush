@@ -1,0 +1,20 @@
+//! spec: 3.1 a result is a value: the argument may change afterwards
+//! expect:
+//! | [2, 3]
+//! | [20, 3, 4]
+//! | longer longer!
+fn middle(xs: [int]) -> [int] { xs[1..^1] }
+fn longest(a: str, b: str) -> str { if a.len() >= b.len() { a } else { b } }
+fn main() {
+    mut xs = [1, 2, 3, 4]
+    let m = middle(xs)
+    xs[1] = 20
+    xs.push(5)
+    print(m)
+    print(middle(xs))
+    mut s = "long"
+    s += "er"
+    let l = longest(s, "short")
+    s += "!"
+    print(f"{l} {s}")
+}

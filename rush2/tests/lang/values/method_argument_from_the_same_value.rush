@@ -1,0 +1,15 @@
+//! spec: 1.2, 3.4 the arguments of a method are evaluated before it changes the value
+//! expect:
+//! | [3, 5, 4, 3]
+//! | [9, 3, 5, 4, 3]
+//! | [3, 9, 4, 3]
+fn main() {
+    mut xs = [3, 5]
+    xs.push(xs[0] + 1)
+    xs.push(xs.len())
+    print(xs)
+    xs.insert(0, xs[^1] + 6)
+    print(xs)
+    xs[1] = xs.remove(0)
+    print(xs)
+}

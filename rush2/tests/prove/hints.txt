@@ -1,0 +1,13 @@
+# the weakest condition over some names that closes a goal; a run without index is its length
+hoisted limit | hint n, len(a): n + 1 <= a | 0 <= i < n |- i + 1 < len(a)
+impossible in every round | hint n: none | 0 <= i < n ; n == len(a) |- i + 1 < len(a)
+two runs | hint src, dst: src <= dst | var src 0..140737488355328 ; var dst 0..140737488355328 ; 0 <= i < src |- 0 <= i < dst
+middle of u32 | hint hi: hi <= 2147483648 | var lo 0..4294967295 ; var hi 0..4294967295 ; lo < hi |- lo + hi <= 4294967295
+copy | hint off, n, cap: off + n <= cap | 0 <= off <= cap ; 0 <= k < n |- off + k < cap
+three bytes for each | hint n, dst: 3 * n <= dst | 0 <= k < n ; b == 3 * k |- b + 2 < dst
+steps of four | hint c, len(a): 4 * c <= a | 0 <= k < c |- 4 * k + 3 < len(a)
+from the end | hint n, len(a): n <= a | 0 <= i < n |- 0 <= n - 1 - i < len(a)
+row of an image | hint y, w, len(a): w + y * w <= a | 0 <= x < w ; 0 <= y |- y * w + x < len(a)
+row above | hint y: 1 <= y | 0 <= x < w ; 0 <= y |- 0 <= y * w + x - w
+image | hint w, h, len(a): h * w <= a | 0 <= x < w ; 0 <= y < h |- y * w + x < len(a)
+holds | hint n: true | 0 <= i < n |- i < n + 1

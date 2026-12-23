@@ -1,0 +1,18 @@
+//! spec: 2.1 rule 5: x += a * b and x -= a * b round once
+//! expect:
+//! | 1.0
+//! | -1.0
+//! | true
+fn main() {
+    let a = 1.0 + 1.0 / 1073741824.0
+    let c = a * a
+    mut x = -c
+    x += a * a
+    print(x * 1152921504606846976.0)
+    mut y = c
+    y -= a * a
+    print(y * 1152921504606846976.0)
+    mut z = -c
+    z = z + a * a
+    print(z == x)
+}

@@ -1,0 +1,5 @@
+// A type that contains itself 48 times
+enum T { End(int), P0(T, T, T, T), P1(T, T, T, T), P2(T, T, T, T), P3(T, T, T, T), P4(T, T, T, T), P5(T, T, T, T), P6(T, T, T, T), P7(T, T, T, T), P8(T, T, T, T), P9(T, T, T, T), P10(T, T, T, T), P11(T, T, T, T) }
+fn f(x: T, n: int) -> T ! Error { if n < 0 { return Err("no") }; if n == 0 { Ok(x) } else { g(P0(x, x, End(n), End(1)), n - 1) } }
+fn g(x: T, n: int) -> T ! Error { if n == 0 { Ok(x) } else { f(P1(End(n), x, End(2), End(n)), n - 1) } }
+fn main() ! Error { let a = f(End(1), 3)?; let b = a; print(a == b); print(f"{a}".len()) }

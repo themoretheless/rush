@@ -1,0 +1,326 @@
+//! Databases in a file, with the SQLite of the system. Values never become part of a command: an f-string is taken apart, and what stands in
+//! braces is bound to it.
+
+const PATIENCE = 5000                    // milliseconds that a command waits for another program
+
+// Functions of the table in runtime/arm64/sql.S
+const STEP = 4
+const COUNT_VALUES = 5
+const BIND_INT = 6
+const BIND_FLOAT = 7
+const BIND_TEXT = 8
+const BIND_BLOB = 9
+const BIND_NULL = 10
+const COLUMNS = 11
+const COLUMN_NAME = 12
+const COLUMN_TYPE = 13
+const COLUMN_INT = 14
+const COLUMN_FLOAT = 15
+const COLUMN_TEXT = 16
+const COLUMN_BLOB = 17
+const COLUMN_BYTES = 18
+const CHANGES = 19
+const MESSAGE = 20
+const CODE = 21
+const BUSY_TIMEOUT = 22
+const LIMIT = 23
+
+const ROW = 100
+const DONE = 101
+
+/// An open database, a resource. Several tasks may use it: their commands and transactions follow each other.
+///
+/// ```
+/// let db = sql.open(":memory:")?
+/// db.execute("create table note (id integer primary key, text text not null)")?
+/// let text = "it's; drop table note"
+/// assert db.execute(f"insert into note (text) values ({text})")? == 1
+/// assert db.query_one<str>("select text from note where id = 1")? == Some(text)
+/// ```
+pub struct Db {
+    at: int                              // the database for SQLite
+    owner: Mutex<SqlFile>                // closes it; behind a Mutex, so that several tasks may use the value
+    turn: Channel<bool>                  // holds one thing while a command or a transaction runs
+    inside: Atomic<int>                  // the scope of the transaction that runs, or 0
+    twin: Twin?                          // in a cell
+}
+
+/// In a cell the server opens files, so SQLite works on a copy, which takes the place of the file after each change
+struct Twin { at: String, to: String }
+
+/// Opens the database in a file, which is made when it is missing. `:memory:` is one that disappears. References between tables are checked, a
+/// command waits up to 5 s for other programs.
+///
+/// ```
+/// let p = f"{fs.temp_dir()?}/notes.db"
+/// sql.open(p)?.execute("create table a (x)")?
+/// assert sql.open(p)?.query<int>("select count(*) from a")? == [0]
+/// ```
+@cold pub fn open(path: str) -> Db ! Error uses fs.read(path), fs.write(path) {
+    if sys.sql_load() < 0 { return Err(sys.refuse(Unsupported, "open the database", path, "this system has no SQLite that is new enough")) }
+    if path.is_empty() || path.contains("\0") { return Err(sys.refuse(BadName, "open the database", path, "write the path of a file or `:memory:`")) }
+    mut (name, writes) = (String.from(path), true)
+    mut twin: Twin? = None
+    if path != ":memory:" {
+        if door.way() == Asks {
+            let at = f"{fs.temp_dir()?}/{sys.random_name()}.db"
+            if fs.exists(path) { fs.write_bytes(at, fs.read_bytes(path)?)? }
+            twin = Some(Twin(at, path))
+            name = at
+        } else { (name, writes) = door.place(path, "open the database")? }
+    }
+    // Read and write, make it when it is missing; or only read. Calls of several tasks do not meet; the last name of the path is no link
+    let flags = if writes { 6 } else { 1 } | 0x10000 | if path == ":memory:" { 0 } else { 0x1000000 }
+    mut at = 0
+    let r = sys.sql_open(name, flags, mut at)
+    let db = Db(at, Mutex(SqlFile(at)), Channel(1), Atomic(0), twin)
+    if r != 0 { return Err(db.fault(r, "")) }
+    // `attach` would open files that nobody has compared with the rights
+    sys.sql(LIMIT, at, 7, 0)
+    sys.sql(BUSY_TIMEOUT, at, PATIENCE)
+    db.run("pragma foreign_keys = on; pragma trusted_schema = off", [])?
+    db.query_one<int>("pragma schema_version")?
+    Ok(db)
+}
+
+impl Db {
+    /// Runs a command, or several with `;` between them, and gives how many rows the last one has changed.
+    ///
+    /// ```
+    /// let db = sql.open(":memory:")?
+    /// db.execute("create table a (x int); insert into a values (1), (2), (3)")?
+    /// let least = 2
+    /// assert db.execute(f"update a set x = 0 where x >= {least}")? == 2
+    /// ```
+    @alias("exec")
+    pub fn execute(self, q: Template) -> int ! Error {
+        let nested = self.enter()
+        let r = self.run(command(q), q.values)
+        self.leave(nested)
+        let n = r?
+        if !nested { self.keep()? }
+        Ok(n)
+    }
+
+    /// The rows of a question. A row becomes a structure by the names of its columns, a single column may become a number, text or bytes.
+    ///
+    /// ```
+    /// struct Note { id: int, text: str, done: bool = false }
+    ///
+    /// fn main() ! Error {
+    ///     let db = sql.open(":memory:")?
+    ///     db.execute("create table note (id integer primary key, text text); insert into note (text) values ('a'), ('b')")?
+    ///     let notes = db.query<Note>("select id, text from note order by id")?
+    ///     assert notes.len() == 2 && notes[1].text == "b"
+    ///     assert db.query<str>("select text from note")? == ["a", "b"]
+    /// }
+    /// ```
+    @alias("query_all", "fetch_all", "select")
+    pub fn query<T>(self, q: Template) -> List<T> ! Error { self.rows<T>(q, int.MAX) }
+
+    /// The first row, or None.
+    ///
+    /// ```
+    /// let db = sql.open(":memory:")?
+    /// assert db.query_one<int>("select 1 + 1")? == Some(2) && db.query_one<int>("select 1 where false")? is None
+    /// ```
+    @alias("query_row", "fetch_one")
+    pub fn query_one<T>(self, q: Template) -> T? ! Error {
+        let found = self.rows<T>(q, 1)?
+        Ok(found.first())
+    }
+
+    /// Runs the function as a whole or not at all: an `Err`, also from a check that fails in it, takes back everything it has changed.
+    /// Other tasks wait meanwhile.
+    ///
+    /// ```
+    /// let db = sql.open(":memory:")?
+    /// db.execute("create table a (x int)")?
+    /// let r: int ! Error = db.transaction(|| { db.execute("insert into a values (1)")?; Err("no") })
+    /// assert r is Err(_) && db.query<int>("select x from a")?.is_empty()
+    /// ```
+    pub fn transaction<T>(self, f: fn() -> T ! Error) -> T ! Error {
+        let nested = self.enter()
+        let begun = self.run(if nested { "savepoint inner" } else { "begin immediate" }, [])
+        if let Err(e) = begun { self.leave(nested); return Err(e) }
+        // What runs in this scope, and in tasks that start there, belongs to the transaction
+        mut scope = [u64(0); 8]
+        let mark = Ptr.of(mut scope[0])
+        sys.rt_scope_begin(mark, sys.FOREVER)
+        let before = self.inside.swap(sys.rt_scope_number(mark))
+        let r: T ! Error = attempt { f()? }
+        self.inside.store(before)
+        sys.rt_scope_end(mark)
+        let ended = if r is Ok(_) { self.run(if nested { "release inner" } else { "commit" }, []) } else { self.run(if nested { "rollback to inner; release inner" } else { "rollback" }, []) }
+        if r is Ok(_) && ended is Err(_) && !nested { self.run("rollback", []).ignore() }
+        self.leave(nested)
+        let x = r?
+        ended?
+        if !nested { self.keep()? }
+        Ok(x)
+    }
+
+    fn enter(self) -> bool {
+        let scope = self.inside.load()
+        if scope != 0 && sys.scope_inside(scope) { return true }
+        self.turn.send(true)
+        false
+    }
+
+    fn leave(self, nested: bool) { if !nested { self.turn.recv() } }
+
+    fn keep(self) ! Error {
+        if let Some(c) = self.twin { fs.write_bytes(c.to, fs.read_bytes(c.at)?)? }
+    }
+
+    /// All commands of a text; gives the rows that the last one has changed
+    fn run(self, text: str, values: [Value]) -> int ! Error {
+        // `vacuum` makes a second database for itself; no other command may
+        let alone = text.trim().to_lowercase() == "vacuum"
+        if alone { sys.sql(LIMIT, self.at, 7, 1) }
+        let r = self.run_all(text, values)
+        if alone { sys.sql(LIMIT, self.at, 7, 0) }
+        r
+    }
+
+    fn run_all(self, text: str, values: [Value]) -> int ! Error {
+        mut (from, used, changed) = (0, 0, 0)
+        while from < text.len() {
+            mut next = 0
+            let Some(s) = self.prepared(text, from, mut next)? else { from = next; continue }
+            let r = self.run_one(s, text, values, used)
+            // A command that is still open would stand in the way of others
+            s.close()
+            used = r?
+            changed = sys.sql(CHANGES, self.at)
+            from = next
+        }
+        if used < values.len() { return Err(quoted(text)) }
+        Ok(changed)
+    }
+
+    fn run_one(self, s: SqlStatement, text: str, values: [Value], from: int) -> int ! Error {
+        let used = self.bound(s, text, values, from)?
+        loop {
+            let r = sys.sql(STEP, s.at)
+            if r == DONE { return Ok(used) }
+            if r != ROW { return Err(self.fault(r, text)) }
+        }
+    }
+
+    fn rows<T>(self, q: Template, most: int) -> List<T> ! Error {
+        let nested = self.enter()
+        let r = self.read<T>(command(q), q.values, most)
+        self.leave(nested)
+        r
+    }
+
+    fn read<T>(self, text: str, values: [Value], most: int) -> List<T> ! Error {
+        mut next = 0
+        let Some(s) = self.prepared(text, 0, mut next)? else { return Err(Error("sql: the question is empty", Format)) }
+        if !text[next..].chars().all(|c| c == ';' || c.is_whitespace()) { return Err(Error(f"sql: a question is one command, and behind this one stands more; `execute` runs several: {shown(text)}", Format)) }
+        let r = self.read_all<T>(s, text, values, most)
+        s.close()
+        r
+    }
+
+    fn read_all<T>(self, s: SqlStatement, text: str, values: [Value], most: int) -> List<T> ! Error {
+        mut out = List<T>()
+        if self.bound(s, text, values, 0)? < values.len() { return Err(quoted(text)) }
+        let n = sys.sql(COLUMNS, s.at)
+        if n == 0 { return Err(Error(f"sql: this command has no rows, `execute` runs it: {shown(text)}", Format)) }
+        mut names = List<String>()
+        for i in 0..n { mut name = ""; sys.sql_text(COLUMN_NAME, s.at, i, mut name); names.push(name) }
+        while out.len() < most {
+            let r = sys.sql(STEP, s.at)
+            if r == DONE { break }
+            if r != ROW { return Err(self.fault(r, text)) }
+            out.push(row<T>(s, names)?)
+        }
+        Ok(out)
+    }
+
+    fn prepared(self, text: str, from: int, mut next: int) -> SqlStatement? ! Error {
+        mut at = 0
+        let r = sys.sql_prepare(self.at, text, from, mut at, mut next)
+        if r != 0 { return Err(self.fault(r, text)) }
+        Ok(if at == 0 { None } else { Some(SqlStatement(at)) })
+    }
+
+    /// Binds as many values as the command wants, from number `from` on. Gives the number of the next one
+    fn bound(self, s: SqlStatement, text: str, values: [Value], from: int) -> int ! Error {
+        let n = sys.sql(COUNT_VALUES, s.at)
+        if n > values.len() - from { return Err(Error(f"sql: the command has a `?` of its own; write values as {{name}} in an f-string: {shown(text)}", Format)) }
+        for i in 0..n {
+            let r = match values[from + i] {
+                Nothing => sys.sql(BIND_NULL, s.at, i + 1)
+                Bool(b) => sys.sql(BIND_INT, s.at, i + 1, if b { 1 } else { 0 })
+                Int(x) => sys.sql(BIND_INT, s.at, i + 1, x)
+                Float(x) => sys.sql(BIND_FLOAT, s.at, i + 1, int.from_bits(x))
+                Text(t) => sys.sql_bind_bytes(BIND_TEXT, s.at, i + 1, t.bytes())
+                Json(t) => sys.sql_bind_bytes(BIND_TEXT, s.at, i + 1, t.bytes())
+                Html(t) => sys.sql_bind_bytes(BIND_TEXT, s.at, i + 1, t.bytes())
+                Bytes(b) => sys.sql_bind_bytes(BIND_BLOB, s.at, i + 1, b)
+            }
+            if r != 0 { return Err(self.fault(r, text)) }
+        }
+        Ok(from + n)
+    }
+
+    @cold fn fault(self, r: int, text: str) -> Error {
+        let code = if self.at == 0 { r } else { sys.sql(CODE, self.at) }
+        mut why = ""
+        if self.at != 0 { sys.sql_text(MESSAGE, self.at, 0, mut why) } else { why = "there is no memory" }
+        let kind: ErrorKind = match code & 255 { 5 | 6 => Timeout, 8 | 3 | 23 => Denied, 13 => NoSpace, 14 => NotFound, 18 => TooBig, 26 | 11 | 1 | 25 => Format, 19 => if code == 1555 || code == 2067 { Exists } else { Other }, _ => Other }
+        if why.starts_with("too many attached") { return Error(f"sql: this would open another file, which no right covers; `sql.open` opens one: {shown(text)}", Denied) }
+        let help = if code & 255 == 5 { f"; another program has held the database for more than {PATIENCE / 1000} s" } else { "" }
+        Error(f"sql: {why}{help}{if text.is_empty() { "" } else { f": {shown(text)}" }}", kind)
+    }
+}
+
+@cold fn shown(text: str) -> String { mut w = "`"; sys.put_visible(mut w, text.split_whitespace().join(" "), 160); w + "`" }
+
+@cold fn quoted(text: str) -> Error { Error(f"sql: a value stands inside of quotes, where SQLite takes it as text; write {{name}} without them: {shown(text)}", Format) }
+
+/// The text with a `?` for each value
+fn command(q: Template) -> String { q.parts.join("?") }
+
+/// A row as a value of the program
+fn row<T>(s: SqlStatement, names: [String]) -> T ! Error {
+    if const T.is_struct {
+        mut p = Partial<T>()
+        for f in fields_of<T>() {
+            let name = std.json.form_name(f.name, f.attr("name"), T.attr("names"))
+            if let Some(i) = names.position(|n| n == name) {
+                match cell<f.Type>(s, i) { Ok(x) => p.set(f, x), Err(e) => return Err(Error(f"sql: the column {name}: {e}", Format)) }
+            } else if !f.has_default {
+                match f.Type.missing() { Some(x) => p.set(f, x), None => return Err(Error(f"sql: the rows have no column {name}, they have {names.join(", ")}", Format)) }
+            }
+        }
+        p.finish()
+    } else {
+        if names.len() != 1 { return Err(Error(f"sql: a row of {names.len()} columns needs a structure with the fields {names.join(", ")}", Format)) }
+        cell<T>(s, 0)
+    }
+}
+
+/// One value of a row. What JSON can read into the type is read; besides that 0 and 1 are a `bool`, and a text may be JSON itself
+fn cell<T>(s: SqlStatement, i: int) -> T ! Error {
+    let kind = sys.sql(COLUMN_TYPE, s.at, i)
+    let text = match kind {
+        1 => f"{sys.sql(COLUMN_INT, s.at, i)}"
+        2 => std.json.stringify(f64.from_bits(sys.sql(COLUMN_FLOAT, s.at, i)))
+        3 => { sys.sql(COLUMN_TEXT, s.at, i); std.json.stringify(str.from_utf8_lossy(sys.sql_bytes(COLUMN_TEXT, s.at, i, sys.sql(COLUMN_BYTES, s.at, i)))) }
+        4 => std.json.stringify(base64.encode(sys.sql_bytes(COLUMN_BLOB, s.at, i, sys.sql(COLUMN_BYTES, s.at, i))))
+        _ => "null"
+    }
+    let r = std.json.parse<T>(text)
+    if r is Ok(_) { return r }
+    let other = match (kind, text) {
+        (1, "0") => std.json.parse<T>("false")
+        (1, "1") => std.json.parse<T>("true")
+        (3, _) => std.json.parse<T>(std.json.parse<str>(text)?)
+        _ => return r
+    }
+    if other is Ok(_) { other } else { r }
+}

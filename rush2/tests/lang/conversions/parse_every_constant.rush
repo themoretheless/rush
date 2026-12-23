@@ -1,0 +1,15 @@
+//! spec: 2.1 parse reads every constant of the language with one sign in front
+//! expect:
+//! | 5
+//! | -5
+//! | 15
+//! | 255
+//! | 1000
+//! | -999
+//! | -999
+//! | -999
+//! | 0.0015
+fn main() {
+    for t in ["+5", "-0b101", "0o17", "0xfF", "1_000", "--1", "0x", " 1"] { print(int.parse(t) ?? -999) }
+    print(f64.parse("+1.5e-3") ?? 0.0)
+}

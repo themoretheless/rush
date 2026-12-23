@@ -1,0 +1,6 @@
+//! The argument shrinks the list before the index is looked up
+fn shrink(mut xs: List<int>, r: int) -> int { xs.clear() ; r }
+fn f(mut xs: List<int>) -> int { if xs.len() == 1 { return xs[shrink(mut xs, 0)] } ; 0 }    //~ kept index
+fn g(mut xs: List<int>) -> int { if xs.len() == 1 { return xs[^shrink(mut xs, 1)] } ; 0 }    //~ kept index
+fn h(mut xs: List<int>) -> int { if xs.len() == 1 { return xs[0..shrink(mut xs, 1)].len() } ; 0 }    //~ kept slice
+fn r(mut xs: List<List<int>>) -> int { if xs.len() == 2 { return xs[1][{ xs.pop() ; 0 }] } ; 0 }    //~ refuted index, refuted index

@@ -1,0 +1,57 @@
+struct Customer { name: str, arrives: int, service: int }
+struct Event { time: int, kind: int, who: int }
+struct Report { served: int, mean_wait: f64, longest_queue: int, finished: int }
+
+fn simulate(customers: [Customer], clerks: int) -> Report {
+    requires clerks > 0
+    let leave = 0
+    let arrive = 1
+    mut events = MinHeap<Event>()
+    for (i, c) in customers.enumerate() {
+        events.push(Event(time: c.arrives, kind: arrive, who: i))
+    }
+    mut line = Deque<int>()
+    mut free = clerks
+    mut total_wait = 0
+    mut served = 0
+    mut longest = 0
+    mut clock = 0
+    while let Some(e) = events.pop() {
+        clock = e.time
+        if e.kind == arrive {
+            line.push_back(e.who)
+        } else {
+            free += 1
+        }
+        while free > 0 {
+            let Some(next) = line.pop_front() else { break }
+            let c = customers[next]
+            let wait = clock - c.arrives
+            print(f"{clock:>4}  {c.name:<8} starts after waiting {wait}")
+            total_wait += wait
+            served += 1
+            free -= 1
+            events.push(Event(time: clock + c.service, kind: leave, who: next))
+        }
+        longest = longest.max(line.len())
+    }
+    let mean = if served == 0 { 0.0 } else { f64(total_wait) / served }
+    Report(served: served, mean_wait: mean, longest_queue: longest, finished: clock)
+}
+
+fn main() {
+    let customers = [
+        Customer(name: "anna", arrives: 0, service: 7),
+        Customer(name: "boris", arrives: 1, service: 4),
+        Customer(name: "clara", arrives: 2, service: 6),
+        Customer(name: "denis", arrives: 3, service: 3),
+        Customer(name: "elena", arrives: 3, service: 5),
+        Customer(name: "fedor", arrives: 9, service: 2),
+        Customer(name: "galina", arrives: 20, service: 4),
+    ]
+    let r = simulate(customers, 2)
+    print(f"served {r.served}, closed at {r.finished}")
+    print(f"mean waiting time {r.mean_wait:.2}")
+    print(f"longest queue {r.longest_queue}")
+    assert r.served == customers.len()
+}

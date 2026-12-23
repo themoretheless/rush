@@ -1,0 +1,57 @@
+; Euclid; the number of rounds depends on the data
+; kernel @gcd$gpu 90 1 1
+; buf a i32 90 rand 64 1 100000
+; env 0 ptr a 0
+; env 8 i64 90
+; buf b i32 90 rand 65 0 100000
+; env 16 ptr b 0
+; env 24 i64 90
+; buf o i32 90 zero
+; env 32 ptr o 0
+; env 40 i64 90
+func @gcd$gpu(i64, i64, i64, i64) -> () {
+b0:
+  %0 = param.i64 0
+  %1 = param.i64 1
+  %2 = param.i64 2
+  %3 = param.i64 3
+  %4 = load.i64 %3[8]
+  chkidx %0, %4, site 1
+  %5 = load.i64 %3[0]
+  %6 = load.i32 %5[%0*4]
+  %7 = load.i64 %3[24]
+  chkidx %0, %7, site 2
+  %8 = load.i64 %3[16]
+  %9 = load.i32 %8[%0*4]
+  jmp b1
+b1:
+  %10 = phi.i64 [b0 %6] [b3 %17]
+  %11 = phi.i64 [b0 %9] [b3 %18]
+  jmp b2
+b2:
+  %12 = const.i64 0
+  %13 = icmp.eq.i64 %11, %12
+  br %13, b5, b6
+b3:
+  %17 = phi.i64 [b7 %15]
+  %18 = phi.i64 [b7 %16]
+  jmp b1
+b4:
+  %19 = phi.i64 [b5 %10]
+  %20 = phi.i64 [b5 %11]
+  %21 = load.i64 %3[40]
+  chkidx %0, %21, site 3
+  %22 = trunc.i32 %19
+  %23 = load.i64 %3[32]
+  store.i32 %22, %23[%0*4]
+  ret
+b5:
+  jmp b4
+b6:
+  jmp b7
+b7:
+  %14 = phi.i64 [b6 %10]
+  %15 = phi.i64 [b6 %11]
+  %16 = srem.i64 %14, %15
+  jmp b3
+}

@@ -1,0 +1,23 @@
+//! spec: 1.2 patterns of runs: [a, b], [first, ..], [first, ..rest], [.., last]
+//! expect:
+//! | none
+//! | one 5
+//! | two 5 6
+//! | 1 and [2, 3]
+//! | 4 to 7
+fn show(xs: [int]) -> str {
+    match xs {
+        [] => "none"
+        [a] => f"one {a}"
+        [a, b] => f"two {a} {b}"
+        [1, ..rest] => f"1 and {rest}"
+        [first, .., last] => f"{first} to {last}"
+    }
+}
+fn main() {
+    print(show([]))
+    print(show([5]))
+    print(show([5, 6]))
+    print(show([1, 2, 3]))
+    print(show([4, 5, 6, 7]))
+}

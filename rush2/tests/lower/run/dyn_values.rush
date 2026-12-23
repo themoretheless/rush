@@ -1,0 +1,38 @@
+// More of dyn: traits with arguments, generic types behind them, values in values, functions of a trait as values, chains that are kept as text
+trait Conv<T> { fn conv(self, x: T) -> T; fn twice(self, x: T) -> T { self.conv(self.conv(x)) } }
+struct Plus { k: int }
+struct Fix<T> { v: T }
+impl Conv<int> for Plus { fn conv(self, x: int) -> int { x + self.k } }
+impl<T> Conv<T> for Fix<T> { fn conv(self, x: T) -> T { self.v } }
+trait Node { fn eval(self) -> int; fn set(mut self, k: int) -> int { 0 } }
+struct Num { v: int }
+struct Add { a: dyn Node, b: dyn Node }
+impl Node for Num { fn eval(self) -> int { self.v }; fn set(mut self, k: int) -> int { let old = self.v; self.v = k; old } }
+impl Node for Add { fn eval(self) -> int { self.a.eval() + self.b.eval() }; fn set(mut self, k: int) -> int { self.a.set(k) + self.b.set(k) } }
+impl Node for int { fn eval(self) -> int { self } }
+struct Wide { a: [int; 6] }
+impl Node for Wide { fn eval(self) -> int { self.a[5] }; fn set(mut self, k: int) -> int { self.a[5] = k; self.a[0] } }
+fn use_all(xs: [dyn Conv<int>], x: int) -> int { mut r = x; for c in xs { r = c.twice(r) }; r }
+fn build(n: int) -> dyn Node { if n == 0 { Num(1) } else { Add(build(n - 1), n) } }
+fn call(f: dyn fn(Plus, int) -> int) -> int { f(Plus(5), 6) }
+fn pick(n: int) -> (dyn Node)? { if n > 2 { None } else { Some(Num(n)) } }
+fn main() {
+    print(use_all([Plus(1), Fix(7), Plus(10)], 0))
+    let s: dyn Conv<str> = Fix("text")
+    print(s.twice("x"))
+    mut t = build(3)
+    let u = t
+    print(t.eval())
+    print(t.set(20))
+    print(f"{t.eval()} {u.eval()}")
+    mut w: dyn Node = Wide([1, 2, 3, 4, 5, 6])
+    print(f"{w.eval()} {w.set(60)} {w.eval()}")
+    print(call(|p, x| p.conv(x)))
+    for i in 0..5 { match pick(i) { Some(n) => print(n.eval()), None => print("none") } }
+    mut slots = [build(0), build(1)]
+    slots[0].set(5)
+    mut copy = slots
+    copy[1].set(9)
+    slots[1] = copy[0]
+    print(f"{slots[0].eval()} {slots[1].eval()} {copy[0].eval()} {copy[1].eval()}")
+}

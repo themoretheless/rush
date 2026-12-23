@@ -1,0 +1,11 @@
+// Parallel loops whose rounds make memory for places outside: texts, elements of a list, a sum
+fn main() {
+    mut names = [""; 300]
+    mut out = List<String>()
+    mut total = 0
+    par for i in 0..300 { names[i] = f"{i}" }
+    par for i in 0..300 { out.push(f"n{i}"); total += i }
+    mut good = 0
+    for i in 0..300 { if names[i] == f"{i}" && out[i] == f"n{i}" { good += 1 } }
+    print(f"{good} {total}")
+}

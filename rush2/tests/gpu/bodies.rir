@@ -1,0 +1,125 @@
+; Forces between bodies
+; kernel @bodies$gpu 48 1 1
+; buf p f32 192 rand 129 -50 50
+; env 0 ptr p 0
+; env 8 i64 192
+; buf o f32 144 zero
+; env 16 ptr o 0
+; env 24 i64 144
+; env 32 i64 48
+func @bodies$gpu(i64, i64, i64, i64) -> () {
+b0:
+  %0 = param.i64 0
+  %1 = param.i64 1
+  %2 = param.i64 2
+  %3 = param.i64 3
+  %4 = load.i64 %3[32]
+  %5 = const.f32 0
+  %6 = const.f32 0
+  %7 = const.f32 0
+  %8 = const.i64 4
+  %9 = mul.i64 %0, %8
+  %10 = const.i64 0
+  %11 = add.i64 %9, %10
+  %12 = load.i64 %3[8]
+  chkidx %11, %12, site 1
+  %13 = load.i64 %3[0]
+  %14 = load.f32 %13[%11*4]
+  %15 = const.i64 4
+  %16 = mul.i64 %0, %15
+  %17 = const.i64 1
+  %18 = add.i64 %16, %17
+  chkidx %18, %12, site 2
+  %19 = load.f32 %13[%18*4]
+  %20 = const.i64 4
+  %21 = mul.i64 %0, %20
+  %22 = const.i64 2
+  %23 = add.i64 %21, %22
+  chkidx %23, %12, site 3
+  %24 = load.f32 %13[%23*4]
+  %25 = const.i64 0
+  jmp b1
+b1:
+  %26 = phi.f32 [b0 %5] [b3 %67]
+  %27 = phi.f32 [b0 %6] [b3 %68]
+  %28 = phi.f32 [b0 %7] [b3 %69]
+  %29 = phi.i64 [b0 %25] [b3 %72]
+  %30 = icmp.lt.i64 %29, %4
+  br %30, b2, b4
+b2:
+  %31 = const.i64 4
+  %32 = mul.i64 %29, %31
+  %33 = const.i64 0
+  %34 = add.i64 %32, %33
+  chkidx %34, %12, site 4
+  %35 = load.f32 %13[%34*4]
+  %36 = fsub.f32 %35, %14
+  %37 = const.i64 4
+  %38 = mul.i64 %29, %37
+  %39 = const.i64 1
+  %40 = add.i64 %38, %39
+  chkidx %40, %12, site 5
+  %41 = load.f32 %13[%40*4]
+  %42 = fsub.f32 %41, %19
+  %43 = const.i64 4
+  %44 = mul.i64 %29, %43
+  %45 = const.i64 2
+  %46 = add.i64 %44, %45
+  chkidx %46, %12, site 6
+  %47 = load.f32 %13[%46*4]
+  %48 = fsub.f32 %47, %24
+  %49 = fmul.f32 %36, %36
+  %50 = fmul.f32 %42, %42
+  %51 = fadd.f32 %49, %50
+  %52 = fmul.f32 %48, %48
+  %53 = fadd.f32 %51, %52
+  %54 = const.f32 1008981770
+  %55 = fadd.f32 %53, %54
+  %56 = const.i64 4
+  %57 = mul.i64 %29, %56
+  %58 = const.i64 3
+  %59 = add.i64 %57, %58
+  chkidx %59, %12, site 7
+  %60 = load.f32 %13[%59*4]
+  %61 = fsqrt.f32 %55
+  %62 = fmul.f32 %55, %61
+  %63 = fdiv.f32 %60, %62
+  %64 = fma.f32 %36, %63, %26
+  %65 = fma.f32 %42, %63, %27
+  %66 = fma.f32 %48, %63, %28
+  jmp b3
+b3:
+  %67 = phi.f32 [b2 %64]
+  %68 = phi.f32 [b2 %65]
+  %69 = phi.f32 [b2 %66]
+  %70 = phi.i64 [b2 %29]
+  %71 = const.i64 1
+  %72 = add.i64 %70, %71
+  jmp b1
+b4:
+  %73 = phi.f32 [b1 %26]
+  %74 = phi.f32 [b1 %27]
+  %75 = phi.f32 [b1 %28]
+  %76 = phi.i64 [b1 %29]
+  %77 = const.i64 3
+  %78 = mul.i64 %0, %77
+  %79 = const.i64 0
+  %80 = add.i64 %78, %79
+  %81 = load.i64 %3[24]
+  chkidx %80, %81, site 8
+  %82 = load.i64 %3[16]
+  store.f32 %73, %82[%80*4]
+  %83 = const.i64 3
+  %84 = mul.i64 %0, %83
+  %85 = const.i64 1
+  %86 = add.i64 %84, %85
+  chkidx %86, %81, site 9
+  store.f32 %74, %82[%86*4]
+  %87 = const.i64 3
+  %88 = mul.i64 %0, %87
+  %89 = const.i64 2
+  %90 = add.i64 %88, %89
+  chkidx %90, %81, site 10
+  store.f32 %75, %82[%90*4]
+  ret
+}

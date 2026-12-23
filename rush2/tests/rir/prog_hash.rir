@@ -1,0 +1,74 @@
+; a round of sha-256 like mixing in i32: rotations, choice, majority, wrapping additions
+; out: 758480361
+; out: 1788728902
+; expect: -4209694383257618429
+data @k align 4 x"982f8a4291443771cffbc0b5a5dbb5e95bc25639f111f159a4823f92d55e1cab"
+func @main() -> (i64) {
+b0:
+  %0 = addr.i64 @k
+  %1 = const.i32 1779033703
+  %2 = const.i32 -1150833019
+  %3 = const.i32 1013904242
+  %4 = const.i32 -1521486534
+  %5 = const.i32 1359893119
+  %6 = const.i32 -1694144372
+  %7 = const.i32 528734635
+  %8 = const.i32 1541459225
+  %90 = const.i32 6
+  %91 = const.i32 11
+  %92 = const.i32 25
+  %93 = const.i32 2
+  %94 = const.i32 13
+  %95 = const.i32 22
+  jmp b1
+b1:
+  %10 = phi.i64 [b0 0] [b1 %50]
+  %11 = phi.i32 [b0 %1] [b1 %41]
+  %12 = phi.i32 [b0 %2] [b1 %11]
+  %13 = phi.i32 [b0 %3] [b1 %12]
+  %14 = phi.i32 [b0 %4] [b1 %13]
+  %15 = phi.i32 [b0 %5] [b1 %42]
+  %16 = phi.i32 [b0 %6] [b1 %15]
+  %17 = phi.i32 [b0 %7] [b1 %16]
+  %18 = phi.i32 [b0 %8] [b1 %17]
+  %20 = ror.i32 %15, %90
+  %21 = ror.i32 %15, %91
+  %22 = ror.i32 %15, %92
+  %23 = xor.i32 %20, %21
+  %24 = xor.i32 %23, %22
+  %25 = and.i32 %15, %16
+  %26 = not.i32 %15
+  %27 = and.i32 %26, %17
+  %28 = xor.i32 %25, %27
+  %51 = and.i64 %10, 7
+  %29 = load.u32.i32 %0[%51*4] ro
+  %30 = add.i32 %18, %24
+  %31 = add.i32 %30, %28
+  %32 = add.i32 %31, %29
+  %33 = ror.i32 %11, %93
+  %34 = ror.i32 %11, %94
+  %35 = ror.i32 %11, %95
+  %36 = xor.i32 %33, %34
+  %37 = xor.i32 %36, %35
+  %38 = and.i32 %11, %12
+  %39 = and.i32 %11, %13
+  %40 = and.i32 %12, %13
+  %43 = xor.i32 %38, %39
+  %44 = xor.i32 %43, %40
+  %45 = add.i32 %37, %44
+  %41 = add.i32 %32, %45
+  %42 = add.i32 %14, %32
+  %50 = add.i64 %10, 1
+  %52 = icmp.lt.i64 %50, 64
+  br %52, b1, b2
+b2:
+  %60 = zext.i64 %41
+  callx @rt_test_print(%60)
+  %61 = zext.i64 %15
+  callx @rt_test_print(%61)
+  %62 = zext.i64 %42
+  %63 = zext.i64 %18
+  %64 = shl.i64 %63, 32
+  %65 = or.i64 %64, %62
+  ret %65
+}

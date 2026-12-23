@@ -1,0 +1,15 @@
+//! spec: 4.2 invariant at for i in a..b: behind the loop it holds for i = max(a, b)
+//! expect:
+//! | 0
+//! | 1
+//! | 2
+//! trap: contract at 10?
+fn main() {
+    let n = int.parse("3") ?? 0
+    for i in 0..n
+        invariant i < n
+    {
+        print(i)
+    }
+    print("not reached")
+}

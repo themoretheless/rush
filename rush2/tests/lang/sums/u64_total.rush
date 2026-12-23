@@ -1,0 +1,22 @@
+//! spec: 6.1 the total of u64 numbers is exact, also when it is below zero in between
+//! expect:
+//! | 20
+//! | 18446744073709551615
+//! | 18446744073709551615
+fn main() {
+    mut a: u64 = 5
+    for x in [10, 20, 30] {
+        a -= 25
+        a += 30
+    }
+    print(a)
+    let top: u64 = 18446744073709551615
+    let one: u64 = 1
+    mut b = top
+    for _ in 0..3 {
+        b += one
+        b -= one
+    }
+    print(b)
+    print([top, 0, 0].sum())
+}

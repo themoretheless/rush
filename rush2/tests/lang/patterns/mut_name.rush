@@ -1,0 +1,14 @@
+//! spec: 1.2 'mut' NAME in a pattern is a changeable variable of its own
+//! expect:
+//! | 11 2 (1, 2)
+//! | 11 0
+fn main() {
+    let t = (1, 2)
+    let (mut a, b) = t
+    a += 10
+    print(f"{a} {b} {t}")
+    let (mut c, mut d) = (5, 6)
+    c += d
+    d = 0
+    print(f"{c} {d}")
+}

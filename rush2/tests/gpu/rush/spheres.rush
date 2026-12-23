@@ -1,0 +1,38 @@
+struct Ball { at: Vec3, r: f32, color: Color }
+
+fn hit(b: Ball, from: Vec3, dir: Vec3) -> f32 {
+    let o = from - b.at
+    let h = o.dot(dir)
+    let d = h * h - o.dot(o) + b.r * b.r
+    if d < 0 { return -1 }
+    -h - d.sqrt()
+}
+
+fn shade(balls: [Ball], from: Vec3, dir: Vec3) -> Color {
+    mut best: f32 = 1e9
+    mut who = -1
+    for (i, b) in balls.enumerate() {
+        let t = hit(b, from, dir)
+        if t > 0 && t < best { best = t; who = i }
+    }
+    if who < 0 { return Color(0.1, 0.2, 0.4) }
+    let n = (from + dir * best - balls[who].at).normalize()
+    balls[who].color * n.dot(Vec3(0.6, 0.6, 0.5)).max(0.1)
+}
+
+fn main() {
+    let (w, h) = (320, 200)
+    mut balls = List<Ball>()
+    for i in 0..40 { balls.push(Ball(Vec3(f32(i % 8) - 3.5, f32(i / 8) - 2, 6 + f32(i % 3)), 0.45, Color(f32(i % 5) / 4, 0.5, f32(i % 7) / 6))) }
+    mut a = Image.new(w, h, Color(0, 0, 0))
+    mut b = Image.new(w, h, Color(1, 0, 0))
+    par(gpu: always) for (y, x) in (0..h, 0..w) {
+        a[y, x] = shade(balls, Vec3.ZERO, Vec3(f32(x) / 160 - 1, f32(y) / 160 - 0.6, 1).normalize())
+    }
+    for (y, x) in (0..h, 0..w) {
+        b[y, x] = shade(balls, Vec3.ZERO, Vec3(f32(x) / 160 - 1, f32(y) / 160 - 0.6, 1).normalize())
+    }
+    mut wrong = 0
+    for (y, x) in (0..h, 0..w) { if a[y, x] != b[y, x] { wrong += 1 } }
+    print(f"{wrong} wrong, {gpu.stats().launches} launches")
+}

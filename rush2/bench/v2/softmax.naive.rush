@@ -1,0 +1,51 @@
+// Softmax of a vector of f32 logits: the maximum with `if`, the results pushed into a new list.
+// args: seed n reps
+
+/// Upper 31 bits of a 64-bit linear congruential generator, the same in every implementation.
+struct Rng(u64)
+
+impl Rng {
+    fn next(mut self) -> int {
+        self.0 = self.0 *% 6364136223846793005 +% 1442695040888963407
+        int(self.0 >> 33)
+    }
+}
+
+fn softmax(x: [f32]) -> List<f32> {
+    mut top = x[0]
+    for i in 1..x.len() {
+        if x[i] > top {
+            top = x[i]
+        }
+    }
+    mut out = List<f32>()
+    mut sum = 0.0
+    for i in 0..x.len() {
+        let e = (x[i] - top).exp()
+        out.push(e)
+        sum += e
+    }
+    for i in 0..out.len() {
+        out[i] = out[i] / sum
+    }
+    out
+}
+
+fn main() ! Error {
+    let args = env.args()
+    let seed = u64.parse(args[0])?
+    let n = int.parse(args[1])?
+    let reps = int.parse(args[2])?
+    mut rng = Rng(seed)
+    mut x = List<f32>()
+    for _ in 0..n {
+        x.push(f32(rng.next() & 0xffff) / 4096.0)
+    }
+    mut total = 0.0
+    for r in 0..reps {
+        let p = softmax(x)
+        total += f64(p[r % n]) * f64(n)
+        x[r * 13 % n] = f32(r & 15)
+    }
+    print(int(total * 1e6))
+}

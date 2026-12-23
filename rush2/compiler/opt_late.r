@@ -1,0 +1,585 @@
+// The last look at a function: rare tests first. `if big && odd { trap }` tests odd only when big holds, in a block that hardly ever runs.
+// Nothing that wants loops of one block may come behind it.
+
+// x + a above b, unsigned, for a number b of some size: that is how a range is tested (opt_fits.r)
+fn late_far(m: Ir, c: int) -> bool {
+    if m.ins.op[c] != O_ICMP() || (m.ins.k[c] & 255) != C_UGT() { return false }
+    let b = m.ins.b[c]
+    return m.ins.op[b] == O_CONST() && lsr(m.ins.x[b], 32) != 0
+}
+
+fn late_split(mut m: Ir, mut o: Opt, b: int) -> bool {
+    let t = m.blk.last[b]
+    if m.ins.op[t] != O_BR() || o.g.depth.d[b] == 0 { return false }
+    let both = m.ins.a[t]
+    let yes = m.ins.b[t]
+    let no = m.ins.c[t]
+    if m.ins.op[both] != O_AND() || yes == no || !one_use(o, both) || has_phis(m, yes) { return false }
+    let first = if late_far(m, m.ins.a[both]) { m.ins.a[both] } else { m.ins.b[both] }
+    let then = if first == m.ins.a[both] { m.ins.b[both] } else { m.ins.a[both] }
+    if !late_far(m, first) || m.ins.op[then] != O_ICMP() { return false }
+    let n = blk_new(m)
+    blk_place_after(m, n, b)
+    m.blk.facts[n] = LF_RARE()
+    m.cur = n
+    m.pos = m.ins.pos[t]
+    // Made again here, with the bits it looks at, so that the common way does without them
+    mut part = m.ins.a[then]
+    if m.ins.op[part] == O_AND() { part = emit(m, O_AND(), m.ins.ty[part], m.ins.a[part], m.ins.b[part], 0 - 1, 0, 0) }
+    let again = emit(m, O_ICMP(), T_I32(), part, m.ins.b[then], 0 - 1, 0, m.ins.k[then])
+    ir_br(m, again, yes, no)
+    m.ins.a[t] = first
+    m.ins.b[t] = n
+    mut v = m.blk.first[no]
+    while v >= 0 && m.ins.op[v] == O_PHI() {
+        phi_add(m, v, n, phi_on(m, v, b))
+        v = m.ins.nx[v]
+    }
+    ins_remove(m, both)
+    return true
+}
+
+// ---- four bytes that are written next to each other ----------------------------------------------------------------
+// The processor finishes two writes in a cycle, of a byte as of a word. Four writes of bytes to a, a + 1, a + 2, a + 3 in one block become one
+// write of a word where the last of them stands, when nothing between them reads or writes these places.
+fn late_is_byte(m: Ir, v: int) -> bool { return m.ins.op[v] == O_STORE() && (m.ins.k[v] & 15) <= M_I8() && !is_constant(m, m.ins.c[v]) }
+
+// The four writes that begin with s, sorted by place, in `at`; the answer is the last of them in the block, or -1
+fn late_four(m: Ir, mut o: Opt, s: int, mut at: Ints) -> int {
+    ints_fill(at, 7, 0 - 1)
+    at.d[3] = s
+    mut low = 3
+    mut high = 3
+    mut n = 1
+    mut v = m.ins.nx[s]
+    mut steps = 0
+    while v >= 0 && steps < 60 {
+        let op = m.ins.op[v]
+        mut mine = false
+        if late_is_byte(m, v) && (m.ins.k[v] >> 4) == (m.ins.k[s] >> 4) {
+            ad_between(m, o, v, s)
+            let far = o.gv.rest
+            if ad_known(o) && far >= 0 - 3 && far <= 3 {
+                if at.d[3 + far] >= 0 { return 0 - 1 }
+                at.d[3 + far] = v
+                low = min2(low, 3 + far)
+                high = max2(high, 3 + far)
+                if high - low > 3 { return 0 - 1 }
+                n += 1
+                mine = true
+                if n == 4 { return v }
+            }
+        }
+        if !mine {
+            if op == O_CHKIDX() || op == O_CHK() || (op == O_LOAD() && (m.ins.k[v] & MF_RO()) != 0) {
+                // A check may come before writes that stand in front of it, and nobody writes what is marked
+            } else if op == O_LOAD() || op == O_STORE() {
+                for i in irange(0, 7) { if at.d[i] >= 0 { if !no_alias(m, o, at.d[i], v) { return 0 - 1 } } }
+            } else if !removable(m, v) || op_is_call(op) || lp_effect(m, v) != 0 { return 0 - 1 }
+        }
+        v = m.ins.nx[v]
+        steps += 1
+    }
+    return 0 - 1
+}
+
+// The value of a byte that is written, as an i32; clean = nothing may stand above its eight bits
+fn late_byte(mut m: Ir, at: int, s: int, clean: bool) -> int {
+    mut x = m.ins.c[s]
+    let pure = m.ins.op[x] == O_LOAD() && (m.ins.k[x] & 15) == M_U8()
+    if m.ins.ty[x] != T_I32() { x = put_in(m, at, O_TRUNC(), T_I32(), x, 0 - 1, 0, 0) }
+    if !pure && clean { x = put_in(m, at, O_AND(), T_I32(), x, put_number(m, at, T_I32(), 255), 0, 0) }
+    return x
+}
+
+fn late_pair(mut m: Ir, at: int, low: int, high: int, by: int) -> int {
+    let up = put_in(m, at, O_SHL(), T_I32(), high, put_number(m, at, T_I32(), by), 0, 0)
+    return put_in(m, at, O_OR(), T_I32(), low, up, 0, 0)
+}
+
+fn late_word(mut m: Ir, mut o: Opt, s: int, mut at: Ints) -> bool {
+    let last = late_four(m, o, s, at)
+    if last < 0 { return false }
+    mut i = 0
+    while at.d[i] < 0 { i += 1 }
+    let first = at.d[i]
+    m.pos = m.ins.pos[last]
+    let a = late_byte(m, last, first, true)
+    let b = late_byte(m, last, at.d[i + 1], true)
+    let c = late_byte(m, last, at.d[i + 2], true)
+    let d = late_byte(m, last, at.d[i + 3], false)
+    let x = late_pair(m, last, late_pair(m, last, a, b, 8), late_pair(m, last, c, d, 8), 16)
+    let w = put_in(m, last, O_STORE(), 0, m.ins.a[first], m.ins.b[first], m.ins.x[first], m.ins.k[first] - (m.ins.k[first] & 15) + M_I32())
+    m.ins.c[w] = x
+    for j in irange(0, 4) { ins_remove(m, at.d[i + j]) }
+    return true
+}
+
+fn late_words(mut m: Ir, mut o: Opt, b: int, mut at: Ints) -> bool {
+    mut any = false
+    mut v = m.blk.first[b]
+    while v >= 0 {
+        // What follows v may go, v itself goes only when all four do
+        let back = m.ins.pv[v]
+        if late_is_byte(m, v) { if late_word(m, o, v, at) {
+            any = true
+            v = if back >= 0 { back } else { m.blk.first[b] }
+        } }
+        v = m.ins.nx[v]
+    }
+    return any
+}
+
+// Is v read from a place that was computed from something else that was read? No vector does that
+fn late_from_table(m: Ir, v: int, deep: int) -> bool {
+    let op = m.ins.op[v]
+    if op == O_LOAD() { return deep > 0 || (m.ins.b[v] >= 0 && late_from_table(m, m.ins.b[v], 1)) || late_from_table(m, m.ins.a[v], 1) }
+    if deep > 6 || op == O_PHI() || op_is_call(op) || m.ops.shape[op] > 3 { return false }
+    for i in irange(0, n_uses(m, v)) { if late_from_table(m, use_at(m, v, i), if deep == 0 { 0 } else { deep + 1 }) { return true } }
+    return false
+}
+
+// Writes of bytes from a table, before the function becomes a part of others: there nobody knows any more that the table stays as it is
+fn early_words(mut m: Ir, mut o: Opt) -> bool {
+    mut any = false
+    mut at = ints_new(8)
+    gv_open_slots(m, o)
+    for i in irange(0, o.g.order.n) {
+        let b = o.g.order.d[i]
+        mut tables = 0
+        mut v = m.blk.first[b]
+        while v >= 0 && o.g.depth.d[b] > 0 {
+            if late_is_byte(m, v) { if late_from_table(m, m.ins.c[v], 0) { tables += 1 } }
+            v = m.ins.nx[v]
+        }
+        if tables > 3 { if late_words(m, o, b, at) { any = true } }
+    }
+    return any
+}
+
+// ---- sums whose last addend decides how fast a loop goes ---------------------------------------------------------------------
+// In a loop of one block some values wait for the round before. A wrapping sum of three and more numbers is added in the order in which its
+// addends are ready: what waits longest comes last, and every round is shorter by the additions that stood behind it.
+// time[v] = cycles from the start of the round until v is there, -1 = v does not wait for the round before
+fn late_time(m: Ir, time: Ints, b: int, v: int) -> int {
+    if v < 0 || v >= time.n { return 0 - 1 }
+    return if m.ins.blk[v] == b { time.d[v] } else { 0 - 1 }
+}
+
+fn late_wait(m: Ir, time: Ints, b: int, v: int) -> int {
+    if m.ins.op[v] == O_PHI() {
+        for i in irange(0, m.ins.b[v]) {
+            let x = use_at(m, v, i)
+            // A counter runs ahead of everything else
+            if m.ins.blk[x] == b && m.ins.op[x] == O_ADD() && m.ins.a[x] == v && is_constant(m, m.ins.b[x]) { return 0 - 1 }
+        }
+        return 0
+    }
+    mut last = 0 - 1
+    for i in irange(0, n_uses(m, v)) { last = max2(last, late_time(m, time, b, use_at(m, v, i))) }
+    return if last < 0 { last } else { last + un_latency(m.ins.op[v]) }
+}
+
+// The addends of the sum r in the list `leaf`, the additions inside of it in `gone`
+fn late_leaves(m: Ir, o: Opt, r: int, b: int, mut leaf: Ints, mut gone: Ints) -> bool {
+    leaf.n = 0
+    gone.n = 0
+    ints_push(leaf, m.ins.a[r])
+    ints_push(leaf, m.ins.b[r])
+    mut i = 0
+    while i < leaf.n {
+        let x = leaf.d[i]
+        if m.ins.op[x] == O_ADD() && m.ins.ty[x] == m.ins.ty[r] && m.ins.blk[x] == b && one_use(o, x) {
+            ints_push(gone, x)
+            leaf.d[i] = m.ins.a[x]
+            ints_push(leaf, m.ins.b[x])
+            if leaf.n > 12 { return false }
+        } else { i += 1 }
+    }
+    return leaf.n > 2
+}
+
+// Does r only add products to its own value of the round before, in fewer cycles than the instructions of the round take anyway? Then the loop does not
+// wait for it, and in another order two products would be added to each other, which costs an instruction: one multiplies and adds to a sum
+fn late_is_short(m: Ir, o: Opt, r: int, b: int, leaf: Ints) -> bool {
+    mut own = false
+    mut products = 0
+    for i in irange(0, leaf.n) {
+        let x = leaf.d[i]
+        if m.ins.op[x] == O_MUL() && one_use(o, x) { products += 1 }
+        if m.ins.op[x] == O_PHI() && m.ins.blk[x] == b && one_use(o, x) { for j in irange(0, m.ins.b[x]) { if use_at(m, x, j) == r { own = true } } }
+    }
+    if !own || products < 2 { return false }
+    mut n = 0
+    mut v = m.blk.first[b]
+    while v >= 0 && n <= 8 * leaf.n {
+        n += 1
+        v = m.ins.nx[v]
+    }
+    return n > 8 * leaf.n
+}
+
+fn late_sum(mut m: Ir, o: Opt, r: int, b: int, mut time: Ints, mut leaf: Ints, mut gone: Ints) -> bool {
+    if !late_leaves(m, o, r, b, leaf, gone) || late_is_short(m, o, r, b, leaf) { return false }
+    // The two that are ready first are added, again and again. First only how long that takes
+    mut when = ints_new(16)
+    for i in irange(0, leaf.n) { ints_push(when, late_time(m, time, b, leaf.d[i])) }
+    mut write = false
+    mut pass = 0
+    while pass < 2 {
+        mut n = leaf.n
+        while n > 1 {
+            mut i = 0
+            for j in irange(1, n) { if when.d[j] < when.d[i] { i = j } }
+            mut k = if i == 0 { 1 } else { 0 }
+            for j in irange(0, n) { if j != i && when.d[j] < when.d[k] { k = j } }
+            let t = if when.d[k] < 0 { 0 - 1 } else { when.d[k] + 1 }
+            let low = min2(i, k)
+            let high = max2(i, k)
+            if write {
+                if n == 2 {
+                    m.ins.a[r] = leaf.d[low]
+                    m.ins.b[r] = leaf.d[high]
+                } else { leaf.d[low] = put_in(m, r, O_ADD(), m.ins.ty[r], leaf.d[low], leaf.d[high], 0, 0) }
+                leaf.d[high] = leaf.d[n - 1]
+            }
+            when.d[low] = t
+            when.d[high] = when.d[n - 1]
+            n -= 1
+        }
+        if write || when.d[0] >= time.d[r] { break }
+        time.d[r] = when.d[0]
+        when.n = 0
+        for i in irange(0, leaf.n) { ints_push(when, late_time(m, time, b, leaf.d[i])) }
+        write = true
+        pass += 1
+    }
+    if !write { return false }
+    for i in irange(0, gone.n) { ins_remove(m, gone.d[i]) }
+    return true
+}
+
+fn late_sums(mut m: Ir, o: Opt, b: int) -> bool {
+    let t = m.blk.last[b]
+    if m.ins.op[t] != O_BR() || (m.ins.b[t] != b && m.ins.c[t] != b) { return false }
+    mut time = ints_new(16)
+    ints_fill(time, m.ins.n, 0 - 1)
+    time.n = m.ins.n
+    mut leaf = ints_new(16)
+    mut gone = ints_new(16)
+    mut any = false
+    mut v = m.blk.first[b]
+    while v >= 0 {
+        if v < time.n {
+            time.d[v] = late_wait(m, time, b, v)
+            if m.ins.op[v] == O_ADD() && time.d[v] > 1 && m.ins.ty[v] <= T_I64() && !late_is_inner(m, o, v, b) { if late_sum(m, o, v, b, time, leaf, gone) { any = true } }
+        }
+        v = m.ins.nx[v]
+    }
+    return any
+}
+
+// Is v only a part of a longer sum in this block?
+fn late_is_inner(m: Ir, o: Opt, v: int, b: int) -> bool {
+    if !one_use(o, v) { return false }
+    mut w = m.ins.nx[v]
+    while w >= 0 {
+        for i in irange(0, n_uses(m, w)) { if use_at(m, w, i) == v { return m.ins.op[w] == O_ADD() && m.ins.ty[w] == m.ins.ty[v] } }
+        w = m.ins.nx[w]
+    }
+    return false
+}
+
+// ---- numbers that the loop itself has written a few rounds before ------------------------------------------------------------
+// w[i] = … w[i - 2] …: the way through memory costs as much as the arithmetic. In a loop of one block with constant ends whose only write is
+// that of w[i], the last numbers written stay in registers: one phi for each round of distance, filled from memory in front of the loop.
+fn late_far_back() -> int { return 3 }
+
+// The other way into block b, which goes back to itself; -1 = there are several
+fn late_door(m: Ir, b: int) -> int {
+    let p = m.blk.first[b]
+    if p < 0 { return 0 - 1 }
+    if m.ins.op[p] != O_PHI() || m.ins.b[p] != 2 { return 0 - 1 }
+    let x = m.pool.d[m.ins.a[p]]
+    let y = m.pool.d[m.ins.a[p] + 2]
+    if x == b { return y }
+    return if y == b { x } else { 0 - 1 }
+}
+
+// v = base + offset with a constant offset; a constant has the base -1
+fn late_base(m: Ir, v: int) -> int {
+    if is_constant(m, v) { return 0 - 1 }
+    return if m.ins.op[v] == O_ADD() && is_constant(m, m.ins.b[v]) { m.ins.a[v] } else { v }
+}
+fn late_offset(m: Ir, v: int) -> int {
+    if is_constant(m, v) { return m.ins.x[v] }
+    return if m.ins.op[v] == O_ADD() && is_constant(m, m.ins.b[v]) { m.ins.x[m.ins.b[v]] } else { 0 }
+}
+
+fn late_memory(mut m: Ir, mut o: Opt, b: int) -> bool {
+    let t = m.blk.last[b]
+    if m.ins.op[t] != O_BR() || m.ins.b[t] != b || m.ins.c[t] == b { return false }
+    let door = late_door(m, b)
+    if door < 0 { return false }
+    // Who comes through the door goes through the loop: what the loop reads may be read there
+    if m.ins.op[m.blk.last[door]] != O_JMP() { return false }
+    // The only write, and nothing else that touches memory but loads
+    mut s = 0 - 1
+    mut v = m.blk.first[b]
+    while v >= 0 {
+        let op = m.ins.op[v]
+        if op == O_STORE() {
+            if s >= 0 { return false }
+            s = v
+        } else if op != O_LOAD() && v != t && (!removable(m, v) || op_is_call(op) || lp_effect(m, v) != 0) { return false }
+        v = m.ins.nx[v]
+    }
+    if s < 0 { return false }
+    // What moves is the index, or the address itself
+    let moves = m.ins.b[s] < 0
+    let i = if moves { m.ins.a[s] } else { m.ins.b[s] }
+    let k = m.ins.k[s] & 255
+    if (k & 15) != M_I32() && (k & 15) != M_U32() && (k & 15) != M_I64() { return false }
+    if m.ins.op[i] != O_PHI() || m.ins.blk[i] != b || m.ins.ty[i] != T_I64() || (!moves && m.ins.blk[m.ins.a[s]] == b) { return false }
+    // It goes by constant steps, and the number of rounds is a constant
+    let next = phi_on(m, i, b)
+    let from = phi_on(m, i, door)
+    if m.ins.op[next] != O_ADD() || m.ins.a[next] != i || !is_constant(m, m.ins.b[next]) { return false }
+    let step = m.ins.x[m.ins.b[next]]
+    let test = m.ins.a[t]
+    if step < 1 || step > 64 || m.ins.op[test] != O_ICMP() || m.ins.a[test] != next || m.ins.blk[m.ins.b[test]] == b { return false }
+    let cc = m.ins.k[test] & 255
+    let end = m.ins.b[test]
+    if (cc != C_LT() && cc != C_NE()) || late_base(m, from) != late_base(m, end) || (moves && cc != C_NE()) { return false }
+    let way = late_offset(m, end) - late_offset(m, from)
+    if way <= 0 || way > 1 << 40 || way % step != 0 { return false }
+    let far = if moves { step } else { step << (k >> 4) }
+    mut any = false
+    v = m.blk.first[b]
+    while v >= 0 {
+        let after = m.ins.nx[v]
+        if m.ins.op[v] == O_LOAD() && (m.ins.k[v] & 240) == (k & 240) && m.ins.a[v] == m.ins.a[s] && m.ins.b[v] == m.ins.b[s] && m.ins.ty[v] == m.ins.ty[m.ins.c[s]] {
+            let same = (m.ins.k[v] & 15) == (k & 15) || (m.ins.ty[v] == T_I32() && ((m.ins.k[v] & 15) == M_I32() || (m.ins.k[v] & 15) == M_U32()) && (k & 15) != M_I64())
+            let back = m.ins.x[s] - m.ins.x[v]
+            if same && back > 0 && back % far == 0 && back / far <= late_far_back() && way / step >= back / far {
+                known_early(o, m, v)
+                late_from_registers(m, v, s, b, door, back / far, far)
+                any = true
+            }
+        }
+        v = after
+    }
+    return any
+}
+
+fn late_from_registers(mut m: Ir, v: int, s: int, b: int, door: int, rounds: int, far: int) {
+    let moves = m.ins.b[v] < 0
+    let from = phi_on(m, if moves { m.ins.a[v] } else { m.ins.b[v] }, door)
+    mut value = m.ins.c[s]
+    mut p = 0 - 1
+    // The youngest first: it takes what is written now, the next one what the youngest held
+    for r in irange(0, rounds) {
+        let x = put_in(m, m.blk.last[door], O_LOAD(), m.ins.ty[v], if moves { from } else { m.ins.a[v] }, if moves { 0 - 1 } else { from }, m.ins.x[v] + (rounds - 1 - r) * far, m.ins.k[v])
+        p = ins_free(m, O_PHI(), m.ins.ty[v], m.pool.n, 0, 0 - 1, 0, 0)
+        ins_link_before(m, p, m.blk.first[b])
+        phi_add(m, p, door, x)
+        phi_add(m, p, b, value)
+        value = p
+    }
+    ins_remove(m, v)
+    replace_with(m, v, p)
+}
+
+// ---- a store that is done whether it is wanted or not -----------------------------------------------------------------------
+// if c { if len < cap { p[len] = x; len += 1 } else { grow … } }     the processor guesses c, and with changing data it guesses wrong
+// if len < cap { p[len] = x; len += c } else { if c { grow … } }     the place behind the end of a list is free (MF_FREE), so nothing depends on c
+//
+// b: br c, room, on     room: br len < cap, put, grow     put: phis, the store, len + 1, jmp on
+fn late_store_blocks(m: Ir, o: Opt, b: int) -> int {
+    let t = m.blk.last[b]
+    if m.ins.op[t] != O_BR() || o.g.depth.d[b] == 0 { return 0 - 1 }
+    let room = m.ins.b[t]
+    let on = m.ins.c[t]
+    if room == on || room == b || on == b || has_phis(m, room) || n_preds(o.g, room) != 1 { return 0 - 1 }
+    let w = m.blk.last[room]
+    if m.ins.op[w] != O_BR() { return 0 - 1 }
+    let put = m.ins.b[w]
+    let grow = m.ins.c[w]
+    if put == grow || put == on || grow == on || put == b || m.ins.op[m.blk.last[put]] != O_JMP() || m.ins.b[m.blk.last[put]] != on || has_phis(m, grow) { return 0 - 1 }
+    if !late_is_light(m, room, false) || !late_is_light(m, put, true) { return 0 - 1 }
+    // Behind the store the values are the old ones, those of `put`, or old + 1
+    mut p = m.blk.first[on]
+    while p >= 0 && m.ins.op[p] == O_PHI() {
+        if m.ins.ty[p] > T_I64() && phi_on(m, p, b) != late_through(m, phi_on(m, p, put), put, room) { return 0 - 1 }
+        p = m.ins.nx[p]
+    }
+    return put
+}
+
+// Few instructions that may be done in vain; store = with exactly one store into a free place
+fn late_is_light(m: Ir, b: int, store: bool) -> bool {
+    mut n = 0
+    mut stores = 0
+    mut v = m.blk.first[b]
+    while v != m.blk.last[b] {
+        let op = m.ins.op[v]
+        if op == O_STORE() {
+            if (m.ins.k[v] & MF_FREE()) == 0 { return false }
+            stores += 1
+        } else if op != O_PHI() {
+            if !removable(m, v) || op_is_call(op) || lp_effect(m, v) != 0 || un_latency(op) > 3 { return false }
+            n += 1
+        }
+        v = m.ins.nx[v]
+    }
+    return n <= 6 && stores == b2i(store)
+}
+
+// What v is in block `put` when it is entered from `room`
+fn late_through(m: Ir, v: int, put: int, room: int) -> int {
+    return if v >= 0 && m.ins.op[v] == O_PHI() && m.ins.blk[v] == put { phi_on(m, v, room) } else { v }
+}
+
+fn late_store(mut m: Ir, mut o: Opt, b: int) -> bool {
+    let put = late_store_blocks(m, o, b)
+    if put < 0 { return false }
+    let t = m.blk.last[b]
+    let c = m.ins.a[t]
+    let room = m.ins.b[t]
+    let on = m.ins.c[t]
+    let w = m.blk.last[room]
+    let grow = m.ins.c[w]
+    // What `room` computes comes in front of the jump of b
+    mut v = m.blk.first[room]
+    while v != w {
+        let after = m.ins.nx[v]
+        ins_unlink(m, v)
+        ins_link_before(m, v, t)
+        v = after
+    }
+    m.pos = m.ins.pos[t]
+    let fast = blk_new(m)
+    blk_place_after(m, fast, b)
+    m.cur = fast
+    ir_jmp(m, on)
+    let end = m.blk.last[fast]
+    // A copy of `put` for the case that there is room
+    mut copies = ints_new(16)
+    v = m.blk.first[put]
+    while v != m.blk.last[put] {
+        if m.ins.op[v] != O_PHI() {
+            let q = copy_ins(m, v)
+            ins_link_before(m, q, end)
+            for i in irange(0, n_uses(m, q)) {
+                let u = use_at(m, q, i)
+                if u >= 0 { set_use(m, q, i, late_copied(m, copies, late_through(m, u, put, room))) }
+            }
+            ints_push(copies, v)
+            ints_push(copies, q)
+        }
+        v = m.ins.nx[v]
+    }
+    mut one = 0 - 1
+    mut p = m.blk.first[on]
+    while p >= 0 && m.ins.op[p] == O_PHI() {
+        let no = phi_on(m, p, b)
+        let yes = late_copied(m, copies, late_through(m, phi_on(m, p, put), put, room))
+        mut x = no
+        if yes != no {
+            if m.ins.op[yes] == O_ADD() && m.ins.a[yes] == no && m.ins.ty[p] == T_I64() && is_constant(m, m.ins.b[yes]) && m.ins.x[m.ins.b[yes]] == 1 && m.ins.op[c] == O_ICMP() {
+                if one < 0 { one = put_in(m, end, O_ZEXT(), T_I64(), c, 0 - 1, 0, 0) }
+                x = put_in(m, end, O_ADD(), T_I64(), no, one, 0, 0)
+            } else {
+                x = ins_free(m, O_SELECT(), m.ins.ty[p], c, yes, no, 0, 0)
+                ins_link_before(m, x, end)
+            }
+        }
+        // The way from b goes through `room` now
+        phi_move(m, p, b, room)
+        phi_add(m, p, fast, x)
+        p = m.ins.nx[p]
+    }
+    p = m.blk.first[put]
+    while p >= 0 && m.ins.op[p] == O_PHI() {
+        phi_without(m, p, room)
+        p = m.ins.nx[p]
+    }
+    // b asks for room, `room` asks c
+    let full = m.ins.a[w]
+    m.ins.a[t] = full
+    m.ins.b[t] = fast
+    m.ins.c[t] = room
+    m.ins.a[w] = c
+    m.ins.b[w] = grow
+    m.ins.c[w] = on
+    m.blk.facts[room] = LF_RARE()
+    return true
+}
+fn late_copied(m: Ir, copies: Ints, v: int) -> int {
+    mut i = 0
+    while i < copies.n {
+        if copies.d[i] == v { return copies.d[i + 1] }
+        i += 2
+    }
+    return v
+}
+fn phi_move(mut m: Ir, v: int, from: int, to: int) {
+    for i in irange(0, m.ins.b[v]) { if m.pool.d[m.ins.a[v] + 2 * i] == from { m.pool.d[m.ins.a[v] + 2 * i] = to } }
+}
+fn phi_without(mut m: Ir, v: int, from: int) {
+    mut k = 0
+    let at = m.ins.a[v]
+    for i in irange(0, m.ins.b[v]) {
+        if m.pool.d[at + 2 * i] != from {
+            m.pool.d[at + 2 * k] = m.pool.d[at + 2 * i]
+            m.pool.d[at + 2 * k + 1] = m.pool.d[at + 2 * i + 1]
+            k += 1
+        }
+    }
+    m.ins.b[v] = k
+}
+
+// Is there a store into a free place inside of a loop?
+fn has_free(m: Ir, o: Opt) -> bool {
+    if m.bad != 0 { return false }
+    for i in irange(0, o.g.order.n) {
+        let b = o.g.order.d[i]
+        mut v = if o.g.depth.d[b] > 0 { m.blk.first[b] } else { 0 - 1 }
+        while v >= 0 {
+            if m.ins.op[v] == O_STORE() && (m.ins.k[v] & MF_FREE()) != 0 { return true }
+            v = m.ins.nx[v]
+        }
+    }
+    return false
+}
+
+// Before everything else in the last look, because it makes blocks; the graph is built anew behind it
+fn late_stores(mut m: Ir, mut o: Opt) -> bool {
+    for i in irange(0, o.g.order.n) { if late_store(m, o, o.g.order.d[i]) { return true } }
+    return false
+}
+
+fn late(mut m: Ir, mut o: Opt) -> bool {
+    mut any = false
+    mut at = ints_new(8)
+    gv_open_slots(m, o)
+    for i in irange(0, o.g.order.n) {
+        let b = o.g.order.d[i]
+        if o.g.depth.d[b] > 0 { if late_words(m, o, b, at) { any = true } }
+    }
+    for i in irange(0, o.g.order.n) { if late_memory(m, o, o.g.order.d[i]) { any = true } }
+    if any {
+        for i in irange(0, o.g.order.n) {
+            mut v = m.blk.first[o.g.order.d[i]]
+            while v >= 0 {
+                resolve_uses(m, v)
+                v = m.ins.nx[v]
+            }
+        }
+    }
+    count_uses(m, o)
+    for i in irange(0, o.g.order.n) { if late_sums(m, o, o.g.order.d[i]) { any = true } }
+    count_uses(m, o)
+    for i in irange(0, o.g.order.n) { if late_split(m, o, o.g.order.d[i]) { any = true } }
+    return any
+}

@@ -1,0 +1,11 @@
+//! spec: 4.3, 2.3 unwrap of None ends the task (kind 15)
+//! expect:
+//! | 2
+//! trap: missing at 10
+fn find(xs: [int], k: int) -> int? { xs.find(|x| x == k) }
+fn main() {
+    let xs = [1, 2, 3]
+    print(find(xs, 2).unwrap())
+    let k = int.parse("5") ?? 0
+    print(find(xs, k).unwrap())
+}

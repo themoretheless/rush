@@ -1,0 +1,50 @@
+// The algorithm of v1/base64.r line by line: the buffer has its full length before, symbols come from a table.
+// args: seed n reps
+fn encode(src: [u8], n: int, table: [u8], mut out: [u8]) -> int {
+    let groups = n / 3
+    for g in 0..groups {
+        let i = g *% 3
+        let w = g *% 4
+        let v = (int(src[i]) << 16) +% (int(src[i +% 1]) << 8) +% int(src[i +% 2])
+        out[w] = table[v >> 18]
+        out[w +% 1] = table[v >> 12 & 63]
+        out[w +% 2] = table[v >> 6 & 63]
+        out[w +% 3] = table[v & 63]
+    }
+    let i = groups * 3
+    mut w = groups * 4
+    let rem = n - i
+    if rem > 0 {
+        mut v = int(src[i]) << 16
+        if rem == 2 { v += int(src[i + 1]) << 8 }
+        out[w] = table[v >> 18]
+        out[w + 1] = table[v >> 12 & 63]
+        out[w + 2] = if rem == 2 { table[v >> 6 & 63] } else { 61 }
+        out[w + 3] = 61
+        w += 4
+    }
+    w
+}
+fn sample(out: [u8], end: int, h0: int) -> int {
+    mut h = h0
+    mut i = 0
+    while i < end { h = h *% 31 +% int(out[i]); i += 61 }
+    h
+}
+fn main() ! Error {
+    let args = env.args()
+    mut x = int.parse(args[0])?
+    let n = int.parse(args[1])?
+    let reps = int.parse(args[2])?
+    let table = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/"
+    mut data: List<u8> = [0; n]
+    mut out: List<u8> = [0; (n + 2) / 3 * 4]
+    for i in 0..n { x = x *% 6364136223846793005 +% 1442695040888963407; data[i] = u8.wrapping(x >> 33) }
+    mut h = 0
+    for r in 0..reps {
+        let end = encode(data, n, table, mut out)
+        h = sample(out, end, h) *% 31 +% (int(out[end - 1]) * 7 + int(out[end - 2]))
+        data[r % n] = u8.wrapping(h)
+    }
+    print(h)
+}

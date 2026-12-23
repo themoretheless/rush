@@ -1,0 +1,46 @@
+; numbers of 128 and 256 bits: carries through unsigned comparisons, products from mul and umulh
+; out: 5114256831164288585
+; out: 2467015385647376963
+; out: -5114256831164288585
+; expect: -2467015385647376964
+func @mul128(i64, i64, i64, i64) -> (i64, i64) noinline {
+b0:
+  %0 = param.i64 0
+  %1 = param.i64 1
+  %2 = param.i64 2
+  %3 = param.i64 3
+  %4 = mul.i64 %0, %2
+  %5 = umulh.i64 %0, %2
+  %6 = mul.i64 %1, %2
+  %7 = mul.i64 %0, %3
+  %8 = add.i64 %5, %6
+  %9 = add.i64 %8, %7
+  ret %4, %9
+}
+func @main() -> (i64) {
+b0:
+  jmp b1
+b1:
+  %1 = phi.i64 [b0 1] [b1 %5]
+  %2 = phi.i64 [b0 0] [b1 %6]
+  %3 = phi.i64 [b0 0] [b1 %7]
+  %4 = call.i64 @mul128(%1, %2, 1000003, 0)
+  %8 = proj.i64 %4, 1
+  %5 = add.i64 %4, 9223372036854775807
+  %9 = icmp.ult.i64 %5, %4
+  %10 = zext.i64 %9
+  %6 = add.i64 %8, %10
+  %7 = add.i64 %3, 1
+  %11 = icmp.lt.i64 %7, 20
+  br %11, b1, b2
+b2:
+  callx @rt_test_print(%5)
+  callx @rt_test_print(%6)
+  %12 = sub.i64 0, %5
+  %13 = icmp.ne.i64 %5, 0
+  %14 = zext.i64 %13
+  %15 = sub.i64 0, %6
+  %16 = sub.i64 %15, %14
+  callx @rt_test_print(%12)
+  ret %16
+}

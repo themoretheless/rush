@@ -1,0 +1,782 @@
+; bits that never reach anybody (tests/opt/bits.py)
+; out: 29189
+; out: 23194766153
+; out: 0
+; out: 0
+; out: 0
+; out: 0
+; out: 1778423906
+; out: 97517529725715
+; out: 0
+; out: 21406
+; out: 32774
+; out: 34
+; out: 0
+; out: 0
+; out: 0
+; out: 0
+; out: 0
+; out: 0
+; out: 0
+; out: 0
+; out: 0
+; out: 254
+; out: 21702735
+; out: 253215
+; out: 0
+; out: 1988
+; out: 2
+; out: -3070
+; out: -13332872677
+; out: 0
+; out: 54
+; out: 132064496
+; out: 993
+; out: 0
+; out: 0
+; out: 0
+; out: 0
+; out: 0
+; out: 0
+; out: 15
+; out: 14314575
+; out: 14895
+; out: 0
+; out: 31810
+; out: 33
+; out: 52386
+; out: 44417889768
+; out: 0
+; out: 0
+; out: 0
+; out: 0
+; out: 65520
+; out: 62526063600
+; out: 65061360
+; out: 0
+; out: 0
+; out: 0
+; out: 0
+; out: 0
+; out: 0
+; expect: 0
+func @f0(i64, i64) -> (i64) noinline {
+b0:
+  %3 = param.i64 0
+  %4 = param.i64 1
+  jmp b1
+b1:
+  %1 = phi.i64 [b0 %3] [b1 %12]
+  %2 = phi.i64 [b0 0] [b1 %6]
+  %5 = phi.i64 [b0 0] [b1 %8]
+  %10 = mul.i64 %1, %1
+  %11 = and.i64 %2, 280375465082880
+  %12 = shr.i64 %1, 20
+  %13 = or.i64 %11, 4278190080
+  %14 = xor.i64 %10, %12
+  %15 = trunc.i32 %12
+  %16 = shr.i32 %15, 6
+  %7 = and.i64 %12, 65535
+  %9 = mul.i64 %5, 31
+  %8 = add.i64 %9, %7
+  %6 = add.i64 %2, 1
+  %90 = icmp.lt.i64 %6, %4
+  br %90, b1, b2
+b2:
+  ret %8
+}
+func @f1(i64, i64) -> (i64) noinline {
+b0:
+  %3 = param.i64 0
+  %4 = param.i64 1
+  jmp b1
+b1:
+  %1 = phi.i64 [b0 %3] [b1 %22]
+  %2 = phi.i64 [b0 0] [b1 %6]
+  %5 = phi.i64 [b0 0] [b1 %8]
+  %11 = mul.i64 %2, %2
+  %12 = zext16.i64 %2
+  %13 = add.i64 %11, -71776119061217281
+  %14 = bswap.i64 %13
+  %15 = zext16.i64 %14
+  %16 = sar.i64 %12, 23
+  %17 = and.i64 %16, %14
+  %18 = shr.i64 %17, 9
+  %200 = and.i64 %17, 1
+  %201 = icmp.ne.i64 %200, 0
+  %20 = select.i64 %201, %14, %1
+  %21 = sar.i64 %17, 51
+  %22 = bswap.i64 %17
+  %23 = shl.i64 %22, 29
+  %24 = bswap.i64 %23
+  %7 = and.i64 %22, -1
+  %9 = mul.i64 %5, 31
+  %8 = add.i64 %9, %7
+  %6 = add.i64 %2, 1
+  %90 = icmp.lt.i64 %6, %4
+  br %90, b1, b2
+b2:
+  ret %8
+}
+func @f2(i64, i64) -> (i64) noinline {
+b0:
+  %3 = param.i64 0
+  %4 = param.i64 1
+  jmp b1
+b1:
+  %1 = phi.i64 [b0 %3] [b1 %14]
+  %2 = phi.i64 [b0 0] [b1 %6]
+  %5 = phi.i64 [b0 0] [b1 %8]
+  %10 = and.i64 %1, 255
+  %11 = mul.i64 %2, %10
+  %13 = or.i64 %1, 65280
+  %14 = and.i64 %13, %1
+  %15 = bswap.i64 %14
+  %16 = and.i64 %14, 72057594037927935
+  %7 = and.i64 %16, 4294967295
+  %9 = mul.i64 %5, 31
+  %8 = add.i64 %9, %7
+  %6 = add.i64 %2, 1
+  %90 = icmp.lt.i64 %6, %4
+  br %90, b1, b2
+b2:
+  ret %8
+}
+func @f3(i64, i64) -> (i64) noinline {
+b0:
+  %3 = param.i64 0
+  %4 = param.i64 1
+  jmp b1
+b1:
+  %1 = phi.i64 [b0 %3] [b1 %20]
+  %2 = phi.i64 [b0 0] [b1 %6]
+  %5 = phi.i64 [b0 0] [b1 %8]
+  %11 = or.i64 %2, %1
+  %12 = zext16.i64 %2
+  %13 = bswap.i64 %11
+  %14 = or.i64 %12, %11
+  %15 = or.i64 %13, 16711680
+  %160 = and.i64 %15, 1
+  %161 = icmp.ne.i64 %160, 0
+  %16 = select.i64 %161, %12, %14
+  %17 = and.i64 %15, -72057594037927936
+  %18 = shl.i64 %17, 3
+  %19 = xor.i64 %17, %14
+  %20 = zext16.i64 %16
+  %7 = and.i64 %20, 4294967295
+  %9 = mul.i64 %5, 31
+  %8 = add.i64 %9, %7
+  %6 = add.i64 %2, 1
+  %90 = icmp.lt.i64 %6, %4
+  br %90, b1, b2
+b2:
+  ret %8
+}
+func @f4(i64, i64) -> (i64) noinline {
+b0:
+  %3 = param.i64 0
+  %4 = param.i64 1
+  jmp b1
+b1:
+  %1 = phi.i64 [b0 %3] [b1 %16]
+  %2 = phi.i64 [b0 0] [b1 %6]
+  %5 = phi.i64 [b0 0] [b1 %8]
+  %10 = mul.i64 %1, -280375465082881
+  %11 = mul.i64 %2, -65281
+  %12 = add.i64 %2, %2
+  %13 = mul.i64 %10, -280375465082881
+  %14 = and.i64 %12, 16711680
+  %15 = bswap.i64 %12
+  %16 = zext8.i64 %15
+  %17 = trunc.i32 %15
+  %7 = and.i64 %16, 16711935
+  %9 = mul.i64 %5, 31
+  %8 = add.i64 %9, %7
+  %6 = add.i64 %2, 1
+  %90 = icmp.lt.i64 %6, %4
+  br %90, b1, b2
+b2:
+  ret %8
+}
+func @f5(i64, i64) -> (i64) noinline {
+b0:
+  %3 = param.i64 0
+  %4 = param.i64 1
+  jmp b1
+b1:
+  %1 = phi.i64 [b0 %3] [b1 %13]
+  %2 = phi.i64 [b0 0] [b1 %6]
+  %5 = phi.i64 [b0 0] [b1 %8]
+  %10 = and.i64 %2, -65281
+  %11 = and.i64 %2, %10
+  %13 = sar.i64 %2, 57
+  %14 = shr.i64 %10, 23
+  %15 = trunc.i32 %13
+  %16 = trunc.i32 %11
+  %17 = bswap.i32 %16
+  %18 = sar.i64 %14, 37
+  %19 = or.i32 %17, 16711680
+  %7 = and.i64 %14, 255
+  %9 = mul.i64 %5, 31
+  %8 = add.i64 %9, %7
+  %6 = add.i64 %2, 1
+  %90 = icmp.lt.i64 %6, %4
+  br %90, b1, b2
+b2:
+  ret %8
+}
+func @f6(i64, i64) -> (i64) noinline {
+b0:
+  %3 = param.i64 0
+  %4 = param.i64 1
+  jmp b1
+b1:
+  %1 = phi.i64 [b0 %3] [b1 %26]
+  %2 = phi.i64 [b0 0] [b1 %6]
+  %5 = phi.i64 [b0 0] [b1 %8]
+  %100 = and.i64 %2, 1
+  %101 = icmp.ne.i64 %100, 0
+  %10 = select.i64 %101, %2, %2
+  %110 = and.i64 %10, 1
+  %111 = icmp.ne.i64 %110, 0
+  %11 = select.i64 %111, %10, %10
+  %12 = mul.i64 %10, %1
+  %13 = and.i64 %12, %11
+  %14 = bswap.i64 %10
+  %15 = zext8.i64 %12
+  %16 = shr.i64 %14, 28
+  %17 = and.i64 %16, 1095216660480
+  %180 = and.i64 %14, 1
+  %181 = icmp.ne.i64 %180, 0
+  %18 = select.i64 %181, %11, %2
+  %19 = mul.i64 %17, -71776119061217281
+  %20 = sar.i64 %19, 5
+  %21 = and.i64 %20, %1
+  %22 = mul.i64 %19, %12
+  %23 = zext8.i64 %22
+  %24 = sub.i64 %22, 65280
+  %26 = add.i64 %21, %21
+  %28 = and.i64 %26, %24
+  %29 = sar.i64 %24, 63
+  %7 = and.i64 %26, 65535
+  %9 = mul.i64 %5, 31
+  %8 = add.i64 %9, %7
+  %6 = add.i64 %2, 1
+  %90 = icmp.lt.i64 %6, %4
+  br %90, b1, b2
+b2:
+  ret %8
+}
+func @f7(i64, i64) -> (i64) noinline {
+b0:
+  %3 = param.i64 0
+  %4 = param.i64 1
+  jmp b1
+b1:
+  %1 = phi.i64 [b0 %3] [b1 %20]
+  %2 = phi.i64 [b0 0] [b1 %6]
+  %5 = phi.i64 [b0 0] [b1 %8]
+  %10 = add.i64 %1, 255
+  %11 = and.i64 %2, %1
+  %12 = sub.i64 %11, %10
+  %13 = or.i64 %11, %2
+  %14 = zext16.i64 %10
+  %15 = sar.i64 %12, 59
+  %16 = sub.i64 %15, -71776119061217281
+  %17 = trunc.i32 %15
+  %18 = and.i32 %17, %17
+  %19 = zext8.i64 %15
+  %20 = or.i64 %16, 280375465082880
+  %21 = bswap.i32 %17
+  %22 = zext.i64 %18
+  %7 = and.i64 %19, 16711935
+  %9 = mul.i64 %5, 31
+  %8 = add.i64 %9, %7
+  %6 = add.i64 %2, 1
+  %90 = icmp.lt.i64 %6, %4
+  br %90, b1, b2
+b2:
+  ret %8
+}
+func @f8(i64, i64) -> (i64) noinline {
+b0:
+  %3 = param.i64 0
+  %4 = param.i64 1
+  jmp b1
+b1:
+  %1 = phi.i64 [b0 %3] [b1 %15]
+  %2 = phi.i64 [b0 0] [b1 %6]
+  %5 = phi.i64 [b0 0] [b1 %8]
+  %100 = and.i64 %2, 1
+  %101 = icmp.ne.i64 %100, 0
+  %10 = select.i64 %101, %1, %2
+  %11 = or.i64 %2, -256
+  %12 = xor.i64 %1, -65281
+  %13 = or.i64 %10, 4278190080
+  %14 = trunc.i32 %11
+  %15 = or.i64 %11, 65280
+  %16 = or.i64 %12, 4278190080
+  %17 = sub.i32 %14, %14
+  %18 = and.i32 %14, 16777215
+  %7 = and.i64 %13, 255
+  %9 = mul.i64 %5, 31
+  %8 = add.i64 %9, %7
+  %6 = add.i64 %2, 1
+  %90 = icmp.lt.i64 %6, %4
+  br %90, b1, b2
+b2:
+  ret %8
+}
+func @f9(i64, i64) -> (i64) noinline {
+b0:
+  %3 = param.i64 0
+  %4 = param.i64 1
+  jmp b1
+b1:
+  %1 = phi.i64 [b0 %3] [b1 %20]
+  %2 = phi.i64 [b0 0] [b1 %6]
+  %5 = phi.i64 [b0 0] [b1 %8]
+  %10 = shl.i64 %1, 16
+  %11 = bswap.i64 %1
+  %12 = bswap.i64 %10
+  %14 = sar.i64 %10, 53
+  %15 = and.i64 %12, -256
+  %16 = sar.i64 %11, 37
+  %17 = and.i64 %16, %16
+  %18 = or.i64 %15, 65280
+  %19 = add.i64 %16, %16
+  %20 = shl.i64 %17, 49
+  %21 = and.i64 %19, %11
+  %22 = sar.i64 %19, 12
+  %7 = and.i64 %22, -1
+  %9 = mul.i64 %5, 31
+  %8 = add.i64 %9, %7
+  %6 = add.i64 %2, 1
+  %90 = icmp.lt.i64 %6, %4
+  br %90, b1, b2
+b2:
+  ret %8
+}
+func @f10(i64, i64) -> (i64) noinline {
+b0:
+  %3 = param.i64 0
+  %4 = param.i64 1
+  jmp b1
+b1:
+  %1 = phi.i64 [b0 %3] [b1 %15]
+  %2 = phi.i64 [b0 0] [b1 %6]
+  %5 = phi.i64 [b0 0] [b1 %8]
+  %10 = sar.i64 %1, 32
+  %11 = sar.i64 %1, 32
+  %13 = mul.i64 %1, %10
+  %14 = shl.i64 %11, 56
+  %15 = sub.i64 %10, -65281
+  %16 = or.i64 %15, %14
+  %17 = xor.i64 %14, 71776119061217280
+  %7 = and.i64 %15, 255
+  %9 = mul.i64 %5, 31
+  %8 = add.i64 %9, %7
+  %6 = add.i64 %2, 1
+  %90 = icmp.lt.i64 %6, %4
+  br %90, b1, b2
+b2:
+  ret %8
+}
+func @f11(i64, i64) -> (i64) noinline {
+b0:
+  %3 = param.i64 0
+  %4 = param.i64 1
+  jmp b1
+b1:
+  %1 = phi.i64 [b0 %3] [b1 %15]
+  %2 = phi.i64 [b0 0] [b1 %6]
+  %5 = phi.i64 [b0 0] [b1 %8]
+  %10 = xor.i64 %2, 71776119061217280
+  %11 = shl.i64 %1, 3
+  %12 = or.i64 %11, -256
+  %13 = bswap.i64 %10
+  %14 = shl.i64 %12, 43
+  %15 = and.i64 %12, -4278190081
+  %17 = zext8.i64 %12
+  %7 = and.i64 %14, 65535
+  %9 = mul.i64 %5, 31
+  %8 = add.i64 %9, %7
+  %6 = add.i64 %2, 1
+  %90 = icmp.lt.i64 %6, %4
+  br %90, b1, b2
+b2:
+  ret %8
+}
+func @f12(i64, i64) -> (i64) noinline {
+b0:
+  %3 = param.i64 0
+  %4 = param.i64 1
+  jmp b1
+b1:
+  %1 = phi.i64 [b0 %3] [b1 %21]
+  %2 = phi.i64 [b0 0] [b1 %6]
+  %5 = phi.i64 [b0 0] [b1 %8]
+  %10 = and.i64 %2, 4278190080
+  %11 = trunc.i32 %10
+  %12 = sext.i64 %11
+  %13 = add.i64 %2, 1095216660480
+  %14 = and.i32 %11, %11
+  %15 = and.i32 %14, %14
+  %16 = shr.i64 %13, 51
+  %17 = sext.i64 %11
+  %18 = and.i32 %15, -65281
+  %190 = and.i64 %17, 1
+  %191 = icmp.ne.i64 %190, 0
+  %19 = select.i64 %191, %16, %10
+  %20 = shl.i64 %19, 23
+  %21 = bswap.i64 %17
+  %22 = and.i64 %19, 65280
+  %7 = and.i64 %22, 65535
+  %9 = mul.i64 %5, 31
+  %8 = add.i64 %9, %7
+  %6 = add.i64 %2, 1
+  %90 = icmp.lt.i64 %6, %4
+  br %90, b1, b2
+b2:
+  ret %8
+}
+func @f13(i64, i64) -> (i64) noinline {
+b0:
+  %3 = param.i64 0
+  %4 = param.i64 1
+  jmp b1
+b1:
+  %1 = phi.i64 [b0 %3] [b1 %30]
+  %2 = phi.i64 [b0 0] [b1 %6]
+  %5 = phi.i64 [b0 0] [b1 %8]
+  %10 = and.i64 %2, 72057594037927935
+  %11 = sar.i64 %10, 36
+  %12 = bswap.i64 %10
+  %13 = add.i64 %10, -256
+  %140 = and.i64 %10, 1
+  %141 = icmp.ne.i64 %140, 0
+  %14 = select.i64 %141, %11, %13
+  %15 = xor.i64 %11, %2
+  %160 = and.i64 %15, 1
+  %161 = icmp.ne.i64 %160, 0
+  %16 = select.i64 %161, %11, %15
+  %17 = shr.i64 %15, 53
+  %18 = mul.i64 %16, %11
+  %19 = or.i64 %15, %13
+  %20 = and.i64 %17, -16711681
+  %21 = trunc.i32 %20
+  %22 = sub.i64 %19, %16
+  %23 = and.i64 %22, -280375465082881
+  %24 = zext16.i64 %23
+  %25 = sub.i32 %21, -16777216
+  %26 = trunc.i32 %22
+  %27 = sext.i64 %26
+  %28 = and.i32 %26, 255
+  %29 = or.i32 %25, %26
+  %30 = shr.i64 %27, 60
+  %7 = and.i64 %30, 4294967295
+  %9 = mul.i64 %5, 31
+  %8 = add.i64 %9, %7
+  %6 = add.i64 %2, 1
+  %90 = icmp.lt.i64 %6, %4
+  br %90, b1, b2
+b2:
+  ret %8
+}
+func @f14(i64, i64) -> (i64) noinline {
+b0:
+  %3 = param.i64 0
+  %4 = param.i64 1
+  jmp b1
+b1:
+  %1 = phi.i64 [b0 %3] [b1 %18]
+  %2 = phi.i64 [b0 0] [b1 %6]
+  %5 = phi.i64 [b0 0] [b1 %8]
+  %11 = zext8.i64 %2
+  %12 = and.i64 %2, %2
+  %13 = sar.i64 %11, 9
+  %14 = sar.i64 %11, 6
+  %15 = or.i64 %12, %13
+  %16 = zext8.i64 %15
+  %17 = trunc.i32 %14
+  %18 = add.i64 %15, -280375465082881
+  %19 = sext.i64 %17
+  %7 = and.i64 %16, 4294967295
+  %9 = mul.i64 %5, 31
+  %8 = add.i64 %9, %7
+  %6 = add.i64 %2, 1
+  %90 = icmp.lt.i64 %6, %4
+  br %90, b1, b2
+b2:
+  ret %8
+}
+func @f15(i64, i64) -> (i64) noinline {
+b0:
+  %3 = param.i64 0
+  %4 = param.i64 1
+  jmp b1
+b1:
+  %1 = phi.i64 [b0 %3] [b1 %21]
+  %2 = phi.i64 [b0 0] [b1 %6]
+  %5 = phi.i64 [b0 0] [b1 %8]
+  %10 = mul.i64 %1, %1
+  %11 = add.i64 %1, %10
+  %15 = or.i64 %10, %11
+  %16 = shr.i64 %11, 44
+  %17 = and.i64 %15, %1
+  %19 = zext16.i64 %16
+  %20 = and.i64 %16, %15
+  %21 = or.i64 %19, %11
+  %7 = and.i64 %19, -1
+  %9 = mul.i64 %5, 31
+  %8 = add.i64 %9, %7
+  %6 = add.i64 %2, 1
+  %90 = icmp.lt.i64 %6, %4
+  br %90, b1, b2
+b2:
+  ret %8
+}
+func @f16(i64, i64) -> (i64) noinline {
+b0:
+  %3 = param.i64 0
+  %4 = param.i64 1
+  jmp b1
+b1:
+  %1 = phi.i64 [b0 %3] [b1 %25]
+  %2 = phi.i64 [b0 0] [b1 %6]
+  %5 = phi.i64 [b0 0] [b1 %8]
+  %10 = sub.i64 %2, 1095216660480
+  %11 = xor.i64 %1, 280375465082880
+  %12 = zext8.i64 %11
+  %15 = and.i64 %12, %12
+  %16 = shr.i64 %15, 16
+  %17 = sub.i64 %11, -71776119061217281
+  %18 = zext16.i64 %17
+  %19 = mul.i64 %16, %18
+  %20 = sub.i64 %19, %19
+  %21 = trunc.i32 %19
+  %22 = zext.i64 %21
+  %23 = sar.i64 %20, 17
+  %24 = shl.i64 %23, 19
+  %25 = xor.i64 %24, -4278190081
+  %7 = and.i64 %23, 4294967295
+  %9 = mul.i64 %5, 31
+  %8 = add.i64 %9, %7
+  %6 = add.i64 %2, 1
+  %90 = icmp.lt.i64 %6, %4
+  br %90, b1, b2
+b2:
+  ret %8
+}
+func @f17(i64, i64) -> (i64) noinline {
+b0:
+  %3 = param.i64 0
+  %4 = param.i64 1
+  jmp b1
+b1:
+  %1 = phi.i64 [b0 %3] [b1 %24]
+  %2 = phi.i64 [b0 0] [b1 %6]
+  %5 = phi.i64 [b0 0] [b1 %8]
+  %10 = add.i64 %2, -16711681
+  %11 = shr.i64 %10, 20
+  %12 = shr.i64 %1, 12
+  %13 = sub.i64 %2, -65281
+  %14 = xor.i64 %13, 65280
+  %15 = bswap.i64 %11
+  %16 = sub.i64 %12, 16711680
+  %17 = sub.i64 %15, -16711681
+  %180 = and.i64 %16, 1
+  %181 = icmp.ne.i64 %180, 0
+  %18 = select.i64 %181, %15, %12
+  %20 = xor.i64 %16, -1095216660481
+  %220 = and.i64 %17, 1
+  %221 = icmp.ne.i64 %220, 0
+  %22 = select.i64 %221, %11, %15
+  %23 = or.i64 %17, -16711681
+  %24 = and.i64 %23, %11
+  %7 = and.i64 %24, 65535
+  %9 = mul.i64 %5, 31
+  %8 = add.i64 %9, %7
+  %6 = add.i64 %2, 1
+  %90 = icmp.lt.i64 %6, %4
+  br %90, b1, b2
+b2:
+  ret %8
+}
+func @f18(i64, i64) -> (i64) noinline {
+b0:
+  %3 = param.i64 0
+  %4 = param.i64 1
+  jmp b1
+b1:
+  %1 = phi.i64 [b0 %3] [b1 %13]
+  %2 = phi.i64 [b0 0] [b1 %6]
+  %5 = phi.i64 [b0 0] [b1 %8]
+  %10 = mul.i64 %2, 1095216660480
+  %11 = sub.i64 %1, %1
+  %12 = and.i64 %11, -72057594037927936
+  %13 = and.i64 %10, 65280
+  %15 = or.i64 %13, %10
+  %16 = shr.i64 %12, 56
+  %7 = and.i64 %16, 16711935
+  %9 = mul.i64 %5, 31
+  %8 = add.i64 %9, %7
+  %6 = add.i64 %2, 1
+  %90 = icmp.lt.i64 %6, %4
+  br %90, b1, b2
+b2:
+  ret %8
+}
+func @f19(i64, i64) -> (i64) noinline {
+b0:
+  %3 = param.i64 0
+  %4 = param.i64 1
+  jmp b1
+b1:
+  %1 = phi.i64 [b0 %3] [b1 %18]
+  %2 = phi.i64 [b0 0] [b1 %6]
+  %5 = phi.i64 [b0 0] [b1 %8]
+  %10 = sub.i64 %2, %2
+  %110 = and.i64 %10, 1
+  %111 = icmp.ne.i64 %110, 0
+  %11 = select.i64 %111, %10, %10
+  %12 = sar.i64 %10, 57
+  %14 = or.i64 %10, -280375465082881
+  %15 = add.i64 %14, %14
+  %17 = trunc.i32 %14
+  %180 = and.i64 %15, 1
+  %181 = icmp.ne.i64 %180, 0
+  %18 = select.i64 %181, %14, %11
+  %7 = and.i64 %18, 255
+  %9 = mul.i64 %5, 31
+  %8 = add.i64 %9, %7
+  %6 = add.i64 %2, 1
+  %90 = icmp.lt.i64 %6, %4
+  br %90, b1, b2
+b2:
+  ret %8
+}
+func @main() -> (i64) {
+b0:
+  %1 = call.i64 @f0(-3872490986255817103, 1)
+  callx @rt_test_print(%1)
+  %2 = call.i64 @f0(391734577868535283, 5)
+  callx @rt_test_print(%2)
+  %3 = call.i64 @f0(0, 3)
+  callx @rt_test_print(%3)
+  %4 = call.i64 @f1(6983755874771320625, 1)
+  callx @rt_test_print(%4)
+  %5 = call.i64 @f1(8509410383699387662, 5)
+  callx @rt_test_print(%5)
+  %6 = call.i64 @f1(0, 3)
+  callx @rt_test_print(%6)
+  %7 = call.i64 @f2(6426237293912168546, 1)
+  callx @rt_test_print(%7)
+  %8 = call.i64 @f2(-6656914548071120941, 5)
+  callx @rt_test_print(%8)
+  %9 = call.i64 @f2(0, 3)
+  callx @rt_test_print(%9)
+  %10 = call.i64 @f3(-1965803785929141346, 1)
+  callx @rt_test_print(%10)
+  %11 = call.i64 @f3(6273384442219702889, 5)
+  callx @rt_test_print(%11)
+  %12 = call.i64 @f3(0, 3)
+  callx @rt_test_print(%12)
+  %13 = call.i64 @f4(7301466905996193498, 1)
+  callx @rt_test_print(%13)
+  %14 = call.i64 @f4(4134834147285569305, 5)
+  callx @rt_test_print(%14)
+  %15 = call.i64 @f4(0, 3)
+  callx @rt_test_print(%15)
+  %16 = call.i64 @f5(7165050306118684567, 1)
+  callx @rt_test_print(%16)
+  %17 = call.i64 @f5(1982396080065309646, 5)
+  callx @rt_test_print(%17)
+  %18 = call.i64 @f5(0, 3)
+  callx @rt_test_print(%18)
+  %19 = call.i64 @f6(4451411909154505021, 1)
+  callx @rt_test_print(%19)
+  %20 = call.i64 @f6(692798131899665473, 5)
+  callx @rt_test_print(%20)
+  %21 = call.i64 @f6(0, 3)
+  callx @rt_test_print(%21)
+  %22 = call.i64 @f7(871340545010969840, 1)
+  callx @rt_test_print(%22)
+  %23 = call.i64 @f7(-9066204717590189104, 5)
+  callx @rt_test_print(%23)
+  %24 = call.i64 @f7(0, 3)
+  callx @rt_test_print(%24)
+  %25 = call.i64 @f8(-8297963608322202154, 1)
+  callx @rt_test_print(%25)
+  %26 = call.i64 @f8(2035196027585810873, 5)
+  callx @rt_test_print(%26)
+  %27 = call.i64 @f8(0, 3)
+  callx @rt_test_print(%27)
+  %28 = call.i64 @f9(4988928200654783220, 1)
+  callx @rt_test_print(%28)
+  %29 = call.i64 @f9(-1978171879142548537, 5)
+  callx @rt_test_print(%29)
+  %30 = call.i64 @f9(0, 3)
+  callx @rt_test_print(%30)
+  %31 = call.i64 @f10(7696129726255177932, 1)
+  callx @rt_test_print(%31)
+  %32 = call.i64 @f10(-3635082687520162420, 5)
+  callx @rt_test_print(%32)
+  %33 = call.i64 @f10(0, 3)
+  callx @rt_test_print(%33)
+  %34 = call.i64 @f11(-6159862285833652355, 1)
+  callx @rt_test_print(%34)
+  %35 = call.i64 @f11(-8303254436845802298, 5)
+  callx @rt_test_print(%35)
+  %36 = call.i64 @f11(0, 3)
+  callx @rt_test_print(%36)
+  %37 = call.i64 @f12(-3716161918357084837, 1)
+  callx @rt_test_print(%37)
+  %38 = call.i64 @f12(-8278392675998977910, 5)
+  callx @rt_test_print(%38)
+  %39 = call.i64 @f12(0, 3)
+  callx @rt_test_print(%39)
+  %40 = call.i64 @f13(4308464602953483518, 1)
+  callx @rt_test_print(%40)
+  %41 = call.i64 @f13(3406269306250231074, 5)
+  callx @rt_test_print(%41)
+  %42 = call.i64 @f13(0, 3)
+  callx @rt_test_print(%42)
+  %43 = call.i64 @f14(-1139434931446244297, 1)
+  callx @rt_test_print(%43)
+  %44 = call.i64 @f14(1891018800042939631, 5)
+  callx @rt_test_print(%44)
+  %45 = call.i64 @f14(0, 3)
+  callx @rt_test_print(%45)
+  %46 = call.i64 @f15(-2981440164556083100, 1)
+  callx @rt_test_print(%46)
+  %47 = call.i64 @f15(3836734143482109491, 5)
+  callx @rt_test_print(%47)
+  %48 = call.i64 @f15(0, 3)
+  callx @rt_test_print(%48)
+  %49 = call.i64 @f16(-7598558613439313358, 1)
+  callx @rt_test_print(%49)
+  %50 = call.i64 @f16(907319622017345582, 5)
+  callx @rt_test_print(%50)
+  %51 = call.i64 @f16(0, 3)
+  callx @rt_test_print(%51)
+  %52 = call.i64 @f17(-7002192321517431941, 1)
+  callx @rt_test_print(%52)
+  %53 = call.i64 @f17(-1483067413933419574, 5)
+  callx @rt_test_print(%53)
+  %54 = call.i64 @f17(0, 3)
+  callx @rt_test_print(%54)
+  %55 = call.i64 @f18(-168175652936735562, 1)
+  callx @rt_test_print(%55)
+  %56 = call.i64 @f18(6875964504615490060, 5)
+  callx @rt_test_print(%56)
+  %57 = call.i64 @f18(0, 3)
+  callx @rt_test_print(%57)
+  %58 = call.i64 @f19(-1455674944561879162, 1)
+  callx @rt_test_print(%58)
+  %59 = call.i64 @f19(-299633457496059058, 5)
+  callx @rt_test_print(%59)
+  %60 = call.i64 @f19(0, 3)
+  callx @rt_test_print(%60)
+  ret 0
+}

@@ -1,0 +1,112 @@
+//! Pool: values with a name that stays, for graphs and everything that refers to itself
+
+/// The name of a value in a Pool. When the value is gone the name stays free for ever, although its place is used again
+pub struct Handle<T> { place: u32, turn: u32 }
+impl<T> Handle<T> {
+    /// The number of its place, for lists beside the pool. A place is used again when its value is gone: ```mut p = Pool<int>(); p.insert(7); p.insert(8).index() == 1```
+    @inline pub fn index(self) -> int { int(self.place) }
+}
+/// Turn is odd while the place holds a value; next is the free place behind this one
+struct Slot { turn: u32 = 0, next: u32 = NOWHERE }
+const NOWHERE: u32 = 0xffff_ffff
+
+/// Owns values and gives each a Handle: ```mut p = Pool<int>(); let h = p.insert(7); p[h] += 1; p[h] == 8 && p.remove(h) == Some(8) && p.get(h) == None```
+pub struct Pool<T> {
+    ptr: Ptr<T> = Ptr.empty()
+    slots: List<Slot> = List()
+    cap: int = 0
+    free: u32 = NOWHERE              // the place given back last
+    len: int = 0
+}
+impl<T> Pool<T> {
+    /// ```Pool<int>.new().is_empty()```
+    pub fn new() -> Pool<T> { Pool() }
+    /// How many values there are: ```mut p = Pool<int>(); p.insert(7); p.len() == 1```
+    pub fn len(self) -> int { self.len }
+    pub fn is_empty(self) -> bool { self.len == 0 }
+    /// ```mut p = Pool<str>(); let h = p.insert("a"); p.contains(h)```
+    @alias("add", "alloc") pub fn insert(mut self, v: T) -> Handle<T> {
+        mut i = int(self.free)
+        if self.free == NOWHERE {
+            i = self.slots.len()
+            if i == int(NOWHERE) { mem.stop(13, "a pool has at most 4,294,967,295 values") }
+            if i == self.cap { (self.ptr, self.cap) = mem.grow(mem.region_of(mut self), self.ptr, i, self.cap, 1) }
+            self.slots.push(Slot())
+        }
+        self.free = self.slots[i].next
+        self.slots[i].turn += 1
+        self.ptr.store(i, v)
+        self.len += 1
+        Handle(u32(i), self.slots[i].turn)
+    }
+    /// The value of h, None when it is gone: ```mut p = Pool<int>(); let h = p.insert(7); p.get(h) == Some(7)```
+    pub fn get(self, h: Handle<T>) -> T? { if self.contains(h) { Some(self.ptr.load(int(h.place))) } else { None } }
+    /// Is the value of h still there? ```mut p = Pool<int>(); let h = p.insert(7); p.remove(h); !p.contains(h)```
+    pub fn contains(self, h: Handle<T>) -> bool { int(h.place) < self.slots.len() && self.slots[int(h.place)].turn == h.turn }
+    /// Takes the value of h out: ```mut p = Pool<int>(); let h = p.insert(7); p.remove(h) == Some(7) && p.remove(h) == None```
+    pub fn remove(mut self, h: Handle<T>) -> T? {
+        if !self.contains(h) { return None }
+        let i = int(h.place)
+        let v = self.ptr.take(i)
+        // A place whose turns are used up is not used again
+        self.slots[i].turn = h.turn +% 1
+        if h.turn != u32.MAX { self.slots[i].next = self.free; self.free = h.place }
+        self.len -= 1
+        mem.touch(mut self)
+        Some(v)
+    }
+    /// Takes all values out; no name of before is valid any more: ```mut p = Pool<int>(); let h = p.insert(7); p.clear(); p.is_empty() && !p.contains(h)```
+    pub fn clear(mut self) { for i in 0..self.slots.len() { if self.slots[i].turn % 2 == 1 { self.remove(Handle(u32(i), self.slots[i].turn)) } } }
+    /// All values with their names, by the number of their place: ```mut p = Pool<int>(); p.insert(7); p.insert(8); p.iter().map(|e| e.1).sum() == 15```
+    @alias("items", "entries") pub fn iter(self) -> PoolIter<T> { PoolIter(self) }
+    /// `mut p` in the head of a loop: ```mut p = Pool<int>(); let h = p.insert(7); for (_, v) in mut p { v += 1 }; p[h] == 8```
+    pub fn iter_mut(mut self) -> PoolPlaces<T> { PoolPlaces(self.ptr, mem.ptr(self.slots), self.slots.len()) }
+}
+impl<T> Pool<T> { @inline fn inside(self, h: Handle<T>) -> int { if !self.contains(h) { mem.stop(16, "this handle names no value of the pool: it was removed") }; int(h.place) } }
+impl<T> Index<Handle<T>, T> for Pool<T> { fn index(self, key: Handle<T>) -> T { self.ptr.load(self.inside(key)) } }
+impl<T> IndexMut<Handle<T>, T> for Pool<T> { fn index_mut(mut self, key: Handle<T>) -> mut T { let i = self.inside(key); return mut self.ptr.at(i) } }
+impl<T> Copy for Pool<T> {
+    fn copy(self) -> Pool<T> {
+        mut p = Pool<T>()
+        let (home, n) = (mem.region_of(mut p).0, self.slots.len())
+        if n == 0 { return p }
+        (p.slots, p.free, p.len) = (mem.copy_to(self.slots, home), self.free, self.len)
+        (p.ptr, p.cap) = (mem.alloc(home, n), n)
+        for i in 0..n { if self.slots[i].turn % 2 == 1 { p.ptr.store(i, mem.copy_to(self.ptr.load(i), home)) } }
+        p
+    }
+}
+impl<T: Show> Show for Pool<T> {
+    fn show(self, mut w: String) { write_all(self.iter().map(|e| e.1), mut w, "[", "]") }
+    fn show_with(self, mut w: String, f: Format) { format_all(self.iter().map(|e| e.1), mut w, f, "[", "]") }
+}
+
+/// What `for (h, v) in pool` walks through
+struct PoolIter<T> { pool: Pool<T>, i: int = 0 }
+impl<T> Iter<(Handle<T>, T)> for PoolIter<T> {
+    fn next(mut self) -> (Handle<T>, T)? {
+        while self.i < self.pool.slots.len() { let e = self.pick(0); self.i = self.i +% 1; if e is Some(_) { return e } }
+        None
+    }
+    fn places() -> int { 1 }
+    fn room(self) -> int { self.pool.slots.len() -% self.i }
+    fn pick(self, i: int) -> (Handle<T>, T)? {
+        let k = self.i +% i
+        let turn = self.pool.slots[k].turn
+        if turn % 2 == 0 { return None }
+        Some((Handle(u32.wrapping(k), turn), self.pool.ptr.load(k)))
+    }
+}
+/// What `for (h, v) in mut pool` walks through
+struct PoolPlaces<T> { ptr: Ptr<T>, slots: Ptr<Slot>, len: int, i: int = 0 }
+impl<T> Iter<(Handle<T>, mut T)> for PoolPlaces<T> {
+    fn next(mut self) -> (Handle<T>, mut T)? {
+        while self.i < self.len {
+            let i = self.i
+            self.i = i +% 1
+            let turn = self.slots.load(i).turn
+            if turn % 2 == 1 { mut p = self.ptr; return Some((Handle(u32.wrapping(i), turn), mut p.at(i))) }
+        }
+        None
+    }
+}

@@ -1,0 +1,7 @@
+//! In order, but no longer the same numbers
+fn sort2(mut xs: [int])
+    requires xs.len() == 2
+    ensures xs[0] <= xs[1]
+    ensures xs[0] == old(xs)[0] || xs[0] == old(xs)[1]
+    ensures xs[1] == old(xs)[1] || xs[0] == old(xs)[1] && xs[1] == old(xs)[0]    //~ kept ensures
+{ if xs[0] > xs[1] { xs[1] = xs[0] } }

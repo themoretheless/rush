@@ -1,0 +1,10 @@
+//! spec: 4.1 in a function ! Error a last line that can fail itself is the result
+//! expect:
+//! | true
+//! | false
+fn check(n: int) ! Error { if n < 0 { return Err("negative") } }
+fn go(n: int) ! Error { check(n) }
+fn main() {
+    print(go(1).is_ok())
+    print(go(-1).is_ok())
+}

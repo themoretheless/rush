@@ -1,0 +1,8 @@
+; misuse: the function behind the address has other parameters or results
+func @f(i64, f64) -> (i64) { b0:
+  %0 = param.i64 0
+  ret %0 }
+func @main() -> (i64) { b0:
+  %1 = addr.i64 @f
+  %2 = callp.i64(%1, 5, 6)
+  ret %2 }

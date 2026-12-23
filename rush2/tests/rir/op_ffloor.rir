@@ -1,0 +1,246 @@
+; ffloor in f32 and f64
+; out: 0000000000000000
+; out: 8000000000000000
+; out: 3ff0000000000000
+; out: c000000000000000
+; out: 0000000000000000
+; out: 4000000000000000
+; out: 4008000000000000
+; out: c008000000000000
+; out: 46293e5940000000
+; out: 7ff0000000000000
+; out: fff0000000000000
+; out: 7ff8000000000000
+; out: 0000000000000000
+; out: 0000000000000000
+; out: 0000000000000000
+; out: 47efffffe0000000
+; out: 4170000020000000
+; out: 4160000020000000
+; out: c7d2ced320000000
+; out: 0000000000000000
+; out: 0000000000000000
+; out: 8000000000000000
+; out: 3ff0000000000000
+; out: c000000000000000
+; out: 0000000000000000
+; out: 4000000000000000
+; out: 4008000000000000
+; out: c008000000000000
+; out: 46293e5939a08cea
+; out: 7ff0000000000000
+; out: fff0000000000000
+; out: 7ff8000000000000
+; out: 0000000000000000
+; out: 0000000000000000
+; out: 0000000000000000
+; out: 7fefffffffffffff
+; out: 4340000000000001
+; out: 4330000000000002
+; out: ffe1ccf385ebc8a0
+; out: 0000000000000000
+; expect: 40
+func @f_f32(f32) -> (f32) noinline {
+b0:
+  %0 = param.f32 0
+  %9 = ffloor.f32 %0
+  ret %9
+}
+func @number(f64) -> (f64) {
+b0:
+  %0 = param.f64 0
+  %1 = fcmp.eq.f64 %0, %0
+  %2 = const.f64 0x7ff8000000000000
+  %3 = select.f64 %1, %0, %2
+  ret %3
+}
+func @f_f64(f64) -> (f64) noinline {
+b0:
+  %0 = param.f64 0
+  %9 = ffloor.f64 %0
+  ret %9
+}
+func @main() -> (i64) {
+b0:
+  %1 = const.f32 0x0
+  %2 = call.f32 @f_f32(%1)
+  %3 = fext.f64 %2
+  %4 = call.f64 @number(%3)
+  callx @rt_test_print_f64(%4)
+  %5 = const.f32 0x80000000
+  %6 = call.f32 @f_f32(%5)
+  %7 = fext.f64 %6
+  %8 = call.f64 @number(%7)
+  callx @rt_test_print_f64(%8)
+  %9 = const.f32 0x3f800000
+  %10 = call.f32 @f_f32(%9)
+  %11 = fext.f64 %10
+  %12 = call.f64 @number(%11)
+  callx @rt_test_print_f64(%12)
+  %13 = const.f32 0xbfc00000
+  %14 = call.f32 @f_f32(%13)
+  %15 = fext.f64 %14
+  %16 = call.f64 @number(%15)
+  callx @rt_test_print_f64(%16)
+  %17 = const.f32 0x3dcccccd
+  %18 = call.f32 @f_f32(%17)
+  %19 = fext.f64 %18
+  %20 = call.f64 @number(%19)
+  callx @rt_test_print_f64(%20)
+  %21 = const.f32 0x40200000
+  %22 = call.f32 @f_f32(%21)
+  %23 = fext.f64 %22
+  %24 = call.f64 @number(%23)
+  callx @rt_test_print_f64(%24)
+  %25 = const.f32 0x40600000
+  %26 = call.f32 @f_f32(%25)
+  %27 = fext.f64 %26
+  %28 = call.f64 @number(%27)
+  callx @rt_test_print_f64(%28)
+  %29 = const.f32 0xc0200000
+  %30 = call.f32 @f_f32(%29)
+  %31 = fext.f64 %30
+  %32 = call.f64 @number(%31)
+  callx @rt_test_print_f64(%32)
+  %33 = const.f32 0x7149f2ca
+  %34 = call.f32 @f_f32(%33)
+  %35 = fext.f64 %34
+  %36 = call.f64 @number(%35)
+  callx @rt_test_print_f64(%36)
+  %37 = const.f32 0x7f800000
+  %38 = call.f32 @f_f32(%37)
+  %39 = fext.f64 %38
+  %40 = call.f64 @number(%39)
+  callx @rt_test_print_f64(%40)
+  %41 = const.f32 0xff800000
+  %42 = call.f32 @f_f32(%41)
+  %43 = fext.f64 %42
+  %44 = call.f64 @number(%43)
+  callx @rt_test_print_f64(%44)
+  %45 = const.f32 0x7fc00000
+  %46 = call.f32 @f_f32(%45)
+  %47 = fext.f64 %46
+  %48 = call.f64 @number(%47)
+  callx @rt_test_print_f64(%48)
+  %49 = const.f32 0x1
+  %50 = call.f32 @f_f32(%49)
+  %51 = fext.f64 %50
+  %52 = call.f64 @number(%51)
+  callx @rt_test_print_f64(%52)
+  %53 = const.f32 0x7fffff
+  %54 = call.f32 @f_f32(%53)
+  %55 = fext.f64 %54
+  %56 = call.f64 @number(%55)
+  callx @rt_test_print_f64(%56)
+  %57 = const.f32 0x800000
+  %58 = call.f32 @f_f32(%57)
+  %59 = fext.f64 %58
+  %60 = call.f64 @number(%59)
+  callx @rt_test_print_f64(%60)
+  %61 = const.f32 0x7f7fffff
+  %62 = call.f32 @f_f32(%61)
+  %63 = fext.f64 %62
+  %64 = call.f64 @number(%63)
+  callx @rt_test_print_f64(%64)
+  %65 = const.f32 0x4b800001
+  %66 = call.f32 @f_f32(%65)
+  %67 = fext.f64 %66
+  %68 = call.f64 @number(%67)
+  callx @rt_test_print_f64(%68)
+  %69 = const.f32 0x4b000001
+  %70 = call.f32 @f_f32(%69)
+  %71 = fext.f64 %70
+  %72 = call.f64 @number(%71)
+  callx @rt_test_print_f64(%72)
+  %73 = const.f32 0xfe967699
+  %74 = call.f32 @f_f32(%73)
+  %75 = fext.f64 %74
+  %76 = call.f64 @number(%75)
+  callx @rt_test_print_f64(%76)
+  %77 = const.f32 0x3eaaaaab
+  %78 = call.f32 @f_f32(%77)
+  %79 = fext.f64 %78
+  %80 = call.f64 @number(%79)
+  callx @rt_test_print_f64(%80)
+  %81 = const.f64 0x0
+  %82 = call.f64 @f_f64(%81)
+  %83 = call.f64 @number(%82)
+  callx @rt_test_print_f64(%83)
+  %84 = const.f64 0x8000000000000000
+  %85 = call.f64 @f_f64(%84)
+  %86 = call.f64 @number(%85)
+  callx @rt_test_print_f64(%86)
+  %87 = const.f64 0x3ff0000000000000
+  %88 = call.f64 @f_f64(%87)
+  %89 = call.f64 @number(%88)
+  callx @rt_test_print_f64(%89)
+  %90 = const.f64 0xbff8000000000000
+  %91 = call.f64 @f_f64(%90)
+  %92 = call.f64 @number(%91)
+  callx @rt_test_print_f64(%92)
+  %93 = const.f64 0x3fb999999999999a
+  %94 = call.f64 @f_f64(%93)
+  %95 = call.f64 @number(%94)
+  callx @rt_test_print_f64(%95)
+  %96 = const.f64 0x4004000000000000
+  %97 = call.f64 @f_f64(%96)
+  %98 = call.f64 @number(%97)
+  callx @rt_test_print_f64(%98)
+  %99 = const.f64 0x400c000000000000
+  %100 = call.f64 @f_f64(%99)
+  %101 = call.f64 @number(%100)
+  callx @rt_test_print_f64(%101)
+  %102 = const.f64 0xc004000000000000
+  %103 = call.f64 @f_f64(%102)
+  %104 = call.f64 @number(%103)
+  callx @rt_test_print_f64(%104)
+  %105 = const.f64 0x46293e5939a08cea
+  %106 = call.f64 @f_f64(%105)
+  %107 = call.f64 @number(%106)
+  callx @rt_test_print_f64(%107)
+  %108 = const.f64 0x7ff0000000000000
+  %109 = call.f64 @f_f64(%108)
+  %110 = call.f64 @number(%109)
+  callx @rt_test_print_f64(%110)
+  %111 = const.f64 0xfff0000000000000
+  %112 = call.f64 @f_f64(%111)
+  %113 = call.f64 @number(%112)
+  callx @rt_test_print_f64(%113)
+  %114 = const.f64 0x7ff8000000000000
+  %115 = call.f64 @f_f64(%114)
+  %116 = call.f64 @number(%115)
+  callx @rt_test_print_f64(%116)
+  %117 = const.f64 0x1
+  %118 = call.f64 @f_f64(%117)
+  %119 = call.f64 @number(%118)
+  callx @rt_test_print_f64(%119)
+  %120 = const.f64 0xfffffffffffff
+  %121 = call.f64 @f_f64(%120)
+  %122 = call.f64 @number(%121)
+  callx @rt_test_print_f64(%122)
+  %123 = const.f64 0x10000000000000
+  %124 = call.f64 @f_f64(%123)
+  %125 = call.f64 @number(%124)
+  callx @rt_test_print_f64(%125)
+  %126 = const.f64 0x7fefffffffffffff
+  %127 = call.f64 @f_f64(%126)
+  %128 = call.f64 @number(%127)
+  callx @rt_test_print_f64(%128)
+  %129 = const.f64 0x4340000000000001
+  %130 = call.f64 @f_f64(%129)
+  %131 = call.f64 @number(%130)
+  callx @rt_test_print_f64(%131)
+  %132 = const.f64 0x4330000000000002
+  %133 = call.f64 @f_f64(%132)
+  %134 = call.f64 @number(%133)
+  callx @rt_test_print_f64(%134)
+  %135 = const.f64 0xffe1ccf385ebc8a0
+  %136 = call.f64 @f_f64(%135)
+  %137 = call.f64 @number(%136)
+  callx @rt_test_print_f64(%137)
+  %138 = const.f64 0x3fd5555555555555
+  %139 = call.f64 @f_f64(%138)
+  %140 = call.f64 @number(%139)
+  callx @rt_test_print_f64(%140)
+  ret 40
+}

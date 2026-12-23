@@ -1,0 +1,15 @@
+; A saturating sum of lanes that nobody has written may set the sticky flag
+; needs: strict
+; misuse: this depends on bytes that were never written
+func @main() -> (i64) {
+b0:
+  %1 = slot.i64 16 align 16
+  store.i64 0, %1[0]
+  %2 = load.v %1[0] any
+  %3 = vsplat.v.4s 1
+  qcclr
+  %4 = vsqadd.v.4s %2, %3
+  %5 = vext.i64.2d %4, 0
+  chkqc site 1
+  ret %5
+}

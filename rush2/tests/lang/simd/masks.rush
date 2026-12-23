@@ -1,0 +1,13 @@
+//! spec: 6.2 a comparison gives a mask, select takes a where it holds, otherwise b
+//! expect:
+//! | true false 2 Some(1) false
+//! | 5 0 7 0
+//! | 2
+fn main() {
+    let v = i32x4.from([5, -1, 7, -3])
+    let m = v < 0
+    print(f"{m.any()} {m.all()} {m.count()} {m.first_true()} {m[2]}")
+    let w = m.select(i32x4.splat(0), v)
+    print(f"{w[0]} {w[1]} {w[2]} {w[3]}")
+    print((!m).count())
+}

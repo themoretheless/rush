@@ -1,0 +1,14 @@
+// 3.3 promises two exclusive runs from split_at. The memory analysis finds an overlap (kind 2) where one part changes while the other is read;
+// with -m the program is refused as a mistake of the compiler. Without -m nobody hears of it, and the whole program is lowered as if the analysis
+// did not exist: other functions then lose what they write (two_readers_of_pictures.rush before std/png was changed). Expected:
+// [1, 2, 4, 6]
+fn add(mut rows: [int], n: int) {
+    let (above, line) = rows.split_at(n)
+    let part = mut line[0..n]
+    for i in 0..n { part[i] += above[i] }
+}
+fn main() {
+    mut xs: List<int> = [1, 2, 3, 4]
+    add(mut xs, 2)
+    print(xs)
+}

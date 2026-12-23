@@ -1,0 +1,147 @@
+//! Pages without injection: the text of a template is markup, its values are not. A value is written for the place where it stands:
+//! escaped in text and in a quoted attribute, as JSON inside of `<script>` and in attributes like `onclick`, and an address in `href`,
+//! `src` and `action` begins with http, https, mailto, tel or no scheme, otherwise `#` stands there. A value in another place of a tag,
+//! in `<style>` or in a comment is a mistake of the program, which ends the task.
+
+/// Markup that is written as it is. `html.format` makes it; `Html(text)` says that you trust the text
+pub struct Html { pub text: String }
+impl Show for Html { fn show(self, mut w: String) { w += self.text } }
+impl ToValue for Html { fn to_value(self) -> Value { Value.Html(self.text) } }
+
+/// ```html.format(f"<p title=\"{"a\"b"}\">{"<b>"}</p>").text == "<p title=\"a&quot;b\">&lt;b&gt;</p>"```
+/// Markup inside of markup: ```{ let item = html.format(f"<li>{1 < 2}</li>"); html.format(f"<ul>{item}</ul>").text == "<ul><li>true</li></ul>" }```
+@alias("page", "render", "template") pub fn format(t: Template) -> Html {
+    mut w = ""
+    mut at = HtmlPlace()
+    for (i, part) in t.parts.enumerate() {
+        w += part
+        at.go(part)
+        if i < t.values.len() { write_at(at, t.values[i], mut w); at.started = true }
+    }
+    Html(w)
+}
+
+enum HtmlSpot { Text, Tag, Attribute, Script, Style, Comment }
+
+/// Where the end of the text so far stands. `name` is the tag, then the attribute; `started`: the attribute has something in it already
+struct HtmlPlace { spot: HtmlSpot = HtmlSpot.Text, quote: u8 = 0, tag: String = "", name: String = "", started: bool = false }
+
+impl HtmlPlace {
+    fn go(mut self, part: str) {
+        let b = part.bytes()
+        mut i = 0
+        while i < b.len() {
+            let c = b[i]
+            if self.spot == HtmlSpot.Text {
+                if b[i..].starts_with(b"<!--") { self.spot = HtmlSpot.Comment; i += 4; continue }
+                if c == '<' && i + 1 < b.len() && (b[i + 1].is_alphabetic() || b[i + 1] == '/') {
+                    self.spot = HtmlSpot.Tag
+                    let from = i + 1
+                    i += 1
+                    while i < b.len() && !b[i].is_whitespace() && b[i] != '>' { i += 1 }
+                    self.tag = part[from..i].to_lowercase()
+                    self.name = ""
+                    continue
+                }
+            } else if self.spot == HtmlSpot.Tag {
+                if c == '>' { self.spot = if self.tag == "script" { HtmlSpot.Script } else if self.tag == "style" { HtmlSpot.Style } else { HtmlSpot.Text } }
+                else if c == '"' || c == '\'' { self.spot = HtmlSpot.Attribute; self.quote = c; self.started = false }
+                else if c.is_whitespace() { self.name = "" }
+                else if c != '=' && c != '/' { self.name += char(c.to_lowercase()) }
+            } else if self.spot == HtmlSpot.Attribute {
+                if c == self.quote { self.spot = HtmlSpot.Tag; self.name = "" } else { self.started = true }
+            } else if self.spot == HtmlSpot.Comment {
+                if b[i..].starts_with(b"-->") { self.spot = HtmlSpot.Text }
+            } else {
+                let end = if self.spot == HtmlSpot.Script { "</script" } else { "</style" }
+                if c == '<' && part.slice(i, i + end.len()).to_lowercase() == end { self.spot = HtmlSpot.Text; continue }
+            }
+            i += 1
+        }
+    }
+}
+
+fn write_at(at: HtmlPlace, v: Value, mut w: String) {
+    match at.spot {
+        Text => match v { Html(s) => w += s, _ => write_escaped(text_of(v), mut w) }
+        Script => write_script(json_of(v), mut w)
+        Attribute => {
+            if at.name.starts_with("on") { return write_escaped(json_of(v), mut w) }
+            let s = text_of(v)
+            let address = ["href", "src", "action", "formaction", "xlink:href", "data", "poster", "ping"].contains(at.name)
+            write_escaped(if address && !at.started && !is_harmless(s) { "#" } else { s }, mut w)
+        }
+        Tag => panic("html: a value in a tag stands in quotes: class=\"{x}\"")
+        Style => panic("html: no value inside of <style>")
+        Comment => panic("html: no value inside of a comment")
+    }
+}
+
+fn text_of(v: Value) -> String {
+    match v {
+        Nothing => ""
+        Bool(b) => f"{b}"
+        Int(n) => f"{n}"
+        Float(x) => f"{x}"
+        Text(s) | Json(s) | Html(s) => s
+        Bytes(b) => base64.encode(b)
+    }
+}
+
+fn json_of(v: Value) -> String {
+    match v {
+        Nothing => "null"
+        Bool(b) => f"{b}"
+        Int(n) => f"{n}"
+        Float(x) => json.stringify(x)
+        Json(s) => s
+        _ => json.stringify(text_of(v))
+    }
+}
+
+/// JSON that cannot end the script: `<`, `>`, `&` and the two line ends that JavaScript knows besides are written with `\u`
+fn write_script(s: str, mut w: String) {
+    for c in s.chars() {
+        if c == '<' || c == '>' || c == '&' || c == '\u{2028}' || c == '\u{2029}' { w += f"\\u{int(c):04x}" } else { w += c }
+    }
+}
+
+fn write_escaped(s: str, mut w: String) {
+    let b = s.bytes()
+    mut from = 0
+    for (i, c) in b.enumerate() {
+        let name = if c == '&' { "&amp;" } else if c == '<' { "&lt;" } else if c == '>' { "&gt;" } else if c == '"' { "&quot;" } else if c == '\'' { "&#39;" } else { continue }
+        w += s[from..i]
+        w += name
+        from = i + 1
+    }
+    w += s[from..]
+}
+
+/// Browsers leave blanks and control characters out before they look for the scheme, `java\nscript:` is one
+fn is_harmless(address: str) -> bool {
+    mut scheme = ""
+    for c in address.bytes() {
+        if c <= ' ' { continue }
+        if c == ':' { return ["http", "https", "mailto", "tel"].contains(scheme) }
+        if c == '/' || c == '?' || c == '#' || c == '&' { return true }
+        scheme += char(c.to_lowercase())
+    }
+    true
+}
+
+test "values stay values" {
+    let bad = "</script><img src=x onerror='alert(1)'>&\""
+    assert format(f"<p>{bad}</p>").text == "<p>&lt;/script&gt;&lt;img src=x onerror=&#39;alert(1)&#39;&gt;&amp;&quot;</p>"
+    assert format(f"<script>let a = {bad}, b = {7};</script>{bad}").text.starts_with("<script>let a = \"\\u003c/script\\u003e\\u003cimg src=x onerror='alert(1)'\\u003e\\u0026\\\"\", b = 7;</script>&lt;")
+    assert format(f"<a onclick=\"f({"');x('"})\">").text == "<a onclick=\"f(&quot;&#39;);x(&#39;&quot;)\">"
+    let none: str? = None
+    assert format(f"<!-- a > b --><b class='{3}'>{none}{1.5}{Html("<i>")}</b>").text == "<!-- a > b --><b class='3'>1.5<i></b>"
+}
+
+test "addresses" {
+    for (a, good) in [("https://a.org/?a=1:2", true), ("/x:y", true), ("page.html", true), ("mailto:me", true), ("javascript:alert(1)", false), (" JaVa\nscript:alert(1)", false), ("data:text/html,x", false), ("a?b:c", true)] {
+        assert format(f"<a href=\"{a}\">").text.contains("\"#\"") != good, a
+        assert format(f"<a title=\"{a}\" href=\"/go?to={a}\">").text.contains("\"#\"") == false
+    }
+}

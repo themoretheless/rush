@@ -1,0 +1,10 @@
+enum Color { Red, Green, Blue }
+fn a() -> int { assert forall a: u8: int(a) * 2 <= 509 by exhaust; 1 }
+fn b() -> int { assert forall c: Color, x: i8, y: bool: c != Color.Green || int(x) < 100 || !y by exhaust; 1 }
+fn c() -> int { assert forall x: u8, y: u8: x / y <= x by exhaust; 1 }
+fn d() -> int { assert forall i in 5..50: exists x: u8: int(x) == i * 10 by exhaust; 1 }
+const A = a()
+const B = b()
+const C = c()
+const D = d()
+fn main() -> int { 0 }

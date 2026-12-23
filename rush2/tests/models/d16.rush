@@ -1,0 +1,86 @@
+struct Param { w: Tensor<f32, [_, _]>, m: Tensor<f32, [_, _]>, v: Tensor<f32, [_, _]> }
+struct Weights { hidden: Tensor<f32, [_, _]>, output: Tensor<f32, [_, _]> }
+
+impl Param {
+    fn new(rows: int, cols: int, scale: f32, mut rng: Rng) -> Param {
+        mut p = Param(
+            w: Tensor<f32, [_, _]>.zeros([rows, cols]),
+            m: Tensor<f32, [_, _]>.zeros([rows, cols]),
+            v: Tensor<f32, [_, _]>.zeros([rows, cols]),
+        )
+        for (i, j) in (0..rows, 0..cols) { p.w[i, j] = (f32(rng.float()) * 2.0 - 1.0) * scale }
+        p
+    }
+
+    fn adam(mut self, g: Tensor<f32, [_, _]>, step: int) {
+        let c1 = f32(1.0 - 0.9.pow(step))
+        let c2 = f32(1.0 - 0.999.pow(step))
+        for (i, j) in (0..g.shape[0], 0..g.shape[1]) {
+            self.m[i, j] = 0.9 * self.m[i, j] + 0.1 * g[i, j]
+            self.v[i, j] = 0.999 * self.v[i, j] + 0.001 * g[i, j] * g[i, j]
+            self.w[i, j] -= 0.02 * (self.m[i, j] / c1) / ((self.v[i, j] / c2).sqrt() + 1e-8)
+        }
+    }
+}
+
+fn spirals(per_class: int) -> (Tensor<f32, [_, _]>, Tensor<f32, [_, _]>) {
+    mut x = Tensor<f32, [_, _]>.zeros([3, 2 * per_class])
+    mut y = Tensor<f32, [_, _]>.zeros([1, 2 * per_class])
+    for (c, i) in (0..2, 0..per_class) {
+        let s = c * per_class + i
+        let r = 0.1 + 0.9 * f64(i) / f64(per_class)
+        let angle = r * 3.0 * PI + f64(c) * PI
+        x[0, s] = f32(r * angle.cos())
+        x[1, s] = f32(r * angle.sin())
+        x[2, s] = 1.0
+        y[0, s] = f32(c)
+    }
+    (x, y)
+}
+
+fn forward<n>(x: Tensor<f32, [3, n]>, hidden: Param, output: Param) -> (Tensor<f32, [_, _]>, Tensor<f32, [_, _]>) {
+    let units = hidden.w.shape[0]
+    let z = hidden.w.matmul(x)
+    mut a = Tensor<f32, [_, _]>.zeros([units + 1, n])
+    for (h, s) in (0..units, 0..n) { a[h, s] = z[h, s].tanh() }
+    for s in 0..n { a[units, s] = 1.0 }
+    let logits = output.w.matmul(a)
+    let p[o, s] = 1.0 / (1.0 + (-logits[o, s]).exp())
+    (a, p)
+}
+
+fn main() ! Error {
+    mut rng = Rng(seed: 7)
+    let (x, y) = spirals(100)
+    let n = x.shape[1]
+    let units = 48
+    mut hidden = Param.new(units, 3, 3.0, mut rng)
+    mut output = Param.new(1, units + 1, 0.5, mut rng)
+
+    for step in 1..3001 {
+        let (a, p) = forward(x, hidden, output)
+        if step % 250 == 0 || step == 1 {
+            mut loss = 0.0
+            for s in 0..n {
+                let q = f64(p[0, s]).max(1e-7).min(1.0 - 1e-7)
+                loss -= if y[0, s] > 0.5 { q.ln() } else { (1.0 - q).ln() }
+            }
+            print(f"step {step:>5}  loss {loss / f64(n):.4}")
+        }
+        let delta[o, s] = (p[o, s] - y[o, s]) / f32(n)
+        let g_out[o, h] = sum[s](delta[o, s] * a[h, s])
+        let back[h, s] = output.w[0, h] * delta[0, s] * (1.0 - a[h, s] * a[h, s])
+        mut g_hidden = Tensor<f32, [_, _]>.zeros([units, 3])
+        for (h, k) in (0..units, 0..3) {
+            for s in 0..n { g_hidden[h, k] += back[h, s] * x[k, s] }
+        }
+        hidden.adam(g_hidden, step)
+        output.adam(g_out, step)
+    }
+
+    let (_, p) = forward(x, hidden, output)
+    let correct = (0..n).filter(|s| (p[0, s] > 0.5) == (y[0, s] > 0.5)).count()
+    print(f"accuracy {100.0 * f64(correct) / f64(n):.1}%")
+    fs.write_text("spiral_weights.json", json.stringify(Weights(hidden: hidden.w, output: output.w)))?
+    print("weights saved to spiral_weights.json")
+}

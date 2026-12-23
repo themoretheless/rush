@@ -1,0 +1,10 @@
+ 
+//! A promise with a loop inside that nobody has proved is tested by nobody: no fact for the caller
+fn small(xs: [int]) -> int
+    ensures forall i in 0..xs.len(): 0 <= xs[i] < 5    //~ open ensures
+{ 0 }
+fn use1(xs: [int], ys: [int]) -> int {
+    if ys.len() < 5 || xs.len() == 0 { return 0 }
+    let k = small(xs)
+    ys[xs[0]] + k    //~ kept index
+}

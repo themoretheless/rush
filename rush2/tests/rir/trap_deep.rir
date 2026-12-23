@@ -1,0 +1,29 @@
+; a check fails at the bottom of a recursion with live values in every frame
+; out: 4630000000000000
+; trap: 33
+func @down(i64, f64) -> (i64) noinline {
+b0:
+  %0 = param.i64 0
+  %1 = param.f64 1
+  %2 = slot.i64 64 align 16
+  store.i64 %0, %2[8]
+  %3 = icmp.ne.i64 %0, 0
+  br %3, b1, b2
+b1:
+  %4 = sub.i64 %0, 1
+  %5 = fadd.f64 %1, %1
+  %6 = call.i64 @down(%4, %5)
+  %7 = load.i64 %2[8]
+  %8 = add.i64 %6, %7
+  ret %8
+b2:
+  callx @rt_test_print_f64(%1)
+  trap site 33
+}
+func @main() -> (i64) {
+b0:
+  %1 = const.f64 0x3ff0000000000000
+  %2 = call.i64 @down(100, %1)
+  callx @rt_test_print(%2)
+  ret %2
+}

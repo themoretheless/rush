@@ -1,0 +1,11 @@
+//! spec: 3.3 closing twice does nothing
+//! expect:
+//! | text
+fn main() ! Error {
+    let p = path.join(fs.temp_dir()?, "a.txt")
+    mut f = fs.create(p)?
+    f.write("text")
+    f.close()?
+    f.close()?
+    print(fs.read_text(p)?)
+}

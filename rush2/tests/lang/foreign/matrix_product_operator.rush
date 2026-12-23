@@ -1,0 +1,10 @@
+//! spec: 1.4 a @ b -> a.matmul(b)
+//! expect:
+//! | 3.0 2.0 7.0 4.0
+//! fixed: 8:     let c = a.matmul(b)
+fn main() {
+    let a: Tensor<f32, [_, _]> = Tensor.from([[1, 2], [3, 4]])
+    let b: Tensor<f32, [_, _]> = Tensor.from([[1, 0], [1, 1]])
+    let c = a @ b
+    print(f"{c[0, 0]} {c[0, 1]} {c[1, 0]} {c[1, 1]}")
+}

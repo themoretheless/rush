@@ -1,0 +1,15 @@
+error[E0401]: a closure that is used again changes `l` too; until its last use `l` is changed only through it
+  --> ../cases/alive.rush:9:21 in main
+9 |         if i == 2 { l[0] = 5 }
+                        ^^^^^^^^
+  6:15 the closure is made here
+  6:15 the next round of the loop uses it again
+  change the variable behind the last use, or give it to the closure: `|mut l| …`
+error[E0401]: a closure that is used again changes `m` too; until its last use `m` is changed only through it
+  --> ../cases/alive.rush:20:18 in main
+20 |     [1].for_each(|x| m += x)
+                      ^^^^^^^^^^
+  17:15 the closure is made here
+  21:5 and used here once more
+  change the variable behind the last use, or give it to the closure: `|mut m| …`
+note[N401]: the value that `m` gets here is never read (../cases/alive.rush:20:22)

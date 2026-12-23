@@ -1,0 +1,22 @@
+; needs: strict
+; misuse: function g, value %16: reading 8 bytes at offset 0 of data @n with 8 bytes, which another round of an `independent` loop has written
+data @n align 8 rw zero 8
+func @main() -> (i64) {
+b0:
+  %1 = slot.i64 80 align 8
+  mfill %1, 0, 80
+  jmp b1
+b1: independent
+  %2 = phi.i64 [b0 0] [b1 %9]
+  call @g()
+  %9 = add.i64 %2, 1
+  %10 = icmp.lt.i64 %9, 9
+  br %10, b1, b2
+b2:
+  ret 0
+}
+func @g() -> () { b0:
+  %1 = addr.i64 @n
+  %2 = load.i64 %1[0]
+  store.i64 %2, %1[0]
+  ret }

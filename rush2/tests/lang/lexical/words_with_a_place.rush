@@ -1,0 +1,19 @@
+//! spec: 1.1 words with a meaning only in their position are names elsewhere
+//! expect:
+//! | 28
+//! | 10
+struct Row { type: int, old: int, test: int }
+fn sum(uses: int, requires: int, ensures: int, where: int) -> int { uses + requires + ensures + where }
+fn main() {
+    let row = Row(type: 1, old: 2, test: 3)
+    mut total = 0
+    let result = row.type + row.old + row.test
+    let scope = 4
+    let par = 5
+    let gpu = 6
+    let region = 7
+    total += scope + par + gpu + region
+    total = total + result
+    print(total)
+    print(sum(1, 2, 3, 4))
+}

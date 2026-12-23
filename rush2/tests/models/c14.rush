@@ -1,0 +1,42 @@
+struct View { name: str, from: Vec3, to: Vec3 }
+
+fn main() ! Error {
+    mut s = Scene()
+    s.add("floor", geo.box(Vec3(10, 0.1, 10)), at: Vec3(0, -0.05, 0),
+          material: Material(color: Rgb(0.8, 0.8, 0.78), roughness: 0.9))
+    s.add("glass", geo.sphere(0.6), at: Vec3(-1.5, 0.6, 0),
+          material: Material(color: Rgb(0.9, 0.95, 1.0), transmission: 0.95, ior: 1.5))
+    s.add("metal", geo.sphere(0.6), at: Vec3(0, 0.6, 0),
+          material: Material(color: Rgb(0.9, 0.6, 0.2), metallic: 1.0, roughness: 0.2))
+    s.add("matte", geo.sphere(0.6), at: Vec3(1.5, 0.6, 0),
+          material: Material(color: Rgb(0.2, 0.4, 0.8), roughness: 0.8))
+    s.add_light(Vec3(3, 5, 4), power: 800.0)
+
+    let views = [
+        View(name: "front", from: Vec3(0, 1.5, 6), to: Vec3(0, 0.6, 0)),
+        View(name: "side", from: Vec3(6, 1.5, 0), to: Vec3(0, 0.6, 0)),
+        View(name: "top", from: Vec3(0.1, 7, 0.1), to: Vec3(0, 0, 0)),
+        View(name: "low", from: Vec3(-2, 0.3, 4), to: Vec3(0, 0.6, 0)),
+    ]
+
+    let front = Camera(from: views[0].from, to: views[0].to, fov: 45.0)
+    let hero = render.raster(s, 1280, 720, camera: front)
+    fs.write_bytes("out/scene.png", png.encode(hero))?
+
+    let w = 640
+    let h = 360
+    mut sheet = Tensor<u8, [_, _, 3]>.zeros([h * 2, w * 2, 3])
+    for (k, v) in views.enumerate() {
+        let cam = Camera(from: v.from, to: v.to, fov: 45.0)
+        let img = render.raster(s, w, h, camera: cam)
+        let oy = (k / 2) * h
+        let ox = (k % 2) * w
+        for (y, x) in (0..h, 0..w) {
+            for c in 0..3 {
+                sheet[oy + y, ox + x, c] = img[y, x, c]
+            }
+        }
+    }
+    fs.write_bytes("out/contact.png", png.encode(sheet))?
+    print(f"rendered {views.len()} views, scene.png and contact.png written")
+}

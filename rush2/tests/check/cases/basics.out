@@ -1,0 +1,180 @@
+== Point: 
+== Shape: 
+== LIMIT: int
+5:15	3	int
+== area: s: Shape, r: f32, w: f32, h: f32
+6:26	{...	f32
+7:5	match s {...	f32
+7:11	s	Shape  = local s
+8:9	Circle(r) => PI * r * r	f32
+8:9	Circle(r)	Shape  = variant 0
+8:16	r	-  = field 0
+8:16	r	f32  = local r
+8:22	PI * r * r	f32
+8:22	PI * r	f32
+8:22	PI	f32  = decl PI
+8:27	r	f32  = local r
+8:31	r	f32  = local r
+9:9	Rect(w, h) => w * h	f32
+9:9	Rect(w, h)	Shape  = variant 1
+9:14	w	-  = field 0
+9:14	w	f32  = local w
+9:17	h	-  = field 1
+9:17	h	f32  = local h
+9:23	w * h	f32
+9:23	w	f32  = local w
+9:27	h	f32  = local h
+10:9	Empty => 0	f32
+10:9	Empty	Shape  = variant 2
+10:18	0	f32
+== move_by: mut p: Point, dx: f32, dy: f32
+13:48	{ p.x += dx ; p.y += dy }	()
+13:50	p.x += dx	()
+13:50	p.x	f32  = field 0
+13:50	p	Point  = local p
+13:57	dx	f32  = local dx
+13:62	p.y += dy	()
+13:62	p.y	f32  = field 1
+13:62	p	Point  = local p
+13:69	dy	f32  = local dy
+== first: xs: [int]
+14:29	{...	int?
+15:5	if xs.is_empty() { return None }	()
+15:5	if xs.is_empty() { return None }	()
+15:8	xs.is_empty()	bool  = method [T].is_empty<int>
+15:8	xs.is_empty	()  = method [T].is_empty
+15:8	xs	[int]  = local xs
+15:22	{ return None }	never
+15:24	return None	never
+15:31	None	int?
+16:5	xs[0]	int  > some to int?
+16:5	xs	[int]  = local xs
+16:8	0	int
+== main: p: Point, mut q: Point, mut total: int, s: Shape, b: u8, wide: int, small: u8, mut names: List<str>, mut counts: Map<str, int>, n: str, half: f64
+18:11	{...	()
+19:5	let p = Point(1, y: 2)	()
+19:13	Point(1, y: 2)	Point  = new
+19:13	Point	-  = type
+19:19	1	-  = field 0
+19:19	1	f32
+19:22	y: 2	-  = field 1
+19:25	2	f32
+19:9	p	Point  = local p
+20:5	mut q = p	()
+20:13	p	Point  = local p
+20:9	q	Point  = local q
+21:5	move_by(mut q, 0.5)	()
+21:5	move_by(mut q, 0.5)	()  = decl move_by
+21:5	move_by	-  = decl move_by
+21:13	mut q	-  = field 0
+21:13	mut q	mut Point
+21:17	q	Point  = local q
+21:20	0.5	-  = field 1
+21:20	0.5	f32
+22:5	mut total = 0	()
+22:17	0	int
+22:9	total	int  = local total
+23:5	for s in [Circle(q.x), Rect(1, 2), Empty] { total += int(area(s)) }	Shape  = decl Seq<Shape>
+23:14	[Circle(q.x), Rect(1, 2), Empty]	[Shape; 3]  > freeze to [Shape]
+23:15	Circle(q.x)	Shape  = variant 0
+23:15	Circle	-  = variant 0
+23:22	q.x	-  = field 0
+23:22	q.x	f32  = field 0
+23:22	q	Point  = local q
+23:28	Rect(1, 2)	Shape  = variant 1
+23:28	Rect	-  = variant 1
+23:33	1	-  = field 0
+23:33	1	f32
+23:36	2	-  = field 1
+23:36	2	f32
+23:40	Empty	Shape  = variant 2
+23:9	s	Shape  = local s
+23:47	{ total += int(area(s)) }	()
+23:49	total += int(area(s))	()
+23:49	total	int  = local total
+23:58	int(area(s))	int  = type
+23:58	int	-
+23:62	area(s)	-
+23:62	area(s)	f32  = decl area
+23:62	area	-  = decl area
+23:67	s	-  = field 0
+23:67	s	Shape  = local s
+24:5	let b: u8 = 200	()
+24:17	200	u8
+24:9	b	u8  = local b
+25:5	let wide = b + 100	()
+25:16	b + 100	int
+25:16	b	u8  = local b  > widen to int
+25:20	100	int
+25:9	wide	int  = local wide
+26:5	let small: u8 = wide / 2	()
+26:21	wide / 2	int  > narrow to u8
+26:21	wide	int  = local wide
+26:28	2	int
+26:9	small	u8  = local small
+27:5	mut names = ["a", "b"]	()
+27:17	["a", "b"]	[str; 2]  > grow to List<str>
+27:18	"a"	str
+27:23	"b"	str
+27:9	names	List<str>  = local names
+28:5	names.push("c")	()
+28:5	names.push("c")	()  = method List<T>.push<str>
+28:5	names.push	()  = method List<T>.push
+28:5	names	List<str>  = local names
+28:16	"c"	-  = field 1
+28:16	"c"	str
+29:5	mut counts = Map()	()
+29:18	Map()	Map<str, int>  = decl Map<K, V>.new<str, int>
+29:18	Map	-  = type
+29:9	counts	Map<str, int>  = local counts
+30:5	for n in names { counts[n] = counts.get(n) ?? 0 + LIMIT }	str  = decl Seq<str>
+30:14	names	List<str>  = local names  > freeze to [str]
+30:9	n	str  = local n
+30:20	{ counts[n] = counts.get(n) ?? 0 + LIMIT }	()
+30:22	counts[n] = counts.get(n) ?? 0 + LIMIT	()
+30:22	counts[n]	int  = method IndexMut.index_set<Map<str, int>, str, int>
+30:22	counts	Map<str, int>  = local counts
+30:29	n	str  = local n
+30:34	counts.get(n) ?? 0 + LIMIT	int
+30:34	counts.get(n)	int?  = method Map<K, V>.get<str, int>
+30:34	counts.get	()  = method Map<K, V>.get
+30:34	counts	Map<str, int>  = local counts
+30:45	n	-  = field 1
+30:45	n	str  = local n
+30:51	0 + LIMIT	int
+30:51	0	int
+30:55	LIMIT	int  = decl LIMIT
+31:5	let half = f64(total) / 2	()
+31:16	f64(total) / 2	f64
+31:16	f64(total)	f64  = type
+31:16	f64	-
+31:20	total	-
+31:20	total	int  = local total
+31:29	2	f64
+31:9	half	f64  = local half
+32:5	print(f"{small} {half:.2} {first([4, 5])} {names.len()} {counts}")	()  = decl print<str>
+32:5	print	-  = decl print
+32:11	f"{small} {half:.2} {first([4, 5])} {names.len()} {counts}"	-  = field 0
+32:11	f"{small} {half:.2} {first([4, 5])} {names.len()} {counts}"	str
+32:13	{small}	u8
+32:14	small	u8  = local small
+32:20	 	str
+32:21	{half:.2}	f64
+32:22	half	f64  = local half
+32:28	2	int
+32:30	 	str
+32:31	{first([4, 5])}	int?
+32:32	first([4, 5])	int?  = decl first
+32:32	first	-  = decl first
+32:38	[4, 5]	-  = field 0
+32:38	[4, 5]	[int; 2]  > freeze to [int]
+32:39	4	int
+32:42	5	int
+32:46	 	str
+32:47	{names.len()}	int
+32:48	names.len()	int  = method Seq.len<[str], str>
+32:48	names.len	()  = method Seq.len
+32:48	names	List<str>  = local names  > freeze to [str]
+32:60	 	str
+32:61	{counts}	Map<str, int>
+32:62	counts	Map<str, int>  = local counts

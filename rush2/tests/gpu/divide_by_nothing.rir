@@ -1,0 +1,47 @@
+; Divisors that are 0 in some rounds of a loop. The compiler of Metal moves such divisions in front of the test for 0
+; kernel @divide_by_nothing$gpu 100 1 1
+; buf o i32 300 zero
+; env 0 ptr o 0
+; env 8 i64 300
+; env 16 i32 30
+func @divide_by_nothing$gpu(i64, i64, i64, i64) -> () {
+b0:
+  %0 = param.i64 0
+  %1 = param.i64 1
+  %2 = param.i64 2
+  %3 = param.i64 3
+  %4 = load.i32.i32 %3[16]
+  %5 = const.i64 3
+  %6 = srem.i64 %0, %5
+  %7 = trunc.i32 %6
+  %8 = const.i32 50
+  %9 = mul.i32 %7, %8
+  %10 = const.i64 0
+  %11 = const.i64 3
+  jmp b1
+b1:
+  %12 = phi.i32 [b0 %9] [b3 %22]
+  %13 = phi.i64 [b0 %10] [b3 %25]
+  %14 = icmp.lt.i64 %13, %11
+  br %14, b2, b4
+b2:
+  %15 = const.i32 32
+  %16 = udiv.i32 %15, %12
+  %17 = srem.i32 %4, %16
+  %18 = const.i64 3
+  %19 = mul.i64 %0, %18
+  %20 = add.i64 %19, %13
+  %21 = load.i64 %3[0]
+  store.i32 %17, %21[%20*4]
+  jmp b3
+b3:
+  %22 = phi.i32 [b2 %17]
+  %23 = phi.i64 [b2 %13]
+  %24 = const.i64 1
+  %25 = add.i64 %23, %24
+  jmp b1
+b4:
+  %26 = phi.i32 [b1 %12]
+  %27 = phi.i64 [b1 %13]
+  ret
+}

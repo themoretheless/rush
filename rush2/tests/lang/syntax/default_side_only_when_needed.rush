@@ -1,0 +1,15 @@
+//! spec: 1.3 x ?? y: y is evaluated only when it is needed
+//! expect:
+//! | 1
+//! | other
+//! | 9
+fn other() -> int {
+    print("other")
+    9
+}
+fn main() {
+    let a: int? = 1
+    let b: int? = None
+    print(a ?? other())
+    print(b ?? other())
+}

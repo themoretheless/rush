@@ -1,0 +1,46 @@
+// Launches that follow each other: with results that the processor needs in between, arrays of the frame, functions that return at once, and memory that goes
+fn add(mut a: [int], x: int) { par(gpu: always) for i in 0..a.len() { a[i] = a[i] + x } }
+
+fn blur(a: [f32], mut b: [f32]) { par(gpu: always) for i in 1..a.len() - 1 { b[i] = (a[i - 1] + a[i + 1]) * 0.5 } }
+
+fn frame(k: int) -> int {
+    mut t: [int; 100] = [k; 100]
+    par(gpu: always) for i in 0..100 { t[i] = t[i] * 3 + i }
+    par(gpu: always) for i in 0..100 { t[i] = t[i] + t[i] % 7 }
+    t[k % 100]
+}
+
+fn fresh(n: int) -> int {
+    mut a = [1; 5000]
+    add(mut a, n)
+    mut b = [0; 5000]
+    par(gpu: always) for i in 0..5000 { b[i] = a[i] * 2 }
+    b[4999]
+}
+
+fn main() {
+    mut wrong = 0
+    mut a = [0; 3000]
+    for k in 0..50 { add(mut a, k) }
+    if a[0] != 1225 || a[2999] != 1225 { wrong += 1 }
+    // The processor changes what the next one reads
+    for k in 0..20 { add(mut a, 1); a[k] = 5; add(mut a, 1) }
+    if a[0] != 44 || a[19] != 6 || a[20] != 1265 { wrong += 1; print(f"{a[0]} {a[19]} {a[20]}") }
+    mut x: List<f32> = [1.0; 2000]
+    mut y: List<f32> = [1.0; 2000]
+    x[1000] = 100
+    y[1000] = 100
+    for k in 0..100 { blur(x, mut y); blur(y, mut x) }
+    mut (p, q) = ([f32(1); 2000], [f32(1); 2000])
+    p[1000] = 100
+    q[1000] = 100
+    for k in 0..100 { for i in 1..1999 { q[i] = (p[i - 1] + p[i + 1]) * 0.5 }; for i in 1..1999 { p[i] = (q[i - 1] + q[i + 1]) * 0.5 } }
+    for i in 0..2000 { if x[i] != p[i] || y[i] != q[i] { wrong += 1 } }
+    for k in 0..30 {
+        let r = k % 100
+        let v = k * 3 + r
+        if frame(k) != v + v % 7 { wrong += 1 }
+        if fresh(k) != (1 + k) * 2 { wrong += 1 }
+    }
+    print(f"{wrong} wrong, {gpu.stats().launches} launches")
+}

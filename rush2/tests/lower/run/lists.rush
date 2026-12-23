@@ -1,0 +1,28 @@
+fn total(xs: [int]) -> int {
+    mut s = 0
+    for x in xs { s += x }
+    s
+}
+fn fill(mut xs: List<int>, n: int) {
+    for i in 0..n { xs.push(i * i) }
+}
+fn main() -> int {
+    mut xs = List<int>()
+    for i in 0..10 { xs.push(i) }
+    out(xs.len())
+    out(total(xs))
+    xs[3] = 100
+    out(xs[3] + xs[4])
+    fill(mut xs, 5)
+    out(total(xs))
+    out(xs.pop() ?? -1)
+    let ys = [5, 3, 8, 1]
+    out(ys[2])
+    out(total(ys))
+    out(total(ys[1..3]))
+    mut zs = [5, 3, 8, 1]
+    zs.push(7)
+    zs.sort()
+    for z in zs { out(z) }
+    0
+}

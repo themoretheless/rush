@@ -1,0 +1,28 @@
+//! Sets that grow together: every parent is a position
+
+struct Sets {
+    parent: List<int>
+    invariant forall i in 0..parent.len(): 0 <= parent[i] < parent.len()
+}
+
+impl Sets {
+    fn new(n: int) -> Sets requires 0 <= n { Sets((0..n).collect()) }
+
+    prove fn root(self, x: int) -> int
+        requires 0 <= x < self.parent.len()
+        ensures 0 <= result < self.parent.len()
+    {
+        mut at = x
+        while self.parent[at] != at { at = self.parent[at] }
+        at
+    }
+
+    prove fn join(mut self, a: int, b: int)
+        requires 0 <= a < self.parent.len()
+        requires 0 <= b < self.parent.len()
+    {
+        let x = self.root(a)
+        let y = self.root(b)
+        self.parent[x] = y
+    }
+}

@@ -1,0 +1,17 @@
+; needs: strict
+; misuse: reading 8 bytes at offset 8 of slot %0 with 80 bytes, which another round of an `independent` loop has written
+func @main() -> (i64) {
+b0:
+  %1 = slot.i64 80 align 8
+  mfill %1, 0, 80
+  jmp b1
+b1: independent
+  %2 = phi.i64 [b0 0] [b1 %9]
+  %3 = load.i64 %1[%2*8]
+  store.i64 %3, %1[%2*8+8]
+  %9 = add.i64 %2, 1
+  %10 = icmp.lt.i64 %9, 9
+  br %10, b1, b2
+b2:
+  ret 0
+}

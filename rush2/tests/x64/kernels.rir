@@ -1,0 +1,46 @@
+; two loops that tests/loops/kernels lacks, for tests/x64/counts.py: set bits of an array, products of two arrays of f32 in lanes
+func @popcount(i64, i64) -> (i64) export {
+b0:
+  %0 = param.i64 0
+  %1 = param.i64 1
+  %2 = icmp.gt.i64 %1, 0
+  br %2, b1, b2
+b1:
+  %3 = phi.i64 [b0 0] [b1 %8]
+  %4 = phi.i64 [b0 0] [b1 %7]
+  %5 = load.i64 %0[%3*8+0]
+  %6 = popcnt.i64 %5
+  %7 = add.i64 %4, %6
+  %8 = add.i64 %3, 1
+  %9 = icmp.lt.i64 %8, %1
+  br %9, b1, b2
+b2:
+  %10 = phi.i64 [b0 0] [b1 %7]
+  ret %10
+}
+func @dot_lanes(i64, i64, i64) -> (f32) export {
+b0:
+  %0 = param.i64 0
+  %1 = param.i64 1
+  %2 = param.i64 2
+  %3 = const.f32 0
+  %4 = vsplat.v.4s %3
+  jmp b1
+b1:
+  %5 = phi.i64 [b0 0] [b1 %14]
+  %6 = phi.v [b0 %4] [b1 %12]
+  %7 = phi.v [b0 %4] [b1 %13]
+  %8 = load.v %0[%5*4+0]
+  %9 = load.v %1[%5*4+0]
+  %10 = load.v %0[%5*4+16]
+  %11 = load.v %1[%5*4+16]
+  %12 = vfma.v.4s %8, %9, %6
+  %13 = vfma.v.4s %10, %11, %7
+  %14 = add.i64 %5, 8
+  %15 = icmp.lt.i64 %14, %2
+  br %15, b1, b2
+b2:
+  %16 = vfadd.v.4s %12, %13
+  %17 = vfaddv.f32.4s %16
+  ret %17
+}

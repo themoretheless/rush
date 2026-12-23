@@ -1,0 +1,13 @@
+//! spec: 9.3 a variant without parts is a text, with parts an object with its name, parts without names an array
+//! expect:
+//! | "Low"
+//! | {"Circle":{"r":2}}
+//! | {"Pair":[3,4]}
+//! | Circle(r: 5)
+//! | Low
+enum E { Low, Circle(r: int), Pair(int, int) }
+fn main() ! Error {
+    for e in [Low, Circle(2), Pair(3, 4)] { print(json.stringify(e).replace(" ", "")) }
+    print(json.parse<E>("{\"Circle\": {\"r\": 5}}")?)
+    print(json.parse<E>("\"Low\"")?)
+}

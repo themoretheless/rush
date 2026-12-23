@@ -1,0 +1,33 @@
+fn main() ! Error {
+    let base = sdf.rounded_box(Vec3(100, 6, 80) * MM, 5 * MM)
+    let back = sdf.rounded_box(Vec3(100, 4, 90) * MM, 3 * MM)
+        .rotate_x(-18 * DEG)
+        .translate(Vec3(0, 42, -34) * MM)
+    let cable = sdf.box(Vec3(60, 20, 8) * MM).translate(Vec3(0, 40, -36) * MM)
+    let hole_a = sdf.cylinder(1.6 * MM, 20 * MM).translate(Vec3(-35, 0, 20) * MM)
+    let hole_b = sdf.cylinder(1.6 * MM, 20 * MM).translate(Vec3(35, 0, 20) * MM)
+
+    let stand = base.union(back, fillet: 3 * MM)
+        .subtract(cable)
+        .subtract(hole_a)
+        .subtract(hole_b)
+
+    let findings = inspect.check(stand)
+    for f in findings { print(f.fix) }
+    let blocking = findings.filter(|f| f.blocking).count()
+    if blocking > 0 { return Err("the stand cannot be printed") }
+
+    let m = stand.to_mesh(cell: 0.5 * MM)?
+    if !m.is_closed() { return Err("the mesh has holes") }
+
+    let size = m.size()
+    print(f"size {size.x * 1000:.0} x {size.y * 1000:.0} x {size.z * 1000:.0} mm")
+    print(f"volume {m.volume() * 1000000.0:.1} cm3")
+
+    let s = Scene.from_mesh(m)
+    fs.write_bytes("out/stand.stl", stl.encode(m))?
+    fs.write_bytes("out/stand.glb", glb.encode(s))?
+    let img = render.raster(s, 1280, 720)
+    fs.write_bytes("out/stand.png", png.encode(img))?
+    print("written out/stand.stl, out/stand.glb, out/stand.png")
+}

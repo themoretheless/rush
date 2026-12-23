@@ -1,0 +1,20 @@
+; misuse: the list of resources of the region is damaged
+func @f(i64) -> (i64) { b0:
+  %0 = param.i64 0
+  ret %0 }
+func @g(i64) -> () { b0:
+  ret }
+func @h(i64) -> (f64) { b0:
+  %0 = const.f64 0
+  ret %0 }
+func @main() -> (i64) { b0:
+  %1 = slot.i64 48 align 16
+  mfill %1, 0, 48
+  %2 = addr.i64 @f
+  %3 = callx.i64 @rt_region_close(%1, %2, 5)
+  %4 = slot.i64 48 align 16
+  mcopy %4, %1, 48
+  callx @rt_region_free(%1)
+  callx @rt_region_join(%1, %4)
+  ret 0
+}

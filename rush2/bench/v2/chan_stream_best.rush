@@ -1,0 +1,89 @@
+// A ring for one sender and one receiver. Each side keeps its own position and a copy of the other one; the
+// shared counters are written once for 64 messages and read only when the copy says full or empty, so the
+// threads seldom touch the same cache line. The sender flushes at the end.
+// args: seed count
+
+/// Upper 31 bits of a 64-bit linear congruential generator, the same in every implementation.
+struct Rng(u64)
+
+impl Rng {
+    fn next(mut self) -> int {
+        self.0 = self.0 *% 6364136223846793005 +% 1442695040888963407
+        int(self.0 >> 33)
+    }
+}
+
+const PLACES = 1024
+const BATCH = 64
+
+/// Waits a little inside the core, after many turns lets other threads run.
+fn pause(mut turns: int) {
+    turns += 1
+    if turns < 2000 { sync.spin_loop() } else { task.yield_now() }
+}
+
+/// A counter alone in its cache lines.
+struct Counter { n: Atomic<int>, unused: [int; 15] = [0; 15] }
+
+struct Ring { places: List<Atomic<int>>, sent: Counter, received: Counter }
+
+/// Position, how much of it the other side was told, and what is known about the other side.
+struct Sender { at: int = 0, told: int = 0, known: int = 0 }
+struct Receiver { at: int = 0, known: int = 0 }
+
+impl Ring {
+    fn new() -> Ring {
+        let places = (0..PLACES).map(|_| Atomic(0)).collect()
+        Ring(places: places, sent: Counter(n: Atomic(0)), received: Counter(n: Atomic(0)))
+    }
+
+    fn flush(self, mut tx: Sender) {
+        self.sent.n.store(tx.at)
+        tx.told = tx.at
+    }
+
+    fn send(self, mut tx: Sender, x: int) {
+        if tx.at - tx.known == PLACES {
+            self.flush(mut tx)
+            mut turns = 0
+            while tx.at - tx.known == PLACES {
+                pause(mut turns)
+                tx.known = self.received.n.load()
+            }
+        }
+        self.places[tx.at % PLACES].store(x)
+        tx.at += 1
+        if tx.at - tx.told == BATCH { self.flush(mut tx) }
+    }
+
+    fn recv(self, mut rx: Receiver) -> int {
+        if rx.at == rx.known {
+            self.received.n.store(rx.at)
+            mut turns = 0
+            while rx.at == rx.known {
+                pause(mut turns)
+                rx.known = self.sent.n.load()
+            }
+        }
+        let x = self.places[rx.at % PLACES].load()
+        rx.at += 1
+        x
+    }
+}
+
+fn main() ! Error {
+    let args = env.args()
+    let seed = u64.parse(args[0])?
+    let count = int.parse(args[1])?
+    let ring = Ring.new()
+    spawn {
+        mut rng = Rng(seed)
+        mut tx = Sender()
+        for _ in 0..count { ring.send(mut tx, rng.next()) }
+        ring.flush(mut tx)
+    }
+    mut rx = Receiver()
+    mut h = 0
+    for _ in 0..count { h = h *% 31 +% ring.recv(mut rx) }
+    print(h)
+}

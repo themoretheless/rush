@@ -1,0 +1,13 @@
+//! spec: 1.2 type NAME = type
+//! expect:
+//! | (11, 22)
+//! | 2
+type Point = (int, int)
+type Table<T> = Map<str, List<T>>
+fn add(a: Point, b: Point) -> Point { (a.0 + b.0, a.1 + b.1) }
+fn main() {
+    print(add((1, 2), (10, 20)))
+    mut t: Table<int> = Map()
+    t["a"] = [1, 2]
+    print(t["a"].len())
+}

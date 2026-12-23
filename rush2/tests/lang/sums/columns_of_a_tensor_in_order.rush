@@ -1,0 +1,27 @@
+//! spec: 6.1, 6.4 b[k, j] walks across rows, b[j, k] along one
+//! expect:
+//! | 0.0
+//! | 62.0
+//! | 62.0
+//! | 0.0
+//! | 62.0
+fn main() {
+    let big = 1e16
+    let down[k in 0..64, j in 0..1] = if k == 0 { big } else { 1.0 }
+    let along[j in 0..1, k in 0..64] = if k == 0 { big } else { 1.0 }
+    for j in 0..1 {
+        mut a = 0.0
+        for k in 0..64 { a += down[k, j] }
+        print(a - big)
+        mut b = 0.0
+        for k in 0..64 { b += along[j, k] }
+        print(b - big)
+    }
+    mut c = 0.0
+    for k in 0..64 { c += down[k, 0] }          // one column alone is no walk across rows
+    print(c - big)
+    let d[j] = sum[k](down[k, j])
+    print(d[0] - big)
+    let e[j] = sum[k](along[j, k])
+    print(e[0] - big)
+}

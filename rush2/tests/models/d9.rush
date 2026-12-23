@@ -1,0 +1,68 @@
+enum SolveError { Singular(column: int), Shape(rows: int, values: int) }
+
+fn solve(matrix: [List<f64>], rhs: [f64]) -> List<f64> ! SolveError {
+    let n = rhs.len()
+    if matrix.len() != n || matrix.any(|row| row.len() != n) {
+        return Err(Shape(matrix.len(), n))
+    }
+    mut a = List<List<f64>>()
+    for (i, row) in matrix.enumerate() {
+        mut full = List<f64>()
+        for v in row { full.push(v) }
+        full.push(rhs[i])
+        a.push(full)
+    }
+    for col in 0..n {
+        mut pivot = col
+        for r in col + 1..n {
+            if a[r][col].abs() > a[pivot][col].abs() { pivot = r }
+        }
+        if a[pivot][col].abs() < 1e-12 { return Err(Singular(col)) }
+        a.swap(col, pivot)
+        for r in col + 1..n {
+            let factor = a[r][col] / a[col][col]
+            for k in col..n + 1 {
+                a[r][k] -= factor * a[col][k]
+            }
+        }
+    }
+    mut x = [0.0; n]
+    for i in (0..n).rev() {
+        mut rest = a[i][n]
+        for k in i + 1..n { rest -= a[i][k] * x[k] }
+        x[i] = rest / a[i][i]
+    }
+    x
+}
+
+fn residual(a: [List<f64>], x: [f64], b: [f64]) -> List<f64> {
+    mut out = List<f64>()
+    for (i, row) in a.enumerate() {
+        mut sum = 0.0
+        for (k, v) in row.enumerate() { sum += v * x[k] }
+        out.push(sum - b[i])
+    }
+    out
+}
+
+fn report(name: str, a: [List<f64>], b: [f64]) {
+    print(f"-- {name}")
+    match solve(a, b) {
+        Ok(x) => {
+            for (i, v) in x.enumerate() { print(f"x{i} = {v:>12.6}") }
+            let r = residual(a, x, b)
+            let norm = r.map(|v| v * v).sum().sqrt()
+            print(f"residual {r}")
+            print(f"norm {norm}")
+        }
+        Err(Singular(column)) => print(f"the matrix is singular at column {column}"),
+        Err(Shape(rows, values)) => print(f"{rows} rows do not fit {values} values"),
+    }
+}
+
+fn main() {
+    report("regular", [[2.0, 1.0, -1.0], [-3.0, -1.0, 2.0], [-2.0, 1.0, 2.0]], [8.0, -11.0, -3.0])
+    report("needs pivoting", [[0.0, 2.0], [3.0, 1.0]], [4.0, 5.0])
+    report("singular", [[1.0, 2.0], [2.0, 4.0]], [3.0, 6.0])
+    report("wrong shape", [[1.0, 2.0]], [1.0, 2.0])
+}

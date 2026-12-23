@@ -1,0 +1,96 @@
+// The library, part 3: tensors and training. t.shape is the array of the dimensions; a lower-case name in the place of the whole
+// list is a shape of any rank (2.4). Everything else about tensors is index notation (6.4). No effects.
+// module tensor: layer 2
+impl<T, s> Tensor<T, s> {
+    fn zeros(shape: Shape<s>) -> Self                             // Tensor<f32, [_, _]>.zeros([n, m]); Shape<s> is the type of t.shape
+    fn full(shape: Shape<s>, v: T) -> Self
+    fn from(xs: [T], shape: Shape<s>) -> Self                     // the length must fit. The compiler also knows the form without a shape for a literal of rows: Tensor.from([[1, 2], [3, 4]])
+    fn concat(parts: [Tensor<T, _>]) -> Tensor<T, _>              // one behind the other along the first dimension; the others must be equal. `_` for the whole list: the compiler computes the shape (6.4)
+    fn len(self) -> int
+    fn flatten(self) -> [T]                                       // all elements, row by row, without a copy
+    fn reshape<r>(self, shape: Shape<r>) -> Tensor<T, r>          // the same number of elements, without a copy
+    fn permute(self, order: [int]) -> Tensor<T, _>                // a new tensor with the dimensions in this order; t.permute([1, 0, 2])
+    fn map<U>(self, f: fn(T) -> U) -> Tensor<U, s>
+}
+impl<s> Tensor<f32, s> {
+    fn randn(shape: Shape<s>, mut rng: Rng, scale: f32 = 1) -> Self
+    fn sum(self) -> f32  fn mean(self) -> f32  fn min(self) -> f32  fn max(self) -> f32  fn argmax(self) -> int  fn norm(self) -> f32
+}
+impl<n, k> Tensor<f32, [n, k]> {
+    fn matmul<m>(self, b: Tensor<f32, [k, m]>) -> Tensor<f32, [n, m]>
+    fn matvec(self, x: Tensor<f32, [k]>) -> Tensor<f32, [n]>
+    fn transpose(self) -> Tensor<f32, [k, n]>
+    fn quantize<K>(self) -> Tensor<K, [n, k]>                     // t.quantize<q8_0>(); K: f16 bf16 q8_0 q4_0 mxfp4 i8, at stage 2 q4_k q5_k q6_k
+}
+impl<K, n, k> Tensor<K, [n, k]> { fn dequantize(self) -> Tensor<f32, [n, k]> }
+impl<T: Real, n> Tensor<T, [n, n]> {                               // [2] linear algebra, for f64 and f32; written in std/linalg.rush
+    fn solve(self, b: Tensor<T, [n]>) -> Tensor<T, [n]> ! Error   // Err: singular
+    fn solve_all<m>(self, b: Tensor<T, [n, m]>) -> Tensor<T, [n, m]> ! Error      // every column of b at once
+    fn inverse(self) -> Tensor<T, [n, n]> ! Error
+    fn lu(self) -> (Tensor<T, [n, n]>, Tensor<T, [n, n]>, List<int>) ! Error      // (l, u, order): row i of l u is row order[i]
+    fn cholesky(self) -> Tensor<T, [n, n]> ! Error                // the lower triangle; Err: not positive definite
+    fn eigh(self) -> (Tensor<T, [n]>, Tensor<T, [n, n]>)          // values in rising order, vectors in the columns
+    fn det(self) -> T
+}
+impl<T: Real, n, m> Tensor<T, [n, m]> {                            // [2]
+    fn qr(self) -> (Tensor<T, [n, _]>, Tensor<T, [_, m]>)
+    fn least_squares(self, b: Tensor<T, [n]>) -> Tensor<T, [m]> ! Error           // Err: fewer rows than columns, or columns that depend on each other
+    fn svd(self) -> (Tensor<T, [n, _]>, Tensor<T, [_]>, Tensor<T, [_, m]>)
+}
+enum Rounding { Exact, Any }
+fn matmul<n, k, m>(a: Tensor<f32, [n, k]>, b: Tensor<f32, [k, m]>, mut out: Tensor<f32, [n, m]>, order: Rounding = Exact) noalloc      // Any: also kernels of the vendor with other last bits
+fn matmul_i8<K, n, k, m>(a: Tensor<K, [n, k]>, b: Tensor<f32, [k, m]>) -> Tensor<f32, [n, m]>      // [2] b is rounded to 8 bits per block first, as other programs do
+
+// module nn: layer 2. Plain functions of tensors on all cores; each has its derivative. Those that need a direction take the last index
+impl f32 {                                                        // functions of a number work on whole tensors too (6.4): x.silu(); gelu silu sigmoid softplus are functions of every float
+    fn relu(self) -> f32
+}
+fn top_k(x: [f32], k: int) -> List<int>                           // positions of the greatest, the greatest first
+fn embedding<n, d>(table: Tensor<f32, [n, d]>, ids: [int]) -> Tensor<f32, [_, d]>      // the rows with these numbers
+fn softmax<s>(x: Tensor<f32, s>) -> Tensor<f32, s>                // known without a module; along another index: softmax[j](…) of 6.4
+fn log_softmax<s>(x: Tensor<f32, s>) -> Tensor<f32, s>
+fn logsumexp(x: [f32]) -> f32
+fn rms_norm<s>(x: Tensor<f32, s>, eps: f32 = 1e-6) -> Tensor<f32, s>
+fn layer_norm<s>(x: Tensor<f32, s>, eps: f32 = 1e-5) -> Tensor<f32, s>
+fn rope<t, h, d>(x: Tensor<f32, [t, h, d]>, offset: int = 0, base: f32 = 10000) -> Tensor<f32, [t, h, d]>      // time, heads, width: a reshape of the rows is enough
+fn attention<t, h, d>(q: Tensor<f32, [t, h, d]>, k: Tensor<f32, [t, h, d]>, v: Tensor<f32, [t, h, d]>, causal: bool = true) -> Tensor<f32, [t, h, d]>
+fn cross_entropy<n, v>(logits: Tensor<f32, [n, v]>, targets: [int]) -> f32      // mean over the rows
+fn conv2d<h, w, c, a, b, o>(x: Tensor<f32, [h, w, c]>, kernel: Tensor<f32, [a, b, c, o]>, stride: int = 1, pad: int = 0) -> Tensor<f32, [_, _, o]>      // [2]
+fn value_and_grad<X>(f: fn(X) -> f32, at: X) -> (f32, X)          // X is any value made of f32 tensors
+fn grad<X>(f: fn(X) -> f32, at: X) -> X
+fn check_grad<X>(f: fn(X) -> f32, at: X, step: f32 = 1e-3) -> f32 // greatest relative distance from differences of f
+fn named_parameters<X>(mut x: X, f: fn(str, mut [f32]))           // every f32 tensor inside a value with its path: "blocks.3.q"
+fn clip_grad_norm<X>(mut g: X, max_norm: f32) -> f32              // gives the norm before
+struct AdamW<X> { lr: f32 = 1e-3, weight_decay: f32 = 0.01, beta1: f32 = 0.9, beta2: f32 = 0.999, eps: f32 = 1e-8, steps: int = 0, mean: X? = None, square: X? = None }
+impl<X> AdamW<X> { fn step(mut self, mut x: X, grad: X) }
+struct SGD<X> { lr: f32 = 1e-2, momentum: f32 = 0, weight_decay: f32 = 0, velocity: X? = None }
+impl<X> SGD<X> { fn step(mut self, mut x: X, grad: X) }
+
+// module fft: layer 2 [2]. Complex numbers are two runs: real and imaginary parts
+struct Fft<T> { n: int }                                          // the roots for one size, for many transforms of it
+impl<T: Real> Fft<T> { fn new(n: int) -> Fft<T>  fn forward(self, mut re: [T], mut im: [T])  fn inverse(self, mut re: [T], mut im: [T]) }
+fn forward<T: Real>(mut re: [T], mut im: [T])                     // every size; X[k] = sum of x[j] e^(-2 pi i j k / n)
+fn inverse<T: Real>(mut re: [T], mut im: [T])                     // with the factor 1 / n
+fn real<T: Real>(xs: [T]) -> (List<T>, List<T>)                   // the frequencies 0..=n / 2
+fn real_inverse<T: Real>(re: [T], im: [T], n: int) -> List<T>
+fn convolve<T: Real>(a: [T], b: [T]) -> List<T>                   // a.len() + b.len() - 1 numbers
+
+// module interp: layer 2 [2]
+struct Spline<T> { xs: List<T>, ys: List<T>, slopes: List<T> }
+impl<T: Real> Spline<T> { fn at(self, x: T) -> T  fn slope(self, x: T) -> T }
+fn linear<T: Real>(xs: [T], ys: [T], x: T) -> T                   // outside of xs the value of the nearest end
+fn cubic<T: Real>(xs: [T], ys: [T]) -> Spline<T> ! Error          // Err: xs does not rise
+fn hermite<T: Real>(a: T, da: T, b: T, db: T, t: T) -> T          // from a to b with the slopes da and db
+fn bezier<T: Real>(points: [T], t: T) -> T
+
+// module integrate: layer 2 [2]
+fn integral(f: fn(f64) -> f64, a: f64, b: f64, tolerance: f64 = 1e-10) -> f64 ! Error                    // a and b may be infinite
+fn rk4(f: fn(f64, [f64]) -> List<f64>, start: [f64], from: f64, to: f64, steps: int) -> List<f64>        // y' = f(t, y)
+fn ode(f: fn(f64, [f64]) -> List<f64>, start: [f64], times: [f64], tolerance: f64 = 1e-10) -> List<List<f64>> ! Error      // y at each time, steps by the error
+
+// module optim: layer 2 [2]
+struct Minimum { at: List<f64>, value: f64, rounds: int, done: bool }
+fn golden(f: fn(f64) -> f64, a: f64, b: f64, tolerance: f64 = 1e-8) -> f64
+fn root(f: fn(f64) -> f64, a: f64, b: f64, tolerance: f64 = 0.0) -> f64 ! Error                          // Err: f(a) and f(b) have the same sign
+fn nelder_mead(f: fn([f64]) -> f64, start: [f64], step: f64 = 0.1, tolerance: f64 = 1e-10, rounds: int = 10000) -> Minimum
+fn bfgs(f: fn([f64]) -> f64, grad: fn([f64]) -> List<f64>, start: [f64], tolerance: f64 = 1e-9, rounds: int = 1000) -> Minimum

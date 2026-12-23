@@ -1,0 +1,100 @@
+//! Module geom of the library, written by tests/check/mklib.py from spec/api
+pub const MM = 0.001
+pub const CM = 0.01
+@alias("deg", "deg_to_rad", "to_radians") pub fn radians(degrees: f32) -> f32 { panic("") }
+pub struct Vec2 { pub x: f32 = 0, pub y: f32 = 0 }
+impl Vec2 {
+    pub const ZERO: Vec2 = Vec2(0, 0)
+    pub const ONE: Vec2 = Vec2(0, 0)
+    pub const X: Vec2 = Vec2(0, 0)
+    pub const Y: Vec2 = Vec2(0, 0)
+}
+pub struct Vec3 { pub x: f32 = 0, pub y: f32 = 0, pub z: f32 = 0 }
+impl Vec3 {
+    pub const ZERO: Vec3 = Vec3(0, 0, 0)
+    pub const ONE: Vec3 = Vec3(0, 0, 0)
+    pub const X: Vec3 = Vec3(0, 0, 0)
+    pub const Y: Vec3 = Vec3(0, 0, 0)
+    pub const Z: Vec3 = Vec3(0, 0, 0)
+}
+pub struct Vec4 { pub x: f32 = 0, pub y: f32 = 0, pub z: f32 = 0, pub w: f32 = 0 }
+impl Vec4 {
+    pub const ZERO: Vec4 = Vec4(0, 0, 0, 0)
+    pub const ONE: Vec4 = Vec4(0, 0, 0, 0)
+    pub const X: Vec4 = Vec4(0, 0, 0, 0)
+    pub const Y: Vec4 = Vec4(0, 0, 0, 0)
+    pub const Z: Vec4 = Vec4(0, 0, 0, 0)
+    pub const W: Vec4 = Vec4(0, 0, 0, 0)
+}
+impl Vec3 {
+    pub fn splat(v: f32) -> Vec3 { panic("") }
+    pub fn dot(self, o: Vec3) -> f32 { panic("") }
+    pub fn cross(self, o: Vec3) -> Vec3 { panic("") }
+    @alias("norm", "magnitude", "len") pub fn length(self) -> f32 { panic("") }
+    @alias("norm_squared", "length2", "len_sq", "norm_sq", "length_sq", "magnitude_squared") pub fn length_squared(self) -> f32 { panic("") }
+    @alias("distance_to", "dist") pub fn distance(self, o: Vec3) -> f32 { panic("") }
+    @alias("normalized", "unit") pub fn normalize(self) -> Vec3 { panic("") }
+    @alias("mix") pub fn lerp(self, o: Vec3, t: f32) -> Vec3 { panic("") }
+    pub fn min(self, o: Vec3) -> Vec3 { panic("") }
+    pub fn max(self, o: Vec3) -> Vec3 { panic("") }
+    pub fn abs(self) -> Vec3 { panic("") }
+    pub fn reflect(self, normal: Vec3) -> Vec3 { panic("") }
+    @alias("any_perpendicular", "orthogonal", "perpendicular") pub fn any_orthogonal(self) -> Vec3 { panic("") }
+    @alias("angle", "angle_to") pub fn angle_between(self, o: Vec3) -> f32 { panic("") }
+    pub fn is_finite(self) -> bool { panic("") }
+}
+pub struct Quat { pub x: f32 = 0, pub y: f32 = 0, pub z: f32 = 0, pub w: f32 = 1 }
+impl Quat {
+    @alias("axis_angle", "axis") pub fn from_axis_angle(axis: Vec3, angle: f32) -> Quat { panic("") }
+    @alias("euler", "from_yaw_pitch_roll") pub fn from_euler(yaw: f32 = 0, pitch: f32 = 0, roll: f32 = 0) -> Quat { panic("") }
+    @alias("between", "from_to", "from_arc", "rotation_between") pub fn from_rotation_arc(from: Vec3, to: Vec3) -> Quat { panic("") }
+    @alias("invert") pub fn inverse(self) -> Quat { panic("") }
+    @alias("normalized") pub fn normalize(self) -> Quat { panic("") }
+    pub fn slerp(self, o: Quat, t: f32) -> Quat { panic("") }
+    @alias("mat3", "to_matrix") pub fn to_mat3(self) -> Mat3 { panic("") }
+    pub fn to_axis_angle(self) -> (Vec3, f32) { panic("") }
+}
+pub struct Mat3 { pub x: Vec3 = Vec3.X, pub y: Vec3 = Vec3.Y, pub z: Vec3 = Vec3.Z }
+impl Mat3 {
+    pub fn transpose(self) -> Mat3 { panic("") }
+    @alias("inv") pub fn inverse(self) -> Mat3? { panic("") }
+    @alias("det") pub fn determinant(self) -> f32 { panic("") }
+}
+pub struct Affine3 { pub x: Vec3 = Vec3.X, pub y: Vec3 = Vec3.Y, pub z: Vec3 = Vec3.Z, pub t: Vec3 = Vec3.ZERO }
+impl Affine3 {
+    @alias("translate", "from_translation", "move") pub fn translation(v: Vec3) -> Affine3 { panic("") }
+    @alias("rotate", "from_rotation", "from_quat") pub fn rotation(q: Quat) -> Affine3 { panic("") }
+    @alias("from_scale") pub fn scale(v: Vec3) -> Affine3 { panic("") }
+    @alias("trs", "from_translation_rotation_scale") pub fn from_trs(at: Vec3 = Vec3.ZERO, turn: Quat = Quat(), scale: Vec3 = Vec3.ONE) -> Affine3 { panic("") }
+    @alias("point", "apply") pub fn transform_point(self, p: Vec3) -> Vec3 { panic("") }
+    @alias("vector") pub fn transform_vector(self, v: Vec3) -> Vec3 { panic("") }
+    @alias("normal") pub fn transform_normal(self, n: Vec3) -> Vec3 { panic("") }
+    pub fn inverse(self) -> Affine3? { panic("") }
+    @alias("to_trs") pub fn decompose(self) -> (Vec3, Quat, Vec3) { panic("") }
+}
+pub struct Mat4 { pub x: Vec4, pub y: Vec4, pub z: Vec4, pub w: Vec4 }
+impl Mat4 {
+    @alias("look_at_rh", "view") pub fn look_at(eye: Vec3, target: Vec3, up: Vec3 = Vec3.Y) -> Mat4 { panic("") }
+    pub fn perspective(fov: f32, aspect: f32, near: f32 = 0.01) -> Mat4 { panic("") }
+    @alias("ortho") pub fn orthographic(width: f32, height: f32, near: f32, far: f32) -> Mat4 { panic("") }
+    @alias("project") pub fn project_point(self, p: Vec3) -> Vec3 { panic("") }
+    @alias("inv") pub fn inverse(self) -> Mat4? { panic("") }
+    pub fn transpose(self) -> Mat4 { panic("") }
+}
+pub struct Aabb { pub min: Vec3 = Vec3.splat(f32.INFINITY), pub max: Vec3 = Vec3.splat(-f32.INFINITY) }
+impl Aabb {
+    @alias("of") pub fn from_points(points: [Vec3]) -> Aabb { panic("") }
+    @alias("extent", "extents", "dimensions") pub fn size(self) -> Vec3 { panic("") }
+    pub fn center(self) -> Vec3 { panic("") }
+    @alias("include", "add") pub fn expand(self, p: Vec3) -> Aabb { panic("") }
+    @alias("join", "merge") pub fn union(self, o: Aabb) -> Aabb { panic("") }
+    @alias("grow", "pad") pub fn inflate(self, by: f32) -> Aabb { panic("") }
+    pub fn contains(self, p: Vec3) -> bool { panic("") }
+    @alias("overlaps") pub fn intersects(self, o: Aabb) -> bool { panic("") }
+    @alias("hit", "ray_hit") pub fn intersect_ray(self, r: Ray) -> (f32, f32)? { panic("") }
+}
+pub struct Ray { pub origin: Vec3, pub dir: Vec3, pub near: f32 = 0, pub far: f32 = f32.INFINITY }
+impl Ray {
+    @alias("point_at") pub fn at(self, t: f32) -> Vec3 { panic("") }
+}
+pub struct Plane { pub normal: Vec3, pub offset: f32 = 0 }

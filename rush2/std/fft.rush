@@ -1,0 +1,288 @@
+//! Fourier transforms. Complex numbers are two runs, one of the real and one of the imaginary parts, because vector code wants it so.
+//!
+//! `forward`: X[k] = sum[j](x[j] e^(-2 pi i j k / n)), for every n. Powers of two take steps of radix 4 that go from one memory to
+//! another and leave the numbers in order (Stockham), so every inner loop walks along the memory; other sizes are a convolution
+//! whose size is a power of two (Bluestein).
+
+/// The transform of re + i im, in its place. For many transforms of one size keep an `Fft`.
+/// ```mut (re, im) = ([1.0, 1.0], [0.0, 0.0]); fft.forward(mut re, mut im); re == [2.0, 0.0]```
+@alias("fft")
+pub fn forward<T: Real>(mut re: [T], mut im: [T]) { Fft<T>.new(re.len()).forward(mut re, mut im) }
+
+/// Undoes `forward`, with the factor 1 / n. ```mut (re, im) = ([2.0, 0.0], [0.0, 0.0]); fft.inverse(mut re, mut im); re == [1.0, 1.0]```
+@alias("ifft")
+pub fn inverse<T: Real>(mut re: [T], mut im: [T]) { Fft<T>.new(re.len()).inverse(mut re, mut im) }
+
+/// (re, im) of the frequencies 0..=n / 2 of real numbers; the others are their mirror images.
+/// ```let xs = [1.0, 2.0, 1.0, 2.0]; let (re, im) = fft.real(xs); re == [6.0, 0.0, -2.0] && im == [0.0, 0.0, 0.0]```
+@alias("rfft")
+pub fn real<T: Real>(xs: [T]) -> (List<T>, List<T>) {
+    let n = xs.len()
+    let h = n / 2
+    if n % 2 == 1 || n == 0 {
+        mut re = List<T>.from(xs)
+        mut im = [T(0.0); n]
+        forward(mut re, mut im)
+        re.truncate(n.min(h + 1))
+        im.truncate(n.min(h + 1))
+        if n > 0 { im[0] = 0.0 }                        // a sum of real numbers
+        return (re, im)
+    }
+    // Two neighbours are one complex number; half the size, and one step more to take them apart
+    mut a = List<T>.with_capacity(h + 1)
+    mut b = List<T>.with_capacity(h + 1)
+    for k in 0..h { a.push(xs[2 * k]); b.push(xs[2 * k + 1]) }
+    forward(mut a, mut b)
+    a.push(a[0])
+    b.push(b[0])
+    for k in 0..h / 2 + 1 {
+        let m = h - k
+        let (c, s) = root<T>(k, n)
+        let (er, ei) = (0.5 * (a[k] + a[m]), 0.5 * (b[k] - b[m]))
+        let (or, oi) = (0.5 * (b[k] + b[m]), 0.5 * (a[m] - a[k]))
+        let (tr, ti) = (c * or + s * oi, c * oi - s * or)
+        a[k] = er + tr
+        b[k] = ei + ti
+        a[m] = er - tr
+        b[m] = ti - ei
+    }
+    (a, b)
+}
+
+/// The n real numbers whose `real` is (re, im), n / 2 + 1 numbers each.
+/// ```let (re, im) = ([6.0, 0.0, -2.0], [0.0, 0.0, 0.0]); fft.real_inverse(re, im, 4) == [1.0, 2.0, 1.0, 2.0]```
+@alias("irfft")
+pub fn real_inverse<T: Real>(re: [T], im: [T], n: int) -> List<T>
+    requires n >= 0 && (n == 0 || re.len() == n / 2 + 1 && im.len() == re.len())
+{
+    let h = n / 2
+    if n % 2 == 1 || n == 0 {
+        mut a = [T(0.0); n]
+        mut b = [T(0.0); n]
+        for k in 0..n {
+            if k <= h { a[k] = re[k]; b[k] = im[k] } else { a[k] = re[n - k]; b[k] = -im[n - k] }
+        }
+        inverse(mut a, mut b)
+        return a
+    }
+    mut a = [T(0.0); h]
+    mut b = [T(0.0); h]
+    for k in 0..h {
+        let m = h - k
+        let (c, s) = root<T>(k, n)
+        let (er, ei) = (0.5 * (re[k] + re[m]), 0.5 * (im[k] - im[m]))
+        let (tr, ti) = (0.5 * (re[k] - re[m]), 0.5 * (im[k] + im[m]))
+        let (or, oi) = (c * tr - s * ti, c * ti + s * tr)
+        a[k] = er - oi
+        b[k] = ei + or
+    }
+    inverse(mut a, mut b)
+    mut xs = List<T>.with_capacity(n)
+    for k in 0..h { xs.push(a[k]); xs.push(b[k]) }
+    xs
+}
+
+/// Every sum of products a[i] b[k - i], as when two polynomials are multiplied: a.len() + b.len() - 1 numbers.
+/// ```let (a, b) = ([1.0, 2.0], [1.0, 3.0]); fft.convolve(a, b).map(|x| x.round()).collect() == [1.0, 5.0, 6.0]```
+pub fn convolve<T: Real>(a: [T], b: [T]) -> List<T> {
+    if a.len() == 0 || b.len() == 0 { return List<T>() }
+    let n = a.len() + b.len() - 1
+    mut size = 1
+    while size < n { size *= 2 }
+    mut x = [T(0.0); size]
+    mut y = [T(0.0); size]
+    for i in 0..a.len() { x[i] = a[i] }
+    for i in 0..b.len() { y[i] = b[i] }
+    let (ar, ai) = real(x)
+    let (br, bi) = real(y)
+    mut r = [T(0.0); ar.len()]
+    mut i = [T(0.0); ar.len()]
+    for k in 0..ar.len() {
+        r[k] = ar[k] * br[k] - ai[k] * bi[k]
+        i[k] = ar[k] * bi[k] + ai[k] * br[k]
+    }
+    mut c = real_inverse(r, i, size)
+    c.truncate(n)
+    c
+}
+
+/// The transform of one size n with its roots of one, for many runs. ```let f = Fft<f64>.new(8); f.n == 8```
+@prelude
+pub struct Fft<T> {
+    pub n: int,
+    size: int,              // the power of two that is transformed: n, or at least 2 n - 1
+    cos: List<T>,           // e^(-2 pi i k p / size) for p in 0..size / 4 with k = 1, then 2, then 3
+    sin: List<T>,
+    chirp_re: List<T>,      // e^(-pi i k² / n), empty when n is a power of two
+    chirp_im: List<T>,
+    kernel_re: List<T>,     // the transform of the chirp turned around, divided by size
+    kernel_im: List<T>,
+}
+
+impl<T: Real> Fft<T> {
+    /// Makes the roots for runs of n numbers. ```Fft<f32>.new(12).n == 12```
+    pub fn new(n: int) -> Fft<T>
+        requires 0 <= n < 1 << 40
+    {
+        let even = n & (n - 1) == 0
+        mut size = 1
+        while size < (if even { n } else { 2 * n - 1 }) { size *= 2 }
+        mut cos = List<T>.with_capacity(3 * (size / 4))
+        mut sin = List<T>.with_capacity(3 * (size / 4))
+        for k in 1..4 {
+            for p in 0..size / 4 {
+                let (c, s) = root<T>(k * p, size)
+                cos.push(c)
+                sin.push(-s)
+            }
+        }
+        mut f = Fft<T>(n: n, size: size, cos: cos, sin: sin, chirp_re: List<T>(), chirp_im: List<T>(), kernel_re: List<T>(), kernel_im: List<T>())
+        if even { return f }
+        mut kr = [T(0.0); size]
+        mut ki = [T(0.0); size]
+        let scale = 1.0 / T(size)
+        mut square = 0                                  // k² modulo 2 n
+        for k in 0..n {
+            let (c, s) = root<T>(square, 2 * n)
+            f.chirp_re.push(c)
+            f.chirp_im.push(-s)
+            kr[k] = c * scale
+            ki[k] = s * scale
+            if k > 0 { kr[size - k] = c * scale; ki[size - k] = s * scale }
+            square = (square + 2 * k + 1) % (2 * n)
+        }
+        f.steps(mut kr, mut ki)
+        f.kernel_re = kr
+        f.kernel_im = ki
+        f
+    }
+
+    /// The transform of re + i im, in its place. ```mut (re, im) = ([1.0], [2.0]); Fft<f64>.new(1).forward(mut re, mut im); im == [2.0]```
+    pub fn forward(self, mut re: [T], mut im: [T])
+        requires re.len() == self.n && im.len() == self.n
+    {
+        if self.chirp_re.len() == 0 {
+            self.steps(mut re, mut im)
+            return
+        }
+        // j k = (j² + k² - (k - j)²) / 2 makes the transform a convolution with the chirp
+        mut a = [T(0.0); self.size]
+        mut b = [T(0.0); self.size]
+        for k in 0..self.n {
+            a[k] = re[k] * self.chirp_re[k] - im[k] * self.chirp_im[k]
+            b[k] = re[k] * self.chirp_im[k] + im[k] * self.chirp_re[k]
+        }
+        self.steps(mut a, mut b)
+        for k in 0..self.size {
+            let (x, y) = (a[k], b[k])
+            a[k] = x * self.kernel_re[k] - y * self.kernel_im[k]
+            b[k] = x * self.kernel_im[k] + y * self.kernel_re[k]
+        }
+        // With the parts exchanged forward goes backward
+        self.steps(mut b, mut a)
+        for k in 0..self.n {
+            re[k] = a[k] * self.chirp_re[k] - b[k] * self.chirp_im[k]
+            im[k] = a[k] * self.chirp_im[k] + b[k] * self.chirp_re[k]
+        }
+    }
+
+    /// Undoes `forward`, with the factor 1 / n. ```mut (re, im) = ([1.0], [2.0]); Fft<f64>.new(1).inverse(mut re, mut im); im == [2.0]```
+    pub fn inverse(self, mut re: [T], mut im: [T])
+        requires re.len() == self.n && im.len() == self.n
+    {
+        self.forward(mut im, mut re)
+        let n = T(self.n)
+        for k in 0..self.n { re[k] /= n; im[k] /= n }
+    }
+
+    // The transform of `size` numbers. Before each step they are s transforms of n numbers that lie interleaved
+    fn steps(self, mut re: [T], mut im: [T]) {
+        mut xr = [T(0.0); self.size]
+        mut xi = [T(0.0); self.size]
+        mut (n, s, there) = (self.size, 1, false)
+        while n > 1 {
+            if there { self.step(xr, xi, mut re, mut im, n, s) } else { self.step(re, im, mut xr, mut xi, n, s) }
+            there = !there
+            if n == 2 { break }
+            n /= 4
+            s *= 4
+        }
+        if there { for k in 0..self.size { re[k] = xr[k]; im[k] = xi[k] } }
+    }
+
+    fn step(self, xr: [T], xi: [T], mut yr: [T], mut yi: [T], n: int, s: int) noalloc {
+        if n == 2 {
+            for q in 0..s {
+                yr[q] = xr[q] + xr[s + q]
+                yi[q] = xi[q] + xi[s + q]
+                yr[s + q] = xr[q] - xr[s + q]
+                yi[s + q] = xi[q] - xi[s + q]
+            }
+            return
+        }
+        let (quarter, m) = (self.size / 4, n / 4)
+        for p in 0..m {
+            // With s = 1 the inner loop has one round; the machine is happier when the walk over p is the inner one
+            if s == 1 { break }
+            let at = p * s
+            let (c1, s1) = (self.cos[at], self.sin[at])
+            let (c2, s2) = (self.cos[quarter + at], self.sin[quarter + at])
+            let (c3, s3) = (self.cos[2 * quarter + at], self.sin[2 * quarter + at])
+            let (ar, br, cr, dr) = (xr[at..at + s], xr[at + quarter..at + quarter + s], xr[at + 2 * quarter..at + 2 * quarter + s], xr[at + 3 * quarter..at + 3 * quarter + s])
+            let (ai, bi, ci, di) = (xi[at..at + s], xi[at + quarter..at + quarter + s], xi[at + 2 * quarter..at + 2 * quarter + s], xi[at + 3 * quarter..at + 3 * quarter + s])
+            let to = 4 * at
+            for q in 0..s {
+                let (er, ei) = (ar[q] + cr[q], ai[q] + ci[q])
+                let (fr, fi) = (ar[q] - cr[q], ai[q] - ci[q])
+                let (gr, gi) = (br[q] + dr[q], bi[q] + di[q])
+                let (hr, hi) = (br[q] - dr[q], bi[q] - di[q])
+                yr[to + q] = er + gr
+                yi[to + q] = ei + gi
+                let (ur, ui) = (fr + hi, fi - hr)
+                yr[to + s + q] = ur * c1 - ui * s1
+                yi[to + s + q] = ur * s1 + ui * c1
+                let (vr, vi) = (er - gr, ei - gi)
+                yr[to + 2 * s + q] = vr * c2 - vi * s2
+                yi[to + 2 * s + q] = vr * s2 + vi * c2
+                let (wr, wi) = (fr - hi, fi + hr)
+                yr[to + 3 * s + q] = wr * c3 - wi * s3
+                yi[to + 3 * s + q] = wr * s3 + wi * c3
+            }
+        }
+        if s > 1 { return }
+        for p in 0..m {
+            let (er, ei) = (xr[p] + xr[2 * m + p], xi[p] + xi[2 * m + p])
+            let (fr, fi) = (xr[p] - xr[2 * m + p], xi[p] - xi[2 * m + p])
+            let (gr, gi) = (xr[m + p] + xr[3 * m + p], xi[m + p] + xi[3 * m + p])
+            let (hr, hi) = (xr[m + p] - xr[3 * m + p], xi[m + p] - xi[3 * m + p])
+            yr[4 * p] = er + gr
+            yi[4 * p] = ei + gi
+            let (ur, ui) = (fr + hi, fi - hr)
+            yr[4 * p + 1] = ur * self.cos[p] - ui * self.sin[p]
+            yi[4 * p + 1] = ur * self.sin[p] + ui * self.cos[p]
+            let (vr, vi) = (er - gr, ei - gi)
+            yr[4 * p + 2] = vr * self.cos[m + p] - vi * self.sin[m + p]
+            yi[4 * p + 2] = vr * self.sin[m + p] + vi * self.cos[m + p]
+            let (wr, wi) = (fr - hi, fi + hr)
+            yr[4 * p + 3] = wr * self.cos[2 * m + p] - wi * self.sin[2 * m + p]
+            yi[4 * p + 3] = wr * self.sin[2 * m + p] + wi * self.cos[2 * m + p]
+        }
+    }
+}
+
+/// (cos, sin) of k / n of a full turn, 0 <= k < n: whole numbers bring the angle below an eighth, so nothing is lost
+fn root<T: Real>(k: int, n: int) -> (T, T) noalloc {
+    // The angle in units of 1 / (8 n) of a turn: octant and rest
+    let octant = 8 * k / n
+    let rest = 8 * k - octant * n
+    let up = octant & 1 == 1
+    let angle = T(if up { n - rest } else { rest }) * T(PI / 4.0) / T(n)
+    let (s, c) = angle.sin_cos()
+    let (x, y) = if up { (s, c) } else { (c, s) }
+    match octant / 2 {
+        0 => (x, y)
+        1 => (-y, x)
+        2 => (-x, -y)
+        _ => (y, -x)
+    }
+}

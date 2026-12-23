@@ -1,0 +1,17 @@
+//! spec: 4.3 a function called through a value is entered through its test
+//! expect:
+//! | 4
+//! | [3, 2]
+//! trap: contract at 7?
+fn root(n: int) -> int
+    requires n >= 0
+{
+    n / 2
+}
+fn apply(f: fn(int) -> int, x: int) -> int { f(x) }
+fn main() {
+    print(apply(root, 8))
+    print([6, 4].map(root).collect())
+    let k = int.parse("-8") ?? 0
+    print(apply(root, k))
+}

@@ -1,0 +1,18 @@
+//! spec: 2.3 a plain x is accepted where T? is wanted
+//! expect:
+//! | some 4
+//! | none
+//! | some 5
+//! | [Some(1), None, Some(3)]
+fn half(n: int) -> int? {
+    if n % 2 == 1 { return None }
+    n / 2
+}
+fn show(x: int?) -> str { match x { Some(n) => f"some {n}", None => "none" } }
+fn main() {
+    print(show(half(8)))
+    print(show(half(3)))
+    print(show(5))
+    let xs: List<int?> = [1, None, 3]
+    print(xs)
+}

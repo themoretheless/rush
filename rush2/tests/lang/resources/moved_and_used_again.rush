@@ -1,0 +1,10 @@
+//! spec: 3.4 rule M: a resource that is used again after a function has taken it is E0402
+//! error: E0402 at 7:18?
+fn keep(f: File) -> File { f }
+fn main() ! Error {
+    let f = fs.create(path.join(fs.temp_dir()?, "a.txt"))?
+    let g = keep(f)
+    let h = keep(f)
+    g.close()?
+    h.close()?
+}

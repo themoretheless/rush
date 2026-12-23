@@ -1,0 +1,23 @@
+//! spec: 6.1 *= has the same definition with 1.0 and *
+//! expect:
+//! | 1.0
+//! | false
+//! | false
+fn main() {
+    let big = f64.from_bits(0x6BB0_0000_0000_0000)   // 2^700
+    let small = f64.from_bits(0x1430_0000_0000_0000) // 2^-700
+    mut xs = [1.0; 64]
+    xs[0] = big
+    xs[1] = big
+    xs[2] = small
+    xs[3] = small
+    mut p = 1.0
+    for x in xs { p *= x }
+    print(p)                                    // big * small and big * small
+    mut q = 1.0
+    for x in xs[..15] { q *= x }
+    print(q.is_finite())                        // big * big is infinite
+    mut r = 1.0
+    strict for x in xs { r *= x }
+    print(r.is_finite())
+}

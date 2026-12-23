@@ -1,0 +1,50 @@
+; for i in 0..n { chk index; t += p[i] } with a counter that checks its addition
+func @sum(i64, i64, i64) -> (i64) {
+b0:
+  %0 = param.i64 0
+  %1 = param.i64 1
+  %2 = param.i64 2
+  jmp b1
+b1:
+  %5 = phi.i64 [b0 0] [b2 %9]
+  %6 = phi.i64 [b0 0] [b2 %8]
+  %7 = icmp.lt.i64 %5, %1
+  br %7, b2, b3
+b2:
+  chkidx %5, %2, site 1
+  %4 = load.i64 %0[%5*8] ro
+  %8 = saddt.i64 %6, %4, site 2
+  %9 = saddt.i64 %5, 1, site 3
+  jmp b1
+b3:
+  ret %6
+}
+func @main() -> (i64) {
+b0:
+  %1 = slot.i64 80 align 16
+  jmp b1
+b1:
+  %2 = phi.i64 [b0 0] [b2 %3]
+  %4 = icmp.lt.i64 %2, 10
+  br %4, b2, b3
+b2:
+  store.i64 %2, %1[%2*8]
+  %3 = add.i64 %2, 1
+  jmp b1
+b3:
+  %5 = call.i64 @sum(%1, 10, 10)
+  ret %5
+}
+func @main_trap() -> (i64) {
+b0:
+  %1 = slot.i64 80 align 16
+  mfill %1, 0, 80
+  %5 = call.i64 @sum(%1, 10, 9)
+  ret %5
+}
+func @main_empty() -> (i64) {
+b0:
+  %1 = slot.i64 80 align 16
+  %5 = call.i64 @sum(%1, 0, -3)
+  ret %5
+}

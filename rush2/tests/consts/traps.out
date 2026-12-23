@@ -1,0 +1,30 @@
+status 1
+error[E0520]: `T` cannot be computed: index 3 is outside 0..3
+  --> traps.rush:7:11 in T
+7 | const T = table(5)
+              ^^^^^^^^
+  1:37 it fails here: `xs[i]`, i = 3, xs.len = 3
+  4:28 `pick` is called here
+error[E0520]: `Z` cannot be computed: division by zero
+  --> traps.rush:8:11 in Z
+8 | const Z = 10 / (3 - 3)
+              ^^^^^^^^^^^^
+error[E0520]: `O` cannot be computed: addition overflows: 9223372036854775807 + 1
+  --> traps.rush:9:11 in O
+9 | const O = 9223372036854775807 + one()
+              ^^^^^^^^^^^^^^^^^^^^^^^^^^^
+error[E0520]: `M` cannot be computed: there is no value, it is None
+  --> traps.rush:11:16 in M
+11 | const M: int = ([1, 2].first() ?? 0) + none_here().unwrap()
+                    ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  11:40 `Option.unwrap` is called here
+error[E0520]: `P` cannot be computed: n is 5, not below 3
+  --> traps.rush:13:11 in P
+13 | const P = check(5)
+               ^^^^^^^^
+  14:41 it fails here
+error[E0520]: `S` cannot be computed: assertion failed
+  --> traps.rush:15:11 in S
+15 | const S = short(7)
+               ^^^^^^^^
+  16:27 it fails here: `assert n < 3`

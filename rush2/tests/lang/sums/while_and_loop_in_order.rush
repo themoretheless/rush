@@ -1,0 +1,26 @@
+//! spec: 6.1 while, loop and fold add in the order of the rounds
+//! expect:
+//! | 0.0
+//! | 0.0
+//! | 0.0
+fn main() {
+    let big = 1e16
+    mut xs = [1.0; 64]
+    xs[0] = big
+    mut a = 0.0
+    mut i = 0
+    while i < 64 {
+        a += xs[i]
+        i += 1
+    }
+    print(a - big)
+    mut b = 0.0
+    i = 0
+    loop {
+        if i == 64 { break }
+        b += xs[i]
+        i += 1
+    }
+    print(b - big)
+    print(xs.fold(0.0, |s, x| s + x) - big)
+}

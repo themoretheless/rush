@@ -1,0 +1,19 @@
+//! spec: 1.2 'fn' '(' type,* ')' ('->' type)? ('!' type?)?
+//! expect:
+//! | 3
+//! | -1
+//! | fine wrong
+fn twice(f: fn(int) -> int ! Error, x: int) -> int ! Error { f(f(x)?) }
+fn check(f: fn(int) ! Error, x: int) -> str {
+    match f(x) { Ok(_) => "fine", Err(_) => "wrong" }
+}
+fn half(x: int) -> int ! Error {
+    if x % 2 != 0 { return Err("odd") }
+    x / 2
+}
+fn small(x: int) ! Error { if x > 9 { return Err("large") } }
+fn main() {
+    print(twice(half, 12) ?? -1)
+    print(twice(half, 6) ?? -1)
+    print(f"{check(small, 3)} {check(small, 30)}")
+}

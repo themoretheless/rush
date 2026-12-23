@@ -1,0 +1,11 @@
+//! spec: 3.2, 3.9 a Pool owns its objects: a copy of it has objects of its own under the same handles
+//! expect:
+//! | 5 1
+struct Item { n: int }
+fn main() {
+    mut p = Pool<Item>()
+    let h = p.insert(Item(1))
+    let q = p
+    p[h].n = 5
+    print(f"{p[h].n} {q[h].n}")
+}

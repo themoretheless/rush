@@ -1,0 +1,30 @@
+// softmax[j] against the loops written by hand: the greatest value, exp, the sum by the rule for loops, one division for each run
+fn hidden(x: int) -> int { if x > 0 { x } else { hidden(x + 1) } }
+fn alike(m: int, n: int) -> bool {
+    let a[i in 0..m, j in 0..n] = f32((i * 37 + j * 101) % 211 - 100) / 9.0
+    let p[i, j] = softmax[j](a[i, j] * 0.5)
+    let c[i, j] = softmax[i](a[i, j])
+    mut good = true
+    for i in 0..m {
+        mut top: f32 = -1000.0
+        for j in 0..n { top = top.max(a[i, j] * 0.5) }
+        mut s: f32 = 0.0
+        for j in 0..n { s += (a[i, j] * 0.5 - top).exp() }
+        for j in 0..n { if u32.from_bits(p[i, j]) != u32.from_bits((a[i, j] * 0.5 - top).exp() * (1.0 / s)) { good = false } }
+    }
+    for j in 0..n {
+        mut top: f32 = -1000.0
+        for i in 0..m { top = top.max(a[i, j]) }
+        mut s: f32 = 0.0
+        for i in 0..m { s += (a[i, j] - top).exp() }
+        for i in 0..m { if (c[i, j] - (a[i, j] - top).exp() * (1.0 / s)).abs() > 0.000001 { good = false } }
+    }
+    good
+}
+fn main() {
+    let one = hidden(-2)
+    for (m, n) in [(1, 1), (2, 5), (3, 15), (3, 16), (4, 33), (17, 70), (40, 3), (0, 4), (4, 0)] { print(alike(m * one, n * one)) }
+    let x = [0.0, -1.0 / 0.0, 0.0, 0.0]
+    let k[j] = softmax[j](x[j])
+    print(k.flatten())
+}

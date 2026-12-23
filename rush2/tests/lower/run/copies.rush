@@ -1,0 +1,38 @@
+// Values are independent of each other
+struct Bag { items: List<int>, n: int }
+fn add(mut b: Bag, x: int) { b.items.push(x); b.n += 1 }
+fn with_more(b: Bag, x: int) -> Bag { mut c = b; add(mut c, x); c }
+fn total(b: Bag) -> int { b.items.sum() }
+fn main() -> int {
+    mut a = [1, 2, 3]
+    mut b = a
+    b.push(4)
+    b[0] = 100
+    out(a.sum()); out(b.sum())
+    mut bag = Bag(items: [5], n: 1)
+    let old = bag
+    add(mut bag, 6)
+    out(total(old)); out(total(bag))
+    let more = with_more(bag, 7)
+    out(total(bag)); out(total(more)); out(more.n)
+    mut rows: List<List<int>> = []
+    for i in 0..3 { rows.push([i, i * i]) }
+    let first = rows[0]
+    rows[0][1] = 50
+    rows[2].push(9)
+    out(first[1]); out(rows[0][1]); out(rows[2].sum())
+    mut grid = [[0; 3]; 2]
+    grid[1][2] = 7
+    let g2 = grid
+    grid[1][2] = 8
+    out(g2[1][2]); out(grid[1][2]); out(grid[0].sum())
+    mut pair = (a, 5)
+    pair.0[1] = 77
+    out(a[1]); out(pair.0[1])
+    (a, b) = (b, a)
+    out(a.len()); out(b.len())
+    mut x = 1; mut y = 2
+    (x, y) = (y, x + y)
+    out(x * 10 + y)
+    0
+}

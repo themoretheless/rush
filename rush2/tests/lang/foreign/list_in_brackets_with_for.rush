@@ -1,0 +1,9 @@
+//! spec: 1.4 [x * 2 for x in xs if x > 0] -> xs.filter(…).map(…).collect()
+//! expect:
+//! | [4, 6]
+//! fixed: 7:         let ys = xs.filter(|x| x > 0).map(|x| x * 2).collect()
+fn main() {
+    let xs = [-1, 2, 3]
+    let ys = [x * 2 for x in xs if x > 0]
+    print(ys)
+}

@@ -1,0 +1,13 @@
+//! spec: 1.2 `is` stands in the row of the comparisons
+//! expect:
+//! | true
+//! | false
+//! | true
+enum Tok { Num(int), End }
+fn main() {
+    let t = Num(1)
+    let u = End
+    print(t is Num(_) && u is End)
+    print(t is End || u is Num(_))
+    print(!(t is End))
+}

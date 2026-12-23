@@ -1,0 +1,5 @@
+struct Odd { v: int }
+impl Eq for Odd { fn eq(self, o: Odd) -> bool { false } }
+struct Two { a: Odd }
+fn f(p: Two) { assert p == p }    //~ kept assert
+fn g(x: f64) { assert x == x }    //~ kept assert

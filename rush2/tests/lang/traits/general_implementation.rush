@@ -1,0 +1,13 @@
+//! spec: 2.4 impl<T> Trait for T serves all types without an implementation of their own
+//! expect:
+//! | a number
+//! | something
+//! | something
+trait Kind { fn kind(self) -> str }
+impl<T> Kind for T { fn kind(self) -> str { "something" } }
+impl Kind for int { fn kind(self) -> str { "a number" } }
+fn main() {
+    print(5.kind())
+    print("x".kind())
+    print([1].kind())
+}

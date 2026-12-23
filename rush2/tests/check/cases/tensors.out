@@ -1,0 +1,90 @@
+== known: t: Tensor<f64, [n, m]>
+2:63	{ t }	Tensor<f64, [_, _]>
+2:65	t	Tensor<f64, [n, m]>  = local t
+== square: t: Tensor<f64, [n, n]>
+3:45	{ t[0, 0] }	f64
+3:47	t[0, 0]	f64
+3:47	t	Tensor<f64, [n, n]>  = local t
+3:49	0	int
+3:52	0	int
+== named: m: Tensor<f64, [n, n]>, k: Tensor<f64, [_, _]>
+4:60	{...	Tensor<f64, [n, n]>
+5:5	let k = known(m)	()
+5:13	known(m)	Tensor<f64, [_, _]>  = decl known<n, n>
+5:13	known	-  = decl known
+5:19	m	-  = field 0
+5:19	m	Tensor<f64, [n, n]>  = local m
+5:9	k	Tensor<f64, [_, _]>  = local k
+6:5	print(square(k))	()
+6:5	print(square(k))	()  = decl print<f64>
+6:5	print	-  = decl print
+6:11	square(k)	-  = field 0
+6:11	square(k)	f64  = decl square<_>
+6:11	square	-  = decl square
+6:18	k	-  = field 0
+6:18	k	Tensor<f64, [_, _]>  = local k
+7:5	k	Tensor<f64, [_, _]>  = local k  > shape to Tensor<f64, [n, n]>
+== whole: a: Tensor<f32, s>, b: Tensor<f32, s>
+9:69	{ (a + b) * 2 - 0.5 / a }	Tensor<f32, s>
+9:71	(a + b) * 2 - 0.5 / a	Tensor<f32, s>
+9:71	(a + b) * 2	Tensor<f32, s>
+9:72	a + b	Tensor<f32, s>
+9:72	a	Tensor<f32, s>  = local a
+9:76	b	Tensor<f32, s>  = local b
+9:81	2	f32
+9:85	0.5 / a	Tensor<f32, s>
+9:85	0.5	f32
+9:91	a	Tensor<f32, s>  = local a
+== seen: xs: List<f32>, t: Tensor<f32, [_]>
+10:45	{ print(line(xs) + total(t)) }	()
+10:47	print(line(xs) + total(t))	()  = decl print<f32>
+10:47	print	-  = decl print
+10:53	line(xs) + total(t)	-  = field 0
+10:53	line(xs) + total(t)	f32
+10:53	line(xs)	f32  = decl line
+10:53	line	-  = decl line
+10:58	xs	-  = field 0
+10:58	xs	List<f32>  = local xs  > freeze tensor to Tensor<f32, [_]>
+10:64	total(t)	f32  = decl total
+10:64	total	-  = decl total
+10:70	t	-  = field 0
+10:70	t	Tensor<f32, [_]>  = local t  > items to [f32]
+== line: t: Tensor<f32, [_]>
+11:37	{ t[0] }	f32
+11:39	t[0]	f32
+11:39	t	Tensor<f32, [_]>  = local t
+11:41	0	int
+== total: xs: [f32]
+12:28	{ xs[0] }	f32
+12:30	xs[0]	f32
+12:30	xs	[f32]  = local xs
+12:33	0	int
+== lists: n: int, mut a: List<f64>, mut b: String
+13:18	{...	()
+14:5	mut (a, b) = ([0.0; n], "")	()
+14:18	([0.0; n], "")	(List<f64>, String)
+14:19	[0.0; n]	[f64]  > grow to List<f64>
+14:20	0.0	f64
+14:25	n	int  = local n
+14:29	""	str  > grow to String
+14:9	(a, b)	(List<f64>, String)
+14:10	a	List<f64>  = local a
+14:13	b	String  = local b
+15:5	a.push(4.0)	()
+15:5	a.push(4.0)	()  = method List<T>.push<f64>
+15:5	a.push	()  = method List<T>.push
+15:5	a	List<f64>  = local a
+15:12	4.0	-  = field 1
+15:12	4.0	f64
+16:5	b += "x"	()
+16:5	b	String  = local b
+16:10	"x"	str
+17:5	print(f"{a} {b}")	()  = decl print<str>
+17:5	print	-  = decl print
+17:11	f"{a} {b}"	-  = field 0
+17:11	f"{a} {b}"	str
+17:13	{a}	List<f64>
+17:14	a	List<f64>  = local a
+17:16	 	str
+17:17	{b}	String
+17:18	b	String  = local b

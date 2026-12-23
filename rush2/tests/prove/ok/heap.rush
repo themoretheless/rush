@@ -1,0 +1,37 @@
+//! A heap in a run: children of i are 2 i + 1 and 2 i + 2
+
+fn sift_down(mut xs: [int], from: int, n: int)
+    requires 0 <= from <= n && n <= xs.len()
+{
+    mut i = from
+    loop {
+        mut m = i
+        let l = 2 * i + 1
+        let r = l + 1
+        if l < n && xs[l] > xs[m] { m = l }
+        if r < n && xs[r] > xs[m] { m = r }
+        if m == i { return }
+        xs.swap(i, m)
+        i = m
+    }
+}
+
+fn sift_up(mut xs: [int], from: int)
+    requires 0 <= from < xs.len()
+{
+    mut i = from
+    while i > 0 {
+        let up = (i - 1) / 2
+        if xs[up] >= xs[i] { return }
+        xs.swap(i, up)
+        i = up
+    }
+}
+
+fn heap_sort(mut xs: [int]) {
+    for i in (0..xs.len() / 2).rev() { sift_down(mut xs, i, xs.len()) }
+    for n in (1..xs.len()).rev() {
+        xs.swap(0, n)
+        sift_down(mut xs, 0, n)
+    }
+}

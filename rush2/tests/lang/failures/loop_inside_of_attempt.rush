@@ -1,0 +1,15 @@
+//! spec: 4.1 a loop inside of an attempt is left as always; the block changes its own variables
+//! expect:
+//! | Ok([50, 30])
+fn main() {
+    let xs = [5, 3, 8, 1]
+    let r = attempt {
+        mut seen: List<int> = []
+        for x in xs {
+            if x == 8 { break }
+            seen.push(x * 10)
+        }
+        seen
+    }
+    print(r)
+}

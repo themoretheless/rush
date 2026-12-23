@@ -1,0 +1,41 @@
+// Functions that run only while compiling, conditions that call functions
+struct Color { r: u8, g: u8, b: u8 }
+impl Color {
+    @comptime fn hex(text: str) -> Color {
+        if text.len() != 7 { panic(f"a color looks like #d9482b, not {text}") }
+        Color(r: pair(text, 1), g: pair(text, 3), b: pair(text, 5))
+    }
+}
+fn pair(t: str, at: int) -> u8 { u8(digit(t.bytes()[at]) * 16 + digit(t.bytes()[at + 1])) }
+fn digit(b: u8) -> int { if b >= 'a' { int(b) - 87 } else { int(b) - 48 } }
+@comptime fn table(n: int) -> [int] { mut t = List<int>(); for i in 0..n { t.push(i * i) }; t }
+@comptime fn both(n: int) -> int { table(n)[n - 1] + Color.hex("#000001").b }
+const RED = Color.hex("#ff0000")
+const SIZE = 4
+fn is_text(name: str) -> bool { name == "str" || name == "String" }
+fn kinds<T>(x: T) -> int {
+    mut n = 0
+    for f in fields_of<T>() {
+        if const is_text(f.Type.name) { n += f.get(x).size() } else if const f.Type.name == "int" { n += f.get(x).size() * 100 } else { n += 10000 }
+        if const f.name.len() > 1 { n += 1 }
+    }
+    n
+}
+trait Size { fn size(self) -> int }
+impl Size for str { fn size(self) -> int { self.len() } }
+impl Size for int { fn size(self) -> int { 8 } }
+impl Size for bool { fn size(self) -> int { 1 } }
+struct Row { a: str, bb: int, c: bool }
+fn main() -> int {
+    let c = Color.hex("#d9482b")
+    out(int(c.r) * 65536 + int(c.g) * 256 + int(c.b))
+    out(int(RED.r))
+    let t = table(SIZE)
+    out(t[3] + t.len())
+    for i in 0..3 { out(table(5)[i + 2]) }
+    out(both(6))
+    out(kinds(Row(a: "xyz", bb: 7, c: true)))
+    out(kinds((1, "ab")))
+    if const SIZE > 3 && table(3).len() == 3 { out(1) } else { out(2) }
+    0
+}

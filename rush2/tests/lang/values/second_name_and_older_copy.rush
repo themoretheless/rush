@@ -1,0 +1,17 @@
+//! spec: 3.4 rule S: a value that was read before does not change through a second name
+//! expect:
+//! | [P(x: 10, tags: [5]), P(x: 2, tags: [])]
+//! | [P(x: 1, tags: []), P(x: 2, tags: [])]
+//! | P(x: 1, tags: [])
+struct P { x: int, tags: List<int> }
+fn main() {
+    mut ps = [P(1, []), P(2, [])]
+    let old = ps
+    let first = ps[0]
+    let p = mut ps[0]
+    p.x = 10
+    p.tags.push(5)
+    print(ps)
+    print(old)
+    print(first)
+}

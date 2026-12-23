@@ -1,0 +1,8 @@
+//! spec: 6.5 a kernel does not compute with f64: E0711
+//! error: E0711 at 6:42?
+fn main() {
+    let xs: List<f64> = [1.0, 2.0]
+    mut ys: List<f32> = [0, 0]
+    par(gpu) for i in 0..2 { ys[i] = f32(xs[i] * 2.0) }
+    print(ys)
+}

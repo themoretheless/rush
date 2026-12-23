@@ -1,0 +1,27 @@
+//! spec: 2.1 rule 5: division by zero gives infinity or no number, never the end of the task
+//! expect:
+//! | true
+//! | true
+//! | true
+//! | true
+//! | true
+//! | false
+//! | true
+//! | false
+//! | false
+//! | true
+fn main() {
+    let zero = 0.0
+    let one = 1.0
+    print(one / zero == f64.INFINITY)
+    print(-one / zero == -f64.INFINITY)
+    print(one / -zero < 0.0)
+    print(zero == -zero)
+    let none = zero / zero
+    print(none.is_nan())
+    print(none == none)
+    print(none != none)
+    print(none < one || none > one || none <= none)
+    print((one / zero).is_finite())
+    print(one.is_finite())
+}

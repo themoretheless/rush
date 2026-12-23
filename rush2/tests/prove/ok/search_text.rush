@@ -1,0 +1,33 @@
+//! Where a word stands in a text, tried at every place
+
+fn find(text: [u8], word: [u8]) -> int? {
+    if word.len() > text.len() { return None }
+    for i in 0..text.len() - word.len() + 1 {
+        mut j = 0
+        while j < word.len() && text[i + j] == word[j] { j += 1 }
+        if j == word.len() { return Some(i) }
+    }
+    None
+}
+
+fn starts_with(text: [u8], word: [u8]) -> bool {
+    if text.len() < word.len() { return false }
+    for i in 0..word.len() { if text[i] != word[i] { return false } }
+    true
+}
+
+/// Length of the longest beginning that is also an end, for each beginning
+fn borders(w: [u8]) -> List<int> {
+    if w.len() == 0 { return [] }
+    mut out = [0; w.len()]
+    mut k = 0
+    for i in 1..w.len()
+        invariant 0 <= k < i
+        invariant forall j in 0..i: 0 <= out[j] <= j
+    {
+        while k > 0 && w[i] != w[k] { k = out[k - 1] }
+        if w[i] == w[k] { k += 1 }
+        out[i] = k
+    }
+    out
+}

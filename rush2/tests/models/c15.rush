@@ -1,0 +1,25 @@
+struct Invoice { vendor: str, total: f64, paid: bool }
+
+fn weather(city: str) -> str {
+    let table = {"Paris": "rain, 9 C", "Tokyo": "sun, 21 C"}
+    table.get(city) ?? "unknown city"
+}
+
+fn main() ! Error {
+    let model = llm.load(gguf.decode(fs.mmap("models/small.gguf")?)?)?
+
+    mut chat = llm.chat(model.session(), system: "Be brief.", tools: [tool(weather)])
+    print("Q: What is the capital of France?")
+    print("A: ", end: "")
+    chat.send("What is the capital of France?", on: |e| if let Text(t) = e { print(t, end: "") })?
+    print("")
+
+    print("Q: How is the weather in Paris?")
+    print("A: ", end: "")
+    chat.send("How is the weather in Paris?", on: |e| if let Text(t) = e { print(t, end: "") })?
+    print("")
+
+    mut extract = llm.chat(model.session(), system: "Extract the invoice exactly as written.")
+    let inv = extract.ask<Invoice>("Acme Ltd billed 120.50 EUR, not paid yet.")?
+    print(f"{inv.vendor}: {inv.total:.2} paid={inv.paid}")
+}

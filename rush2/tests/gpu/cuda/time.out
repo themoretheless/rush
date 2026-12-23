@@ -1,0 +1,327 @@
+> open
+  open 0
+> kernel idle 8 1
+  kernel 0
+> kernel cube 32 3
+  kernel 1
+> kernel busy 16 1
+  kernel 2
+> block a 1M
+> go idle 9000 1 1 1 9000
+  launch 0
+> wait 1
+  ended 0
+> log
+  | cuInit
+  | cuDevicePrimaryCtxRetain
+  | cuStreamCreate
+  | cuMemAlloc 10240
+  | cuMemHostAlloc 10240
+  | cuMemcpyHtoDAsync 10240 pageable
+  | cuModuleLoadDataEx
+  | cuModuleLoadDataEx
+  | cuModuleLoadDataEx
+  | cuLaunchKernelEx idle$gpu grid 256 1 1 block 16 1 1 of 9000 1 1 0 0 0
+  | cuMemcpyDtoHAsync 40 pinned
+  | cuStreamSynchronize -> 0
+  | cuLaunchKernelEx idle$gpu grid 19 1 1 block 16 1 1 of 9000 1 1 4096 0 0
+  | cuMemcpyDtoHAsync 40 pinned
+  | cuStreamSynchronize -> 0
+  | cuLaunchKernelEx idle$gpu grid 19 1 1 block 16 1 1 of 9000 1 1 4400 0 0
+  | cuMemcpyDtoHAsync 40 pinned
+  | cuStreamSynchronize -> 0
+  | cuLaunchKernelEx idle$gpu grid 19 1 1 block 16 1 1 of 9000 1 1 4704 0 0
+  | cuMemcpyDtoHAsync 40 pinned
+  | cuStreamSynchronize -> 0
+  | cuLaunchKernelEx idle$gpu grid 19 1 1 block 16 1 1 of 9000 1 1 5008 0 0
+  | cuMemcpyDtoHAsync 40 pinned
+  | cuStreamSynchronize -> 0
+  | cuLaunchKernelEx idle$gpu grid 19 1 1 block 16 1 1 of 9000 1 1 5312 0 0
+  | cuMemcpyDtoHAsync 40 pinned
+  | cuStreamSynchronize -> 0
+  | cuLaunchKernelEx idle$gpu grid 19 1 1 block 16 1 1 of 9000 1 1 5616 0 0
+  | cuMemcpyDtoHAsync 40 pinned
+  | cuStreamSynchronize -> 0
+  | cuLaunchKernelEx idle$gpu grid 19 1 1 block 16 1 1 of 9000 1 1 5920 0 0
+  | cuMemcpyDtoHAsync 40 pinned
+  | cuStreamSynchronize -> 0
+  | cuLaunchKernelEx idle$gpu grid 19 1 1 block 16 1 1 of 9000 1 1 6224 0 0
+  | cuMemcpyDtoHAsync 40 pinned
+  | cuStreamSynchronize -> 0
+  | cuLaunchKernelEx idle$gpu grid 19 1 1 block 16 1 1 of 9000 1 1 6528 0 0
+  | cuMemcpyDtoHAsync 40 pinned
+  | cuStreamSynchronize -> 0
+  | cuLaunchKernelEx idle$gpu grid 19 1 1 block 16 1 1 of 9000 1 1 6832 0 0
+  | cuMemcpyDtoHAsync 40 pinned
+  | cuStreamSynchronize -> 0
+  | cuLaunchKernelEx idle$gpu grid 19 1 1 block 16 1 1 of 9000 1 1 7136 0 0
+  | cuMemcpyDtoHAsync 40 pinned
+  | cuStreamSynchronize -> 0
+  | cuLaunchKernelEx idle$gpu grid 19 1 1 block 16 1 1 of 9000 1 1 7440 0 0
+  | cuMemcpyDtoHAsync 40 pinned
+  | cuStreamSynchronize -> 0
+  | cuLaunchKernelEx idle$gpu grid 19 1 1 block 16 1 1 of 9000 1 1 7744 0 0
+  | cuMemcpyDtoHAsync 40 pinned
+  | cuStreamSynchronize -> 0
+  | cuLaunchKernelEx idle$gpu grid 19 1 1 block 16 1 1 of 9000 1 1 8048 0 0
+  | cuMemcpyDtoHAsync 40 pinned
+  | cuStreamSynchronize -> 0
+  | cuLaunchKernelEx idle$gpu grid 19 1 1 block 16 1 1 of 9000 1 1 8352 0 0
+  | cuMemcpyDtoHAsync 40 pinned
+  | cuStreamSynchronize -> 0
+  | cuLaunchKernelEx idle$gpu grid 22 1 1 block 16 1 1 of 9000 1 1 8656 0 0
+  | cuMemcpyDtoHAsync 40 pinned
+  | cuStreamSynchronize -> 0
+> go idle 300 1 1 1 300
+  launch 0
+> log
+  | cuLaunchKernelEx idle$gpu grid 19 1 1 block 16 1 1 of 300 1 1 0 0 0
+> wait 1
+  ended 0
+> go idle 4000 1 1 1 1000
+  launch 0
+> go idle 100 1 1 1 100
+  launch 0
+> wait 1
+  ended 1
+  site 0 round 1000 0 0 1000 1000 
+> log
+  | cuMemcpyDtoHAsync 40 pinned
+  | cuStreamSynchronize -> 0
+  | cuLaunchKernelEx idle$gpu grid 19 1 1 block 16 1 1 of 4000 1 1 0 0 0
+  | cuMemcpyDtoHAsync 40 pinned
+  | cuStreamSynchronize -> 0
+  | cuLaunchKernelEx idle$gpu grid 19 1 1 block 16 1 1 of 4000 1 1 304 0 0
+  | cuMemcpyDtoHAsync 40 pinned
+  | cuStreamSynchronize -> 0
+  | cuLaunchKernelEx idle$gpu grid 19 1 1 block 16 1 1 of 4000 1 1 608 0 0
+  | cuMemcpyDtoHAsync 40 pinned
+  | cuStreamSynchronize -> 0
+  | cuLaunchKernelEx idle$gpu grid 19 1 1 block 16 1 1 of 4000 1 1 912 0 0
+  | cuMemcpyDtoHAsync 40 pinned
+  | cuStreamSynchronize -> 0
+  | cuMemcpyHtoDAsync 40 pageable
+> go idle 300 1 1 1 200
+  launch 0
+> go idle 4000 1 1 1 100
+  launch 0
+> wait 1
+  ended 1
+  site 0 round 200 0 0 200 200 
+> go idle 300 1 1 1 300
+  launch 0
+> wait 1
+  ended 0
+> log
+  | cuLaunchKernelEx idle$gpu grid 19 1 1 block 16 1 1 of 300 1 1 0 0 0
+  | cuMemcpyDtoHAsync 40 pinned
+  | cuStreamSynchronize -> 0
+  | cuMemcpyHtoDAsync 40 pageable
+  | cuLaunchKernelEx idle$gpu grid 19 1 1 block 16 1 1 of 300 1 1 0 0 0
+  | cuMemcpyDtoHAsync 40 pinned
+  | cuStreamSynchronize -> 0
+> stop 3
+> go idle 4000 1 1 1 4000
+  launch 0
+> wait 1
+  ended 3
+> stop 0
+> log
+  | cuLaunchKernelEx idle$gpu grid 10 1 1 block 16 1 1 of 4000 1 1 0 0 0
+  | cuMemcpyDtoHAsync 40 pinned
+  | cuStreamSynchronize -> 0
+  | cuLaunchKernelEx idle$gpu grid 19 1 1 block 16 1 1 of 4000 1 1 160 0 0
+  | cuMemcpyDtoHAsync 40 pinned
+  | cuStreamSynchronize -> 0
+> go cube 30 40 3 1 a:3:14400 30 40 3600
+  launch 0
+> wait 1
+  ended 0
+> log
+  | cuMemAlloc 1048576
+  | cuMemcpyHtoDAsync 14400 pageable
+  | cuLaunchKernelEx cube$gpu grid 2 40 3 block 16 1 1 of 30 40 3 0 0 0
+  | cuMemcpyDtoHAsync 40 pinned
+  | cuStreamSynchronize -> 0
+  | cuMemcpyDtoHAsync 14400 pageable
+> go cube 30 40 3 1 a:3:14400 30 40 3600
+  launch 0
+> wait 1
+  ended 0
+> log
+  | cuMemcpyHtoDAsync 14400 pageable
+  | cuLaunchKernelEx cube$gpu grid 2 3 1 block 16 1 1 of 30 40 3 0 0 0
+  | cuMemcpyDtoHAsync 40 pinned
+  | cuStreamSynchronize -> 0
+  | cuLaunchKernelEx cube$gpu grid 2 3 1 block 16 1 1 of 30 40 3 0 3 0
+  | cuMemcpyDtoHAsync 40 pinned
+  | cuStreamSynchronize -> 0
+  | cuLaunchKernelEx cube$gpu grid 2 3 1 block 16 1 1 of 30 40 3 0 6 0
+  | cuMemcpyDtoHAsync 40 pinned
+  | cuStreamSynchronize -> 0
+  | cuLaunchKernelEx cube$gpu grid 2 3 1 block 16 1 1 of 30 40 3 0 9 0
+  | cuMemcpyDtoHAsync 40 pinned
+  | cuStreamSynchronize -> 0
+  | cuLaunchKernelEx cube$gpu grid 2 3 1 block 16 1 1 of 30 40 3 0 12 0
+  | cuMemcpyDtoHAsync 40 pinned
+  | cuStreamSynchronize -> 0
+  | cuLaunchKernelEx cube$gpu grid 2 3 1 block 16 1 1 of 30 40 3 0 15 0
+  | cuMemcpyDtoHAsync 40 pinned
+  | cuStreamSynchronize -> 0
+  | cuLaunchKernelEx cube$gpu grid 2 3 1 block 16 1 1 of 30 40 3 0 18 0
+  | cuMemcpyDtoHAsync 40 pinned
+  | cuStreamSynchronize -> 0
+  | cuLaunchKernelEx cube$gpu grid 2 3 1 block 16 1 1 of 30 40 3 0 21 0
+  | cuMemcpyDtoHAsync 40 pinned
+  | cuStreamSynchronize -> 0
+  | cuLaunchKernelEx cube$gpu grid 2 3 1 block 16 1 1 of 30 40 3 0 24 0
+  | cuMemcpyDtoHAsync 40 pinned
+  | cuStreamSynchronize -> 0
+  | cuLaunchKernelEx cube$gpu grid 2 3 1 block 16 1 1 of 30 40 3 0 27 0
+  | cuMemcpyDtoHAsync 40 pinned
+  | cuStreamSynchronize -> 0
+  | cuLaunchKernelEx cube$gpu grid 2 3 1 block 16 1 1 of 30 40 3 0 30 0
+  | cuMemcpyDtoHAsync 40 pinned
+  | cuStreamSynchronize -> 0
+  | cuLaunchKernelEx cube$gpu grid 2 3 1 block 16 1 1 of 30 40 3 0 33 0
+  | cuMemcpyDtoHAsync 40 pinned
+  | cuStreamSynchronize -> 0
+  | cuLaunchKernelEx cube$gpu grid 2 4 1 block 16 1 1 of 30 40 3 0 36 0
+  | cuMemcpyDtoHAsync 40 pinned
+  | cuStreamSynchronize -> 0
+  | cuLaunchKernelEx cube$gpu grid 2 3 1 block 16 1 1 of 30 40 3 0 0 1
+  | cuMemcpyDtoHAsync 40 pinned
+  | cuStreamSynchronize -> 0
+  | cuLaunchKernelEx cube$gpu grid 2 3 1 block 16 1 1 of 30 40 3 0 3 1
+  | cuMemcpyDtoHAsync 40 pinned
+  | cuStreamSynchronize -> 0
+  | cuLaunchKernelEx cube$gpu grid 2 3 1 block 16 1 1 of 30 40 3 0 6 1
+  | cuMemcpyDtoHAsync 40 pinned
+  | cuStreamSynchronize -> 0
+  | cuLaunchKernelEx cube$gpu grid 2 3 1 block 16 1 1 of 30 40 3 0 9 1
+  | cuMemcpyDtoHAsync 40 pinned
+  | cuStreamSynchronize -> 0
+  | cuLaunchKernelEx cube$gpu grid 2 3 1 block 16 1 1 of 30 40 3 0 12 1
+  | cuMemcpyDtoHAsync 40 pinned
+  | cuStreamSynchronize -> 0
+  | cuLaunchKernelEx cube$gpu grid 2 3 1 block 16 1 1 of 30 40 3 0 15 1
+  | cuMemcpyDtoHAsync 40 pinned
+  | cuStreamSynchronize -> 0
+  | cuLaunchKernelEx cube$gpu grid 2 3 1 block 16 1 1 of 30 40 3 0 18 1
+  | cuMemcpyDtoHAsync 40 pinned
+  | cuStreamSynchronize -> 0
+  | cuLaunchKernelEx cube$gpu grid 2 3 1 block 16 1 1 of 30 40 3 0 21 1
+  | cuMemcpyDtoHAsync 40 pinned
+  | cuStreamSynchronize -> 0
+  | cuLaunchKernelEx cube$gpu grid 2 3 1 block 16 1 1 of 30 40 3 0 24 1
+  | cuMemcpyDtoHAsync 40 pinned
+  | cuStreamSynchronize -> 0
+  | cuLaunchKernelEx cube$gpu grid 2 3 1 block 16 1 1 of 30 40 3 0 27 1
+  | cuMemcpyDtoHAsync 40 pinned
+  | cuStreamSynchronize -> 0
+  | cuLaunchKernelEx cube$gpu grid 2 3 1 block 16 1 1 of 30 40 3 0 30 1
+  | cuMemcpyDtoHAsync 40 pinned
+  | cuStreamSynchronize -> 0
+  | cuLaunchKernelEx cube$gpu grid 2 3 1 block 16 1 1 of 30 40 3 0 33 1
+  | cuMemcpyDtoHAsync 40 pinned
+  | cuStreamSynchronize -> 0
+  | cuLaunchKernelEx cube$gpu grid 2 4 1 block 16 1 1 of 30 40 3 0 36 1
+  | cuMemcpyDtoHAsync 40 pinned
+  | cuStreamSynchronize -> 0
+  | cuLaunchKernelEx cube$gpu grid 2 3 1 block 16 1 1 of 30 40 3 0 0 2
+  | cuMemcpyDtoHAsync 40 pinned
+  | cuStreamSynchronize -> 0
+  | cuLaunchKernelEx cube$gpu grid 2 3 1 block 16 1 1 of 30 40 3 0 3 2
+  | cuMemcpyDtoHAsync 40 pinned
+  | cuStreamSynchronize -> 0
+  | cuLaunchKernelEx cube$gpu grid 2 3 1 block 16 1 1 of 30 40 3 0 6 2
+  | cuMemcpyDtoHAsync 40 pinned
+  | cuStreamSynchronize -> 0
+  | cuLaunchKernelEx cube$gpu grid 2 3 1 block 16 1 1 of 30 40 3 0 9 2
+  | cuMemcpyDtoHAsync 40 pinned
+  | cuStreamSynchronize -> 0
+  | cuLaunchKernelEx cube$gpu grid 2 3 1 block 16 1 1 of 30 40 3 0 12 2
+  | cuMemcpyDtoHAsync 40 pinned
+  | cuStreamSynchronize -> 0
+  | cuLaunchKernelEx cube$gpu grid 2 3 1 block 16 1 1 of 30 40 3 0 15 2
+  | cuMemcpyDtoHAsync 40 pinned
+  | cuStreamSynchronize -> 0
+  | cuLaunchKernelEx cube$gpu grid 2 3 1 block 16 1 1 of 30 40 3 0 18 2
+  | cuMemcpyDtoHAsync 40 pinned
+  | cuStreamSynchronize -> 0
+  | cuLaunchKernelEx cube$gpu grid 2 3 1 block 16 1 1 of 30 40 3 0 21 2
+  | cuMemcpyDtoHAsync 40 pinned
+  | cuStreamSynchronize -> 0
+  | cuLaunchKernelEx cube$gpu grid 2 3 1 block 16 1 1 of 30 40 3 0 24 2
+  | cuMemcpyDtoHAsync 40 pinned
+  | cuStreamSynchronize -> 0
+  | cuLaunchKernelEx cube$gpu grid 2 3 1 block 16 1 1 of 30 40 3 0 27 2
+  | cuMemcpyDtoHAsync 40 pinned
+  | cuStreamSynchronize -> 0
+  | cuLaunchKernelEx cube$gpu grid 2 3 1 block 16 1 1 of 30 40 3 0 30 2
+  | cuMemcpyDtoHAsync 40 pinned
+  | cuStreamSynchronize -> 0
+  | cuLaunchKernelEx cube$gpu grid 2 3 1 block 16 1 1 of 30 40 3 0 33 2
+  | cuMemcpyDtoHAsync 40 pinned
+  | cuStreamSynchronize -> 0
+  | cuLaunchKernelEx cube$gpu grid 2 4 1 block 16 1 1 of 30 40 3 0 36 2
+  | cuMemcpyDtoHAsync 40 pinned
+  | cuStreamSynchronize -> 0
+  | cuMemcpyDtoHAsync 14400 pageable
+> go cube 30 4 3 1 a:3:14400 30 4 360
+  launch 0
+> wait 1
+  ended 0
+> log
+  | cuMemcpyHtoDAsync 14400 pageable
+  | cuLaunchKernelEx cube$gpu grid 2 4 1 block 16 1 1 of 30 4 3 0 0 0
+  | cuMemcpyDtoHAsync 40 pinned
+  | cuStreamSynchronize -> 0
+  | cuLaunchKernelEx cube$gpu grid 2 4 1 block 16 1 1 of 30 4 3 0 0 1
+  | cuMemcpyDtoHAsync 40 pinned
+  | cuStreamSynchronize -> 0
+  | cuLaunchKernelEx cube$gpu grid 2 4 1 block 16 1 1 of 30 4 3 0 0 2
+  | cuMemcpyDtoHAsync 40 pinned
+  | cuStreamSynchronize -> 0
+  | cuMemcpyDtoHAsync 14400 pageable
+> go busy 100 1 1 1 a:3:400 1
+  launch 0
+> wait 1
+  ended 0
+> go busy 100 1 1 1 a:3:400 100
+  launch 0
+> wait 1
+  ended 0
+> log
+  | cuMemcpyHtoDAsync 400 pageable
+  | cuLaunchKernelEx busy$gpu grid 7 1 1 block 16 1 1 of 100 1 1 0 0 0
+  | cuStreamSynchronize -> 0
+  | cuMemcpyDtoHAsync 400 pageable
+  | cuMemcpyHtoDAsync 400 pageable
+  | cuLaunchKernelEx busy$gpu grid 7 1 1 block 16 1 1 of 100 1 1 0 0 0
+  | cuStreamSynchronize -> 0
+  | cuMemcpyDtoHAsync 400 pageable
+> go busy 100 1 1 1 a:3:400 100
+  launch 0
+> wait 1
+  ended 0
+> log
+  | cuMemcpyHtoDAsync 400 pageable
+  | cuLaunchKernelEx busy$gpu grid 1 1 1 block 16 1 1 of 100 1 1 0 0 0
+  | cuStreamSynchronize -> 0
+  | cuLaunchKernelEx busy$gpu grid 1 1 1 block 16 1 1 of 100 1 1 16 0 0
+  | cuStreamSynchronize -> 0
+  | cuLaunchKernelEx busy$gpu grid 1 1 1 block 16 1 1 of 100 1 1 32 0 0
+  | cuStreamSynchronize -> 0
+  | cuLaunchKernelEx busy$gpu grid 1 1 1 block 16 1 1 of 100 1 1 48 0 0
+  | cuStreamSynchronize -> 0
+  | cuLaunchKernelEx busy$gpu grid 1 1 1 block 16 1 1 of 100 1 1 64 0 0
+  | cuStreamSynchronize -> 0
+  | cuLaunchKernelEx busy$gpu grid 1 1 1 block 16 1 1 of 100 1 1 80 0 0
+  | cuStreamSynchronize -> 0
+  | cuLaunchKernelEx busy$gpu grid 1 1 1 block 16 1 1 of 100 1 1 96 0 0
+  | cuStreamSynchronize -> 0
+  | cuMemcpyDtoHAsync 400 pageable
+> close
+> count
+  launches 78, bytes in 54720 out 47160, objects 0 0 0 0 0 0

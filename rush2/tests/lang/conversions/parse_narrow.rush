@@ -1,0 +1,18 @@
+//! spec: 2.1 T.parse(text) -> T ! Error: the limits are those of T
+//! expect:
+//! | 255
+//! | true
+//! | true
+//! | -128
+//! | true
+//! | 18446744073709551615
+//! | true
+fn main() {
+    print(u8.parse("255") ?? 0)
+    print(u8.parse("256").is_err())
+    print(u8.parse("-1").is_err())
+    print(i8.parse("-128") ?? 0)
+    print(i8.parse("128").is_err())
+    print(u64.parse("18446744073709551615") ?? 0)
+    print(u64.parse("18446744073709551616").is_err())
+}

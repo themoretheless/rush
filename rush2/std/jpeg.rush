@@ -1,0 +1,574 @@
+//! JPEG (ITU T.81), baseline and progressive. The transforms and the colours are whole numbers, the same as those of libjpeg to the last bit
+
+// The place in the block of the k-th number in the stream
+const ZIGZAG: [u8; 64] = [
+    0, 1, 8, 16, 9, 2, 3, 10, 17, 24, 32, 25, 18, 11, 4, 5, 12, 19, 26, 33, 40, 48, 41, 34, 27, 20, 13, 6, 7, 14, 21, 28,
+    35, 42, 49, 56, 57, 50, 43, 36, 29, 22, 15, 23, 30, 37, 44, 51, 58, 59, 52, 45, 38, 31, 39, 46, 53, 60, 61, 54, 47, 55, 62, 63,
+]
+
+/// The picture in a JPEG file, turned upright when its EXIF data says how the camera was held. Gray, YCbCr, RGB, CMYK and YCCK with 8 bits:
+/// ```jpeg.decode(b"\xff\xd8\xff\xd9").is_err()```
+@alias("read", "decode_jpeg", "load") pub fn decode(data: [u8], max: int = 256 * MIB) -> Image<Rgba8> ! Error notrap {
+    attempt { read(data, max)? }
+}
+
+fn bad(text: str) -> Error { Error("jpeg: " + text, Format) }
+const CUT = Error("jpeg: the data ends too early", Format)
+const NO_CODE = Error("jpeg: bits that are no code", Format)
+
+/// One channel of the picture, in blocks of 8 x 8 numbers
+struct Part {
+    id: u8, h: int, v: int, table: u8                            // h, v: blocks in each unit of the stream
+    width: int = 0, height: int = 0                              // numbers that belong to the picture
+    across: int = 0, down: int = 0                               // blocks, the last units filled up
+    steps: [u16; 64]? = None                                     // what the numbers of a block are multiplied with, set by the first scan
+    last: int = 0                                                // the mean of the block before
+    numbers: List<i16> = []                                      // progressive: all blocks before the transform
+    known: [i8; 64] = [-1; 64]                                   // progressive: the lowest bit that is known, -1: nothing
+    plane: List<u8> = []
+}
+
+struct Tables {
+    steps: [[u16; 64]; 4] = [[0; 64]; 4]
+    codes: [Codes?; 8] = [None; 8]                               // four for means, four for the rest
+    restart: int = 0
+    adobe: int = -1
+    jfif: bool = false
+    turn: int = 1
+}
+
+fn read(data: [u8], max: int) -> Image<Rgba8> ! Error {
+    if !data.starts_with([0xff, 0xd8]) { return Err(bad("this is no JPEG file")) }
+    mut t = Tables()
+    mut parts = List<Part>()
+    mut (width, height, progressive) = (0, 0, false)
+    mut work = 0
+    mut r = Reader(data, 2)
+    loop {
+        let mark = next_mark(data, mut r.at)?
+        if mark == 0xd9 { break }
+        if mark == 1 || 0xd0 <= mark <= 0xd8 { return Err(bad("a mark in a wrong place")) }
+        let size = int(r.read_be<u16>()?)
+        if size < 2 { return Err(bad("a part with a wrong length")) }
+        let body = r.take(size - 2)?
+        match mark {
+            0xdb => read_steps(body, mut t)?,
+            0xc4 => read_codes(body, mut t)?,
+            0xdd => { if body.len() != 2 { return Err(bad("a part with a wrong length")) }; t.restart = int(u16.from_be_bytes(body)) }
+            0xc0 | 0xc1 | 0xc2 => {
+                if !parts.is_empty() { return Err(bad("two pictures in one file")) }
+                progressive = mark == 0xc2
+                (height, width) = read_frame(body, mut parts, progressive, data.len(), max)?
+            }
+            0xda => {
+                if parts.is_empty() { return Err(bad("the size of the picture is missing")) }
+                // No file needs a hundred walks over the whole picture, but a small one could ask for thousands
+                if work > 100 { return Err(Error("jpeg: more than a hundred passes", Unsupported)) }
+                work += 1
+                read_scan(body, data, mut r.at, mut t, mut parts, progressive)?
+            }
+            0xc3 | 0xc5..=0xc7 | 0xc9..=0xcf => return Err(Error("jpeg: lossless, hierarchical and arithmetic forms are not read", Unsupported)),
+            0xe0 => { if body.starts_with(b"JFIF\0") { t.jfif = true } }
+            0xe1 => { if body.starts_with(b"Exif\0\0") { t.turn = orientation(body[6..]) ?? 1 } }
+            0xee => { if body.starts_with(b"Adobe") && body.len() >= 12 { t.adobe = int(body[11]) } }
+            _ => {}
+        }
+    }
+    if parts.is_empty() || parts.any(|p| p.steps.is_none()) { return Err(CUT) }
+    if progressive {
+        for p in mut parts {
+            let steps = p.steps.unwrap()
+            for y in 0..p.down { for x in 0..p.across {
+                let at = 64 * (y * p.across + x)
+                mut block: [i16; 64] = p.numbers[at..at + 64]
+                transform(block, steps, mut p.plane[8 * (8 * y * p.across + x)..], 8 * p.across)
+            } }
+        }
+    }
+    let img = join(parts, width, height, t)
+    match t.turn {
+        2 => img.flip_horizontal(), 3 => img.rotate90(2), 4 => img.flip_vertical(),
+        5 => img.rotate90(1).flip_horizontal(), 6 => img.rotate90(1),
+        7 => img.rotate90(3).flip_horizontal(), 8 => img.rotate90(3),
+        _ => img,
+    }
+}
+
+// ---- the parts of the file
+
+/// The next mark: 0xff and a number. What lies in front of it is skipped
+fn next_mark(data: [u8], mut at: int) -> int ! Error noalloc {
+    while at + 1 < data.len() {
+        if data[at] == 0xff && data[at + 1] != 0 && data[at + 1] != 0xff { at += 2; return int(data[at - 1]) }
+        at += 1
+    }
+    Err(CUT)
+}
+
+fn read_steps(body: [u8], mut t: Tables) ! Error {
+    mut r = Reader(body)
+    while r.at < body.len() {
+        let head = r.read_be<u8>()?
+        if head > 0x13 || head & 15 > 3 { return Err(bad("a wrong table of steps")) }
+        for k in 0..64 { t.steps[head & 15][ZIGZAG[k]] = if head > 15 { r.read_be<u16>()? } else { u16(r.read_be<u8>()?) } }
+    }
+}
+
+fn read_codes(body: [u8], mut t: Tables) ! Error {
+    mut r = Reader(body)
+    while r.at < body.len() {
+        let head = r.read_be<u8>()?
+        if head > 0x13 || head & 15 > 3 { return Err(bad("a wrong table of codes")) }
+        let counts = r.take(16)?
+        let symbols = r.take(counts.sum())?
+        t.codes[(head >> 4) * 4 + (head & 15)] = Codes.new(counts, symbols) ?? return Err(bad("impossible lengths of codes"))
+    }
+}
+
+/// The size of the picture and its channels
+fn read_frame(body: [u8], mut parts: List<Part>, progressive: bool, input: int, max: int) -> (int, int) ! Error {
+    if body.len() < 6 || body.len() != 6 + 3 * body[5] { return Err(bad("a part with a wrong length")) }
+    if body[0] != 8 { return Err(Error(f"jpeg: {body[0]} bits for each number are not read", Unsupported)) }
+    let (height, width) = (int(u16.from_be_bytes(body[1..3])), int(u16.from_be_bytes(body[3..5])))
+    if width == 0 || height == 0 { return Err(bad("a picture without pixels")) }
+    if width > max / 4 / height { return Err(Error(f"jpeg: {width} x {height} pixels are more than {max} bytes", TooBig)) }
+    if ![1, 3, 4].contains(int(body[5])) { return Err(Error(f"jpeg: {body[5]} channels are not read", Unsupported)) }
+    for [id, hv, table] in body[6..].array_chunks<3>() {
+        let (h, v) = (int(hv >> 4), int(hv & 15))
+        if !(1 <= h <= 4) || !(1 <= v <= 4) || table > 3 || parts.any(|p| p.id == id) { return Err(bad("a wrong channel")) }
+        parts.push(Part(id, h, v, table))
+    }
+    let (h, v) = largest(parts)
+    mut blocks = 0
+    for p in mut parts {
+        p.width = (width * p.h + h - 1) / h
+        p.height = (height * p.v + v - 1) / v
+        p.across = (width + 8 * h - 1) / (8 * h) * p.h
+        p.down = (height + 8 * v - 1) / (8 * v) * p.v
+        blocks += ((p.width + 7) / 8) * ((p.height + 7) / 8)
+    }
+    // Every block has at least one bit, so a short file gets no memory for a large picture
+    if blocks / 8 > input { return Err(CUT) }
+    for p in mut parts {
+        p.plane = [0; 64 * p.across * p.down]
+        if progressive { p.numbers = [0; 64 * p.across * p.down] }
+    }
+    (height, width)
+}
+
+fn largest(parts: [Part]) -> (int, int) {
+    mut (h, v) = (1, 1)
+    for p in parts { h = h.max(p.h); v = v.max(p.v) }
+    (h, v)
+}
+
+/// The mark for the way the camera was held, 1 to 8, from EXIF data; None when it is missing or damaged
+fn orientation(tiff: [u8]) -> int? {
+    let little = tiff.starts_with(b"II*\0")
+    if !little && !tiff.starts_with(b"MM\0*") { return None }
+    let number = |at: int, n: int| {
+        mut x = 0
+        for i in 0..n { x = x << 8 | tiff[if little { at + n - 1 - i } else { at + i }] }
+        x
+    }
+    if tiff.len() < 8 { return None }
+    let start = number(4, 4)
+    if start > tiff.len() - 2 { return None }
+    let count = number(start, 2).min((tiff.len() - start - 2) / 12)
+    for i in 0..count {
+        let at = start + 2 + 12 * i
+        if number(at, 2) == 0x112 && number(at + 2, 2) == 3 && 1 <= number(at + 8, 2) <= 8 { return Some(number(at + 8, 2)) }
+    }
+    None
+}
+
+// ---- the codes
+
+/// A table for the codes of up to 10 bits: the symbol << 8 | the bits; 0 for a longer one. These are found by their number: below
+/// `limit[b]` all codes with their first 16 bits have at most b bits, and `symbols[code + offset[b]]` is what such a code stands for
+struct Codes { fast: [u16; 1024], limit: [int; 18], offset: [int; 17], symbols: [u8; 256] }
+impl Codes {
+    fn new(counts: [u8], symbols: [u8]) -> Codes? {
+        mut c = Codes([0; 1024], [0; 18], [0; 17], [0; 256])
+        if symbols.len() > 256 { return None }
+        c.symbols[0..symbols.len()] = symbols
+        mut code = 0
+        mut next = 0
+        for b in 1..=16 {
+            let n = int(counts[b - 1])
+            if code + n > 1 << b { return None }
+            c.offset[b] = next - code
+            if b <= 10 {
+                for i in 0..n { c.fast[(code + i) << (10 - b)..(code + i + 1) << (10 - b)].fill(u16(int(symbols[next + i]) << 8 | b)) }
+            }
+            next += n
+            code += n
+            c.limit[b] = code << (16 - b)
+            code *= 2
+        }
+        Some(c)
+    }
+}
+
+/// The bits of a scan; the next one is the highest of `hold`. Behind the end come zeros, `missing` counts them
+struct Bits { data: [u8], at: int, hold: u64 = 0, have: int = 0, missing: int = 0 }
+impl Bits {
+    /// At least 48 bits
+    @inline fn fill(mut self) noalloc { if self.have < 48 { self.more() } }
+    fn more(mut self) noalloc {
+        if self.at + 8 <= self.data.len() {
+            let x = u64.from_be_bytes(self.data[self.at..self.at + 8])
+            // No byte is 0xff
+            if (~x -% 0x0101_0101_0101_0101) & x & 0x8080_8080_8080_8080 == 0 {
+                self.hold |= x >> self.have
+                self.at += (63 - self.have) >> 3
+                self.have |= 56
+                return
+            }
+        }
+        while self.have <= 56 {
+            mut b = 0
+            if self.at < self.data.len() && self.data[self.at] != 0xff { b = int(self.data[self.at]); self.at += 1 }
+            else if self.at + 1 < self.data.len() && self.data[self.at + 1] == 0 { b = 0xff; self.at += 2 }
+            else { self.missing += 8 }
+            // The bits below the first `have` may be there already, they are the same
+            self.hold |= u64(b) << (56 - self.have)
+            self.have += 8
+        }
+    }
+    @inline fn peek(self, n: int) -> int noalloc { int(self.hold >> (64 - n)) }
+    @inline fn drop(mut self, n: int) noalloc { self.hold <<= n; self.have -= n }
+    @inline fn bit(mut self) -> int noalloc { let x = self.peek(1); self.drop(1); x }
+    /// n bits, 0 to 16, as a number with a sign: when the first is 0 it is negative
+    @inline fn signed(mut self, n: int) -> int noalloc {
+        if n == 0 { return 0 }
+        let x = self.peek(n)
+        self.drop(n)
+        if x >> (n - 1) == 0 { x - (1 << n) + 1 } else { x }
+    }
+    /// The symbol of the next code
+    @inline fn symbol(mut self, c: Codes) -> int ! Error noalloc {
+        let e = int(c.fast[self.peek(10)])
+        if e != 0 { self.drop(e & 255); return Ok(e >> 8) }
+        self.long(c)
+    }
+    fn long(mut self, c: Codes) -> int ! Error noalloc {
+        let x = self.peek(16)
+        for b in 11..=16 {
+            if x < c.limit[b] { self.drop(b); return Ok(int(c.symbols[((x >> (16 - b)) + c.offset[b]) & 255])) }
+        }
+        Err(NO_CODE)
+    }
+    /// Has more been read than there was?
+    fn is_over(self) -> bool noalloc { self.missing > self.have }
+}
+
+// ---- a scan: all or some channels, all or some of the numbers of their blocks
+
+struct Scan { from: int, to: int, high: int, low: int, run: int = 0 }
+
+fn read_scan(body: [u8], data: [u8], mut at: int, mut t: Tables, mut parts: List<Part>, progressive: bool) ! Error {
+    if body.is_empty() || !(1 <= body[0] <= 4) || body.len() != 4 + 2 * body[0] { return Err(bad("a part with a wrong length")) }
+    mut chosen = List<(int, int, int)>()                         // the channel and its tables of codes
+    for [id, tables] in body[1..1 + 2 * body[0]].array_chunks<2>() {
+        let i = parts.position(|p| p.id == id) ?? return Err(bad("a channel that the picture does not have"))
+        if chosen.any(|c| c.0 == i) || tables >> 4 > 3 || tables & 15 > 3 { return Err(bad("a wrong channel")) }
+        chosen.push((i, int(tables >> 4), 4 + int(tables & 15)))
+    }
+    let tail = body[body.len() - 3..]
+    mut scan = Scan(int(tail[0]), int(tail[1]), int(tail[2] >> 4), int(tail[2] & 15))
+    if progressive {
+        if scan.from > scan.to || scan.to > 63 || scan.low > 13 || scan.from == 0 && scan.to != 0 || scan.from > 0 && chosen.len() != 1 { return Err(bad("a wrong order of the passes")) }
+        // Each pass gives the next bit of numbers of which the higher ones are known, so none comes twice
+        for (i, _, _) in chosen {
+            if scan.from > 0 && parts[i].known[0] < 0 { return Err(bad("a wrong order of the passes")) }
+            for k in scan.from..=scan.to {
+                let known = int(parts[i].known[k])
+                if known >= 0 && scan.high != known || known < 0 && scan.high != 0 || scan.high != 0 && scan.low != scan.high - 1 { return Err(bad("a wrong order of the passes")) }
+                parts[i].known[k] = i8(scan.low)
+            }
+        }
+    } else { scan = Scan(0, 63, 0, 0) }
+    for (i, a, b) in chosen {
+        // Which tables the scan needs
+        if scan.from == 0 && scan.high == 0 && t.codes[a].is_none() || scan.to > 0 && t.codes[b].is_none() { return Err(bad("a table of codes is missing")) }
+        if parts[i].steps.is_none() { parts[i].steps = Some(t.steps[parts[i].table]) }
+        else if !progressive { return Err(bad("a channel comes twice")) }
+        parts[i].last = 0
+    }
+
+    // One channel alone comes in rows of blocks, without those that only fill up a unit; several come unit by unit
+    let single = chosen.len() == 1
+    let first = parts[chosen[0].0]
+    let (across, down) = if single { ((first.width + 7) / 8, (first.height + 7) / 8) } else { (first.across / first.h, first.down / first.v) }
+    let none = Codes([0; 1024], [0; 18], [0; 17], [0; 256])
+    mut bits = Bits(data, at)
+    mut left = t.restart
+    mut mark = 0
+    for y in 0..down {
+        for x in 0..across {
+            if t.restart > 0 && left == 0 {
+                if bits.is_over() || next_mark(data, mut bits.at)? != 0xd0 + mark { return Err(bad("a mark between two pieces of the data is missing")) }
+                bits = Bits(data, bits.at)
+                mark = (mark + 1) & 7
+                left = t.restart
+                scan.run = 0
+                for (i, _, _) in chosen { parts[i].last = 0 }
+            }
+            left -= 1
+            for (i, a, b) in chosen {
+                let p = mut parts[i]
+                let (wide, high) = if single { (1, 1) } else { (p.h, p.v) }
+                for dy in 0..high { for dx in 0..wide {
+                    let block = (y * high + dy) * p.across + x * wide + dx
+                    if progressive {
+                        let numbers = mut p.numbers[64 * block..64 * block + 64]
+                        if scan.from == 0 {
+                            bits.fill()
+                            if scan.high > 0 { numbers[0] |= i16.wrapping(bits.bit() << scan.low) }
+                            else {
+                                let n = bits.symbol(t.codes[a] ?? none)?
+                                if n > 15 { return Err(NO_CODE) }
+                                p.last += bits.signed(n)
+                                numbers[0] = i16.wrapping(p.last << scan.low)
+                            }
+                        } else if scan.high == 0 { first_bits(mut bits, mut scan, t.codes[b] ?? none, mut numbers)? }
+                        else { next_bit(mut bits, mut scan, t.codes[b] ?? none, mut numbers)? }
+                    } else {
+                        mut numbers: [i16; 64] = [0; 64]
+                        read_block(mut bits, mut p.last, t.codes[a] ?? none, t.codes[b] ?? none, mut numbers)?
+                        let place = 64 * (block / p.across) * p.across + 8 * (block % p.across)
+                        transform(numbers, t.steps[p.table], mut p.plane[place..], 8 * p.across)
+                    }
+                } }
+            }
+        }
+        if bits.is_over() { return Err(CUT) }
+    }
+    at = bits.at
+}
+
+/// A whole block: how much its mean differs from the last one, then the other numbers, each with the zeros in front of it
+fn read_block(mut bits: Bits, mut last: int, means: Codes, codes: Codes, mut numbers: [i16; 64]) ! Error noalloc {
+    bits.fill()
+    let n = bits.symbol(means)?
+    if n > 15 { return Err(NO_CODE) }
+    last += bits.signed(n)
+    numbers[0] = i16.wrapping(last)
+    mut k = 1
+    while k < 64 {
+        bits.fill()
+        let s = bits.symbol(codes)?
+        if s & 15 == 0 {
+            if s != 0xf0 { return Ok(()) }
+            k += 16
+            continue
+        }
+        k += s >> 4
+        if k > 63 { return Err(NO_CODE) }
+        numbers[ZIGZAG[k]] = i16.wrapping(bits.signed(s & 15))
+        k += 1
+    }
+}
+
+/// Progressive: the upper bits of some numbers. `scan.run` blocks have nothing more
+fn first_bits(mut bits: Bits, mut scan: Scan, codes: Codes, mut numbers: [i16]) ! Error noalloc {
+    if scan.run > 0 { scan.run -= 1; return Ok(()) }
+    mut k = scan.from
+    while k <= scan.to {
+        bits.fill()
+        let s = bits.symbol(codes)?
+        let (zeros, n) = (s >> 4, s & 15)
+        if n == 0 {
+            if zeros < 15 {
+                scan.run = (1 << zeros) - 1
+                if zeros > 0 { scan.run += bits.peek(zeros); bits.drop(zeros) }
+                return Ok(())
+            }
+            k += 16
+            continue
+        }
+        k += zeros
+        if k > scan.to { return Err(NO_CODE) }
+        numbers[ZIGZAG[k]] = i16.wrapping(bits.signed(n) << scan.low)
+        k += 1
+    }
+}
+
+/// Progressive: one more bit of the numbers that are not 0, and the numbers that begin with this bit
+fn next_bit(mut bits: Bits, mut scan: Scan, codes: Codes, mut numbers: [i16]) ! Error noalloc {
+    let one = 1 << scan.low
+    mut k = scan.from
+    if scan.run == 0 {
+        while k <= scan.to {
+            bits.fill()
+            let s = bits.symbol(codes)?
+            mut zeros = s >> 4
+            mut value = 0
+            if s & 15 == 0 {
+                if zeros < 15 {
+                    scan.run = 1 << zeros
+                    if zeros > 0 { scan.run += bits.peek(zeros); bits.drop(zeros) }
+                    break
+                }
+            } else {
+                if s & 15 != 1 { return Err(NO_CODE) }
+                value = if bits.bit() == 1 { one } else { -one }
+            }
+            // Past `zeros` numbers that stay 0; those that are not 0 get their bit on the way
+            while k <= scan.to {
+                let place = ZIGZAG[k]
+                if numbers[place] != 0 { refine(mut bits, mut numbers[place], one) }
+                else if zeros == 0 { if value != 0 { numbers[place] = i16.wrapping(value) }; break }
+                else { zeros -= 1 }
+                k += 1
+            }
+            if value != 0 && k > scan.to { return Err(NO_CODE) }
+            k += 1
+        }
+    }
+    if scan.run > 0 {
+        while k <= scan.to {
+            let place = ZIGZAG[k]
+            if numbers[place] != 0 { refine(mut bits, mut numbers[place], one) }
+            k += 1
+        }
+        scan.run -= 1
+    }
+}
+
+@inline fn refine(mut bits: Bits, mut x: i16, one: int) noalloc {
+    bits.fill()
+    if bits.bit() == 1 && int(x).abs() & one == 0 { x = i16.wrapping(if x > 0 { x + one } else { x - one }) }
+}
+
+// ---- from numbers to pixels
+
+/// The inverse transform of a block: columns, then rows, with factors of 13 bits behind the point. The 64 results go to `out`, whose rows
+/// are `stride` apart
+fn transform(numbers: [i16; 64], steps: [u16; 64], mut out: [u8], stride: int) noalloc {
+    if numbers[1..].all(|x| x == 0) {
+        let v = u8.saturating(((numbers[0] * steps[0] * 4 + 16) >> 5) + 128)
+        for y in 0..8 { out[y * stride..y * stride + 8].fill(v) }
+        return
+    }
+    mut x: [i32; 64] = [0; 64]
+    for i in 0..64 { x[i] = i32.wrapping(numbers[i] * steps[i]) }
+    half(mut x, 11)
+    half(mut x, 18)
+    for y in 0..8 { for i in 0..8 { out[y * stride + i] = u8.saturating(x[8 * y + i] + 128) } }
+}
+
+/// One direction, all eight columns at once; rows and columns change places
+fn half(mut x: [i32; 64], shift: int) noalloc {
+    let row = |i: int| i32x8.load(x, 8 * i)
+    // The numbers 0, 2, 4, 6
+    let z = (row(2) +% row(6)) *% 4433
+    let c = z -% row(6) *% 15137
+    let d = z +% row(2) *% 6270
+    let round = i32x8.splat(1 << (shift - 1))
+    let a = ((row(0) +% row(4)) << 13) +% round
+    let b = ((row(0) -% row(4)) << 13) +% round
+    let (e0, e1, e2, e3) = (a +% d, b +% c, b -% c, a -% d)
+    // The numbers 1, 3, 5, 7
+    let (p, q, r, s) = (row(7), row(5), row(3), row(1))
+    let w = (p +% r +% q +% s) *% 9633
+    let z1 = (p +% s) *% -7373
+    let z2 = (q +% r) *% -20995
+    let z3 = (p +% r) *% -16069 +% w
+    let z4 = (q +% s) *% -3196 +% w
+    let o0 = p *% 2446 +% z1 +% z3
+    let o1 = q *% 16819 +% z2 +% z4
+    let o2 = r *% 25172 +% z2 +% z3
+    let o3 = s *% 12299 +% z1 +% z4
+    let rows = [e0 +% o3, e1 +% o2, e2 +% o1, e3 +% o0, e3 -% o0, e2 -% o1, e1 -% o2, e0 -% o3]
+    for i in 0..8 {
+        mut v: [i32; 8] = [0; 8]
+        (rows[i] >> shift).store(mut v, 0)
+        for k in 0..8 { x[8 * k + i] = v[k] }
+    }
+}
+
+/// The row y of the picture from a channel that may have fewer rows and columns: between two numbers the nearer one counts three times
+fn widen(p: Part, h: int, v: int, y: int, mut line: [i32], mut out: [u8]) noalloc {
+    let stride = 8 * p.across
+    let line_of = |i: int| p.plane[i * stride..i * stride + p.width]
+    let n = p.width
+    if h == p.h && v == p.v { out[0..n] = line_of(y); return }
+    if v == 2 * p.v && (h == p.h || h == 2 * p.h && n > 2) {
+        // The other row: the one above for the first of two, the one below for the second
+        let near = line_of(y / 2)
+        let other = line_of((if y % 2 == 0 { y / 2 - 1 } else { y / 2 + 1 }).clamp(0, p.height - 1))
+        if h == p.h {
+            let round = 1 + y % 2
+            for i in 0..n { out[i] = u8((3 * near[i] + other[i] + round) >> 2) }
+            return
+        }
+        for i in 0..n { line[i] = i32(3 * near[i] + other[i]) }
+        stretch(line[0..n], 4, mut out)
+        return
+    }
+    if v == p.v && h == 2 * p.h && n > 2 {
+        for (i, x) in line_of(y).enumerate() { line[i] = i32(x) }
+        stretch(line[0..n], 2, mut out)
+        return
+    }
+    let near = line_of(y * p.v / v)
+    for i in 0..out.len() { out[i] = near[(i * p.h / h).min(n - 1)] }
+}
+
+/// Twice as many columns; the sums get shorter by `shift` bits
+fn stretch(line: [i32], shift: int, mut out: [u8]) noalloc {
+    let n = line.len()
+    let (up, down) = if shift == 4 { (8, 7) } else { (1, 2) }
+    let put = |i: int, x: int| { if i < out.len() { out[i] = u8(x >> shift) } }
+    put(0, 4 * line[0] + up)
+    put(1, 3 * line[0] + line[1] + down)
+    let inner = (out.len() / 2).min(n - 1)
+    for i in 1..inner {
+        out[2 * i] = u8((3 * line[i] + line[i - 1] + up) >> shift)
+        out[2 * i + 1] = u8((3 * line[i] + line[i + 1] + down) >> shift)
+    }
+    for i in inner.max(1)..n {
+        put(2 * i, 3 * line[i] + line[i - 1] + up)
+        put(2 * i + 1, (if i + 1 < n { 3 * line[i] + line[i + 1] } else { 4 * line[i] }) + down)
+    }
+}
+
+/// The channels become pixels
+fn join(parts: [Part], width: int, height: int, t: Tables) -> Image<Rgba8> {
+    let (h, v) = largest(parts)
+    let ids: List<u8> = parts.map(|p| p.id).collect()
+    let light = if parts.len() == 3 { t.jfif || t.adobe != 0 && (t.adobe > 0 || ids != b"RGB") } else { t.adobe == 2 }
+    mut img = Image.new(width, height, Rgba8(0, 0, 0))
+    mut lines: List<List<u8>> = []
+    for _ in parts { lines.push([0; width + 8 * h]) }
+    mut sums: List<i32> = [0; width + 8]
+    for y in 0..height {
+        for (i, p) in parts.enumerate() { widen(p, h, v, y, mut sums, mut lines[i]) }
+        let row = mut img[y]
+        if parts.len() == 1 { for x in 0..width { let g = lines[0][x]; row[x] = Rgba8(g, g, g) } ; continue }
+        let (a, b, c) = (lines[0][0..width], lines[1][0..width], lines[2][0..width])
+        if light { for x in 0..width { row[x] = color(int(a[x]), b[x] - 128, c[x] - 128) } }
+        else { for x in 0..width { row[x] = Rgba8(a[x], b[x], c[x]) } }
+        if parts.len() == 4 {
+            // Ink; the files of Adobe hold what is left of the light
+            for x in 0..width {
+                let p = row[x]
+                let k = if t.adobe >= 0 { int(lines[3][x]) } else { 255 - lines[3][x] }
+                let ink = |c: u8| u8(((if t.adobe >= 0 && !light { int(c) } else { 255 - c }) * k + 127) / 255)
+                row[x] = Rgba8(ink(p.r), ink(p.g), ink(p.b))
+            }
+        }
+    }
+    img
+}
+
+/// YCbCr of JFIF, with factors of 16 bits behind the point
+@inline fn color(y: int, b: int, r: int) -> Rgba8 noalloc {
+    Rgba8(
+        u8.saturating(y + ((91881 * r + 32768) >> 16)),
+        u8.saturating(y + ((-22554 * b - 46802 * r + 32768) >> 16)),
+        u8.saturating(y + ((116130 * b + 32768) >> 16)),
+    )
+}

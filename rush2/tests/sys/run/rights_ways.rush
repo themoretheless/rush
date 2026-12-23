@@ -1,0 +1,24 @@
+// Missing folders on the way to a file are made where the right covers the whole path, never through a link
+// rights: allow fs.read:$ROOT/work/
+// rights: allow fs.write:$ROOT/work/out/
+// rights: allow fs.write:$ROOT/work/one/two/only.txt
+// rights: allow proc:/bin/ln
+fn say<T>(what: str, r: T ! Error) { print(f"{what}: {match r { Ok(_) => "ok", Err(e) => f"{e.kind} {e}" }}") }
+
+fn main() ! Error {
+    let root = env.current_dir()
+    say("deep", fs.write_text("out/a/b/c.txt", "1"))
+    say("append", fs.append_text("out/a/d/e.txt", "2"))
+    say("create", fs.create("out/f/g.txt"))
+    say("one file with a right of its own", fs.write_text("one/two/only.txt", "3"))
+    say("beside it", fs.write_text("one/two/other.txt", "3"))
+    say("outside", fs.write_text("other/x.txt", "4"))
+    say("no way behind a dot", fs.write_text("out/.git/hooks/x", "5"))
+    say("up and down", fs.write_text("out/../other/x.txt", "6"))
+    say("ln", proc.run("/bin/ln", ["-s", root, "out/link"]))
+    say("through a link", fs.write_text("out/link/new/x.txt", "7"))
+    say("a file on the way", fs.write_text("out/a/b/c.txt/x", "8"))
+    say("reading makes nothing", fs.read_text("out/none/x"))
+    for e in fs.walk(".")? { print(f"{e.path} {e.size} {e.is_file()}") }
+    print(f"{fs.is_file("out/a/b/c.txt")} {fs.is_dir("out/a")} {fs.is_dir("new")} {fs.is_dir("other")} {fs.size("out/a/b/c.txt")?}")
+}

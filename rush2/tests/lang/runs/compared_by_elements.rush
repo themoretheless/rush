@@ -1,0 +1,21 @@
+//! spec: 2.2 runs are compared element by element, whatever holds them
+//! expect:
+//! | true
+//! | true
+//! | false
+//! | true
+//! | true
+//! | false
+//! | true
+fn odd(xs: [int]) -> List<int> { xs.filter(|x| x % 2 == 1).collect() }
+fn main() {
+    let array = [1, 3]
+    print(odd([1, 2, 3]) == array)
+    print(odd([1, 2, 3]) == [1, 3])
+    print(array[..] == odd([3]))
+    print([1, 2] < [1, 3])
+    print([1, 2] < [1, 2, 0])
+    print([2] < [1, 9, 9])
+    let e: [int] = []
+    print(e == [])
+}

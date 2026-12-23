@@ -1,0 +1,99 @@
+// The library, part 2: bytes, text formats of small pieces, random numbers, statistics, patterns, calendar. No effects.
+// module hex: layer 1
+fn encode(data: [u8]) -> String
+fn decode(text: str) -> List<u8> ! Error
+impl [u8] { fn to_hex(self) -> String }                           // the same as hex.encode: crypto.sha256(data).to_hex()
+// module base64: layer 1
+fn encode(data: [u8], url: bool = false) -> String                // url: the alphabet - _ without padding
+fn decode(text: str) -> List<u8> ! Error                          // both alphabets, with and without padding
+// module checksum: layer 1
+fn crc32(data: [u8], before: u32 = 0) -> u32                      // before: the sum of the part in front
+fn crc32c(data: [u8], before: u32 = 0) -> u32
+fn adler32(data: [u8], before: u32 = 1) -> u32
+fn xxh3(data: [u8], seed: u64 = 0) -> u64
+// module bytes: layer 1. Binary files and protocols
+struct Reader { data: [u8], at: int = 0 }
+impl Reader {
+    fn take(mut self, n: int) -> [u8] ! Error                     // Err(kind: Format): the data ends before
+    fn read_le<T: Num>(mut self) -> T ! Error                     // the lowest byte first: r.read_le<u32>()?
+    fn read_be<T: Num>(mut self) -> T ! Error
+    fn remaining(self) -> [u8]
+}
+impl List<u8> {
+    fn push_le<T: Num>(mut self, x: T)
+    fn push_be<T: Num>(mut self, x: T)
+}
+// module path: layer 1. Paths are str, always with /
+fn join(a: str, b: str) -> String
+fn file_name(p: str) -> str                                       // "a/b.tar.gz" -> "b.tar.gz"
+fn parent(p: str) -> str
+fn stem(p: str) -> str
+fn extension(p: str) -> str                                       // "gz", without the point; "" when there is none
+fn with_extension(p: str, extension: str) -> String
+fn with_file_name(p: str, name: str) -> String
+fn components(p: str) -> List<str>
+fn normalize(p: str) -> String                                    // without . and .. and double /
+fn is_absolute(p: str) -> bool
+fn is_below(p: str, folder: str) -> bool
+fn relative(p: str, from: str) -> String
+fn matches(p: str, pattern: str) -> bool                          // "src/**/*.rush"
+// module url: layer 1
+struct Url { scheme: str, host: str, port: int, path: str, query: List<(String, String)>, fragment: str }
+impl Url { fn parse(text: str) -> Url ! Error }                   // print gives it back
+fn percent_encode(text: str) -> String
+fn percent_decode(text: str) -> String ! Error
+
+// module rand: layer 2. The same seed gives the same numbers on every machine; for keys and tokens: entropy
+struct Rng { seed: int = 0 }
+impl Rng {
+    fn range(mut self, r: Range) -> int                           // rng.range(0..10)
+    fn f32(mut self) -> f32  fn f64(mut self) -> f64              // from 0 up to 1, without 1
+    fn u64(mut self) -> u64                                       // 64 random bits
+    fn normal(mut self) -> f64                                    // mean 0, deviation 1
+    fn normal_f32(mut self) -> f32                                // the same for kernels, which have no f64
+    fn exponential(mut self) -> f64                               // mean 1
+    fn bool(mut self, p: f64 = 0.5) -> bool
+    fn shuffle<T>(mut self, mut xs: [T])  fn choice<T>(mut self, xs: [T]) -> T?  fn sample<T>(mut self, xs: [T], n: int) -> List<T>
+    fn weighted<T: Float>(mut self, weights: [T]) -> int?         // the position i with a probability in proportion to weights[i]; None when all are 0
+    fn split(mut self) -> Rng                                     // an independent one, for another task
+    fn at(self, i: int) -> Rng                                    // the generator of element i, for `par for` and kernels: the same numbers in every order
+}
+// module stats: layer 2. Every type of number is taken; NaN where there are too few numbers for an answer
+fn mean<T: Num>(xs: [T]) -> f64
+fn median<T: Num>(xs: [T]) -> f64
+fn quantile<T: Num>(xs: [T], q: f64) -> f64                       // 0 <= q <= 1, between two neighbours in proportion
+fn variance<T: Num>(xs: [T]) -> f64                               // divides by n - 1
+fn stddev<T: Num>(xs: [T]) -> f64
+fn correlation<T: Num, U: Num>(xs: [T], ys: [U]) -> f64
+fn linear_fit<T: Num, U: Num>(xs: [T], ys: [U]) -> (f64, f64)     // slope, value at 0
+fn histogram<T: Num>(xs: [T], bins: int, from: f64, to: f64) -> List<int>      // what lies outside is not counted
+// module regex: layer 2. Time proportional to the text; re("[a-z]+") makes one from a constant and is checked while compiling
+struct Regex
+struct Match { start: int, end: int, text: str, groups: List<str?> }
+fn re(pattern: str, ignore_case: bool = false) -> Regex           // known without a module
+impl Regex {
+    fn new(pattern: str, ignore_case: bool = false) -> Regex ! Error
+    fn is_match(self, text: str) -> bool                          // somewhere in the text
+    fn find(self, text: str) -> Match?
+    fn find_all(self, text: str) -> List<Match>
+    fn replace_all(self, text: str, by: str) -> String            // $1 is the first group
+    fn split(self, text: str) -> List<str>
+}
+// module civil: layer 2
+enum Weekday { Monday, Tuesday, Wednesday, Thursday, Friday, Saturday, Sunday }
+struct Date { year: int, month: int, day: int }
+impl Date {
+    fn new(year: int, month: int, day: int) -> Date ! Error  fn parse(text: str) -> Date ! Error  fn weekday(self) -> Weekday  fn add_days(self, n: int) -> Date  fn add_months(self, n: int) -> Date  fn days_since(self, o: Date) -> int
+    fn at(self, hour: int, minute: int = 0, second: int = 0, offset: int = 0) -> DateTime
+}
+struct DateTime { year: int, month: int, day: int, hour: int = 0, minute: int = 0, second: int = 0, nanos: int = 0, offset: int = 0 }      // offset in seconds
+impl DateTime {
+    fn parse(text: str) -> DateTime ! Error                       // RFC 3339, also with a blank for T; print gives it back
+    fn read(text: str, pattern: str) -> DateTime ! Error          // patterns of strftime
+    fn format(self, pattern: str) -> String
+    fn from_unix(seconds: int, nanos: int = 0, offset: int = 0) -> DateTime  fn unix(self) -> int  fn date(self) -> Date
+}
+struct Zone { name: String }
+impl Zone { fn utc() -> Zone  fn fixed(seconds: int) -> Zone  fn at(self, unix: int, nanos: int = 0) -> DateTime  fn unix(self, clock: DateTime) -> int }
+// module diff: layer 2
+fn lines(a: str, b: str, context: int = 3) -> String              // the unified form; "" when both are equal

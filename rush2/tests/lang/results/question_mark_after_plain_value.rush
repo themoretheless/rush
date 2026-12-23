@@ -1,0 +1,13 @@
+//! spec: 2.3 ? after a value that cannot fail is removed
+//! expect:
+//! | 28
+//! fixed: 8:     let b = double(4)
+fn double(n: int) -> int { n * 2 }
+fn work() -> int ! Error {
+    let a = int.parse("20")?
+    let b = double(4)?
+    a + b
+}
+fn main() {
+    print(work() ?? 0)
+}

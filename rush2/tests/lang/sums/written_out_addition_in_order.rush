@@ -1,0 +1,11 @@
+//! spec: 6.1 an accumulator is changed only by v += e and v -= e
+//! expect:
+//! | 0.0
+fn main() {
+    let big = 1e16
+    mut xs = [1.0; 64]
+    xs[0] = big
+    mut a = 0.0
+    for x in xs { a = a + x }
+    print(a - big)
+}

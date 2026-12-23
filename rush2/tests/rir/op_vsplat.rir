@@ -1,0 +1,264 @@
+; the same scalar in every lane
+; out: 72340172838076673
+; out: 72340172838076673
+; out: -1
+; out: -1
+; out: -1157442765409226769
+; out: -1157442765409226769
+; out: 72340172838076673
+; out: 72340172838076673
+; out: -1
+; out: -1
+; out: -1085102592571150096
+; out: -1085102592571150096
+; out: 281479271743489
+; out: 281479271743489
+; out: -1
+; out: -1
+; out: -4688318750159552785
+; out: -4688318750159552785
+; out: 281479271743489
+; out: 281479271743489
+; out: -1
+; out: -1
+; out: -2382159076765147408
+; out: -2382159076765147408
+; out: 4294967297
+; out: 4294967297
+; out: -1
+; out: -1
+; out: -2401053088876216593
+; out: -2401053088876216593
+; out: 4294967297
+; out: 4294967297
+; out: -1
+; out: -1
+; out: -7296712171277459728
+; out: -7296712171277459728
+; out: 4575657222473777152
+; out: 4575657222473777152
+; out: -4629700413719838720
+; out: -4629700413719838720
+; out: 4453159313439771853
+; out: 4453159313439771853
+; out: 1
+; out: 1
+; out: -1
+; out: -1
+; out: 1311768467463790320
+; out: 1311768467463790320
+; out: 4607182418800017408
+; out: 4607182418800017408
+; out: -4613937818241073152
+; out: -4613937818241073152
+; out: 4591870180066957722
+; out: 4591870180066957722
+; expect: 54
+func @f_i32_16b(i32) -> (v) noinline {
+b0:
+  %0 = param.i32 0
+  %9 = vsplat.v.16b %0
+  ret %9
+}
+func @f_i64_16b(i64) -> (v) noinline {
+b0:
+  %0 = param.i64 0
+  %9 = vsplat.v.16b %0
+  ret %9
+}
+func @f_i32_8h(i32) -> (v) noinline {
+b0:
+  %0 = param.i32 0
+  %9 = vsplat.v.8h %0
+  ret %9
+}
+func @f_i64_8h(i64) -> (v) noinline {
+b0:
+  %0 = param.i64 0
+  %9 = vsplat.v.8h %0
+  ret %9
+}
+func @f_i32_4s(i32) -> (v) noinline {
+b0:
+  %0 = param.i32 0
+  %9 = vsplat.v.4s %0
+  ret %9
+}
+func @f_i64_4s(i64) -> (v) noinline {
+b0:
+  %0 = param.i64 0
+  %9 = vsplat.v.4s %0
+  ret %9
+}
+func @f_f32_4s(f32) -> (v) noinline {
+b0:
+  %0 = param.f32 0
+  %9 = vsplat.v.4s %0
+  ret %9
+}
+func @f_i64_2d(i64) -> (v) noinline {
+b0:
+  %0 = param.i64 0
+  %9 = vsplat.v.2d %0
+  ret %9
+}
+func @f_f64_2d(f64) -> (v) noinline {
+b0:
+  %0 = param.f64 0
+  %9 = vsplat.v.2d %0
+  ret %9
+}
+func @main() -> (i64) {
+b0:
+  %1 = const.i32 1
+  %2 = call.v @f_i32_16b(%1)
+  %3 = vext.i64.2d %2, 0
+  callx @rt_test_print(%3)
+  %4 = vext.i64.2d %2, 1
+  callx @rt_test_print(%4)
+  %5 = const.i32 -1
+  %6 = call.v @f_i32_16b(%5)
+  %7 = vext.i64.2d %6, 0
+  callx @rt_test_print(%7)
+  %8 = vext.i64.2d %6, 1
+  callx @rt_test_print(%8)
+  %9 = const.i32 -559038737
+  %10 = call.v @f_i32_16b(%9)
+  %11 = vext.i64.2d %10, 0
+  callx @rt_test_print(%11)
+  %12 = vext.i64.2d %10, 1
+  callx @rt_test_print(%12)
+  %13 = call.v @f_i64_16b(1)
+  %14 = vext.i64.2d %13, 0
+  callx @rt_test_print(%14)
+  %15 = vext.i64.2d %13, 1
+  callx @rt_test_print(%15)
+  %16 = call.v @f_i64_16b(-1)
+  %17 = vext.i64.2d %16, 0
+  callx @rt_test_print(%17)
+  %18 = vext.i64.2d %16, 1
+  callx @rt_test_print(%18)
+  %19 = call.v @f_i64_16b(1311768467463790320)
+  %20 = vext.i64.2d %19, 0
+  callx @rt_test_print(%20)
+  %21 = vext.i64.2d %19, 1
+  callx @rt_test_print(%21)
+  %22 = const.i32 1
+  %23 = call.v @f_i32_8h(%22)
+  %24 = vext.i64.2d %23, 0
+  callx @rt_test_print(%24)
+  %25 = vext.i64.2d %23, 1
+  callx @rt_test_print(%25)
+  %26 = const.i32 -1
+  %27 = call.v @f_i32_8h(%26)
+  %28 = vext.i64.2d %27, 0
+  callx @rt_test_print(%28)
+  %29 = vext.i64.2d %27, 1
+  callx @rt_test_print(%29)
+  %30 = const.i32 -559038737
+  %31 = call.v @f_i32_8h(%30)
+  %32 = vext.i64.2d %31, 0
+  callx @rt_test_print(%32)
+  %33 = vext.i64.2d %31, 1
+  callx @rt_test_print(%33)
+  %34 = call.v @f_i64_8h(1)
+  %35 = vext.i64.2d %34, 0
+  callx @rt_test_print(%35)
+  %36 = vext.i64.2d %34, 1
+  callx @rt_test_print(%36)
+  %37 = call.v @f_i64_8h(-1)
+  %38 = vext.i64.2d %37, 0
+  callx @rt_test_print(%38)
+  %39 = vext.i64.2d %37, 1
+  callx @rt_test_print(%39)
+  %40 = call.v @f_i64_8h(1311768467463790320)
+  %41 = vext.i64.2d %40, 0
+  callx @rt_test_print(%41)
+  %42 = vext.i64.2d %40, 1
+  callx @rt_test_print(%42)
+  %43 = const.i32 1
+  %44 = call.v @f_i32_4s(%43)
+  %45 = vext.i64.2d %44, 0
+  callx @rt_test_print(%45)
+  %46 = vext.i64.2d %44, 1
+  callx @rt_test_print(%46)
+  %47 = const.i32 -1
+  %48 = call.v @f_i32_4s(%47)
+  %49 = vext.i64.2d %48, 0
+  callx @rt_test_print(%49)
+  %50 = vext.i64.2d %48, 1
+  callx @rt_test_print(%50)
+  %51 = const.i32 -559038737
+  %52 = call.v @f_i32_4s(%51)
+  %53 = vext.i64.2d %52, 0
+  callx @rt_test_print(%53)
+  %54 = vext.i64.2d %52, 1
+  callx @rt_test_print(%54)
+  %55 = call.v @f_i64_4s(1)
+  %56 = vext.i64.2d %55, 0
+  callx @rt_test_print(%56)
+  %57 = vext.i64.2d %55, 1
+  callx @rt_test_print(%57)
+  %58 = call.v @f_i64_4s(-1)
+  %59 = vext.i64.2d %58, 0
+  callx @rt_test_print(%59)
+  %60 = vext.i64.2d %58, 1
+  callx @rt_test_print(%60)
+  %61 = call.v @f_i64_4s(1311768467463790320)
+  %62 = vext.i64.2d %61, 0
+  callx @rt_test_print(%62)
+  %63 = vext.i64.2d %61, 1
+  callx @rt_test_print(%63)
+  %64 = const.f32 0x3f800000
+  %65 = call.v @f_f32_4s(%64)
+  %66 = vext.i64.2d %65, 0
+  callx @rt_test_print(%66)
+  %67 = vext.i64.2d %65, 1
+  callx @rt_test_print(%67)
+  %68 = const.f32 0xbfc00000
+  %69 = call.v @f_f32_4s(%68)
+  %70 = vext.i64.2d %69, 0
+  callx @rt_test_print(%70)
+  %71 = vext.i64.2d %69, 1
+  callx @rt_test_print(%71)
+  %72 = const.f32 0x3dcccccd
+  %73 = call.v @f_f32_4s(%72)
+  %74 = vext.i64.2d %73, 0
+  callx @rt_test_print(%74)
+  %75 = vext.i64.2d %73, 1
+  callx @rt_test_print(%75)
+  %76 = call.v @f_i64_2d(1)
+  %77 = vext.i64.2d %76, 0
+  callx @rt_test_print(%77)
+  %78 = vext.i64.2d %76, 1
+  callx @rt_test_print(%78)
+  %79 = call.v @f_i64_2d(-1)
+  %80 = vext.i64.2d %79, 0
+  callx @rt_test_print(%80)
+  %81 = vext.i64.2d %79, 1
+  callx @rt_test_print(%81)
+  %82 = call.v @f_i64_2d(1311768467463790320)
+  %83 = vext.i64.2d %82, 0
+  callx @rt_test_print(%83)
+  %84 = vext.i64.2d %82, 1
+  callx @rt_test_print(%84)
+  %85 = const.f64 0x3ff0000000000000
+  %86 = call.v @f_f64_2d(%85)
+  %87 = vext.i64.2d %86, 0
+  callx @rt_test_print(%87)
+  %88 = vext.i64.2d %86, 1
+  callx @rt_test_print(%88)
+  %89 = const.f64 0xbff8000000000000
+  %90 = call.v @f_f64_2d(%89)
+  %91 = vext.i64.2d %90, 0
+  callx @rt_test_print(%91)
+  %92 = vext.i64.2d %90, 1
+  callx @rt_test_print(%92)
+  %93 = const.f64 0x3fb999999999999a
+  %94 = call.v @f_f64_2d(%93)
+  %95 = vext.i64.2d %94, 0
+  callx @rt_test_print(%95)
+  %96 = vext.i64.2d %94, 1
+  callx @rt_test_print(%96)
+  ret 54
+}

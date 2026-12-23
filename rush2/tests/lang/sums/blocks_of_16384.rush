@@ -1,0 +1,20 @@
+//! spec: 6.1 the lanes are joined after every 16384 rounds, the numbers of the blocks follow the same rule
+//! expect:
+//! | 1.0
+//! | 1.0
+//! | 0.0
+//! | 2.0
+fn main() {
+    let big = 1e16
+    mut xs = [0.0; 16385]
+    xs[0] = big
+    xs[1] = -big
+    xs[2] = 1.0                                 // lost when lane 2 meets lane 0
+    xs[16384] = 1.0                             // a block of its own, so it does not meet lane 0
+    print(xs.sum())
+    mut s = 0.0
+    for x in xs { s += x }
+    print(s)
+    print(xs[..16384].sum())
+    print(xs.sum_strict())
+}

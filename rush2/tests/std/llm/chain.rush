@@ -1,0 +1,88 @@
+// The whole chain without a download (spec 11.5): a model of bytes learns additions, is written as GGUF with eight bits, read again, and answers under a grammar.
+// Run by chain.py, which checks what is printed
+const DIM = 32
+const HEADS = 2
+
+struct Block { q: Tensor<f32, [_, _]>, k: Tensor<f32, [_, _]>, v: Tensor<f32, [_, _]>, o: Tensor<f32, [_, _]>, up: Tensor<f32, [_, _]>, down: Tensor<f32, [_, _]> }
+struct Net { table: Tensor<f32, [_, _]>, blocks: List<Block>, out: Tensor<f32, [_, _]> }
+
+fn matrix(n: int, m: int, mut rng: Rng) -> Tensor<f32, [_, _]> { Tensor<f32, [_, _]>.randn([n, m], mut rng, scale: 0.15) }
+
+fn logits(net: Net, ids: [int]) -> Tensor<f32, [_, _]> {
+    let heads = [ids.len(), HEADS, DIM / HEADS]
+    mut x = nn.embedding(net.table, ids)
+    for b in net.blocks {
+        let n = nn.rms_norm(x, eps: 1e-5)
+        let q = nn.rope(n.matmul(b.q).reshape(heads))
+        let k = nn.rope(n.matmul(b.k).reshape(heads))
+        x = x + nn.attention(q, k, n.matmul(b.v).reshape(heads)).reshape([ids.len(), DIM]).matmul(b.o)
+        x = x + nn.rms_norm(x, eps: 1e-5).matmul(b.up).silu().matmul(b.down)
+    }
+    nn.rms_norm(x, eps: 1e-5).matmul(net.out)
+}
+
+/// The file: matrices stand there with their outputs as rows
+fn file_of(net: Net, t: token.Tokenizer) -> weights.Weights {
+    mut w = weights.Weights()
+    w.set_metadata("general.architecture", "qwen2")
+    for (k, n) in [("block_count", net.blocks.len()), ("context_length", 64), ("embedding_length", DIM), ("feed_forward_length", 2 * DIM), ("attention.head_count", HEADS)] { w.set_metadata(f"qwen2.{k}", n) }
+    w.set_metadata("qwen2.attention.layer_norm_rms_epsilon", 1e-5)
+    t.to_gguf(mut w)
+    let ones = Tensor<f32, [_]>.full([DIM], 1.0)
+    w.add("token_embd.weight", net.table.quantize<q8_0>())
+    w.add("output.weight", net.out.transpose().quantize<q8_0>())
+    w.add("output_norm.weight", ones)
+    for (i, b) in net.blocks.enumerate() {
+        w.add(f"blk.{i}.attn_norm.weight", ones)
+        w.add(f"blk.{i}.ffn_norm.weight", ones)
+        for (name, m) in [("attn_q", b.q), ("attn_k", b.k), ("attn_v", b.v), ("attn_output", b.o), ("ffn_up", b.up), ("ffn_down", b.down)] { w.add(f"blk.{i}.{name}.weight", m.transpose().quantize<q8_0>()) }
+    }
+    w
+}
+
+fn main() {
+    let tokenizer = token.Tokenizer.train("", special: ["<|end|>"])
+    let end = tokenizer.special("<|end|>").unwrap()
+    mut rng = Rng(seed: 1)
+    let v = tokenizer.len()
+    let block = Block(q: matrix(DIM, DIM, mut rng), k: matrix(DIM, DIM, mut rng), v: matrix(DIM, DIM, mut rng), o: matrix(DIM, DIM, mut rng), up: matrix(DIM, 2 * DIM, mut rng), down: matrix(2 * DIM, DIM, mut rng))
+    mut net = Net(table: matrix(v, DIM, mut rng), blocks: [block], out: matrix(DIM, v, mut rng))
+    mut opt = nn.AdamW<Net>(lr: 0.01)
+    mut last: f32 = 0
+    for step in 0..STEPS {
+        // some lines like 3+4=7, each with the token for the end
+        mut ids: List<int> = []
+        while ids.len() < 48 {
+            let (a, b) = (rng.range(0..5), rng.range(0..5))
+            ids.extend(tokenizer.encode(f"{a}+{b}={a + b}"))
+            ids.push(end)
+        }
+        let (x, y) = (ids[0..ids.len() - 1], ids[1..])
+        let (loss, mut g) = nn.value_and_grad(|n| nn.cross_entropy(logits(n, x), y), net)
+        nn.clip_grad_norm(mut g, 1)
+        opt.step(mut net, g)
+        if step == 0 { print(loss) }
+        last = loss
+    }
+    print(last)
+    let bytes = gguf.encode(file_of(net, tokenizer))
+    let model = llm.load(gguf.decode(bytes).unwrap()).unwrap()
+    // the numbers of the file against those of the training, which has no quantisation
+    let ids = tokenizer.encode("2+2=")
+    mut s = model.session()
+    let got = List.from(s.feed(ids).unwrap())
+    let all = logits(net, ids)
+    let want = all[ids.len() - 1].flatten()
+    print((0..v).map(|i| (got[i] - want[i]).abs()).max().unwrap() / want.map(|x| x.abs()).max().unwrap())
+    mut right = 0
+    for a in 0..5 { for b in 0..5 {
+        mut t = model.session()
+        let _ = t.feed(tokenizer.encode(f"{a}+{b}=")).unwrap()
+        mut text = ""
+        mut d = tokenizer.decoder()
+        for _ in 0..3 { let Some(id) = t.next(Sampler(grammar: Some(llm.Grammar.from_schema({"type": "integer", "minimum": 0, "maximum": 99}).unwrap()))).unwrap() else { break }; text += d.push(id) }
+        assert int.parse(text).is_ok(), text
+        if text == f"{a + b}" { right += 1 }
+    } }
+    print(right)
+}

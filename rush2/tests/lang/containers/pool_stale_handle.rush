@@ -1,0 +1,15 @@
+//! spec: 3.9 a stale handle gives None with get and ends the task with [ ]
+//! expect:
+//! | None Some(20)
+//! | None Some(30) 20
+//! trap: missing at 14
+fn main() {
+    mut pool = Pool<int>()
+    let a = pool.insert(10)
+    let b = pool.insert(20)
+    pool.remove(a)
+    print(f"{pool.get(a)} {pool.get(b)}")
+    let c = pool.insert(30)
+    print(f"{pool.get(a)} {pool.get(c)} {pool[b]}")
+    print(pool[a])
+}

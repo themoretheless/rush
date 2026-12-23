@@ -1,0 +1,143 @@
+// Validating pass over a JSON document: recursive descent, no tree, a few totals.
+// args: seed records reps
+
+/// Upper 31 bits of a 64-bit linear congruential generator, the same in every implementation.
+struct Rng(u64)
+
+impl Rng {
+    fn next(mut self) -> int {
+        self.0 = self.0 *% 6364136223846793005 +% 1442695040888963407
+        int(self.0 >> 33)
+    }
+}
+
+fn document(mut rng: Rng, records: int) -> String {
+    mut s = "["
+    for i in 0..records {
+        let (a, b, c) = (rng.next(), rng.next(), rng.next())
+        if i > 0 { s += "," }
+        s += f"\n  {{\"id\": {a}, \"name\": \"user {b}\", \"score\": -{c & 1023}.{c & 7}, \"tags\": [\"a{c & 63}\", \"say \\\"hi\\\"\"], \"active\": {c & 8 == 0}, \"parent\": null}}"
+    }
+    s += "\n]\n"
+    s
+}
+
+struct Unexpected { at: int }
+
+struct Totals { nodes: int = 0, text: int = 0, digits: int = 0 }
+
+struct Scanner { text: [u8], at: int = 0, totals: Totals = Totals() }
+
+impl Scanner {
+    fn peek(self) -> u8 { self.text.get(self.at) ?? 0 }
+
+    fn fail(self) -> Unexpected { Unexpected(at: self.at) }
+
+    fn skip_space(mut self) -> u8 {
+        loop {
+            match self.peek() {
+                ' ' | '\n' | '\r' | '\t' => self.at += 1,
+                b => return b,
+            }
+        }
+    }
+
+    fn expect(mut self, b: u8) ! Unexpected {
+        if self.skip_space() != b { return Err(self.fail()) }
+        self.at += 1
+    }
+
+    /// Items separated by commas up to `close`; the opening bracket is already consumed.
+    fn list(mut self, close: u8, item: fn(mut Scanner) -> () ! Unexpected) ! Unexpected {
+        if self.skip_space() == close {
+            self.at += 1
+            return
+        }
+        loop {
+            item(mut self)?
+            let b = self.skip_space()
+            if b != ',' && b != close { return Err(self.fail()) }
+            self.at += 1
+            if b == close { return }
+        }
+    }
+
+    fn member(mut self) ! Unexpected {
+        self.expect('"')?
+        self.string()?
+        self.expect(':')?
+        self.value()?
+    }
+
+    fn value(mut self) ! Unexpected {
+        let first = self.skip_space()
+        self.totals.nodes += 1
+        self.at += 1
+        match first {
+            '{' => self.list('}', |mut s| s.member())?,
+            '[' => self.list(']', |mut s| s.value())?,
+            '"' => self.string()?,
+            '-' | '0'..='9' => self.number(first),
+            't' => self.word(b"rue")?,
+            'f' => self.word(b"alse")?,
+            'n' => self.word(b"ull")?,
+            _ => return Err(self.fail()),
+        }
+    }
+
+    fn string(mut self) ! Unexpected {
+        let start = self.at
+        loop {
+            match self.peek() {
+                '"' => break,
+                '\\' => self.at += 2,
+                0..0x20 => return Err(self.fail()),
+                _ => self.at += 1,
+            }
+        }
+        self.totals.text += self.at - start
+        self.at += 1
+    }
+
+    fn number(mut self, first: u8) {
+        mut v = if first == '-' { 0 } else { first - '0' }
+        loop {
+            match self.peek() {
+                d @ '0'..='9' => v = v * 10 + (d - '0'),
+                '.' => {}
+                _ => break,
+            }
+            self.at += 1
+        }
+        self.totals.digits += if first == '-' { -v } else { v }
+    }
+
+    fn word(mut self, rest: [u8]) ! Unexpected {
+        if !self.text[self.at..].starts_with(rest) { return Err(self.fail()) }
+        self.at += rest.len()
+    }
+}
+
+fn scan(text: str) -> Totals ! Unexpected {
+    mut s = Scanner(text: text.bytes())
+    s.value()?
+    s.skip_space()
+    if s.at != text.len() { return Err(s.fail()) }
+    s.totals
+}
+
+fn main() ! Error {
+    let args = env.args()
+    let seed = u64.parse(args[0])?
+    let records = int.parse(args[1])?
+    let reps = int.parse(args[2])?
+    mut rng = Rng(seed)
+    mut text = document(mut rng, records)
+    mut h = text.len()
+    for _ in 0..reps {
+        let t = scan(text)?
+        h = h *% 31 +% (t.nodes * 7 + t.text * 3 + t.digits)
+        text += if h & 1 == 0 { ' ' } else { '\n' }
+    }
+    print(h)
+}

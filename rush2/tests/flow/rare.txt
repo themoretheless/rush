@@ -1,0 +1,144 @@
+# TAKES: the callee gives back what it took
+fn eat(line: String) {
+    mut out: List<String> = []
+    out.push(line) // grow F0
+    out[0] += "abcd" // grow F0
+    while ? {
+        out = [] // give
+    }
+}
+fn main() {
+    mut s: String = "ab" // new F0
+    while ? {
+        eat(s) // clear
+        s = "abcd" // new F0, give
+    }
+}
+
+# LEFT: an argument that the callee does not take is still there, and its result sees it
+fn first(v: List<String>) -> String {
+    return v[0]
+}
+fn main() {
+    mut r: String = "a" // new F0
+    while ? {
+        let v: List<String> = ["abcd"] // new F1 x2
+        r = first(v) // copy F0, give
+    }
+    print(r)
+}
+
+# OLD: a view of what the other parameter had before it got another value
+fn last(mut y: str, mut x: String) {
+    y = x[..]
+    x = "ab" // new R1
+}
+fn main() {
+    mut best: str = "a"
+    while ? {
+        mut s: String = "abcd" // new F0
+        last(mut best, mut s) // give
+    }
+    print(best)
+}
+
+# GIVEN: memory of a taken argument goes to the free list of the region it was taken to
+fn keep(mut out: List<String>, line: String) {
+    out.push(line) // grow R0
+    out[0] += "abcd" // grow R0
+    out = [] // give
+}
+fn main() {
+    mut out: List<String> = []
+    let n: int = 3
+    while ? {
+        keep(mut out, fmt(n)) // new F0
+        out.push("abcd") // grow F0, new F0
+    }
+    print(out)
+}
+
+# VOID: a result that nobody wants needs a region
+fn wrap(v: String) -> List<String> {
+    mut out: List<String> = []
+    out.push(v) // grow D
+    for p in mut out {
+        p += "abcd" // grow D
+    }
+    return out
+}
+fn main() {
+    while ? {
+        wrap("a") // new F1
+    }
+}
+
+# DEEP: the copy of a structure still has its views
+struct S { a: String, b: str }
+fn main() {
+    mut t: String = "abcd" // new F0
+    let x: S = S { a: "ab", b: t[..] } // new F0
+    mut y: S = x // copy F0
+    y.a += "abcd" // grow F0
+    print(x.a)
+    while ? {
+        t += "abcd" // append F0
+    }
+    print(y)
+}
+
+# RETURN: two parameters, one keeps what the other one owns
+fn link(mut a: List<String>, mut b: List<str>) {
+    b.push(a[0][..]) // grow R1, copy R1
+    a[0] += "abcd" // grow R0
+}
+fn main() {
+    mut a: List<String> = ["ab"] // new F0 x2
+    mut b: List<str> = []
+    while ? {
+        link(mut a, mut b)
+        a[0] += "abcd" // grow F0
+        print(b)
+    }
+}
+
+# CLOSED: a closed function changes its argument
+closed fn long(line: String) -> str {
+    mut r: String = line // copy D
+    r += "abcd" // grow D
+    r += "abcd" // grow D
+    return r[..]
+}
+fn main() {
+    let s: String = "abcd" // new F0
+    let t: str = long(s)
+    print(s)
+    print(t)
+}
+
+# CLOSED: a closed function keeps an argument
+closed fn keep(mut out: List<str>, line: str) {
+    out.push(line) // grow R0, deep R0
+}
+fn main() {
+    mut out: List<str> = []
+    let n: int = 3
+    while ? {
+        keep(mut out, fmt(n)) // new F1
+    }
+    print(out)
+}
+
+
+# LEFT: an argument that the callee only reads is given back afterwards
+fn show(line: String) {
+    print(line)
+}
+fn main() {
+    mut s: String = "a" // new F0
+    while ? {
+        s = "abcd" // new F0, give
+        show(s)
+    }
+}
+

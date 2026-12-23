@@ -1,0 +1,11 @@
+//! spec: 6.5 dyn is E0712 in a kernel
+//! error: E0712 at 9:39?
+trait Shape { fn area(self) -> f32 }
+struct Box { w: f32 }
+impl Shape for Box { fn area(self) -> f32 { self.w } }
+fn main() {
+    let shapes: List<dyn Shape> = [Box(1), Box(2)]
+    mut out: List<f32> = [0, 0]
+    par(gpu) for i in 0..2 { out[i] = shapes[i].area() }
+    print(out)
+}

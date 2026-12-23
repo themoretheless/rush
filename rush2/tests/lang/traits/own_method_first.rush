@@ -1,0 +1,15 @@
+//! spec: 2.4 methods are found by name: first those of the type, then those of traits
+//! expect:
+//! | own
+//! | trait
+//! | trait
+trait Name { fn name(self) -> str }
+struct A {}
+impl A { fn name(self) -> str { "own" } }
+impl Name for A { fn name(self) -> str { "trait" } }
+fn show<T: Name>(x: T) -> str { x.name() }
+fn main() {
+    print(A().name())
+    print(Name.name(A()))
+    print(show(A()))
+}

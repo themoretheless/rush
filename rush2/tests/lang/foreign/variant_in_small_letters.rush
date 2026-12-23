@@ -1,0 +1,17 @@
+//! spec: 1.3 where a type of choices is wanted, .circle, "circle" and other cases are repaired to the variant
+//! expect:
+//! | r
+//! | g
+//! | r
+//! fixed: 14:     print(name(Red))
+//! fixed: 15:     print(name(Green))
+//! fixed: 16:     print(name(Red))
+enum Color3 { Red, Green, Blue }
+fn name(c: Color3) -> str {
+    match c { Red => "r", Green => "g", Blue => "b" }
+}
+fn main() {
+    print(name(.red))
+    print(name("green"))
+    print(name(RED))
+}

@@ -1,0 +1,7 @@
+//! spec: 6.5 the body of par(gpu) opens no files
+//! error: E07 at 5:40?
+fn main() {
+    mut a = [0; 8]
+    par(gpu) for i in 0..8 { a[i] = if fs.read_text("a.txt").is_ok() { 1 } else { 0 } }
+    print(a)
+}

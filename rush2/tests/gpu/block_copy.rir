@@ -1,0 +1,40 @@
+; mcopy and mfill
+; kernel @block_copy$gpu 40 1 1
+; buf a u8 1280 rand 143 0 255
+; env 0 ptr a 0
+; env 8 i64 1280
+; buf o u8 1280 rand 144 0 255
+; env 16 ptr o 0
+; env 24 i64 1280
+func @block_copy$gpu(i64, i64, i64, i64) -> () {
+b0:
+  %0 = param.i64 0
+  %1 = param.i64 1
+  %2 = param.i64 2
+  %3 = param.i64 3
+  %4 = load.i64 %3[0]
+  %5 = load.i64 %3[16]
+  %6 = const.i64 32
+  %7 = mul.i64 %0, %6
+  %8 = add.i64 %5, %7
+  %9 = const.i64 3
+  %10 = add.i64 %8, %9
+  %11 = const.i64 32
+  %12 = mul.i64 %0, %11
+  %13 = add.i64 %4, %12
+  %14 = const.i64 1
+  %15 = add.i64 %13, %14
+  %16 = const.i64 20
+  %17 = srem.i64 %0, %16
+  mcopy %10, %15, %17
+  %18 = const.i64 32
+  %19 = mul.i64 %0, %18
+  %20 = add.i64 %5, %19
+  %21 = const.i64 24
+  %22 = add.i64 %20, %21
+  %23 = const.i64 250
+  %24 = add.i64 %0, %23
+  %25 = const.i64 5
+  mfill %22, %24, %25
+  ret
+}

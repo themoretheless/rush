@@ -1,0 +1,20 @@
+// `let row = mut t[y]` is a second name for the row, so what is written through it stands in the tensor. Expected:
+// [0, 0, 0, 5, 7, 6]
+// [0, 0, 1]
+fn main() {
+    mut t = Tensor<int, [_, _]>.zeros([2, 3])
+    for y in 1..2 {
+        let row = mut t[y]
+        mut k = 7
+        for x in 0..3 {
+            if x == 0 { row[x] = 5; continue }
+            row[x] = k
+            k -= 1
+        }
+    }
+    print(t.flatten())
+    mut xs: List<List<int>> = [[0, 0, 0]]
+    let one = mut xs[0]
+    one[2] = 1
+    print(xs[0])
+}

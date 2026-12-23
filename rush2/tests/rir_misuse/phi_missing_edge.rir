@@ -1,0 +1,10 @@
+; misuse: a phi has a different number of edges than its block
+func @main() -> (i64) {
+b0:
+  br 1, b1, b2
+b1:
+  jmp b2
+b2:
+  %2 = phi.i64 [b1 1]
+  ret %2
+}

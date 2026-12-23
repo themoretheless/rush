@@ -1,0 +1,14 @@
+//! spec: 4.2 decreases: it shrinks in every recursive call and is not negative
+//! expect:
+//! | 3
+//! trap: contract at 6?
+fn down(n: int) -> int
+    decreases n
+{
+    if n == 0 { 0 } else { down(n - 2) + 1 }
+}
+fn main() {
+    print(down(6))
+    let k = int.parse("3") ?? 0
+    print(down(k))
+}

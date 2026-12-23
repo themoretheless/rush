@@ -1,0 +1,47 @@
+//! Partition around a value, and in three parts
+
+prove fn partition(mut xs: [int], p: int) -> int
+    ensures 0 <= result <= xs.len()
+    ensures forall i in 0..result: xs[i] < p
+    ensures forall i in result..xs.len(): xs[i] >= p
+{
+    mut k = 0
+    for i in 0..xs.len()
+        invariant 0 <= k <= i
+        invariant forall a in 0..k: xs[a] < p
+        invariant forall a in k..i: xs[a] >= p
+    {
+        if xs[i] < p {
+            xs.swap(k, i)
+            k += 1
+        }
+    }
+    k
+}
+
+prove fn three_parts(mut xs: [int], p: int) -> (int, int)
+    ensures 0 <= result.0 <= result.1 <= xs.len()
+    ensures forall i in 0..result.0: xs[i] < p
+    ensures forall i in result.0..result.1: xs[i] == p
+    ensures forall i in result.1..xs.len(): xs[i] > p
+{
+    mut lt = 0
+    mut at = 0
+    mut gt = xs.len()
+    while at < gt
+        invariant 0 <= lt <= at <= gt <= xs.len()
+        invariant forall i in 0..lt: xs[i] < p
+        invariant forall i in lt..at: xs[i] == p
+        invariant forall i in gt..xs.len(): xs[i] > p
+    {
+        if xs[at] < p {
+            xs.swap(lt, at)
+            lt += 1
+            at += 1
+        } else if xs[at] > p {
+            gt -= 1
+            xs.swap(at, gt)
+        } else { at += 1 }
+    }
+    (lt, gt)
+}

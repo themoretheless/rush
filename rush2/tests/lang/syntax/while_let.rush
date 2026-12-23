@@ -1,0 +1,14 @@
+//! spec: 1.2 while takes let too
+//! expect:
+//! | 3721
+//! | 0
+fn main() {
+    mut stack = [1, 2, 3]
+    mut sum = 0
+    while let Some(x) = stack.pop() {
+        sum = sum * 10 + x
+        if x == 3 { stack.push(7) }
+    }
+    print(sum)
+    print(stack.len())
+}

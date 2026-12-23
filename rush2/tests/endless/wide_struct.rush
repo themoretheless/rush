@@ -1,0 +1,4 @@
+// A structure with 12 options of itself, as text, as JSON, compared
+struct S { n: int, f0: S? = None, f1: S? = None, f2: S? = None, f3: S? = None, f4: S? = None, f5: S? = None, f6: S? = None, f7: S? = None, f8: S? = None, f9: S? = None, f10: S? = None, f11: S? = None }
+fn grow(s: S, k: int) -> S { if k == 0 { s } else { grow(S(n: k, f0: s, f7: S(n: 0)), k - 1) } }
+fn main() { let s = grow(S(n: 1), 3); print(s == s); print(s.n); print(f"{s}".len() > 10) }

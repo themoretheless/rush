@@ -1,0 +1,17 @@
+//! spec: 3.1 a parameter is read-only; a changeable copy of it belongs to the function
+//! expect:
+//! | 104
+//! | 104
+//! | [1, 2, 3]
+fn longer(xs: List<int>) -> int {
+    mut ys = xs
+    ys.push(100)
+    ys[0] = -1
+    ys.sum()
+}
+fn main() {
+    let xs = [1, 2, 3]
+    print(longer(xs))
+    print(longer(xs))
+    print(xs)
+}

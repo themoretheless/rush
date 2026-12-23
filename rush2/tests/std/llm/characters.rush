@@ -1,0 +1,89 @@
+// From a small text to a model that writes: it learns to say the next byte, goes into a GGUF file of eight bits, and answers from there.
+// Prints the loss, the time, and what the model writes. rush run tests/std/llm/characters.rush
+const DIM = 64
+const HEADS = 4
+const CTX = 64
+const LAYERS = 2
+
+struct Block { q: Tensor<f32, [_, _]>, k: Tensor<f32, [_, _]>, v: Tensor<f32, [_, _]>, o: Tensor<f32, [_, _]>, up: Tensor<f32, [_, _]>, gate: Tensor<f32, [_, _]>, down: Tensor<f32, [_, _]> }
+struct Net { table: Tensor<f32, [_, _]>, blocks: List<Block>, out: Tensor<f32, [_, _]> }
+
+fn matrix(n: int, m: int, mut rng: Rng) -> Tensor<f32, [_, _]> { Tensor<f32, [_, _]>.randn([n, m], mut rng, scale: 1.0 / f32(n).sqrt()) }
+
+fn new_net(vocabulary: int, mut rng: Rng) -> Net {
+    mut blocks: List<Block> = []
+    for _ in 0..LAYERS {
+        blocks.push(Block(q: matrix(DIM, DIM, mut rng), k: matrix(DIM, DIM, mut rng), v: matrix(DIM, DIM, mut rng), o: matrix(DIM, DIM, mut rng),
+            up: matrix(DIM, 2 * DIM, mut rng), gate: matrix(DIM, 2 * DIM, mut rng), down: matrix(2 * DIM, DIM, mut rng)))
+    }
+    Net(table: matrix(vocabulary, DIM, mut rng), blocks: blocks, out: matrix(DIM, vocabulary, mut rng))
+}
+
+/// For each position the numbers for the token after it
+fn logits(net: Net, ids: [int]) -> Tensor<f32, [_, _]> {
+    let heads = [ids.len(), HEADS, DIM / HEADS]
+    mut x = nn.embedding(net.table, ids)
+    for b in net.blocks {
+        let n = nn.rms_norm(x, eps: 1e-5)
+        let q = nn.rope(n.matmul(b.q).reshape(heads))
+        let k = nn.rope(n.matmul(b.k).reshape(heads))
+        x = x + nn.attention(q, k, n.matmul(b.v).reshape(heads)).reshape([ids.len(), DIM]).matmul(b.o)
+        let m = nn.rms_norm(x, eps: 1e-5)
+        x = x + (m.matmul(b.gate).silu() * m.matmul(b.up)).matmul(b.down)
+    }
+    nn.rms_norm(x, eps: 1e-5).matmul(net.out)
+}
+
+fn file_of(net: Net, t: token.Tokenizer) -> weights.Weights {
+    mut w = weights.Weights()
+    w.set_metadata("general.architecture", "qwen2")
+    for (k, n) in [("block_count", LAYERS), ("context_length", 512), ("embedding_length", DIM), ("feed_forward_length", 2 * DIM), ("attention.head_count", HEADS)] { w.set_metadata(f"qwen2.{k}", n) }
+    w.set_metadata("qwen2.attention.layer_norm_rms_epsilon", 1e-5)
+    t.to_gguf(mut w)
+    let ones = Tensor<f32, [_]>.full([DIM], 1.0)
+    w.add("token_embd.weight", net.table.quantize<q8_0>())
+    w.add("output.weight", net.out.transpose().quantize<q8_0>())
+    w.add("output_norm.weight", ones)
+    for (i, b) in net.blocks.enumerate() {
+        w.add(f"blk.{i}.attn_norm.weight", ones)
+        w.add(f"blk.{i}.ffn_norm.weight", ones)
+        for (name, m) in [("attn_q", b.q), ("attn_k", b.k), ("attn_v", b.v), ("attn_output", b.o), ("ffn_up", b.up), ("ffn_gate", b.gate), ("ffn_down", b.down)] { w.add(f"blk.{i}.{name}.weight", m.transpose().quantize<q8_0>()) }
+    }
+    w
+}
+
+const TEXT = """The cat sat by the door. The dog sat by the cat. The sun was warm, and the cat was glad.
+The dog ran to the gate. The cat ran to the tree. The bird sat in the tree and sang.
+The girl came to the gate. She had bread for the dog, and milk for the cat.
+The dog was glad. The cat was glad. The bird sang for the girl, and the girl sang too.
+Then the rain came. The girl ran to the door, and the dog ran to the door.
+The cat sat by the tree, and the rain ran down the tree. The bird was gone.
+The girl came back for the cat. The cat came to the door, and the door was shut.
+The sun came back. The bird came back to the tree. The dog sat by the gate and was glad.
+"""
+
+fn main() {
+    let start = time.now()
+    let tokenizer = token.Tokenizer.train(TEXT, vocabulary: 300, special: ["<|end|>"])
+    let ids = tokenizer.encode(TEXT)
+    mut rng = Rng(seed: 7)
+    mut net = new_net(tokenizer.len(), mut rng)
+    mut opt = nn.AdamW<Net>(lr: 0.004)
+    print(f"{ids.len()} tokens of {tokenizer.len()} kinds")
+    for step in 0..=STEPS {
+        let at = rng.range(0..ids.len() - CTX)
+        let (x, y) = (ids[at..at + CTX], ids[at + 1..at + CTX + 1])
+        let (loss, mut g) = nn.value_and_grad(|n| nn.cross_entropy(logits(n, x), y), net)
+        nn.clip_grad_norm(mut g, 1)
+        opt.step(mut net, g)
+        if step % 25 == 0 { print(f"step {step:>4}  loss {loss:.3}  {start.elapsed().as_secs_f64():.1} s") }
+    }
+    let file = gguf.encode(file_of(net, tokenizer))
+    let model = llm.load(gguf.decode(file).unwrap()).unwrap()
+    let writing = time.now()
+    mut s = model.session()
+    s.feed(tokenizer.encode("The girl")).ignore()
+    mut (text, d, n) = ("The girl", tokenizer.decoder(), 0)
+    while n < 120 && let Some(id) = s.next(Sampler(temperature: 0.5, seed: 1)).unwrap() { text += d.push(id); n += 1 }
+    print(f"{file.len()} bytes, {f64(n) / writing.elapsed().as_secs_f64():.0} tokens in a second:\n{text}")
+}

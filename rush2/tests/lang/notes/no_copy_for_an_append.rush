@@ -1,0 +1,12 @@
+//! spec: 3.4 rule S: an append in the same function needs no copy of the parts that are in use
+//! expect:
+//! | a
+//! | 22
+//! nonote: N1
+fn main() {
+    mut xs = ["a", "b"]
+    let first = xs[0]
+    for i in 0..20 { xs.push("c") }
+    print(first)
+    print(xs.len())
+}

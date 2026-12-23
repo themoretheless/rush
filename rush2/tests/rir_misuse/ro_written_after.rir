@@ -1,0 +1,12 @@
+; needs: strict
+; misuse: writing 1 bytes at offset 7 of slot %5 with 8 bytes, which a function that still runs has read with `ro`
+func @f(i64) -> (i64) { b0:
+  %0 = param.i64 0
+  %1 = load.i64 %0[0] ro
+  store.u8 1, %0[7]
+  ret %1 }
+func @main() -> (i64) { b0:
+  %1 = slot.i64 8 align 8
+  store.i64 5, %1[0]
+  %2 = call.i64 @f(%1)
+  ret %2 }

@@ -1,0 +1,734 @@
+; f64: rounding and conversions one behind the other
+; f0: ftosi.i64.f64(ffloor.f64(a))
+; out: 0
+; out: 0
+; out: 1
+; out: -2
+; out: 2
+; out: 3
+; out: -3
+; out: 9223372036854775807
+; out: -9223372036854775808
+; out: 0
+; out: 0
+; out: 4503599627370498
+; out: -9223372036854775808
+; out: 0
+; out: -1
+; out: 2147483647
+; out: -2147483649
+; out: 127
+; out: 4294967295
+; out: -9223372036854775808
+; f2: ftosi.i64.f64(fceil.f64(a))
+; out: 0
+; out: 0
+; out: 1
+; out: -1
+; out: 3
+; out: 4
+; out: -2
+; out: 9223372036854775807
+; out: -9223372036854775808
+; out: 1
+; out: 1
+; out: 4503599627370498
+; out: -9223372036854775808
+; out: 1
+; out: 0
+; out: 2147483647
+; out: -2147483649
+; out: 128
+; out: 4294967296
+; out: -9223372036854775808
+; f3: ftosi.i64.f64(fround.f64(a))
+; out: 0
+; out: 0
+; out: 1
+; out: -2
+; out: 2
+; out: 4
+; out: -2
+; out: 9223372036854775807
+; out: -9223372036854775808
+; out: 0
+; out: 0
+; out: 4503599627370498
+; out: -9223372036854775808
+; out: 0
+; out: 0
+; out: 2147483647
+; out: -2147483649
+; out: 128
+; out: 4294967296
+; out: -9223372036854775808
+; f4: ftosi.i64.f64(ftrunc.f64(a))
+; out: 0
+; out: 0
+; out: 1
+; out: -1
+; out: 2
+; out: 3
+; out: -2
+; out: 9223372036854775807
+; out: -9223372036854775808
+; out: 0
+; out: 0
+; out: 4503599627370498
+; out: -9223372036854775808
+; out: 0
+; out: 0
+; out: 2147483647
+; out: -2147483649
+; out: 127
+; out: 4294967295
+; out: -9223372036854775808
+; f5: ftoui.i64.f64(ffloor.f64(a))
+; out: 0
+; out: 0
+; out: 1
+; out: 0
+; out: 2
+; out: 3
+; out: 0
+; out: -1
+; out: 0
+; out: 0
+; out: 0
+; out: 4503599627370498
+; out: 0
+; out: 0
+; out: 0
+; out: 2147483647
+; out: 0
+; out: 127
+; out: 4294967295
+; out: 0
+; f6: ftosi.i32.f64(fround.f64(a))
+; out: 0
+; out: 0
+; out: 1
+; out: -2
+; out: 2
+; out: 4
+; out: -2
+; out: 2147483647
+; out: -2147483648
+; out: 0
+; out: 0
+; out: 2147483647
+; out: -2147483648
+; out: 0
+; out: 0
+; out: 2147483647
+; out: -2147483648
+; out: 128
+; out: 2147483647
+; out: -2147483648
+; f8: ftoui.i32.f64(fceil.f64(a))
+; out: 0
+; out: 0
+; out: 1
+; out: 0
+; out: 3
+; out: 4
+; out: 0
+; out: -1
+; out: 0
+; out: 1
+; out: 1
+; out: -1
+; out: 0
+; out: 1
+; out: 0
+; out: 2147483647
+; out: 0
+; out: 128
+; out: -1
+; out: 0
+; f9: sitof.f64.i64(ftosi.i64.f64(a))
+; out: 0000000000000000
+; out: 0000000000000000
+; out: 3ff0000000000000
+; out: bff0000000000000
+; out: 4000000000000000
+; out: 4008000000000000
+; out: c000000000000000
+; out: 43e0000000000000
+; out: c3e0000000000000
+; out: 0000000000000000
+; out: 0000000000000000
+; out: 4330000000000002
+; out: c3e0000000000000
+; out: 0000000000000000
+; out: 0000000000000000
+; out: 41dfffffffc00000
+; out: c1e0000000200000
+; out: 405fc00000000000
+; out: 41efffffffe00000
+; out: c3e0000000000000
+; f12: uitof.f64.i64(ftoui.i64.f64(a))
+; out: 0000000000000000
+; out: 0000000000000000
+; out: 3ff0000000000000
+; out: 0000000000000000
+; out: 4000000000000000
+; out: 4008000000000000
+; out: 0000000000000000
+; out: 43f0000000000000
+; out: 0000000000000000
+; out: 0000000000000000
+; out: 0000000000000000
+; out: 4330000000000002
+; out: 0000000000000000
+; out: 0000000000000000
+; out: 0000000000000000
+; out: 41dfffffffc00000
+; out: 0000000000000000
+; out: 405fc00000000000
+; out: 41efffffffe00000
+; out: 0000000000000000
+; f13: sitof.f64.i32(ftosi.i32.f64(a))
+; out: 0000000000000000
+; out: 0000000000000000
+; out: 3ff0000000000000
+; out: bff0000000000000
+; out: 4000000000000000
+; out: 4008000000000000
+; out: c000000000000000
+; out: 41dfffffffc00000
+; out: c1e0000000000000
+; out: 0000000000000000
+; out: 0000000000000000
+; out: 41dfffffffc00000
+; out: c1e0000000000000
+; out: 0000000000000000
+; out: 0000000000000000
+; out: 41dfffffffc00000
+; out: c1e0000000000000
+; out: 405fc00000000000
+; out: 41dfffffffc00000
+; out: c1e0000000000000
+; f14: sext.i64(ftosi.i32.f64(a))
+; out: 0
+; out: 0
+; out: 1
+; out: -1
+; out: 2
+; out: 3
+; out: -2
+; out: 2147483647
+; out: -2147483648
+; out: 0
+; out: 0
+; out: 2147483647
+; out: -2147483648
+; out: 0
+; out: 0
+; out: 2147483647
+; out: -2147483648
+; out: 127
+; out: 2147483647
+; out: -2147483648
+; f15: trunc.i32(ftosi.i64.f64(a))
+; out: 0
+; out: 0
+; out: 1
+; out: -1
+; out: 2
+; out: 3
+; out: -2
+; out: -1
+; out: 0
+; out: 0
+; out: 0
+; out: 2
+; out: 0
+; out: 0
+; out: 0
+; out: 2147483647
+; out: 2147483647
+; out: 127
+; out: -1
+; out: 0
+; f16: sext8.i64(ftosi.i64.f64(a))
+; out: 0
+; out: 0
+; out: 1
+; out: -1
+; out: 2
+; out: 3
+; out: -2
+; out: -1
+; out: 0
+; out: 0
+; out: 0
+; out: 2
+; out: 0
+; out: 0
+; out: 0
+; out: -1
+; out: -1
+; out: 127
+; out: -1
+; out: 0
+; f17: ffloor.f64(ffloor.f64(a))
+; out: 0000000000000000
+; out: 8000000000000000
+; out: 3ff0000000000000
+; out: c000000000000000
+; out: 4000000000000000
+; out: 4008000000000000
+; out: c008000000000000
+; out: 7ff0000000000000
+; out: fff0000000000000
+; out: 0000000000000000
+; out: 0000000000000000
+; out: 4330000000000002
+; out: ffe1ccf385ebc8a0
+; out: 0000000000000000
+; out: bff0000000000000
+; out: 41dfffffffc00000
+; out: c1e0000000200000
+; out: 405fc00000000000
+; out: 41efffffffe00000
+; out: c3e158e460913d00
+; f18: ftrunc.f64(fadd.f64(a, 0.5))
+; out: 0000000000000000
+; out: 0000000000000000
+; out: 3ff0000000000000
+; out: bff0000000000000
+; out: 4008000000000000
+; out: 4010000000000000
+; out: c000000000000000
+; out: 7ff0000000000000
+; out: fff0000000000000
+; out: 0000000000000000
+; out: 0000000000000000
+; out: 4330000000000002
+; out: ffe1ccf385ebc8a0
+; out: 0000000000000000
+; out: 0000000000000000
+; out: 41dfffffffc00000
+; out: c1e0000000000000
+; out: 4060000000000000
+; out: 41f0000000000000
+; out: c3e158e460913d00
+; f19: fsub.f64(a, ffloor.f64(a))
+; out: 0000000000000000
+; out: 0000000000000000
+; out: 0000000000000000
+; out: 3fe0000000000000
+; out: 3fe0000000000000
+; out: 3fe0000000000000
+; out: 3fe0000000000000
+; out: 7ff8000000000000
+; out: 7ff8000000000000
+; out: 0000000000000001
+; out: 0010000000000000
+; out: 0000000000000000
+; out: 0000000000000000
+; out: 3fdfffffdfc9a9ad
+; out: 3fe0000000000000
+; out: 0000000000000000
+; out: 0000000000000000
+; out: 3fe0000000000000
+; out: 3fe0000000000000
+; out: 0000000000000000
+; f20: bits.i64.f64(fneg.f64(a))
+; out: -9223372036854775808
+; out: 0
+; out: -4616189618054758400
+; out: 4609434218613702656
+; out: -4610560118520545280
+; out: -4608308318706860032
+; out: 4612811918334230528
+; out: -4503599627370496
+; out: 9218868437227405312
+; out: -9223372036854775807
+; out: -9218868437227405312
+; out: -4382002437431492606
+; out: 9214871658872686752
+; out: -4620693218222560851
+; out: 4602678819172646912
+; out: -4476578029610467328
+; out: 4746794007250599936
+; out: -4584699605035253760
+; out: -4472074429979951104
+; out: 4891288408196988160
+; f21: bits.f64.i64(xor.i64(bits.i64.f64(a), 0x8000000000000000))
+; out: 8000000000000000
+; out: 0000000000000000
+; out: bff0000000000000
+; out: 3ff8000000000000
+; out: c004000000000000
+; out: c00c000000000000
+; out: 4004000000000000
+; out: fff0000000000000
+; out: 7ff0000000000000
+; out: 8000000000000001
+; out: 8010000000000000
+; out: c330000000000002
+; out: 7fe1ccf385ebc8a0
+; out: bfdfffffdfc9a9ad
+; out: 3fe0000000000000
+; out: c1dfffffffc00000
+; out: 41e0000000200000
+; out: c05fe00000000000
+; out: c1effffffff00000
+; out: 43e158e460913d00
+; f22: bits.f64.i64(and.i64(bits.i64.f64(a), 0x7fffffffffffffff))
+; out: 0000000000000000
+; out: 0000000000000000
+; out: 3ff0000000000000
+; out: 3ff8000000000000
+; out: 4004000000000000
+; out: 400c000000000000
+; out: 4004000000000000
+; out: 7ff0000000000000
+; out: 7ff0000000000000
+; out: 0000000000000001
+; out: 0010000000000000
+; out: 4330000000000002
+; out: 7fe1ccf385ebc8a0
+; out: 3fdfffffdfc9a9ad
+; out: 3fe0000000000000
+; out: 41dfffffffc00000
+; out: 41e0000000200000
+; out: 405fe00000000000
+; out: 41effffffff00000
+; out: 43e158e460913d00
+; f23: shr.i64(bits.i64.f64(a), 63)
+; out: 0
+; out: 1
+; out: 0
+; out: 1
+; out: 0
+; out: 0
+; out: 1
+; out: 0
+; out: 1
+; out: 0
+; out: 0
+; out: 0
+; out: 1
+; out: 0
+; out: 1
+; out: 0
+; out: 1
+; out: 0
+; out: 0
+; out: 1
+; f24: icmp.lt.i64(bits.i64.f64(a), 0)
+; out: 0
+; out: 1
+; out: 0
+; out: 1
+; out: 0
+; out: 0
+; out: 1
+; out: 0
+; out: 1
+; out: 0
+; out: 0
+; out: 0
+; out: 1
+; out: 0
+; out: 1
+; out: 0
+; out: 1
+; out: 0
+; out: 0
+; out: 1
+; expect: 420
+data @t0 align 16 x"00000000000000000000000000000080000000000000f03f000000000000f8bf00000000000004400000000000000c4000000000000004c0000000000000f07f000000000000f0ff010000000000000000000000000010000200000000003043a0c8eb85f3cce1ffada9c9dfffffdf3f000000000000e0bf0000c0ffffffdf41000020000000e0c10000000000e05f400000f0ffffffef41003d9160e458e1c3"
+func @f0(f64) -> (i64) noinline {
+b0:
+  %0 = param.f64 0
+  %10 = ffloor.f64 %0
+  %9 = ftosi.i64.f64 %10
+  ret %9
+}
+func @each_f64_to_i64(i64, i64, i64) -> () noinline {
+b0:
+  %0 = param.i64 0
+  %1 = param.i64 1
+  %2 = param.i64 2
+  jmp b1
+b1:
+  %3 = phi.i64 [b0 0] [b1 %5]
+  %4 = phi.i64 [b0 %1] [b1 %6]
+  %7 = phi.i64 [b0 0] [b1 %8]
+  %20 = load.f64 %4[0] ro
+  %9 = callp.i64(%0, %20)
+  callx @rt_test_print(%9)
+  %8 = add.i64 %7, 1
+  %5 = add.i64 %3, 1
+  %6 = add.i64 %4, 8
+  %12 = icmp.lt.i64 %5, %2
+  br %12, b1, b2
+b2:
+  ret
+}
+func @f2(f64) -> (i64) noinline {
+b0:
+  %0 = param.f64 0
+  %10 = fceil.f64 %0
+  %9 = ftosi.i64.f64 %10
+  ret %9
+}
+func @f3(f64) -> (i64) noinline {
+b0:
+  %0 = param.f64 0
+  %10 = fround.f64 %0
+  %9 = ftosi.i64.f64 %10
+  ret %9
+}
+func @f4(f64) -> (i64) noinline {
+b0:
+  %0 = param.f64 0
+  %10 = ftrunc.f64 %0
+  %9 = ftosi.i64.f64 %10
+  ret %9
+}
+func @f5(f64) -> (i64) noinline {
+b0:
+  %0 = param.f64 0
+  %10 = ffloor.f64 %0
+  %9 = ftoui.i64.f64 %10
+  ret %9
+}
+func @f6(f64) -> (i32) noinline {
+b0:
+  %0 = param.f64 0
+  %10 = fround.f64 %0
+  %9 = ftosi.i32.f64 %10
+  ret %9
+}
+func @each_f64_to_i32(i64, i64, i64) -> () noinline {
+b0:
+  %0 = param.i64 0
+  %1 = param.i64 1
+  %2 = param.i64 2
+  jmp b1
+b1:
+  %3 = phi.i64 [b0 0] [b1 %5]
+  %4 = phi.i64 [b0 %1] [b1 %6]
+  %7 = phi.i64 [b0 0] [b1 %8]
+  %20 = load.f64 %4[0] ro
+  %9 = callp.i32(%0, %20)
+  %111 = sext.i64 %9
+  callx @rt_test_print(%111)
+  %8 = add.i64 %7, 1
+  %5 = add.i64 %3, 1
+  %6 = add.i64 %4, 8
+  %12 = icmp.lt.i64 %5, %2
+  br %12, b1, b2
+b2:
+  ret
+}
+func @f8(f64) -> (i32) noinline {
+b0:
+  %0 = param.f64 0
+  %10 = fceil.f64 %0
+  %9 = ftoui.i32.f64 %10
+  ret %9
+}
+func @f9(f64) -> (f64) noinline {
+b0:
+  %0 = param.f64 0
+  %10 = ftosi.i64.f64 %0
+  %9 = sitof.f64.i64 %10
+  ret %9
+}
+func @number(f64) -> (f64) {
+b0:
+  %0 = param.f64 0
+  %1 = fcmp.eq.f64 %0, %0
+  %2 = const.f64 0x7ff8000000000000
+  %3 = select.f64 %1, %0, %2
+  ret %3
+}
+func @each_f64_to_f64(i64, i64, i64) -> () noinline {
+b0:
+  %0 = param.i64 0
+  %1 = param.i64 1
+  %2 = param.i64 2
+  jmp b1
+b1:
+  %3 = phi.i64 [b0 0] [b1 %5]
+  %4 = phi.i64 [b0 %1] [b1 %6]
+  %7 = phi.i64 [b0 0] [b1 %8]
+  %20 = load.f64 %4[0] ro
+  %9 = callp.f64(%0, %20)
+  %116 = call.f64 @number(%9)
+  callx @rt_test_print_f64(%116)
+  %8 = add.i64 %7, 1
+  %5 = add.i64 %3, 1
+  %6 = add.i64 %4, 8
+  %12 = icmp.lt.i64 %5, %2
+  br %12, b1, b2
+b2:
+  ret
+}
+func @f12(f64) -> (f64) noinline {
+b0:
+  %0 = param.f64 0
+  %10 = ftoui.i64.f64 %0
+  %9 = uitof.f64.i64 %10
+  ret %9
+}
+func @f13(f64) -> (f64) noinline {
+b0:
+  %0 = param.f64 0
+  %10 = ftosi.i32.f64 %0
+  %9 = sitof.f64.i32 %10
+  ret %9
+}
+func @f14(f64) -> (i64) noinline {
+b0:
+  %0 = param.f64 0
+  %10 = ftosi.i32.f64 %0
+  %9 = sext.i64 %10
+  ret %9
+}
+func @f15(f64) -> (i32) noinline {
+b0:
+  %0 = param.f64 0
+  %10 = ftosi.i64.f64 %0
+  %9 = trunc.i32 %10
+  ret %9
+}
+func @f16(f64) -> (i64) noinline {
+b0:
+  %0 = param.f64 0
+  %10 = ftosi.i64.f64 %0
+  %9 = sext8.i64 %10
+  ret %9
+}
+func @f17(f64) -> (f64) noinline {
+b0:
+  %0 = param.f64 0
+  %10 = ffloor.f64 %0
+  %9 = ffloor.f64 %10
+  ret %9
+}
+func @f18(f64) -> (f64) noinline {
+b0:
+  %0 = param.f64 0
+  %10 = const.f64 0x3fe0000000000000
+  %11 = fadd.f64 %0, %10
+  %9 = ftrunc.f64 %11
+  ret %9
+}
+func @f19(f64) -> (f64) noinline {
+b0:
+  %0 = param.f64 0
+  %10 = ffloor.f64 %0
+  %9 = fsub.f64 %0, %10
+  ret %9
+}
+func @f20(f64) -> (i64) noinline {
+b0:
+  %0 = param.f64 0
+  %10 = fneg.f64 %0
+  %9 = bits.i64.f64 %10
+  ret %9
+}
+func @f21(f64) -> (f64) noinline {
+b0:
+  %0 = param.f64 0
+  %10 = bits.i64.f64 %0
+  %11 = xor.i64 %10, -9223372036854775808
+  %9 = bits.f64.i64 %11
+  ret %9
+}
+func @f22(f64) -> (f64) noinline {
+b0:
+  %0 = param.f64 0
+  %10 = bits.i64.f64 %0
+  %11 = and.i64 %10, 9223372036854775807
+  %9 = bits.f64.i64 %11
+  ret %9
+}
+func @f23(f64) -> (i64) noinline {
+b0:
+  %0 = param.f64 0
+  %10 = bits.i64.f64 %0
+  %9 = shr.i64 %10, 63
+  ret %9
+}
+func @f24(f64) -> (i32) noinline {
+b0:
+  %0 = param.f64 0
+  %10 = bits.i64.f64 %0
+  %9 = icmp.lt.i64 %10, 0
+  ret %9
+}
+func @main() -> (i64) {
+b0:
+  %101 = addr.i64 @f0
+  %102 = addr.i64 @t0
+  call @each_f64_to_i64(%101, %102, 20)
+  %103 = addr.i64 @f2
+  %104 = addr.i64 @t0
+  call @each_f64_to_i64(%103, %104, 20)
+  %105 = addr.i64 @f3
+  %106 = addr.i64 @t0
+  call @each_f64_to_i64(%105, %106, 20)
+  %107 = addr.i64 @f4
+  %108 = addr.i64 @t0
+  call @each_f64_to_i64(%107, %108, 20)
+  %109 = addr.i64 @f5
+  %110 = addr.i64 @t0
+  call @each_f64_to_i64(%109, %110, 20)
+  %112 = addr.i64 @f6
+  %113 = addr.i64 @t0
+  call @each_f64_to_i32(%112, %113, 20)
+  %114 = addr.i64 @f8
+  %115 = addr.i64 @t0
+  call @each_f64_to_i32(%114, %115, 20)
+  %117 = addr.i64 @f9
+  %118 = addr.i64 @t0
+  call @each_f64_to_f64(%117, %118, 20)
+  %119 = addr.i64 @f12
+  %120 = addr.i64 @t0
+  call @each_f64_to_f64(%119, %120, 20)
+  %121 = addr.i64 @f13
+  %122 = addr.i64 @t0
+  call @each_f64_to_f64(%121, %122, 20)
+  %123 = addr.i64 @f14
+  %124 = addr.i64 @t0
+  call @each_f64_to_i64(%123, %124, 20)
+  %125 = addr.i64 @f15
+  %126 = addr.i64 @t0
+  call @each_f64_to_i32(%125, %126, 20)
+  %127 = addr.i64 @f16
+  %128 = addr.i64 @t0
+  call @each_f64_to_i64(%127, %128, 20)
+  %129 = addr.i64 @f17
+  %130 = addr.i64 @t0
+  call @each_f64_to_f64(%129, %130, 20)
+  %131 = addr.i64 @f18
+  %132 = addr.i64 @t0
+  call @each_f64_to_f64(%131, %132, 20)
+  %133 = addr.i64 @f19
+  %134 = addr.i64 @t0
+  call @each_f64_to_f64(%133, %134, 20)
+  %135 = addr.i64 @f20
+  %136 = addr.i64 @t0
+  call @each_f64_to_i64(%135, %136, 20)
+  %137 = addr.i64 @f21
+  %138 = addr.i64 @t0
+  call @each_f64_to_f64(%137, %138, 20)
+  %139 = addr.i64 @f22
+  %140 = addr.i64 @t0
+  call @each_f64_to_f64(%139, %140, 20)
+  %141 = addr.i64 @f23
+  %142 = addr.i64 @t0
+  call @each_f64_to_i64(%141, %142, 20)
+  %143 = addr.i64 @f24
+  %144 = addr.i64 @t0
+  call @each_f64_to_i32(%143, %144, 20)
+  ret 420
+}

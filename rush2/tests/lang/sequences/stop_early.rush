@@ -1,0 +1,19 @@
+//! spec: 2.5 find, any and all cost what the loop costs that one would write by hand: they stop when the answer is known
+//! expect:
+//! | 1
+//! | 2
+//! | Some(2)
+//! | 1
+//! | true
+//! | 1
+//! | 2
+//! | false
+fn seen(x: int) -> int {
+    print(x)
+    x
+}
+fn main() {
+    print([1, 2, 3].map(seen).find(|x| x == 2))
+    print([1, 2, 3].map(seen).any(|x| x == 1))
+    print([1, 2, 3].map(seen).all(|x| x < 2))
+}

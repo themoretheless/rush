@@ -1,0 +1,73 @@
+//! Bytes as text with the digits 0 to 9 and a to f
+
+// Kernels with vectors; plain_encode and plain_decode say what they compute
+@trusted("runtime/arm64/kernels_text.S") @reads(p) @writes(out) extern fn rk_hex_encode(p: Ptr<u8>, n: int, out: Ptr<u8>, large: int) -> int uses none
+@trusted("runtime/arm64/kernels_text.S") @reads(p) @writes(out) extern fn rk_hex_decode(p: Ptr<u8>, n: int, out: Ptr<u8>) -> int uses none
+
+const DIGITS = "0123456789abcdef"
+
+/// Two small digits for each byte: ```hex.encode(b"\x0f\xa0") == "0fa0"```
+@alias("to_hex") pub fn encode(data: [u8]) -> String notrap {
+    if const target.ARCH == "arm64" {
+        if !mem.computing() {
+            mut out: List<u8> = [0; 2 * data.len()]
+            rk_hex_encode(mem.ptr(data), data.len(), mem.ptr(out), 0)
+            return str.from_utf8(out) ?? ""
+        }
+    }
+    plain_encode(data)
+}
+
+fn plain_encode(data: [u8]) -> String notrap {
+    mut out = ""
+    for b in data { out += DIGITS[b >> 4..(b >> 4) + 1]; out += DIGITS[b & 15..(b & 15) + 1] }
+    out
+}
+
+impl [u8] {
+    /// The same as a function of the bytes: ```b"\x0f\xa0".to_hex() == "0fa0"```
+    @alias("hex", "hexdigest") pub fn to_hex(self) -> String notrap { hex.encode(self) }
+}
+
+/// The way back, large digits too; an odd number of digits and other characters are an error: ```hex.decode("0FA0")? == b"\x0f\xa0"```
+@alias("from_hex", "unhexlify") pub fn decode(text: str) -> List<u8> ! Error notrap {
+    // A mistake in here is an error of kind Trap, not the end of the task
+    attempt { decoded(text)? }
+}
+
+fn decoded(text: str) -> List<u8> ! Error {
+    if const target.ARCH == "arm64" {
+        if !mem.computing() && text.len() % 2 == 0 {
+            mut out: List<u8> = [0; text.len() / 2]
+            if rk_hex_decode(mem.ptr(text.bytes()), text.len(), mem.ptr(out)) >= 0 { return Ok(out) }
+        }
+    }
+    plain_decode(text)
+}
+
+fn plain_decode(text: str) -> List<u8> ! Error {
+    if text.len() % 2 != 0 { return Err(Error("hex: an odd number of digits", Format)) }
+    mut out = List<u8>.with_capacity(text.len() / 2)
+    for p in text.bytes().array_chunks<2>() {
+        let (Some(h), Some(l)) = (p[0].to_digit(radix: 16), p[1].to_digit(radix: 16)) else {
+            return Err(Error(f"hex: no digit at {2 * out.len()}", Format))
+        }
+        out.push(u8(h * 16 + l))
+    }
+    out
+}
+
+test "every byte comes back" {
+    let all = (0..256).map(|i| u8(i)).collect()
+    assert hex.decode(hex.encode(all))? == all
+    assert hex.decode("0").is_err() && hex.decode("0g").is_err() && hex.decode("").unwrap().is_empty()
+}
+
+test "the kernels compute the same" {
+    let all = (0..700).map(|i| u8(i * i >> 3 & 255)).collect()
+    for n in 0..150 {
+        let t = plain_encode(all[n..2 * n + n % 3])
+        assert encode(all[n..2 * n + n % 3]) == t && decode(t.to_uppercase())? == all[n..2 * n + n % 3]
+        for bad in [f"{t}0", t.replace("a", "g"), t.replace("b", "/"), t.replace("1", ":")] { assert decode(bad).ok() == plain_decode(bad).ok(), bad }
+    }
+}

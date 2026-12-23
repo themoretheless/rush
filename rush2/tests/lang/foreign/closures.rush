@@ -1,0 +1,18 @@
+//! spec: 1.4 x => x + 1, (a, b) => a + b, lambda x: x + 1, move |x| -> |x| x + 1
+//! expect:
+//! | [2, 3, 4]
+//! | 6
+//! | [2, 4, 6]
+//! | [11, 12, 13]
+//! fixed: 14:     print(xs.map(|x| x + 1).collect())
+//! fixed: 15:     print(xs.fold(0, |a, b| a + b))
+//! fixed: 16:     print(xs.map(|x| x * 2).collect())
+//! fixed: 17:     print(xs.map(|x| x + k).collect())
+fn main() {
+    let xs = [1, 2, 3]
+    let k = 10
+    print(xs.map(x => x + 1).collect())
+    print(xs.fold(0, (a, b) => a + b))
+    print(xs.map(lambda x: x * 2).collect())
+    print(xs.map(move |x| x + k).collect())
+}

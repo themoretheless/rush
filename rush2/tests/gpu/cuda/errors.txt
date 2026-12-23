@@ -1,0 +1,28 @@
+# every call of the driver fails here once, see errors.py
+open
+kernel fill 16 1
+kernel copy 16 1
+kernel cube 32 3
+block a 1M
+block b 3M
+raw c 4096
+set c 0 1000 7 0
+keep a 400
+go fill 100 1 1 1 b:4:400 1
+go copy 100 1 1 1 b:1:400 c:4:400
+wait 1
+sum b 0 100
+sum c 0 100
+go cube 10 10 10 2 b:3:4000 10 10 1000
+go fill 1000 1 1 1 b:4:4000 3
+wait 2
+wait 1
+go copy 100 1 1 1 b:1:400 b:4:400:2097152
+go cube 10 10 10 2 b:3:4000 10 10 500
+wait 1
+wait 2
+sum b 524288 100
+drop b
+drop a
+close
+count

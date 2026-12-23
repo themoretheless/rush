@@ -1,0 +1,14 @@
+//! spec: 3.1 a structure is a value with everything that it holds
+//! expect:
+//! | Team(name: "blue", points: [9, 2, 3])
+//! | Team(name: "red", points: [1, 2])
+struct Team { name: str, points: List<int> }
+fn main() {
+    mut a = Team(name: "red", points: [1, 2])
+    let b = a
+    a.points.push(3)
+    a.points[0] = 9
+    a.name = "blue"
+    print(a)
+    print(b)
+}

@@ -1,0 +1,33 @@
+// What assignments mean (spec 1.5)
+fn say(n: int) -> int { print(n); n }
+struct P { a: int, b: [int; 3] }
+fn main() {
+    mut xs = [0, 0, 0, 0]
+    mut i = 0
+    (i, xs[i]) = (2, 9)
+    print(xs)
+    mut (a, b) = (1, 2)
+    (a, b) = (b, a)
+    print(a); print(b)
+    (xs[0], xs[3]) = (xs[3] + 5, xs[2] + 1)
+    print(xs)
+    // Indices once, then the value, then the old value is read
+    xs[say(1)] = say(4)
+    xs[say(1)] += say(6)
+    print(xs)
+    mut p = P(a: 1, b: [1, 2, 3])
+    p.b[say(2)] *= say(5)
+    print(p.b[2])
+    // The value may change what the place looks at
+    mut j = 0
+    xs[j] = { j = 3; 77 }
+    print(xs)
+    // Elements as they were before
+    xs[0..2] = xs[1..3]
+    print(xs)
+    xs[1..4] = xs[0..3]
+    print(xs)
+    mut u: u8 = 250
+    u += 5
+    print(int(u))
+}

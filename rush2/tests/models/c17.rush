@@ -1,0 +1,86 @@
+uses net("127.0.0.1"), fs.write("notes.db")
+
+struct Note { id: int, title: str, body: str }
+struct NewNote { title: str, body: str }
+enum ApiError { NotFound, BadInput(str), Storage }
+
+fn status_of(e: ApiError) -> int {
+    match e { NotFound => 404, BadInput(_) => 400, Storage => 500 }
+}
+
+fn list_notes(db: sql.Db) -> List<Note> ! ApiError {
+    db.query<Note>("select id, title, body from notes order by id")?
+}
+
+fn get_note(db: sql.Db, id: int) -> Note ! ApiError {
+    let rows = db.query<Note>(f"select id, title, body from notes where id = {id}")?
+    rows.first() ?? return Err(NotFound)
+}
+
+fn create_note(db: sql.Db, body: str) -> Note ! ApiError {
+    let n = match json.parse<NewNote>(body) {
+        Ok(n) => n,
+        Err(_) => return Err(BadInput("body is not a note")),
+    }
+    if n.title.is_empty() { return Err(BadInput("title is empty")) }
+    db.exec(f"insert into notes (title, body) values ({n.title}, {n.body})")?
+    let id = db.query<int>("select last_insert_rowid()")?.first() ?? 0
+    get_note(db, id)
+}
+
+fn delete_note(db: sql.Db, id: int) ! ApiError {
+    get_note(db, id)?
+    db.exec(f"delete from notes where id = {id}")?
+}
+
+fn dispatch(db: sql.Db, req: http.Request) -> str ! ApiError {
+    let parts: List<str> = req.path.split('/').filter(|p| !p.is_empty()).collect()
+    if parts.len() == 1 && parts[0] == "notes" {
+        if req.method == "GET" { return Ok(json.stringify(list_notes(db)?)) }
+        if req.method == "POST" { return Ok(json.stringify(create_note(db, req.body)?)) }
+    }
+    if parts.len() == 2 && parts[0] == "notes" {
+        let id = match int.parse(parts[1]) {
+            Ok(v) => v,
+            Err(_) => return Err(BadInput("id is not a number")),
+        }
+        if req.method == "GET" { return Ok(json.stringify(get_note(db, id)?)) }
+        if req.method == "DELETE" {
+            delete_note(db, id)?
+            return Ok("")
+        }
+    }
+    Err(NotFound)
+}
+
+fn route(db: sql.Db, req: http.Request) -> http.Response {
+    match dispatch(db, req) {
+        Ok(body) => http.Response(status: 200, body: body),
+        Err(e) => http.Response(status: status_of(e), body: f"{e}"),
+    }
+}
+
+fn main() ! Error {
+    let db = sql.open("notes.db")?
+    db.exec("create table if not exists notes (id integer primary key, title text, body text)")?
+
+    let addr = "127.0.0.1:8088"
+    let server = spawn http.serve(addr, |req| route(db, req))
+    let base = f"http://{addr}/notes"
+
+    let made = http.post(base, json.stringify(NewNote(title: "milk", body: "two litres")))?
+    print(f"create {made.status}")
+    let id = made.json<Note>()?.id
+    let one = http.get(f"{base}/{id}")?
+    print(f"get {one.status} {one.json<Note>()?.title}")
+    let missing = http.get(f"{base}/9999")?
+    print(f"missing {missing.status}")
+    let bad = http.post(base, "not json")?
+    print(f"bad body {bad.status}")
+    let gone = http.delete(f"{base}/{id}")?
+    print(f"delete {gone.status}")
+    let after = http.get(f"{base}/{id}")?
+    print(f"get after delete {after.status}")
+    let all = http.get(base)?
+    print(f"list {all.status} {all.body}")
+}

@@ -1,0 +1,37 @@
+//! A queue in a ring: positions stay inside because of what the structure promises
+
+struct Ring {
+    slots: List<int>
+    first: int
+    count: int
+    invariant slots.len() > 0
+    invariant 0 <= first < slots.len()
+    invariant 0 <= count <= slots.len()
+}
+
+impl Ring {
+    fn new(n: int) -> Ring requires 0 < n { Ring(slots: [0; n], first: 0, count: 0) }
+
+    fn push(mut self, x: int) -> bool {
+        if self.count == self.slots.len() { return false }
+        let at = (self.first + self.count) % self.slots.len()
+        self.slots[at] = x
+        self.count += 1
+        true
+    }
+
+    fn pop(mut self) -> int? {
+        if self.count == 0 { return None }
+        let x = self.slots[self.first]
+        self.first = (self.first + 1) % self.slots.len()
+        self.count -= 1
+        Some(x)
+    }
+
+    fn get(self, i: int) -> int? {
+        if i < 0 || i >= self.count { return None }
+        mut at = self.first + i
+        if at >= self.slots.len() { at -= self.slots.len() }
+        Some(self.slots[at])
+    }
+}

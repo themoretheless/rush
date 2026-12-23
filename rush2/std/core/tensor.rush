@@ -1,0 +1,33 @@
+//! Tensors: elements row by row without gaps, and how many there are along each dimension. The language makes them (`let c[i, j] = e`),
+//! reads and changes elements (`t[i, j]`) and parts (`t[i]`, `t[a..b]`); everything that Rush can say by itself stands in std/tensor.rush
+
+/// `items` owns the elements, or sees elements that lie somewhere else (a part, another shape of the same numbers, the bytes of a mapped
+/// file): then its capacity is 0, as for every list that owns nothing
+@lang("tensor") pub struct Tensor<T, s> { items: List<T>, pub shape: Shape<s> }
+
+/// A format whose elements lie in blocks, as in files of models. In a tensor of such a format `w[i, j]` is element `j % block()` of a block,
+/// read as an f32; it cannot be written
+@lang("packed") pub trait Packed {
+    /// How many elements a block has; the last dimension of a tensor is a multiple of it
+    fn block() -> int
+    /// The block that stands for these numbers
+    fn pack(xs: [f32]) -> Self
+    /// Element i of the block
+    fn get(self, i: int) -> f32
+}
+
+// Views for the modules of the library; T is a number or a packed format where bytes are concerned
+impl<T, s> Tensor<T, s> {
+    /// A tensor that sees the elements of a run where they lie: ```Tensor<int, [_, _]>.over([1, 2, 3, 4], [2, 2])[1, 0] == 3```
+    fn over(xs: [T], shape: Shape<s>) -> Self { Tensor(items: List(ptr: mem.ptr(xs), len: xs.len(), cap: 0), shape: shape) }
+    /// A tensor that sees the numbers or blocks in the bytes of a file, the lowest byte of a number first. None when the bytes have another
+    /// length or begin at an address that does not suit T: ```Tensor<u16, [_]>.of_bytes([1, 0, 2, 1], [2]).unwrap()[1] == 258```
+    fn of_bytes(data: [u8], shape: Shape<s>) -> Self? {
+        let n = data.len() / size_of<T>()
+        let p = mem.ptr(data)
+        if n * size_of<T>() != data.len() || p.minus(Ptr<u8>.empty()) % align_of<T>() != 0 { return None }
+        Some(Self.over(mem.run(p.cast<T>(), n), shape))
+    }
+    /// The bytes of all elements as a file has them: ```Tensor<u16, [_]>.over([258, 1], [2]).bytes() == [2, 1, 1, 0]```
+    fn bytes(self) -> [u8] { mem.run(mem.ptr(self.items).cast<u8>(), self.items.len() * size_of<T>()) }
+}

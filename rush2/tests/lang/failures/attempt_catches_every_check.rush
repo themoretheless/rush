@@ -1,0 +1,29 @@
+//! spec: 4.1 attempt catches failed checks and panic, also in the functions that are called
+//! expect:
+//! | 28
+//! | 29
+//! | 8
+fn deep(n: int, what: int, zero: int, five: int) -> int {
+    if n > 0 { return deep(n - 1, what, zero, five) + 1 }
+    match what {
+        0 => 100 / zero
+        1 => int.MAX + (zero + 1)
+        2 => u8(five + 300)
+        3 => { assert zero == 1, "no"; 0 }
+        4 => { panic("lost") }
+        5 => [1, 2][five]
+        6 => [1].get(five).unwrap()
+        7 => unreachable()
+        _ => what
+    }
+}
+fn main() {
+    let zero = int.parse("0") ?? 1
+    let five = int.parse("5") ?? 0
+    mut caught = 0
+    for what in 0..10 {
+        let r = attempt { deep(20, what, zero, five) }
+        if r.is_err() { caught += 1 } else { print(r ?? 0) }
+    }
+    print(caught)
+}

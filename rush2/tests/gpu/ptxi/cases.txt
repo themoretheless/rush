@@ -1,0 +1,557 @@
+.version 7.0
+.target sm_80
+.address_size 64
+.global .align 4 .b8 table[8] = { 1, 2, 3, 4, 5, 6, 7, 8 };
+.visible .entry k(.param .u64 k_p, .param .u32 k_n, .param .align 8 .b8 k_e[64])
+{
+	.reg .pred %p<8>;
+	.reg .b16 %rs<8>;
+	.reg .b32 %r<16>;
+	.reg .f32 %f<16>;
+	.reg .b64 %rd<16>;
+	.reg .f64 %fd<8>;
+	.local .align 8 .b8 frame[64];
+	ld.param.u64 %rd1, [k_p];
+	ld.param.u32 %r1, [k_n];
+	ld.param.b64 %rd2, [k_e+8];
+	mov.b16 %rs1, 7;
+	mov.b32 %f1, 0f3F800000;
+	mov.b64 %fd1, 0d3FF0000000000000;
+	setp.eq.u32 %p1, %r1, 0;
+BODY
+	ret;
+}
+== valid
+== valid
+	add.s32 %r2, %r1, 1;
+== valid
+	add.u64 %rd3, %rd1, -8;
+	add.s64 %rd4, %rd1, 0xFFFFFFFFFFFFFFFF;
+== valid
+	mul.lo.s32 %r2, %r1, %r1;
+	mul.hi.u32 %r3, %r1, %r1;
+	mul.wide.s32 %rd3, %r1, -4;
+	mul.wide.u16 %r4, %rs1, %rs1;
+	mad.lo.u64 %rd4, %rd1, %rd1, %rd1;
+	mad.wide.u32 %rd5, %r1, 4, %rd1;
+== valid
+	fma.rn.ftz.f32 %f2, %f1, %f1, 0f40000000;
+	add.rn.ftz.f32 %f3, %f2, %f1;
+	sub.rn.ftz.f32 %f3, %f2, %f1;
+	mul.rn.ftz.f32 %f3, %f2, %f1;
+	div.rn.ftz.f32 %f4, %f3, %f1;
+	sqrt.rn.ftz.f32 %f5, %f4;
+	min.ftz.f32 %f6, %f5, %f1;
+	max.ftz.f32 %f6, %f5, %f1;
+	neg.ftz.f32 %f7, %f6;
+	abs.ftz.f32 %f7, %f7;
+	copysign.f32 %f8, %f7, %f1;
+	setp.lt.ftz.f32 %p2, %f7, %f8;
+	setp.nan.ftz.f32 %p2, %f7, %f8;
+	selp.f32 %f9, %f7, %f8, %p2;
+== valid
+	add.rn.f64 %fd2, %fd1, %fd1;
+	fma.rn.f64 %fd2, %fd2, %fd1, %fd1;
+	div.rn.f64 %fd3, %fd2, %fd1;
+	sqrt.rn.f64 %fd4, %fd3;
+== valid
+	cvt.rn.ftz.f32.f64 %f2, %fd1;
+	cvt.ftz.f64.f32 %fd2, %f1;
+	cvt.rn.f32.s32 %f3, %r1;
+	cvt.rn.f32.u64 %f3, %rd1;
+	cvt.rzi.ftz.s32.f32 %r2, %f1;
+	cvt.rni.ftz.f32.f32 %f4, %f1;
+	cvt.rmi.ftz.f32.f32 %f4, %f1;
+	cvt.rpi.ftz.f32.f32 %f4, %f1;
+	cvt.rn.f16.f32 %rs2, %f1;
+	cvt.f32.f16 %f5, %rs2;
+	cvt.rn.bf16.f32 %rs3, %f1;
+	cvt.s64.s32 %rd3, %r1;
+	cvt.u32.u8 %r3, %rs1;
+	cvt.s32.s8 %r3, %r1;
+	cvt.u16.u32 %rs4, %r1;
+== valid
+	cvta.to.global.u64 %rd3, %rd1;
+	ld.global.f32 %f2, [%rd3];
+	ld.global.u8 %rs2, [%rd3+3];
+	ld.global.s8 %r2, [%rd3+-1];
+	st.global.b16 [%rd3+2], %rs2;
+	st.global.b8 [%rd3], %r2;
+	ld.global.f64 %fd2, [%rd3];
+== valid
+	cvta.to.global.u64 %rd3, %rd1;
+	atom.global.add.s32 %r2, [%rd3], %r1;
+	atom.global.min.u64 %rd4, [%rd3+8], %rd2;
+	atom.global.cas.b32 %r2, [%rd3], %r1, 0;
+	atom.relaxed.gpu.global.exch.b64 %rd4, [%rd3], %rd2;
+	fence.sc.gpu;
+	fence.acq_rel.sys;
+== valid
+	mov.u32 %r2, %tid.x;
+	mov.u32 %r3, %ntid.y;
+	mov.u32 %r4, %ctaid.z;
+	mov.u32 %r5, %nctaid.x;
+	mov.b64 %rd3, {%r2, %r3};
+	mov.b64 {%r4, %r5}, %rd3;
+	mov.u64 %rd4, frame;
+	cvta.local.u64 %rd5, %rd4;
+	mov.u64 %rd6, table;
+	st.local.b32 [frame+4], %r2;
+	ld.local.b32 %r6, [%rd4+4];
+== valid
+	brx_0: .branchtargets L1, L2, L1;
+	and.b32 %r2, %r1, 1;
+	brx.idx %r2, brx_0;
+L1:
+	mov.b32 %r3, 1;
+	bra.uni L2;
+L2:
+	.pragma "nounroll";
+	@!%p1 bra L3;
+	exit;
+L3:
+== valid
+	shl.b32 %r2, %r1, 5;
+	shr.s32 %r2, %r2, %r1;
+	shr.u64 %rd3, %rd1, %r1;
+	shf.l.wrap.b32 %r3, %r1, %r2, 7;
+	and.pred %p2, %p1, %p1;
+	not.pred %p3, %p2;
+	xor.b64 %rd4, %rd3, %rd1;
+	not.b16 %rs2, %rs1;
+	popc.b64 %r4, %rd1;
+	clz.b32 %r5, %r1;
+	brev.b32 %r7, %r1;
+	bfe.u32 %r9, %r1, 4, 8;
+== expected ';'
+	add.s32 %r2, %r1, 1
+== a comment without an end
+	/* add.s32 %r2, %r1, 1;
+== 0f needs exactly eight hexadecimal digits
+	mov.b32 %f2, 0f3F80;
+== 0d needs exactly sixteen hexadecimal digits
+	mov.b64 %fd2, 0d3FF;
+== a number of more than 64 bits
+	mov.b64 %rd3, 18446744073709551616;
+== a number without digits
+	mov.b32 %r2, 0x;
+== a malformed number
+	mov.b32 %r2, 12ab;
+== a malformed number
+	mov.b32 %r2, 1.5;
+== a string without an end
+	.pragma "nounroll;
+== unexpected character '#'
+	add.s32 %r2, %r1, #1;
+== expected ','
+	add.s32 %r2 %r1, 1;
+== is a word of PTX and cannot be a name
+add:
+== is declared twice
+L1:
+	add.s32 %r2, %r1, 1;
+L1:
+== is declared twice
+	.reg .b32 %r1;
+== is declared twice
+	.reg .b32 %w7;
+	.reg .b32 %w<8>;
+== valid
+	.reg .b32 %w7;
+	.reg .b32 %w<7>;
+== is declared twice
+	.reg .b32 %r<3>;
+== only registers begin with %
+%x:
+== a floating number of 32 bits for an operand of type .f64
+	add.rn.f64 %fd2, %fd1, 0f3F800000;
+== a floating number of 32 bits for an operand of type .s32
+	add.s32 %r2, %r1, 0f3F800000;
+== the sign belongs into the digits
+	add.rn.ftz.f32 %f2, %f1, -0f3F800000;
+== a whole number for an operand of type .f32
+	add.rn.ftz.f32 %f2, %f1, 1;
+== does not fit into .s32
+	add.s32 %r2, %r1, 4294967296;
+== does not fit into .s16
+	add.s16 %rs2, %rs1, -32769;
+== is not declared
+	add.s32 %r2, %r17, 1;
+== is not declared
+	add.s32 %r2, %q1, 1;
+== can only be read with mov
+	add.s32 %r2, %tid.x, 1;
+== is a register of type .b64, the instruction needs .s32
+	add.s32 %r2, %rd1, 1;
+== is a register of type .b32, the instruction needs .s64
+	add.s64 %rd3, %r1, 1;
+== is a register of type .f32, the instruction needs .s32
+	add.s32 %r2, %f1, 1;
+== is a register of type .b16, the instruction needs .s32
+	add.s32 %r2, %rs1, 1;
+== valid
+	add.rn.ftz.f32 %r2, %r1, %r1;
+== the instruction needs .f32
+	.reg .s32 %q1;
+	add.rn.ftz.f32 %q1, %r1, %r1;
+== the instruction needs .pred
+	@%r1 bra L1;
+L1:
+== the offset of an address has 32 bits
+	ld.global.b32 %r2, [%rd1+2147483648];
+== expected the offset of an address
+	ld.global.b32 %r2, [%rd1+%r1];
+== is not in the state space of the instruction
+	ld.global.b32 %r2, [frame];
+== the access reaches over its end
+	ld.param.b64 %rd3, [k_e+60];
+== the access reaches over its end
+	st.local.b32 [frame+64], %r1;
+== is not aligned for 8 bytes
+	ld.param.b64 %rd3, [k_e+4];
+== an address is a register of 64 bits
+	ld.global.b32 %r2, [%r1];
+== an address is a register of 64 bits
+	ld.global.b32 %r2, [%fd1];
+== this form does not exist
+	add.s32.wide %r2, %r1, 1;
+== this form does not exist
+	add.wide.s32 %r2, %r1, 1;
+== does not exist with the type .s33
+	add.s33 %r2, %r1, 1;
+== '.v3' is not a type or not known here
+	ld.global.v3.b32 %r2, [%rd1];
+== is not known here
+	ld.global.b32.wide %r2, [%rd1];
+== needs a type
+	add %r2, %r1, 1;
+== .ftz belongs to .f32
+	add.rn.ftz.f64 %fd2, %fd1, %fd1;
+== selp does not take .ftz
+	selp.ftz.f32 %f2, %f1, %f1, %p1;
+== copysign does not take .ftz
+	copysign.ftz.f32 %f2, %f1, %f1;
+== setp with two results is not supported
+	setp.lt.s32 %p2|%p3, %r1, 1;
+== add.f32 without .rn
+	add.f32 %f2, %f1, %f1;
+== add.f32 without .rn
+	add.ftz.f32 %f2, %f1, %f1;
+== mul.f32 without .rn
+	mul.ftz.f32 %f2, %f1, %f1;
+== div.f32 without .rn
+	div.ftz.f32 %f2, %f1, %f1;
+== div.full is not exact
+	div.full.f32 %f2, %f1, %f1;
+== div.approx is not exact
+	div.approx.ftz.f32 %f2, %f1, %f1;
+== sqrt.approx is not exact
+	sqrt.approx.f32 %f2, %f1;
+== rsqrt.approx is not exact
+	rsqrt.approx.f32 %f2, %f1;
+== fma.f32 without .rn
+	fma.ftz.f32 %f2, %f1, %f1, %f1;
+== this form does not exist
+	mad.rn.ftz.f32 %f2, %f1, %f1, %f1;
+== sin.approx is not exact
+	sin.approx.ftz.f32 %f2, %f1;
+== does not exist
+	mul.s32 %r2, %r1, %r1;
+== does not exist
+	mul.wide.s64 %rd3, %rd1, %rd1;
+== does not exist
+	div.rn.s32 %r2, %r1, %r1;
+== does not exist
+	setp.lo.s32 %p2, %r1, %r1;
+== does not exist
+	setp.num.s32 %p2, %r1, %r1;
+== does not exist
+	shl.s32 %r2, %r1, 1;
+== does not exist
+	shr.f32 %f2, %f1, 1;
+== does not exist
+	and.s32 %r2, %r1, 1;
+== does not exist
+	min.f16 %rs2, %rs1, %rs1;
+== does not exist
+	add.u8 %rs2, %rs1, %rs1;
+== unknown instruction 'addx'
+	addx.s32 %r2, %r1, 1;
+== unknown instruction 'movs'
+	movs %r2, %r1;
+== it cannot be used with .u64
+	ld.global.u64 %r2, [%rd1];
+== it cannot be used with .f32
+	ld.global.f32 %rd3, [%rd1];
+== it cannot be used with .b32
+	ld.global.b32 %fd2, [%rd1];
+== does not exist with .f16
+	ld.global.f16 %rs2, [%rd1];
+== does not exist with .bf16
+	st.global.bf16 [%rd1], %rs1;
+== with a memory order needs a scope
+	ld.acquire.global.b32 %r2, [%rd1];
+== the parameters of a kernel are read only
+	st.param.b32 [k_n], %r1;
+== a memory order exists only for
+	ld.relaxed.gpu.local.b32 %r2, [frame];
+== atomic operations exist only for .global and .shared
+	atom.local.add.u32 %r2, [frame], 1;
+== unknown atomic operation
+	atom.global.sub.u32 %r2, [%rd1], 1;
+== atom.min does not exist with .b64
+	atom.global.min.b64 %rd3, [%rd1], %rd2;
+== atom.add does not exist with .b32
+	atom.global.add.b32 %r2, [%rd1], 1;
+== atom.and does not exist with .u32
+	atom.global.and.u32 %r2, [%rd1], 1;
+== atom.min does not exist with .f32
+	atom.global.min.f32 %f2, [%rd1], %f1;
+== cvt.sat is not supported
+	cvt.sat.f32.f32 %f2, %f1;
+== cvt has no types without a sign
+	cvt.b64.b32 %rd3, %r1;
+== cvt.s32.f32 needs one of .rni .rzi .rmi .rpi
+	cvt.s32.f32 %r2, %f1;
+== cvt.f32.s32 needs one of .rn .rz .rm .rp
+	cvt.f32.s32 %f2, %r1;
+== cvt.f32.f64 needs one of .rn .rz .rm .rp
+	cvt.f32.f64 %f2, %fd1;
+== cvt.f16.f32 needs one of .rn .rz .rm .rp
+	cvt.f16.f32 %rs2, %f1;
+== cvt.f64.f32 does not take .rn
+	cvt.rn.f64.f32 %fd2, %f1;
+== cvt.s64.s32 does not take .rn
+	cvt.rn.s64.s32 %rd3, %r1;
+== cvt.f32.s32 does not take .rzi
+	cvt.rzi.f32.s32 %f2, %r1;
+== only .rn is supported
+	cvt.rz.f32.s32 %f2, %r1;
+== .ftz belongs to .f32
+	cvt.ftz.s64.s32 %rd3, %r1;
+== it cannot be used with .f32
+	cvt.rn.f32.s32 %fd2, %r1;
+== it cannot be used with .s32
+	cvt.rzi.s32.f32 %rs2, %f1;
+== mov does not exist with .u8
+	mov.u8 %rs2, 1;
+== a pair of registers needs mov.b64
+	mov.b32 {%rs2, %rs3}, %r1;
+== a pair of registers needs mov.b64
+	mov.u64 %rd3, {%r1, %r1};
+== both halves go into the same register
+	mov.b64 {%r2, %r2}, %rd1;
+== is read with mov.u32
+	mov.b32 %r2, %tid.x;
+== expected .x, .y or .z
+	mov.u32 %r2, %tid.w;
+== the address of frame has 64 bits
+	mov.u32 %r2, frame;
+== is not declared
+	mov.u64 %rd3, nothing;
+== cvta needs a state space
+	cvta.u64 %rd3, %rd1;
+== cvta for this state space is not supported
+	cvta.to.shared.u64 %rd3, %rd1;
+== is no variable of this state space
+	cvta.global.u64 %rd3, frame;
+== expected a register
+	add.s32 %r2, %r1, ;
+== expected a register
+	add.s32 5, %r1, 1;
+== expected a register or the name of a variable as address
+	ld.global.b32 %r2, [5];
+== cvta works on .u64
+	cvta.to.global.u32 %r2, %r1;
+== expected a label
+	bra %r1;
+== there is no label 'L9'
+	bra L9;
+== unknown modifier
+	add.sdsdsdsdsdsdsdsdsdsdsdsds32 %r2, %r1, 1;
+== brx needs .idx
+	brx %r1, L1;
+== expected the label of a .branchtargets in front of the jump
+	brx.idx %r1, L1;
+L1:
+== fence needs .sc, .acq_rel, .acquire or .release
+	fence.gpu;
+== fence needs a scope
+	fence.sc;
+== .align needs a power of two
+	.local .align 3 .b8 x[4];
+== the alignment is smaller than the type
+	.local .align 2 .b32 x[4];
+== expected a type
+	.reg %x1;
+== is not a type
+	.reg .word %x1;
+== there are no registers of type .b8
+	.reg .b8 %x1;
+== expected the name of a register
+	.reg .b32 x1;
+== is a register of the machine
+	.reg .b32 %tid;
+== expected the number of registers
+	.reg .b32 %x<0>;
+== expected a variable
+	.local .align 8 .b8 7[4];
+== expected the size of an array
+	.local .align 8 .b8 x[0];
+== unknown .pragma
+	.pragma "unroll";
+== stands directly behind the label of the loop
+	.pragma "nounroll";
+== is not known inside of a kernel
+	.section x;
+== expected an instruction
+	, add.s32 %r2, %r1, 1;
+== a register is read that is not written
+	add.s32 %r2, %r3, 1;
+== a register is read that is not written
+	@%p1 bra L1;
+	mov.b32 %r3, 1;
+L1:
+	add.s32 %r2, %r3, 1;
+== a register is read that is not written
+	@%p1 mov.b32 %r3, 1;
+	add.s32 %r2, %r3, 1;
+== cvt.f32.bf16 needs .version 7.1
+	cvt.f32.bf16 %f2, %rs1;
+==! a module begins with .version
+.target sm_80
+==! needs a number like 7.0
+.version x
+==! expected .target behind .version
+.version 7.0
+.address_size 64
+==! expected the target, like sm_80
+.version 7.0
+.target cuda
+==! unknown target sm_81
+.version 7.0
+.target sm_81
+==! sm_90 needs .version 7.8 or later
+.version 7.0
+.target sm_90
+==! expected .address_size behind .target
+.version 7.0
+.target sm_80
+.entry k() { ret; }
+==! only .address_size 64 is supported
+.version 7.0
+.target sm_80
+.address_size 32
+==! the module has no kernel
+.version 7.0
+.target sm_80
+.address_size 64
+==! expected .entry, .global or .const
+.version 7.0
+.target sm_80
+.address_size 64
+.func f() { ret; }
+==! expected .param
+.version 7.0
+.target sm_80
+.address_size 64
+.entry k(.reg .b32 x) { ret; }
+==! a predicate cannot be a parameter
+.version 7.0
+.target sm_80
+.address_size 64
+.entry k(.param .pred x) { ret; }
+==! .ptr belongs to a parameter of 64 bits
+.version 7.0
+.target sm_80
+.address_size 64
+.entry k(.param .u32 .ptr .global .align 4 x) { ret; }
+==! the alignment of a parameter is at most 128
+.version 7.0
+.target sm_80
+.address_size 64
+.entry k(.param .align 256 .b8 x[256]) { ret; }
+==! bytes of parameters, 4352 are allowed
+.version 7.0
+.target sm_80
+.address_size 64
+.entry k(.param .align 8 .b8 x[4360]) { ret; }
+==! valid
+.version 8.1
+.target sm_90
+.address_size 64
+.entry k(.param .align 8 .b8 x[4360]) { ret; }
+==! expected ',' or ')'
+.version 7.0
+.target sm_80
+.address_size 64
+.entry k(.param .u32 x .param .u32 y) { ret; }
+==! the kernel does not end with ret, exit or a jump
+.version 7.0
+.target sm_80
+.address_size 64
+.entry k() { .reg .b32 %r1; mov.b32 %r1, 1; }
+==! the kernel does not end with ret, exit or a jump
+.version 7.0
+.target sm_80
+.address_size 64
+.entry k() { }
+==! nothing stands behind the label 'L1'
+.version 7.0
+.target sm_80
+.address_size 64
+.entry k() { bra L1; L1: }
+==! more numbers than the variable has elements
+.version 7.0
+.target sm_80
+.address_size 64
+.global .u32 t[2] = { 1, 2, 3 };
+.entry k() { ret; }
+==! the number does not fit into .b8
+.version 7.0
+.target sm_80
+.address_size 64
+.const .align 1 .b8 t[2] = { 1, 256 };
+.entry k() { ret; }
+==! is declared twice
+.version 7.0
+.target sm_80
+.address_size 64
+.entry k() { ret; }
+.entry k() { ret; }
+==! expected the name of the kernel
+.version 7.0
+.target sm_80
+.address_size 64
+.entry 5() { ret; }
+==! cvt.f32.bf16 needs the target sm_90
+.version 7.1
+.target sm_80
+.address_size 64
+.entry k() { .reg .b16 %a; .reg .f32 %b; mov.b16 %a, 1; cvt.f32.bf16 %b, %a; ret; }
+==! valid
+.version 7.8
+.target sm_90
+.address_size 64
+.entry k() { .reg .b16 %a; .reg .f32 %b; mov.b16 %a, 1; cvt.f32.bf16 %b, %a; ret; }
+==! expected .entry or a variable
+.version 7.0
+.target sm_80
+.address_size 64
+.visible .func f() { ret; }
+==! expected the name of a parameter
+.version 7.0
+.target sm_80
+.address_size 64
+.entry k(.param .u32 5) { ret; }
+==! expected a parameter
+.version 7.0
+.target sm_80
+.address_size 64
+.entry k(.param .u32 x,) { ret; }
+==! expected a whole number
+.version 7.0
+.target sm_80
+.address_size 64
+.global .u32 t[2] = { x };
+.entry k() { ret; }

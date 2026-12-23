@@ -1,0 +1,43 @@
+; a load right behind a store of another width or at another place of the same bytes, and stores that hide each other
+; out: 1144201745
+; out: -2005440939
+; out: 136
+; out: -8613303245920329080
+; out: 4914309077090657877
+; out: 4914309079096059477
+; expect: 43944
+func @f(i64, i64) -> (i64) noinline {
+b0:
+  %0 = param.i64 0
+  %1 = param.i64 1
+  store.i64 %1, %0[0]
+  %2 = load.i32 %0[0]
+  %3 = load.i32 %0[4]
+  %4 = load.u8 %0[7]
+  store.u8 %4, %0[0]
+  %5 = load.i64 %0[0]
+  store.i32 %3, %0[0]
+  store.i32 %2, %0[4]
+  %6 = load.i64 %0[0]
+  store.i16 -1, %0[2]
+  %7 = load.i64 %0[0]
+  callx @rt_test_print(%2)
+  callx @rt_test_print(%3)
+  callx @rt_test_print(%4)
+  callx @rt_test_print(%5)
+  callx @rt_test_print(%6)
+  callx @rt_test_print(%7)
+  store.u8 300, %0[0]
+  %8 = load.u8 %0[0]
+  store.i8 200, %0[1]
+  %9 = load.i8 %0[1]
+  %10 = mul.i64 %8, 1000
+  %11 = add.i64 %10, %9
+  ret %11
+}
+func @main() -> (i64) {
+b0:
+  %0 = slot.i64 8 align 8
+  %1 = call.i64 @f(%0, -8613303245920329199)
+  ret %1
+}

@@ -1,0 +1,21 @@
+//!
+struct P { name: str, n: int }
+enum Level { Low, High }
+fn hash_of(s: str) -> u64 { s.bytes().fold(5381, |h, b| h *% 33 ^ b) }
+fn seed(x: u64) { print(x) }
+fn main() {
+    mut y = (0..4).map(|i| i * 2).collect()
+    for x in mut y { x += 1 }
+    let pairs = [("a", "b")].map(|t| (t.0 + "c", t.1 + "")).collect()
+    print(pairs == [("ac", "b")] && pairs[0] == ("ac", "b") && y.len() == 4)
+    mut n = 7
+    n += 1
+    seed(n)
+    seed(n *% 33 ^ 5)
+    let a: str = [1, 2]
+    let b: str = b"ab"
+    let c: str = P("x", 1)
+    let d: str = Low
+    let e: str = 3
+    print(f"{a}{b}{c}{d}{e}{hash_of(a)}")
+}

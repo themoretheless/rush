@@ -1,0 +1,326 @@
+//! PNG (ISO 15948): pictures without loss
+
+const SIGNATURE: [u8; 8] = [0x89, 80, 78, 71, 13, 10, 26, 10]
+
+// ---- reading
+
+/// The picture in a PNG file, whatever its kind and depth, interlaced or not. Colours are given as they are stored, 16 bits rounded to 8;
+/// profiles are not looked at, and of an animation this is the first picture. Every sum is checked:
+/// ```png.decode(b"GIF89a").is_err()```
+@alias("read", "decode_png", "load") pub fn decode(data: [u8], max: int = 256 * MIB) -> Image<Rgba8> ! Error notrap {
+    attempt { read(data, max)? }
+}
+
+/// What the first chunk says. A row of `width` pixels has `bits` for each
+struct Head { width: int, height: int, depth: int, kind: Kind, interlaced: bool }
+enum Kind: u8 { Gray = 0, Rgb = 2, Palette = 3, GrayAlpha = 4, Rgba = 6 }
+impl Head {
+    fn bits(self) -> int { self.depth * match self.kind { Gray | Palette => 1, GrayAlpha => 2, Rgb => 3, Rgba => 4 } }
+    /// The bytes of a row, without its filter
+    fn size(self, width: int) -> int { (width * self.bits() + 7) / 8 }
+}
+
+/// The parts of an interlaced picture: the first pixel (x, y), the steps to the next one
+struct Pass { x: int, y: int, dx: int, dy: int }
+const PASSES = [Pass(0, 0, 8, 8), Pass(4, 0, 8, 8), Pass(0, 4, 4, 8), Pass(2, 0, 4, 4), Pass(0, 2, 2, 4), Pass(1, 0, 2, 2), Pass(0, 1, 1, 2)]
+
+fn bad(text: str) -> Error { Error("png: " + text, Format) }
+const NO_FILTER = Error("png: a filter that does not exist", Format)
+
+fn read(data: [u8], max: int) -> Image<Rgba8> ! Error {
+    if !data.starts_with(SIGNATURE) { return Err(bad("this is no PNG file")) }
+    mut r = Reader(data, 8)
+    let (first, size) = next_chunk(mut r)?
+    let head = read_head(first, size, max)?
+    // What a number stands for in pictures of up to 8 bits with one number for each pixel
+    mut colors: [Rgba8; 256] = [Rgba8(0, 0, 0); 256]
+    mut count = 0
+    if head.kind == Gray {
+        count = 1 << head.depth
+        for i in 0..256 { let v = u8.wrapping(i * 255 / (count - 1).min(255)); colors[i] = Rgba8(v, v, v) }
+    }
+    mut clear = [-1, -1, -1]                                     // the colour that is transparent
+    mut packed = List<u8>()                                      // the pieces of the packed rows
+    loop {
+        let (name, body) = next_chunk(mut r)?
+        let number = |i: int| int(u16.from_be_bytes(body[i..i + 2]))
+        match name {
+            "IDAT" => packed.extend(body),
+            "IEND" => break,
+            "PLTE" if packed.is_empty() => {
+                if body.len() % 3 != 0 || !(1 <= body.len() / 3 <= 256) { return Err(bad("the palette has a wrong length")) }
+                if head.kind == Palette {
+                    count = body.len() / 3
+                    for (i, [r, g, b]) in body.array_chunks<3>().enumerate() { colors[i] = Rgba8(r, g, b) }
+                }
+            }
+            "tRNS" if packed.is_empty() => match head.kind {
+                Palette => {
+                    if body.len() > count { return Err(bad("more transparent colours than colours")) }
+                    for (i, a) in body.enumerate() { colors[i].a = a }
+                }
+                Gray | Rgb => {
+                    if body.len() != (if head.kind == Gray { 2 } else { 6 }) { return Err(bad("the transparent colour has a wrong length")) }
+                    for i in 0..body.len() / 2 { clear[i] = number(2 * i) }
+                    if head.kind == Gray && clear[0] < 256 { colors[clear[0]].a = 0 }
+                }
+                _ => {}
+            }
+            _ if name.byte_at(0) & 32 == 0 => return Err(Error(f"png: the chunk {name} is not known", Unsupported)),
+            _ => {}
+        }
+    }
+    if head.kind == Palette && count == 0 { return Err(bad("the palette is missing")) }
+
+    let passes = if head.interlaced { PASSES[..] } else { [Pass(0, 0, 1, 1)] }
+    let need = passes.map(|p| rows(head, p) * (1 + head.size(columns(head, p)))).sum()
+    // Deflate makes at most 1032 bytes of one, so a short file gets no memory for a large picture
+    if need / 1032 > packed.len() { return Err(bad("the data ends too early")) }
+    mut lines = List<u8>.with_capacity(need + inflate.SLACK)
+    inflate.zlib(packed, mut lines, need)?
+    if lines.len() != need { return Err(bad("there are fewer rows than the picture has")) }
+
+    mut img = Image.new(head.width, head.height, Rgba8(0, 0, 0))
+    mut at = 0
+    mut most = 0
+    for p in passes {
+        let size = 1 + head.size(columns(head, p))
+        let part = mut lines[at..at + size * rows(head, p)]
+        at += part.len()
+        unfilter(mut part, size, (head.bits() / 8).max(1))?
+        for (y, line) in part.chunks(size).enumerate() {
+            let row = (p.y + y * p.dy) * head.width
+            let out = mut img.items[row..row + head.width]
+            most = most.max(pixels(line[1..], head, colors, clear, columns(head, p), p, mut out))
+        }
+    }
+    if most >= count && head.kind == Palette { return Err(bad("a pixel has a colour that is not in the palette")) }
+    img
+}
+
+/// The columns and rows of a part. A part without columns has no rows
+fn columns(h: Head, p: Pass) -> int { (h.width - p.x + p.dx - 1) / p.dx }
+fn rows(h: Head, p: Pass) -> int { if columns(h, p) == 0 { 0 } else { (h.height - p.y + p.dy - 1) / p.dy } }
+
+/// The name and the content of the next chunk
+fn next_chunk(mut r: Reader) -> (str, [u8]) ! Error {
+    let size = int(r.read_be<u32>()?)
+    let at = r.at
+    if size > r.remaining().len() - 8 { return Err(bad("the data ends too early")) }
+    let name = r.take(4)?
+    let body = r.take(size)?
+    if !name.all(|c| c.is_alphabetic()) { return Err(bad("a chunk without a name")) }
+    if r.read_be<u32>()? != checksum.crc32(r.data[at..at + 4 + size]) { return Err(bad(f"the sum of the chunk {str.from_utf8(name)?} is wrong")) }
+    (str.from_utf8(name)?, body)
+}
+
+fn read_head(name: str, body: [u8], max: int) -> Head ! Error {
+    if name != "IHDR" || body.len() != 13 { return Err(bad("the file does not begin with its size")) }
+    let width = int(u32.from_be_bytes(body[0..4]))
+    let height = int(u32.from_be_bytes(body[4..8]))
+    let depth = int(body[8])
+    let kind: Kind = match body[9] { 0 => Gray, 2 => Rgb, 3 => Palette, 4 => GrayAlpha, 6 => Rgba, _ => return Err(bad("a kind of colour that does not exist")) }
+    let depths = match kind { Gray => [1, 2, 4, 8, 16], Palette => [1, 2, 4, 8], _ => [8, 16] }
+    if !depths.contains(depth) { return Err(bad("this kind of colour does not have this number of bits")) }
+    if width == 0 || height == 0 || width > 0x7fff_ffff || height > 0x7fff_ffff { return Err(bad("a picture without pixels")) }
+    if body[10] != 0 || body[11] != 0 || body[12] > 1 { return Err(bad("an unknown way of packing")) }
+    if width > max / 4 / height { return Err(Error(f"png: {width} x {height} pixels are more than {max} bytes", TooBig)) }
+    Head(width, height, depth, kind, body[12] == 1)
+}
+
+/// Undoes the filters of rows of `size` bytes, the first of which names the filter
+fn unfilter(mut rows: [u8], size: int, pixel: int) ! Error noalloc {
+    match pixel {
+        1 => unfilter_rows<1>(mut rows, size)
+        2 => unfilter_rows<2>(mut rows, size)
+        3 => unfilter_rows<3>(mut rows, size)
+        4 => unfilter_rows<4>(mut rows, size)
+        6 => unfilter_rows<6>(mut rows, size)
+        _ => unfilter_rows<8>(mut rows, size)
+    }
+}
+
+/// n: the bytes of a pixel. The pixel to the left (a) and the one above it (c) stay in registers
+fn unfilter_rows<n>(mut rows: [u8], size: int) ! Error noalloc {
+    for start in (0..rows.len()).step_by(size) {
+        // The bytes of the row; those above them stand `size` in front, in the first row they count as 0
+        let first = start + 1
+        let end = start + size
+        mut a: [u8; n] = [0; n]
+        mut c: [u8; n] = [0; n]
+        match rows[start] {
+            0 => {}
+            1 => { for i in (first..end - n + 1).step_by(n) { for k in 0..n { a[k] = rows[i + k] +% a[k]; rows[i + k] = a[k] } } }
+            2 => { if start > 0 { for i in first..end { rows[i] = rows[i] +% rows[i - size] } } }
+            3 => {
+                for i in (first..end - n + 1).step_by(n) {
+                    for k in 0..n {
+                        let b = if start == 0 { 0 } else { rows[i + k - size] }
+                        a[k] = rows[i + k] +% u8((a[k] + b) / 2)
+                        rows[i + k] = a[k]
+                    }
+                }
+            }
+            4 => {
+                for i in (first..end - n + 1).step_by(n) {
+                    for k in 0..n {
+                        let b = if start == 0 { 0 } else { rows[i + k - size] }
+                        a[k] = rows[i + k] +% paeth(a[k], b, c[k])
+                        c[k] = b
+                        rows[i + k] = a[k]
+                    }
+                }
+            }
+            _ => return Err(NO_FILTER)
+        }
+    }
+}
+
+/// The pixels of a row, put where the part has its columns; gives the largest number of a colour
+fn pixels(line: [u8], h: Head, colors: [Rgba8; 256], clear: [int; 3], count: int, p: Pass, mut out: [Rgba8]) -> int noalloc {
+    mut most = 0
+    let byte = |i: int| int(line[i])
+    let round = |i: int| u8(((line[i] * 256 + line[i + 1]) + 128) / 257)
+    let alpha = |r: int, g: int, b: int| u8(if r == clear[0] && g == clear[1] && b == clear[2] { 0 } else { 255 })
+    let word = |i: int| line[i] * 256 + line[i + 1]
+    for i in 0..count {
+        let x = p.x + i * p.dx
+        out[x] = match (h.kind, h.depth) {
+            (Rgb, 8) => Rgba8(line[3 * i], line[3 * i + 1], line[3 * i + 2], alpha(byte(3 * i), byte(3 * i + 1), byte(3 * i + 2)))
+            (Rgba, 8) => Rgba8(line[4 * i], line[4 * i + 1], line[4 * i + 2], line[4 * i + 3])
+            (GrayAlpha, 8) => Rgba8(line[2 * i], line[2 * i], line[2 * i], line[2 * i + 1])
+            (Gray, 16) => { let v = round(2 * i); Rgba8(v, v, v, if word(2 * i) == clear[0] { 0 } else { 255 }) }
+            (Rgb, 16) => Rgba8(round(6 * i), round(6 * i + 2), round(6 * i + 4), alpha(word(6 * i), word(6 * i + 2), word(6 * i + 4)))
+            (GrayAlpha, 16) => { let v = round(4 * i); Rgba8(v, v, v, round(4 * i + 2)) }
+            (Rgba, 16) => Rgba8(round(8 * i), round(8 * i + 2), round(8 * i + 4), round(8 * i + 6))
+            _ => {
+                let v = int(line[i * h.depth / 8]) >> (8 - h.depth - i * h.depth % 8) & ((1 << h.depth) - 1)
+                most = most.max(v)
+                colors[v]
+            }
+        }
+    }
+    most
+}
+
+// ---- writing
+
+/// The picture as a PNG file, without the fourth channel when nothing is transparent:
+/// ```png.decode(png.encode(Image.new(3, 2, Rgba8(1, 2, 3))))?[1, 2] == Rgba8(1, 2, 3)```
+@alias("write", "encode_png", "to_png") pub fn encode(img: Image<Rgba8>) -> List<u8> requires img.width() > 0 && img.height() > 0 {
+    let opaque = img.flatten().all(|p| p.a == 255)
+    let pixel = if opaque { 3 } else { 4 }
+    let rows = filter(img, pixel)
+    mut head: List<u8> = u32(img.width()).to_be_bytes()
+    head.extend(u32(img.height()).to_be_bytes())
+    head.extend([8, if opaque { 2 } else { 6 }, 0, 0, 0])
+    mut packed = List<u8>()
+    deflate.zlib(rows, mut packed, pixel)
+    mut out: List<u8> = SIGNATURE
+    chunk(mut out, b"IHDR", head)
+    chunk(mut out, b"IDAT", packed)
+    chunk(mut out, b"IEND", [])
+    out
+}
+
+/// A film that browsers show, as an animated PNG that goes on from the beginning; programs that do not know the format show its first
+/// picture. All pictures have the size of the first: ```let p = Image.new(3, 2, Rgba8(1, 2, 3)); png.decode(png.animate([p, p]))?[1, 2] == Rgba8(1, 2, 3)```
+@alias("encode_animation") pub fn animate(frames: [Image<Rgba8>], fps: int = 30) -> List<u8>
+    requires frames.len() > 0 && fps > 0 && fps < 65536
+    requires frames[0].width() > 0 && frames[0].height() > 0
+{
+    let (width, height) = (frames[0].width(), frames[0].height())
+    let opaque = frames.all(|f| f.flatten().all(|p| p.a == 255))
+    let pixel = if opaque { 3 } else { 4 }
+    mut head: List<u8> = u32(width).to_be_bytes()
+    head.extend(u32(height).to_be_bytes())
+    head.extend([8, if opaque { 2 } else { 6 }, 0, 0, 0])
+    mut out: List<u8> = SIGNATURE
+    chunk(mut out, b"IHDR", head)
+    mut film: List<u8> = u32(frames.len()).to_be_bytes()
+    film.extend([0, 0, 0, 0])                                               // again without end
+    chunk(mut out, b"acTL", film)
+    // every chunk of the film has a number, one after the other
+    mut number = 0
+    for (i, f) in frames.enumerate() {
+        assert f.width() == width && f.height() == height, f"picture {i} has {f.width()} x {f.height()} pixels, the first {width} x {height}"
+        mut place: List<u8> = u32(number).to_be_bytes()
+        for v in [width, height, 0, 0] { place.extend(u32(v).to_be_bytes()) }
+        place.extend(u16(1).to_be_bytes())                                  // shown for 1 / fps seconds
+        place.extend(u16(fps).to_be_bytes())
+        place.extend([0, 0])
+        chunk(mut out, b"fcTL", place)
+        number += 1
+        mut packed = List<u8>()
+        if i > 0 {
+            packed.extend(u32(number).to_be_bytes())
+            number += 1
+        }
+        mut rows = List<u8>()
+        deflate.zlib(filter(f, pixel), mut rows, pixel)
+        packed.extend(rows)
+        chunk(mut out, if i == 0 { b"IDAT" } else { b"fdAT" }, packed)
+    }
+    chunk(mut out, b"IEND", [])
+    out
+}
+
+fn chunk(mut out: List<u8>, name: [u8], data: [u8]) {
+    let at = out.len()
+    out.extend(u32(data.len()).to_be_bytes())
+    out.extend(name)
+    out.extend(data)
+    out.extend(checksum.crc32(out[at + 4..]).to_be_bytes())
+}
+
+/// The rows of the picture, each with the number of its filter in front. A filter leaves of each byte what is left of it after a guess from
+/// the bytes to the left (a), above (b) and above to the left (c); the one that leaves the smallest numbers is taken for each row
+fn filter(img: Image<Rgba8>, pixel: int) -> List<u8> {
+    let size = pixel * img.width()
+    // Both with a pixel of zeros to the left
+    mut line: List<u8> = [0; size + pixel]
+    mut above: List<u8> = [0; size + pixel]
+    mut tries: List<List<u8>> = []
+    for _ in 0..5 { tries.push([0; size]) }
+    mut out = List<u8>.with_capacity(img.height() * (size + 1))
+    for y in 0..img.height() {
+        if pixel == 3 { for (x, p) in img.items[y * img.width()..(y + 1) * img.width()].enumerate() { line[3 * x + 3] = p.r; line[3 * x + 4] = p.g; line[3 * x + 5] = p.b } }
+        else { for (x, p) in img.items[y * img.width()..(y + 1) * img.width()].enumerate() { line[4 * x + 4] = p.r; line[4 * x + 5] = p.g; line[4 * x + 6] = p.b; line[4 * x + 7] = p.a } }
+        let sizes = [
+            leave(line, above, pixel, mut tries[0], |_, _, _| 0),
+            leave(line, above, pixel, mut tries[1], |a, _, _| a),
+            leave(line, above, pixel, mut tries[2], |_, b, _| b),
+            leave(line, above, pixel, mut tries[3], |a, b, _| u8((a + b) / 2)),
+            leave(line, above, pixel, mut tries[4], paeth),
+        ]
+        mut best = 0
+        for i in 1..5 { if sizes[i] < sizes[best] { best = i } }
+        out.push(u8(best))
+        out.extend(tries[best])
+        swap(mut line, mut above)
+    }
+    out
+}
+
+/// What a filter leaves of a row goes to `out`; gives the sum of the distances to 0
+fn leave(line: [u8], above: [u8], pixel: int, mut out: [u8], guess: fn(u8, u8, u8) -> u8) -> int noalloc {
+    // Four runs of the same length, so one look at the lengths is enough for all places
+    let n = out.len()
+    let (here, up) = (line[pixel..pixel + n], above[pixel..pixel + n])
+    let (left, corner) = (line[0..n], above[0..n])
+    mut total = 0
+    for i in 0..n {
+        let r = here[i] -% guess(left[i], up[i], corner[i])
+        out[i] = r
+        total += r.min(0 -% r)
+    }
+    total
+}
+
+/// The one of a, b and c that is nearest to a + b - c, of equally near ones the first. Its distance to a is |b - c|, to b it is |a - c|, to c
+/// the sum of the two or, when c lies between a and b, their difference: so bytes are enough, and many fit into a vector
+@inline fn paeth(a: u8, b: u8, c: u8) -> u8 noalloc {
+    let (left, up) = (b.abs_diff(c), a.abs_diff(c))
+    let both = if (a < c) != (b < c) { left.abs_diff(up) } else { 255 }
+    if left <= up && left <= both { a } else if up <= both { b } else { c }
+}

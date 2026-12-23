@@ -1,0 +1,72 @@
+fn simple_primes(n: int) -> List<int> {
+    mut composite = [false; n.max(0)]
+    mut primes = List<int>()
+    for i in 2..n {
+        if composite[i] { continue }
+        primes.push(i)
+        mut j = i * i
+        while j < n {
+            composite[j] = true
+            j += i
+        }
+    }
+    primes
+}
+
+fn count_segment(low: int, high: int, base: [int]) -> int {
+    mut composite = [false; high - low]
+    for p in base {
+        if p * p >= high { break }
+        mut j = (p * p).max((low + p - 1) / p * p)
+        while j < high {
+            composite[j - low] = true
+            j += p
+        }
+    }
+    composite.filter(|c| !c).count()
+}
+
+fn segmented_count(n: int, size: int) -> int {
+    requires size > 0
+    if n <= 2 { return 0 }
+    mut root = 1
+    while root * root < n { root += 1 }
+    let base = simple_primes(root + 1)
+    let segments = (n - 2 + size - 1) / size
+    mut counts = [0; segments]
+    par for s in 0..segments {
+        let low = 2 + s * size
+        counts[s] = count_segment(low, (low + size).min(n), base)
+    }
+    counts.sum()
+}
+
+fn parallel_square_sum(xs: [int], size: int) -> int {
+    requires size > 0
+    let parts = (xs.len() + size - 1) / size
+    mut sums = [0; parts]
+    par for p in 0..parts {
+        mut total = 0
+        for i in p * size..((p + 1) * size).min(xs.len()) {
+            total += xs[i] * xs[i]
+        }
+        sums[p] = total
+    }
+    sums.sum()
+}
+
+fn main() {
+    let n = 10_000_000
+    let fast = segmented_count(n, 65_536)
+    let slow = simple_primes(n).len()
+    print(f"primes below {n}: segmented {fast}, sequential {slow}")
+    assert fast == slow, "the two counts differ"
+
+    let m = 1_000_000
+    mut xs = [0; m]
+    par for i in 0..m { xs[i] = i }
+    let total = parallel_square_sum(xs, 10_000)
+    let expected = (m - 1) * m * (2 * m - 1) / 6
+    print(f"sum of squares {total}, formula {expected}")
+    assert total == expected
+}

@@ -1,0 +1,43 @@
+; All 65536 numbers of f16 and of bf16 to f32 and back
+; kernel @halves$gpu 4096 16 1
+; buf a u16 65536 seq 0 1
+; env 0 ptr a 0
+; env 8 i64 65536
+; buf b u16 65536 seq 0 1
+; env 16 ptr b 0
+; env 24 i64 65536
+; buf o f32 65536 zero
+; env 32 ptr o 0
+; env 40 i64 65536
+; buf p f32 65536 zero
+; env 48 ptr p 0
+; env 56 i64 65536
+; buf q f16 65536 zero
+; env 64 ptr q 0
+; env 72 i64 65536
+; buf r bf16 65536 zero
+; env 80 ptr r 0
+; env 88 i64 65536
+func @halves$gpu(i64, i64, i64, i64) -> () {
+b0:
+  %0 = param.i64 0
+  %1 = param.i64 1
+  %2 = param.i64 2
+  %3 = param.i64 3
+  %4 = const.i64 4096
+  %5 = mul.i64 %1, %4
+  %6 = add.i64 %5, %0
+  %7 = load.i64 %3[0]
+  %8 = load.f16 %7[%6*2+0]
+  %9 = load.i64 %3[16]
+  %10 = load.bf16 %9[%6*2+0]
+  %11 = load.i64 %3[32]
+  store.f32 %8, %11[%6*4]
+  %12 = load.i64 %3[48]
+  store.f32 %10, %12[%6*4]
+  %13 = load.i64 %3[64]
+  store.f16 %8, %13[%6*2]
+  %14 = load.i64 %3[80]
+  store.bf16 %10, %14[%6*2]
+  ret
+}

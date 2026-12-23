@@ -1,0 +1,15 @@
+//! spec: 6.1 fewer than 16 rounds: the values are added in the order of the rounds
+//! expect:
+//! | 1.0
+//! | 0.0
+//! | 2.0
+fn main() {
+    let big = 1e16                              // the next f64 is big + 2, so big + 1.0 is big again
+    mut a = 0.0
+    for x in [big, 1.0, 1.0, -big, 1.0] { a += x }
+    print(a)
+    mut b = big
+    for _ in 0..15 { b += 1.0 }
+    print(b - big)
+    print([big, -big, 1.0, 1.0].sum())
+}

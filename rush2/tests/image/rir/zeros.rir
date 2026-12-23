@@ -1,0 +1,38 @@
+; status 3
+; 100 MB that are zero at the start and take no room in the file, with small variables around them
+data @before align 8 rw zero 8
+data @large align 128 rw zero 104857600
+data @after align 8 rw zero 8
+data @start align 8 rw x"0300000000000000"
+
+func @main() -> (i64) {
+b0:
+  %0 = addr.i64 @large
+  %1 = addr.i64 @before
+  %2 = addr.i64 @after
+  store.i64 11, %1[0]
+  store.i64 31, %2[0]
+  %3 = and.i64 %0, 127
+  callx @rt_test_print(%3)
+  jmp b1
+b1:
+  %4 = phi.i64 [b0 0] [b1 %6]
+  %5 = phi.i64 [b0 0] [b1 %8]
+  %6 = add.i64 %4, 16384
+  %7 = load.i64 %0[%4*1+0]
+  %8 = add.i64 %5, %7
+  store.i64 %4, %0[%4*1+8]
+  %9 = icmp.lt.i64 %6, 104857600
+  br %9, b1, b2
+b2:
+  %10 = load.i64 %0[104841224]
+  callx @rt_test_print(%5)
+  callx @rt_test_print(%10)
+  %11 = load.i64 %1[0]
+  %12 = load.i64 %2[0]
+  %13 = add.i64 %11, %12
+  callx @rt_test_print(%13)
+  %14 = addr.i64 @start
+  %15 = load.i64 %14[0]
+  ret %15
+}

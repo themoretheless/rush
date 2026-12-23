@@ -1,0 +1,19 @@
+//! spec: 1.4 null, nil, none, undefined, nullptr -> None
+//! expect:
+//! | true
+//! | 7
+//! fixed: 12:     let a: int? = None
+//! fixed: 13:     let b: int? = None
+//! fixed: 14:     let c: int? = None
+//! fixed: 15:     let d: int? = None
+//! fixed: 16:     let e: int? = None
+//! fixed: 17:     print(a == None && b == None)
+fn main() {
+    let a: int? = null
+    let b: int? = nil
+    let c: int? = none
+    let d: int? = undefined
+    let e: int? = nullptr
+    print(a == null && b == None)
+    print((c ?? 1) + (d ?? 2) + (e ?? 4))
+}

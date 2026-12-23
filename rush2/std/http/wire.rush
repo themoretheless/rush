@@ -1,0 +1,367 @@
+//! The bytes of HTTP/1.1: heads of requests and answers, bodies in pieces. Two programs that read the same bytes differently let somebody hide
+//! one request in another, so whatever RFC 9112 leaves to the reader is refused here: a line has one end, a body one length.
+
+const HEAD_MOST = 1 << 16                // bytes of a head
+const FIELDS_MOST = 128
+const LINE_MOST = 256                    // bytes of the line in front of a piece
+
+/// Where a body ends
+enum HttpEnds { At(int), WithPieces, WithConnection }
+
+/// The head of a request or of an answer
+struct HttpHead {
+    size: int = 0                        // bytes of the head: the body begins there
+    method: String = ""
+    target: String = ""
+    status: int = 0
+    headers: Map<str, str> = Map()       // names in small letters; when a name comes several times, all its values
+    ends: HttpEnds = At(0)
+    stays: bool = true                   // another request may follow on this connection
+    asks: bool = false                   // the client waits for leave to send the body
+}
+
+/// What a server answers when a request cannot be read
+fn bad(status: int, why: str) -> Error { Error(why, Status(status)) }
+
+/// The head of a request at the beginning of the bytes; None when its end has not come yet
+fn read_request(data: [u8]) -> HttpHead? ! Error {
+    let end = data.position(|b| b == '\n')
+    let line = data[..end ?? data.len()]
+    let n = line.position(|b| !('A' <= b <= 'Z')) ?? line.len()
+    if n == 0 && !data.is_empty() || n > 16 {
+        return Err(bad(400, if data[0] == 22 { "the client speaks TLS, but this port takes open connections" } else { "the first line does not begin with a method" }))
+    }
+    if end is None {
+        if data.len() >= HEAD_MOST { return Err(bad(414, "the address is too long")) }
+        return Ok(None)
+    }
+    let cut = line.len() - 10
+    if cut <= n || line[cut..] != b" HTTP/1.1\r" && line[cut..] != b" HTTP/1.0\r" {
+        let other = line.ends_with(b"\r") && line.windows(6).any(|w| w == b" HTTP/")
+        return Err(if other { bad(505, "only HTTP/1.1 and HTTP/1.0 are spoken here") } else { bad(400, "the first line is not `METHOD /path HTTP/1.1`") })
+    }
+    if line[n] != ' ' || cut == n + 1 || !line[n + 1..cut].all(|b| 33 <= b <= 126 && b != '#') {
+        return Err(bad(400, "the address in the first line contains a sign that has to be written as %XX"))
+    }
+    let old = line[cut + 8] == '0'
+    mut m = HttpHead(method: str.from_utf8_lossy(line[..n]), target: str.from_utf8_lossy(line[n + 1..cut]))
+    if !m.target.starts_with("/") && !(m.target == "*" && m.method == "OPTIONS") {
+        return Err(bad(400, "the address has to begin with `/`: this server passes no requests on"))
+    }
+    let Some(f) = read_fields(data, line.len() + 1, mut m)? else { return Ok(None) }
+    if !old && !f.host { return Err(bad(400, "the header host is missing")) }
+    if old && f.pieces { return Err(bad(400, "HTTP/1.0 has no bodies in pieces")) }
+    m.stays = !old && !f.close
+    m.ends = if f.pieces { WithPieces } else { At(f.length ?? 0) }
+    Ok(Some(m))
+}
+
+/// The head of an answer to a request with this method; None when its end has not come yet
+fn read_answer(data: [u8], method: str) -> HttpHead? ! Error {
+    let end = data.position(|b| b == '\n')
+    let line = data[..end ?? data.len()]
+    let start = line[..line.len().min(9)]
+    if !b"HTTP/1.1 ".starts_with(start) && !b"HTTP/1.0 ".starts_with(start) { return Err(bad(400, "it does not begin with HTTP/1.1")) }
+    if end is None {
+        if data.len() >= HEAD_MOST { return Err(bad(400, "its first line is too long")) }
+        return Ok(None)
+    }
+    // HTTP/1.1 200 OK; the words are for people and may be missing
+    let n = line.len() - 1
+    mut status = 0
+    if n >= 12 && line[n] == '\r' && line[9..12].all(|b| '0' <= b <= '9') && (n == 12 || line[12] == ' ') && !line[..n].any(|b| is_control(b)) {
+        status = line[9..12].fold(0, |s, b| s * 10 + int(b) - '0')
+    }
+    if !(100 <= status <= 599) { return Err(bad(400, "its first line has no status from 100 to 599")) }
+    let old = line[7] == '0'
+    mut m = HttpHead(status: status)
+    let Some(f) = read_fields(data, line.len() + 1, mut m)? else { return Ok(None) }
+    if old && f.pieces { return Err(bad(400, "HTTP/1.0 has no bodies in pieces")) }
+    m.ends = if method == "HEAD" || status < 200 || status == 204 || status == 304 { At(0) }
+        else if f.pieces { WithPieces }
+        else if let Some(k) = f.length { At(k) }
+        else { WithConnection }
+    m.stays = !old && !f.close && !(m.ends is WithConnection)
+    Ok(Some(m))
+}
+
+/// What the headers say about the body and the connection
+struct Facts { length: int? = None, pieces: bool = false, close: bool = false, host: bool = false }
+
+fn read_fields(data: [u8], from: int, mut m: HttpHead) -> Facts? ! Error {
+    mut fields = [RawField(); FIELDS_MOST]
+    mut place = 0
+    let n = sys.head_fields(data, from, mut fields, mut place)
+    if n == sys.HEAD_MORE {
+        if data.len() >= HEAD_MOST { return Err(bad(431, f"the head is longer than {HEAD_MOST} bytes")) }
+        return Ok(None)
+    }
+    if n < 0 { return Err(damaged(data, n, place)) }
+    if place > HEAD_MOST { return Err(bad(431, f"the head is longer than {HEAD_MOST} bytes")) }
+    mut facts = Facts()
+    for f in fields[..n] {
+        let name = str.from_utf8_lossy(data[int(f.name)..int(f.name_end)]).to_lowercase()
+        let bytes = data[int(f.value)..int(f.value_end)]
+        let value = str.from_utf8_lossy(bytes)
+        match name {
+            "content-length" => {
+                // Two lengths, even the same, or `5, 5`, `+5`, a number that does not fit: somebody else may read them differently
+                if facts.length is Some(_) { return Err(bad(400, "content-length comes twice")) }
+                facts.length = Some(read_length(bytes)?)
+            }
+            "transfer-encoding" => {
+                if facts.pieces || value.to_lowercase() != "chunked" { return Err(bad(501, "transfer-encoding can only be chunked, once")) }
+                facts.pieces = true
+            }
+            "host" => {
+                if facts.host || value.is_empty() || !bytes.all(|b| is_host_sign(b)) { return Err(bad(400, "there must be one header host with the name of a machine")) }
+                facts.host = true
+            }
+            "connection" => { if value.split(",").any(|w| w.trim().to_lowercase() == "close") { facts.close = true } }
+            "expect" => {
+                if value.to_lowercase() != "100-continue" { return Err(bad(417, "expect can only be 100-continue")) }
+                m.asks = true
+            }
+            _ => {}
+        }
+        if let Some(before) = m.headers.get(name) {
+            let between = match name { "set-cookie" => "\n", "cookie" => "; ", _ => ", " }
+            m.headers[name] = f"{before}{between}{value}"
+        } else { m.headers[name] = value }
+    }
+    if facts.pieces && facts.length is Some(_) { return Err(bad(400, "content-length and transfer-encoding together: the body has two ends")) }
+    m.size = place
+    Ok(Some(facts))
+}
+
+fn read_length(b: [u8]) -> int ! Error {
+    if b.is_empty() || b.len() > 18 || !b.all(|c| '0' <= c <= '9') { return Err(bad(400, "content-length is not a number")) }
+    Ok(b.fold(0, |n, c| n * 10 + int(c) - '0'))
+}
+
+fn is_control(b: u8) -> bool { b < 32 && b != '\t' || b == 127 }
+fn is_letter(b: u8) -> bool { 'a' <= (b | 32) <= 'z' }
+fn is_host_sign(b: u8) -> bool { is_letter(b) || '0' <= b <= '9' || b".-_:[]".contains(b) }
+fn is_name_sign(b: u8) -> bool { is_letter(b) || '0' <= b <= '9' || b"!#$%&'*+-.^_`|~".contains(b) }
+
+/// What is wrong at a place of the head, in words
+fn damaged(data: [u8], what: int, place: int) -> Error {
+    let b = data[place]
+    let first = place == 0 || data[place - 1] == '\n'
+    let why = if what == sys.HEAD_MANY { f"more than {FIELDS_MOST} headers" }
+        else if b == '\n' { "it ends with LF alone, not with CR LF" }
+        else if what == sys.HEAD_LINE { if b == '\r' { "a CR stands without its LF" } else { f"the value contains the control character {b}" } }
+        else if b == '\r' { "it has no colon" }
+        else if b == ':' { "the header has no name" }
+        else if b == ' ' || b == '\t' { if first { "it begins with a space: values that go on in the next line are refused" } else { "a space stands in the name of the header or behind it" } }
+        else { f"the name of the header contains the byte {b}; it can have letters, digits and -" }
+    let line = 1 + data[..place].filter(|c| c == '\n').count()
+    bad(if what == sys.HEAD_MANY { 431 } else { 400 }, f"line {line} of the head: {why}")
+}
+
+// ---- bodies in pieces ----------------------------------------------------------------------------------------------------------------------------
+
+enum Step { Size, Inside, Behind, Trailers, Complete }
+
+/// Puts a body in pieces together again (RFC 9112, 7.1): each has its length in front, a piece of length 0 is the last
+struct HttpPieces { step: Step = Size, left: int = 0 }
+
+impl HttpPieces {
+    fn is_done(self) -> bool { self.step is Complete }
+
+    /// Takes what is complete and appends it to `out`. Gives how many bytes it used; the caller brings the others again, with more behind them
+    fn take(mut self, data: [u8], mut out: List<u8>, max: int) -> int ! Error {
+        mut at = 0
+        loop {
+            let rest = data[at..]
+            match self.step {
+                Size => {
+                    let end = rest[..rest.len().min(LINE_MOST)].position(|b| b == '\n') ?? -1
+                    if end < 0 {
+                        if rest.len() >= LINE_MOST { return Err(bad(400, "the line in front of a piece is too long")) }
+                        return Ok(at)
+                    }
+                    let n = read_size(rest[..end])?
+                    if n > max - out.len() { return Err(bad(413, f"the body is longer than {max} bytes")) }
+                    self.left = n
+                    self.step = if n == 0 { Trailers } else { Inside }
+                    at += end + 1
+                }
+                Inside => {
+                    let n = rest.len().min(self.left)
+                    out.extend(rest[..n])
+                    self.left -= n
+                    at += n
+                    if self.left > 0 { return Ok(at) }
+                    self.step = Behind
+                }
+                Behind => {
+                    if rest.is_empty() || rest == b"\r" { return Ok(at) }
+                    if !rest.starts_with(b"\r\n") { return Err(bad(400, "a piece is longer than its length says")) }
+                    self.step = Size
+                    at += 2
+                }
+                Trailers => {
+                    // Headers behind the body are read and forgotten: they could change what is already decided
+                    mut fields = [RawField(); FIELDS_MOST]
+                    mut place = 0
+                    let n = sys.head_fields(rest, 0, mut fields, mut place)
+                    if n == sys.HEAD_MORE && rest.len() < HEAD_MOST { return Ok(at) }
+                    if n < 0 { return Err(bad(400, "the headers behind the last piece are damaged")) }
+                    self.step = Complete
+                    at += place
+                }
+                Complete => { return Ok(at) }
+            }
+        }
+    }
+}
+
+/// The length in front of a piece: hexadecimal digits, then CR or an extension that nobody uses
+fn read_size(line: [u8]) -> int ! Error {
+    let n = line.position(|b| digit(b) < 0) ?? line.len()
+    let rest = line[n..]
+    if n < 1 || n > 15 || !rest.ends_with(b"\r") || rest.len() > 1 && rest[0] != ';' || rest[..rest.len() - 1].any(|b| is_control(b)) {
+        return Err(bad(400, "no length stands in front of a piece"))
+    }
+    Ok(line[..n].fold(0, |s, b| s * 16 + digit(b)))
+}
+
+fn digit(b: u8) -> int { if '0' <= b <= '9' { int(b) - '0' } else if 'a' <= (b | 32) <= 'f' { int(b | 32) - 'a' + 10 } else { -1 } }
+
+// ---- writing -------------------------------------------------------------------------------------------------------------------------------------
+
+/// Appends the headers that a program gave. A line end from outside in a name or a value would begin a header of its own.
+fn put_headers(mut w: String, headers: Map<str, str>) ! Error {
+    for (name, value) in headers {
+        if name.is_empty() || !name.bytes().all(|b| is_name_sign(b)) { return Err(sys.refuse(BadName, "write the header", name, "its name can have letters, digits and -")) }
+        if value.bytes().any(|b| is_control(b)) { return Err(sys.refuse(BadName, "write the header", name, "its value contains a control character or the end of a line")) }
+        let small = name.to_lowercase()
+        if ["content-length", "transfer-encoding", "connection", "host"].contains(small) {
+            return Err(sys.refuse(BadName, "write the header", name, "it follows from the body and the address and is written without you", help: "leave it out"))
+        }
+        w += f"{small}: {value}\r\n"
+    }
+}
+
+/// The words of a status
+fn words_of(status: int) -> str {
+    match status {
+        100 => "Continue", 101 => "Switching Protocols"
+        200 => "OK", 201 => "Created", 202 => "Accepted", 204 => "No Content", 206 => "Partial Content"
+        301 => "Moved Permanently", 302 => "Found", 303 => "See Other", 304 => "Not Modified", 307 => "Temporary Redirect", 308 => "Permanent Redirect"
+        400 => "Bad Request", 401 => "Unauthorized", 402 => "Payment Required", 403 => "Forbidden", 404 => "Not Found", 405 => "Method Not Allowed"
+        406 => "Not Acceptable", 408 => "Request Timeout", 409 => "Conflict", 410 => "Gone", 412 => "Precondition Failed", 413 => "Content Too Large"
+        414 => "URI Too Long", 415 => "Unsupported Media Type", 416 => "Range Not Satisfiable", 417 => "Expectation Failed", 421 => "Misdirected Request"
+        422 => "Unprocessable Content", 425 => "Too Early", 429 => "Too Many Requests", 431 => "Request Header Fields Too Large"
+        500 => "Internal Server Error", 501 => "Not Implemented", 502 => "Bad Gateway", 503 => "Service Unavailable", 504 => "Gateway Timeout"
+        505 => "HTTP Version Not Supported"
+        _ => "Status"
+    }
+}
+
+test "a request" {
+    let t = b"POST /a?b=1 HTTP/1.1\r\nHost: x.org:80\r\nCookie: a=1\r\nContent-Length: 5\r\ncookie:  b=2 \r\n\r\nhello"
+    let m = read_request(t)?.unwrap()
+    assert m.method == "POST" && m.target == "/a?b=1" && m.size == t.len() - 5 && m.stays && !m.asks
+    assert m.headers["cookie"] == "a=1; b=2" && m.headers["host"] == "x.org:80"
+    assert m.ends is At(5)
+    for n in 0..t.len() - 5 { assert read_request(t[..n])? is None, f"{n}" }
+}
+
+test "requests that two programs could read differently" {
+    let host = "Host: x\r\n"
+    for (head, status) in [
+        (f"{host}Content-Length: 5\r\nContent-Length: 10", 400), (f"{host}Content-Length: 5\r\nContent-Length: 5", 400), (f"{host}Content-Length: +5", 400),
+        (f"{host}Content-Length: 5, 5", 400), (f"{host}Content-Length: 111111111111111111111111111111", 400), (f"{host}Content-Length:", 400), (f"{host}Content-Length: -1", 400),
+        (f"{host}Content-Length: 0x5", 400), (f"{host}Content-Length: 5\r\nTransfer-Encoding: chunked", 400), (f"{host}Transfer-Encoding: xchunked", 501),
+        (f"{host}Transfer-Encoding: chunked, identity", 501), (f"{host}Transfer-Encoding: chunked\r\nTransfer-Encoding: chunked", 501),
+        (f"{host}Transfer-Encoding: {"x, ".repeat(100)}chunked", 501), (f"{host}Content-Length : 5", 400), (f"{host}A: b\r\n c: d", 400), (f" A: b\r\n{host}", 400),
+        (f"{host}no colon here", 400), (f"{host}nothing", 400), (f"{host}: empty", 400), (f"{host}A: b\0c", 400), (f"{host}A: b\nB: c", 400), (f"{host}A: b\rB: c", 400),
+        (f"{host}X(bad)name@: 1", 400), ("A: b", 400), (f"{host}{host}A: b", 400), ("Host: a b", 400), ("Host:", 400), (f"{host}Expect: tea", 417),
+        (f"{host}{"A: b\r\n".repeat(140)}", 431)
+    ] {
+        match read_request(f"GET / HTTP/1.1\r\n{head}\r\n\r\n".bytes()) {
+            Err(e) => { assert e.kind == Status(status), f"{head}: {e}" }
+            Ok(_) => { assert false, head }
+        }
+    }
+    for (line, status) in [
+        ("GET / FTPX/9.9", 400), ("GET / HTTP/2.0", 505), ("GET / HTTP/1.2", 505), ("GET /", 400), ("GET  / HTTP/1.1", 400), ("get / HTTP/1.1", 400), (" GET / HTTP/1.1", 400),
+        ("GET x HTTP/1.1", 400), ("GET http://a/ HTTP/1.1", 400), ("GET * HTTP/1.1", 400), ("GET /a b HTTP/1.1", 400), ("GET /\u{e9} HTTP/1.1", 400), ("GET /#x HTTP/1.1", 400),
+        ("\x16\x03\x01", 400), ("", 400)
+    ] {
+        match read_request(f"{line}\r\nHost: x\r\n\r\n".bytes()) { Err(e) => { assert e.kind == Status(status), f"{line}: {e}" }, Ok(_) => { assert false, line } }
+    }
+    assert read_request(b"OPTIONS * HTTP/1.1\r\nHost: x\r\n\r\n")? is Some(_)
+    assert read_request(b"GET / HTTP/1.0\r\n\r\n")?.unwrap().stays == false
+}
+
+test "answers" {
+    let m = read_answer(b"HTTP/1.1 200 OK\r\nContent-Length: 3\r\nSet-Cookie: a=1\r\nSet-Cookie: b=2\r\n\r\n", "GET")?.unwrap()
+    assert m.status == 200 && m.ends is At(3) && m.headers["set-cookie"] == "a=1\nb=2"
+    assert read_answer(b"HTTP/1.1 200\r\nTransfer-Encoding: chunked\r\n\r\n", "GET")?.unwrap().ends is WithPieces
+    assert read_answer(b"HTTP/1.1 200 \r\n\r\n", "GET")?.unwrap().ends is WithConnection
+    assert read_answer(b"HTTP/1.1 200 OK\r\nContent-Length: 3\r\n\r\n", "HEAD")?.unwrap().ends is At(0)
+    assert read_answer(b"HTTP/1.1 304 OK\r\nContent-Length: 3\r\n\r\n", "GET")?.unwrap().ends is At(0)
+    assert read_answer(b"HTTP/1.", "GET")? is None
+    for t in ["FTPX/9.9 200 OK\r\n\r\n", "HTTP/1.1 2x0 OK\r\n\r\n", "HTTP/1.1 099 OK\r\n\r\n", "HTTP/1.1 600 OK\r\n\r\n", "HTTP/1.1 20 OK\r\n\r\n", "HTTP/1.1 2000 OK\r\n\r\n", "HTTP/1.1 200 O\0K\r\n\r\n",
+        "HTTP/1.1 200 OK\n\n", "HTTP/1.1  200 OK\r\n\r\n", "HTTP/1.1 200 OK\r\nContent-Length: 5\r\nContent-Length: 10\r\n\r\n", "x"] {
+        assert read_answer(t.bytes(), "GET") is Err(_), t
+    }
+}
+
+test "bodies in pieces" {
+    let t = b"5\r\nhello\r\n1;name=x\r\n \r\n00A\r\n0123456789\r\n0\r\nExpires: never\r\n\r\nNEXT"
+    for cut in 0..t.len() {
+        // In two parts, wherever the cut is
+        mut p = HttpPieces()
+        mut out = List<u8>()
+        mut used = p.take(t[..cut], mut out, 100)?
+        if !p.is_done() { used += p.take(t[used..], mut out, 100)? }
+        assert p.is_done() && used == t.len() - 4 && out == b"hello 0123456789", f"{cut}"
+    }
+    for t in ["x\r\n", "\r\n", "+5\r\nhello\r\n", "0x5\r\nhello\r\n", "5 \r\nhello\r\n", "5\nhello\n", "5\r\nhelloo\r\n", "5\r\nhello\n", "5;\x01\r\nhello\r\n", "FFFFFFFFFFFFFFFF\r\n", "0\r\nbad\r\n\r\n", "0\r\n\n", "-1\r\n"] {
+        mut p = HttpPieces()
+        mut out = List<u8>()
+        assert p.take(t.bytes(), mut out, 100) is Err(_), t
+    }
+    mut out = List<u8>()
+    assert HttpPieces().take(b"65\r\n", mut out, 100) is Err(_) && HttpPieces().take("1".repeat(300).bytes(), mut out, 100) is Err(_)
+}
+
+test "damaged bytes" {
+    let whole = b"POST /a?b=1 HTTP/1.1\r\nHost: x.org\r\nA: b\r\nTransfer-Encoding: chunked\r\nConnection: close\r\n\r\n5\r\nhello\r\n1;n=x\r\n \r\n00A\r\n0123456789\r\n0\r\nE: n\r\n\r\n"
+    let signs = b"\r\n :;0\tAz\0\xff"
+    mut rng = Rng(seed: 7)
+    mut good = 0
+    for _ in 0..3000 {
+        mut b = List.from(whole)
+        for _ in 0..rng.range(0..4) {
+            let at = rng.range(0..b.len())
+            match rng.range(0..3) {
+                0 => { b[at] = signs[rng.range(0..signs.len())] }
+                1 => { b.remove(at) }
+                _ => { b.truncate(at + 1) }
+            }
+        }
+        // Whatever comes: an answer or an error, and the beginning of a good head is no head
+        let r = read_request(b)
+        if let Ok(Some(m)) = r {
+            good += 1
+            assert read_request(b[..rng.range(0..m.size)])? is None && m.size <= b.len()
+            read_answer(b, "GET").ignore()
+            // The same bytes in two parts give the same body
+            let body = b[m.size..]
+            mut (one, two) = (List<u8>(), List<u8>())
+            mut (p, q) = (HttpPieces(), HttpPieces())
+            let a = p.take(body, mut one, 100)
+            let used = q.take(body[..rng.range(0..body.len() + 1)], mut two, 100)
+            if let Ok(n) = used {
+                let c = if q.is_done() { Ok(0) } else { q.take(body[n..], mut two, 100) }
+                assert a.is_ok() == c.is_ok() && (a.is_err() || one == two && p.is_done() == q.is_done())
+            } else { assert a.is_err() }
+        }
+    }
+    assert good > 500, f"{good}"
+}

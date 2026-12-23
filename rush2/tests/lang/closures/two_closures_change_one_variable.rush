@@ -1,0 +1,11 @@
+//! spec: 2.4, 3.4 rule X: two closures that are alive at the same time cannot change the same variable
+//! error: E0401 at 6:15
+fn main() {
+    mut n = 0
+    let one = || n += 1
+    let ten = || n += 10
+    one()
+    ten()
+    one()
+    print(n)
+}

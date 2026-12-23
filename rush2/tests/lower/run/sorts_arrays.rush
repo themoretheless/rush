@@ -1,0 +1,19 @@
+// Sorting a list whose elements are arrays of fixed size: structures and tuples of the same size are sorted well.
+// Expected output:
+// [[1, 1], [2, 2], [3, 3]]
+// [[1, 1, 1], [2, 2, 2], [3, 3, 3]]
+mut e = [[u32(3), 3], [2, 2], [1, 1]]
+e.sort()
+print(e)
+mut f = [[3, 3, 3], [2, 2, 2], [1, 1, 1]]
+f.sort_by_key(|t| t[0])
+print(f)
+mut g: List<[int; 4]> = List()
+for i in 0..200 { g.push([i * 37 % 101, i, 0, -i]) }
+g.sort()
+mut good = true
+for i in 1..200 { if g[i] < g[i - 1] { good = false } }
+print(f"{good} {g.iter().map(|x| x[1]).sum()} {g[0]} {g[199]}")
+mut h = [["b", "x"], ["a", "y"], ["c", "z"]]
+h.sort()
+print(h)

@@ -1,0 +1,11 @@
+// A value that is made field by field keeps the promise of its structure as well; inputs for tests that break it are left out
+struct Span { from: int, to: int, invariant from <= to }
+struct Two { name: str, span: Span }
+fn main() {
+    let c = Atomic(0)
+    inputs.test_inputs<Span>(|s| { assert s.from <= s.to; c.fetch_add(1); true })
+    inputs.test_inputs<Two>(|t| { assert t.span.from <= t.span.to; true })
+    print(c.load() > 60)
+    let r = attempt { inputs.test_inputs<Span>(|s| { assert s.to - s.from < 10; true }) }
+    if let Err(e) = r { print(e.text.starts_with("the test fails for Span(from: 0, to: 10)")) }
+}

@@ -1,0 +1,28 @@
+1
+1
+1 true true None [0, 255] Some("a\"b") Loud 7
+9223372036854775807 false false Some(0.3333333333333333) [] None Plain 7
+true
+-- mistakes
+Exists sql: UNIQUE constraint failed: note.text: `insert into note (id, text) values (5, ?)`
+Other sql: FOREIGN KEY constraint failed: `insert into line values (99, 1)`
+Format sql: the rows have no column text, they have id
+Format sql: a row of 2 columns needs a structure with the fields id, text
+Format expected a number, got "O'Neil; drop table note -- 😀\u0000x" (line 1, column 1)
+Format sql: a value stands inside of quotes, where SQLite takes it as text; write {name} without them: `select '?'`
+Format sql: the command has a `?` of its own; write values as {name} in an f-string: `select ?`
+Format sql: near "selec": syntax error: `selec 1`
+Format sql: a question is one command, and behind this one stands more; `execute` runs several: `select 1; select 2`
+Format sql: this command has no rows, `execute` runs it: `create table x (a)`
+Format sql: the question is empty
+Denied sql: this would open another file, which no right covers; `sql.open` opens one: `attach database '/etc/x.db' as other`
+Denied sql: this would open another file, which no right covers; `sql.open` opens one: `vacuum into ?`
+Format sql: no such function: load_extension: `select load_extension('x')`
+Format sql: file is not a database: `pragma schema_version`
+BadName cannot open the database: write the path of a file or `:memory:`
+-- transactions
+ok Some(2)
+Trap index 5 is outside 0..1 Some(2)
+Other sql: FOREIGN KEY constraint failed: `insert into line values (98, 4)` Some(2)
+[1, 3]
+end

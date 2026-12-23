@@ -1,0 +1,669 @@
+//! Training: the kernels of neural networks as plain functions of tensors, each with the rule of its derivative; derivatives of whole
+//! functions (value_and_grad), their check by differences, and the optimisers. How a recording runs is described in docs/grad.md
+
+impl f32 {
+    /// The number when it is above 0, otherwise 0: ```f32(-2).relu() == 0.0```
+    pub fn relu(self) -> f32 { if self > 0 { self } else { 0 } }
+}
+impl<s> Tensor<f32, s> {
+    /// The same for every element: ```Tensor<f32, [_]>.from([-1.0, 2.0], [2]).relu().flatten() == [0.0, 2.0]```
+    pub fn relu(self) -> Self { self.map(|x| x.relu()) }
+}
+
+/// The positions of the k greatest numbers, the greatest first; of equal numbers the first one comes first, NaN never:
+/// ```nn.top_k([0.5, 2.0, 1.0, 2.0], 3) == [1, 3, 2]```
+@alias("topk") pub fn top_k(x: [f32], k: int) -> List<int> {
+    assert k >= 0, f"top_k of {k} numbers"
+    mut out = List<int>.with_capacity(k.min(x.len()))
+    if k == 0 { return out }
+    for (i, v) in x.enumerate() {
+        if v.is_nan() || out.len() == k && !(v > x[out[^1]]) { continue }
+        if out.len() == k { out.pop() }
+        mut at = out.len()
+        while at > 0 && v > x[out[at - 1]] { at -= 1 }
+        out.insert(at, i)
+    }
+    out
+}
+
+/// The rows with these numbers: ```let t = Tensor<f32, [_, _]>.from([1.0, 2.0, 3.0, 4.0], [2, 2]); nn.embedding(t, [1, 0]).flatten() == [3.0, 4.0, 1.0, 2.0]```
+@alias("gather_rows", "select_rows", "take_rows") pub fn embedding<n, d>(table: Tensor<f32, [n, d]>, ids: [int]) -> Tensor<f32, [_, d]> {
+    let e[i, j] = table[ids[i], j]
+    e
+}
+
+/// All dimensions but the last one as one
+fn rows<s>(x: Tensor<f32, s>) -> Tensor<f32, [_, _]> { x.reshape([_, x.shape[^1]]) }
+
+/// exp(x - m) / sum(exp(x - m)) along the last index, m the greatest number of the row: ```nn.softmax(Tensor<f32, [_]>.from([1.0, 1.0], [2])).flatten() == [0.5, 0.5]```
+pub fn softmax<s>(x: Tensor<f32, s>) -> Tensor<f32, s> {
+    let r = rows(x)
+    let y[i, j] = softmax[j](r[i, j])
+    y.reshape(x.shape)
+}
+
+/// x - logsumexp(x) along the last index: ```nn.log_softmax(Tensor<f32, [_]>.from([0.0, 0.0], [2]))[1] == -0.6931472```
+pub fn log_softmax<s>(x: Tensor<f32, s>) -> Tensor<f32, s> {
+    let r = rows(x)
+    let l = row_sums(r)
+    let y[i, j] = r[i, j] - l[i]
+    y.reshape(x.shape)
+}
+
+/// ln(sum(exp(x))) without overflow, as m + ln(sum(exp(x - m))) with the greatest m: ```nn.logsumexp([0.0, 0.0]) == 0.6931472```
+@alias("log_sum_exp") pub fn logsumexp(x: [f32]) -> f32 { logsumexp[k](x[k]) }
+
+/// x / sqrt(mean(x * x) + eps) along the last index: ```nn.rms_norm(Tensor<f32, [_]>.from([3.0, 4.0], [2]), eps: 0)[1] == 1.1313709```
+@alias("rmsnorm") pub fn rms_norm<s>(x: Tensor<f32, s>, eps: f32 = 1e-6) -> Tensor<f32, s> {
+    let r = rows(x)
+    let scale[i] = (mean[j](r[i, j] * r[i, j]) + eps).rsqrt()
+    let y[i, j] = r[i, j] * scale[i]
+    y.reshape(x.shape)
+}
+
+/// (x - mean) / sqrt(variance + eps) along the last index: ```nn.layer_norm(Tensor<f32, [_]>.from([1.0, 3.0], [2]), eps: 0).flatten() == [-1.0, 1.0]```
+@alias("layernorm") pub fn layer_norm<s>(x: Tensor<f32, s>, eps: f32 = 1e-5) -> Tensor<f32, s> {
+    let r = rows(x)
+    let m[i] = mean[j](r[i, j])
+    let scale[i] = (mean[j]((r[i, j] - m[i]) * (r[i, j] - m[i])) + eps).rsqrt()
+    let y[i, j] = (r[i, j] - m[i]) * scale[i]
+    y.reshape(x.shape)
+}
+
+/// Turns each pair (x[i], x[i + d/2]) of every head by the angle (offset + position) * base^(-2i/d), whose cos and sin are computed in f64.
+/// This is the form of most models; the loader of llm reorders q and k of files that pair neighbours instead:
+/// ```let x = Tensor<f32, [_, _, _]>.full([2, 1, 2], 1.0); nn.rope(x)[1, 0, 0] == -0.30116868```
+@alias("apply_rope", "rotary", "rotary_embedding") pub fn rope<t, h, d>(x: Tensor<f32, [t, h, d]>, offset: int = 0, base: f32 = 10000) -> Tensor<f32, [t, h, d]> {
+    assert d % 2 == 0, f"heads of {d} numbers have no pairs"
+    let half = d / 2
+    let (c, s) = angles(t, d, offset, base)
+    let y[p, a, i in 0..d] = if i < half { x[p, a, i] * c[p, i] - x[p, a, i + half] * s[p, i] } else { x[p, a, i] * c[p, i - half] + x[p, a, i - half] * s[p, i - half] }
+    y.reshape(x.shape)
+}
+
+/// cos and sin of the angle of every position and pair
+fn angles(t: int, d: int, offset: int, base: f32) -> (Tensor<f32, [_, _]>, Tensor<f32, [_, _]>) {
+    let a[p in 0..t, i in 0..d / 2] = f64(offset + p) * f64(base).pow(-f64(2 * i) / f64(d))
+    (a.map(|v| f32(v.cos())), a.map(|v| f32(v.sin())))
+}
+
+/// For each head the rows of v weighted by softmax(q · k / sqrt(d)) over the positions, with causal only those up to the own one:
+/// ```let x = Tensor<f32, [_, _, _]>.full([2, 1, 2], 1.0); nn.attention(x, x, x)[1, 0, 1] == 1.0```
+@alias("scaled_dot_product_attention") pub fn attention<t, h, d>(q: Tensor<f32, [t, h, d]>, k: Tensor<f32, [t, h, d]>, v: Tensor<f32, [t, h, d]>, causal: bool = true) -> Tensor<f32, [t, h, d]> {
+    // Head by head, so that every product is one of two matrices
+    mut out = Tensor<f32, [_, _, _]>.zeros([t, h, d])
+    for a in 0..h {
+        let w = attention_weights(head(q, a), head(k, a), causal)
+        put_head(mut out, a, w.matmul(head(v, a)))
+    }
+    out.reshape(q.shape)
+}
+
+/// The rows [t, d] of head a
+fn head(x: Tensor<f32, [_, _, _]>, a: int) -> Tensor<f32, [_, _]> { let (t, d) = (x.shape[0], x.shape[2]); let y[i in 0..t, c in 0..d] = x[i, a, c]; y }
+fn put_head(mut out: Tensor<f32, [_, _, _]>, a: int, x: Tensor<f32, [_, _]>) { for i in 0..x.shape[0] { for c in 0..x.shape[1] { out[i, a, c] = x[i, c] } } }
+
+/// The weights of one head: for each position i the shares of the positions j
+fn attention_weights(q: Tensor<f32, [_, _]>, k: Tensor<f32, [_, _]>, causal: bool) -> Tensor<f32, [_, _]> {
+    let (t, scale) = (q.shape[0], f32(q.shape[1]).rsqrt())
+    let score = q.matmul(k.transpose())
+    let masked[i in 0..t, j in 0..t] = if causal && j > i { -f32.INFINITY } else { score[i, j] * scale }
+    softmax(masked)
+}
+
+/// logsumexp of every row, by its parts
+fn row_sums(x: Tensor<f32, [_, _]>) -> Tensor<f32, [_]> {
+    let m[i] = max[j](x[i, j])
+    let s[i] = sum[j]((x[i, j] - m[i]).exp())
+    let l[i] = m[i] + s[i].ln()
+    l
+}
+
+/// The mean over the rows of logsumexp(row) - row[target], which is -ln(softmax(row)[target]):
+/// ```nn.cross_entropy(Tensor<f32, [_, _]>.from([0.0, 0.0], [1, 2]), [1]) == 0.6931472```
+@alias("cross_entropy_loss") pub fn cross_entropy<n, v>(logits: Tensor<f32, [n, v]>, targets: [int]) -> f32 {
+    assert targets.len() == n, f"{targets.len()} targets for {n} rows"
+    let all = row_sums(logits)
+    let l[i] = all[i] - logits[i, targets[i]]
+    l.mean()
+}
+
+/// A picture of h x w places with c numbers each, and o filters of a x b places: `y[i, j, k] = sum[u, v, m](x[i * stride + u - pad, j * stride + v - pad, m] * kernel[u, v, m, k])`,
+/// where x is 0 outside of the picture: ```let x = Tensor<f32, [_, _, _]>.full([3, 3, 1], 1.0); nn.conv2d(x, Tensor<f32, [_, _, _, _]>.full([2, 2, 1, 1], 1.0)).flatten() == [4.0, 4.0, 4.0, 4.0]```
+@alias("convolution", "conv") pub fn conv2d<h, w, c, a, b, o>(x: Tensor<f32, [h, w, c]>, kernel: Tensor<f32, [a, b, c, o]>, stride: int = 1, pad: int = 0) -> Tensor<f32, [_, _, o]> {
+    assert stride > 0 && pad >= 0 && a <= h + 2 * pad && b <= w + 2 * pad, f"filters of {a} x {b} with the steps {stride} over {h} x {w} with {pad} around it"
+    let p: Tensor<f32, [_, _, _]> = if pad == 0 { x } else { widened(x, pad) }
+    let y[i in 0..(h + 2 * pad - a) / stride + 1, j in 0..(w + 2 * pad - b) / stride + 1, k] = sum[u in 0..a, v in 0..b, m in 0..c](p[i * stride + u, j * stride + v, m] * kernel[u, v, m, k])
+    y
+}
+/// With `pad` zeros on every side
+fn widened<h, w, c>(x: Tensor<f32, [h, w, c]>, pad: int) -> Tensor<f32, [_, _, c]> {
+    let y[i in 0..h + 2 * pad, j in 0..w + 2 * pad, k in 0..c] = if pad <= i && i < h + pad && pad <= j && j < w + pad { x[i - pad, j - pad, k] } else { 0 }
+    y
+}
+
+// ---- recording ----------------------------------------------------------------------------------------------------------------------------
+// While value_and_grad runs f, every tensor that depends on the parameters is a Var and every step is written to a Tape (docs/grad.md).
+// The twins below are the recorded forms of the kernels; `@twin` names what each one stands for
+
+/// A tensor while value_and_grad records: the numbers of the tape from `at` on, as many as the shape says. A number that depends on the
+/// parameters is a `Var<[1]>`; `needs` is false for constants
+pub struct Var<s> { at: int, needs: bool, pub shape: Shape<s> }
+
+/// The steps of a recording: the values of all steps one behind the other, then the derivatives at the same places
+pub struct Tape { values: List<f32> = [], grads: List<f32> = [], steps: List<Step> = [], ints: List<int> = [], leaves: List<(int, int)> = [] }
+
+/// One step: what it computed (`len` numbers from `at`) out of which places (a, b, c)
+struct Step { op: Op, at: int, len: int, a: int = 0, b: int = 0, c: int = 0 }
+
+enum Arith { Plus, Minus, Times, Divide }
+enum Unary { Exp, Ln, Sqrt, Rsqrt, Tanh, Sigmoid, Silu, Gelu, Relu, Softplus, Sin, Cos, Abs }
+
+enum Op {
+    Pair(Arith)                     // a op b, element by element
+    Number(Arith, f32, bool)        // a op k, or k op a when the number stands first
+    Negate
+    Each(Unary)
+    Total(int)                      // the sum of the n numbers at a
+    Average(int)
+    MatMul(int, int, int)           // [n, k] times [k, m]
+    Transpose(int, int)             // of [n, k]
+    Embedding(int, int)             // width of the rows; where the numbers stand in ints
+    RmsNorm(int, f32)               // width of the rows, eps
+    LayerNorm(int, f32)
+    Softmax(int)
+    LogSoftmax(int)
+    Rope(int, int, int, f32)        // heads, width, offset, base
+    Attention(int, int, int, bool)  // positions, heads, width, causal
+    CrossEntropy(int, int, int)     // rows, width of the rows, where the targets stand in ints
+    Conv(int)                       // where h w c a b o stride pad stand in ints
+}
+
+impl<s> Var<s> {
+    /// The number of elements
+    fn len(self) -> int { tensor.count(self.shape) }
+    /// The same numbers with another shape, as Tensor.reshape
+    fn reshape<r>(self, shape: Shape<r>) -> Var<r> {
+        assert tensor.count(shape) == self.len(), f"{self.shape} has another number of elements than {shape}"
+        Var(at: self.at, needs: self.needs, shape: shape)
+    }
+    /// The rows a..b, as t[a..b]
+    fn part(self, a: int, b: int) -> Var<s> {
+        assert 0 <= a && a <= b && b <= self.shape[0], f"rows {a}..{b} of {self.shape[0]}"
+        mut shape = self.shape
+        shape[0] = b - a
+        Var(at: self.at + a * tensor.count(self.shape[1..]), needs: self.needs, shape: shape)
+    }
+    /// Row i, as t[i]; the lowering passes the shape of the row, which the type of the result has to name
+    fn row<r>(self, i: int, shape: Shape<r>) -> Var<r> {
+        assert 0 <= i && i < self.shape[0] && shape == self.shape[1..], f"row {i} of {self.shape[0]} with the shape {shape}"
+        Var(at: self.at + i * tensor.count(shape), needs: self.needs, shape: shape)
+    }
+}
+
+impl Tape {
+    /// The values of v where they lie
+    fn get<s>(self, v: Var<s>) -> Tensor<f32, s> { Tensor<f32, s>.over(self.values[v.at..v.at + v.len()], v.shape) }
+    /// A step with these values; a step that no parameter reaches is not written
+    fn push<s>(mut self, op: Op, y: Tensor<f32, s>, needs: bool, a: int = 0, b: int = 0, c: int = 0) -> Var<s> {
+        let at = self.values.len()
+        self.values.extend(y.flatten())
+        if needs { self.steps.push(Step(op: op, at: at, len: y.len(), a: a, b: b, c: c)) }
+        Var(at: at, needs: needs, shape: y.shape)
+    }
+    /// A tensor whose derivative is wanted
+    fn leaf<s>(mut self, x: Tensor<f32, s>) -> Var<s> {
+        self.leaves.push((self.values.len(), x.len()))
+        let v = self.push(Negate, x, false)
+        Var(at: v.at, needs: true, shape: v.shape)
+    }
+    /// A tensor whose derivative is not wanted, such as one that f only captures
+    fn constant<s>(mut self, x: Tensor<f32, s>) -> Var<s> { self.push(Negate, x, false) }
+    /// The derivatives of the number `from` by every value before it
+    fn backward(mut self, from: Var<[1]>) {
+        self.grads.clear()
+        self.grads.resize(self.values.len(), 0)
+        self.grads[from.at] = 1
+        for i in (0..self.steps.len()).rev() { self.back(self.steps[i]) }
+    }
+    /// Adds d to the derivatives from `at` on
+    fn add(mut self, at: int, d: [f32]) { for (i, x) in d.enumerate() { self.grads[at + i] += x } }
+
+    /// The rule of one step: the derivative of its result, g, gives those of its sources
+    fn back(mut self, s: Step) {
+        let n = s.len
+        let g = self.grads[s.at..s.at + n]
+        let y = self.values[s.at..s.at + n]
+        match s.op {
+            Pair(op) => {
+                let (a, b) = (self.values[s.a..s.a + n], self.values[s.b..s.b + n])
+                let da[i in 0..n] = match op { Plus => g[i], Minus => g[i], Times => g[i] * b[i], Divide => g[i] / b[i] }
+                let db[i in 0..n] = match op { Plus => g[i], Minus => -g[i], Times => g[i] * a[i], Divide => -(g[i] * y[i]) / b[i] }
+                self.add(s.a, da.flatten())
+                self.add(s.b, db.flatten())
+            }
+            Number(op, k, first) => {
+                let a = self.values[s.a..s.a + n]
+                let d[i in 0..n] = match op {
+                    Plus => g[i]
+                    Minus => if first { -g[i] } else { g[i] }
+                    Times => g[i] * k
+                    Divide => if first { -(g[i] * y[i]) / a[i] } else { g[i] / k }
+                }
+                self.add(s.a, d.flatten())
+            }
+            Negate => { let d[i in 0..n] = -g[i]; self.add(s.a, d.flatten()) }
+            Each(f) => {
+                let x = self.values[s.a..s.a + n]
+                let d[i in 0..n] = g[i] * slope(f, x[i], y[i])
+                self.add(s.a, d.flatten())
+            }
+            Total(m) => { let d[i in 0..m] = g[0]; self.add(s.a, d.flatten()) }
+            Average(m) => { let d[i in 0..m] = g[0] / f32(m); self.add(s.a, d.flatten()) }
+            MatMul(r, k, m) => {
+                let (a, b, gm) = (self.matrix(self.values, s.a, r, k), self.matrix(self.values, s.b, k, m), self.matrix(self.grads, s.at, r, m))
+                let (da, db) = (gm.matmul(b.transpose()), a.transpose().matmul(gm))
+                self.add(s.a, da.flatten())
+                self.add(s.b, db.flatten())
+            }
+            Transpose(r, k) => {
+                let gm = self.matrix(self.grads, s.at, k, r)
+                let d[i, j] = gm[j, i]
+                self.add(s.a, d.flatten())
+            }
+            Embedding(d, first) => {
+                for r in 0..n / d { self.add(s.a + self.ints[first + r] * d, g[r * d..r * d + d]) }
+            }
+            RmsNorm(d, eps) => {
+                let (x, gm, ym) = (self.matrix(self.values, s.a, n / d, d), self.matrix(self.grads, s.at, n / d, d), self.matrix(self.values, s.at, n / d, d))
+                let r[i] = (mean[j](x[i, j] * x[i, j]) + eps).rsqrt()
+                let gy[i] = mean[j](gm[i, j] * ym[i, j])
+                let dx[i, j] = r[i] * (gm[i, j] - ym[i, j] * gy[i])
+                self.add(s.a, dx.flatten())
+            }
+            LayerNorm(d, eps) => {
+                let (x, gm, ym) = (self.matrix(self.values, s.a, n / d, d), self.matrix(self.grads, s.at, n / d, d), self.matrix(self.values, s.at, n / d, d))
+                let m[i] = mean[j](x[i, j])
+                let r[i] = (mean[j]((x[i, j] - m[i]) * (x[i, j] - m[i])) + eps).rsqrt()
+                let gmean[i] = mean[j](gm[i, j])
+                let gy[i] = mean[j](gm[i, j] * ym[i, j])
+                let dx[i, j] = r[i] * (gm[i, j] - gmean[i] - ym[i, j] * gy[i])
+                self.add(s.a, dx.flatten())
+            }
+            Softmax(d) => {
+                let (gm, ym) = (self.matrix(self.grads, s.at, n / d, d), self.matrix(self.values, s.at, n / d, d))
+                let gy[i] = sum[j](gm[i, j] * ym[i, j])
+                let dx[i, j] = ym[i, j] * (gm[i, j] - gy[i])
+                self.add(s.a, dx.flatten())
+            }
+            LogSoftmax(d) => {
+                let (gm, ym) = (self.matrix(self.grads, s.at, n / d, d), self.matrix(self.values, s.at, n / d, d))
+                let total[i] = sum[j](gm[i, j])
+                let dx[i, j] = gm[i, j] - ym[i, j].exp() * total[i]
+                self.add(s.a, dx.flatten())
+            }
+            Rope(h, d, offset, base) => {
+                let dx = rope_back(self.cube(self.grads, s.at, n / (h * d), h, d), offset, base)
+                self.add(s.a, dx.flatten())
+            }
+            Attention(t, h, d, causal) => {
+                let (q, k, v) = (self.cube(self.values, s.a, t, h, d), self.cube(self.values, s.b, t, h, d), self.cube(self.values, s.c, t, h, d))
+                let (dq, dk, dv) = attention_back(self.cube(self.grads, s.at, t, h, d), q, k, v, causal)
+                self.add(s.a, dq.flatten())
+                self.add(s.b, dk.flatten())
+                self.add(s.c, dv.flatten())
+            }
+            Conv(first) => self.back_conv(s, first)
+            CrossEntropy(r, v, first) => {
+                let p = softmax(self.matrix(self.values, s.a, r, v))
+                let share = g[0] / f32(r)
+                let dx[i, j] = share * (p[i, j] - (if j == self.ints[first + i] { 1.0 } else { 0.0 }))
+                self.add(s.a, dx.flatten())
+            }
+        }
+    }
+    fn back_conv(mut self, s: Step, first: int) {
+        let z = List.from(self.ints[first..first + 8])
+        let (h, w, c, a, b, o, stride, pad) = (z[0], z[1], z[2], z[3], z[4], z[5], z[6], z[7])
+        let (rows, cols) = ((h + 2 * pad - a) / stride + 1, (w + 2 * pad - b) / stride + 1)
+        for i in 0..rows { for j in 0..cols { for u in 0..a { for v in 0..b {
+            let (r, q) = (i * stride + u - pad, j * stride + v - pad)
+            if r < 0 || r >= h || q < 0 || q >= w { continue }
+            for m in 0..c { for k in 0..o {
+                let (at, kat) = (s.a + (r * w + q) * c + m, s.b + ((u * b + v) * c + m) * o + k)
+                let g = self.grads[s.at + (i * cols + j) * o + k]
+                self.grads[at] += g * self.values[kat]
+                self.grads[kat] += g * self.values[at]
+            } }
+        } } } }
+    }
+    fn matrix(self, xs: [f32], at: int, n: int, k: int) -> Tensor<f32, [_, _]> { Tensor<f32, [_, _]>.over(xs[at..at + n * k], [n, k]) }
+    fn cube(self, xs: [f32], at: int, t: int, h: int, d: int) -> Tensor<f32, [_, _, _]> { Tensor<f32, [_, _, _]>.over(xs[at..at + t * h * d], [t, h, d]) }
+}
+
+/// The turn of rope backwards
+fn rope_back(g: Tensor<f32, [_, _, _]>, offset: int, base: f32) -> Tensor<f32, [_, _, _]> {
+    let (t, d) = (g.shape[0], g.shape[2])
+    let half = d / 2
+    let (c, s) = angles(t, d, offset, base)
+    let dx[p, a, i in 0..d] = if i < half { g[p, a, i] * c[p, i] + g[p, a, i + half] * s[p, i] } else { g[p, a, i] * c[p, i - half] - g[p, a, i - half] * s[p, i - half] }
+    dx
+}
+
+/// The derivatives of q, k and v, head by head. For a head with the weights w = softmax(q kT * scale) and the derivative g of its result:
+/// dv = wT g, dw = g vT, ds = w * (dw - sum(dw * w)) * scale, dq = ds k, dk = dsT q
+fn attention_back(g: Tensor<f32, [_, _, _]>, q: Tensor<f32, [_, _, _]>, k: Tensor<f32, [_, _, _]>, v: Tensor<f32, [_, _, _]>, causal: bool) -> (Tensor<f32, [_, _, _]>, Tensor<f32, [_, _, _]>, Tensor<f32, [_, _, _]>) {
+    let zero = Tensor<f32, [_, _, _]>.zeros(q.shape)
+    let scale = f32(q.shape[2]).rsqrt()
+    mut (dq, dk, dv) = (zero, zero, zero)
+    for a in 0..q.shape[1] {
+        let (qa, ka, ga) = (head(q, a), head(k, a), head(g, a))
+        let w = attention_weights(qa, ka, causal)
+        put_head(mut dv, a, w.transpose().matmul(ga))
+        let ds = weights_back(ga.matmul(head(v, a).transpose()), w, scale)
+        put_head(mut dq, a, ds.matmul(ka))
+        put_head(mut dk, a, ds.transpose().matmul(qa))
+    }
+    (dq, dk, dv)
+}
+fn weights_back(dw: Tensor<f32, [_, _]>, w: Tensor<f32, [_, _]>, scale: f32) -> Tensor<f32, [_, _]> {
+    let m[i] = sum[j](dw[i, j] * w[i, j])
+    let ds[i, j] = w[i, j] * (dw[i, j] - m[i]) * scale
+    ds
+}
+
+/// The derivative of f at x, where y = f(x)
+fn slope(f: Unary, x: f32, y: f32) -> f32 {
+    match f {
+        Exp => y
+        Ln => 1 / x
+        Sqrt => 0.5 / y
+        Rsqrt => -0.5 * y * y * y
+        Tanh => 1 - y * y
+        Sigmoid => y * (1 - y)
+        Silu => { let p = x.sigmoid(); p * (1 + x * (1 - p)) }
+        Gelu => 0.5 * (1 + (x * 0.70710677).erf()) + x * (-0.5 * x * x).exp() * 0.3989423
+        Relu => if x > 0 { 1 } else { 0 }
+        Softplus => x.sigmoid()
+        Sin => x.cos()
+        Cos => -x.sin()
+        Abs => if x > 0 { 1 } else if x < 0 { -1 } else { 0 }
+    }
+}
+
+/// f of one number
+fn apply(f: Unary, x: f32) -> f32 {
+    match f {
+        Exp => x.exp()
+        Ln => x.ln()
+        Sqrt => x.sqrt()
+        Rsqrt => x.rsqrt()
+        Tanh => x.tanh()
+        Sigmoid => x.sigmoid()
+        Silu => x.silu()
+        Gelu => x.gelu()
+        Relu => x.relu()
+        Softplus => x.softplus()
+        Sin => x.sin()
+        Cos => x.cos()
+        Abs => x.abs()
+    }
+}
+
+@twin("pair") fn pair<s>(mut t: Tape, a: Var<s>, b: Var<s>, op: Arith) -> Var<s> {
+    assert a.shape == b.shape, f"shapes {a.shape} and {b.shape}"
+    let (x, y) = (t.get(a), t.get(b))
+    let z = match op { Plus => x + y, Minus => x - y, Times => x * y, Divide => x / y }
+    t.push(Pair(op), z, a.needs || b.needs, a.at, b.at)
+}
+@twin("number") fn number<s>(mut t: Tape, a: Var<s>, op: Arith, k: f32, first: bool) -> Var<s> {
+    let x = t.get(a)
+    let z = match op {
+        Plus => x.map(|v| v + k)
+        Minus => if first { x.map(|v| k - v) } else { x.map(|v| v - k) }
+        Times => x.map(|v| v * k)
+        Divide => if first { x.map(|v| k / v) } else { x.map(|v| v / k) }
+    }
+    t.push(Number(op, k, first), z, a.needs, a.at)
+}
+@twin("neg") fn negate<s>(mut t: Tape, a: Var<s>) -> Var<s> { t.push(Negate, t.get(a).map(|v| -v), a.needs, a.at) }
+@twin("map") fn map<s>(mut t: Tape, a: Var<s>, f: Unary) -> Var<s> {
+    let x = t.get(a)
+    let y = x.map(|v| apply(f, v))
+    t.push(Each(f), y, a.needs, a.at)
+}
+@twin("Tensor.sum") fn total<s>(mut t: Tape, a: Var<s>) -> Var<[1]> { t.push(Total(a.len()), Tensor<f32, [1]>.full([1], t.get(a).sum()), a.needs, a.at) }
+@twin("Tensor.mean") fn average<s>(mut t: Tape, a: Var<s>) -> Var<[1]> { t.push(Average(a.len()), Tensor<f32, [1]>.full([1], t.get(a).mean()), a.needs, a.at) }
+@twin("Tensor.matmul") fn matmul<n, k, m>(mut t: Tape, a: Var<[n, k]>, b: Var<[k, m]>) -> Var<[n, m]> {
+    t.push(MatMul(a.shape[0], a.shape[1], b.shape[1]), t.get(a).matmul(t.get(b)), a.needs || b.needs, a.at, b.at)
+}
+@twin("Tensor.transpose") fn transpose<n, k>(mut t: Tape, a: Var<[n, k]>) -> Var<[k, n]> { t.push(Transpose(a.shape[0], a.shape[1]), t.get(a).transpose(), a.needs, a.at) }
+@twin("nn.embedding") fn embedding_r<n, d>(mut t: Tape, table: Var<[n, d]>, ids: [int]) -> Var<[_, d]> {
+    let first = t.ints.len()
+    t.ints.extend(ids)
+    t.push(Embedding(table.shape[1], first), embedding(t.get(table), ids), table.needs, table.at)
+}
+@twin("nn.rms_norm") fn rms_norm_r<s>(mut t: Tape, x: Var<s>, eps: f32 = 1e-6) -> Var<s> { t.push(RmsNorm(x.shape[^1], eps), rms_norm(t.get(x), eps: eps), x.needs, x.at) }
+@twin("nn.layer_norm") fn layer_norm_r<s>(mut t: Tape, x: Var<s>, eps: f32 = 1e-5) -> Var<s> { t.push(LayerNorm(x.shape[^1], eps), layer_norm(t.get(x), eps: eps), x.needs, x.at) }
+@twin("nn.softmax") fn softmax_r<s>(mut t: Tape, x: Var<s>) -> Var<s> { t.push(Softmax(x.shape[^1]), softmax(t.get(x)), x.needs, x.at) }
+@twin("nn.log_softmax") fn log_softmax_r<s>(mut t: Tape, x: Var<s>) -> Var<s> { t.push(LogSoftmax(x.shape[^1]), log_softmax(t.get(x)), x.needs, x.at) }
+@twin("nn.rope") fn rope_r<t, h, d>(mut tp: Tape, x: Var<[t, h, d]>, offset: int = 0, base: f32 = 10000) -> Var<[t, h, d]> {
+    tp.push(Rope(x.shape[1], x.shape[2], offset, base), rope(tp.get(x), offset: offset, base: base), x.needs, x.at)
+}
+@twin("nn.attention") fn attention_r<t, h, d>(mut tp: Tape, q: Var<[t, h, d]>, k: Var<[t, h, d]>, v: Var<[t, h, d]>, causal: bool = true) -> Var<[t, h, d]> {
+    let y = attention(tp.get(q), tp.get(k), tp.get(v), causal: causal)
+    tp.push(Attention(q.shape[0], q.shape[1], q.shape[2], causal), y, q.needs || k.needs || v.needs, q.at, k.at, v.at)
+}
+@twin("nn.conv2d") fn conv2d_r<h, w, c, a, b, o>(mut t: Tape, x: Var<[h, w, c]>, kernel: Var<[a, b, c, o]>, stride: int = 1, pad: int = 0) -> Var<[_, _, o]> {
+    let first = t.ints.len()
+    t.ints.extend(x.shape)
+    t.ints.extend(kernel.shape[0..2])
+    t.ints.extend([kernel.shape[3], stride, pad])
+    t.push(Conv(first), conv2d(t.get(x), t.get(kernel), stride: stride, pad: pad), x.needs || kernel.needs, x.at, kernel.at)
+}
+@twin("nn.cross_entropy") fn cross_entropy_r<n, v>(mut t: Tape, logits: Var<[n, v]>, targets: [int]) -> Var<[1]> {
+    let first = t.ints.len()
+    t.ints.extend(targets)
+    let l = cross_entropy(t.get(logits), targets)
+    t.push(CrossEntropy(logits.shape[0], logits.shape[1], first), Tensor<f32, [1]>.full([1], l), logits.needs, logits.at)
+}
+
+/// Runs the recording form of f with every f32 tensor of `at` entered as a leaf, in the order of named_parameters (docs/grad.md)
+@builtin("record") extern fn record<X>(mut t: Tape, f: fn(X) -> f32, at: X) -> Var<[1]>
+
+// ---- derivatives of functions -------------------------------------------------------------------------------------------------------------
+
+/// The value of f at `at` and its derivative by every f32 tensor inside of `at`, in the form of `at` (spec 11.5):
+/// ```let w = Tensor<f32, [_]>.from([3.0], [1]); nn.value_and_grad(|x| (x * x).sum(), w).1.flatten() == [6.0]```
+pub fn value_and_grad<X>(f: fn(X) -> f32, at: X) -> (f32, X) {
+    mut tape = Tape()
+    let loss = record(mut tape, f, at)
+    derivative(mut tape, loss, at)
+}
+/// What a finished recording says: the value of the loss, and the derivatives of the leaves in the form of `at`
+fn derivative<X>(mut tape: Tape, loss: Var<[1]>, at: X) -> (f32, X) {
+    if loss.needs { tape.backward(loss) } else { tape.grads.resize(tape.values.len(), 0) }
+    mut g = at
+    mut leaf = 0
+    g.each_run(|mut xs| {
+        let (from, n) = tape.leaves[leaf]
+        xs.copy_from(tape.grads[from..from + n])
+        leaf += 1
+    })
+    (tape.values[loss.at], g)
+}
+
+/// The derivative alone: ```let w = Tensor<f32, [_]>.from([3.0], [1]); nn.grad(|x| (x * x).sum(), w).flatten() == [6.0]```
+pub fn grad<X>(f: fn(X) -> f32, at: X) -> X { value_and_grad(f, at).1 }
+
+/// Compares the derivative of value_and_grad with differences (f(at + step * u) - f(at - step * u)) / (2 * step): along every number when
+/// `at` has at most 64, otherwise along 16 random directions (seed 1) that change every number by about ten steps times the root of the mean
+/// square of all of them, so that large networks with small numbers are neither bent too far nor lost in rounding. Gives the greatest
+/// |a - b| / max(|a|, |b|, c, step), c = |g| * |u| / sqrt(count) the usual size of a slope along u:
+/// ```let w = Tensor<f32, [_]>.from([0.5, -1.0], [2]); nn.check_grad(|x| (x * x).sum(), w) < 0.01```
+@alias("grad_check", "gradcheck") pub fn check_grad<X>(f: fn(X) -> f32, at: X, step: f32 = 1e-3) -> f32 { compare(f, at, value_and_grad(f, at).1, step) }
+fn compare<X>(f: fn(X) -> f32, at: X, g: X, step: f32) -> f32 {
+    mut (u, count, squares) = (at, 0, 0.0)                       // u: the direction; first only looked at
+    u.each_run(|xs| { count += xs.len(); squares += f64(xs.dot(xs)) })
+    let size = 10 * f32((squares / f64(count.max(1))).sqrt())
+    let directions = if count <= 64 { count } else { 16 }
+    mut rng = Rng(seed: 1)
+    mut worst: f32 = 0
+    for r in 0..directions {
+        mut i = 0
+        u.each_run(|mut xs| {
+            for x in mut xs {
+                x = if count > 64 { size * rng.normal_f32() } else if i == r { 1 } else { 0 }
+                i += 1
+            }
+        })
+        mut (plus, minus) = (at, at)
+        mut slope: f32 = 0
+        mut (gg, uu) = (0.0, 0.0)
+        plus.each4(mut minus, mut u, g, |mut p, mut m, mut d, gs| {
+            gg += f64(gs.dot(gs))
+            uu += f64(d.dot(d))
+            for j in 0..p.len() {
+                slope += gs[j] * d[j]
+                p[j] += step * d[j]
+                m[j] -= step * d[j]
+            }
+        })
+        let numeric = (f(plus) - f(minus)) / (2 * step)
+        let usual = f32((gg * uu / f64(count.max(1))).sqrt())
+        worst = worst.max((numeric - slope).abs() / numeric.abs().max(slope.abs()).max(usual).max(step))
+    }
+    worst
+}
+
+// ---- parameters and optimisers ------------------------------------------------------------------------------------------------------------
+
+/// A value made of f32 tensors, walked in a fixed order: the fields of structures, the elements of lists, the value of an option
+trait Params {
+    /// f for every f32 tensor with its path and shape
+    fn each_named(mut self, path: str, f: fn(str, [int], mut [f32]))
+    /// f for the numbers of every f32 tensor
+    fn each_run(mut self, f: fn(mut [f32]))
+    /// f for the tensors at the same places of this value and of three others of the same form
+    fn each4(mut self, mut b: Self, mut c: Self, d: Self, f: fn(mut [f32], mut [f32], mut [f32], [f32]))
+}
+
+fn join(path: str, name: str) -> String { if path.is_empty() { name } else { f"{path}.{name}" } }
+
+impl<s> Params for Tensor<f32, s> {
+    fn each_named(mut self, path: str, f: fn(str, [int], mut [f32])) { f(path, self.shape, mut self.items) }
+    fn each_run(mut self, f: fn(mut [f32])) { f(mut self.items) }
+    fn each4(mut self, mut b: Self, mut c: Self, d: Self, f: fn(mut [f32], mut [f32], mut [f32], [f32])) {
+        assert self.shape == b.shape && self.shape == c.shape && self.shape == d.shape, f"tensors of the shapes {self.shape} and {d.shape} at one place"
+        f(mut self.items, mut b.items, mut c.items, d.items)
+    }
+}
+impl<T> Params for List<T> {
+    fn each_named(mut self, path: str, f: fn(str, [int], mut [f32])) { for i in 0..self.len() { self[i].each_named(join(path, i.to_string()), f) } }
+    fn each_run(mut self, f: fn(mut [f32])) { for i in 0..self.len() { self[i].each_run(f) } }
+    fn each4(mut self, mut b: Self, mut c: Self, d: Self, f: fn(mut [f32], mut [f32], mut [f32], [f32])) {
+        assert self.len() == b.len() && self.len() == c.len() && self.len() == d.len(), f"lists of {self.len()} and {d.len()} elements at one place"
+        for i in 0..self.len() { self[i].each4(mut b[i], mut c[i], d[i], f) }
+    }
+}
+impl<T, n> Params for [T; n] {
+    fn each_named(mut self, path: str, f: fn(str, [int], mut [f32])) { for i in 0..n { self[i].each_named(join(path, i.to_string()), f) } }
+    fn each_run(mut self, f: fn(mut [f32])) { for i in 0..n { self[i].each_run(f) } }
+    fn each4(mut self, mut b: Self, mut c: Self, d: Self, f: fn(mut [f32], mut [f32], mut [f32], [f32])) { for i in 0..n { self[i].each4(mut b[i], mut c[i], d[i], f) } }
+}
+impl<T> Params for T? {
+    fn each_named(mut self, path: str, f: fn(str, [int], mut [f32])) { if let Some(x) = mut self { x.each_named(path, f) } }
+    fn each_run(mut self, f: fn(mut [f32])) { if let Some(x) = mut self { x.each_run(f) } }
+    fn each4(mut self, mut b: Self, mut c: Self, d: Self, f: fn(mut [f32], mut [f32], mut [f32], [f32])) {
+        assert self.is_some() == d.is_some() && b.is_some() == d.is_some() && c.is_some() == d.is_some(), "an option without a value at one place"
+        if let Some(x) = mut self { if let Some(y) = mut b { if let Some(z) = mut c { x.each4(mut y, mut z, d.unwrap(), f) } } }
+    }
+}
+impl<T> Params for T {
+    fn each_named(mut self, path: str, f: fn(str, [int], mut [f32])) {
+        if const T.is_struct { for p in fields_of<T>() { p.at(mut self).each_named(join(path, p.name), f) } }
+    }
+    fn each_run(mut self, f: fn(mut [f32])) {
+        if const T.is_struct { for p in fields_of<T>() { p.at(mut self).each_run(f) } }
+    }
+    fn each4(mut self, mut b: Self, mut c: Self, d: Self, f: fn(mut [f32], mut [f32], mut [f32], [f32])) {
+        if const T.is_struct { for p in fields_of<T>() { p.at(mut self).each4(mut p.at(mut b), mut p.at(mut c), p.get(d), f) } }
+    }
+}
+
+/// Every f32 tensor inside of a value with its path, in the order of the fields:
+/// ```mut x = [Tensor<f32, [_]>.zeros([2])]; mut names = List<String>(); nn.named_parameters(mut x, |p, xs| names.push(p)); names == ["0"]```
+@alias("each_parameter", "visit_parameters") pub fn named_parameters<X>(mut x: X, f: fn(str, mut [f32])) { x.each_named("", |path, _shape, mut xs| f(path, mut xs)) }
+/// The same with the shapes, for std/safetensors.rush
+fn named_tensors<X>(mut x: X, f: fn(str, [int], mut [f32])) { x.each_named("", f) }
+
+/// Scales all numbers down so that their length as one vector is at most max_norm, and gives the length before:
+/// ```mut g = Tensor<f32, [_]>.from([3.0, 4.0], [2]); nn.clip_grad_norm(mut g, 1) == 5.0```
+@alias("clip_grad_norm_", "clip_gradients") pub fn clip_grad_norm<X>(mut g: X, max_norm: f32) -> f32 {
+    mut squares: f32 = 0
+    g.each_run(|xs| squares += xs.dot(xs))
+    let norm = squares.sqrt()
+    if norm > max_norm {
+        let k = max_norm / norm
+        g.each_run(|mut xs| { for x in mut xs { x *= k } })
+    }
+    norm
+}
+
+/// A copy of x with every number 0
+fn zeros_like<X>(x: X) -> X {
+    mut z = x
+    z.each_run(|mut xs| xs.fill(0))
+    z
+}
+
+/// Adam with weight decay apart from the gradient (Loshchilov and Hutter). For every number w with gradient g, mean m and square v:
+/// `m = beta1 * m + (1 - beta1) * g`, `v = beta2 * v + (1 - beta2) * g * g`, `w = w * (1 - lr * weight_decay) - lr / c1 * m / (v.sqrt() / sqrt(c2) + eps)`
+/// with `c1 = 1 - beta1^steps` and `c2 = 1 - beta2^steps`, both in f64
+pub struct AdamW<X> { pub lr: f32 = 1e-3, pub weight_decay: f32 = 0.01, pub beta1: f32 = 0.9, pub beta2: f32 = 0.999, pub eps: f32 = 1e-8, steps: int = 0, mean: X? = None, square: X? = None }
+
+impl<X> AdamW<X> {
+    /// One step: ```mut w = Tensor<f32, [_]>.from([1.0], [1]); mut o = nn.AdamW<Tensor<f32, [_]>>(lr: 0.5, weight_decay: 0); o.step(mut w, w); w[0] == 0.5```
+    @alias("update", "apply") pub fn step(mut self, mut x: X, grad: X) {
+        self.steps += 1
+        if self.mean is None {
+            self.mean = Some(zeros_like(grad))
+            self.square = Some(zeros_like(grad))
+        }
+        let (c1, c2) = (1 - f64(self.beta1).pow(f64(self.steps)), 1 - f64(self.beta2).pow(f64(self.steps)))
+        let (size, root, decay) = (f32(f64(self.lr) / c1), f32(c2.sqrt()), 1 - self.lr * self.weight_decay)
+        let (b1, b2, eps) = (self.beta1, self.beta2, self.eps)
+        if let Some(mean) = mut self.mean { if let Some(square) = mut self.square { x.each4(mut mean, mut square, grad, |mut w, mut m, mut v, g| {
+            for i in 0..w.len() {
+                m[i] = b1 * m[i] + (1 - b1) * g[i]
+                v[i] = b2 * v[i] + (1 - b2) * g[i] * g[i]
+                let kept = w[i] * decay
+                w[i] = kept - size * m[i] / (v[i].sqrt() / root + eps)
+            }
+        }) } }
+    }
+}
+
+/// Plain steps down the gradient: `d = g + weight_decay * w`; with momentum `v = momentum * v + d` (v = d at the first step) and d = v; then `w -= lr * d`
+pub struct SGD<X> { pub lr: f32 = 1e-2, pub momentum: f32 = 0, pub weight_decay: f32 = 0, velocity: X? = None }
+
+impl<X> SGD<X> {
+    /// One step: ```mut w = Tensor<f32, [_]>.from([1.0], [1]); mut o = nn.SGD<Tensor<f32, [_]>>(lr: 0.5); o.step(mut w, w); w[0] == 0.5```
+    @alias("update", "apply") pub fn step(mut self, mut x: X, grad: X) {
+        let first = self.velocity.is_none()
+        mut velocity = self.velocity ?? zeros_like(grad)
+        mut unused = zeros_like(grad)
+        let (lr, momentum, decay) = (self.lr, self.momentum, self.weight_decay)
+        x.each4(mut velocity, mut unused, grad, |mut w, mut v, mut _u, g| {
+            for i in 0..w.len() {
+                mut d = g[i] + decay * w[i]
+                if momentum != 0 {
+                    v[i] = if first { d } else { momentum * v[i] + d }
+                    d = v[i]
+                }
+                w[i] -= lr * d
+            }
+        })
+        if momentum != 0 { self.velocity = Some(velocity) }
+    }
+}

@@ -1,0 +1,32 @@
+// s += f"…" writes the pieces behind s, also when s stands in the text itself, when a value changes s, and at an index with an effect
+struct P { x: int, y: f64 }
+struct Row { name: String, n: int }
+fn take(mut s: String) -> int { s += "!"; s.len() }
+fn half(x: int) -> int ! Error { if x % 2 == 1 { return Err(Error("odd")) }; Ok(x / 2) }
+fn try_it(mut s: String, x: int) -> () ! Error { s += f"[{half(x)?}]"; Ok(()) }
+fn main() {
+    mut s = "a"
+    s += f"{1}-{2.5}-{'z'}-{true}|{7:03}|{255:x}"
+    print(s)
+    s += f"<{s.len()}{s}>"
+    print(s)
+    s = "ab"
+    s += f"{take(mut s)}.{s.len()}"
+    print(s)
+    s += f"{P(1, 2.0)} {[1, 2]} {Row("r", 3)}"
+    print(s)
+    mut rows = ["x".to_string(), "y".to_string()]
+    mut i = 0
+    let next = || { i += 1; i - 1 }
+    rows[next()] += f"{40 + 2}"
+    rows[1] += f"{i}"
+    print(rows)
+    mut t = ""
+    for k in 0..200 { t += f"{k}," }
+    print(t.len(), end: " ")
+    print(t.ends_with("198,199,"))
+    try_it(mut t, 6).unwrap()
+    let e = try_it(mut t, 7)
+    print(t[t.len() - 6..])
+    print(e.is_err())
+}

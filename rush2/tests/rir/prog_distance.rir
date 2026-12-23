@@ -1,0 +1,63 @@
+; edit distance of two texts: two rows of a table that change places, minimum of three
+; out: 11
+; expect: 0
+data @a align 1 "the quick brown fox"
+data @b align 1 "a quack brawn faux pas"
+func @distance(i64, i64, i64, i64) -> (i64) noinline {
+b0:
+  %0 = param.i64 0
+  %1 = param.i64 1
+  %2 = param.i64 2
+  %3 = param.i64 3
+  %4 = slot.i64 512 align 8
+  %5 = slot.i64 512 align 8
+  %6 = icmp.lt.i64 %3, 64
+  chk %6, site 1
+  jmp b1
+b1:
+  %7 = phi.i64 [b0 0] [b1 %8]
+  store.i64 %7, %4[%7*8]
+  %8 = add.i64 %7, 1
+  %9 = icmp.le.i64 %8, %3
+  br %9, b1, b2
+b2:
+  %10 = phi.i64 [b1 0] [b4 %13]
+  %11 = phi.i64 [b1 %4] [b4 %12]
+  %12 = phi.i64 [b1 %5] [b4 %11]
+  %13 = add.i64 %10, 1
+  store.i64 %13, %12[0]
+  %14 = load.u8 %0[%10*1] ro
+  jmp b3
+b3:
+  %15 = phi.i64 [b2 0] [b3 %16]
+  %16 = add.i64 %15, 1
+  %17 = load.u8 %2[%15*1] ro
+  %18 = icmp.ne.i64 %14, %17
+  %19 = zext.i64 %18
+  %20 = load.i64 %11[%15*8]
+  %21 = add.i64 %20, %19
+  %22 = load.i64 %11[%16*8]
+  %23 = add.i64 %22, 1
+  %24 = load.i64 %12[%15*8]
+  %25 = add.i64 %24, 1
+  %26 = smin.i64 %21, %23
+  %27 = smin.i64 %26, %25
+  store.i64 %27, %12[%16*8]
+  %28 = icmp.lt.i64 %16, %3
+  br %28, b3, b4
+b4:
+  %29 = icmp.lt.i64 %13, %1
+  br %29, b2, b5
+b5:
+  %30 = load.i64 %12[%3*8]
+  ret %30
+}
+func @main() -> (i64) {
+b0:
+  %1 = addr.i64 @a
+  %2 = addr.i64 @b
+  %3 = call.i64 @distance(%1, 19, %2, 22)
+  callx @rt_test_print(%3)
+  %4 = call.i64 @distance(%1, 19, %1, 19)
+  ret %4
+}

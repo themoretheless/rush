@@ -1,0 +1,26 @@
+//! spec: 9.3 get insert remove contains len keys values
+//! expect:
+//! | None
+//! | Some(1)
+//! | None
+//! | Some(2) None true false 2
+//! | ["a", "b"]
+//! | 5
+//! | Some(2)
+//! | None
+//! | 1
+//! | true
+fn main() {
+    mut m = Map<str, int>()
+    print(m.insert("a", 1))
+    print(m.insert("a", 2))
+    print(m.insert("b", 3))
+    print(f"{m.get("a")} {m.get("x")} {m.contains("b")} {m.contains("x")} {m.len()}")
+    print(m.keys().collect())
+    print(m.values().sum())
+    print(m.remove("a"))
+    print(m.remove("a"))
+    print(m.len())
+    m.clear()
+    print(m.is_empty())
+}

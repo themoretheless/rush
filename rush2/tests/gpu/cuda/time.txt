@@ -1,0 +1,54 @@
+# grids that are cut because of their time. The clock is the one of the imitation: 16 threads at once,
+# each instruction takes 10 microseconds
+# FAKECUDA world=linux threads=16 cost=10000000
+open
+kernel idle 8 1
+kernel cube 32 3
+kernel busy 16 1
+block a 1M
+go idle 9000 1 1 1 9000
+wait 1
+log
+# known now: one part, and nobody waits for it
+go idle 300 1 1 1 300
+log
+wait 1
+# a check fails in a later part, the rest does not run, nor does the next launch
+go idle 4000 1 1 1 1000
+go idle 100 1 1 1 100
+wait 1
+log
+# the earlier launch decides
+go idle 300 1 1 1 200
+go idle 4000 1 1 1 100
+wait 1
+go idle 300 1 1 1 300
+wait 1
+log
+# the task has to end
+stop 3
+go idle 4000 1 1 1 4000
+wait 1
+stop 0
+log
+# a layer of a grid that takes too long is cut along y
+go cube 30 40 3 1 a:3:14400 30 40 3600
+wait 1
+log
+go cube 30 40 3 1 a:3:14400 30 40 3600
+wait 1
+log
+go cube 30 4 3 1 a:3:14400 30 4 360
+wait 1
+log
+# rounds that take longer than the first time
+go busy 100 1 1 1 a:3:400 1
+wait 1
+go busy 100 1 1 1 a:3:400 100
+wait 1
+log
+go busy 100 1 1 1 a:3:400 100
+wait 1
+log
+close
+count

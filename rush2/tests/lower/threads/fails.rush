@@ -1,0 +1,26 @@
+// A round fails while others take memory: the one with the smallest number is reported, nothing of the loop stays, the next loop works
+fn round(i: int, bad: int) -> str {
+    if i >= bad && i % 3 == bad % 3 { panic(f"round {i}") }
+    mut s = f"{i}"
+    for k in 0..i % 20 { s = f"{s}.{k}" }
+    s
+}
+fn all(n: int, bad: int) -> int {
+    mut names = [""; n]
+    par for i in 0..n { names[i] = round(i, bad) }
+    mut sum = 0
+    for s in names { sum += s.len() }
+    sum
+}
+fn main() {
+    let whole = all(2000, 5000)
+    mut wrong = 0
+    for turn in 0..200 {
+        let bad = turn * 37 % 2000
+        let r = attempt { all(2000, bad) }
+        match r { Ok(_) => wrong += 1, Err(e) => { if e.text != f"round {bad}" { wrong += 1 ; print(e.text) } } }
+        if turn % 10 == 0 { if all(2000, 5000) != whole { wrong += 1 } }
+    }
+    print(wrong)
+    print(whole)
+}

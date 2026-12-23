@@ -1,0 +1,11 @@
+//! spec: 5.2 out[i * w + j] for j in 0..w belongs to round i
+//! expect:
+//! | [0, 1, 2, 3, 10, 11, 12, 13, 20, 21, 22, 23]
+fn main() {
+    let w = 4
+    mut out = [0; 12]
+    par for i in 0..3 {
+        for j in 0..w { out[i * w + j] = i * 10 + j }
+    }
+    print(out)
+}

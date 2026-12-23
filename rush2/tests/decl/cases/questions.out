@@ -1,0 +1,81 @@
+module cases.questions
+    struct P { x: int, y: str }
+    struct Node { v: int, next: Node? }
+    struct File { fd: int }
+    struct H { f: File }
+    struct V { x: f32 }
+    impl Mul<V, V> for f32
+        fn mul(self, other: V) -> V
+    impl Add<V, V> for V
+        fn add(self, other: V) -> V
+    fn has_1(a: int, t: dyn Eq)
+    fn has_2(a: P, t: dyn Hash)
+    fn has_3(a: Node, t: dyn Eq)
+    fn has_4(a: File, t: dyn Copy)
+    fn has_5(a: H, t: dyn Show)
+    fn has_6<R, O>(a: f32, t: dyn Mul<R, O>)
+    fn has_7<O>(a: f32, t: dyn Mul<V, O>)
+    fn has_8<T>(a: [int], t: dyn Seq<T>)
+    fn has_9<T>(a: Cursor<[str], str>, t: dyn Iter<T>)
+    fn call_push(a: List<int>)
+    fn call_first(a: List<int>)
+    fn call_len(a: List<int>)
+    fn call_sort(a: List<int>)
+    fn call_map(a: List<int>)
+    fn call_trim(a: String)
+    fn call_abs(a: int)
+    fn call_is_some(a: int?)
+    fn alias_append(a: List<int>)
+    fn near_pus(a: List<int>)
+    fn near_unwrap_or(a: int?)
+    fn same_1<T>(a: List<T>, b: List<int>)
+    fn same_2<T, U>(a: Map<T, U>, b: Map<str, List<T>>)
+    fn same_3<T>(a: T, b: List<T>)
+    fn main()
+    fn static_wrap(a: u8)
+    fn path_1()
+    fn path_2()
+    fn path_3()
+    fn path_4()
+    fn call_close(a: Fd)
+    fn static_close(a: Stream)
+    fn has_90(a: Fd, t: dyn Copy)
+int : Eq = the machine
+P : Hash = no
+Node : Eq = by its parts
+File : Copy = by its parts
+H : Show = no
+f32 : Mul<_, _> = several
+f32 : Mul<V, V> = impl Mul<V, V> for f32 []
+[int] : Seq<int> = impl<T> Seq<T> for [T] [int]
+Cursor<[str], str> : Iter<str> = impl<S: Seq<T>, T> Iter<T> for Cursor<S, T> [[str], str]
+List<int> -> core.base.List<T>.push(List<int>, int) -> ()
+List<int> -> freeze core.base.[T].first([int]) -> int?
+List<int> -> freeze core.base.Seq.len([int]) -> int
+List<int> -> freeze core.base.mut [T].sort(mut [int]) -> ()
+List<int> -> freeze iter core.base.Iter.map(Cursor<[int], int>, fn(int) -> _) -> Mapped<Cursor<[int], int>, int, _>
+String -> freeze core.base.str.trim(str) -> str
+int -> core.base.int.abs(int) -> int
+int? -> core.base.T?.is_some(int?) -> bool
+List<int>.append is push
+List<int> == List<int>
+Map<str, List<str>> == Map<str, List<str>>
+_ != List<_>
+u8 -> nothing
+path.parent is path.parent
+path.dirname is path.parent
+std.path is module path
+path.Fd is Fd
+Fd -> core.base.T.close(Fd) -> int
+Stream -> path.Stream.close(Stream) -> bool
+Fd : Copy = no
+cases/questions.rush:3:1 E801: this is native code: the compiler believes it without a check, so it is possible only in the library and in packages accepted with `rush deps accept`
+    3:1 maybe: @resource => 
+cases/questions.rush:26:4 E206: `List<int>` has no method `pus`
+    std/core/base.rush:39:12 near: fn push(mut self, x: T)
+    26:4 maybe: near_pus => push
+cases/questions.rush:27:4 E206: `int?` has no method `unwrap_or`
+    cases/questions.rush:27:4 in this language: ??
+cases/questions.rush:36:20 E205: `dirname` is called `parent` here
+    std/path.rush:2:39 fn parent(path: str) -> str
+    36:20 certain: dirname => parent

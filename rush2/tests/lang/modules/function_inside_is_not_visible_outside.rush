@@ -1,0 +1,7 @@
+//! spec: 1.3, 7.2 the name of a function inside of a body is visible in this body only
+//! error: E02 at 7:25
+fn a() -> int {
+    fn inner() -> int { 1 }
+    inner()
+}
+fn main() { print(a() + inner()) }

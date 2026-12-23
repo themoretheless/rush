@@ -1,0 +1,11 @@
+//! spec: 6.1, 6.5 a sum of floats has the bits of the loop without par(gpu)
+//! expect:
+//! | true
+fn main() {
+    let xs: List<f32> = (0..3000).map(|i| 1.0 / (f32(i) + 1.0)).collect()
+    mut a: f32 = 0.0
+    mut b: f32 = 0.0
+    par(gpu: always) for x in xs { a += x * x }
+    for x in xs { b += x * x }
+    print(a == b)
+}

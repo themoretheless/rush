@@ -1,0 +1,53 @@
+uses fs.read("data/")
+
+/// Adds in the order of the rounds
+fn total(xs: [f32]) -> f32 {
+    mut s = 0.0
+    strict for x in xs { s += x }
+    outer: strict for i in 0..4 invariant order: i >= 0 {
+        s = s + 1.0
+        if s > 9.0 { break outer }
+    }
+    let strict = 3
+    let r = match strict { 3 => { strict for x in xs { s -= x } ; 1 }, _ => 0 }
+    s
+}
+prove fn wrap(mut a: u8, mut b: u32) -> u8 requires small: a < 200 ensures bigger: result >= 0 {
+    a +%= 3 ; a -%= 1 ; a *%= 2
+    b +|= 3
+    b -|= 1
+    b *|= 2
+    a
+}
+lemma fn half(n: int) requires n > 0 ensures n / 2 < n { }
+fn index(x: Tensor<f32, [_, _]>, w: [f32], n: int, m: int) {
+    let y[i in 0..n - m + 1] = sum[s](x[i + s, 0] * w[s])
+    par let c[i, j] = sum[k](x[i, k] * x[k, j])
+    par(gpu) let d[i in 0..n, j] = max[k in 0..m, l](x[k, l] + x[i, j])
+    let best = argmin[k](w[k])
+    let p[i, j] = softmax[j](x[i, j]) + logsumexp[k](x[i, k]) + mean[k](x[k, i]) + product[k](x[k, i])
+    let many = count[k](w[k] > 0.0) + argmax[k](w[k])
+    let all_small = all[k](w[k] < 1.0) || any[k, l](x[k, l] > 3.0)
+    par for i in 0..n
+        invariant bound: i < n
+    { y[i] = 0.0 }
+}
+struct Ring {
+    items: List<int>
+    invariant sizes: items.len() > 0
+    each: fn(int) ! Error
+    all: dyn fn(int, str) !
+    other: fn() -> int ! Error
+}
+test "clauses" {
+    assert forall i in 0..3, j in i..4: i <= j
+    assert forall a: u8, b: u8: (a & b) +% ((a ^ b) >> 1) == (a + b) / 2 by exhaust
+    assert exists x: u8: x == 3 by exhaust, "three is there"
+    assert 1 < 2, "order" by exhaust
+    mut a = [1, 2, 3, 4]
+    let e = Some(3)
+    assert e is Some(3) | None
+    (a[0], a[1]) = (a[1], a[0])
+    a[0..2] = [7, 8]
+    a[^1] = 3
+}

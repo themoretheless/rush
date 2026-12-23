@@ -1,0 +1,10 @@
+//! spec: 2.6 the arms of an if get their common type before they decide a type parameter: a constant beside an f32 is an f32
+//! expect:
+//! | 0.43333334
+//! | 0.43333334
+fn add<T: Num>(x: T, c: T) -> T { x + c }
+fn main() {
+    let x = f32(1.0) / 3.0
+    print(add(x, if x > 1.0 { x } else { 0.1 }))
+    print(add(x, match x > 1.0 { true => x, false => 0.1 }))
+}

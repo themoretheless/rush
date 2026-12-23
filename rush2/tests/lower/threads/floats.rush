@@ -1,0 +1,32 @@
+// Totals of floats on several threads have the bits of the loop without par: around the borders of 16, 16384 and several blocks, sums, products of two
+// factors with one rounding, several statements in a round, rounds that add nothing, heavy rounds
+fn heavy(x: f64, i: int) -> f64 { mut y = x; for k in 0..i % 5 { y = y * 0.5 + f64(k) }; y }
+fn same(a: f64, b: f64) -> bool { u64.from_bits(a) == u64.from_bits(b) }
+fn check(n: int) -> int {
+    mut a = List<f64>()
+    mut b = List<f32>()
+    mut v = 0.37
+    for i in 0..n { v = v * 3.9 * (1.0 - v); a.push((v - 0.5) * f64(1 + i % 7)); b.push(f32(v) - 0.25) }
+    mut bad = 0
+    mut (s1, s2) = (0.1, 0.1)
+    for x in a { s1 += x }
+    par for x in a { s2 += x }
+    if !same(s1, s2) { bad += 1 }
+    mut (t1, t2) = (f32(0.5), f32(0.5))
+    for i in 0..n { t1 += b[i] * b[n - 1 - i] }
+    par for i in 0..n { t2 += b[i] * b[n - 1 - i] }
+    if u32.from_bits(t1) != u32.from_bits(t2) { bad += 10 }
+    mut (p1, p2, m1, m2, c1, c2) = (1.0, 1.0, 0.0, 0.0, 0, 0)
+    for i in 0..n { p1 *= 1.0 + a[i] * 0.00001; m1 -= a[i] * a[i]; if i % 3 == 0 { m1 += 0.1; c1 += i } }
+    par for i in 0..n { p2 *= 1.0 + a[i] * 0.00001; m2 -= a[i] * a[i]; if i % 3 == 0 { m2 += 0.1; c2 += i } }
+    if !same(p1, p2) || !same(m1, m2) || c1 != c2 { bad += 100 }
+    mut (h1, h2, g1, g2) = (0.0, 0.0, 2.0, 2.0)
+    for i in 0..n { h1 += heavy(a[i], i); if i % 2 == 1 { g1 -= heavy(a[i], i) * a[i] } }
+    par for i in 0..n { h2 += heavy(a[i], i); if i % 2 == 1 { g2 -= heavy(a[i], i) * a[i] } }
+    if !same(h1, h2) || !same(g1, g2) { bad += 1000 }
+    bad
+}
+fn main() {
+    let b = 16384
+    for n in [500, b - 1, b, b + 1, 2 * b, 2 * b + 7, 15 * b, 15 * b + 1, 16 * b, 16 * b + 40, 33 * b + 3] { print(f"{n}: {check(n)}") }
+}

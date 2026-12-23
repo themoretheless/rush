@@ -1,0 +1,157 @@
+//! What the language is made of, as the tests of the checker see it; the rest is written by tests/check/mklib.py from spec/api
+@lang("panic") pub fn panic(text: str) -> never { loop { } }
+@lang("print") pub fn print<T>(x: T, end: str = "\n") uses term { }
+pub fn eprint<T>(x: T, end: str = "\n") uses term { }
+pub fn min<T>(a: T, b: T) -> T { if b < a { b } else { a } }
+pub fn max<T>(a: T, b: T) -> T { if a < b { b } else { a } }
+pub fn swap<T>(mut a: T, mut b: T) { }
+pub fn size_of<T>() -> int { 0 }
+pub fn align_of<T>() -> int { 0 }
+pub fn embed(file: str) -> [u8] { panic("") }
+pub fn embed_text(file: str) -> str { panic("") }
+pub const PI = 3.141592653589793
+pub const TAU = 6.283185307179586
+pub const E = 2.718281828459045
+
+@lang("eq") pub trait Eq { fn eq(self, other: Self) -> bool }
+@lang("ord") pub trait Ord { fn cmp(self, other: Self) -> Ordering }
+@lang("ordering") pub enum Ordering { Less = -1, Equal = 0, Greater = 1 }
+impl Ordering {
+    pub fn then(self, other: Ordering) -> Ordering { self }
+    pub fn then_with(self, other: fn() -> Ordering) -> Ordering { self }
+    pub fn reverse(self) -> Ordering { self }
+}
+pub struct Reverse<T>(pub T)
+@lang("hash") pub trait Hash { fn hash(self, mut h: Hasher) }
+pub struct Hasher { state: u64 = 0 }
+impl Hasher { pub fn write<T>(mut self, x: T) { } }
+@lang("show") pub trait Show { fn show(self, mut w: String) }
+impl<T> Show for T { fn show(self, mut w: String) { } }
+impl<T> T { @alias("text", "str", "to_str", "toString", "string") pub fn to_string(self) -> String { panic("") } }
+@lang("default") pub trait Default { fn default() -> Self }
+@lang("copy") pub trait Copy { fn copy(self) -> Self }
+@lang("add") pub trait Add<R, O> { fn add(self, other: R) -> O }
+@lang("sub") pub trait Sub<R, O> { fn sub(self, other: R) -> O }
+@lang("mul") pub trait Mul<R, O> { fn mul(self, other: R) -> O }
+@lang("div") pub trait Div<R, O> { fn div(self, other: R) -> O }
+@lang("rem") pub trait Rem<R, O> { fn rem(self, other: R) -> O }
+@lang("neg") pub trait Neg<O> { fn neg(self) -> O }
+@lang("index") pub trait Index<K, V> { fn index(self, k: K) -> V }
+@lang("index_mut") pub trait IndexMut<K, V>: Index<K, V> {
+    fn index_mut(mut self, k: K) -> mut V
+    fn index_set(mut self, k: K, v: V) { self.index_mut(k) = v }
+}
+@lang("from") pub trait From<T> { fn from(x: T) -> Self }
+@lang("order") pub trait Order { fn less(self) -> bool }
+impl Order for bool { fn less(self) -> bool { self } }
+impl Order for int { fn less(self) -> bool { self < 0 } }
+impl Order for f64 { fn less(self) -> bool { self < 0.0 } }
+impl Order for Ordering { fn less(self) -> bool { self == Ordering.Less } }
+
+@lang("num") pub trait Num: Add + Sub + Mul + Div + Rem {
+    const MIN: Self
+    const MAX: Self
+}
+@lang("int") pub trait Int: Num { const BITS: int }
+@lang("float") pub trait Float: Num + Neg {
+    const EPSILON: Self
+    const MIN_POSITIVE: Self
+    const INFINITY: Self
+    const NAN: Self
+}
+impl Num for i8 { const MIN: i8 = -0x7f - 1; const MAX: i8 = 0x7f }
+impl Int for i8 { const BITS: int = 8 }
+impl Hash for i8 { fn hash(self, mut h: Hasher) { } }
+impl Num for i16 { const MIN: i16 = -0x7fff - 1; const MAX: i16 = 0x7fff }
+impl Int for i16 { const BITS: int = 16 }
+impl Hash for i16 { fn hash(self, mut h: Hasher) { } }
+impl Num for i32 { const MIN: i32 = -0x7fffffff - 1; const MAX: i32 = 0x7fffffff }
+impl Int for i32 { const BITS: int = 32 }
+impl Hash for i32 { fn hash(self, mut h: Hasher) { } }
+impl Num for int { const MIN: int = -0x7fffffffffffffff - 1; const MAX: int = 0x7fffffffffffffff }
+impl Int for int { const BITS: int = 64 }
+impl Hash for int { fn hash(self, mut h: Hasher) { } }
+impl Num for u8 { const MIN: u8 = 0; const MAX: u8 = 0xff }
+impl Int for u8 { const BITS: int = 8 }
+impl Hash for u8 { fn hash(self, mut h: Hasher) { } }
+impl Num for u16 { const MIN: u16 = 0; const MAX: u16 = 0xffff }
+impl Int for u16 { const BITS: int = 16 }
+impl Hash for u16 { fn hash(self, mut h: Hasher) { } }
+impl Num for u32 { const MIN: u32 = 0; const MAX: u32 = 0xffffffff }
+impl Int for u32 { const BITS: int = 32 }
+impl Hash for u32 { fn hash(self, mut h: Hasher) { } }
+impl Num for u64 { const MIN: u64 = 0; const MAX: u64 = 0xffffffffffffffff }
+impl Int for u64 { const BITS: int = 64 }
+impl Hash for u64 { fn hash(self, mut h: Hasher) { } }
+impl Num for f16 { const MIN: f16 = -1.0; const MAX: f16 = 1.0 }
+impl Float for f16 { const EPSILON: f16 = 1.0; const MIN_POSITIVE: f16 = 1.0; const INFINITY: f16 = 1.0; const NAN: f16 = 1.0 }
+impl Num for bf16 { const MIN: bf16 = -1.0; const MAX: bf16 = 1.0 }
+impl Float for bf16 { const EPSILON: bf16 = 1.0; const MIN_POSITIVE: bf16 = 1.0; const INFINITY: bf16 = 1.0; const NAN: bf16 = 1.0 }
+impl Num for f32 { const MIN: f32 = -1.0; const MAX: f32 = 1.0 }
+impl Float for f32 { const EPSILON: f32 = 1.0; const MIN_POSITIVE: f32 = 1.0; const INFINITY: f32 = 1.0; const NAN: f32 = 1.0 }
+impl Num for f64 { const MIN: f64 = -1.0; const MAX: f64 = 1.0 }
+impl Float for f64 { const EPSILON: f64 = 1.0; const MIN_POSITIVE: f64 = 1.0; const INFINITY: f64 = 1.0; const NAN: f64 = 1.0 }
+impl Hash for bool { fn hash(self, mut h: Hasher) { } }
+impl Hash for char { fn hash(self, mut h: Hasher) { } }
+impl bool { pub fn parse(s: str) -> bool ! Error { Ok(true) } }
+
+impl<T: Eq> Eq for [T] { fn eq(self, other: [T]) -> bool { true } }
+impl<T: Ord> Ord for [T] { fn cmp(self, other: [T]) -> Ordering { Equal } }
+impl<T: Hash> Hash for [T] { fn hash(self, mut h: Hasher) { } }
+impl<T: Eq> Eq for List<T> { fn eq(self, other: List<T>) -> bool { true } }
+impl<T: Ord> Ord for List<T> { fn cmp(self, other: List<T>) -> Ordering { Equal } }
+impl<T: Hash> Hash for List<T> { fn hash(self, mut h: Hasher) { } }
+impl Eq for str { fn eq(self, other: str) -> bool { true } }
+impl Ord for str { fn cmp(self, other: str) -> Ordering { Equal } }
+impl Hash for str { fn hash(self, mut h: Hasher) { } }
+impl Eq for String { fn eq(self, other: String) -> bool { true } }
+impl Ord for String { fn cmp(self, other: String) -> Ordering { Equal } }
+impl Hash for String { fn hash(self, mut h: Hasher) { } }
+impl<K: Eq, V: Eq> Eq for Map<K, V> { fn eq(self, other: Map<K, V>) -> bool { true } }
+impl<T: Eq> Eq for Set<T> { fn eq(self, other: Set<T>) -> bool { true } }
+
+@lang("option") pub enum Option<T> { None, Some(value: T) }
+impl<T> Option<T> {
+    pub fn is_some(self) -> bool { true }
+    pub fn is_none(self) -> bool { true }
+    pub fn unwrap(self) -> T { panic("") }
+    pub fn expect(self, text: str) -> T { panic(text) }
+    pub fn map<U>(self, f: fn(T) -> U) -> U? { None }
+    pub fn and_then<U>(self, f: fn(T) -> U?) -> U? { None }
+    pub fn filter(self, keep: fn(T) -> bool) -> T? { None }
+    pub fn ok_or<E>(self, e: E) -> T ! E { Err(e) }
+    pub fn take(mut self) -> T? { None }
+    pub fn insert(mut self, x: T) { }
+}
+@lang("result") pub enum Result<T, E> { Ok(value: T), Err(error: E) }
+impl<T, E> Result<T, E> {
+    pub fn is_ok(self) -> bool { true }
+    pub fn is_err(self) -> bool { true }
+    pub fn unwrap(self) -> T { panic("") }
+    pub fn expect(self, text: str) -> T { panic(text) }
+    pub fn map<U>(self, f: fn(T) -> U) -> U ! E { panic("") }
+    pub fn map_err<F>(self, f: fn(E) -> F) -> T ! F { panic("") }
+    pub fn and_then<U>(self, f: fn(T) -> U ! E) -> U ! E { panic("") }
+    pub fn context(self, text: str) -> T ! Error { panic("") }
+    pub fn ok(self) -> T? { None }
+    pub fn err(self) -> E? { None }
+    pub fn ignore(self) { }
+}
+@lang("error") pub struct Error { pub text: str, pub kind: ErrorKind = Other, pub cause: Error? = None }
+pub enum ErrorKind { Other, NotFound, Denied, Exists, Timeout, Cancelled, Closed, Format, TooBig, Unsupported, NotAFile, NotAFolder, NotEmpty, BadName, NoSpace, Refused, Unreachable, NotTrusted, Status(int), Trap }
+impl Error {
+    pub fn of<E>(e: E) -> Error { panic("") }
+    pub fn context(self, text: str) -> Error { self }
+    pub fn place(self) -> str { "" }
+}
+
+@lang("range") pub struct Range { pub from: int, pub to: int }
+impl Range {
+    pub fn contains(self, i: int) -> bool { true }
+    pub fn step_by(self, n: int) -> StepRange { StepRange(self.from, self.to, n) }
+}
+impl Seq<int> for Range { fn len(self) -> int { 0 } fn at(self, i: int) -> int { 0 } }
+pub struct StepRange { pub from: int, pub to: int, pub by: int }
+impl Seq<int> for StepRange { fn len(self) -> int { 0 } fn at(self, i: int) -> int { 0 } }
+@lang("format") pub struct Format { pub width: int = 0, pub digits: int = -1 }
+impl<T> Ptr<T> { @builtin("empty") pub extern fn empty() -> Ptr<T> }

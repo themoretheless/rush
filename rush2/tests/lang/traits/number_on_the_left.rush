@@ -1,0 +1,9 @@
+//! spec: 2.4 2.0 * v needs an impl Mul<V> for f64
+//! error: E0 at 8:15
+struct V { x: f64, y: f64 }
+impl Mul<f64> for V { fn mul(self, k: f64) -> V { V(self.x * k, self.y * k) } }
+fn main() {
+    let a = V(1.0, 2.0)
+    print(a * 2.0)
+    print(2.0 * a)
+}

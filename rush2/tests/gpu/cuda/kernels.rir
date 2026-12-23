@@ -1,0 +1,94 @@
+; kernels for the scripts of this directory (tool_cudarun)
+; o[i] = i * k
+func @fill$gpu(i64, i64, i64, i64) -> () {
+b0:
+  %0 = param.i64 0
+  %3 = param.i64 3
+  %4 = load.i64 %3[0]
+  %5 = load.i64 %3[8]
+  %6 = mul.i64 %0, %5
+  %7 = trunc.i32 %6
+  store.i32 %7, %4[%0*4]
+  ret
+}
+; a[i] += 1
+func @inc$gpu(i64, i64, i64, i64) -> () {
+b0:
+  %0 = param.i64 0
+  %3 = param.i64 3
+  %4 = load.i64 %3[0]
+  %5 = load.i32.i32 %4[%0*4]
+  %6 = const.i32 1
+  %7 = add.i32 %5, %6
+  store.i32 %7, %4[%0*4]
+  ret
+}
+; b[i] = a[i] + 1
+func @copy$gpu(i64, i64, i64, i64) -> () {
+b0:
+  %0 = param.i64 0
+  %3 = param.i64 3
+  %4 = load.i64 %3[0]
+  %5 = load.i64 %3[8]
+  %6 = load.i32.i32 %4[%0*4]
+  %7 = const.i32 1
+  %8 = add.i32 %6, %7
+  store.i32 %8, %5[%0*4]
+  ret
+}
+; every cell of a grid once: o[(z * ny + y) * nx + x] += 1. The round fails when its number is k or more
+func @cube$gpu(i64, i64, i64, i64) -> () {
+b0:
+  %0 = param.i64 0
+  %1 = param.i64 1
+  %2 = param.i64 2
+  %3 = param.i64 3
+  %4 = load.i64 %3[0]
+  %5 = load.i64 %3[8]
+  %6 = load.i64 %3[16]
+  %7 = load.i64 %3[24]
+  %8 = mul.i64 %2, %6
+  %9 = add.i64 %8, %1
+  %10 = mul.i64 %9, %5
+  %11 = add.i64 %10, %0
+  chkidx %11, %7, site 9
+  %12 = load.i32.i32 %4[%11*4]
+  %13 = const.i32 1
+  %14 = add.i32 %12, %13
+  store.i32 %14, %4[%11*4]
+  ret
+}
+; nothing but a check of the round number
+func @idle$gpu(i64, i64, i64, i64) -> () {
+b0:
+  %0 = param.i64 0
+  %3 = param.i64 3
+  %4 = load.i64 %3[0]
+  chkidx %0, %4, site 7
+  ret
+}
+; a[i] += the sum of 0 to n - 1, one after the other
+func @busy$gpu(i64, i64, i64, i64) -> () {
+b0:
+  %0 = param.i64 0
+  %3 = param.i64 3
+  %4 = load.i64 %3[0]
+  %5 = load.i64 %3[8]
+  %6 = const.i64 0
+  %7 = load.i32.i32 %4[%0*4]
+  %8 = const.i64 1
+  jmp b1
+b1:
+  %9 = phi.i64 [b0 %6] [b2 %14]
+  %10 = phi.i32 [b0 %7] [b2 %13]
+  %11 = icmp.lt.i64 %9, %5
+  br %11, b2, b3
+b2:
+  %12 = trunc.i32 %9
+  %13 = add.i32 %10, %12
+  %14 = add.i64 %9, %8
+  jmp b1
+b3:
+  store.i32 %10, %4[%0*4]
+  ret
+}

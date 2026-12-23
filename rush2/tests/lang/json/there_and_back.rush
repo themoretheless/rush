@@ -1,0 +1,11 @@
+//! spec: 9.3 what stringify writes parse reads
+//! expect:
+//! | true
+//! | 10
+struct Item { name: str, tags: List<str>, at: (int, int), more: Map<str, int> }
+fn main() ! Error {
+    let a = [Item("a \"b\" \n ü", ["x", ""], (1, -2), {"k": 5}), Item("", [], (0, 0), {})]
+    let b = json.parse<List<Item>>(json.stringify(a))?
+    print(a == b)
+    print(b[0].name.len())
+}

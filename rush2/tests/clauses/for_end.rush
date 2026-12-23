@@ -1,0 +1,13 @@
+// Behind the loop i is n: true in every round is not enough
+fn f(n: int) -> int {
+    mut s = 0
+    for i in 0..n
+        invariant i < n || n == 0  //! fails
+    { s += i }
+    s
+}
+fn main() -> int {
+    out(f(0))  //> 0
+    out(f(3))
+    0
+}

@@ -1,0 +1,105 @@
+//! Deque: a queue that is open at both ends
+
+/// Elements in a ring, so both ends grow and shrink at the same small cost: ```mut q = Deque.from([1, 2]); q.push_front(0); (q.pop_back(), q.pop_front()) == (Some(2), Some(0))```
+pub struct Deque<T> { ptr: Ptr<T> = Ptr.empty(), cap: int = 0, head: int = 0, len: int = 0 }      // cap is 0 or a power of two
+impl<T> Deque<T> {
+    /// ```Deque<int>.new().is_empty()```
+    pub fn new() -> Deque<T> { Deque() }
+    /// ```Deque.from([1, 2]).front() == Some(1)```
+    pub fn from(xs: [T]) -> Deque<T> { mut q = Deque<T>(); for x in xs { q.push_back(x) } q }
+    /// ```Deque.from([1, 2]).len() == 2```
+    @inline pub fn len(self) -> int { self.len }
+    pub fn is_empty(self) -> bool { self.len == 0 }
+    /// Adds v at the end, at the front: ```mut q = Deque<int>(); q.push_back(1); q.push_front(0); q == Deque.from([0, 1])```
+    @alias("append", "push", "add", "enqueue") pub fn push_back(mut self, v: T) {
+        if self.len == self.cap { self.grow() }
+        self.ptr.store(self.place(self.len), v)
+        self.len = self.len +% 1
+    }
+    @alias("append_left", "appendleft", "prepend") pub fn push_front(mut self, v: T) {
+        if self.len == self.cap { self.grow() }
+        self.head = self.place(-1)
+        self.ptr.store(self.head, v)
+        self.len = self.len +% 1
+    }
+    /// Takes the first, the last element out: ```mut q = Deque.from([1, 2, 3]); (q.pop_front(), q.pop_back(), q.len()) == (Some(1), Some(3), 1)```
+    @alias("pop_left", "popleft", "dequeue", "shift") pub fn pop_front(mut self) -> T? {
+        if self.len == 0 { return None }
+        let x = self.ptr.take(self.head)
+        self.head = self.place(1)
+        self.len = self.len -% 1
+        mem.touch(mut self)
+        Some(x)
+    }
+    pub fn pop_back(mut self) -> T? {
+        if self.len == 0 { return None }
+        self.len = self.len -% 1
+        let x = self.ptr.take(self.place(self.len))
+        mem.touch(mut self)
+        Some(x)
+    }
+    /// The first, the last element, which stays: ```Deque.from([1, 2]).front() == Some(1) && Deque.from([1, 2]).back() == Some(2)```
+    @alias("first", "peek_front", "peek") pub fn front(self) -> T? { self.get(0) }
+    @alias("last", "peek_back") pub fn back(self) -> T? { self.get(self.len -% 1) }
+    /// Element i counted from the front, if there is one: ```Deque.from([1, 2]).get(1) == Some(2)```
+    pub fn get(self, i: int) -> T? { if u64.from_bits(i) < u64.from_bits(self.len) { Some(self.ptr.load(self.place(i))) } else { None } }
+    /// Removes everything, the room stays: ```mut q = Deque.from([1]); q.clear(); q.is_empty()```
+    pub fn clear(mut self) {
+        if const mem.owned<T>() { let home = mem.region_of(mut self).0; for i in 0..self.len { mem.drop(self.ptr.take(self.place(i)), home) } }
+        self.len = 0
+        mem.touch(mut self)
+    }
+
+    @inline fn place(self, i: int) -> int { (self.head +% i) & (self.cap -% 1) }
+    /// Twice the room; the elements lie in one piece again
+    @cold fn grow(mut self) {
+        let (home, old) = mem.region_of(mut self)
+        let want = mem.fit<T>((self.cap *% 2).max(8))
+        let p = mem.alloc<T>(home, want)
+        let first = self.len.min(self.cap -% self.head)
+        mem.copy(p, self.ptr.add(self.head), first)
+        mem.copy(p.add(first), self.ptr, self.len -% first)
+        if old { mem.give(home, self.ptr, self.cap) }
+        (self.ptr, self.cap, self.head) = (p, want, 0)
+    }
+}
+impl<T> Deque<T> {
+    /// `mut d` in the head of a loop: ```mut d = Deque.from([1, 2]); for x in mut d { x *= 10 }; d == Deque.from([10, 20])```
+    pub fn iter_mut(mut self) -> DequePlaces<T> { DequePlaces(self.ptr, self.cap, self.head, self.len) }
+}
+struct DequePlaces<T> { ptr: Ptr<T>, cap: int, head: int, len: int }
+impl<T> Seq<mut T> for DequePlaces<T> {
+    fn len(self) -> int { self.len }
+    fn at(self, i: int) -> mut T { mut p = self.ptr; return mut p.at((self.head +% i) & (self.cap -% 1)) }
+}
+impl<T> Seq<T> for Deque<T> {
+    fn len(self) -> int { self.len }
+    fn at(self, i: int) -> T { self.ptr.load(self.place(i)) }
+    fn visit(self, f: fn(T) -> bool) -> bool {
+        let first = self.len.min(self.cap -% self.head)
+        for x in mem.run(self.ptr.add(self.head), first) { if !f(x) { return false } }
+        for x in mem.run(self.ptr, self.len -% first) { if !f(x) { return false } }
+        true
+    }
+}
+impl<T> Index<int, T> for Deque<T> { fn index(self, key: int) -> T { self.ptr.load(self.place(self.inside(key))) } }
+impl<T> IndexMut<int, T> for Deque<T> { fn index_mut(mut self, key: int) -> mut T { let i = self.place(self.inside(key)); return mut self.ptr.at(i) } }
+impl<T> Deque<T> {
+    @inline fn inside(self, i: int) -> int { if u64.from_bits(i) >= u64.from_bits(self.len) { mem.stop(1, f"there is no element {i} in a deque of {self.len}") }; i }
+}
+impl<T> Copy for Deque<T> {
+    fn copy(self) -> Deque<T> {
+        mut q = Deque<T>()
+        if self.len == 0 { return q }
+        let home = mem.region_of(mut q).0
+        (q.ptr, q.cap, q.len) = (mem.alloc(home, self.cap), self.cap, self.len)
+        for i in 0..self.len { q.ptr.store(i, mem.copy_to(self.ptr.load(self.place(i)), home)) }
+        q
+    }
+}
+impl<T: Eq> Eq for Deque<T> { fn eq(self, other: Deque<T>) -> bool { self.len == other.len && self.zip(other).all(|p| p.0 == p.1) } }
+impl<T: Show> Show for Deque<T> {
+    fn show(self, mut w: String) { write_all(self.iter(), mut w, "[", "]") }
+    fn show_with(self, mut w: String, f: Format) { format_all(self.iter(), mut w, f, "[", "]") }
+}
+impl<T> Gather<T> for Deque<T> { fn gather<I: Iter<T>>(it: I) -> Deque<T> { mut q = Deque<T>(); for x in it { q.push_back(x) } q } }

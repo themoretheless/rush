@@ -1,0 +1,23 @@
+//! spec: 2.5 windows slide by one, chunks do not overlap; the last chunk may be shorter
+//! expect:
+//! | [1, 1, 1, 1]
+//! | 1
+//! | 0
+//! | [3, 7, 5]
+//! | [2, 2, 1]
+//! | 1
+//! | 0
+//! | [1, 2, 3]
+//! | [4, 5]
+fn main() {
+    let xs = [1, 2, 3, 4, 5]
+    print(xs.windows(2).map(|w| w[1] - w[0]).collect())
+    print(xs.windows(5).count())
+    print(xs.windows(6).count())
+    print(xs.chunks(2).map(|c| c.sum()).collect())
+    print(xs.chunks(2).map(|c| c.len()).collect())
+    print(xs.chunks(9).count())
+    let none: [int] = []
+    print(none.chunks(3).count() + none.windows(1).count())
+    for c in xs.chunks(3) { print(c) }
+}

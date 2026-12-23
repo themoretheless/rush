@@ -1,0 +1,16 @@
+//! spec: 4.1 ? converts the error when impl From<E1> for E2 exists
+//! expect:
+//! | Ok(7)
+//! | Err(Number("bad number"))
+//! | Err(Empty)
+enum AppError { Number(str), Empty }
+impl From<Error> for AppError { fn from(e: Error) -> AppError { Number("bad number") } }
+fn read(s: str) -> int ! AppError {
+    if s.is_empty() { return Err(Empty) }
+    int.parse(s)?
+}
+fn main() {
+    print(read("7"))
+    print(read("x"))
+    print(read(""))
+}

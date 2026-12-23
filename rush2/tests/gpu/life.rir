@@ -1,0 +1,89 @@
+; Game of life on a torus
+; kernel @life$gpu 40 30 1
+; buf a u8 1200 rand 130 0 1
+; env 0 ptr a 0
+; env 8 i64 1200
+; buf o u8 1200 zero
+; env 16 ptr o 0
+; env 24 i64 1200
+func @life$gpu(i64, i64, i64, i64) -> () {
+b0:
+  %0 = param.i64 0
+  %1 = param.i64 1
+  %2 = param.i64 2
+  %3 = param.i64 3
+  %4 = const.i64 0
+  %5 = const.i64 0
+  %6 = const.i64 9
+  jmp b1
+b1:
+  %7 = phi.i64 [b0 %4] [b3 %35]
+  %8 = phi.i64 [b0 %5] [b3 %38]
+  %9 = icmp.lt.i64 %8, %6
+  br %9, b2, b4
+b2:
+  %10 = const.i64 4
+  %11 = icmp.ne.i64 %8, %10
+  br %11, b5, b6
+b3:
+  %35 = phi.i64 [b7 %33]
+  %36 = phi.i64 [b7 %34]
+  %37 = const.i64 1
+  %38 = add.i64 %36, %37
+  jmp b1
+b4:
+  %39 = phi.i64 [b1 %7]
+  %40 = phi.i64 [b1 %8]
+  %41 = const.i64 3
+  %42 = icmp.eq.i64 %39, %41
+  %43 = const.i64 2
+  %44 = icmp.eq.i64 %39, %43
+  %45 = const.i64 40
+  %46 = mul.i64 %1, %45
+  %47 = add.i64 %46, %0
+  %48 = load.i64 %3[8]
+  chkidx %47, %48, site 2
+  %49 = load.i64 %3[0]
+  %50 = load.u8 %49[%47*1]
+  %51 = trunc.i32 %50
+  %52 = and.i32 %44, %51
+  %53 = or.i32 %42, %52
+  %54 = const.i64 40
+  %55 = mul.i64 %1, %54
+  %56 = add.i64 %55, %0
+  %57 = load.i64 %3[24]
+  chkidx %56, %57, site 3
+  %58 = load.i64 %3[16]
+  store.u8 %53, %58[%56*1]
+  ret
+b5:
+  %12 = const.i64 3
+  %13 = sdiv.i64 %8, %12
+  %14 = add.i64 %1, %13
+  %15 = const.i64 29
+  %16 = add.i64 %14, %15
+  %17 = const.i64 30
+  %18 = srem.i64 %16, %17
+  %19 = const.i64 40
+  %20 = mul.i64 %18, %19
+  %21 = const.i64 3
+  %22 = srem.i64 %8, %21
+  %23 = add.i64 %0, %22
+  %24 = const.i64 39
+  %25 = add.i64 %23, %24
+  %26 = const.i64 40
+  %27 = srem.i64 %25, %26
+  %28 = add.i64 %20, %27
+  %29 = load.i64 %3[8]
+  chkidx %28, %29, site 1
+  %30 = load.i64 %3[0]
+  %31 = load.u8 %30[%28*1]
+  %32 = add.i64 %7, %31
+  jmp b7
+b6:
+  jmp b7
+b7:
+  %33 = phi.i64 [b5 %32] [b6 %7]
+  %34 = phi.i64 [b5 %8] [b6 %8]
+  jmp b3
+}

@@ -1,0 +1,10 @@
+//! spec: 2.6 a char is accepted where a str is wanted: as a key of a map with texts
+//! expect:
+//! | 2
+//! | {"h": 1, "e": 1, "l": 2, "o": 1}
+fn main() {
+    mut m: Map<str, int> = {}
+    for c in "hello".chars() { m.entry(c, 0) += 1 }
+    print(m['l'])
+    print(m)
+}

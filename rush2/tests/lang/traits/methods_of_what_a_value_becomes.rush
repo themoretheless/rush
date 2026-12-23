@@ -1,0 +1,17 @@
+//! spec: 2.4 the methods of what a value becomes by itself: String as str, List<T> as [T]
+//! expect:
+//! | AB!
+//! | true
+//! | Some(1)
+trait Shout { fn shout(self) -> str }
+impl Shout for str { fn shout(self) -> str { self.to_uppercase() + "!" } }
+fn main() {
+    mut s = "a"
+    s += "b"
+    print(s.shout())
+    print(s.starts_with("a"))
+    mut xs = [3, 1]
+    xs.push(2)
+    xs.sort()
+    print(xs.first())
+}

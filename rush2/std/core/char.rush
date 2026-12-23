@@ -1,0 +1,59 @@
+//! Characters. A `u8` has the same methods for the characters of ASCII
+
+impl char {
+    /// 0 to 9: ```'7'.is_digit() && !'x'.is_digit()```
+    @alias("is_ascii_digit", "isdigit") pub fn is_digit(self) -> bool { '0' <= self && self <= '9' }
+    /// A letter of any script: ```'é'.is_alphabetic() && !'_'.is_alphabetic()```
+    @alias("is_alpha", "isalpha", "is_letter") pub fn is_alphabetic(self) -> bool { if self < '\u{80}' { ascii_letter(u32(self)) } else { unicode.is_in(unicode.ALPHABETIC, u32(self)) } }
+    /// A letter or a sign for a number: ```'z'.is_alphanumeric() && '0'.is_alphanumeric()```
+    @alias("is_alnum", "isalnum") pub fn is_alphanumeric(self) -> bool {
+        if self < '\u{80}' { ascii_letter(u32(self)) || self.is_digit() } else { self.is_alphabetic() || unicode.is_in(unicode.NUMERIC, u32(self)) }
+    }
+    /// Blanks, ends of lines, tabs: ```' '.is_whitespace() && '\n'.is_whitespace()```
+    @alias("is_space", "isspace") pub fn is_whitespace(self) -> bool {
+        if self < '\u{85}' { return self == ' ' || '\t' <= self && self <= '\r' }
+        self == '\u{85}' || self == '\u{a0}' || self == '\u{1680}' || '\u{2000}' <= self && self <= '\u{200a}' || self == '\u{2028}'
+            || self == '\u{2029}' || self == '\u{202f}' || self == '\u{205f}' || self == '\u{3000}'
+    }
+    /// Signs between words, in ASCII all that are no letter, digit or blank: ```','.is_punctuation() && '…'.is_punctuation()```
+    @alias("is_punct", "is_ascii_punctuation", "ispunct") pub fn is_punctuation(self) -> bool { if self < '\u{80}' { ascii_sign(u32(self)) } else { unicode.is_in(unicode.PUNCTUATION, u32(self)) } }
+    /// A capital, a small letter: ```'É'.is_uppercase() && 'é'.is_lowercase() && !'1'.is_lowercase()```
+    @alias("is_upper", "isupper") pub fn is_uppercase(self) -> bool {
+        if self < '\u{80}' { return 'A' <= self && self <= 'Z' }
+        (self.to_lowercase() != self) != unicode.is_in(unicode.UPPER_ODD, u32(self))
+    }
+    @alias("is_lower", "islower") pub fn is_lowercase(self) -> bool {
+        if self < '\u{80}' { return 'a' <= self && self <= 'z' }
+        (self.to_uppercase() != self) != unicode.is_in(unicode.LOWER_ODD, u32(self))
+    }
+    /// The other form when it is one character, otherwise self: ```'é'.to_uppercase() == 'É' && 'É'.to_lowercase() == 'é' && 'ß'.to_uppercase() == 'ß'```
+    @alias("to_upper", "upper", "toupper", "to_ascii_uppercase") pub fn to_uppercase(self) -> char { let c = u32(self); mem.char_of(if c < 0x80 { ascii_upper(c) } else { unicode.other_case(unicode.TO_UPPER, c) }) }
+    @alias("to_lower", "lower", "tolower", "to_ascii_lowercase") pub fn to_lowercase(self) -> char { let c = u32(self); mem.char_of(if c < 0x80 { ascii_lower(c) } else { unicode.other_case(unicode.TO_LOWER, c) }) }
+    /// The value of a digit in a system of `radix` digits, letters go on behind 9: ```'7'.to_digit() == Some(7) && 'f'.to_digit(16) == Some(15)```
+    @alias("digit") pub fn to_digit(self, radix: int = 10) -> int? requires 2 <= radix && radix <= 36 { let d = digit_value(u32(self)); if d < radix { Some(d) } else { None } }
+    /// Its bytes in a text: ```'a'.len_utf8() == 1 && 'é'.len_utf8() == 2```
+    @alias("utf8_len") pub fn len_utf8(self) -> int { let c = u32(self); if c < 0x80 { 1 } else if c < 0x800 { 2 } else if c < 0x10000 { 3 } else { 4 } }
+}
+
+/// For bytes above 127 the answers are false, and they stay as they are: ```"a7 É".byte_at(0).is_alphabetic() && !"É".byte_at(0).is_alphabetic()```
+impl u8 {
+    @alias("is_ascii_digit", "isdigit") pub fn is_digit(self) -> bool { 48 <= self && self <= 57 }
+    @alias("is_alpha", "isalpha", "is_letter", "is_ascii_alphabetic") pub fn is_alphabetic(self) -> bool { ascii_letter(u32(self)) }
+    @alias("is_alnum", "isalnum", "is_ascii_alphanumeric") pub fn is_alphanumeric(self) -> bool { ascii_letter(u32(self)) || self.is_digit() }
+    @alias("is_space", "isspace", "is_ascii_whitespace") pub fn is_whitespace(self) -> bool { self == 32 || 9 <= self && self <= 13 }
+    @alias("is_punct", "is_ascii_punctuation", "ispunct") pub fn is_punctuation(self) -> bool { ascii_sign(u32(self)) }
+    @alias("is_upper", "isupper", "is_ascii_uppercase") pub fn is_uppercase(self) -> bool { 65 <= self && self <= 90 }
+    @alias("is_lower", "islower", "is_ascii_lowercase") pub fn is_lowercase(self) -> bool { 97 <= self && self <= 122 }
+    @alias("to_upper", "upper", "toupper", "to_ascii_uppercase") pub fn to_uppercase(self) -> u8 { u8.wrapping(ascii_upper(u32(self))) }
+    @alias("to_lower", "lower", "tolower", "to_ascii_lowercase") pub fn to_lowercase(self) -> u8 { u8.wrapping(ascii_lower(u32(self))) }
+    @alias("digit") pub fn to_digit(self, radix: int = 10) -> int? requires 2 <= radix && radix <= 36 { let d = digit_value(u32(self)); if d < radix { Some(d) } else { None } }
+}
+
+// One comparison for a range: what lies below its beginning becomes a large number
+fn ascii_letter(c: u32) -> bool { (c | 32) -% 97 < 26 }
+fn ascii_sign(c: u32) -> bool { 32 < c && c < 127 && !ascii_letter(c) && c -% 48 >= 10 }
+fn ascii_upper(c: u32) -> u32 { if c -% 97 < 26 { c - 32 } else { c } }
+fn ascii_lower(c: u32) -> u32 { if c -% 65 < 26 { c + 32 } else { c } }
+fn digit_value(c: u32) -> int { if c -% 48 < 10 { int(c) - 48 } else if ascii_letter(c) { int(c | 32) - 87 } else { 99 } }
+/// 0 to 15 as a digit
+fn hex_digit(d: int, upper: bool) -> char { mem.char_of(u32(if d < 10 { 48 + d } else if upper { 55 + d } else { 87 + d })) }

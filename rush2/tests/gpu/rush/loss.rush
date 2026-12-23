@@ -1,0 +1,59 @@
+// The forward half of a training step: logits of a linear layer, softmax, cross entropy and hits, on the GPU and by the plain loop
+const CLASSES = 10
+
+fn step(x: Tensor<f32, [_, _]>, w: Tensor<f32, [_, _]>, label: [i32], mut p: Tensor<f32, [_, _]>, gpu_too: bool) -> (f32, int, f32) {
+    let (batch, inputs) = (x.shape[0], x.shape[1])
+    mut loss: f32 = 0
+    mut hits = 0
+    mut worst: f32 = 0
+    if gpu_too {
+        par(gpu: always) for i in 0..batch {
+            let (l, hit) = row(x, w, i, inputs, int(label[i]))
+            for c in 0..CLASSES { p[i, c] = l[c] }
+            loss -= l[int(label[i])].max(1e-9).ln()
+            worst = worst.max(1 - l[int(label[i])])
+            if hit { hits += 1 }
+        }
+    } else {
+        for i in 0..batch {
+            let (l, hit) = row(x, w, i, inputs, int(label[i]))
+            for c in 0..CLASSES { p[i, c] = l[c] }
+            loss -= l[int(label[i])].max(1e-9).ln()
+            worst = worst.max(1 - l[int(label[i])])
+            if hit { hits += 1 }
+        }
+    }
+    (loss / f32(batch), hits, worst)
+}
+
+fn row(x: Tensor<f32, [_, _]>, w: Tensor<f32, [_, _]>, i: int, inputs: int, label: int) -> ([f32; CLASSES], bool) {
+    mut l: [f32; CLASSES] = [0; CLASSES]
+    for c in 0..CLASSES { mut s: f32 = 0; for k in 0..inputs { s += x[i, k] * w[k, c] }; l[c] = s }
+    mut top = l[0]
+    mut best = 0
+    for c in 1..CLASSES { if l[c] > top { top = l[c]; best = c } }
+    mut sum: f32 = 0
+    for c in 0..CLASSES { l[c] = (l[c] - top).exp(); sum += l[c] }
+    for c in 0..CLASSES { l[c] = l[c] / sum }
+    (l, best == label)
+}
+
+fn main() {
+    let (batch, inputs) = (8192, 256)
+    let x[i in 0..batch, k in 0..inputs] = f32((i * 31 + k * 17) % 97) / 97 - 0.5
+    let w[k in 0..inputs, c in 0..CLASSES] = f32((k * 13 + c * 29) % 53) / 53 - 0.5
+    let label = (0..batch).map(|i| i32(i * 7 % CLASSES)).collect()
+    mut p = Tensor<f32, [_, _]>.full([batch, CLASSES], 0.0)
+    mut q = Tensor<f32, [_, _]>.full([batch, CLASSES], 0.0)
+    mut wrong = 0
+    for turn in 0..3 {
+        let t0 = time.now()
+        let a = step(x, w, label, mut p, true)
+        let t1 = time.now()
+        let b = step(x, w, label, mut q, false)
+        eprint(f"loss {a.0:.6}, {a.1} hits, GPU {(t1 - t0).as_millis():.2} ms, one thread {t1.elapsed().as_millis():.2} ms")
+        if u32.from_bits(a.0) != u32.from_bits(b.0) || a.1 != b.1 || u32.from_bits(a.2) != u32.from_bits(b.2) { wrong += 1 }
+        for i in 0..batch { for c in 0..CLASSES { if p[i, c] != q[i, c] { wrong += 1 } } }
+    }
+    print(f"{wrong} wrong, {gpu.stats().launches} launches")
+}

@@ -1,0 +1,36 @@
+// rights: allow fs.read:$ROOT/work/
+// rights: allow fs.write:$ROOT/work/data/
+// rights: allow fs.write:$ROOT/work/other/
+// rights: allow fs.write:$ROOT/work/out/
+// `uses` behind a signature holds for what is computed, in the functions it calls, in tasks it starts and until it returns, however it does
+fn say<T>(what: str, r: T ! Error) { print(f"{what}: {match r { Ok(_) => "ok", Err(e) => f"{e.kind} {e}" }}") }
+
+fn load(p: str) -> String ! Error uses fs.read("data/") { fs.read_text(p) }
+fn early(p: str, no: bool) -> String ! Error uses fs.read("data/") { if no { return Err("early") }; let t = fs.read_text(p)?; Ok(t + "!") }
+fn deep(p: str) -> String ! Error uses fs.read("data/a.txt"), fs.write("out/") { fs.write_text(["out", "x.txt"].join("/"), "1")?; load(p) }
+fn anywhere(p: str) -> String ! Error uses fs.read { fs.read_text(p) }
+fn in_task(p: str) -> String ! Error uses fs.read("data/") { let t = spawn fs.read_text(p); t.join() }
+fn named(p: str, q: str) -> String ! Error uses fs.read(p) { fs.read_text(q) }
+fn many(p: str) -> int uses fs.read("data/") { mut n = 0; for _ in 0..1000 { if load(p).is_ok() { n += 1 } }; n }
+fn fails(p: str) -> int uses fs.read("data/") { p.byte_at(p.len()) + 1 }
+
+fn main() ! Error {
+    let (inside, outside) = (["data", "a.txt"].join("/"), ["other", "a.txt"].join("/"))
+    fs.write_text(inside, "in")?
+    fs.write_text("data/b.txt", "b")?
+    fs.write_text(outside, "out")?
+    say("inside", load(inside))
+    say("outside", load(outside))
+    say("up", load("data/../other/a.txt"))
+    say("after an early return", early(inside, true))
+    say("this place itself", fs.read_text(outside))
+    say("two bounds, both", deep(inside))
+    say("two bounds, one", deep(["data", "b.txt"].join("/")))
+    say("only a kind", anywhere(outside))
+    say("in a task", in_task(outside))
+    say("a parameter", named(inside, outside))
+    print(many(inside))
+    let r: int ! Error = attempt { fails(inside) }
+    say("a failure", r)
+    say("after it", fs.read_text(outside))
+}

@@ -1,0 +1,14 @@
+//! spec: 5.3, 4.1 the error of a task comes out of join as a value
+//! expect:
+//! | 42
+//! | -1
+fn read(t: str) -> int ! Error { int.parse(t)? }
+fn both(p: str, q: str) -> int ! Error {
+    let a = spawn read(p)
+    let b = spawn read(q)
+    a.join()? + b.join()?
+}
+fn main() {
+    print(both("20", "22") ?? -1)
+    print(both("20", "x") ?? -1)
+}

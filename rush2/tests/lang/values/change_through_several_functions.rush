@@ -1,0 +1,14 @@
+//! spec: 3.1 mut parameters change the variable of the caller, through every function on the way
+//! expect:
+//! | [0] [7, 1, 1, 1]
+fn low(mut xs: List<int>) { xs.push(1) }
+fn high(mut xs: List<int>, n: int) {
+    for _ in 0..n { low(mut xs) }
+    xs[0] = 7
+}
+fn main() {
+    mut a = [0]
+    let before = a
+    high(mut a, 3)
+    print(f"{before} {a}")
+}

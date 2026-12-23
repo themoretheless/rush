@@ -1,0 +1,8 @@
+; misuse: the sticky flag was not cleared after the last call
+func @f() -> () { b0:
+  ret }
+func @main() -> (i64) { b0:
+  qcclr
+  call @f()
+  chkqc site 1
+  ret 0 }

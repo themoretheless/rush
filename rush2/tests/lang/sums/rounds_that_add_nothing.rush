@@ -1,0 +1,19 @@
+//! spec: 6.1 a round that adds nothing keeps its position, and filter in front of a reduction does the same
+//! expect:
+//! | 60.0
+//! | 60.0
+//! | 60.0
+//! | 62.0
+fn main() {
+    let big = 1e16
+    mut xs = [1.0; 128]
+    for i in 0..64 { xs[2 * i + 1] = -1.0 }
+    xs[0] = big
+    mut a = 0.0
+    for x in xs { if x > 0.0 { a += x } }
+    print(a - big)                              // lane 0 keeps big, 15 lanes hold 4.0
+    print(xs.filter(|x| x > 0.0).sum() - big)
+    print(xs.filter_map(|x| if x > 0.0 { Some(x) } else { None }).sum() - big)
+    let ys = xs.filter(|x| x > 0.0).collect()
+    print(ys.sum() - big)                       // 64 elements without gaps
+}

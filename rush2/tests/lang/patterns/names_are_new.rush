@@ -1,0 +1,16 @@
+//! spec: 1.2 a name in a pattern is a new variable, it does not compare with one of the outside
+//! expect:
+//! | 7
+//! | 5
+//! | 9
+//! | 5
+fn main() {
+    let x = 5
+    match 7 {
+        x => print(x)
+    }
+    print(x)
+    let y: int? = 9
+    if let Some(x) = y { print(x) }
+    print(x)
+}

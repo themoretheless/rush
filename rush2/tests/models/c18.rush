@@ -1,0 +1,64 @@
+uses fs.write("duplicates.json")
+
+/// Folder to walk.
+struct Args {
+    folder: str = "."
+    /// Skip files smaller than this many bytes.
+    min_size: int = 1
+    /// Comma separated endings such as .jpg,.png; empty means all files.
+    ext: str = ""
+    /// Where to write the JSON report.
+    report: str = "duplicates.json"
+}
+
+struct Entry { path: str, size: int, digest: str }
+struct Group { digest: str, size: int, paths: List<str> }
+
+fn wanted(path: str, args: Args) -> bool {
+    args.ext == "" || args.ext.split(',').any(|e| path.ends_with(e))
+}
+
+fn scan(args: Args) -> List<Entry> ! Error {
+    mut out = List<Entry>()
+    for path in fs.walk(args.folder)? {
+        if fs.is_file(path) && wanted(path, args) {
+            let size = fs.size(path)?
+            if size >= args.min_size {
+                let digest = hash.sha256(fs.read_bytes(path)?).hex()
+                out.push(Entry(path: path, size: size, digest: digest))
+            }
+        }
+    }
+    out
+}
+
+fn groups(entries: [Entry]) -> List<Group> {
+    mut by = Map<str, List<Entry>>()
+    for e in entries {
+        mut list = by.get(e.digest) ?? List<Entry>()
+        list.push(e)
+        by[e.digest] = list
+    }
+    mut out = List<Group>()
+    for (digest, list) in by {
+        if list.len() > 1 {
+            out.push(Group(digest: digest, size: list[0].size, paths: list.map(|e| e.path).collect()))
+        }
+    }
+    out.sort_by(|a, b| a.size * a.paths.len() > b.size * b.paths.len())
+    out
+}
+
+fn main() ! Error {
+    let args = cli.parse<Args>()
+    let entries = scan(args)?
+    let gs = groups(entries)
+    let wasted: int = gs.map(|g| g.size * (g.paths.len() - 1)).sum()
+    print(f"{entries.len()} files, {gs.len()} groups, {wasted} bytes duplicated")
+    for g in gs {
+        print(f"{g.size:>10} bytes x{g.paths.len()}  {g.digest}")
+        for p in g.paths { print(f"    {p}") }
+    }
+    fs.write_text(args.report, json.stringify(gs))?
+    print(f"report written to {args.report}")
+}

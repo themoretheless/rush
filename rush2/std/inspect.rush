@@ -1,0 +1,955 @@
+//! What an agent looks at after it has built something: numbers (`measure`), one picture with everything (`sheet`) and a list of
+//! what is wrong, with repairs in words (`check`). A picture alone shows neither a gap of a millimetre nor a mesh turned inside out.
+
+/// The facts about a mesh; printed, one line for each with its unit: ```inspect.measure(geo.cube(0.1)).triangles == 12```
+pub struct Measures {
+    pub size: Vec3
+    pub center: Vec3
+    pub volume: f64
+    pub area: f64
+    pub components: int
+    pub watertight: bool
+    pub triangles: int
+    pub open_edges: int
+}
+
+/// What the author of a scene means. A name stands for a node with all its children:
+/// ```Rule.Touches("handle", "body", within: 0.1 * MM) is Touches(_, _, _)```
+pub enum Rule {
+    /// The surface has no hole
+    Closed(str)
+    /// All pieces of it hang together
+    OnePart(str)
+    Touches(str, str, within: f32)
+    Apart(str, str, by: f32)
+    /// The first lies inside of the second one
+    Inside(str, str)
+    Size(str, least: Vec3, most: Vec3)
+    /// No wall is thinner, measured inwards from four places of each triangle
+    Thickness(str, least: f32)
+}
+
+/// Size, volume, area and state of a mesh: ```inspect.measure(geo.cube(0.1)).size == Vec3.splat(0.1)```
+@alias("stats", "analyze", "report")
+pub fn measure(m: Mesh) -> Measures {
+    let box = m.bounds()
+    let open = geo.open_edges(geo.corners(m.triangles, geo.places(m.positions)), m.positions.len()).len()
+    Measures(box.size(), box.center(), m.volume(), m.area(), m.components().len(), open == 0, m.triangles.len(), open)
+}
+
+impl Show for Measures {
+    fn show(self, mut w: String) {
+        w += f"size: {scene.lengths(self.size)}\n"
+        w += f"center: {spot(self.center)} m\n"
+        w += f"volume: {amount(self.volume, 1e6, 1e-3, "cm3", "m3")}\n"
+        w += f"area: {amount(self.area, 1e4, 1e-1, "cm2", "m2")}\n"
+        w += f"components: {self.components}\n"
+        w += f"watertight: {if self.watertight { "yes" } else { "no" }}, {self.open_edges} open edges\n"
+        w += f"triangles: {self.triangles}"
+    }
+}
+
+/// A volume or an area with four digits, in the small unit below `border`
+fn amount(v: f64, small: f64, border: f64, unit: str, large: str) -> String {
+    let (x, u) = if v.abs() < border { (v * small, unit) } else { (v, large) }
+    if x == 0 || !x.is_finite() { return f"{x} {u}" }
+    let parts = (10.0).pow((3 - x.abs().log10().floor()).max(0))
+    f"{scene.short(x, parts)} {u}"
+}
+
+/// A place in metres with five digits behind the point
+fn spot(p: Vec3) -> String { f"({scene.short(p.x, 1e5)}, {scene.short(p.y, 1e5)}, {scene.short(p.z, 1e5)})" }
+
+// ---- what is wrong --------------------------------------------------------------------------------------------------
+
+/// A visible node with its mesh in the coordinates of the world
+struct Piece { name: str, mesh: Mesh, color: Color }
+
+fn pieces(s: Scene) -> List<Piece> {
+    mut out = List<Piece>()
+    for p in s.placed() {
+        let n = s.nodes[p.node]
+        let color = match n.material { Some(m) => s.materials[m].color, None => Color.GRAY }
+        out.push(Piece(n.name, s.meshes[p.mesh].transform(p.to_world), color))
+    }
+    out
+}
+
+/// What is wrong with a scene. Always looked for: numbers that are none, triangles without area, surfaces that look inwards or
+/// have a hole, parts that float beside others by less than a twentieth of their size, lamps that make a part more than 2 times
+/// or less than 0.02 times as bright as white. Rules add what the author means:
+/// ```inspect.check(Scene.from_mesh(geo.cube(1).flip()))[0].fix == "flip()"```
+@alias("lint", "validate")
+pub fn check(s: Scene, rules: [Rule] = []) -> List<Finding> {
+    let parts = pieces(s)
+    mut out = List<Finding>()
+    mut whole = List<Piece>()                                                  // those whose numbers can be used
+    for p in parts {
+        let found = p.mesh.validate()
+        for f in found {
+            // an open surface may be meant, unless it nearly closes
+            if f.rule != "open" { out.push(Finding(..f, node: p.name)) } else if nearly_closed(p.mesh) {
+                out.push(Finding(..f, rule: "hole", node: p.name, text: f"the surface has a hole or a face that looks the wrong way: {f.text}"))
+            }
+        }
+        if found.any(|f| f.rule == "finite" || f.rule == "index") || p.mesh.triangles.is_empty() { continue }
+        if !found.any(|f| f.rule == "inside out" || f.rule == "open") { inward_parts(p, mut out) }
+        whole.push(p)
+    }
+    gaps(whole, mut out)
+    lamps(s, whole, mut out)
+    for r in rules { apply(s, r, mut out) }
+    out
+}
+
+/// Whether the open part is small: the areas of a closed surface, as vectors, add up to nothing
+fn nearly_closed(m: Mesh) -> bool {
+    let n = m.positions.len()
+    if m.triangles.any(|t| t.any(|v| v >= n)) { return false }
+    mut (sum, area) = (Vec3.ZERO, f32(0))
+    for t in m.triangles {
+        let a = (m.positions[t[1]] - m.positions[t[0]]).cross(m.positions[t[2]] - m.positions[t[0]])
+        sum += a
+        area += a.length()
+    }
+    sum.length() < 0.2 * area
+}
+
+/// Closed pieces of a mesh that look inwards and are no hollow inside of another piece
+fn inward_parts(p: Piece, mut out: List<Finding>) {
+    let all = p.mesh.components()
+    if all.len() < 2 { return }
+    for (i, m) in all.enumerate() {
+        if m.volume() >= 0 { continue }
+        let b = m.bounds()
+        let hollow = (0..all.len()).any(|j| j != i && all[j].bounds().contains(b.min) && all[j].bounds().contains(b.max) && all[j].volume() > 0)
+        if !hollow { out.push(Finding("inside out", p.name, b.center(), m.volume(), f"a piece of {scene.lengths(b.size())} looks inwards", "flip() this piece before it is merged")) }
+    }
+}
+
+/// Parts that do not hang together with others but nearly do
+fn gaps(parts: [Piece], mut out: List<Finding>) {
+    let trees = parts.map(|p| Tree.of(p.mesh)).collect()
+    let sizes = trees.map(|t| t.box().size().length()).collect()
+    mut group = (0..parts.len()).collect()
+    mut near = List<(f32, int, int, Vec3, Vec3)>()
+    for i in 0..parts.len() {
+        for j in i + 1..parts.len() {
+            let small = sizes[i].min(sizes[j])
+            if apart(trees[i].box(), trees[j].box()) > small * 0.05 { continue }
+            let (d, a, b) = trees[i].nearest(trees[j], small * 0.05)
+            if d <= small * 1e-5 || d < f32.INFINITY && (trees[i].holds(parts[j].mesh.positions[parts[j].mesh.triangles[0][0]]) || trees[j].holds(parts[i].mesh.positions[parts[i].mesh.triangles[0][0]])) {
+                let (from, to) = (group[i], group[j])
+                for k in 0..group.len() { if group[k] == from { group[k] = to } }
+            } else if d < small * 0.05 {
+                near.push(if sizes[i] <= sizes[j] { (d, i, j, a, b) } else { (d, j, i, b, a) })
+            }
+        }
+    }
+    near.sort_by_key(|n| n.0)
+    for (d, i, j, a, b) in near {
+        if group[i] == group[j] { continue }
+        let (from, to) = (group[i], group[j])
+        for k in 0..group.len() { if group[k] == from { group[k] = to } }
+        out.push(Finding("gap", parts[i].name, a, d, f"{parts[i].name} is {scene.length(d)} from {parts[j].name} at {spot(a)}", f"move by {spot(b - a)} or unite with a fillet"))
+    }
+}
+
+/// Lamps that are far too strong, each at the part that it makes brightest, and the part that stays darkest when that is too dark
+fn lamps(s: Scene, parts: [Piece], mut out: List<Finding>) {
+    if s.lights.is_empty() { return }
+    mut total = [f32(0); parts.len()]
+    for l in s.lights {
+        mut (most, part, at) = (f32(0), 0, Vec3.ZERO)
+        for (i, p) in parts.enumerate() {
+            let near = if l.kind == Lamp.Sun { p.mesh.positions[p.mesh.triangles[0][0]] } else { nearest_place(p.mesh, l.at) }
+            let square = if l.kind == Lamp.Sun { 1 } else { near.distance(l.at) * near.distance(l.at) }
+            let light = l.power * l.color.luminance() / square.max(1e-12)
+            total[i] += light
+            if light > most { (most, part, at) = (light, i, near) }
+        }
+        if most > 2 {
+            let lamp = if l.kind == Lamp.Sun { "the sun" } else { f"the light at {spot(l.at)}" }
+            out.push(Finding("light", parts[part].name, at, most, f"{parts[part].name} gets {digits(most)} times white from {lamp}", f"power: {digits(l.power / most)} makes it just white"))
+        }
+    }
+    if s.sky != None { return }
+    let dark = (0..parts.len()).filter(|i| total[i] < 0.02).collect()
+    if let Some(i) = dark.first() {
+        let more = if dark.len() > 1 { f" and {dark.len() - 1} more parts" } else { "" }
+        out.push(Finding("light", parts[i].name, parts[i].mesh.bounds().center(), total[i], f"{parts[i].name}{more} gets only {digits(total[i])} times white from all lights together", "raise the power of a light or move it nearer"))
+    }
+}
+
+/// A number with two digits, or without a point when it is large
+fn digits(v: f32) -> String {
+    if !(v > 0) || !v.is_finite() { return f"{v}" }
+    scene.short(v, (10.0).pow((1 - f64(v).log10().floor()).max(0)))
+}
+
+/// The place of a mesh that is nearest to p
+fn nearest_place(m: Mesh, p: Vec3) -> Vec3 {
+    mut best = Vec3.splat(f32.INFINITY)
+    for [a, b, c] in m.triangles {
+        let q = on_triangle(p, [m.positions[a], m.positions[b], m.positions[c]])
+        if !(q.distance(p) >= best.distance(p)) { best = q }
+    }
+    best
+}
+
+/// What stands against printing a mesh with a 3D printer, +Y up: it is not closed, looks inwards, falls into parts, has walls
+/// thinner than `wall` or no flat face to stand on: ```inspect.printable(geo.cube(0.02)).is_empty()```
+pub fn printable(m: Mesh, wall: f32 = 0.8 * MM) -> List<Finding> {
+    mut out = m.validate()
+    if out.any(|f| f.rule == "finite" || f.rule == "index") { return out }
+    if m.triangles.is_empty() { return [Finding("closed", "", Vec3.ZERO, 0, "there is no triangle", "add a body")] }
+    if out.is_empty() { inward_parts(Piece("", m, Color.GRAY), mut out) }
+    let (n, at) = separate(m.components().map(|c| Piece("", c, Color.GRAY)).collect())
+    if n > 1 { out.push(Finding("one part", "", at, n, f"these are {n} parts that do not touch, one of them at {spot(at)}", "move them together, or print them one by one: components()")) }
+    if !out.any(|f| f.rule == "open" || f.rule == "inside out") {
+        let (d, place) = thinnest(m)
+        if d < wall { out.push(Finding("thickness", "", place, d, f"a wall is {scene.length(d)} thin at {spot(place)}", f"make it {scene.length(wall - d)} thicker")) }
+    }
+    // the faces that look down at the height of the lowest point
+    let (box, size) = (m.bounds(), m.bounds().size())
+    mut flat = f32(0)
+    for [a, b, c] in m.triangles {
+        let (p, q, r) = (m.positions[a], m.positions[b], m.positions[c])
+        if p.y.max(q.y).max(r.y) > box.min.y + size.length() * 1e-4 { continue }
+        flat += (-(q - p).cross(r - p).y / 2).max(0)
+    }
+    if flat < size.x * size.z * 0.01 && !out.any(|f| f.rule == "inside out") {     // turned round, its bottom would look down
+        let low = Vec3(box.center().x, box.min.y, box.center().z)
+        out.push(Finding("stand", "", low, flat, "there is no flat face at the bottom to print on", f"turn a flat face down, or cut the bottom off: split(Plane(Vec3.Y, {scene.short(box.min.y + size.y * 0.05, 1e5)})).0"))
+    }
+    out
+}
+
+/// The mesh of a node with all its children, in the coordinates of the world
+fn mesh_of(s: Scene, name: str) -> Mesh? {
+    let top = s.find(name)?
+    mut m = Mesh([], [])
+    for p in s.placed() {
+        mut h = p.node
+        loop {
+            if h == top {
+                let part = s.meshes[p.mesh].transform(p.to_world)
+                m = Mesh(m.positions, m.triangles).merge(Mesh(part.positions, part.triangles))
+                break
+            }
+            h = s.nodes[h].parent ?? break
+        }
+    }
+    if m.triangles.is_empty() || !m.positions.all(|p| p.is_finite()) || m.triangles.any(|t| t.any(|v| v >= m.positions.len())) { None } else { Some(m) }
+}
+
+/// Tests one rule
+fn apply(s: Scene, r: Rule, mut out: List<Finding>) {
+    let (first, second) = match r {
+        Closed(a) => (a, a)
+        OnePart(a) => (a, a)
+        Touches(a, b, _) => (a, b)
+        Apart(a, b, _) => (a, b)
+        Inside(a, b) => (a, b)
+        Size(a, _, _) => (a, a)
+        Thickness(a, _) => (a, a)
+    }
+    mut lost = false
+    for name in if first == second { [first] } else { [first, second] } {
+        if mesh_of(s, name) == None {
+            lost = true
+            let names = s.nodes.iter().map(|(_, n)| n.name).take(12).join(", ")
+            out.push(Finding("name", name, Vec3.ZERO, 0, f"{name:?} names no visible node with a usable mesh", f"use one of these names: {names}"))
+        }
+    }
+    if lost { return }
+    let (a, b) = (mesh_of(s, first).unwrap(), mesh_of(s, second).unwrap())
+    let box = a.bounds()
+    match r {
+        Closed(_) => { for f in a.validate() { if f.rule == "open" { out.push(Finding(..f, rule: "closed", node: first)) } } }
+        OnePart(_) => {
+            mut loose = List<Piece>()
+            for m in a.components() { loose.push(Piece(first, m, Color.GRAY)) }
+            let (n, at) = separate(loose)
+            if n > 1 { out.push(Finding("one part", first, at, n, f"{first} is {n} parts that do not touch, one of them at {spot(at)}", "move them together or unite them")) }
+        }
+        Touches(_, _, within) => {
+            let (d, p, q) = Tree.of(a).nearest(Tree.of(b), f32.INFINITY)
+            if d > within { out.push(Finding("touches", first, p, d, f"{first} is {scene.length(d)} from {second} at {spot(p)}", f"move by {spot(q - p)} or unite with a fillet")) }
+        }
+        Apart(_, _, by) => {
+            let (d, p, q) = Tree.of(a).nearest(Tree.of(b), f32.INFINITY)
+            if d < by {
+                let way = if d > 0 { (p - q) * ((by - d) / d) } else { (box.center() - b.bounds().center()).normalize() * by }
+                out.push(Finding("apart", first, p, d, f"{first} is only {scene.length(d)} from {second} at {spot(p)}", f"move by about {spot(way)}"))
+            }
+        }
+        Inside(_, _) => {
+            let outer = Tree.of(b)
+            let (d, p, _) = Tree.of(a).nearest(outer, f32.INFINITY)
+            if d == 0 { out.push(Finding("inside", first, p, 0, f"{first} breaks through the surface of {second} at {spot(p)}", "make it smaller or move it inwards")) } else if !outer.holds(a.positions[a.triangles[0][0]]) {
+                let way = b.bounds().center() - box.center()
+                out.push(Finding("inside", first, p, d, f"{first} lies outside of {second}, {scene.length(d)} away", f"move by about {spot(way)}"))
+            }
+        }
+        Size(_, least, most) => {
+            let z = box.size()
+            for (axis, v, low, high) in [("wide", z.x, least.x, most.x), ("high", z.y, least.y, most.y), ("deep", z.z, least.z, most.z)] {
+                if v < low || v > high {
+                    let want = if v < low { low } else { high }
+                    out.push(Finding("size", first, box.center(), v, f"{first} is {scene.length(v)} {axis}, not {scene.length(low)} to {scene.length(high)}", f"scale by {scene.short(want / v, 1e4)} along {match axis { "wide" => "X", "high" => "Y", _ => "Z" }}"))
+                }
+            }
+        }
+        Thickness(_, least) => {
+            let (d, at) = thinnest(a)
+            if d < least { out.push(Finding("thickness", first, at, d, f"a wall of {first} is {scene.length(d)} thin at {spot(at)}", f"make it {scene.length(least - d)} thicker")) }
+        }
+    }
+}
+
+/// How many groups of pieces do not touch each other, and the middle of one that is alone
+fn separate(all: [Piece]) -> (int, Vec3) {
+    let trees = all.map(|p| Tree.of(p.mesh)).collect()
+    mut done = [false; all.len()]
+    mut (groups, at) = (0, Vec3.ZERO)
+    for i in 0..all.len() {
+        if done[i] { continue }
+        groups += 1
+        at = trees[i].box().center()
+        done[i] = true
+        mut waiting = [i]
+        while let Some(k) = waiting.pop() {
+            for j in 0..all.len() {
+                if done[j] { continue }
+                let near = trees[k].box().size().length().min(trees[j].box().size().length()) * 1e-5
+                let inner = all[j].mesh.volume() < 0 && trees[k].holds(all[j].mesh.positions[all[j].mesh.triangles[0][0]])
+                if inner || trees[k].nearest(trees[j], near).0 <= near {
+                    done[j] = true
+                    waiting.push(j)
+                }
+            }
+        }
+    }
+    (groups, at)
+}
+
+/// The thinnest wall: from places on each triangle straight inwards to the next surface
+fn thinnest(m: Mesh) -> (f32, Vec3) {
+    let tree = Tree.of(m)
+    let little = tree.box().size().length() * 1e-5
+    mut (least, at) = (f32.INFINITY, Vec3.ZERO)
+    for t in m.triangles {
+        let (a, b, c) = (m.positions[t[0]], m.positions[t[1]], m.positions[t[2]])
+        let n = (b - a).cross(c - a).normalize()
+        if n == Vec3.ZERO { continue }
+        let mid = (a + b + c) / 3
+        for p in [mid, mid.lerp(a, 0.6), mid.lerp(b, 0.6), mid.lerp(c, 0.6)] {
+            let d = tree.meets(p - n * little, -n) + little
+            if d < least { (least, at) = (d, p) }
+        }
+    }
+    (least, at)
+}
+
+// ---- one picture with everything ------------------------------------------------------------------------------------
+
+const CELL_W = 512
+const CELL_H = 470
+const INK = Color(0.02, 0.025, 0.035)
+const PAPER = Color(0.83, 0.85, 0.88)
+
+/// Clear colours for parts that otherwise look alike
+const PALETTE: [Color; 10] = [Color.hex("#3b78c9"), Color.hex("#d9682b"), Color.hex("#3d9a56"), Color.hex("#b83a4b"), Color.hex("#8a5cc0"),
+    Color.hex("#c79a1e"), Color.hex("#2b9aa0"), Color.hex("#c2569b"), Color.hex("#7a6a55"), Color.hex("#6f7d8c")]
+
+/// One picture, 1536 pixels wide, to judge a scene by: from the front, the right and above in one scale, from two corners, and cut
+/// open along its two longest sides. Inner sides of surfaces are red, dark lines stand at edges and steps. Below stand the parts in their colours with sizes and what
+/// `check` found: ```inspect.sheet(Scene.from_mesh(geo.cube(1))).width() == 1536```
+@alias("contact_sheet", "overview", "views")
+pub fn sheet(s: Scene, views: int = 6) -> Image<Rgba8> {
+    let parts = pieces(s).filter(|p| p.mesh.positions.all(|v| v.is_finite()) && !p.mesh.triangles.is_empty()).collect()
+    let count = views.clamp(1, 6)
+    let colours = colours_of(parts)
+    mut plain = Scene()
+    mut box = Aabb()
+    for (i, p) in parts.enumerate() {
+        plain.add(p.name, p.mesh, Material(color: colours[i], roughness: 0.6))
+        box = box.union(p.mesh.bounds())
+    }
+    let found = check(s)
+    let shown = parts.len().min(12)
+    let notes = found.len().min(4)
+    let rows = 1 + shown + (if parts.len() > shown { 1 } else { 0 }) + notes.max(1) + (if found.len() > notes { 1 } else { 0 })
+    let above = (count + 2) / 3 * CELL_H
+    mut out = Image.new(3 * CELL_W, above + rows * 34 + 16, PAPER.to_srgb8())
+    let size = box.size()
+    // the three straight views have one scale, so that they can be compared
+    let same = (size.x.max(size.z) / 440).max(size.y.max(size.z) / 340)
+    let middle = if size.x <= size.y && size.x <= size.z { Vec3.X } else if size.z <= size.y { Vec3.Z } else { Vec3.Y }
+    let from = if middle.x == 1 { "the right" } else if middle.y == 1 { "above" } else { "the front" }
+    for i in 0..count {
+        let (title, dir) = match i {
+            0 => (f"front {scene.length(size.x)} x {scene.length(size.y)}", Vec3.Z)
+            1 => (f"right {scene.length(size.z)} x {scene.length(size.y)}", Vec3.X)
+            2 => (f"top {scene.length(size.x)} x {scene.length(size.z)}", Vec3.Y)
+            3 => (f"front right above", Vec3(0.6, 0.45, 0.8))
+            4 => (f"back left below", Vec3(-0.6, -0.45, -0.8))
+            _ => (f"cut open, from {from}", middle)
+        }
+        let cell = if i == 5 { cut_open(plain, box, middle) } else { plain }
+        let up = if dir == Vec3.Y { -Vec3.Z } else { Vec3.Y }
+        view(mut out, cell, box, Camera(dir, up: up).axes(), if i < 3 { same } else { 0 }, i % 3 * CELL_W, i / 3 * CELL_H, title, i == 3)
+    }
+    for i in 1..3 { out.draw_rect(i * CELL_W - 1, 0, 2, above, INK) }
+    for i in 1..=(count + 2) / 3 { out.draw_rect(0, i * CELL_H - 1, out.width(), 2, INK) }
+    mut y = above + 12
+    out.draw_text(12, y, f"{parts.len()} {if parts.len() == 1 { "part" } else { "parts" }}, {scene.lengths(size)}", INK, scale: 2)
+    y += 34
+    for (i, p) in parts[..shown].enumerate() {
+        out.draw_rect(12, y + 4, 24, 24, colours[i])
+        out.draw_text(48, y, f"{fitting(p.name, 30)}  {scene.lengths(p.mesh.bounds().size())}, {p.mesh.triangles.len()} triangles", INK, scale: 2)
+        y += 34
+    }
+    if parts.len() > shown {
+        out.draw_text(48, y, f"and {parts.len() - shown} more", INK, scale: 2)
+        y += 34
+    }
+    if found.is_empty() { out.draw_text(12, y, "check: nothing found", INK, scale: 2) }
+    for f in found[..notes] {
+        out.draw_text(12, y, fitting(f"check: {f.node}: {f.text}", 94), Color(0.65, 0, 0), scale: 2)
+        y += 34
+    }
+    if found.len() > notes { out.draw_text(12, y, f"check: and {found.len() - notes} more", Color(0.65, 0, 0), scale: 2) }
+    out
+}
+
+/// A text that is not longer than n letters and stays in one line
+fn fitting(t: str, n: int) -> String {
+    let all = t.chars().collect()
+    mut out = String()
+    for (i, c) in all.enumerate() {
+        if i == n - 1 && all.len() > n {
+            out += "…"
+            break
+        }
+        out += if c < ' ' { ' ' } else { c }
+    }
+    out
+}
+
+/// The colours of the materials when all of them differ, otherwise clear ones
+fn colours_of(parts: [Piece]) -> List<Color> {
+    mut alike = false
+    for i in 0..parts.len() {
+        for j in 0..i {
+            let d = parts[i].color - parts[j].color
+            if d.r.abs() + d.g.abs() + d.b.abs() < 0.1 { alike = true }
+        }
+    }
+    parts.enumerate().map(|(i, p)| if alike { PALETTE[i % 10] } else { p.color }).collect()
+}
+
+/// The half behind a plane through the middle; what the cut opens is filled with a light yellow shade of the colour
+fn cut_open(s: Scene, box: Aabb, normal: Vec3) -> Scene {
+    let at = box.center().dot(normal)
+    let near = box.size().length() * 1e-5
+    mut out = Scene()
+    for p in s.placed() {
+        let half = s.meshes[p.mesh].split(Plane(normal, at)).1
+        if half.triangles.is_empty() { continue }
+        let on = half.positions.map(|v| (v.dot(normal) - at).abs() < near).collect()
+        let color = match s.nodes[p.node].material { Some(m) => s.materials[m].color, None => Color.GRAY }
+        mut (rest, cap) = (Mesh(half.positions, []), Mesh(half.positions, []))
+        for t in half.triangles { if on[t[0]] && on[t[1]] && on[t[2]] { cap.triangles.push(t) } else { rest.triangles.push(t) } }
+        out.add(s.nodes[p.node].name, rest, Material(color: color, roughness: 0.6))
+        if !cap.triangles.is_empty() { out.add("cut", cap, Material(color: Color.BLACK, roughness: 1, emissive: color * 0.35 + Color(0.25, 0.2, 0.02))) }
+    }
+    out
+}
+
+/// Draws one view into its cell: a title, the parts, a bar that tells the scale, and names where they are asked for
+fn view(mut out: Image<Rgba8>, s: Scene, box: Aabb, axes: Affine3, step: f32, x: int, y: int, title: str, names: bool) {
+    let (w, h) = (CELL_W - 4, CELL_H - 84)
+    let half = box.size() * 0.5
+    let (across, high) = (half.dot(axes.x.abs()), half.dot(axes.y.abs()))
+    mut pixel = if step > 0 { step } else { (2 * across / 440).max(2 * high / 340) }
+    if !(pixel > 0) || !pixel.is_finite() { pixel = 0.001 }
+    let lens = render.Lens.parallel_to(Affine3(axes.x, axes.y, axes.z, box.center()), pixel, w, h)
+    mut img = render.draw(s, lens, 4, true)
+    edges(mut img, s, lens, box.size().length() * 0.01)
+    out.blit(img, x + 2, y + 38)
+    out.draw_text(x + 10, y + 4, fitting(title, 31), INK, scale: 2)
+    // the longest bar of 1, 2 or 5 times a power of ten that is not longer than 160 pixels
+    let most = f64(pixel) * 160
+    let ten = (10.0).pow(most.log10().floor())
+    let long = if most >= 5 * ten { 5 * ten } else if most >= 2 * ten { 2 * ten } else { ten }
+    let bar = int((long / f64(pixel)).round())
+    out.draw_rect(x + 14, y + CELL_H - 22, bar, 6, INK)
+    out.draw_rect(x + 14, y + CELL_H - 30, 3, 22, INK)
+    out.draw_rect(x + 11 + bar, y + CELL_H - 30, 3, 22, INK)
+    out.draw_text(x + 28 + bar, y + CELL_H - 36, scene.length(f32(long)), INK, scale: 2)
+    if names { label(mut out, s, lens, x + 2, y + 38) }
+}
+
+/// Draws dark lines where the distance jumps by more than `step`, where a surface turns by more than 35 degrees and where another part
+/// begins, so that a rim, a hole and a step are seen even when both sides have the same shade
+fn edges(mut img: Image<Rgba8>, s: Scene, lens: render.Lens, step: f32) {
+    let soup = render.Soup.of(s)
+    let seen = render.Seen.of(soup, lens, 1)
+    let (w, h) = (lens.width, lens.height)
+    let sharp = |ay: int, ax: int, by: int, bx: int, cy: int, cx: int| -> bool {
+        // three pixels in a row: a jump is a change of the slope, so a steep but even surface has none
+        let (i, j, k) = (seen.id[ay, ax], seen.id[by, bx], seen.id[cy, cx])
+        if i == j { return false }
+        if i == render.NONE || j == render.NONE { return true }
+        if soup.part_of(i) != soup.part_of(j) { return true }
+        // a turn has to last: a needle of a triangle between two others that agree says nothing
+        let n = soup.normal_of(i)
+        if n.dot(soup.normal_of(j)) < 0.82 && (k == render.NONE || n.dot(soup.normal_of(k)) < 0.82) { return true }
+        let (a, b, c) = (seen.near[ay, ax], seen.near[by, bx], seen.near[cy, cx])
+        c > -f32.INFINITY && ((b - a) - (c - b)).abs() > step && (b - a).abs() > step
+    }
+    for y in 0..h - 2 {
+        for x in 0..w - 2 {
+            if sharp(y, x, y, x + 1, y, x + 2) {
+                img[y, x] = image.over(img[y, x], INK, 0.7)
+                img[y, x + 1] = image.over(img[y, x + 1], INK, 0.7)
+            }
+            if sharp(y, x, y + 1, x, y + 2, x) {
+                img[y, x] = image.over(img[y, x], INK, 0.7)
+                img[y + 1, x] = image.over(img[y + 1, x], INK, 0.7)
+            }
+        }
+    }
+}
+
+/// Writes the names of up to eight parts beside them, with a line to the part and never on top of each other
+fn label(mut out: Image<Rgba8>, s: Scene, lens: render.Lens, x: int, y: int) {
+    let all = s.placed()
+    if all.len() < 2 { return }
+    // the middle of what can be seen of each part
+    let soup = render.Soup.of(s)
+    let seen = render.Seen.of(soup, lens, 1)
+    mut sums = [(0, 0, 0); all.len()]
+    for v in 0..lens.height {
+        for u in 0..lens.width {
+            if seen.id[v, u] != render.NONE {
+                let k = soup.part_of(seen.id[v, u])
+                sums[k] = (sums[k].0 + 1, sums[k].1 + u, sums[k].2 + v)
+            }
+        }
+    }
+    mut spots = List<(int, int, int)>()                                        // down, across, part
+    for (k, (n, u, v)) in sums.enumerate() {
+        if n == 0 || spots.len() == 8 { continue }
+        // the pixel of the part that is nearest to its middle: the middle of a ring is not a part of it
+        let (mu, mv) = (u / n, v / n)
+        mut (near, au, av) = (int.MAX, 0, 0)
+        for b in 0..lens.height {
+            for a in 0..lens.width {
+                let far = (a - mu) * (a - mu) + (b - mv) * (b - mv)
+                if far < near && seen.id[b, a] != render.NONE && soup.part_of(seen.id[b, a]) == k { (near, au, av) = (far, a, b) }
+            }
+        }
+        spots.push((av, au, k))
+    }
+    spots.sort()
+    mut taken = List<(int, int, int, int)>()
+    for (v, u, k) in spots {
+        let name = fitting(s.nodes[all[k].node].name, 14)
+        let wide = name.chars().count() * 16 + 6
+        // of the free places on circles around the part the one that hides little of any part and is near
+        mut place = (u + 14, v - 17)
+        mut best = int.MAX
+        for i in 0..192 {
+            let (turn, far) = (f32(i % 16) * PI / 8, f32(30 + i / 16 * 20))
+            let (a, b) = (u + int(far * turn.cos()) - (if turn.cos() < 0 { wide } else { 0 }), v - int(far * turn.sin()) - 17)
+            if a < 0 || b < 0 || a + wide > lens.width || b + 34 > lens.height { continue }
+            if taken.iter().any(|(p, q, r, t)| a < p + r && p < a + wide && b < q + t && q < b + 34) { continue }
+            mut hidden = 0
+            for y in 0..5 { for x in 0..=wide / 8 { if seen.id[b + y * 8, (a + x * 8).min(lens.width - 1)] != render.NONE { hidden += 1 } } }
+            let bad = int(far) + 6 * hidden
+            if bad < best { (best, place) = (bad, (a, b)) }
+        }
+        taken.push((place.0, place.1, wide, 34))
+        let end = if place.0 >= u { place.0 } else { place.0 + wide }
+        out.draw_line(x + u, y + v, x + end, y + place.1 + 17, INK)
+        out.draw_circle(x + u, y + v, 2, INK)
+        out.draw_rect(x + place.0, y + place.1, wide, 34, Color(1, 1, 1, 0.85))
+        out.draw_text(x + place.0 + 3, y + place.1 + 1, name, INK, scale: 2)
+    }
+}
+
+// ---- what has changed -------------------------------------------------------------------------------------------------
+
+/// What `diff` found, as names of nodes, and both scenes side by side: ```inspect.diff(Scene(), Scene()).moved.is_empty()```
+pub struct Difference { pub moved: List<str>, pub resized: List<str>, pub added: List<str>, pub removed: List<str>, pub picture: Image<Rgba8> }
+
+/// What has changed from scene a to scene b; nodes belong together by their names, several with one name in their order. In the picture
+/// a stands on the left, b on the right: gray is what stayed, orange what moved or has another size, red what is gone, green what is new:
+/// ```let a = Scene.from_mesh(geo.cube(1)); inspect.diff(a, Scene()).removed == ["mesh"]```
+@alias("compare")
+pub fn diff(a: Scene, b: Scene) -> Difference {
+    let (old, new) = (pieces(a), pieces(b))
+    let (gray, orange, red, green) = (Color(0.45, 0.46, 0.48), Color.hex("#e8862a"), Color.hex("#c8323c"), Color.hex("#2f9e4f"))
+    mut (before, after) = (Scene(), Scene())
+    mut out = Difference([], [], [], [], Image.new(1, 1, PAPER.to_srgb8()))
+    mut box = Aabb()
+    mut used = [false; new.len()]
+    for p in old {
+        mut color = red
+        if let Some(j) = (0..new.len()).find(|j| !used[j] && new[j].name == p.name) {
+            used[j] = true
+            let (x, y) = (p.mesh.bounds(), new[j].mesh.bounds())
+            let near = x.size().length().max(x.center().length()) * 1e-5
+            // turned, or another form in the same box, counts as another size
+            let resized = x.size().distance(y.size()) > near || (p.mesh.volume() - new[j].mesh.volume()).abs() > 1e-4 * p.mesh.volume().abs()
+            let moved = x.center().distance(y.center()) > near
+            if resized { out.resized.push(p.name) }
+            if moved { out.moved.push(p.name) }
+            color = if resized || moved { orange } else { gray }
+            after.add(p.name, new[j].mesh, Material(color: color, roughness: 0.6))
+        } else { out.removed.push(p.name) }
+        before.add(p.name, p.mesh, Material(color: color, roughness: 0.6))
+        box = box.union(p.mesh.bounds())
+    }
+    for (j, p) in new.enumerate() {
+        box = box.union(p.mesh.bounds())
+        if used[j] { continue }
+        out.added.push(p.name)
+        after.add(p.name, p.mesh, Material(color: green, roughness: 0.6))
+    }
+    mut img = Image.new(2 * CELL_W, CELL_H, PAPER.to_srgb8())
+    let axes = Camera(Vec3(0.6, 0.45, 0.8)).axes()
+    view(mut img, before, box, axes, 0, 0, 0, "before", false)
+    view(mut img, after, box, axes, 0, CELL_W, 0, "after", false)
+    img.draw_rect(CELL_W - 1, 0, 2, CELL_H, INK)
+    out.picture = img
+    out
+}
+
+// ---- distances between meshes ---------------------------------------------------------------------------------------
+
+/// Boxes in boxes around the triangles of a mesh; a knot with `left` 0 has the triangles from..to itself, others two knots
+struct Knot { box: Aabb, from: int, to: int, left: int }
+struct Tree { corners: List<[Vec3; 3]>, knots: List<Knot> }
+
+impl Tree {
+    fn of(m: Mesh) -> Tree {
+        let all = m.triangles.map(|t| [m.positions[t[0]], m.positions[t[1]], m.positions[t[2]]]).collect()
+        mut order = (0..all.len()).collect()
+        mut knots = [Knot(Aabb(), 0, all.len(), 0)]
+        mut i = 0
+        while i < knots.len() {
+            let (from, to) = (knots[i].from, knots[i].to)
+            mut box = Aabb()
+            for k in order[from..to] { for p in all[k] { box = box.expand(p) } }
+            knots[i].box = box
+            if to - from > 4 {
+                let z = box.size()
+                let axis = if z.x >= z.y && z.x >= z.z { 0 } else if z.y >= z.z { 1 } else { 2 }
+                order[from..to].sort_by_key(|k| all[k][0][axis] + all[k][1][axis] + all[k][2][axis])
+                knots[i].left = knots.len()
+                let half = (from + to) / 2
+                knots.push(Knot(Aabb(), from, half, 0))
+                knots.push(Knot(Aabb(), half, to, 0))
+            }
+            i += 1
+        }
+        Tree(order.map(|k| all[k]).collect(), knots)
+    }
+
+    fn box(self) -> Aabb { self.knots[0].box }
+
+    /// The smallest distance to another mesh with its two places, when it is not above `limit`, otherwise infinite. 0 when they cross
+    fn nearest(self, o: Tree, limit: f32) -> (f32, Vec3, Vec3) {
+        mut best = (f32.INFINITY, Vec3.ZERO, Vec3.ZERO)
+        mut bound = limit
+        mut waiting = [(apart(self.box(), o.box()), 0, 0)]
+        while let Some((d, i, j)) = waiting.pop() {
+            if d > bound || best.0 == 0 { continue }
+            let (a, b) = (self.knots[i], o.knots[j])
+            if a.left == 0 && b.left == 0 {
+                for p in self.corners[a.from..a.to] {
+                    for q in o.corners[b.from..b.to] {
+                        let c = between(p, q)
+                        if c.0 < best.0 && c.0 <= bound {
+                            best = c
+                            bound = c.0
+                        }
+                    }
+                }
+                continue
+            }
+            // the larger box is opened; the nearer half waits on top
+            let first = b.left == 0 || a.left != 0 && a.to - a.from >= b.to - b.from
+            let one = if first { (apart(self.knots[a.left].box, b.box), a.left, j) } else { (apart(a.box, o.knots[b.left].box), i, b.left) }
+            let two = if first { (apart(self.knots[a.left + 1].box, b.box), a.left + 1, j) } else { (apart(a.box, o.knots[b.left + 1].box), i, b.left + 1) }
+            if one.0 < two.0 {
+                waiting.push(two)
+                waiting.push(one)
+            } else {
+                waiting.push(one)
+                waiting.push(two)
+            }
+        }
+        best
+    }
+
+    /// How far a ray flies until it meets a triangle
+    fn meets(self, from: Vec3, dir: Vec3) -> f32 {
+        mut best = f32.INFINITY
+        mut waiting = [0]
+        while let Some(i) = waiting.pop() {
+            let k = self.knots[i]
+            if k.box.intersect_ray(Ray(from, dir, far: best)) == None { continue }
+            if k.left != 0 {
+                waiting.push(k.left)
+                waiting.push(k.left + 1)
+                continue
+            }
+            for [a, b, c] in self.corners[k.from..k.to] {
+                let n = (b - a).cross(c - a)
+                let t = (a - from).dot(n) / dir.dot(n)
+                if !(t >= 0 && t < best) { continue }
+                let p = from + dir * t
+                if (b - a).cross(p - a).dot(n) >= 0 && (c - b).cross(p - b).dot(n) >= 0 && (a - c).cross(p - c).dot(n) >= 0 { best = t }
+            }
+        }
+        best
+    }
+
+    /// Whether a place is inside: the triangles around it fill all directions
+    fn holds(self, p: Vec3) -> bool {
+        if !self.box().contains(p) { return false }
+        mut sum = 0.0
+        for t in self.corners {
+            let (a, b, c) = (t[0] - p, t[1] - p, t[2] - p)
+            let (x, y, z) = (f64(a.length()), f64(b.length()), f64(c.length()))
+            let below = x * y * z + f64(a.dot(b)) * z + f64(b.dot(c)) * x + f64(c.dot(a)) * y
+            sum += 2 * f64(a.dot(b.cross(c))).atan2(below)
+        }
+        sum > 2 * PI
+    }
+}
+
+/// The distance between two boxes, 0 when they meet
+fn apart(a: Aabb, b: Aabb) -> f32 noalloc { (a.min - b.max).max(b.min - a.max).max(Vec3.ZERO).length() }
+
+/// The distance of two triangles and where
+fn between(p: [Vec3; 3], q: [Vec3; 3]) -> (f32, Vec3, Vec3) noalloc {
+    mut best = (f32.INFINITY, Vec3.ZERO, Vec3.ZERO)
+    for i in 0..3 {
+        let (a, b) = (p[i], p[(i + 1) % 3])
+        let (c, d) = (q[i], q[(i + 1) % 3])
+        if let Some(x) = crossing(a, b, q) { return (0, x, x) }
+        if let Some(x) = crossing(c, d, p) { return (0, x, x) }
+        let on_q = on_triangle(a, q)
+        if a.distance(on_q) < best.0 { best = (a.distance(on_q), a, on_q) }
+        let on_p = on_triangle(c, p)
+        if c.distance(on_p) < best.0 { best = (c.distance(on_p), on_p, c) }
+        for j in 0..3 {
+            let (x, y) = on_edges(a, b, q[j], q[(j + 1) % 3])
+            if x.distance(y) < best.0 { best = (x.distance(y), x, y) }
+        }
+    }
+    best
+}
+
+/// Where the way from a to b goes through a triangle
+fn crossing(a: Vec3, b: Vec3, t: [Vec3; 3]) -> Vec3? noalloc {
+    let n = (t[1] - t[0]).cross(t[2] - t[0])
+    let (u, v) = ((a - t[0]).dot(n), (b - t[0]).dot(n))
+    if u > 0 && v > 0 || u < 0 && v < 0 || u == v { return None }
+    let p = a + (b - a) * (u / (u - v))
+    let inside = (t[1] - t[0]).cross(p - t[0]).dot(n) >= 0 && (t[2] - t[1]).cross(p - t[1]).dot(n) >= 0 && (t[0] - t[2]).cross(p - t[2]).dot(n) >= 0
+    if inside { Some(p) } else { None }
+}
+
+/// The place of a triangle that is nearest to p
+fn on_triangle(p: Vec3, t: [Vec3; 3]) -> Vec3 noalloc {
+    let n = (t[1] - t[0]).cross(t[2] - t[0])
+    let square = n.length_squared()
+    if square > 0 {
+        let q = p - n * ((p - t[0]).dot(n) / square)
+        if (t[1] - t[0]).cross(q - t[0]).dot(n) >= 0 && (t[2] - t[1]).cross(q - t[1]).dot(n) >= 0 && (t[0] - t[2]).cross(q - t[2]).dot(n) >= 0 { return q }
+    }
+    mut best = t[0]
+    for i in 0..3 {
+        let (a, e) = (t[i], t[(i + 1) % 3] - t[i])
+        let q = a + e * ((p - a).dot(e) / e.length_squared().max(f32.MIN_POSITIVE)).max(0).min(1)
+        if q.distance(p) < best.distance(p) { best = q }
+    }
+    best
+}
+
+/// The two nearest places of the edges a b and c d
+fn on_edges(a: Vec3, b: Vec3, c: Vec3, d: Vec3) -> (Vec3, Vec3) noalloc {
+    let (u, v, w) = (b - a, d - c, a - c)
+    let (uu, uv, vv) = (u.length_squared().max(f32.MIN_POSITIVE), u.dot(v), v.length_squared().max(f32.MIN_POSITIVE))
+    let (uw, vw) = (u.dot(w), v.dot(w))
+    let area = uu * vv - uv * uv
+    let s = if area > 1e-6 * uu * vv { ((uv * vw - vv * uw) / area).max(0).min(1) } else { 0 }
+    let t = ((uv * s + vw) / vv).max(0).min(1)
+    let again = ((uv * t - uw) / uu).max(0).min(1)
+    (a + u * again, c + v * t)
+}
+
+/// Numbers from -1 to 1 for tests
+fn next(mut seed: int) -> f32 {
+    seed = seed * 16807 % 2147483647
+    f32(seed % 2000) / 1000 - 1
+}
+
+test "distances of triangles against many places on them" {
+    mut seed = 1
+    for round in 0..60 {
+        mut (p, q) = ([Vec3.ZERO; 3], [Vec3.ZERO; 3])
+        for i in 0..3 {
+            p[i] = Vec3(next(mut seed), next(mut seed), next(mut seed))
+            q[i] = Vec3(next(mut seed) + f32(round % 3), next(mut seed), next(mut seed))
+        }
+        let (d, a, b) = between(p, q)
+        assert (a.distance(b) - d).abs() < 1e-5
+        mut least = f32.INFINITY
+        for i in 0..=24 { for j in 0..=24 - i { for k in 0..=24 { for l in 0..=24 - k {
+            let x = p[0] + (p[1] - p[0]) * (f32(i) / 24) + (p[2] - p[0]) * (f32(j) / 24)
+            let y = q[0] + (q[1] - q[0]) * (f32(k) / 24) + (q[2] - q[0]) * (f32(l) / 24)
+            least = least.min(x.distance(y))
+        } } } }
+        assert d <= least + 1e-5 && least < d + 0.12, f"{round}: {d} {least}"
+    }
+}
+
+test "distances of meshes" {
+    let a = Tree.of(geo.sphere(1))
+    for (x, want) in [(f32(3), 1.0), (2.01, 0.01), (1.5, 0)] {
+        let b = Tree.of(geo.sphere(1).translate(Vec3(x, 0, 0)))
+        assert (a.nearest(b, f32.INFINITY).0 - f32(want)).abs() < 1e-5
+        assert (a.nearest(b, 0.5).0 == f32.INFINITY) == (want > 0.5)
+    }
+    assert a.holds(Vec3(0.5, 0.5, 0.5)) && !a.holds(Vec3(0.9, 0.9, 0.9)) && !a.holds(Vec3(2, 0, 0))
+    assert (a.meets(Vec3.ZERO, Vec3.Y) - 1).abs() < 1e-5 && a.meets(Vec3(3, 0, 0), Vec3.X) == f32.INFINITY
+}
+
+/// The kinds of what was found, for tests
+fn found(s: Scene) -> List<str> { check(s).map(|f| f.rule).collect() }
+fn stands(m: Mesh) -> List<str> { printable(m).map(|f| f.rule).collect() }
+
+test "what check finds by itself" {
+    assert check(Scene.from_mesh(geo.sphere(1))).is_empty() && check(Scene.from_mesh(geo.plane(Vec2(1, 1)))).is_empty()
+    assert found(Scene.from_mesh(geo.cube(1).flip())) == ["inside out"]
+    mut holed = geo.sphere(1)
+    holed.triangles.remove(200)
+    assert found(Scene.from_mesh(holed)) == ["hole"]
+    mut turned = geo.sphere(1)
+    let t = turned.triangles[200]
+    turned.triangles[200] = [t[0], t[2], t[1]]
+    assert found(Scene.from_mesh(turned)) == ["hole"]
+    // one of two pieces looks inwards; a hollow ball is right
+    assert found(Scene.from_mesh(geo.cube(1).merge(geo.cube(1).flip().translate(Vec3(3, 0, 0))))) == ["inside out"]
+    assert found(Scene.from_mesh(geo.sphere(1).merge(geo.sphere(0.9).flip()))).is_empty()
+    mut wild = geo.cube(1)
+    wild.positions[0].x = f32.NAN
+    assert found(Scene.from_mesh(wild)).contains("finite")
+}
+
+test "gaps" {
+    mut s = Scene()
+    s.add("body", geo.cube(0.1))
+    let handle = s.add("handle", geo.box(Vec3(0.04, 0.02, 0.02)), at: Vec3(0.0718, 0, 0))
+    let found = check(s)
+    assert found.len() == 1 && found[0].node == "handle" && (found[0].value - 0.0018).abs() < 1e-6
+    assert found[0].text.starts_with("handle is 1.8 mm from body at (0.0518") && found[0].fix == "move by (-0.0018, 0, 0) or unite with a fillet"
+    for x in [0.07, 0.06, 0.0, 0.2] {
+        s[handle].at.x = x
+        assert check(s).is_empty(), f"{x}"
+    }
+    // a part that holds on to another one may come close to a third
+    s[handle].at.x = 0.07
+    s.add("cap", geo.cube(0.02), at: Vec3(0.055, 0.0205, 0), parent: None)
+    assert check(s).is_empty()
+}
+
+test "rules" {
+    mut s = Scene()
+    let body = s.add("body", geo.cube(1))
+    s.add("pin", geo.cylinder(0.1, 0.5), at: Vec3(0, 0.75, 0), parent: body)
+    s.add("core", geo.cube(0.2))
+    s.add("far", geo.cube(1), at: Vec3(5, 0, 0))
+    let good = [Rule.Closed("body"), OnePart("body"), Touches("pin", "body", within: 0), Apart("far", "body", by: 3.9), Inside("core", "body"),
+        Size("far", Vec3.splat(0.9), Vec3.splat(1.1)), Thickness("far", 0.99)]
+    assert check(s, good).is_empty()
+    for (r, value) in [(Rule.Touches("far", "body", within: 1), 4.0), (Apart("far", "body", by: 4.5), 4), (Inside("pin", "body"), 0), (Inside("far", "body"), 4),
+        (Size("far", Vec3.ZERO, Vec3(0.5, 2, 2)), 1), (Thickness("pin", 0.3), 0.2), (Closed("nothing"), 0)] {
+        let found = check(s, [r])
+        assert found.len() == 1 && (found[0].value - value).abs() < 0.02, f"{r:?}: {found:?}"
+    }
+}
+
+test "light" {
+    mut s = Scene()
+    s.add("floor", geo.plane(Vec2(10, 10)))
+    s.add_light(Light.point(Vec3(1, 3, 2), power: 81.9))
+    let found = check(s)
+    assert found.len() == 1 && found[0].text == "floor gets 9.1 times white from the light at (1, 3, 2)" && found[0].fix == "power: 9 makes it just white", f"{found:?}"
+    for (power, rules) in [(f32(9), 0), (17.9, 0), (18.1, 1), (0.19, 0), (0.17, 1)] {
+        s.lights[0].power = power
+        assert check(s).len() == rules, f"{power}"
+    }
+    s.sky = Some(Sky.Solid(Color.WHITE))                              // the sky lights it
+    assert check(s).is_empty()
+}
+
+test "printable" {
+    assert stands(geo.cylinder(0.01, 0.02)).is_empty() && stands(geo.sphere(0.01)) == ["stand"]
+    assert stands(geo.box(Vec3(0.02, 0.0005, 0.02))) == ["thickness"] && stands(geo.cube(0.02).flip()) == ["inside out"]
+    assert stands(geo.plane(Vec2(0.1, 0.1))).contains("open") && stands(geo.cube(0.02).merge(geo.cube(0.02).translate(Vec3(0.1, 0, 0)))) == ["one part"]
+    // the repair that is offered works
+    assert stands(geo.sphere(0.01).split(Plane(Vec3.Y, -0.009)).0).is_empty() && printable(geo.sphere(0.01))[0].fix.ends_with("split(Plane(Vec3.Y, -0.009)).0")
+}
+
+test "a sheet shows inner sides in red, and works for nothing, for many and for broken parts" {
+    let red = |img: Image<Rgba8>| img.crop(0, 40, 1536, 380).flatten().filter(|p| p.r > 150 && p.g < 60 && p.b < 60).count()
+    assert red(sheet(Scene.from_mesh(geo.sphere(1)), 3)) == 0 && red(sheet(Scene.from_mesh(geo.sphere(1).flip()), 3)) > 50000
+    assert sheet(Scene(), 1).height() > 400
+    mut s = Scene()
+    for i in 0..15 { s.add(f"a part with a long name\n{i}", geo.cube(0.1), at: Vec3(f32(i % 4), f32(i / 4), 0) * 0.3) }
+    s.add("broken", Mesh([Vec3(f32.NAN, 0, 0)], [[0, 0, 0]]))
+    assert sheet(s, 99).height() == 2 * CELL_H + 15 * 34 + 16
+}
+
+test "a rim is seen from above although it has the shade of the floor" {
+    let cup = geo.revolve([Vec2(0, 0), Vec2(1, 0), Vec2(1, 2), Vec2(0.9, 2), Vec2(0.9, 0.1), Vec2(0, 0.1)], segments: 96)
+    let img = sheet(Scene.from_mesh(cup), 3)
+    // the row through the middle of the view from above: outer edge, rim, floor, rim, outer edge
+    let row = CELL_H / 2 - 4
+    mut lines = 0
+    for x in 2 * CELL_W + 10..3 * CELL_W - 10 { if img[row, x].g < 110 && img[row, x - 1].g >= 110 { lines += 1 } }
+    assert lines == 4, f"{lines}"
+}
+
+test "what has changed" {
+    mut a = Scene()
+    let one = a.add("one", geo.cube(1))
+    a.add("two", geo.cube(1), at: Vec3(2, 0, 0))
+    a.add("gone", geo.cube(1), at: Vec3(4, 0, 0))
+    a.add("ball", geo.sphere(0.5), at: Vec3(0, 2, 0))
+    mut b = a
+    assert diff(a, b).moved.is_empty() && diff(a, b).resized.is_empty()
+    b[one].at.y = 0.25
+    b[b.find("two").unwrap()].scale = Vec3(1, 2, 1)
+    b[b.find("gone").unwrap()].name = "new"
+    let d = diff(a, b)
+    assert d.moved == ["one"] && d.resized == ["two"] && d.removed == ["gone"] && d.added == ["new"]
+    let count = |left: int, f: fn(Rgba8) -> bool| d.picture.crop(left, 40, 508, 380).flatten().filter(f).count()
+    assert count(2, |p| p.r > 90 && p.g < 70) > 500 && count(2, |p| p.g > 100 && p.r < 90) == 0
+    assert count(514, |p| p.g > 100 && p.r < 90) > 500
+}
+
+test "measures as text" {
+    let m = measure(geo.box(Vec3(0.08, 0.02, 0.04)))
+    assert f"{m}" == "size: 80 x 20 x 40 mm\ncenter: (0, 0, 0) m\nvolume: 64 cm3\narea: 112 cm2\ncomponents: 1\nwatertight: yes, 0 open edges\ntriangles: 12", f"{m}"
+    assert !measure(geo.disk(1)).watertight && measure(geo.disk(1)).open_edges == 32
+}

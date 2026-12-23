@@ -1,0 +1,60 @@
+fn solve(a: [[f64]], b: [f64]) -> List<f64> ! Error {
+    let n = b.len()
+    mut m = List<List<f64>>()
+    for (i, row) in a.enumerate() {
+        mut r = List<f64>()
+        for v in row { r.push(v) }
+        r.push(b[i])
+        m.push(r)
+    }
+    for col in 0..n {
+        mut p = col
+        let below = col + 1
+        for r in below..n {
+            if m[r][col].abs() > m[p][col].abs() { p = r }
+        }
+        if m[p][col].abs() < 0.000000000001 { return Err("singular matrix") }
+        let tmp = m[p]
+        m[p] = m[col]
+        m[col] = tmp
+        let width = n + 1
+        for r in 0..n {
+            if r != col {
+                let f = m[r][col] / m[col][col]
+                for c in col..width {
+                    m[r][c] = m[r][c] - f * m[col][c]
+                }
+            }
+        }
+    }
+    mut x = [0.0; n]
+    for i in 0..n { x[i] = m[i][n] / m[i][i] }
+    x
+}
+
+fn residual(a: [[f64]], b: [f64], x: [f64]) -> f64 {
+    mut worst = 0.0
+    for (i, row) in a.enumerate() {
+        mut sum = 0.0
+        for (j, v) in row.enumerate() { sum += v * x[j] }
+        worst = worst.max((sum - b[i]).abs())
+    }
+    worst
+}
+
+fn show(a: [[f64]], b: [f64]) {
+    match solve(a, b) {
+        Ok(x) => {
+            for (i, v) in x.enumerate() { print(f"x{i} = {v:.6}") }
+            let r = residual(a, b, x)
+            print(f"residual {r:.3e}")
+        }
+        Err(e) => print(f"error: {e}"),
+    }
+}
+
+fn main() {
+    show([[4.0, 1.0, 0.0, 0.0], [1.0, 4.0, 1.0, 0.0], [0.0, 1.0, 4.0, 1.0], [0.0, 0.0, 1.0, 4.0]], [1.0, 2.0, 3.0, 4.0])
+    show([[0.0, 2.0], [3.0, 1.0]], [4.0, 5.0])
+    show([[1.0, 2.0, 3.0], [2.0, 4.0, 6.0], [1.0, 0.0, 1.0]], [1.0, 2.0, 3.0])
+}

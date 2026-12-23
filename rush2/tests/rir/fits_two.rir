@@ -1,0 +1,348 @@
+; sums and differences of two values in one arm: at the ends of the numbers where they fit, and values that do not where the arm is not taken
+; out: 9223372036854775807
+; out: 9223372036854775807
+; out: 9223372036854775800
+; out: -9223372036854775808
+; out: -9223372036854775808
+; out: -9223372036854775808
+; out: 9223372036854775807
+; out: 7
+; out: 9223372036854775804
+; out: -9223372036854775808
+; out: -1
+; out: 9223372036854775800
+; out: 9223372036854775806
+; out: -9223372036854775808
+; out: -4
+; out: 9223372036854775807
+; out: 9223372036854775793
+; out: 9223372036854775786
+; out: -9223372036854775808
+; out: -9223372036854775798
+; out: -9223372036854775807
+; out: 9223372036854775806
+; out: -1
+; out: -3
+; out: 0
+; out: 9223372036854775807
+; out: 9223372036854775798
+; out: 0
+; out: 0
+; out: 14
+; out: -9223372036854775807
+; out: -9223372036854775793
+; out: -9223372036854775786
+; out: -9223372036854775808
+; out: 9223372036854775798
+; out: 9223372036854775807
+; out: -9223372036854775806
+; out: 1
+; out: -3
+; out: -9223372036854775808
+; out: -9223372036854775807
+; out: -9223372036854775798
+; out: 0
+; out: 0
+; out: -14
+; out: 9223372036854775807
+; out: 9223372036854775800
+; out: 9223372036854775807
+; out: -9223372036854775801
+; out: -9223372036854775801
+; out: -9223372036854775808
+; out: 9223372036854775807
+; out: 14
+; out: -3
+; out: -9223372036854775801
+; out: -1
+; out: 9223372036854775807
+; out: 4611686018427387903
+; out: -9223372036854775801
+; out: 3
+; out: 0
+; out: 7
+; out: 7
+; out: 0
+; out: -5
+; out: -9223372036854775808
+; out: 9223372036854775807
+; out: 4
+; out: 9223372036854775807
+; out: -9223372036854775808
+; out: -1
+; out: 1
+; out: 4611686018427387903
+; out: -4611686018427387904
+; out: -9
+; expect: 0
+func @sum(i64, i64, i64, i64) -> (i64) noinline {
+b0:
+  %12 = param.i64 3
+  %1 = param.i64 0
+  %3 = param.i64 1
+  %2 = param.i64 2
+  jmp b1
+b1:
+  %4 = phi.i64 [b0 %1] [b3 %6]
+  %5 = phi.i64 [b0 0] [b3 %7]
+  %8 = icmp.eq.i64 %5, %2
+  br %8, b2, b3
+b2:
+  %10 = saddt.i64 %4, %3, site 0
+  jmp b3
+b3:
+  %6 = phi.i64 [b1 %4] [b2 %10]
+  %7 = add.i64 %5, 1
+  %9 = icmp.lt.i64 %7, %12
+  br %9, b1, b4
+b4:
+  ret %6
+}
+func @less(i64, i64, i64, i64) -> (i64) noinline {
+b0:
+  %12 = param.i64 3
+  %1 = param.i64 0
+  %3 = param.i64 1
+  %2 = param.i64 2
+  jmp b1
+b1:
+  %4 = phi.i64 [b0 %1] [b3 %6]
+  %5 = phi.i64 [b0 0] [b3 %7]
+  %8 = icmp.eq.i64 %5, %2
+  br %8, b2, b3
+b2:
+  %10 = ssubt.i64 %4, %3, site 0
+  jmp b3
+b3:
+  %6 = phi.i64 [b1 %4] [b2 %10]
+  %7 = add.i64 %5, 1
+  %9 = icmp.lt.i64 %7, %12
+  br %9, b1, b4
+b4:
+  ret %6
+}
+func @turn(i64, i64, i64, i64) -> (i64) noinline {
+b0:
+  %12 = param.i64 3
+  %1 = param.i64 0
+  %3 = param.i64 1
+  %2 = param.i64 2
+  jmp b1
+b1:
+  %4 = phi.i64 [b0 %1] [b3 %6]
+  %5 = phi.i64 [b0 0] [b3 %7]
+  %8 = icmp.eq.i64 %5, %2
+  br %8, b2, b3
+b2:
+  %10 = ssubt.i64 %3, %4, site 0
+  jmp b3
+b3:
+  %6 = phi.i64 [b1 %4] [b2 %10]
+  %7 = add.i64 %5, 1
+  %9 = icmp.lt.i64 %7, %12
+  br %9, b1, b4
+b4:
+  ret %6
+}
+func @then(i64, i64, i64, i64) -> (i64) noinline {
+b0:
+  %12 = param.i64 3
+  %1 = param.i64 0
+  %3 = param.i64 1
+  %2 = param.i64 2
+  jmp b1
+b1:
+  %4 = phi.i64 [b0 %1] [b3 %6]
+  %5 = phi.i64 [b0 0] [b3 %7]
+  %8 = icmp.eq.i64 %5, %2
+  br %8, b2, b3
+b2:
+  %10 = saddt.i64 %4, %3, site 0
+  %11 = saddt.i64 %10, 7, site 1
+  jmp b3
+b3:
+  %6 = phi.i64 [b1 %4] [b2 %11]
+  %7 = add.i64 %5, 1
+  %9 = icmp.lt.i64 %7, %12
+  br %9, b1, b4
+b4:
+  ret %6
+}
+func @both(i64, i64, i64, i64) -> (i64) noinline {
+b0:
+  %12 = param.i64 3
+  %1 = param.i64 0
+  %3 = param.i64 1
+  %2 = param.i64 2
+  jmp b1
+b1:
+  %4 = phi.i64 [b0 %1] [b3 %6]
+  %5 = phi.i64 [b0 0] [b3 %7]
+  %8 = icmp.eq.i64 %5, %2
+  br %8, b2, b3
+b2:
+  %10 = saddt.i64 %4, %3, site 0
+  %11 = ssubt.i64 %10, %4, site 1
+  jmp b3
+b3:
+  %6 = phi.i64 [b1 %4] [b2 %11]
+  %7 = add.i64 %5, 1
+  %9 = icmp.lt.i64 %7, %12
+  br %9, b1, b4
+b4:
+  ret %6
+}
+func @main() -> (i64) {
+b0:
+  %1 = call.i64 @sum(9223372036854775807, 0, 0, 2)
+  callx @rt_test_print(%1)
+  %2 = call.i64 @sum(9223372036854775800, 7, 0, 3)
+  callx @rt_test_print(%2)
+  %3 = call.i64 @sum(9223372036854775793, 7, 0, 2)
+  callx @rt_test_print(%3)
+  %4 = call.i64 @sum(-9223372036854775808, 0, 0, 3)
+  callx @rt_test_print(%4)
+  %5 = call.i64 @sum(-9223372036854775803, -5, 0, 2)
+  callx @rt_test_print(%5)
+  %6 = call.i64 @sum(-9223372036854775808, -1, 5, 3)
+  callx @rt_test_print(%6)
+  %7 = call.i64 @sum(9223372036854775807, 1, 5, 2)
+  callx @rt_test_print(%7)
+  %8 = call.i64 @sum(3, 4, 0, 3)
+  callx @rt_test_print(%8)
+  %9 = call.i64 @sum(-3, 9223372036854775807, 0, 2)
+  callx @rt_test_print(%9)
+  %10 = call.i64 @sum(0, -9223372036854775808, 0, 3)
+  callx @rt_test_print(%10)
+  %11 = call.i64 @sum(-1, -9223372036854775808, 5, 2)
+  callx @rt_test_print(%11)
+  %12 = call.i64 @sum(9223372036854775799, 1, 0, 3)
+  callx @rt_test_print(%12)
+  %13 = call.i64 @sum(4611686018427387903, 4611686018427387903, 0, 2)
+  callx @rt_test_print(%13)
+  %14 = call.i64 @sum(-4611686018427387904, -4611686018427387904, 0, 3)
+  callx @rt_test_print(%14)
+  %15 = call.i64 @sum(5, -9, 0, 2)
+  callx @rt_test_print(%15)
+  %16 = call.i64 @less(9223372036854775807, 0, 0, 3)
+  callx @rt_test_print(%16)
+  %17 = call.i64 @less(9223372036854775800, 7, 0, 2)
+  callx @rt_test_print(%17)
+  %18 = call.i64 @less(9223372036854775793, 7, 0, 3)
+  callx @rt_test_print(%18)
+  %19 = call.i64 @less(-9223372036854775808, 0, 0, 2)
+  callx @rt_test_print(%19)
+  %20 = call.i64 @less(-9223372036854775803, -5, 0, 3)
+  callx @rt_test_print(%20)
+  %21 = call.i64 @less(-9223372036854775808, -1, 0, 2)
+  callx @rt_test_print(%21)
+  %22 = call.i64 @less(9223372036854775807, 1, 0, 3)
+  callx @rt_test_print(%22)
+  %23 = call.i64 @less(3, 4, 0, 2)
+  callx @rt_test_print(%23)
+  %24 = call.i64 @less(-3, 9223372036854775807, 5, 3)
+  callx @rt_test_print(%24)
+  %25 = call.i64 @less(0, -9223372036854775808, 5, 2)
+  callx @rt_test_print(%25)
+  %26 = call.i64 @less(-1, -9223372036854775808, 0, 3)
+  callx @rt_test_print(%26)
+  %27 = call.i64 @less(9223372036854775799, 1, 0, 2)
+  callx @rt_test_print(%27)
+  %28 = call.i64 @less(4611686018427387903, 4611686018427387903, 0, 3)
+  callx @rt_test_print(%28)
+  %29 = call.i64 @less(-4611686018427387904, -4611686018427387904, 0, 2)
+  callx @rt_test_print(%29)
+  %30 = call.i64 @less(5, -9, 0, 3)
+  callx @rt_test_print(%30)
+  %31 = call.i64 @turn(9223372036854775807, 0, 0, 2)
+  callx @rt_test_print(%31)
+  %32 = call.i64 @turn(9223372036854775800, 7, 0, 3)
+  callx @rt_test_print(%32)
+  %33 = call.i64 @turn(9223372036854775793, 7, 0, 2)
+  callx @rt_test_print(%33)
+  %34 = call.i64 @turn(-9223372036854775808, 0, 5, 3)
+  callx @rt_test_print(%34)
+  %35 = call.i64 @turn(-9223372036854775803, -5, 0, 2)
+  callx @rt_test_print(%35)
+  %36 = call.i64 @turn(-9223372036854775808, -1, 0, 3)
+  callx @rt_test_print(%36)
+  %37 = call.i64 @turn(9223372036854775807, 1, 0, 2)
+  callx @rt_test_print(%37)
+  %38 = call.i64 @turn(3, 4, 0, 3)
+  callx @rt_test_print(%38)
+  %39 = call.i64 @turn(-3, 9223372036854775807, 5, 2)
+  callx @rt_test_print(%39)
+  %40 = call.i64 @turn(0, -9223372036854775808, 0, 3)
+  callx @rt_test_print(%40)
+  %41 = call.i64 @turn(-1, -9223372036854775808, 0, 2)
+  callx @rt_test_print(%41)
+  %42 = call.i64 @turn(9223372036854775799, 1, 0, 3)
+  callx @rt_test_print(%42)
+  %43 = call.i64 @turn(4611686018427387903, 4611686018427387903, 0, 2)
+  callx @rt_test_print(%43)
+  %44 = call.i64 @turn(-4611686018427387904, -4611686018427387904, 0, 3)
+  callx @rt_test_print(%44)
+  %45 = call.i64 @turn(5, -9, 0, 2)
+  callx @rt_test_print(%45)
+  %46 = call.i64 @then(9223372036854775807, 0, 5, 3)
+  callx @rt_test_print(%46)
+  %47 = call.i64 @then(9223372036854775800, 7, 5, 2)
+  callx @rt_test_print(%47)
+  %48 = call.i64 @then(9223372036854775793, 7, 0, 3)
+  callx @rt_test_print(%48)
+  %49 = call.i64 @then(-9223372036854775808, 0, 0, 2)
+  callx @rt_test_print(%49)
+  %50 = call.i64 @then(-9223372036854775803, -5, 0, 3)
+  callx @rt_test_print(%50)
+  %51 = call.i64 @then(-9223372036854775808, -1, 5, 2)
+  callx @rt_test_print(%51)
+  %52 = call.i64 @then(9223372036854775807, 1, 5, 3)
+  callx @rt_test_print(%52)
+  %53 = call.i64 @then(3, 4, 0, 2)
+  callx @rt_test_print(%53)
+  %54 = call.i64 @then(-3, 9223372036854775807, 5, 3)
+  callx @rt_test_print(%54)
+  %55 = call.i64 @then(0, -9223372036854775808, 0, 2)
+  callx @rt_test_print(%55)
+  %56 = call.i64 @then(-1, -9223372036854775808, 5, 3)
+  callx @rt_test_print(%56)
+  %57 = call.i64 @then(9223372036854775799, 1, 0, 2)
+  callx @rt_test_print(%57)
+  %58 = call.i64 @then(4611686018427387903, 4611686018427387903, 5, 3)
+  callx @rt_test_print(%58)
+  %59 = call.i64 @then(-4611686018427387904, -4611686018427387904, 0, 2)
+  callx @rt_test_print(%59)
+  %60 = call.i64 @then(5, -9, 0, 3)
+  callx @rt_test_print(%60)
+  %61 = call.i64 @both(9223372036854775807, 0, 0, 2)
+  callx @rt_test_print(%61)
+  %62 = call.i64 @both(9223372036854775800, 7, 0, 3)
+  callx @rt_test_print(%62)
+  %63 = call.i64 @both(9223372036854775793, 7, 0, 2)
+  callx @rt_test_print(%63)
+  %64 = call.i64 @both(-9223372036854775808, 0, 0, 3)
+  callx @rt_test_print(%64)
+  %65 = call.i64 @both(-9223372036854775803, -5, 0, 2)
+  callx @rt_test_print(%65)
+  %66 = call.i64 @both(-9223372036854775808, -1, 5, 3)
+  callx @rt_test_print(%66)
+  %67 = call.i64 @both(9223372036854775807, 1, 5, 2)
+  callx @rt_test_print(%67)
+  %68 = call.i64 @both(3, 4, 0, 3)
+  callx @rt_test_print(%68)
+  %69 = call.i64 @both(-3, 9223372036854775807, 0, 2)
+  callx @rt_test_print(%69)
+  %70 = call.i64 @both(0, -9223372036854775808, 0, 3)
+  callx @rt_test_print(%70)
+  %71 = call.i64 @both(-1, -9223372036854775808, 5, 2)
+  callx @rt_test_print(%71)
+  %72 = call.i64 @both(9223372036854775799, 1, 0, 3)
+  callx @rt_test_print(%72)
+  %73 = call.i64 @both(4611686018427387903, 4611686018427387903, 0, 2)
+  callx @rt_test_print(%73)
+  %74 = call.i64 @both(-4611686018427387904, -4611686018427387904, 0, 3)
+  callx @rt_test_print(%74)
+  %75 = call.i64 @both(5, -9, 0, 2)
+  callx @rt_test_print(%75)
+  ret 0
+}

@@ -1,0 +1,44 @@
+//! Module tensor of the library, written by tests/check/mklib.py from spec/api
+impl<T, s> Tensor<T, s> {
+    pub fn zeros(shape: Shape<s>) -> Self { panic("") }
+    @alias("filled", "fill") pub fn full(shape: Shape<s>, v: T) -> Self { panic("") }
+    @alias("from_vec", "from_list", "from_data", "from_array", "array", "tensor") pub fn from(xs: [T], shape: Shape<s>) -> Self { panic("") }
+    @alias("cat", "concatenate", "vstack") pub fn concat(parts: [Self]) -> Self { panic("") }
+    @alias("numel") pub fn len(self) -> int { panic("") }
+    @alias("as_slice", "flat", "ravel", "data") pub fn flatten(self) -> [T] { panic("") }
+    @alias("view") pub fn reshape<r>(self, shape: Shape<r>) -> Tensor<T, r> { panic("") }
+    pub fn permute(self, order: [int]) -> Self { panic("") }
+    @alias("apply") pub fn map<U>(self, f: fn(T) -> U) -> Tensor<U, s> { panic("") }
+}
+impl<s> Tensor<f32, s> {
+    @alias("normal", "random_normal") pub fn randn(shape: Shape<s>, mut rng: Rng, scale: f32 = 1) -> Self { panic("") }
+    pub fn sum(self) -> f32 { panic("") }
+    pub fn mean(self) -> f32 { panic("") }
+    pub fn min(self) -> f32 { panic("") }
+    pub fn max(self) -> f32 { panic("") }
+    pub fn argmax(self) -> int { panic("") }
+    @alias("norm2", "l2_norm") pub fn norm(self) -> f32 { panic("") }
+}
+impl<n, k> Tensor<f32, [n, k]> {
+    @alias("mm") pub fn matmul<m>(self, b: Tensor<f32, [k, m]>) -> Tensor<f32, [n, m]> { panic("") }
+    @alias("mul_vec", "mv", "gemv") pub fn matvec(self, x: Tensor<f32, [k]>) -> Tensor<f32, [n]> { panic("") }
+    @alias("t") pub fn transpose(self) -> Tensor<f32, [k, n]> { panic("") }
+    @alias("quantized") pub fn quantize<K>(self) -> Tensor<K, [n, k]> { panic("") }
+}
+impl<K, n, k> Tensor<K, [n, k]> {
+    @alias("dequantized") pub fn dequantize(self) -> Tensor<f32, [n, k]> { panic("") }
+}
+impl<n> Tensor<f64, [n, n]> {
+    pub fn solve(self, b: Tensor<f64, [n]>) -> Tensor<f64, [n]> ! Error { panic("") }
+    @alias("inv") pub fn inverse(self) -> Tensor<f64, [n, n]> ! Error { panic("") }
+    pub fn cholesky(self) -> Tensor<f64, [n, n]> ! Error { panic("") }
+    @alias("eigen_symmetric", "symmetric_eigen", "eig_sym") pub fn eigh(self) -> (Tensor<f64, [n]>, Tensor<f64, [n, n]>) { panic("") }
+    @alias("determinant") pub fn det(self) -> f64 { panic("") }
+}
+impl<n, m> Tensor<f64, [n, m]> {
+    pub fn qr(self) -> (Tensor<f64, [n, _]>, Tensor<f64, [_, m]>) { panic("") }
+    pub fn svd(self) -> (Tensor<f64, [n, _]>, Tensor<f64, [_]>, Tensor<f64, [_, m]>) { panic("") }
+}
+pub enum Rounding { Exact, Any }
+pub fn matmul<n, k, m>(a: Tensor<f32, [n, k]>, b: Tensor<f32, [k, m]>, mut out: Tensor<f32, [n, m]>, order: Rounding = Exact) noalloc { }
+pub fn matmul_i8<K, n, k, m>(a: Tensor<K, [n, k]>, b: Tensor<f32, [k, m]>) -> Tensor<f32, [n, m]> { panic("") }

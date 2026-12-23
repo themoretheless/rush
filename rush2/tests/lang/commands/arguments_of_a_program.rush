@@ -1,0 +1,13 @@
+//! spec: 9.3 a field without default is a position, one with a default an option, bool a switch, List<str> the rest
+//! expect:
+//! | Args(input: "a.txt", max_size: 5, fast: true, rest: ["b", "c"])
+//! | 7
+//! | true
+//! | true
+struct Args { input: str, max_size: int = 10, fast: bool = false, rest: List<str> }
+fn main() ! Error {
+    print(cli.parse_from<Args>(["a.txt", "--max-size", "5", "--fast", "b", "c"])?)
+    print(cli.parse_from<Args>(["--max-size=7", "a.txt"])?.max_size)
+    print(cli.parse_from<Args>(["a.txt", "--none"]).is_err())
+    print(cli.parse_from<Args>([]).is_err())
+}

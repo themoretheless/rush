@@ -1,0 +1,19 @@
+//! spec: 2.2 text is measured in bytes; chars() gives characters
+//! expect:
+//! | 10
+//! | 10
+//! | 4
+//! | [1, 2, 3, 4]
+//! | 97
+//! | 195
+//! | [97, 233, 8364, 128512]
+fn main() {
+    let s = "aé€😀"
+    print(s.len())
+    print(s.bytes().len())
+    print(s.chars().count())
+    print(s.chars().map(|c| c.len_utf8()).collect())
+    print(s.byte_at(0))
+    print(s.byte_at(1))
+    print(s.chars().map(|c| int(c)).collect())
+}

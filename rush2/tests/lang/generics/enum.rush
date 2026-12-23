@@ -1,0 +1,24 @@
+//! spec: 2.4 generic enums
+//! expect:
+//! | [1, 2, 3, 5, 8, 9]
+enum Tree<T> { Leaf, Node(Tree<T>, T, Tree<T>) }
+fn insert<T>(t: Tree<T>, x: T) -> Tree<T> {
+    match t {
+        Leaf => Node(Leaf, x, Leaf)
+        Node(l, y, r) => if x < y { Node(insert(l, x), y, r) } else { Node(l, y, insert(r, x)) }
+    }
+}
+fn walk<T>(t: Tree<T>, mut out: List<T>) {
+    if let Node(l, y, r) = t {
+        walk(l, mut out)
+        out.push(y)
+        walk(r, mut out)
+    }
+}
+fn main() {
+    mut t = Leaf
+    for x in [5, 2, 8, 1, 9, 3] { t = insert(t, x) }
+    mut out = List<int>()
+    walk(t, mut out)
+    print(out)
+}

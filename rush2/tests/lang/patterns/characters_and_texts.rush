@@ -1,0 +1,17 @@
+//! spec: 1.2 patterns: characters, ranges of characters, texts
+//! expect:
+//! | letter letter digit under other other
+//! | 20
+fn class(c: char) -> str {
+    match c {
+        'a'..='z' | 'A'..='Z' => "letter"
+        '0'..='9' => "digit"
+        '_' => "under"
+        _ => "other"
+    }
+}
+fn key(s: str) -> int { match s { "one" => 1, "two" => 2, _ => 0 } }
+fn main() {
+    print("aZ5_ é".chars().map(class).join(" "))
+    print(key("two") * 10 + key("three"))
+}

@@ -1,0 +1,9 @@
+//! Module sql of the library, written by tests/check/mklib.py from spec/api
+pub struct Db { hidden: int = 0 }
+@alias("connect") pub fn open(path: str) -> Db ! Error uses fs.read(path), fs.write(path) { panic("") }
+impl Db {
+    @alias("exec", "run") pub fn execute(self, q: Template) -> int ! Error { panic("") }
+    @alias("query_all", "rows", "fetch_all") pub fn query<T>(self, q: Template) -> List<T> ! Error { panic("") }
+    @alias("one", "query_optional", "query_opt", "fetch_one", "query_row") pub fn query_one<T>(self, q: Template) -> T? ! Error { panic("") }
+    @alias("atomic", "change") pub fn transaction<T>(self, f: fn() -> T ! Error) -> T ! Error { panic("") }
+}

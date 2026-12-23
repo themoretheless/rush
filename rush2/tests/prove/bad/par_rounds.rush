@@ -1,0 +1,12 @@
+//! par for: which rounds may meet
+fn meet() { mut out = [0; 10] ; par for i in 0..20 { out[i / 2] = i } ; print(out) }    //~ kept apart
+fn rows(w: int) { if w < 0 || w > 1000 { return } ; mut out = List<int>() ; out.resize(3 * w, 0) ; par for i in 0..3 { for j in 0..w { out[i * w + j] = i * 10 + j } } ; print(out) }
+fn own() { mut out = [0; 100] ; par for i in 0..100 { out[i] = i * i } ; print(out) }
+fn histogram() { mut h = [0; 4] ; par for x in 0..10 { h[x % 4] += 1 } ; print(h) }    //~ kept apart, kept overflow
+fn next1(mut xs: List<int>) { par for i in 1..xs.len() { xs[i] = xs[i - 1] +% 1 } }    //~ kept apart
+fn even(mut xs: List<int>, n: int) { if n * 2 <= xs.len() { par for i in 0..n { xs[2 * i] = xs[2 * i + 1] } } }    //~ kept overflow
+fn single(mut xs: List<int>, n: int) { par for i in 0..n { if i == 3 && xs.len() > 0 { xs[0] = i } } }
+fn table(p: List<int>, mut xs: List<int>) { par for i in 0..p.len() { if 0 <= p[i] < xs.len() { xs[p[i]] = i } } }    //~ kept apart
+fn part(mut xs: List<int>, w: int, n: int) { if w > 0 && n >= 0 && n < 1000 && w < 1000 && n * w <= xs.len() { par for i in 0..n { xs[i * w..(i + 1) * w].fill(i) } } }
+fn twice(mut xs: List<int>, n: int) { if xs.len() > 10 { par for i in 0..n { xs[i % 5] = i } } }    //~ kept apart
+fn sizes(mut xs: List<int>) { par for i in 0..xs.len() { xs[i] = xs.len() -% i } }

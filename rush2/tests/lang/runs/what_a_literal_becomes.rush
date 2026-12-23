@@ -1,0 +1,24 @@
+//! spec: 2.2 mut xs = [1, 2, 3], mut xs = [], mut xs = [0; n] are lists; let xs = [1, 2, 3] is an array that becomes a [T]
+//! expect:
+//! | 3 4 1 3 2
+//! | [1, 2, 3, 4]
+//! | [5]
+//! | [0, 0, 6]
+//! | [7, 7]
+fn count(xs: [int]) -> int { xs.len() }
+fn main() {
+    let a = [1, 2, 3]
+    mut b = [1, 2, 3]
+    mut c = []
+    let n = 2
+    mut d = [0; n]
+    let e = [7; n]
+    b.push(4)
+    c.push(5)
+    d.push(6)
+    print(f"{count(a)} {count(b)} {count(c)} {count(d)} {count(e)}")
+    print(b)
+    print(c)
+    print(d)
+    print(e)
+}

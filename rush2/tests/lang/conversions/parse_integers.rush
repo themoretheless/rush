@@ -1,0 +1,27 @@
+//! spec: 2.1 T.parse(text) -> T ! Error
+//! expect:
+//! | 42
+//! | -7
+//! | 0
+//! | 9223372036854775807
+//! | -1
+//! | -1
+//! | -1
+//! | -1
+//! | -1
+//! | -1
+//! | -9223372036854775808
+fn show(r: int ! Error) { print(r ?? -1) }
+fn main() {
+    show(int.parse("42"))
+    show(int.parse("-7"))
+    show(int.parse("0"))
+    show(int.parse("9223372036854775807"))
+    show(int.parse("9223372036854775808"))
+    show(int.parse(""))
+    show(int.parse("12a"))
+    show(int.parse("a12"))
+    show(int.parse("-"))
+    show(int.parse("1.5"))
+    print(int.parse("-9223372036854775808") ?? 0)
+}

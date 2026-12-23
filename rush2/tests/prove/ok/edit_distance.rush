@@ -1,0 +1,41 @@
+//! Tables that are filled row by row
+
+fn edit_distance(a: [u8], b: [u8]) -> int {
+    mut prev = [0; b.len() + 1]
+    mut next = [0; b.len() + 1]
+    for j in 0..prev.len() { prev[j] = j }
+    for i in 0..a.len() {
+        next[0] = i + 1
+        for j in 0..b.len() {
+            let same = if a[i] == b[j] { 0 } else { 1 }
+            next[j + 1] = (prev[j] +% same).min(prev[j + 1] +% 1).min(next[j] +% 1)
+        }
+        swap(mut prev, mut next)
+    }
+    prev[b.len()]
+}
+
+fn longest_common(a: [u8], b: [u8]) -> int {
+    let w = b.len() + 1
+    mut t = [0; (a.len() + 1) * w]                  //~ kept overflow
+    for i in 1..a.len() + 1 {
+        for j in 1..b.len() + 1 {
+            t[i * w + j] = if a[i - 1] == b[j - 1] { t[(i - 1) * w + j - 1] +% 1 } else { t[(i - 1) * w + j].max(t[i * w + j - 1]) }
+        }
+    }
+    t[a.len() * w + b.len()]
+}
+
+fn knapsack(weights: [int], values: [int], room: int) -> int
+    requires weights.len() == values.len()
+    requires 0 <= room <= 1_000_000
+{
+    mut best = [0; room + 1]
+    for i in 0..weights.len() {
+        let w = weights[i]
+        if w > 0 {
+            for r in (w..room + 1).rev() { best[r] = best[r].max(best[r - w] +% values[i]) }
+        }
+    }
+    best[room]
+}

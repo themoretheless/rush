@@ -1,0 +1,79 @@
+; A check that fails inside of two loops, after stores that stay
+; kernel @trap_deep$gpu 60 7 1
+; buf a i32 64 rand 98 0 64
+; env 0 ptr a 0
+; env 8 i64 64
+; buf o i32 420 zero
+; env 16 ptr o 0
+; env 24 i64 420
+func @trap_deep$gpu(i64, i64, i64, i64) -> () {
+b0:
+  %0 = param.i64 0
+  %1 = param.i64 1
+  %2 = param.i64 2
+  %3 = param.i64 3
+  %4 = const.i64 60
+  %5 = mul.i64 %1, %4
+  %6 = add.i64 %5, %0
+  %7 = const.i64 0
+  %8 = const.i64 5
+  jmp b1
+b1:
+  %9 = phi.i64 [b0 %7] [b3 %45]
+  %10 = icmp.lt.i64 %9, %8
+  br %10, b2, b4
+b2:
+  %11 = const.i32 0
+  %12 = const.i64 1
+  %13 = add.i64 %0, %12
+  %14 = const.i64 0
+  jmp b5
+b3:
+  %43 = phi.i64 [b8 %38]
+  %44 = const.i64 1
+  %45 = add.i64 %43, %44
+  jmp b1
+b4:
+  %46 = phi.i64 [b1 %9]
+  ret
+b5:
+  %15 = phi.i64 [b2 %9] [b7 %33]
+  %16 = phi.i32 [b2 %11] [b7 %34]
+  %17 = phi.i64 [b2 %14] [b7 %37]
+  %18 = icmp.lt.i64 %17, %13
+  br %18, b6, b8
+b6:
+  %19 = const.i64 9
+  %20 = mul.i64 %1, %19
+  %21 = add.i64 %17, %20
+  %22 = const.i64 11
+  %23 = mul.i64 %9, %22
+  %24 = add.i64 %21, %23
+  %25 = const.i64 64
+  %26 = srem.i64 %24, %25
+  %27 = load.i64 %3[8]
+  chkidx %26, %27, site 1
+  %28 = load.i64 %3[0]
+  %29 = load.i32 %28[%26*4]
+  chkidx %29, %27, site 2
+  %30 = load.i32 %28[%29*4]
+  %31 = trunc.i32 %30
+  %32 = add.i32 %16, %31
+  jmp b7
+b7:
+  %33 = phi.i64 [b6 %15]
+  %34 = phi.i32 [b6 %32]
+  %35 = phi.i64 [b6 %17]
+  %36 = const.i64 1
+  %37 = add.i64 %35, %36
+  jmp b5
+b8:
+  %38 = phi.i64 [b5 %15]
+  %39 = phi.i32 [b5 %16]
+  %40 = phi.i64 [b5 %17]
+  %41 = load.i64 %3[24]
+  chkidx %6, %41, site 3
+  %42 = load.i64 %3[16]
+  store.i32 %39, %42[%6*4]
+  jmp b3
+}

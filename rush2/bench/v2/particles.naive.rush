@@ -1,0 +1,73 @@
+// Array of structures: every field of every particle by its index.
+// args: seed n steps
+
+/// Upper 31 bits of a 64-bit linear congruential generator, the same in every implementation.
+struct Rng(u64)
+
+impl Rng {
+    fn next(mut self) -> int {
+        self.0 = self.0 *% 6364136223846793005 +% 1442695040888963407
+        int(self.0 >> 33)
+    }
+}
+
+struct Particle {
+    x: f64,
+    y: f64,
+    z: f64,
+    vx: f64,
+    vy: f64,
+    vz: f64,
+    mass: f64,
+    hits: int,
+}
+
+fn step(mut ps: List<Particle>, dt: f64) {
+    for i in 0..ps.len() {
+        ps[i].x = ps[i].x + ps[i].vx * dt
+        ps[i].y = ps[i].y + ps[i].vy * dt
+        ps[i].z = ps[i].z + ps[i].vz * dt
+        if ps[i].x < 0.0 || ps[i].x > 1.0 {
+            ps[i].vx = -ps[i].vx
+            ps[i].hits = ps[i].hits + 1
+        }
+        if ps[i].y < 0.0 || ps[i].y > 1.0 {
+            ps[i].vy = -ps[i].vy
+            ps[i].hits = ps[i].hits + 1
+        }
+        if ps[i].z < 0.0 || ps[i].z > 1.0 {
+            ps[i].vz = -ps[i].vz
+            ps[i].hits = ps[i].hits + 1
+        }
+    }
+}
+
+fn random_unit(mut rng: Rng) -> f64 { f64(rng.next() & 0xffff) / 65536.0 }
+
+fn main() ! Error {
+    let args = env.args()
+    let seed = u64.parse(args[0])?
+    let n = int.parse(args[1])?
+    let steps = int.parse(args[2])?
+    mut rng = Rng(seed)
+    mut ps = List<Particle>()
+    for i in 0..n {
+        let x = random_unit(mut rng)
+        let y = random_unit(mut rng)
+        let z = random_unit(mut rng)
+        let vx = random_unit(mut rng) - 0.5
+        let vy = random_unit(mut rng) - 0.5
+        let vz = random_unit(mut rng) - 0.5
+        ps.push(Particle(x: x, y: y, z: z, vx: vx, vy: vy, vz: vz, mass: 1.0 + f64(i & 7), hits: 0))
+    }
+    for _ in 0..steps {
+        step(mut ps, 0.0078125)
+    }
+    mut energy = 0.0
+    mut hits = 0
+    for i in 0..ps.len() {
+        energy += ps[i].mass * (ps[i].x + ps[i].y + ps[i].z)
+        hits += ps[i].hits
+    }
+    print(int(energy * 1e6) ^ hits)
+}

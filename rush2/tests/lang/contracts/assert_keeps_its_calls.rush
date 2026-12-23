@@ -1,0 +1,18 @@
+//! spec: 4.2 the condition of assert is evaluated like any expression: calls in it that change something stay
+//! expect:
+//! | next 1
+//! | next 2
+//! | 2 1
+fn next(mut n: int) -> int {
+    n += 1
+    print(f"next {n}")
+    n
+}
+fn main() {
+    mut n = 0
+    assert next(mut n) == 1
+    assert next(mut n) >= 0 || next(mut n) < 0
+    mut s = Set<int>()
+    assert s.insert(5)
+    print(f"{n} {s.len()}")
+}

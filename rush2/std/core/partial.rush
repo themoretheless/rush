@@ -1,0 +1,36 @@
+//! Values that are made field by field: for code that does not know their type, like the readers of JSON, TOML and command lines
+
+/// A T that is filled field by field: `mut p = Partial<T>()`, for a variant of an enum `v.partial()`. In `for f in fields_of<T>() { … }`
+/// p.set(f, value) fills the field f, p.has(f) tells whether somebody did
+@lang("partial") pub struct Partial<T> { which: int = 0 }
+impl<T> Partial<T> {
+    /// The finished value. Fields that nobody has filled take their default; the error names the first one that has none,
+    /// or the first invariant of the structure that does not hold
+    pub fn finish(self) -> T ! Error {
+        mut p = self
+        if const T.is_enum {
+            for v in variants_of<T>() {
+                if p.which == v.index {
+                    for f in v.fields { if !p.has(f) { if const f.has_default { p.set(f, f.default()) } else { return Err(Error(f"{f.name} is missing")) } } }
+                    return Ok(v.build(p))
+                }
+            }
+            Err(Error("no variant was chosen"))
+        } else {
+            for f in fields_of<T>() { if !p.has(f) { if const f.has_default { p.set(f, f.default()) } else { return Err(Error(f"{f.name} is missing")) } } }
+            let broken = p.broken()
+            if broken != "" { return Err(Error(f"the invariant {broken} of {T.name} does not hold")) }
+            Ok(p.build())
+        }
+    }
+}
+
+/// Enums whose variants have no parts can be made from their numbers
+pub trait FromInt {
+    /// The variant with this number, None when there is none: ```enum Level: u8 { Low = 1, High = 5 }; Level.from_int(5) == Some(High)```
+    fn from_int(x: int) -> Self? {
+        for v in variants_of<Self>() { let one = v.build(v.partial()); if mem.number(one) == x { return Some(one) } }
+        None
+    }
+}
+impl<T> FromInt for T { }

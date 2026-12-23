@@ -1,0 +1,13 @@
+//! spec: 5.3 lock gives one task after the other the value
+//! expect:
+//! | 400
+fn work(m: Mutex<int>) {
+    for _ in 0..100 { m.lock(|mut v| v += 1) }
+}
+fn main() {
+    let m = Mutex(0)
+    scope {
+        for _ in 0..4 { spawn work(m) }
+    }
+    print(m.lock(|v| v))
+}

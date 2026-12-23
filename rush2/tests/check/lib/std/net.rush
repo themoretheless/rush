@@ -1,0 +1,12 @@
+//! Module net of the library, written by tests/check/mklib.py from spec/api
+pub struct Socket { hidden: int = 0 }
+pub struct Listener { hidden: int = 0 }
+@alias("tcp_connect", "dial") pub fn connect(host: str, port: int, tls: bool = false, timeout: Duration = Duration.from_secs(30)) -> Socket ! Error uses net(host, port) { panic("") }
+@alias("tcp_listen", "bind") pub fn listen(addr: str) -> Listener ! Error uses listen(addr) { panic("") }
+impl Listener {
+    pub fn accept(self) -> Socket ! Error { panic("") }
+}
+impl Socket {
+    @alias("recv") pub fn read(self, mut into: [u8]) -> int ! Error { panic("") }
+    @alias("send", "write_all", "send_all") pub fn write(self, data: [u8]) ! Error { panic("") }
+}

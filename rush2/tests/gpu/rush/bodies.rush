@@ -1,0 +1,16 @@
+struct Body { x: f32, v: f32, m: f32 }
+
+fn step(mut b: List<Body>, force: List<f32>, dt: f32) {
+    par(gpu) for i in 0..b.len() {
+        b[i].v += force[i] / b[i].m * dt
+        b[i].x += b[i].v * dt
+    }
+}
+
+fn main() {
+    let n = 50
+    mut b = [Body(x: 0.0, v: 0.0, m: 2.0); n]
+    let force = [4.0; n]
+    for k in 0..3 { step(mut b, force, 0.5) }
+    print(b[7].x)
+}

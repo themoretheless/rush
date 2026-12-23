@@ -1,0 +1,13 @@
+//! spec: 1.2 an argument may carry the name of its parameter; parameters may have defaults
+//! expect:
+//! | box 3x2
+//! | box 3x4
+//! | crate 5x6
+//! | bag 7x2
+fn box(w: int, h: int = 2, name: str = "box") -> str { f"{name} {w}x{h}" }
+fn main() {
+    print(box(3))
+    print(box(3, 4))
+    print(box(w: 5, h: 6, name: "crate"))
+    print(box(7, name: "bag"))
+}

@@ -1,0 +1,31 @@
+struct Rule { names: Map<str, List<int>>, seen: Set<int> }
+fn table() -> Map<str, int> { mut m = Map<str, int>(); for w in "a b c dd ee".split(" ") { m[w] = w.len() * 10 }; m.remove("b"); m }
+const M = table()
+const NONE = Map<int, int>()
+fn rule() -> Rule {
+    mut r = Rule(names: Map(), seen: Set())
+    for i in 0..100 { r.seen.insert(i * i) }
+    for i in 0..40 { mut l = List<int>(); for j in 0..i { l.push(j) }; r.names.insert(f"n{i}", l) }
+    r
+}
+const R = rule()
+const BY_NAME = M["ee"] + M["dd"]
+fn main() -> int {
+    out(M["dd"])
+    out(M.len())
+    mut n = 0
+    for (k, v) in M { n = n * 7 + v + k.len() }
+    out(n)
+    out(M.get("b") ?? -1)
+    mut c = M
+    for i in 0..50 { c.insert(f"new{i}", i) }
+    out(c.len() + c["new49"] + c["ee"])
+    out(M.len() + NONE.len())
+    out(NONE.get(3) ?? 77)
+    out(BY_NAME)
+    out(R.names["n39"][38] + R.names["n1"].len())
+    mut hits = 0
+    for i in 0..10000 { if R.seen.contains(i) { hits += 1 } }
+    out(hits)
+    0
+}

@@ -1,0 +1,16 @@
+//! spec: 2.2, 2.6 mut [T]: elements may change, the length may not; a part becomes a mut [T]
+//! expect:
+//! | [6, 4, -1]
+//! | [6, -2, -1]
+fn double(mut xs: [int]) {
+    for x in mut xs { x *= 2 }
+    xs[0] = -1
+    xs.reverse()
+}
+fn main() {
+    mut xs = [1, 2, 3]
+    double(mut xs)
+    print(xs)
+    double(mut xs[1..])
+    print(xs)
+}

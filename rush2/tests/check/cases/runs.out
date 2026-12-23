@@ -1,0 +1,282 @@
+error[E0411]: the elements of a `[int]` can only be read
+  --> ../cases/runs.rush:26:5 in bad
+26 |     c[0] = 1
+         ^^^^
+  found `[int]`
+  25:10 `c` is declared here
+  try F1:
+       let (c, d) = ys.split_at(2)
+       mut c = c
+error[E0321]: this pattern is for 2 elements, a `[int; 3]` has 3
+  --> ../cases/runs.rush:27:9 in bad
+27 |     let [k, l] = [1, 2, 3]
+             ^^^^^^
+  wanted `[int; 3]`
+  try F2: let [k, l, ..] = [1, 2, 3]
+error[E0411]: the elements of a `[int]` can only be read
+  --> ../cases/runs.rush:28:29 in bad
+28 |     for q in ys.chunks(2) { q[0] = 1 }
+                                 ^^^^
+  found `[int]`
+  28:9 `q` is declared here
+note[N401]: `b` is never read (../cases/runs.rush:3:13)
+note[N401]: `p` is never read (../cases/runs.rush:4:10)
+note[N401]: `q` is never read (../cases/runs.rush:4:13)
+note[N401]: `r` is never read (../cases/runs.rush:4:16)
+note[N401]: `s` is never read (../cases/runs.rush:10:10)
+note[N401]: `t` is never read (../cases/runs.rush:10:17)
+note[N401]: `d` is never read (../cases/runs.rush:25:13)
+note[N401]: the value that `c` gets here is never read (../cases/runs.rush:26:5)
+note[N401]: `k` is never read (../cases/runs.rush:27:10)
+note[N401]: `l` is never read (../cases/runs.rush:27:13)
+and 1 more notes
+== f: xs: [[int; 3]; 2], ys: List<[int; 3]>, a: [int; 3], b: [int; 3], p: int, q: int, r: int, x: int, y: int, z: int, x: int, y: int, z: int, |: fn([int; 3]) -> [int; 3], r: [int; 3], x: int, y: int, z: int, zs: [int; 6], x: int, y: int, z: int, s: int, t: int
+2:45	{...	()
+3:5	let [a, b] = xs	()
+3:18	xs	[[int; 3]; 2]  = local xs
+3:9	[a, b]	[[int; 3]; 2]
+3:10	a	[int; 3]  = local a
+3:13	b	[int; 3]  = local b
+4:5	let [p, q, r] = a	()
+4:21	a	[int; 3]  = local a
+4:9	[p, q, r]	[int; 3]
+4:10	p	int  = local p
+4:13	q	int  = local q
+4:16	r	int  = local r
+5:5	for [x, y, z] in xs { print(x + y + z) }	[int; 3]  = decl Seq<[int; 3]>
+5:22	xs	[[int; 3]; 2]  = local xs  > freeze to [[int; 3]]
+5:9	[x, y, z]	[int; 3]
+5:10	x	int  = local x
+5:13	y	int  = local y
+5:16	z	int  = local z
+5:25	{ print(x + y + z) }	()
+5:27	print(x + y + z)	()  = decl print<int>
+5:27	print	-  = decl print
+5:33	x + y + z	-  = field 0
+5:33	x + y + z	int
+5:33	x + y	int
+5:33	x	int  = local x
+5:37	y	int  = local y
+5:41	z	int  = local z
+6:5	for [x, y, z] in ys { print(x + y + z) }	[int; 3]  = decl Seq<[int; 3]>
+6:22	ys	List<[int; 3]>  = local ys  > freeze to [[int; 3]]
+6:9	[x, y, z]	[int; 3]
+6:10	x	int  = local x
+6:13	y	int  = local y
+6:16	z	int  = local z
+6:25	{ print(x + y + z) }	()
+6:27	print(x + y + z)	()  = decl print<int>
+6:27	print	-  = decl print
+6:33	x + y + z	-  = field 0
+6:33	x + y + z	int
+6:33	x + y	int
+6:33	x	int  = local x
+6:37	y	int  = local y
+6:41	z	int  = local z
+7:5	for [x, y, z] in ys.map(|r| r) { print(x + y + z) }	[int; 3]  = decl Iter<[int; 3]>
+7:22	ys.map(|r| r)	Mapped<Cursor<List<[int; 3]>, [int; 3]>, [int; 3], [int; 3]>  = method Iter.map<Cursor<List<[int; 3]>, [int; 3]>, [int; 3], [int; 3]>
+7:22	ys.map	()  = method Iter.map
+7:22	ys	List<[int; 3]>  = local ys  > iter to Cursor<List<[int; 3]>, [int; 3]>
+7:29	|r| r	-  = field 1
+7:29	|r| r	fn([int; 3]) -> [int; 3]
+7:30	r	[int; 3]
+7:30	r	[int; 3]  = local r
+7:33	r	[int; 3]  = local r
+7:9	[x, y, z]	[int; 3]
+7:10	x	int  = local x
+7:13	y	int  = local y
+7:16	z	int  = local z
+7:36	{ print(x + y + z) }	()
+7:38	print(x + y + z)	()  = decl print<int>
+7:38	print	-  = decl print
+7:44	x + y + z	-  = field 0
+7:44	x + y + z	int
+7:44	x + y	int
+7:44	x	int  = local x
+7:48	y	int  = local y
+7:52	z	int  = local z
+8:5	let zs = [1, 2, 3, 4, 5, 6]	()
+8:14	[1, 2, 3, 4, 5, 6]	[int; 6]
+8:15	1	int
+8:18	2	int
+8:21	3	int
+8:24	4	int
+8:27	5	int
+8:30	6	int
+8:9	zs	[int; 6]  = local zs
+9:5	for [x, y, z] in zs.array_chunks<3>() { print(x + y + z) }	[int; 3]  = decl Iter<[int; 3]>
+9:22	zs.array_chunks<3>()	Chain<[int; 3]>  = method [T].array_chunks<int, 3>
+9:22	zs.array_chunks<3>	-
+9:22	zs.array_chunks	()  = method [T].array_chunks
+9:22	zs	[int; 6]  = local zs  > freeze to [int]
+9:9	[x, y, z]	[int; 3]
+9:10	x	int  = local x
+9:13	y	int  = local y
+9:16	z	int  = local z
+9:43	{ print(x + y + z) }	()
+9:45	print(x + y + z)	()  = decl print<int>
+9:45	print	-  = decl print
+9:51	x + y + z	-  = field 0
+9:51	x + y + z	int
+9:51	x + y	int
+9:51	x	int  = local x
+9:55	y	int  = local y
+9:59	z	int  = local z
+10:5	let [s, .., t] = zs	()
+10:22	zs	[int; 6]  = local zs
+10:9	[s, .., t]	[int; 6]
+10:10	s	int  = local s
+10:17	t	int  = local t
+== g: mut xs: List<int>, ys: [int], mut zs: mut [int], mut a: mut [int], mut b: mut [int], c: [int], d: [int], mut e: mut [int], mut h: mut [int], mut p: mut [int], q: [int], mut r: int, mut s: int
+12:51	{...	()
+13:5	let (a, b) = xs.split_at(2)	()
+13:18	xs.split_at(2)	(mut [int], mut [int])  = method mut [T].split_at<int>
+13:18	xs.split_at	()  = method mut [T].split_at
+13:18	xs	List<int>  = local xs  > freeze to mut [int]
+13:30	2	-  = field 1
+13:30	2	int
+13:9	(a, b)	(mut [int], mut [int])
+13:10	a	mut [int]  = local a
+13:13	b	mut [int]  = local b
+14:5	a[0] = 1	()
+14:5	a[0]	int
+14:5	a	mut [int]  = local a
+14:7	0	int
+14:12	1	int
+15:5	let (c, d) = ys.split_at(2)	()
+15:18	ys.split_at(2)	([int], [int])  = method [T].split_at<int>
+15:18	ys.split_at	()  = method [T].split_at
+15:18	ys	[int]  = local ys
+15:30	2	-  = field 1
+15:30	2	int
+15:9	(c, d)	([int], [int])
+15:10	c	[int]  = local c
+15:13	d	[int]  = local d
+16:5	let (e, h) = zs.split_at(2)	()
+16:18	zs.split_at(2)	(mut [int], mut [int])  = method mut [T].split_at<int>
+16:18	zs.split_at	()  = method mut [T].split_at
+16:18	zs	mut [int]  = local zs
+16:30	2	-  = field 1
+16:30	2	int
+16:9	(e, h)	(mut [int], mut [int])
+16:10	e	mut [int]  = local e
+16:13	h	mut [int]  = local h
+17:5	e[0] = h[0]	()
+17:5	e[0]	int
+17:5	e	mut [int]  = local e
+17:7	0	int
+17:12	h[0]	int
+17:12	h	mut [int]  = local h
+17:14	0	int
+18:5	for p in mut xs.chunks(2) { p[0] = p.sum() ; p.reverse() }	mut [int]  = decl Iter<mut [int]>
+18:14	mut xs.chunks(2)	Places<int>
+18:18	xs.chunks(2)	Places<int>  = method mut [T].chunks<int>
+18:18	xs.chunks	()  = method mut [T].chunks
+18:18	xs	List<int>  = local xs  > freeze to mut [int]
+18:28	2	-  = field 1
+18:28	2	int
+18:9	p	mut [int]  = local p
+18:31	{ p[0] = p.sum() ; p.reverse() }	()
+18:33	p[0] = p.sum()	()
+18:33	p[0]	int
+18:33	p	mut [int]  = local p
+18:35	0	int
+18:40	p.sum()	int  = method Iter.sum<Cursor<mut [int], int>, int>
+18:40	p.sum	()  = method Iter.sum
+18:40	p	mut [int]  = local p  > iter to Cursor<mut [int], int>
+18:50	p.reverse()	()  = method mut [T].reverse<int>
+18:50	p.reverse	()  = method mut [T].reverse
+18:50	p	mut [int]  = local p
+19:5	for q in xs.chunks(2) { print(q.sum()) }	[int]  = decl Iter<[int]>
+19:14	xs.chunks(2)	Chain<[int]>  = method [T].chunks<int>
+19:14	xs.chunks	()  = method [T].chunks
+19:14	xs	List<int>  = local xs  > freeze to [int]
+19:24	2	-  = field 1
+19:24	2	int
+19:9	q	[int]  = local q
+19:27	{ print(q.sum()) }	()
+19:29	print(q.sum())	()  = decl print<int>
+19:29	print	-  = decl print
+19:35	q.sum()	-  = field 0
+19:35	q.sum()	int  = method Iter.sum<Cursor<[int], int>, int>
+19:35	q.sum	()  = method Iter.sum
+19:35	q	[int]  = local q  > iter to Cursor<[int], int>
+20:5	let (r, s) = xs.pair_mut(1, 2)	()
+20:18	xs.pair_mut(1, 2)	(mut int, mut int)  = method mut [T].pair_mut<int>
+20:18	xs.pair_mut	()  = method mut [T].pair_mut
+20:18	xs	List<int>  = local xs  > freeze to mut [int]
+20:30	1	-  = field 1
+20:30	1	int
+20:33	2	-  = field 2
+20:33	2	int
+20:9	(r, s)	(mut int, mut int)
+20:10	r	mut int  = local r
+20:13	s	mut int  = local s
+21:5	r += s	()
+21:5	r	int  = local r
+21:10	s	int  = local s
+22:5	print(c.len() + d.len() + b.len())	()  = decl print<int>
+22:5	print	-  = decl print
+22:11	c.len() + d.len() + b.len()	-  = field 0
+22:11	c.len() + d.len() + b.len()	int
+22:11	c.len() + d.len()	int
+22:11	c.len()	int  = method Seq.len<[int], int>
+22:11	c.len	()  = method Seq.len
+22:11	c	[int]  = local c
+22:21	d.len()	int  = method Seq.len<[int], int>
+22:21	d.len	()  = method Seq.len
+22:21	d	[int]  = local d
+22:31	b.len()	int  = method Seq.len<[int], int>
+22:31	b.len	()  = method Seq.len
+22:31	b	mut [int]  = local b  > freeze to [int]
+== bad: ys: [int], c: [int], d: [int], k: int, l: int, q: [int]
+24:19	{...	()
+25:5	let (c, d) = ys.split_at(2)	()
+25:18	ys.split_at(2)	([int], [int])  = method [T].split_at<int>
+25:18	ys.split_at	()  = method [T].split_at
+25:18	ys	[int]  = local ys
+25:30	2	-  = field 1
+25:30	2	int
+25:9	(c, d)	([int], [int])
+25:10	c	[int]  = local c
+25:13	d	[int]  = local d
+26:5	c[0] = 1	()
+26:5	c[0]	int
+26:5	c	[int]  = local c
+26:7	0	int
+26:12	1	int
+27:5	let [k, l] = [1, 2, 3]	()
+27:18	[1, 2, 3]	[int; 3]
+27:19	1	int
+27:22	2	int
+27:25	3	int
+27:9	[k, l]	[int; 3]
+27:10	k	int  = local k
+27:13	l	int  = local l
+28:5	for q in ys.chunks(2) { q[0] = 1 }	[int]  = decl Iter<[int]>
+28:14	ys.chunks(2)	Chain<[int]>  = method [T].chunks<int>
+28:14	ys.chunks	()  = method [T].chunks
+28:14	ys	[int]  = local ys
+28:24	2	-  = field 1
+28:24	2	int
+28:9	q	[int]  = local q
+28:27	{ q[0] = 1 }	()
+28:29	q[0] = 1	()
+28:29	q[0]	int
+28:29	q	[int]  = local q
+28:31	0	int
+28:36	1	int
+== maps: mut m: Map<str, int>, k: str, mut v: int
+30:31	{ for (k, v) in mut m { v *= k.len() } }	()
+30:33	for (k, v) in mut m { v *= k.len() }	(str, mut int)  = decl Iter<(str, mut int)>
+30:47	mut m	mut Map<str, int>  > places to Pairs<str, int>
+30:51	m	Map<str, int>  = local m
+30:37	(k, v)	(str, mut int)
+30:38	k	str  = local k
+30:41	v	mut int  = local v
+30:53	{ v *= k.len() }	()
+30:55	v *= k.len()	()
+30:55	v	int  = local v
+30:60	k.len()	int  = method str.len
+30:60	k.len	()  = method str.len
+30:60	k	str  = local k

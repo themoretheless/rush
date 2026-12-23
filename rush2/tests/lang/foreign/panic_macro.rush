@@ -1,0 +1,11 @@
+//! spec: 1.4 panic!("…") -> panic("…")
+//! expect:
+//! | begin
+//! fixed: 9:     if n > 1 { panic("too many") }
+//! trap: other at 9: too many
+fn main() {
+    let n = int.parse("2") ?? 0
+    print("begin")
+    if n > 1 { panic!("too many") }
+    print("end")
+}

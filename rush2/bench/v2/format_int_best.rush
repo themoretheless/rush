@@ -1,0 +1,71 @@
+// Two digits at a time from a table made at compile time, straight into a list of bytes.
+// args: seed n reps
+
+/// Upper 31 bits of a 64-bit linear congruential generator, the same in every implementation.
+struct Rng(u64)
+
+impl Rng {
+    fn next(mut self) -> int {
+        self.0 = self.0 *% 6364136223846793005 +% 1442695040888963407
+        int(self.0 >> 33)
+    }
+}
+
+const PAIRS = pairs()
+
+fn pairs() -> [[u8; 2]; 100] {
+    mut t: [[u8; 2]; 100] = [[0; 2]; 100]
+    for i in 0..100 { t[i] = [u8('0' + i / 10), u8('0' + i % 10)] }
+    t
+}
+
+fn write_line(mut out: List<u8>, x: int) {
+    mut line: [u8; 21] = [0; 21]
+    line[20] = '\n'
+    mut at = 20
+    // The absolute value of the smallest int needs 64 bits without a sign
+    mut v = u64.wrapping(if x < 0 { 0 -% x } else { x })
+    while v >= 100 {
+        at -= 2
+        line[at..at + 2] = PAIRS[v % 100]
+        v /= 100
+    }
+    if v >= 10 {
+        at -= 2
+        line[at..at + 2] = PAIRS[v]
+    } else {
+        at -= 1
+        line[at] = u8('0' + int(v))
+    }
+    if x < 0 {
+        at -= 1
+        line[at] = '-'
+    }
+    out.extend(line[at..])
+}
+
+fn format_all(xs: [int], mut out: List<u8>) {
+    out.clear()
+    for x in xs { write_line(mut out, x) }
+}
+
+fn main() ! Error {
+    let args = env.args()
+    let seed = u64.parse(args[0])?
+    let n = int.parse(args[1])?
+    let reps = int.parse(args[2])?
+    mut rng = Rng(seed)
+    mut xs = (0..n).map(|_| {
+        let x = rng.next()
+        if x & 1 == 0 { x >> (x & 31) } else { -x }
+    }).collect()
+    mut out = List<u8>()
+    mut h = 0
+    for r in 0..reps {
+        format_all(xs, mut out)
+        h = h *% 31 +% out.len()
+        h = out.step_by(61).fold(h, |h, b| h *% 31 +% b)
+        xs[r % n] = h & 0xffffff
+    }
+    print(h)
+}

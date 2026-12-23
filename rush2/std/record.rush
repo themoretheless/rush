@@ -1,0 +1,93 @@
+//! What a function computes with while nn.value_and_grad records it. The compiler makes a copy of the function in which every f32 tensor, and every
+//! number that depends on one, is a `Rec` of this module (compiler/record.r, docs/grad.md); nobody else needs these names. The
+//! recorded forms of the kernels and their rules stand in std/nn.rush
+
+/// A tensor on the tape of a recording; a number is one of the shape [1]
+pub struct Rec<s> { tape: Ptr<nn.Tape>, v: nn.Var<s>, pub shape: Shape<s> }
+
+/// The tape of a recording, handed to every recorded function
+pub struct Recorder { tape: Ptr<nn.Tape> }
+
+impl Recorder {
+    /// A tensor enters the tape: as a parameter whose derivative is wanted, or as a constant
+    pub fn enter<s>(self, x: Tensor<f32, s>, leaf: bool) -> Rec<s> { rec(self.tape, if leaf { self.tape.at(0).leaf(x) } else { self.tape.at(0).constant(x) }) }
+    /// A tensor that the function only sees
+    pub fn lift<s>(self, x: Tensor<f32, s>) -> Rec<s> { self.enter(x, false) }
+    /// A number that depends on nothing
+    pub fn number(self, x: f32) -> Rec<[1]> { self.enter(Tensor<f32, [1]>.full([1], x), false) }
+}
+
+fn rec<s>(tape: Ptr<nn.Tape>, v: nn.Var<s>) -> Rec<s> { Rec(tape: tape, v: v, shape: v.shape) }
+
+impl<s> Rec<s> {
+    fn pair(self, o: Rec<s>, op: nn.Arith) -> Rec<s> { rec(self.tape, nn.pair(mut self.tape.at(0), self.v, o.v, op)) }
+    fn number(self, op: nn.Arith, k: f32, first: bool) -> Rec<s> { rec(self.tape, nn.number(mut self.tape.at(0), self.v, op, k, first)) }
+    fn each(self, f: nn.Unary) -> Rec<s> { rec(self.tape, nn.map(mut self.tape.at(0), self.v, f)) }
+    pub fn len(self) -> int { self.v.len() }
+    pub fn reshape<r>(self, shape: Shape<r>) -> Rec<r> { rec(self.tape, self.v.reshape(tensor.filled(shape, self.v.len()))) }
+    /// The rows a..b: t[a..b]
+    pub fn part(self, a: int, b: int) -> Rec<s> { rec(self.tape, self.v.part(a, b)) }
+    pub fn sum(self) -> Rec<[1]> { rec(self.tape, nn.total(mut self.tape.at(0), self.v)) }
+    pub fn mean(self) -> Rec<[1]> { rec(self.tape, nn.average(mut self.tape.at(0), self.v)) }
+    pub fn exp(self) -> Rec<s> { self.each(Exp) }
+    pub fn ln(self) -> Rec<s> { self.each(Ln) }
+    pub fn sqrt(self) -> Rec<s> { self.each(Sqrt) }
+    pub fn rsqrt(self) -> Rec<s> { self.each(Rsqrt) }
+    pub fn tanh(self) -> Rec<s> { self.each(Tanh) }
+    pub fn sigmoid(self) -> Rec<s> { self.each(Sigmoid) }
+    pub fn silu(self) -> Rec<s> { self.each(Silu) }
+    pub fn gelu(self) -> Rec<s> { self.each(Gelu) }
+    pub fn relu(self) -> Rec<s> { self.each(Relu) }
+    pub fn softplus(self) -> Rec<s> { self.each(Softplus) }
+    pub fn sin(self) -> Rec<s> { self.each(Sin) }
+    pub fn cos(self) -> Rec<s> { self.each(Cos) }
+    pub fn abs(self) -> Rec<s> { self.each(Abs) }
+}
+impl<n, k> Rec<[n, k]> {
+    pub fn matmul<m>(self, o: Rec<[k, m]>) -> Rec<[n, m]> { rec(self.tape, nn.matmul(mut self.tape.at(0), self.v, o.v)) }
+    pub fn transpose(self) -> Rec<[k, n]> { rec(self.tape, nn.transpose(mut self.tape.at(0), self.v)) }
+}
+impl<s> Neg<Rec<s>> for Rec<s> { fn neg(self) -> Rec<s> { rec(self.tape, nn.negate(mut self.tape.at(0), self.v)) } }
+impl<s> Add<Rec<s>, Rec<s>> for Rec<s> { fn add(self, o: Rec<s>) -> Rec<s> { self.pair(o, Plus) } }
+impl<s> Add<f32, Rec<s>> for Rec<s> { fn add(self, k: f32) -> Rec<s> { self.number(Plus, k, false) } }
+impl<s> Add<Rec<s>, Rec<s>> for f32 { fn add(self, x: Rec<s>) -> Rec<s> { x.number(Plus, self, true) } }
+impl<s> Sub<Rec<s>, Rec<s>> for Rec<s> { fn sub(self, o: Rec<s>) -> Rec<s> { self.pair(o, Minus) } }
+impl<s> Sub<f32, Rec<s>> for Rec<s> { fn sub(self, k: f32) -> Rec<s> { self.number(Minus, k, false) } }
+impl<s> Sub<Rec<s>, Rec<s>> for f32 { fn sub(self, x: Rec<s>) -> Rec<s> { x.number(Minus, self, true) } }
+impl<s> Mul<Rec<s>, Rec<s>> for Rec<s> { fn mul(self, o: Rec<s>) -> Rec<s> { self.pair(o, Times) } }
+impl<s> Mul<f32, Rec<s>> for Rec<s> { fn mul(self, k: f32) -> Rec<s> { self.number(Times, k, false) } }
+impl<s> Mul<Rec<s>, Rec<s>> for f32 { fn mul(self, x: Rec<s>) -> Rec<s> { x.number(Times, self, true) } }
+impl<s> Div<Rec<s>, Rec<s>> for Rec<s> { fn div(self, o: Rec<s>) -> Rec<s> { self.pair(o, Divide) } }
+impl<s> Div<f32, Rec<s>> for Rec<s> { fn div(self, k: f32) -> Rec<s> { self.number(Divide, k, false) } }
+impl<s> Div<Rec<s>, Rec<s>> for f32 { fn div(self, x: Rec<s>) -> Rec<s> { x.number(Divide, self, true) } }
+
+// The kernels of nn under their names
+pub fn embedding<n, d>(table: Rec<[n, d]>, ids: [int]) -> Rec<[_, d]> { rec(table.tape, nn.embedding_r(mut table.tape.at(0), table.v, ids)) }
+pub fn rms_norm<s>(x: Rec<s>, eps: f32 = 1e-6) -> Rec<s> { rec(x.tape, nn.rms_norm_r(mut x.tape.at(0), x.v, eps: eps)) }
+pub fn layer_norm<s>(x: Rec<s>, eps: f32 = 1e-5) -> Rec<s> { rec(x.tape, nn.layer_norm_r(mut x.tape.at(0), x.v, eps: eps)) }
+pub fn softmax<s>(x: Rec<s>) -> Rec<s> { rec(x.tape, nn.softmax_r(mut x.tape.at(0), x.v)) }
+pub fn log_softmax<s>(x: Rec<s>) -> Rec<s> { rec(x.tape, nn.log_softmax_r(mut x.tape.at(0), x.v)) }
+pub fn rope<t, h, d>(x: Rec<[t, h, d]>, offset: int = 0, base: f32 = 10000) -> Rec<[t, h, d]> { rec(x.tape, nn.rope_r(mut x.tape.at(0), x.v, offset: offset, base: base)) }
+pub fn attention<t, h, d>(q: Rec<[t, h, d]>, k: Rec<[t, h, d]>, v: Rec<[t, h, d]>, causal: bool = true) -> Rec<[t, h, d]> {
+    rec(q.tape, nn.attention_r(mut q.tape.at(0), q.v, k.v, v.v, causal: causal))
+}
+pub fn conv2d<h, w, c, a, b, o>(x: Rec<[h, w, c]>, kernel: Rec<[a, b, c, o]>, stride: int = 1, pad: int = 0) -> Rec<[_, _, o]> {
+    rec(x.tape, nn.conv2d_r(mut x.tape.at(0), x.v, kernel.v, stride: stride, pad: pad))
+}
+pub fn cross_entropy<n, v>(logits: Rec<[n, v]>, targets: [int]) -> Rec<[1]> { rec(logits.tape, nn.cross_entropy_r(mut logits.tape.at(0), logits.v, targets)) }
+
+/// f runs with a tape of its own: the parameters, entered by `enter`, go in, the loss comes out. The tape lives here, longer than everything that
+/// knows its address: neither f nor enter can keep a Rec, their results are a loss and what f gets
+fn run<X, R>(f: fn(Recorder, R) -> Rec<[1]>, at: X, enter: fn(Recorder, X) -> R) -> (f32, X) {
+    // The memory of a recording is given back here; only the value and the derivatives go out
+    region {
+        mut tape = nn.Tape()
+        let t = Recorder(tape: Ptr.of(mut tape))
+        let loss = f(t, enter(t, at))
+        nn.derivative(mut tape, loss.v, at)
+    }
+}
+/// What calls of nn.value_and_grad, nn.grad and nn.check_grad become; plain is the function as it was written
+pub fn value_and_grad<X, R>(f: fn(Recorder, R) -> Rec<[1]>, at: X, enter: fn(Recorder, X) -> R) -> (f32, X) { run(f, at, enter) }
+pub fn grad<X, R>(f: fn(Recorder, R) -> Rec<[1]>, at: X, enter: fn(Recorder, X) -> R) -> X { run(f, at, enter).1 }
+pub fn check_grad<X, R>(f: fn(Recorder, R) -> Rec<[1]>, at: X, enter: fn(Recorder, X) -> R, plain: fn(X) -> f32, step: f32 = 1e-3) -> f32 { nn.compare(plain, at, run(f, at, enter).1, step) }

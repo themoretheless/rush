@@ -1,0 +1,75 @@
+fn show
+  param s
+    type: type
+      name str
+  body: block
+    value: call
+      name print
+      arg: arg
+        name s
+fn main
+  body: block
+    let
+      bind text
+      value: str "[<0a>  {"a": 1}<0a>]"
+    do
+      call
+        name show
+        arg: arg
+          name text
+    do
+      call
+        name show
+        arg: arg
+          str "one two"
+    assert
+      quant 0 i
+        in: range
+          from: int 0
+          to: int 3
+        that: quant 0 j
+          in: range
+            from: int 0
+            to: name i
+          that: binary <
+            name j
+            name i
+fn f
+  body: block
+    let
+      bind a
+      value: str "open"
+    let
+      bind b
+      value: str "x"
+---- messages
+error[E0103]: this text has no closing quote
+  --> text_over_lines.rush:19:13 in f
+19 |     let a = "open
+                 ^^^^^
+  a text over several lines stands between three quotes: `"""`
+  try F1: let a = "open"
+note[N561]: a text between single double quotes ends in its line; the end of a line inside of it is written as an escape, or the text stands between """ (text_over_lines.rush:10:16)
+note[N503]: the end of a line ends a statement: `;` is not needed there (text_over_lines.rush:12:3)
+note[N562]: the word stands once: `forall i in a, j in b: …` (text_over_lines.rush:16:30)
+---- repaired
+//! spec: 1.4 a text in double quotes that goes on over several lines, as Rust allows, becomes one with \n
+//! expect:
+//! | [
+//! |   {"a": 1}
+//! | ]
+//! | one two
+//! fixed: 9: fn main() {
+fn show(s: str) { print(s) }
+fn main() {
+    let text = "[\n  {\"a\": 1}\n]"
+    show(text)
+    show("one \
+          two")
+    assert forall i in 0..3, j in 0..i: j < i
+}
+fn f() {
+    let a = "open
+    let b = "x"
+}
+17:13 E0103 this text has no closing quote

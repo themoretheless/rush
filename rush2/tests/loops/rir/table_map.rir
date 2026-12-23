@@ -1,0 +1,7475 @@
+; Bytes through a table: the check of one byte fails
+func @k(i64, i64, i64, i64) -> (i64) {
+b0:
+  %0 = param.i64 0
+  %1 = param.i64 1
+  %2 = param.i64 2
+  %3 = param.i64 3
+  extent %0, %2, 1
+  jmp b1
+b1:
+  %4 = phi.i64 [b0 0] [b2 %5]
+  %6 = phi.i64 [b0 0] [b2 %7]
+  %8 = phi.i64 [b0 0] [b2 %9]
+  %10 = icmp.lt.i64 %4, %2
+  br %10, b3, b4
+b3:
+  %11 = load.u8 %0[%4] tag 1
+  chkidx %11, %3, site 1
+  %12 = load.u8 %1[%11] tag 2
+  %7 = xor.i64 %6, %12
+  %9 = add.i64 %8, %7
+  jmp b2
+b2:
+  %5 = add.i64 %4, 1
+  jmp b1
+b4:
+  %13 = add.i64 %6, %8
+  ret %13
+}
+
+func @fill_int(i64, i64, i64, i64, i64, i64) -> () {
+b0:
+  %0 = param.i64 0
+  %1 = param.i64 1
+  %2 = param.i64 2
+  %3 = param.i64 3
+  %4 = param.i64 4
+  %5 = param.i64 5
+  jmp b1
+b1:
+  %6 = phi.i64 [b0 0] [b2 %7]
+  %8 = phi.i64 [b0 %2] [b2 %9]
+  %10 = icmp.lt.i64 %6, %1
+  br %10, b3, b4
+b3:
+  %11 = mul.i64 %8, 6364136223846793005
+  %9 = add.i64 %11, 1442695040888963407
+  %12 = sar.i64 %9, 29
+  %13 = xor.i64 %12, %9
+  %14 = and.i64 %13, %3
+  %15 = add.i64 %14, %4
+  %16 = mul.i64 %6, %5
+  %17 = add.i64 %0, %16
+  switch %5, b5 [1 b6] [2 b7] [4 b8]
+b6:
+  store.u8 %15, %17[0]
+  jmp b2
+b7:
+  store.u16 %15, %17[0]
+  jmp b2
+b8:
+  store.i32 %15, %17[0]
+  jmp b2
+b5:
+  store.i64 %15, %17[0]
+  jmp b2
+b2:
+  %7 = add.i64 %6, 1
+  jmp b1
+b4:
+  ret
+}
+
+func @fill_f32(i64, i64, i64) -> () {
+b0:
+  %0 = param.i64 0
+  %1 = param.i64 1
+  %2 = param.i64 2
+  jmp b1
+b1:
+  %3 = phi.i64 [b0 0] [b2 %4]
+  %5 = phi.i64 [b0 %2] [b2 %6]
+  %7 = icmp.lt.i64 %3, %1
+  br %7, b2, b3
+b2:
+  %8 = mul.i64 %5, 6364136223846793005
+  %6 = add.i64 %8, 1442695040888963407
+  %9 = sar.i64 %6, 53
+  %10 = sitof.f32.i64 %9
+  %11 = const.f32 1040187392
+  %12 = fmul.f32 %10, %11
+  store.f32 %12, %0[%3*4]
+  %4 = add.i64 %3, 1
+  jmp b1
+b3:
+  ret
+}
+
+func @fill_f64(i64, i64, i64) -> () {
+b0:
+  %0 = param.i64 0
+  %1 = param.i64 1
+  %2 = param.i64 2
+  jmp b1
+b1:
+  %3 = phi.i64 [b0 0] [b2 %4]
+  %5 = phi.i64 [b0 %2] [b2 %6]
+  %7 = icmp.lt.i64 %3, %1
+  br %7, b2, b3
+b2:
+  %8 = mul.i64 %5, 6364136223846793005
+  %6 = add.i64 %8, 1442695040888963407
+  %9 = sar.i64 %6, 53
+  %10 = sitof.f64.i64 %9
+  %11 = const.f64 4593671619917905920
+  %12 = fmul.f64 %10, %11
+  store.f64 %12, %0[%3*8]
+  %4 = add.i64 %3, 1
+  jmp b1
+b3:
+  ret
+}
+
+func @hash_bytes(i64, i64) -> (i64) {
+b0:
+  %0 = param.i64 0
+  %1 = param.i64 1
+  jmp b1
+b1:
+  %2 = phi.i64 [b0 0] [b2 %3]
+  %4 = phi.i64 [b0 7] [b2 %5]
+  %6 = icmp.lt.i64 %2, %1
+  br %6, b2, b3
+b2:
+  %7 = load.u8 %0[%2]
+  %8 = mul.i64 %4, 1000003
+  %5 = add.i64 %8, %7
+  %3 = add.i64 %2, 1
+  jmp b1
+b3:
+  ret %4
+}
+
+func @hash_f32(i64, i64) -> (i64) {
+b0:
+  %0 = param.i64 0
+  %1 = param.i64 1
+  jmp b1
+b1:
+  %2 = phi.i64 [b0 0] [b2 %3]
+  %4 = phi.i64 [b0 7] [b2 %5]
+  %6 = icmp.lt.i64 %2, %1
+  br %6, b2, b3
+b2:
+  %7 = load.f32 %0[%2*4]
+  %8 = fcmp.eq.f32 %7, %7
+  %9 = const.f32 0
+  %10 = select.f32 %8, %7, %9
+  %11 = bits.i32.f32 %10
+  %12 = sext.i64 %11
+  %13 = mul.i64 %4, 1000003
+  %5 = add.i64 %13, %12
+  %3 = add.i64 %2, 1
+  jmp b1
+b3:
+  ret %4
+}
+
+func @hash_f64(i64, i64) -> (i64) {
+b0:
+  %0 = param.i64 0
+  %1 = param.i64 1
+  jmp b1
+b1:
+  %2 = phi.i64 [b0 0] [b2 %3]
+  %4 = phi.i64 [b0 7] [b2 %5]
+  %6 = icmp.lt.i64 %2, %1
+  br %6, b2, b3
+b2:
+  %7 = load.f64 %0[%2*8]
+  %8 = fcmp.eq.f64 %7, %7
+  %9 = const.f64 0
+  %10 = select.f64 %8, %7, %9
+  %11 = bits.i64.f64 %10
+  %12 = mul.i64 %4, 1000003
+  %5 = add.i64 %12, %11
+  %3 = add.i64 %2, 1
+  jmp b1
+b3:
+  ret %4
+}
+
+func @main_0() -> (i64) {
+b0:
+  %0 = slot.i64 1 align 1
+  call @fill_int(%0, 0, 1, 255, 0, 1)
+  %1 = slot.i64 256 align 1
+  call @fill_int(%1, 256, 2, 255, 0, 1)
+  %2 = call.i64 @k(%0, %1, 0, 256)
+  %3 = call.i64 @hash_bytes(%0, 0)
+  callx @rt_test_print(%3)
+  %4 = call.i64 @hash_bytes(%1, 256)
+  callx @rt_test_print(%4)
+  ret %2
+}
+
+func @main_1() -> (i64) {
+b0:
+  %0 = slot.i64 1 align 1
+  call @fill_int(%0, 0, 8, 255, 0, 1)
+  %1 = slot.i64 256 align 1
+  call @fill_int(%1, 256, 9, 255, 0, 1)
+  %2 = call.i64 @k(%0, %1, 0, 251)
+  %3 = call.i64 @hash_bytes(%0, 0)
+  callx @rt_test_print(%3)
+  %4 = call.i64 @hash_bytes(%1, 256)
+  callx @rt_test_print(%4)
+  ret %2
+}
+
+func @main_2() -> (i64) {
+b0:
+  %0 = slot.i64 1 align 1
+  call @fill_int(%0, 0, 15, 255, 0, 1)
+  %1 = slot.i64 256 align 1
+  call @fill_int(%1, 256, 16, 255, 0, 1)
+  %2 = call.i64 @k(%0, %1, 0, 250)
+  %3 = call.i64 @hash_bytes(%0, 0)
+  callx @rt_test_print(%3)
+  %4 = call.i64 @hash_bytes(%1, 256)
+  callx @rt_test_print(%4)
+  ret %2
+}
+
+func @main_3() -> (i64) {
+b0:
+  %0 = slot.i64 1 align 1
+  call @fill_int(%0, 0, 22, 255, 0, 1)
+  %1 = slot.i64 256 align 1
+  call @fill_int(%1, 256, 23, 255, 0, 1)
+  %2 = call.i64 @k(%0, %1, 0, 256)
+  %3 = call.i64 @hash_bytes(%0, 0)
+  callx @rt_test_print(%3)
+  %4 = call.i64 @hash_bytes(%1, 256)
+  callx @rt_test_print(%4)
+  ret %2
+}
+
+func @main_4() -> (i64) {
+b0:
+  %0 = slot.i64 1 align 1
+  call @fill_int(%0, 0, 29, 255, 0, 1)
+  %1 = slot.i64 256 align 1
+  call @fill_int(%1, 256, 30, 255, 0, 1)
+  %2 = call.i64 @k(%0, %1, 0, 251)
+  %3 = call.i64 @hash_bytes(%0, 0)
+  callx @rt_test_print(%3)
+  %4 = call.i64 @hash_bytes(%1, 256)
+  callx @rt_test_print(%4)
+  ret %2
+}
+
+func @main_5() -> (i64) {
+b0:
+  %0 = slot.i64 1 align 1
+  call @fill_int(%0, 0, 36, 255, 0, 1)
+  %1 = slot.i64 256 align 1
+  call @fill_int(%1, 256, 37, 255, 0, 1)
+  %2 = call.i64 @k(%0, %1, 0, 250)
+  %3 = call.i64 @hash_bytes(%0, 0)
+  callx @rt_test_print(%3)
+  %4 = call.i64 @hash_bytes(%1, 256)
+  callx @rt_test_print(%4)
+  ret %2
+}
+
+func @main_6() -> (i64) {
+b0:
+  %0 = slot.i64 1 align 1
+  call @fill_int(%0, 0, 43, 255, 0, 1)
+  %1 = slot.i64 256 align 1
+  call @fill_int(%1, 256, 44, 255, 0, 1)
+  %2 = call.i64 @k(%0, %1, 0, 256)
+  %3 = call.i64 @hash_bytes(%0, 0)
+  callx @rt_test_print(%3)
+  %4 = call.i64 @hash_bytes(%1, 256)
+  callx @rt_test_print(%4)
+  ret %2
+}
+
+func @main_7() -> (i64) {
+b0:
+  %0 = slot.i64 1 align 1
+  call @fill_int(%0, 0, 50, 255, 0, 1)
+  %1 = slot.i64 256 align 1
+  call @fill_int(%1, 256, 51, 255, 0, 1)
+  %2 = call.i64 @k(%0, %1, 0, 251)
+  %3 = call.i64 @hash_bytes(%0, 0)
+  callx @rt_test_print(%3)
+  %4 = call.i64 @hash_bytes(%1, 256)
+  callx @rt_test_print(%4)
+  ret %2
+}
+
+func @main_8() -> (i64) {
+b0:
+  %0 = slot.i64 1 align 1
+  call @fill_int(%0, 0, 57, 255, 0, 1)
+  %1 = slot.i64 256 align 1
+  call @fill_int(%1, 256, 58, 255, 0, 1)
+  %2 = call.i64 @k(%0, %1, 0, 250)
+  %3 = call.i64 @hash_bytes(%0, 0)
+  callx @rt_test_print(%3)
+  %4 = call.i64 @hash_bytes(%1, 256)
+  callx @rt_test_print(%4)
+  ret %2
+}
+
+func @main_9() -> (i64) {
+b0:
+  %0 = slot.i64 1 align 1
+  call @fill_int(%0, 0, 64, 255, 0, 1)
+  %1 = slot.i64 256 align 1
+  call @fill_int(%1, 256, 65, 255, 0, 1)
+  %2 = call.i64 @k(%0, %1, 0, 256)
+  %3 = call.i64 @hash_bytes(%0, 0)
+  callx @rt_test_print(%3)
+  %4 = call.i64 @hash_bytes(%1, 256)
+  callx @rt_test_print(%4)
+  ret %2
+}
+
+func @main_10() -> (i64) {
+b0:
+  %0 = slot.i64 1 align 1
+  call @fill_int(%0, 0, 71, 255, 0, 1)
+  %1 = slot.i64 256 align 1
+  call @fill_int(%1, 256, 72, 255, 0, 1)
+  %2 = call.i64 @k(%0, %1, 0, 251)
+  %3 = call.i64 @hash_bytes(%0, 0)
+  callx @rt_test_print(%3)
+  %4 = call.i64 @hash_bytes(%1, 256)
+  callx @rt_test_print(%4)
+  ret %2
+}
+
+func @main_11() -> (i64) {
+b0:
+  %0 = slot.i64 1 align 1
+  call @fill_int(%0, 0, 78, 255, 0, 1)
+  %1 = slot.i64 256 align 1
+  call @fill_int(%1, 256, 79, 255, 0, 1)
+  %2 = call.i64 @k(%0, %1, 0, 250)
+  %3 = call.i64 @hash_bytes(%0, 0)
+  callx @rt_test_print(%3)
+  %4 = call.i64 @hash_bytes(%1, 256)
+  callx @rt_test_print(%4)
+  ret %2
+}
+
+func @main_12() -> (i64) {
+b0:
+  %0 = slot.i64 1 align 1
+  call @fill_int(%0, 1, 85, 255, 0, 1)
+  store.u8 0, %0[0]
+  store.u8 250, %0[0]
+  %1 = slot.i64 256 align 1
+  call @fill_int(%1, 256, 86, 255, 0, 1)
+  %2 = call.i64 @k(%0, %1, 1, 256)
+  %3 = call.i64 @hash_bytes(%0, 1)
+  callx @rt_test_print(%3)
+  %4 = call.i64 @hash_bytes(%1, 256)
+  callx @rt_test_print(%4)
+  ret %2
+}
+
+func @main_13() -> (i64) {
+b0:
+  %0 = slot.i64 1 align 1
+  call @fill_int(%0, 1, 92, 255, 0, 1)
+  store.u8 0, %0[0]
+  store.u8 250, %0[0]
+  %1 = slot.i64 256 align 1
+  call @fill_int(%1, 256, 93, 255, 0, 1)
+  %2 = call.i64 @k(%0, %1, 1, 251)
+  %3 = call.i64 @hash_bytes(%0, 1)
+  callx @rt_test_print(%3)
+  %4 = call.i64 @hash_bytes(%1, 256)
+  callx @rt_test_print(%4)
+  ret %2
+}
+
+func @main_14() -> (i64) {
+b0:
+  %0 = slot.i64 1 align 1
+  call @fill_int(%0, 1, 99, 255, 0, 1)
+  store.u8 0, %0[0]
+  store.u8 250, %0[0]
+  %1 = slot.i64 256 align 1
+  call @fill_int(%1, 256, 100, 255, 0, 1)
+  %2 = call.i64 @k(%0, %1, 1, 250)
+  %3 = call.i64 @hash_bytes(%0, 1)
+  callx @rt_test_print(%3)
+  %4 = call.i64 @hash_bytes(%1, 256)
+  callx @rt_test_print(%4)
+  ret %2
+}
+
+func @main_15() -> (i64) {
+b0:
+  %0 = slot.i64 1 align 1
+  call @fill_int(%0, 1, 106, 255, 0, 1)
+  store.u8 0, %0[0]
+  %1 = slot.i64 256 align 1
+  call @fill_int(%1, 256, 107, 255, 0, 1)
+  %2 = call.i64 @k(%0, %1, 1, 256)
+  %3 = call.i64 @hash_bytes(%0, 1)
+  callx @rt_test_print(%3)
+  %4 = call.i64 @hash_bytes(%1, 256)
+  callx @rt_test_print(%4)
+  ret %2
+}
+
+func @main_16() -> (i64) {
+b0:
+  %0 = slot.i64 1 align 1
+  call @fill_int(%0, 1, 113, 255, 0, 1)
+  store.u8 0, %0[0]
+  %1 = slot.i64 256 align 1
+  call @fill_int(%1, 256, 114, 255, 0, 1)
+  %2 = call.i64 @k(%0, %1, 1, 251)
+  %3 = call.i64 @hash_bytes(%0, 1)
+  callx @rt_test_print(%3)
+  %4 = call.i64 @hash_bytes(%1, 256)
+  callx @rt_test_print(%4)
+  ret %2
+}
+
+func @main_17() -> (i64) {
+b0:
+  %0 = slot.i64 1 align 1
+  call @fill_int(%0, 1, 120, 255, 0, 1)
+  store.u8 0, %0[0]
+  %1 = slot.i64 256 align 1
+  call @fill_int(%1, 256, 121, 255, 0, 1)
+  %2 = call.i64 @k(%0, %1, 1, 250)
+  %3 = call.i64 @hash_bytes(%0, 1)
+  callx @rt_test_print(%3)
+  %4 = call.i64 @hash_bytes(%1, 256)
+  callx @rt_test_print(%4)
+  ret %2
+}
+
+func @main_18() -> (i64) {
+b0:
+  %0 = slot.i64 1 align 1
+  call @fill_int(%0, 1, 127, 255, 0, 1)
+  store.u8 0, %0[0]
+  store.u8 250, %0[0]
+  %1 = slot.i64 256 align 1
+  call @fill_int(%1, 256, 128, 255, 0, 1)
+  %2 = call.i64 @k(%0, %1, 1, 256)
+  %3 = call.i64 @hash_bytes(%0, 1)
+  callx @rt_test_print(%3)
+  %4 = call.i64 @hash_bytes(%1, 256)
+  callx @rt_test_print(%4)
+  ret %2
+}
+
+func @main_19() -> (i64) {
+b0:
+  %0 = slot.i64 1 align 1
+  call @fill_int(%0, 1, 134, 255, 0, 1)
+  store.u8 0, %0[0]
+  store.u8 250, %0[0]
+  %1 = slot.i64 256 align 1
+  call @fill_int(%1, 256, 135, 255, 0, 1)
+  %2 = call.i64 @k(%0, %1, 1, 251)
+  %3 = call.i64 @hash_bytes(%0, 1)
+  callx @rt_test_print(%3)
+  %4 = call.i64 @hash_bytes(%1, 256)
+  callx @rt_test_print(%4)
+  ret %2
+}
+
+func @main_20() -> (i64) {
+b0:
+  %0 = slot.i64 1 align 1
+  call @fill_int(%0, 1, 141, 255, 0, 1)
+  store.u8 0, %0[0]
+  store.u8 250, %0[0]
+  %1 = slot.i64 256 align 1
+  call @fill_int(%1, 256, 142, 255, 0, 1)
+  %2 = call.i64 @k(%0, %1, 1, 250)
+  %3 = call.i64 @hash_bytes(%0, 1)
+  callx @rt_test_print(%3)
+  %4 = call.i64 @hash_bytes(%1, 256)
+  callx @rt_test_print(%4)
+  ret %2
+}
+
+func @main_21() -> (i64) {
+b0:
+  %0 = slot.i64 1 align 1
+  call @fill_int(%0, 1, 148, 255, 0, 1)
+  store.u8 0, %0[0]
+  store.u8 250, %0[0]
+  %1 = slot.i64 256 align 1
+  call @fill_int(%1, 256, 149, 255, 0, 1)
+  %2 = call.i64 @k(%0, %1, 1, 256)
+  %3 = call.i64 @hash_bytes(%0, 1)
+  callx @rt_test_print(%3)
+  %4 = call.i64 @hash_bytes(%1, 256)
+  callx @rt_test_print(%4)
+  ret %2
+}
+
+func @main_22() -> (i64) {
+b0:
+  %0 = slot.i64 1 align 1
+  call @fill_int(%0, 1, 155, 255, 0, 1)
+  store.u8 0, %0[0]
+  store.u8 250, %0[0]
+  %1 = slot.i64 256 align 1
+  call @fill_int(%1, 256, 156, 255, 0, 1)
+  %2 = call.i64 @k(%0, %1, 1, 251)
+  %3 = call.i64 @hash_bytes(%0, 1)
+  callx @rt_test_print(%3)
+  %4 = call.i64 @hash_bytes(%1, 256)
+  callx @rt_test_print(%4)
+  ret %2
+}
+
+func @main_23() -> (i64) {
+b0:
+  %0 = slot.i64 1 align 1
+  call @fill_int(%0, 1, 162, 255, 0, 1)
+  store.u8 0, %0[0]
+  store.u8 250, %0[0]
+  %1 = slot.i64 256 align 1
+  call @fill_int(%1, 256, 163, 255, 0, 1)
+  %2 = call.i64 @k(%0, %1, 1, 250)
+  %3 = call.i64 @hash_bytes(%0, 1)
+  callx @rt_test_print(%3)
+  %4 = call.i64 @hash_bytes(%1, 256)
+  callx @rt_test_print(%4)
+  ret %2
+}
+
+func @main_24() -> (i64) {
+b0:
+  %0 = slot.i64 1 align 1
+  call @fill_int(%0, 1, 169, 255, 0, 1)
+  store.u8 0, %0[0]
+  %1 = slot.i64 256 align 1
+  call @fill_int(%1, 256, 170, 255, 0, 1)
+  %2 = call.i64 @k(%0, %1, 1, 256)
+  %3 = call.i64 @hash_bytes(%0, 1)
+  callx @rt_test_print(%3)
+  %4 = call.i64 @hash_bytes(%1, 256)
+  callx @rt_test_print(%4)
+  ret %2
+}
+
+func @main_25() -> (i64) {
+b0:
+  %0 = slot.i64 1 align 1
+  call @fill_int(%0, 1, 176, 255, 0, 1)
+  store.u8 0, %0[0]
+  %1 = slot.i64 256 align 1
+  call @fill_int(%1, 256, 177, 255, 0, 1)
+  %2 = call.i64 @k(%0, %1, 1, 251)
+  %3 = call.i64 @hash_bytes(%0, 1)
+  callx @rt_test_print(%3)
+  %4 = call.i64 @hash_bytes(%1, 256)
+  callx @rt_test_print(%4)
+  ret %2
+}
+
+func @main_26() -> (i64) {
+b0:
+  %0 = slot.i64 1 align 1
+  call @fill_int(%0, 1, 183, 255, 0, 1)
+  store.u8 0, %0[0]
+  %1 = slot.i64 256 align 1
+  call @fill_int(%1, 256, 184, 255, 0, 1)
+  %2 = call.i64 @k(%0, %1, 1, 250)
+  %3 = call.i64 @hash_bytes(%0, 1)
+  callx @rt_test_print(%3)
+  %4 = call.i64 @hash_bytes(%1, 256)
+  callx @rt_test_print(%4)
+  ret %2
+}
+
+func @main_27() -> (i64) {
+b0:
+  %0 = slot.i64 2 align 1
+  call @fill_int(%0, 2, 190, 255, 0, 1)
+  store.u8 0, %0[0]
+  store.u8 7, %0[1]
+  store.u8 250, %0[0]
+  %1 = slot.i64 256 align 1
+  call @fill_int(%1, 256, 191, 255, 0, 1)
+  %2 = call.i64 @k(%0, %1, 2, 256)
+  %3 = call.i64 @hash_bytes(%0, 2)
+  callx @rt_test_print(%3)
+  %4 = call.i64 @hash_bytes(%1, 256)
+  callx @rt_test_print(%4)
+  ret %2
+}
+
+func @main_28() -> (i64) {
+b0:
+  %0 = slot.i64 2 align 1
+  call @fill_int(%0, 2, 197, 255, 0, 1)
+  store.u8 0, %0[0]
+  store.u8 7, %0[1]
+  store.u8 250, %0[0]
+  %1 = slot.i64 256 align 1
+  call @fill_int(%1, 256, 198, 255, 0, 1)
+  %2 = call.i64 @k(%0, %1, 2, 251)
+  %3 = call.i64 @hash_bytes(%0, 2)
+  callx @rt_test_print(%3)
+  %4 = call.i64 @hash_bytes(%1, 256)
+  callx @rt_test_print(%4)
+  ret %2
+}
+
+func @main_29() -> (i64) {
+b0:
+  %0 = slot.i64 2 align 1
+  call @fill_int(%0, 2, 204, 255, 0, 1)
+  store.u8 0, %0[0]
+  store.u8 7, %0[1]
+  store.u8 250, %0[0]
+  %1 = slot.i64 256 align 1
+  call @fill_int(%1, 256, 205, 255, 0, 1)
+  %2 = call.i64 @k(%0, %1, 2, 250)
+  %3 = call.i64 @hash_bytes(%0, 2)
+  callx @rt_test_print(%3)
+  %4 = call.i64 @hash_bytes(%1, 256)
+  callx @rt_test_print(%4)
+  ret %2
+}
+
+func @main_30() -> (i64) {
+b0:
+  %0 = slot.i64 2 align 1
+  call @fill_int(%0, 2, 211, 255, 0, 1)
+  store.u8 0, %0[0]
+  store.u8 7, %0[1]
+  store.u8 250, %0[1]
+  %1 = slot.i64 256 align 1
+  call @fill_int(%1, 256, 212, 255, 0, 1)
+  %2 = call.i64 @k(%0, %1, 2, 256)
+  %3 = call.i64 @hash_bytes(%0, 2)
+  callx @rt_test_print(%3)
+  %4 = call.i64 @hash_bytes(%1, 256)
+  callx @rt_test_print(%4)
+  ret %2
+}
+
+func @main_31() -> (i64) {
+b0:
+  %0 = slot.i64 2 align 1
+  call @fill_int(%0, 2, 218, 255, 0, 1)
+  store.u8 0, %0[0]
+  store.u8 7, %0[1]
+  store.u8 250, %0[1]
+  %1 = slot.i64 256 align 1
+  call @fill_int(%1, 256, 219, 255, 0, 1)
+  %2 = call.i64 @k(%0, %1, 2, 251)
+  %3 = call.i64 @hash_bytes(%0, 2)
+  callx @rt_test_print(%3)
+  %4 = call.i64 @hash_bytes(%1, 256)
+  callx @rt_test_print(%4)
+  ret %2
+}
+
+func @main_32() -> (i64) {
+b0:
+  %0 = slot.i64 2 align 1
+  call @fill_int(%0, 2, 225, 255, 0, 1)
+  store.u8 0, %0[0]
+  store.u8 7, %0[1]
+  store.u8 250, %0[1]
+  %1 = slot.i64 256 align 1
+  call @fill_int(%1, 256, 226, 255, 0, 1)
+  %2 = call.i64 @k(%0, %1, 2, 250)
+  %3 = call.i64 @hash_bytes(%0, 2)
+  callx @rt_test_print(%3)
+  %4 = call.i64 @hash_bytes(%1, 256)
+  callx @rt_test_print(%4)
+  ret %2
+}
+
+func @main_33() -> (i64) {
+b0:
+  %0 = slot.i64 2 align 1
+  call @fill_int(%0, 2, 232, 255, 0, 1)
+  store.u8 0, %0[0]
+  store.u8 7, %0[1]
+  store.u8 250, %0[1]
+  %1 = slot.i64 256 align 1
+  call @fill_int(%1, 256, 233, 255, 0, 1)
+  %2 = call.i64 @k(%0, %1, 2, 256)
+  %3 = call.i64 @hash_bytes(%0, 2)
+  callx @rt_test_print(%3)
+  %4 = call.i64 @hash_bytes(%1, 256)
+  callx @rt_test_print(%4)
+  ret %2
+}
+
+func @main_34() -> (i64) {
+b0:
+  %0 = slot.i64 2 align 1
+  call @fill_int(%0, 2, 239, 255, 0, 1)
+  store.u8 0, %0[0]
+  store.u8 7, %0[1]
+  store.u8 250, %0[1]
+  %1 = slot.i64 256 align 1
+  call @fill_int(%1, 256, 240, 255, 0, 1)
+  %2 = call.i64 @k(%0, %1, 2, 251)
+  %3 = call.i64 @hash_bytes(%0, 2)
+  callx @rt_test_print(%3)
+  %4 = call.i64 @hash_bytes(%1, 256)
+  callx @rt_test_print(%4)
+  ret %2
+}
+
+func @main_35() -> (i64) {
+b0:
+  %0 = slot.i64 2 align 1
+  call @fill_int(%0, 2, 246, 255, 0, 1)
+  store.u8 0, %0[0]
+  store.u8 7, %0[1]
+  store.u8 250, %0[1]
+  %1 = slot.i64 256 align 1
+  call @fill_int(%1, 256, 247, 255, 0, 1)
+  %2 = call.i64 @k(%0, %1, 2, 250)
+  %3 = call.i64 @hash_bytes(%0, 2)
+  callx @rt_test_print(%3)
+  %4 = call.i64 @hash_bytes(%1, 256)
+  callx @rt_test_print(%4)
+  ret %2
+}
+
+func @main_36() -> (i64) {
+b0:
+  %0 = slot.i64 2 align 1
+  call @fill_int(%0, 2, 253, 255, 0, 1)
+  store.u8 0, %0[0]
+  store.u8 7, %0[1]
+  store.u8 250, %0[1]
+  %1 = slot.i64 256 align 1
+  call @fill_int(%1, 256, 254, 255, 0, 1)
+  %2 = call.i64 @k(%0, %1, 2, 256)
+  %3 = call.i64 @hash_bytes(%0, 2)
+  callx @rt_test_print(%3)
+  %4 = call.i64 @hash_bytes(%1, 256)
+  callx @rt_test_print(%4)
+  ret %2
+}
+
+func @main_37() -> (i64) {
+b0:
+  %0 = slot.i64 2 align 1
+  call @fill_int(%0, 2, 260, 255, 0, 1)
+  store.u8 0, %0[0]
+  store.u8 7, %0[1]
+  store.u8 250, %0[1]
+  %1 = slot.i64 256 align 1
+  call @fill_int(%1, 256, 261, 255, 0, 1)
+  %2 = call.i64 @k(%0, %1, 2, 251)
+  %3 = call.i64 @hash_bytes(%0, 2)
+  callx @rt_test_print(%3)
+  %4 = call.i64 @hash_bytes(%1, 256)
+  callx @rt_test_print(%4)
+  ret %2
+}
+
+func @main_38() -> (i64) {
+b0:
+  %0 = slot.i64 2 align 1
+  call @fill_int(%0, 2, 267, 255, 0, 1)
+  store.u8 0, %0[0]
+  store.u8 7, %0[1]
+  store.u8 250, %0[1]
+  %1 = slot.i64 256 align 1
+  call @fill_int(%1, 256, 268, 255, 0, 1)
+  %2 = call.i64 @k(%0, %1, 2, 250)
+  %3 = call.i64 @hash_bytes(%0, 2)
+  callx @rt_test_print(%3)
+  %4 = call.i64 @hash_bytes(%1, 256)
+  callx @rt_test_print(%4)
+  ret %2
+}
+
+func @main_39() -> (i64) {
+b0:
+  %0 = slot.i64 2 align 1
+  call @fill_int(%0, 2, 274, 255, 0, 1)
+  store.u8 0, %0[0]
+  store.u8 7, %0[1]
+  %1 = slot.i64 256 align 1
+  call @fill_int(%1, 256, 275, 255, 0, 1)
+  %2 = call.i64 @k(%0, %1, 2, 256)
+  %3 = call.i64 @hash_bytes(%0, 2)
+  callx @rt_test_print(%3)
+  %4 = call.i64 @hash_bytes(%1, 256)
+  callx @rt_test_print(%4)
+  ret %2
+}
+
+func @main_40() -> (i64) {
+b0:
+  %0 = slot.i64 2 align 1
+  call @fill_int(%0, 2, 281, 255, 0, 1)
+  store.u8 0, %0[0]
+  store.u8 7, %0[1]
+  %1 = slot.i64 256 align 1
+  call @fill_int(%1, 256, 282, 255, 0, 1)
+  %2 = call.i64 @k(%0, %1, 2, 251)
+  %3 = call.i64 @hash_bytes(%0, 2)
+  callx @rt_test_print(%3)
+  %4 = call.i64 @hash_bytes(%1, 256)
+  callx @rt_test_print(%4)
+  ret %2
+}
+
+func @main_41() -> (i64) {
+b0:
+  %0 = slot.i64 2 align 1
+  call @fill_int(%0, 2, 288, 255, 0, 1)
+  store.u8 0, %0[0]
+  store.u8 7, %0[1]
+  %1 = slot.i64 256 align 1
+  call @fill_int(%1, 256, 289, 255, 0, 1)
+  %2 = call.i64 @k(%0, %1, 2, 250)
+  %3 = call.i64 @hash_bytes(%0, 2)
+  callx @rt_test_print(%3)
+  %4 = call.i64 @hash_bytes(%1, 256)
+  callx @rt_test_print(%4)
+  ret %2
+}
+
+func @main_42() -> (i64) {
+b0:
+  %0 = slot.i64 3 align 1
+  call @fill_int(%0, 3, 295, 255, 0, 1)
+  store.u8 0, %0[0]
+  store.u8 7, %0[1]
+  store.u8 14, %0[2]
+  store.u8 250, %0[0]
+  %1 = slot.i64 256 align 1
+  call @fill_int(%1, 256, 296, 255, 0, 1)
+  %2 = call.i64 @k(%0, %1, 3, 256)
+  %3 = call.i64 @hash_bytes(%0, 3)
+  callx @rt_test_print(%3)
+  %4 = call.i64 @hash_bytes(%1, 256)
+  callx @rt_test_print(%4)
+  ret %2
+}
+
+func @main_43() -> (i64) {
+b0:
+  %0 = slot.i64 3 align 1
+  call @fill_int(%0, 3, 302, 255, 0, 1)
+  store.u8 0, %0[0]
+  store.u8 7, %0[1]
+  store.u8 14, %0[2]
+  store.u8 250, %0[0]
+  %1 = slot.i64 256 align 1
+  call @fill_int(%1, 256, 303, 255, 0, 1)
+  %2 = call.i64 @k(%0, %1, 3, 251)
+  %3 = call.i64 @hash_bytes(%0, 3)
+  callx @rt_test_print(%3)
+  %4 = call.i64 @hash_bytes(%1, 256)
+  callx @rt_test_print(%4)
+  ret %2
+}
+
+func @main_44() -> (i64) {
+b0:
+  %0 = slot.i64 3 align 1
+  call @fill_int(%0, 3, 309, 255, 0, 1)
+  store.u8 0, %0[0]
+  store.u8 7, %0[1]
+  store.u8 14, %0[2]
+  store.u8 250, %0[0]
+  %1 = slot.i64 256 align 1
+  call @fill_int(%1, 256, 310, 255, 0, 1)
+  %2 = call.i64 @k(%0, %1, 3, 250)
+  %3 = call.i64 @hash_bytes(%0, 3)
+  callx @rt_test_print(%3)
+  %4 = call.i64 @hash_bytes(%1, 256)
+  callx @rt_test_print(%4)
+  ret %2
+}
+
+func @main_45() -> (i64) {
+b0:
+  %0 = slot.i64 3 align 1
+  call @fill_int(%0, 3, 316, 255, 0, 1)
+  store.u8 0, %0[0]
+  store.u8 7, %0[1]
+  store.u8 14, %0[2]
+  store.u8 250, %0[1]
+  %1 = slot.i64 256 align 1
+  call @fill_int(%1, 256, 317, 255, 0, 1)
+  %2 = call.i64 @k(%0, %1, 3, 256)
+  %3 = call.i64 @hash_bytes(%0, 3)
+  callx @rt_test_print(%3)
+  %4 = call.i64 @hash_bytes(%1, 256)
+  callx @rt_test_print(%4)
+  ret %2
+}
+
+func @main_46() -> (i64) {
+b0:
+  %0 = slot.i64 3 align 1
+  call @fill_int(%0, 3, 323, 255, 0, 1)
+  store.u8 0, %0[0]
+  store.u8 7, %0[1]
+  store.u8 14, %0[2]
+  store.u8 250, %0[1]
+  %1 = slot.i64 256 align 1
+  call @fill_int(%1, 256, 324, 255, 0, 1)
+  %2 = call.i64 @k(%0, %1, 3, 251)
+  %3 = call.i64 @hash_bytes(%0, 3)
+  callx @rt_test_print(%3)
+  %4 = call.i64 @hash_bytes(%1, 256)
+  callx @rt_test_print(%4)
+  ret %2
+}
+
+func @main_47() -> (i64) {
+b0:
+  %0 = slot.i64 3 align 1
+  call @fill_int(%0, 3, 330, 255, 0, 1)
+  store.u8 0, %0[0]
+  store.u8 7, %0[1]
+  store.u8 14, %0[2]
+  store.u8 250, %0[1]
+  %1 = slot.i64 256 align 1
+  call @fill_int(%1, 256, 331, 255, 0, 1)
+  %2 = call.i64 @k(%0, %1, 3, 250)
+  %3 = call.i64 @hash_bytes(%0, 3)
+  callx @rt_test_print(%3)
+  %4 = call.i64 @hash_bytes(%1, 256)
+  callx @rt_test_print(%4)
+  ret %2
+}
+
+func @main_48() -> (i64) {
+b0:
+  %0 = slot.i64 3 align 1
+  call @fill_int(%0, 3, 337, 255, 0, 1)
+  store.u8 0, %0[0]
+  store.u8 7, %0[1]
+  store.u8 14, %0[2]
+  store.u8 250, %0[1]
+  %1 = slot.i64 256 align 1
+  call @fill_int(%1, 256, 338, 255, 0, 1)
+  %2 = call.i64 @k(%0, %1, 3, 256)
+  %3 = call.i64 @hash_bytes(%0, 3)
+  callx @rt_test_print(%3)
+  %4 = call.i64 @hash_bytes(%1, 256)
+  callx @rt_test_print(%4)
+  ret %2
+}
+
+func @main_49() -> (i64) {
+b0:
+  %0 = slot.i64 3 align 1
+  call @fill_int(%0, 3, 344, 255, 0, 1)
+  store.u8 0, %0[0]
+  store.u8 7, %0[1]
+  store.u8 14, %0[2]
+  store.u8 250, %0[1]
+  %1 = slot.i64 256 align 1
+  call @fill_int(%1, 256, 345, 255, 0, 1)
+  %2 = call.i64 @k(%0, %1, 3, 251)
+  %3 = call.i64 @hash_bytes(%0, 3)
+  callx @rt_test_print(%3)
+  %4 = call.i64 @hash_bytes(%1, 256)
+  callx @rt_test_print(%4)
+  ret %2
+}
+
+func @main_50() -> (i64) {
+b0:
+  %0 = slot.i64 3 align 1
+  call @fill_int(%0, 3, 351, 255, 0, 1)
+  store.u8 0, %0[0]
+  store.u8 7, %0[1]
+  store.u8 14, %0[2]
+  store.u8 250, %0[1]
+  %1 = slot.i64 256 align 1
+  call @fill_int(%1, 256, 352, 255, 0, 1)
+  %2 = call.i64 @k(%0, %1, 3, 250)
+  %3 = call.i64 @hash_bytes(%0, 3)
+  callx @rt_test_print(%3)
+  %4 = call.i64 @hash_bytes(%1, 256)
+  callx @rt_test_print(%4)
+  ret %2
+}
+
+func @main_51() -> (i64) {
+b0:
+  %0 = slot.i64 3 align 1
+  call @fill_int(%0, 3, 358, 255, 0, 1)
+  store.u8 0, %0[0]
+  store.u8 7, %0[1]
+  store.u8 14, %0[2]
+  store.u8 250, %0[2]
+  %1 = slot.i64 256 align 1
+  call @fill_int(%1, 256, 359, 255, 0, 1)
+  %2 = call.i64 @k(%0, %1, 3, 256)
+  %3 = call.i64 @hash_bytes(%0, 3)
+  callx @rt_test_print(%3)
+  %4 = call.i64 @hash_bytes(%1, 256)
+  callx @rt_test_print(%4)
+  ret %2
+}
+
+func @main_52() -> (i64) {
+b0:
+  %0 = slot.i64 3 align 1
+  call @fill_int(%0, 3, 365, 255, 0, 1)
+  store.u8 0, %0[0]
+  store.u8 7, %0[1]
+  store.u8 14, %0[2]
+  store.u8 250, %0[2]
+  %1 = slot.i64 256 align 1
+  call @fill_int(%1, 256, 366, 255, 0, 1)
+  %2 = call.i64 @k(%0, %1, 3, 251)
+  %3 = call.i64 @hash_bytes(%0, 3)
+  callx @rt_test_print(%3)
+  %4 = call.i64 @hash_bytes(%1, 256)
+  callx @rt_test_print(%4)
+  ret %2
+}
+
+func @main_53() -> (i64) {
+b0:
+  %0 = slot.i64 3 align 1
+  call @fill_int(%0, 3, 372, 255, 0, 1)
+  store.u8 0, %0[0]
+  store.u8 7, %0[1]
+  store.u8 14, %0[2]
+  store.u8 250, %0[2]
+  %1 = slot.i64 256 align 1
+  call @fill_int(%1, 256, 373, 255, 0, 1)
+  %2 = call.i64 @k(%0, %1, 3, 250)
+  %3 = call.i64 @hash_bytes(%0, 3)
+  callx @rt_test_print(%3)
+  %4 = call.i64 @hash_bytes(%1, 256)
+  callx @rt_test_print(%4)
+  ret %2
+}
+
+func @main_54() -> (i64) {
+b0:
+  %0 = slot.i64 3 align 1
+  call @fill_int(%0, 3, 379, 255, 0, 1)
+  store.u8 0, %0[0]
+  store.u8 7, %0[1]
+  store.u8 14, %0[2]
+  %1 = slot.i64 256 align 1
+  call @fill_int(%1, 256, 380, 255, 0, 1)
+  %2 = call.i64 @k(%0, %1, 3, 256)
+  %3 = call.i64 @hash_bytes(%0, 3)
+  callx @rt_test_print(%3)
+  %4 = call.i64 @hash_bytes(%1, 256)
+  callx @rt_test_print(%4)
+  ret %2
+}
+
+func @main_55() -> (i64) {
+b0:
+  %0 = slot.i64 3 align 1
+  call @fill_int(%0, 3, 386, 255, 0, 1)
+  store.u8 0, %0[0]
+  store.u8 7, %0[1]
+  store.u8 14, %0[2]
+  %1 = slot.i64 256 align 1
+  call @fill_int(%1, 256, 387, 255, 0, 1)
+  %2 = call.i64 @k(%0, %1, 3, 251)
+  %3 = call.i64 @hash_bytes(%0, 3)
+  callx @rt_test_print(%3)
+  %4 = call.i64 @hash_bytes(%1, 256)
+  callx @rt_test_print(%4)
+  ret %2
+}
+
+func @main_56() -> (i64) {
+b0:
+  %0 = slot.i64 3 align 1
+  call @fill_int(%0, 3, 393, 255, 0, 1)
+  store.u8 0, %0[0]
+  store.u8 7, %0[1]
+  store.u8 14, %0[2]
+  %1 = slot.i64 256 align 1
+  call @fill_int(%1, 256, 394, 255, 0, 1)
+  %2 = call.i64 @k(%0, %1, 3, 250)
+  %3 = call.i64 @hash_bytes(%0, 3)
+  callx @rt_test_print(%3)
+  %4 = call.i64 @hash_bytes(%1, 256)
+  callx @rt_test_print(%4)
+  ret %2
+}
+
+func @main_57() -> (i64) {
+b0:
+  %0 = slot.i64 7 align 1
+  call @fill_int(%0, 7, 400, 255, 0, 1)
+  store.u8 0, %0[0]
+  store.u8 7, %0[1]
+  store.u8 14, %0[2]
+  store.u8 21, %0[3]
+  store.u8 28, %0[4]
+  store.u8 35, %0[5]
+  store.u8 42, %0[6]
+  store.u8 250, %0[0]
+  %1 = slot.i64 256 align 1
+  call @fill_int(%1, 256, 401, 255, 0, 1)
+  %2 = call.i64 @k(%0, %1, 7, 256)
+  %3 = call.i64 @hash_bytes(%0, 7)
+  callx @rt_test_print(%3)
+  %4 = call.i64 @hash_bytes(%1, 256)
+  callx @rt_test_print(%4)
+  ret %2
+}
+
+func @main_58() -> (i64) {
+b0:
+  %0 = slot.i64 7 align 1
+  call @fill_int(%0, 7, 407, 255, 0, 1)
+  store.u8 0, %0[0]
+  store.u8 7, %0[1]
+  store.u8 14, %0[2]
+  store.u8 21, %0[3]
+  store.u8 28, %0[4]
+  store.u8 35, %0[5]
+  store.u8 42, %0[6]
+  store.u8 250, %0[0]
+  %1 = slot.i64 256 align 1
+  call @fill_int(%1, 256, 408, 255, 0, 1)
+  %2 = call.i64 @k(%0, %1, 7, 251)
+  %3 = call.i64 @hash_bytes(%0, 7)
+  callx @rt_test_print(%3)
+  %4 = call.i64 @hash_bytes(%1, 256)
+  callx @rt_test_print(%4)
+  ret %2
+}
+
+func @main_59() -> (i64) {
+b0:
+  %0 = slot.i64 7 align 1
+  call @fill_int(%0, 7, 414, 255, 0, 1)
+  store.u8 0, %0[0]
+  store.u8 7, %0[1]
+  store.u8 14, %0[2]
+  store.u8 21, %0[3]
+  store.u8 28, %0[4]
+  store.u8 35, %0[5]
+  store.u8 42, %0[6]
+  store.u8 250, %0[0]
+  %1 = slot.i64 256 align 1
+  call @fill_int(%1, 256, 415, 255, 0, 1)
+  %2 = call.i64 @k(%0, %1, 7, 250)
+  %3 = call.i64 @hash_bytes(%0, 7)
+  callx @rt_test_print(%3)
+  %4 = call.i64 @hash_bytes(%1, 256)
+  callx @rt_test_print(%4)
+  ret %2
+}
+
+func @main_60() -> (i64) {
+b0:
+  %0 = slot.i64 7 align 1
+  call @fill_int(%0, 7, 421, 255, 0, 1)
+  store.u8 0, %0[0]
+  store.u8 7, %0[1]
+  store.u8 14, %0[2]
+  store.u8 21, %0[3]
+  store.u8 28, %0[4]
+  store.u8 35, %0[5]
+  store.u8 42, %0[6]
+  store.u8 250, %0[1]
+  %1 = slot.i64 256 align 1
+  call @fill_int(%1, 256, 422, 255, 0, 1)
+  %2 = call.i64 @k(%0, %1, 7, 256)
+  %3 = call.i64 @hash_bytes(%0, 7)
+  callx @rt_test_print(%3)
+  %4 = call.i64 @hash_bytes(%1, 256)
+  callx @rt_test_print(%4)
+  ret %2
+}
+
+func @main_61() -> (i64) {
+b0:
+  %0 = slot.i64 7 align 1
+  call @fill_int(%0, 7, 428, 255, 0, 1)
+  store.u8 0, %0[0]
+  store.u8 7, %0[1]
+  store.u8 14, %0[2]
+  store.u8 21, %0[3]
+  store.u8 28, %0[4]
+  store.u8 35, %0[5]
+  store.u8 42, %0[6]
+  store.u8 250, %0[1]
+  %1 = slot.i64 256 align 1
+  call @fill_int(%1, 256, 429, 255, 0, 1)
+  %2 = call.i64 @k(%0, %1, 7, 251)
+  %3 = call.i64 @hash_bytes(%0, 7)
+  callx @rt_test_print(%3)
+  %4 = call.i64 @hash_bytes(%1, 256)
+  callx @rt_test_print(%4)
+  ret %2
+}
+
+func @main_62() -> (i64) {
+b0:
+  %0 = slot.i64 7 align 1
+  call @fill_int(%0, 7, 435, 255, 0, 1)
+  store.u8 0, %0[0]
+  store.u8 7, %0[1]
+  store.u8 14, %0[2]
+  store.u8 21, %0[3]
+  store.u8 28, %0[4]
+  store.u8 35, %0[5]
+  store.u8 42, %0[6]
+  store.u8 250, %0[1]
+  %1 = slot.i64 256 align 1
+  call @fill_int(%1, 256, 436, 255, 0, 1)
+  %2 = call.i64 @k(%0, %1, 7, 250)
+  %3 = call.i64 @hash_bytes(%0, 7)
+  callx @rt_test_print(%3)
+  %4 = call.i64 @hash_bytes(%1, 256)
+  callx @rt_test_print(%4)
+  ret %2
+}
+
+func @main_63() -> (i64) {
+b0:
+  %0 = slot.i64 7 align 1
+  call @fill_int(%0, 7, 442, 255, 0, 1)
+  store.u8 0, %0[0]
+  store.u8 7, %0[1]
+  store.u8 14, %0[2]
+  store.u8 21, %0[3]
+  store.u8 28, %0[4]
+  store.u8 35, %0[5]
+  store.u8 42, %0[6]
+  store.u8 250, %0[3]
+  %1 = slot.i64 256 align 1
+  call @fill_int(%1, 256, 443, 255, 0, 1)
+  %2 = call.i64 @k(%0, %1, 7, 256)
+  %3 = call.i64 @hash_bytes(%0, 7)
+  callx @rt_test_print(%3)
+  %4 = call.i64 @hash_bytes(%1, 256)
+  callx @rt_test_print(%4)
+  ret %2
+}
+
+func @main_64() -> (i64) {
+b0:
+  %0 = slot.i64 7 align 1
+  call @fill_int(%0, 7, 449, 255, 0, 1)
+  store.u8 0, %0[0]
+  store.u8 7, %0[1]
+  store.u8 14, %0[2]
+  store.u8 21, %0[3]
+  store.u8 28, %0[4]
+  store.u8 35, %0[5]
+  store.u8 42, %0[6]
+  store.u8 250, %0[3]
+  %1 = slot.i64 256 align 1
+  call @fill_int(%1, 256, 450, 255, 0, 1)
+  %2 = call.i64 @k(%0, %1, 7, 251)
+  %3 = call.i64 @hash_bytes(%0, 7)
+  callx @rt_test_print(%3)
+  %4 = call.i64 @hash_bytes(%1, 256)
+  callx @rt_test_print(%4)
+  ret %2
+}
+
+func @main_65() -> (i64) {
+b0:
+  %0 = slot.i64 7 align 1
+  call @fill_int(%0, 7, 456, 255, 0, 1)
+  store.u8 0, %0[0]
+  store.u8 7, %0[1]
+  store.u8 14, %0[2]
+  store.u8 21, %0[3]
+  store.u8 28, %0[4]
+  store.u8 35, %0[5]
+  store.u8 42, %0[6]
+  store.u8 250, %0[3]
+  %1 = slot.i64 256 align 1
+  call @fill_int(%1, 256, 457, 255, 0, 1)
+  %2 = call.i64 @k(%0, %1, 7, 250)
+  %3 = call.i64 @hash_bytes(%0, 7)
+  callx @rt_test_print(%3)
+  %4 = call.i64 @hash_bytes(%1, 256)
+  callx @rt_test_print(%4)
+  ret %2
+}
+
+func @main_66() -> (i64) {
+b0:
+  %0 = slot.i64 7 align 1
+  call @fill_int(%0, 7, 463, 255, 0, 1)
+  store.u8 0, %0[0]
+  store.u8 7, %0[1]
+  store.u8 14, %0[2]
+  store.u8 21, %0[3]
+  store.u8 28, %0[4]
+  store.u8 35, %0[5]
+  store.u8 42, %0[6]
+  store.u8 250, %0[6]
+  %1 = slot.i64 256 align 1
+  call @fill_int(%1, 256, 464, 255, 0, 1)
+  %2 = call.i64 @k(%0, %1, 7, 256)
+  %3 = call.i64 @hash_bytes(%0, 7)
+  callx @rt_test_print(%3)
+  %4 = call.i64 @hash_bytes(%1, 256)
+  callx @rt_test_print(%4)
+  ret %2
+}
+
+func @main_67() -> (i64) {
+b0:
+  %0 = slot.i64 7 align 1
+  call @fill_int(%0, 7, 470, 255, 0, 1)
+  store.u8 0, %0[0]
+  store.u8 7, %0[1]
+  store.u8 14, %0[2]
+  store.u8 21, %0[3]
+  store.u8 28, %0[4]
+  store.u8 35, %0[5]
+  store.u8 42, %0[6]
+  store.u8 250, %0[6]
+  %1 = slot.i64 256 align 1
+  call @fill_int(%1, 256, 471, 255, 0, 1)
+  %2 = call.i64 @k(%0, %1, 7, 251)
+  %3 = call.i64 @hash_bytes(%0, 7)
+  callx @rt_test_print(%3)
+  %4 = call.i64 @hash_bytes(%1, 256)
+  callx @rt_test_print(%4)
+  ret %2
+}
+
+func @main_68() -> (i64) {
+b0:
+  %0 = slot.i64 7 align 1
+  call @fill_int(%0, 7, 477, 255, 0, 1)
+  store.u8 0, %0[0]
+  store.u8 7, %0[1]
+  store.u8 14, %0[2]
+  store.u8 21, %0[3]
+  store.u8 28, %0[4]
+  store.u8 35, %0[5]
+  store.u8 42, %0[6]
+  store.u8 250, %0[6]
+  %1 = slot.i64 256 align 1
+  call @fill_int(%1, 256, 478, 255, 0, 1)
+  %2 = call.i64 @k(%0, %1, 7, 250)
+  %3 = call.i64 @hash_bytes(%0, 7)
+  callx @rt_test_print(%3)
+  %4 = call.i64 @hash_bytes(%1, 256)
+  callx @rt_test_print(%4)
+  ret %2
+}
+
+func @main_69() -> (i64) {
+b0:
+  %0 = slot.i64 7 align 1
+  call @fill_int(%0, 7, 484, 255, 0, 1)
+  store.u8 0, %0[0]
+  store.u8 7, %0[1]
+  store.u8 14, %0[2]
+  store.u8 21, %0[3]
+  store.u8 28, %0[4]
+  store.u8 35, %0[5]
+  store.u8 42, %0[6]
+  %1 = slot.i64 256 align 1
+  call @fill_int(%1, 256, 485, 255, 0, 1)
+  %2 = call.i64 @k(%0, %1, 7, 256)
+  %3 = call.i64 @hash_bytes(%0, 7)
+  callx @rt_test_print(%3)
+  %4 = call.i64 @hash_bytes(%1, 256)
+  callx @rt_test_print(%4)
+  ret %2
+}
+
+func @main_70() -> (i64) {
+b0:
+  %0 = slot.i64 7 align 1
+  call @fill_int(%0, 7, 491, 255, 0, 1)
+  store.u8 0, %0[0]
+  store.u8 7, %0[1]
+  store.u8 14, %0[2]
+  store.u8 21, %0[3]
+  store.u8 28, %0[4]
+  store.u8 35, %0[5]
+  store.u8 42, %0[6]
+  %1 = slot.i64 256 align 1
+  call @fill_int(%1, 256, 492, 255, 0, 1)
+  %2 = call.i64 @k(%0, %1, 7, 251)
+  %3 = call.i64 @hash_bytes(%0, 7)
+  callx @rt_test_print(%3)
+  %4 = call.i64 @hash_bytes(%1, 256)
+  callx @rt_test_print(%4)
+  ret %2
+}
+
+func @main_71() -> (i64) {
+b0:
+  %0 = slot.i64 7 align 1
+  call @fill_int(%0, 7, 498, 255, 0, 1)
+  store.u8 0, %0[0]
+  store.u8 7, %0[1]
+  store.u8 14, %0[2]
+  store.u8 21, %0[3]
+  store.u8 28, %0[4]
+  store.u8 35, %0[5]
+  store.u8 42, %0[6]
+  %1 = slot.i64 256 align 1
+  call @fill_int(%1, 256, 499, 255, 0, 1)
+  %2 = call.i64 @k(%0, %1, 7, 250)
+  %3 = call.i64 @hash_bytes(%0, 7)
+  callx @rt_test_print(%3)
+  %4 = call.i64 @hash_bytes(%1, 256)
+  callx @rt_test_print(%4)
+  ret %2
+}
+
+func @main_72() -> (i64) {
+b0:
+  %0 = slot.i64 8 align 1
+  call @fill_int(%0, 8, 505, 255, 0, 1)
+  store.u8 0, %0[0]
+  store.u8 7, %0[1]
+  store.u8 14, %0[2]
+  store.u8 21, %0[3]
+  store.u8 28, %0[4]
+  store.u8 35, %0[5]
+  store.u8 42, %0[6]
+  store.u8 49, %0[7]
+  store.u8 250, %0[0]
+  %1 = slot.i64 256 align 1
+  call @fill_int(%1, 256, 506, 255, 0, 1)
+  %2 = call.i64 @k(%0, %1, 8, 256)
+  %3 = call.i64 @hash_bytes(%0, 8)
+  callx @rt_test_print(%3)
+  %4 = call.i64 @hash_bytes(%1, 256)
+  callx @rt_test_print(%4)
+  ret %2
+}
+
+func @main_73() -> (i64) {
+b0:
+  %0 = slot.i64 8 align 1
+  call @fill_int(%0, 8, 512, 255, 0, 1)
+  store.u8 0, %0[0]
+  store.u8 7, %0[1]
+  store.u8 14, %0[2]
+  store.u8 21, %0[3]
+  store.u8 28, %0[4]
+  store.u8 35, %0[5]
+  store.u8 42, %0[6]
+  store.u8 49, %0[7]
+  store.u8 250, %0[0]
+  %1 = slot.i64 256 align 1
+  call @fill_int(%1, 256, 513, 255, 0, 1)
+  %2 = call.i64 @k(%0, %1, 8, 251)
+  %3 = call.i64 @hash_bytes(%0, 8)
+  callx @rt_test_print(%3)
+  %4 = call.i64 @hash_bytes(%1, 256)
+  callx @rt_test_print(%4)
+  ret %2
+}
+
+func @main_74() -> (i64) {
+b0:
+  %0 = slot.i64 8 align 1
+  call @fill_int(%0, 8, 519, 255, 0, 1)
+  store.u8 0, %0[0]
+  store.u8 7, %0[1]
+  store.u8 14, %0[2]
+  store.u8 21, %0[3]
+  store.u8 28, %0[4]
+  store.u8 35, %0[5]
+  store.u8 42, %0[6]
+  store.u8 49, %0[7]
+  store.u8 250, %0[0]
+  %1 = slot.i64 256 align 1
+  call @fill_int(%1, 256, 520, 255, 0, 1)
+  %2 = call.i64 @k(%0, %1, 8, 250)
+  %3 = call.i64 @hash_bytes(%0, 8)
+  callx @rt_test_print(%3)
+  %4 = call.i64 @hash_bytes(%1, 256)
+  callx @rt_test_print(%4)
+  ret %2
+}
+
+func @main_75() -> (i64) {
+b0:
+  %0 = slot.i64 8 align 1
+  call @fill_int(%0, 8, 526, 255, 0, 1)
+  store.u8 0, %0[0]
+  store.u8 7, %0[1]
+  store.u8 14, %0[2]
+  store.u8 21, %0[3]
+  store.u8 28, %0[4]
+  store.u8 35, %0[5]
+  store.u8 42, %0[6]
+  store.u8 49, %0[7]
+  store.u8 250, %0[1]
+  %1 = slot.i64 256 align 1
+  call @fill_int(%1, 256, 527, 255, 0, 1)
+  %2 = call.i64 @k(%0, %1, 8, 256)
+  %3 = call.i64 @hash_bytes(%0, 8)
+  callx @rt_test_print(%3)
+  %4 = call.i64 @hash_bytes(%1, 256)
+  callx @rt_test_print(%4)
+  ret %2
+}
+
+func @main_76() -> (i64) {
+b0:
+  %0 = slot.i64 8 align 1
+  call @fill_int(%0, 8, 533, 255, 0, 1)
+  store.u8 0, %0[0]
+  store.u8 7, %0[1]
+  store.u8 14, %0[2]
+  store.u8 21, %0[3]
+  store.u8 28, %0[4]
+  store.u8 35, %0[5]
+  store.u8 42, %0[6]
+  store.u8 49, %0[7]
+  store.u8 250, %0[1]
+  %1 = slot.i64 256 align 1
+  call @fill_int(%1, 256, 534, 255, 0, 1)
+  %2 = call.i64 @k(%0, %1, 8, 251)
+  %3 = call.i64 @hash_bytes(%0, 8)
+  callx @rt_test_print(%3)
+  %4 = call.i64 @hash_bytes(%1, 256)
+  callx @rt_test_print(%4)
+  ret %2
+}
+
+func @main_77() -> (i64) {
+b0:
+  %0 = slot.i64 8 align 1
+  call @fill_int(%0, 8, 540, 255, 0, 1)
+  store.u8 0, %0[0]
+  store.u8 7, %0[1]
+  store.u8 14, %0[2]
+  store.u8 21, %0[3]
+  store.u8 28, %0[4]
+  store.u8 35, %0[5]
+  store.u8 42, %0[6]
+  store.u8 49, %0[7]
+  store.u8 250, %0[1]
+  %1 = slot.i64 256 align 1
+  call @fill_int(%1, 256, 541, 255, 0, 1)
+  %2 = call.i64 @k(%0, %1, 8, 250)
+  %3 = call.i64 @hash_bytes(%0, 8)
+  callx @rt_test_print(%3)
+  %4 = call.i64 @hash_bytes(%1, 256)
+  callx @rt_test_print(%4)
+  ret %2
+}
+
+func @main_78() -> (i64) {
+b0:
+  %0 = slot.i64 8 align 1
+  call @fill_int(%0, 8, 547, 255, 0, 1)
+  store.u8 0, %0[0]
+  store.u8 7, %0[1]
+  store.u8 14, %0[2]
+  store.u8 21, %0[3]
+  store.u8 28, %0[4]
+  store.u8 35, %0[5]
+  store.u8 42, %0[6]
+  store.u8 49, %0[7]
+  store.u8 250, %0[4]
+  %1 = slot.i64 256 align 1
+  call @fill_int(%1, 256, 548, 255, 0, 1)
+  %2 = call.i64 @k(%0, %1, 8, 256)
+  %3 = call.i64 @hash_bytes(%0, 8)
+  callx @rt_test_print(%3)
+  %4 = call.i64 @hash_bytes(%1, 256)
+  callx @rt_test_print(%4)
+  ret %2
+}
+
+func @main_79() -> (i64) {
+b0:
+  %0 = slot.i64 8 align 1
+  call @fill_int(%0, 8, 554, 255, 0, 1)
+  store.u8 0, %0[0]
+  store.u8 7, %0[1]
+  store.u8 14, %0[2]
+  store.u8 21, %0[3]
+  store.u8 28, %0[4]
+  store.u8 35, %0[5]
+  store.u8 42, %0[6]
+  store.u8 49, %0[7]
+  store.u8 250, %0[4]
+  %1 = slot.i64 256 align 1
+  call @fill_int(%1, 256, 555, 255, 0, 1)
+  %2 = call.i64 @k(%0, %1, 8, 251)
+  %3 = call.i64 @hash_bytes(%0, 8)
+  callx @rt_test_print(%3)
+  %4 = call.i64 @hash_bytes(%1, 256)
+  callx @rt_test_print(%4)
+  ret %2
+}
+
+func @main_80() -> (i64) {
+b0:
+  %0 = slot.i64 8 align 1
+  call @fill_int(%0, 8, 561, 255, 0, 1)
+  store.u8 0, %0[0]
+  store.u8 7, %0[1]
+  store.u8 14, %0[2]
+  store.u8 21, %0[3]
+  store.u8 28, %0[4]
+  store.u8 35, %0[5]
+  store.u8 42, %0[6]
+  store.u8 49, %0[7]
+  store.u8 250, %0[4]
+  %1 = slot.i64 256 align 1
+  call @fill_int(%1, 256, 562, 255, 0, 1)
+  %2 = call.i64 @k(%0, %1, 8, 250)
+  %3 = call.i64 @hash_bytes(%0, 8)
+  callx @rt_test_print(%3)
+  %4 = call.i64 @hash_bytes(%1, 256)
+  callx @rt_test_print(%4)
+  ret %2
+}
+
+func @main_81() -> (i64) {
+b0:
+  %0 = slot.i64 8 align 1
+  call @fill_int(%0, 8, 568, 255, 0, 1)
+  store.u8 0, %0[0]
+  store.u8 7, %0[1]
+  store.u8 14, %0[2]
+  store.u8 21, %0[3]
+  store.u8 28, %0[4]
+  store.u8 35, %0[5]
+  store.u8 42, %0[6]
+  store.u8 49, %0[7]
+  store.u8 250, %0[7]
+  %1 = slot.i64 256 align 1
+  call @fill_int(%1, 256, 569, 255, 0, 1)
+  %2 = call.i64 @k(%0, %1, 8, 256)
+  %3 = call.i64 @hash_bytes(%0, 8)
+  callx @rt_test_print(%3)
+  %4 = call.i64 @hash_bytes(%1, 256)
+  callx @rt_test_print(%4)
+  ret %2
+}
+
+func @main_82() -> (i64) {
+b0:
+  %0 = slot.i64 8 align 1
+  call @fill_int(%0, 8, 575, 255, 0, 1)
+  store.u8 0, %0[0]
+  store.u8 7, %0[1]
+  store.u8 14, %0[2]
+  store.u8 21, %0[3]
+  store.u8 28, %0[4]
+  store.u8 35, %0[5]
+  store.u8 42, %0[6]
+  store.u8 49, %0[7]
+  store.u8 250, %0[7]
+  %1 = slot.i64 256 align 1
+  call @fill_int(%1, 256, 576, 255, 0, 1)
+  %2 = call.i64 @k(%0, %1, 8, 251)
+  %3 = call.i64 @hash_bytes(%0, 8)
+  callx @rt_test_print(%3)
+  %4 = call.i64 @hash_bytes(%1, 256)
+  callx @rt_test_print(%4)
+  ret %2
+}
+
+func @main_83() -> (i64) {
+b0:
+  %0 = slot.i64 8 align 1
+  call @fill_int(%0, 8, 582, 255, 0, 1)
+  store.u8 0, %0[0]
+  store.u8 7, %0[1]
+  store.u8 14, %0[2]
+  store.u8 21, %0[3]
+  store.u8 28, %0[4]
+  store.u8 35, %0[5]
+  store.u8 42, %0[6]
+  store.u8 49, %0[7]
+  store.u8 250, %0[7]
+  %1 = slot.i64 256 align 1
+  call @fill_int(%1, 256, 583, 255, 0, 1)
+  %2 = call.i64 @k(%0, %1, 8, 250)
+  %3 = call.i64 @hash_bytes(%0, 8)
+  callx @rt_test_print(%3)
+  %4 = call.i64 @hash_bytes(%1, 256)
+  callx @rt_test_print(%4)
+  ret %2
+}
+
+func @main_84() -> (i64) {
+b0:
+  %0 = slot.i64 8 align 1
+  call @fill_int(%0, 8, 589, 255, 0, 1)
+  store.u8 0, %0[0]
+  store.u8 7, %0[1]
+  store.u8 14, %0[2]
+  store.u8 21, %0[3]
+  store.u8 28, %0[4]
+  store.u8 35, %0[5]
+  store.u8 42, %0[6]
+  store.u8 49, %0[7]
+  %1 = slot.i64 256 align 1
+  call @fill_int(%1, 256, 590, 255, 0, 1)
+  %2 = call.i64 @k(%0, %1, 8, 256)
+  %3 = call.i64 @hash_bytes(%0, 8)
+  callx @rt_test_print(%3)
+  %4 = call.i64 @hash_bytes(%1, 256)
+  callx @rt_test_print(%4)
+  ret %2
+}
+
+func @main_85() -> (i64) {
+b0:
+  %0 = slot.i64 8 align 1
+  call @fill_int(%0, 8, 596, 255, 0, 1)
+  store.u8 0, %0[0]
+  store.u8 7, %0[1]
+  store.u8 14, %0[2]
+  store.u8 21, %0[3]
+  store.u8 28, %0[4]
+  store.u8 35, %0[5]
+  store.u8 42, %0[6]
+  store.u8 49, %0[7]
+  %1 = slot.i64 256 align 1
+  call @fill_int(%1, 256, 597, 255, 0, 1)
+  %2 = call.i64 @k(%0, %1, 8, 251)
+  %3 = call.i64 @hash_bytes(%0, 8)
+  callx @rt_test_print(%3)
+  %4 = call.i64 @hash_bytes(%1, 256)
+  callx @rt_test_print(%4)
+  ret %2
+}
+
+func @main_86() -> (i64) {
+b0:
+  %0 = slot.i64 8 align 1
+  call @fill_int(%0, 8, 603, 255, 0, 1)
+  store.u8 0, %0[0]
+  store.u8 7, %0[1]
+  store.u8 14, %0[2]
+  store.u8 21, %0[3]
+  store.u8 28, %0[4]
+  store.u8 35, %0[5]
+  store.u8 42, %0[6]
+  store.u8 49, %0[7]
+  %1 = slot.i64 256 align 1
+  call @fill_int(%1, 256, 604, 255, 0, 1)
+  %2 = call.i64 @k(%0, %1, 8, 250)
+  %3 = call.i64 @hash_bytes(%0, 8)
+  callx @rt_test_print(%3)
+  %4 = call.i64 @hash_bytes(%1, 256)
+  callx @rt_test_print(%4)
+  ret %2
+}
+
+func @main_87() -> (i64) {
+b0:
+  %0 = slot.i64 15 align 1
+  call @fill_int(%0, 15, 610, 255, 0, 1)
+  store.u8 0, %0[0]
+  store.u8 7, %0[1]
+  store.u8 14, %0[2]
+  store.u8 21, %0[3]
+  store.u8 28, %0[4]
+  store.u8 35, %0[5]
+  store.u8 42, %0[6]
+  store.u8 49, %0[7]
+  store.u8 56, %0[8]
+  store.u8 63, %0[9]
+  store.u8 70, %0[10]
+  store.u8 77, %0[11]
+  store.u8 84, %0[12]
+  store.u8 91, %0[13]
+  store.u8 98, %0[14]
+  store.u8 250, %0[0]
+  %1 = slot.i64 256 align 1
+  call @fill_int(%1, 256, 611, 255, 0, 1)
+  %2 = call.i64 @k(%0, %1, 15, 256)
+  %3 = call.i64 @hash_bytes(%0, 15)
+  callx @rt_test_print(%3)
+  %4 = call.i64 @hash_bytes(%1, 256)
+  callx @rt_test_print(%4)
+  ret %2
+}
+
+func @main_88() -> (i64) {
+b0:
+  %0 = slot.i64 15 align 1
+  call @fill_int(%0, 15, 617, 255, 0, 1)
+  store.u8 0, %0[0]
+  store.u8 7, %0[1]
+  store.u8 14, %0[2]
+  store.u8 21, %0[3]
+  store.u8 28, %0[4]
+  store.u8 35, %0[5]
+  store.u8 42, %0[6]
+  store.u8 49, %0[7]
+  store.u8 56, %0[8]
+  store.u8 63, %0[9]
+  store.u8 70, %0[10]
+  store.u8 77, %0[11]
+  store.u8 84, %0[12]
+  store.u8 91, %0[13]
+  store.u8 98, %0[14]
+  store.u8 250, %0[0]
+  %1 = slot.i64 256 align 1
+  call @fill_int(%1, 256, 618, 255, 0, 1)
+  %2 = call.i64 @k(%0, %1, 15, 251)
+  %3 = call.i64 @hash_bytes(%0, 15)
+  callx @rt_test_print(%3)
+  %4 = call.i64 @hash_bytes(%1, 256)
+  callx @rt_test_print(%4)
+  ret %2
+}
+
+func @main_89() -> (i64) {
+b0:
+  %0 = slot.i64 15 align 1
+  call @fill_int(%0, 15, 624, 255, 0, 1)
+  store.u8 0, %0[0]
+  store.u8 7, %0[1]
+  store.u8 14, %0[2]
+  store.u8 21, %0[3]
+  store.u8 28, %0[4]
+  store.u8 35, %0[5]
+  store.u8 42, %0[6]
+  store.u8 49, %0[7]
+  store.u8 56, %0[8]
+  store.u8 63, %0[9]
+  store.u8 70, %0[10]
+  store.u8 77, %0[11]
+  store.u8 84, %0[12]
+  store.u8 91, %0[13]
+  store.u8 98, %0[14]
+  store.u8 250, %0[0]
+  %1 = slot.i64 256 align 1
+  call @fill_int(%1, 256, 625, 255, 0, 1)
+  %2 = call.i64 @k(%0, %1, 15, 250)
+  %3 = call.i64 @hash_bytes(%0, 15)
+  callx @rt_test_print(%3)
+  %4 = call.i64 @hash_bytes(%1, 256)
+  callx @rt_test_print(%4)
+  ret %2
+}
+
+func @main_90() -> (i64) {
+b0:
+  %0 = slot.i64 15 align 1
+  call @fill_int(%0, 15, 631, 255, 0, 1)
+  store.u8 0, %0[0]
+  store.u8 7, %0[1]
+  store.u8 14, %0[2]
+  store.u8 21, %0[3]
+  store.u8 28, %0[4]
+  store.u8 35, %0[5]
+  store.u8 42, %0[6]
+  store.u8 49, %0[7]
+  store.u8 56, %0[8]
+  store.u8 63, %0[9]
+  store.u8 70, %0[10]
+  store.u8 77, %0[11]
+  store.u8 84, %0[12]
+  store.u8 91, %0[13]
+  store.u8 98, %0[14]
+  store.u8 250, %0[1]
+  %1 = slot.i64 256 align 1
+  call @fill_int(%1, 256, 632, 255, 0, 1)
+  %2 = call.i64 @k(%0, %1, 15, 256)
+  %3 = call.i64 @hash_bytes(%0, 15)
+  callx @rt_test_print(%3)
+  %4 = call.i64 @hash_bytes(%1, 256)
+  callx @rt_test_print(%4)
+  ret %2
+}
+
+func @main_91() -> (i64) {
+b0:
+  %0 = slot.i64 15 align 1
+  call @fill_int(%0, 15, 638, 255, 0, 1)
+  store.u8 0, %0[0]
+  store.u8 7, %0[1]
+  store.u8 14, %0[2]
+  store.u8 21, %0[3]
+  store.u8 28, %0[4]
+  store.u8 35, %0[5]
+  store.u8 42, %0[6]
+  store.u8 49, %0[7]
+  store.u8 56, %0[8]
+  store.u8 63, %0[9]
+  store.u8 70, %0[10]
+  store.u8 77, %0[11]
+  store.u8 84, %0[12]
+  store.u8 91, %0[13]
+  store.u8 98, %0[14]
+  store.u8 250, %0[1]
+  %1 = slot.i64 256 align 1
+  call @fill_int(%1, 256, 639, 255, 0, 1)
+  %2 = call.i64 @k(%0, %1, 15, 251)
+  %3 = call.i64 @hash_bytes(%0, 15)
+  callx @rt_test_print(%3)
+  %4 = call.i64 @hash_bytes(%1, 256)
+  callx @rt_test_print(%4)
+  ret %2
+}
+
+func @main_92() -> (i64) {
+b0:
+  %0 = slot.i64 15 align 1
+  call @fill_int(%0, 15, 645, 255, 0, 1)
+  store.u8 0, %0[0]
+  store.u8 7, %0[1]
+  store.u8 14, %0[2]
+  store.u8 21, %0[3]
+  store.u8 28, %0[4]
+  store.u8 35, %0[5]
+  store.u8 42, %0[6]
+  store.u8 49, %0[7]
+  store.u8 56, %0[8]
+  store.u8 63, %0[9]
+  store.u8 70, %0[10]
+  store.u8 77, %0[11]
+  store.u8 84, %0[12]
+  store.u8 91, %0[13]
+  store.u8 98, %0[14]
+  store.u8 250, %0[1]
+  %1 = slot.i64 256 align 1
+  call @fill_int(%1, 256, 646, 255, 0, 1)
+  %2 = call.i64 @k(%0, %1, 15, 250)
+  %3 = call.i64 @hash_bytes(%0, 15)
+  callx @rt_test_print(%3)
+  %4 = call.i64 @hash_bytes(%1, 256)
+  callx @rt_test_print(%4)
+  ret %2
+}
+
+func @main_93() -> (i64) {
+b0:
+  %0 = slot.i64 15 align 1
+  call @fill_int(%0, 15, 652, 255, 0, 1)
+  store.u8 0, %0[0]
+  store.u8 7, %0[1]
+  store.u8 14, %0[2]
+  store.u8 21, %0[3]
+  store.u8 28, %0[4]
+  store.u8 35, %0[5]
+  store.u8 42, %0[6]
+  store.u8 49, %0[7]
+  store.u8 56, %0[8]
+  store.u8 63, %0[9]
+  store.u8 70, %0[10]
+  store.u8 77, %0[11]
+  store.u8 84, %0[12]
+  store.u8 91, %0[13]
+  store.u8 98, %0[14]
+  store.u8 250, %0[7]
+  %1 = slot.i64 256 align 1
+  call @fill_int(%1, 256, 653, 255, 0, 1)
+  %2 = call.i64 @k(%0, %1, 15, 256)
+  %3 = call.i64 @hash_bytes(%0, 15)
+  callx @rt_test_print(%3)
+  %4 = call.i64 @hash_bytes(%1, 256)
+  callx @rt_test_print(%4)
+  ret %2
+}
+
+func @main_94() -> (i64) {
+b0:
+  %0 = slot.i64 15 align 1
+  call @fill_int(%0, 15, 659, 255, 0, 1)
+  store.u8 0, %0[0]
+  store.u8 7, %0[1]
+  store.u8 14, %0[2]
+  store.u8 21, %0[3]
+  store.u8 28, %0[4]
+  store.u8 35, %0[5]
+  store.u8 42, %0[6]
+  store.u8 49, %0[7]
+  store.u8 56, %0[8]
+  store.u8 63, %0[9]
+  store.u8 70, %0[10]
+  store.u8 77, %0[11]
+  store.u8 84, %0[12]
+  store.u8 91, %0[13]
+  store.u8 98, %0[14]
+  store.u8 250, %0[7]
+  %1 = slot.i64 256 align 1
+  call @fill_int(%1, 256, 660, 255, 0, 1)
+  %2 = call.i64 @k(%0, %1, 15, 251)
+  %3 = call.i64 @hash_bytes(%0, 15)
+  callx @rt_test_print(%3)
+  %4 = call.i64 @hash_bytes(%1, 256)
+  callx @rt_test_print(%4)
+  ret %2
+}
+
+func @main_95() -> (i64) {
+b0:
+  %0 = slot.i64 15 align 1
+  call @fill_int(%0, 15, 666, 255, 0, 1)
+  store.u8 0, %0[0]
+  store.u8 7, %0[1]
+  store.u8 14, %0[2]
+  store.u8 21, %0[3]
+  store.u8 28, %0[4]
+  store.u8 35, %0[5]
+  store.u8 42, %0[6]
+  store.u8 49, %0[7]
+  store.u8 56, %0[8]
+  store.u8 63, %0[9]
+  store.u8 70, %0[10]
+  store.u8 77, %0[11]
+  store.u8 84, %0[12]
+  store.u8 91, %0[13]
+  store.u8 98, %0[14]
+  store.u8 250, %0[7]
+  %1 = slot.i64 256 align 1
+  call @fill_int(%1, 256, 667, 255, 0, 1)
+  %2 = call.i64 @k(%0, %1, 15, 250)
+  %3 = call.i64 @hash_bytes(%0, 15)
+  callx @rt_test_print(%3)
+  %4 = call.i64 @hash_bytes(%1, 256)
+  callx @rt_test_print(%4)
+  ret %2
+}
+
+func @main_96() -> (i64) {
+b0:
+  %0 = slot.i64 15 align 1
+  call @fill_int(%0, 15, 673, 255, 0, 1)
+  store.u8 0, %0[0]
+  store.u8 7, %0[1]
+  store.u8 14, %0[2]
+  store.u8 21, %0[3]
+  store.u8 28, %0[4]
+  store.u8 35, %0[5]
+  store.u8 42, %0[6]
+  store.u8 49, %0[7]
+  store.u8 56, %0[8]
+  store.u8 63, %0[9]
+  store.u8 70, %0[10]
+  store.u8 77, %0[11]
+  store.u8 84, %0[12]
+  store.u8 91, %0[13]
+  store.u8 98, %0[14]
+  store.u8 250, %0[14]
+  %1 = slot.i64 256 align 1
+  call @fill_int(%1, 256, 674, 255, 0, 1)
+  %2 = call.i64 @k(%0, %1, 15, 256)
+  %3 = call.i64 @hash_bytes(%0, 15)
+  callx @rt_test_print(%3)
+  %4 = call.i64 @hash_bytes(%1, 256)
+  callx @rt_test_print(%4)
+  ret %2
+}
+
+func @main_97() -> (i64) {
+b0:
+  %0 = slot.i64 15 align 1
+  call @fill_int(%0, 15, 680, 255, 0, 1)
+  store.u8 0, %0[0]
+  store.u8 7, %0[1]
+  store.u8 14, %0[2]
+  store.u8 21, %0[3]
+  store.u8 28, %0[4]
+  store.u8 35, %0[5]
+  store.u8 42, %0[6]
+  store.u8 49, %0[7]
+  store.u8 56, %0[8]
+  store.u8 63, %0[9]
+  store.u8 70, %0[10]
+  store.u8 77, %0[11]
+  store.u8 84, %0[12]
+  store.u8 91, %0[13]
+  store.u8 98, %0[14]
+  store.u8 250, %0[14]
+  %1 = slot.i64 256 align 1
+  call @fill_int(%1, 256, 681, 255, 0, 1)
+  %2 = call.i64 @k(%0, %1, 15, 251)
+  %3 = call.i64 @hash_bytes(%0, 15)
+  callx @rt_test_print(%3)
+  %4 = call.i64 @hash_bytes(%1, 256)
+  callx @rt_test_print(%4)
+  ret %2
+}
+
+func @main_98() -> (i64) {
+b0:
+  %0 = slot.i64 15 align 1
+  call @fill_int(%0, 15, 687, 255, 0, 1)
+  store.u8 0, %0[0]
+  store.u8 7, %0[1]
+  store.u8 14, %0[2]
+  store.u8 21, %0[3]
+  store.u8 28, %0[4]
+  store.u8 35, %0[5]
+  store.u8 42, %0[6]
+  store.u8 49, %0[7]
+  store.u8 56, %0[8]
+  store.u8 63, %0[9]
+  store.u8 70, %0[10]
+  store.u8 77, %0[11]
+  store.u8 84, %0[12]
+  store.u8 91, %0[13]
+  store.u8 98, %0[14]
+  store.u8 250, %0[14]
+  %1 = slot.i64 256 align 1
+  call @fill_int(%1, 256, 688, 255, 0, 1)
+  %2 = call.i64 @k(%0, %1, 15, 250)
+  %3 = call.i64 @hash_bytes(%0, 15)
+  callx @rt_test_print(%3)
+  %4 = call.i64 @hash_bytes(%1, 256)
+  callx @rt_test_print(%4)
+  ret %2
+}
+
+func @main_99() -> (i64) {
+b0:
+  %0 = slot.i64 15 align 1
+  call @fill_int(%0, 15, 694, 255, 0, 1)
+  store.u8 0, %0[0]
+  store.u8 7, %0[1]
+  store.u8 14, %0[2]
+  store.u8 21, %0[3]
+  store.u8 28, %0[4]
+  store.u8 35, %0[5]
+  store.u8 42, %0[6]
+  store.u8 49, %0[7]
+  store.u8 56, %0[8]
+  store.u8 63, %0[9]
+  store.u8 70, %0[10]
+  store.u8 77, %0[11]
+  store.u8 84, %0[12]
+  store.u8 91, %0[13]
+  store.u8 98, %0[14]
+  %1 = slot.i64 256 align 1
+  call @fill_int(%1, 256, 695, 255, 0, 1)
+  %2 = call.i64 @k(%0, %1, 15, 256)
+  %3 = call.i64 @hash_bytes(%0, 15)
+  callx @rt_test_print(%3)
+  %4 = call.i64 @hash_bytes(%1, 256)
+  callx @rt_test_print(%4)
+  ret %2
+}
+
+func @main_100() -> (i64) {
+b0:
+  %0 = slot.i64 15 align 1
+  call @fill_int(%0, 15, 701, 255, 0, 1)
+  store.u8 0, %0[0]
+  store.u8 7, %0[1]
+  store.u8 14, %0[2]
+  store.u8 21, %0[3]
+  store.u8 28, %0[4]
+  store.u8 35, %0[5]
+  store.u8 42, %0[6]
+  store.u8 49, %0[7]
+  store.u8 56, %0[8]
+  store.u8 63, %0[9]
+  store.u8 70, %0[10]
+  store.u8 77, %0[11]
+  store.u8 84, %0[12]
+  store.u8 91, %0[13]
+  store.u8 98, %0[14]
+  %1 = slot.i64 256 align 1
+  call @fill_int(%1, 256, 702, 255, 0, 1)
+  %2 = call.i64 @k(%0, %1, 15, 251)
+  %3 = call.i64 @hash_bytes(%0, 15)
+  callx @rt_test_print(%3)
+  %4 = call.i64 @hash_bytes(%1, 256)
+  callx @rt_test_print(%4)
+  ret %2
+}
+
+func @main_101() -> (i64) {
+b0:
+  %0 = slot.i64 15 align 1
+  call @fill_int(%0, 15, 708, 255, 0, 1)
+  store.u8 0, %0[0]
+  store.u8 7, %0[1]
+  store.u8 14, %0[2]
+  store.u8 21, %0[3]
+  store.u8 28, %0[4]
+  store.u8 35, %0[5]
+  store.u8 42, %0[6]
+  store.u8 49, %0[7]
+  store.u8 56, %0[8]
+  store.u8 63, %0[9]
+  store.u8 70, %0[10]
+  store.u8 77, %0[11]
+  store.u8 84, %0[12]
+  store.u8 91, %0[13]
+  store.u8 98, %0[14]
+  %1 = slot.i64 256 align 1
+  call @fill_int(%1, 256, 709, 255, 0, 1)
+  %2 = call.i64 @k(%0, %1, 15, 250)
+  %3 = call.i64 @hash_bytes(%0, 15)
+  callx @rt_test_print(%3)
+  %4 = call.i64 @hash_bytes(%1, 256)
+  callx @rt_test_print(%4)
+  ret %2
+}
+
+func @main_102() -> (i64) {
+b0:
+  %0 = slot.i64 16 align 1
+  call @fill_int(%0, 16, 715, 255, 0, 1)
+  store.u8 0, %0[0]
+  store.u8 7, %0[1]
+  store.u8 14, %0[2]
+  store.u8 21, %0[3]
+  store.u8 28, %0[4]
+  store.u8 35, %0[5]
+  store.u8 42, %0[6]
+  store.u8 49, %0[7]
+  store.u8 56, %0[8]
+  store.u8 63, %0[9]
+  store.u8 70, %0[10]
+  store.u8 77, %0[11]
+  store.u8 84, %0[12]
+  store.u8 91, %0[13]
+  store.u8 98, %0[14]
+  store.u8 105, %0[15]
+  store.u8 250, %0[0]
+  %1 = slot.i64 256 align 1
+  call @fill_int(%1, 256, 716, 255, 0, 1)
+  %2 = call.i64 @k(%0, %1, 16, 256)
+  %3 = call.i64 @hash_bytes(%0, 16)
+  callx @rt_test_print(%3)
+  %4 = call.i64 @hash_bytes(%1, 256)
+  callx @rt_test_print(%4)
+  ret %2
+}
+
+func @main_103() -> (i64) {
+b0:
+  %0 = slot.i64 16 align 1
+  call @fill_int(%0, 16, 722, 255, 0, 1)
+  store.u8 0, %0[0]
+  store.u8 7, %0[1]
+  store.u8 14, %0[2]
+  store.u8 21, %0[3]
+  store.u8 28, %0[4]
+  store.u8 35, %0[5]
+  store.u8 42, %0[6]
+  store.u8 49, %0[7]
+  store.u8 56, %0[8]
+  store.u8 63, %0[9]
+  store.u8 70, %0[10]
+  store.u8 77, %0[11]
+  store.u8 84, %0[12]
+  store.u8 91, %0[13]
+  store.u8 98, %0[14]
+  store.u8 105, %0[15]
+  store.u8 250, %0[0]
+  %1 = slot.i64 256 align 1
+  call @fill_int(%1, 256, 723, 255, 0, 1)
+  %2 = call.i64 @k(%0, %1, 16, 251)
+  %3 = call.i64 @hash_bytes(%0, 16)
+  callx @rt_test_print(%3)
+  %4 = call.i64 @hash_bytes(%1, 256)
+  callx @rt_test_print(%4)
+  ret %2
+}
+
+func @main_104() -> (i64) {
+b0:
+  %0 = slot.i64 16 align 1
+  call @fill_int(%0, 16, 729, 255, 0, 1)
+  store.u8 0, %0[0]
+  store.u8 7, %0[1]
+  store.u8 14, %0[2]
+  store.u8 21, %0[3]
+  store.u8 28, %0[4]
+  store.u8 35, %0[5]
+  store.u8 42, %0[6]
+  store.u8 49, %0[7]
+  store.u8 56, %0[8]
+  store.u8 63, %0[9]
+  store.u8 70, %0[10]
+  store.u8 77, %0[11]
+  store.u8 84, %0[12]
+  store.u8 91, %0[13]
+  store.u8 98, %0[14]
+  store.u8 105, %0[15]
+  store.u8 250, %0[0]
+  %1 = slot.i64 256 align 1
+  call @fill_int(%1, 256, 730, 255, 0, 1)
+  %2 = call.i64 @k(%0, %1, 16, 250)
+  %3 = call.i64 @hash_bytes(%0, 16)
+  callx @rt_test_print(%3)
+  %4 = call.i64 @hash_bytes(%1, 256)
+  callx @rt_test_print(%4)
+  ret %2
+}
+
+func @main_105() -> (i64) {
+b0:
+  %0 = slot.i64 16 align 1
+  call @fill_int(%0, 16, 736, 255, 0, 1)
+  store.u8 0, %0[0]
+  store.u8 7, %0[1]
+  store.u8 14, %0[2]
+  store.u8 21, %0[3]
+  store.u8 28, %0[4]
+  store.u8 35, %0[5]
+  store.u8 42, %0[6]
+  store.u8 49, %0[7]
+  store.u8 56, %0[8]
+  store.u8 63, %0[9]
+  store.u8 70, %0[10]
+  store.u8 77, %0[11]
+  store.u8 84, %0[12]
+  store.u8 91, %0[13]
+  store.u8 98, %0[14]
+  store.u8 105, %0[15]
+  store.u8 250, %0[1]
+  %1 = slot.i64 256 align 1
+  call @fill_int(%1, 256, 737, 255, 0, 1)
+  %2 = call.i64 @k(%0, %1, 16, 256)
+  %3 = call.i64 @hash_bytes(%0, 16)
+  callx @rt_test_print(%3)
+  %4 = call.i64 @hash_bytes(%1, 256)
+  callx @rt_test_print(%4)
+  ret %2
+}
+
+func @main_106() -> (i64) {
+b0:
+  %0 = slot.i64 16 align 1
+  call @fill_int(%0, 16, 743, 255, 0, 1)
+  store.u8 0, %0[0]
+  store.u8 7, %0[1]
+  store.u8 14, %0[2]
+  store.u8 21, %0[3]
+  store.u8 28, %0[4]
+  store.u8 35, %0[5]
+  store.u8 42, %0[6]
+  store.u8 49, %0[7]
+  store.u8 56, %0[8]
+  store.u8 63, %0[9]
+  store.u8 70, %0[10]
+  store.u8 77, %0[11]
+  store.u8 84, %0[12]
+  store.u8 91, %0[13]
+  store.u8 98, %0[14]
+  store.u8 105, %0[15]
+  store.u8 250, %0[1]
+  %1 = slot.i64 256 align 1
+  call @fill_int(%1, 256, 744, 255, 0, 1)
+  %2 = call.i64 @k(%0, %1, 16, 251)
+  %3 = call.i64 @hash_bytes(%0, 16)
+  callx @rt_test_print(%3)
+  %4 = call.i64 @hash_bytes(%1, 256)
+  callx @rt_test_print(%4)
+  ret %2
+}
+
+func @main_107() -> (i64) {
+b0:
+  %0 = slot.i64 16 align 1
+  call @fill_int(%0, 16, 750, 255, 0, 1)
+  store.u8 0, %0[0]
+  store.u8 7, %0[1]
+  store.u8 14, %0[2]
+  store.u8 21, %0[3]
+  store.u8 28, %0[4]
+  store.u8 35, %0[5]
+  store.u8 42, %0[6]
+  store.u8 49, %0[7]
+  store.u8 56, %0[8]
+  store.u8 63, %0[9]
+  store.u8 70, %0[10]
+  store.u8 77, %0[11]
+  store.u8 84, %0[12]
+  store.u8 91, %0[13]
+  store.u8 98, %0[14]
+  store.u8 105, %0[15]
+  store.u8 250, %0[1]
+  %1 = slot.i64 256 align 1
+  call @fill_int(%1, 256, 751, 255, 0, 1)
+  %2 = call.i64 @k(%0, %1, 16, 250)
+  %3 = call.i64 @hash_bytes(%0, 16)
+  callx @rt_test_print(%3)
+  %4 = call.i64 @hash_bytes(%1, 256)
+  callx @rt_test_print(%4)
+  ret %2
+}
+
+func @main_108() -> (i64) {
+b0:
+  %0 = slot.i64 16 align 1
+  call @fill_int(%0, 16, 757, 255, 0, 1)
+  store.u8 0, %0[0]
+  store.u8 7, %0[1]
+  store.u8 14, %0[2]
+  store.u8 21, %0[3]
+  store.u8 28, %0[4]
+  store.u8 35, %0[5]
+  store.u8 42, %0[6]
+  store.u8 49, %0[7]
+  store.u8 56, %0[8]
+  store.u8 63, %0[9]
+  store.u8 70, %0[10]
+  store.u8 77, %0[11]
+  store.u8 84, %0[12]
+  store.u8 91, %0[13]
+  store.u8 98, %0[14]
+  store.u8 105, %0[15]
+  store.u8 250, %0[8]
+  %1 = slot.i64 256 align 1
+  call @fill_int(%1, 256, 758, 255, 0, 1)
+  %2 = call.i64 @k(%0, %1, 16, 256)
+  %3 = call.i64 @hash_bytes(%0, 16)
+  callx @rt_test_print(%3)
+  %4 = call.i64 @hash_bytes(%1, 256)
+  callx @rt_test_print(%4)
+  ret %2
+}
+
+func @main_109() -> (i64) {
+b0:
+  %0 = slot.i64 16 align 1
+  call @fill_int(%0, 16, 764, 255, 0, 1)
+  store.u8 0, %0[0]
+  store.u8 7, %0[1]
+  store.u8 14, %0[2]
+  store.u8 21, %0[3]
+  store.u8 28, %0[4]
+  store.u8 35, %0[5]
+  store.u8 42, %0[6]
+  store.u8 49, %0[7]
+  store.u8 56, %0[8]
+  store.u8 63, %0[9]
+  store.u8 70, %0[10]
+  store.u8 77, %0[11]
+  store.u8 84, %0[12]
+  store.u8 91, %0[13]
+  store.u8 98, %0[14]
+  store.u8 105, %0[15]
+  store.u8 250, %0[8]
+  %1 = slot.i64 256 align 1
+  call @fill_int(%1, 256, 765, 255, 0, 1)
+  %2 = call.i64 @k(%0, %1, 16, 251)
+  %3 = call.i64 @hash_bytes(%0, 16)
+  callx @rt_test_print(%3)
+  %4 = call.i64 @hash_bytes(%1, 256)
+  callx @rt_test_print(%4)
+  ret %2
+}
+
+func @main_110() -> (i64) {
+b0:
+  %0 = slot.i64 16 align 1
+  call @fill_int(%0, 16, 771, 255, 0, 1)
+  store.u8 0, %0[0]
+  store.u8 7, %0[1]
+  store.u8 14, %0[2]
+  store.u8 21, %0[3]
+  store.u8 28, %0[4]
+  store.u8 35, %0[5]
+  store.u8 42, %0[6]
+  store.u8 49, %0[7]
+  store.u8 56, %0[8]
+  store.u8 63, %0[9]
+  store.u8 70, %0[10]
+  store.u8 77, %0[11]
+  store.u8 84, %0[12]
+  store.u8 91, %0[13]
+  store.u8 98, %0[14]
+  store.u8 105, %0[15]
+  store.u8 250, %0[8]
+  %1 = slot.i64 256 align 1
+  call @fill_int(%1, 256, 772, 255, 0, 1)
+  %2 = call.i64 @k(%0, %1, 16, 250)
+  %3 = call.i64 @hash_bytes(%0, 16)
+  callx @rt_test_print(%3)
+  %4 = call.i64 @hash_bytes(%1, 256)
+  callx @rt_test_print(%4)
+  ret %2
+}
+
+func @main_111() -> (i64) {
+b0:
+  %0 = slot.i64 16 align 1
+  call @fill_int(%0, 16, 778, 255, 0, 1)
+  store.u8 0, %0[0]
+  store.u8 7, %0[1]
+  store.u8 14, %0[2]
+  store.u8 21, %0[3]
+  store.u8 28, %0[4]
+  store.u8 35, %0[5]
+  store.u8 42, %0[6]
+  store.u8 49, %0[7]
+  store.u8 56, %0[8]
+  store.u8 63, %0[9]
+  store.u8 70, %0[10]
+  store.u8 77, %0[11]
+  store.u8 84, %0[12]
+  store.u8 91, %0[13]
+  store.u8 98, %0[14]
+  store.u8 105, %0[15]
+  store.u8 250, %0[15]
+  %1 = slot.i64 256 align 1
+  call @fill_int(%1, 256, 779, 255, 0, 1)
+  %2 = call.i64 @k(%0, %1, 16, 256)
+  %3 = call.i64 @hash_bytes(%0, 16)
+  callx @rt_test_print(%3)
+  %4 = call.i64 @hash_bytes(%1, 256)
+  callx @rt_test_print(%4)
+  ret %2
+}
+
+func @main_112() -> (i64) {
+b0:
+  %0 = slot.i64 16 align 1
+  call @fill_int(%0, 16, 785, 255, 0, 1)
+  store.u8 0, %0[0]
+  store.u8 7, %0[1]
+  store.u8 14, %0[2]
+  store.u8 21, %0[3]
+  store.u8 28, %0[4]
+  store.u8 35, %0[5]
+  store.u8 42, %0[6]
+  store.u8 49, %0[7]
+  store.u8 56, %0[8]
+  store.u8 63, %0[9]
+  store.u8 70, %0[10]
+  store.u8 77, %0[11]
+  store.u8 84, %0[12]
+  store.u8 91, %0[13]
+  store.u8 98, %0[14]
+  store.u8 105, %0[15]
+  store.u8 250, %0[15]
+  %1 = slot.i64 256 align 1
+  call @fill_int(%1, 256, 786, 255, 0, 1)
+  %2 = call.i64 @k(%0, %1, 16, 251)
+  %3 = call.i64 @hash_bytes(%0, 16)
+  callx @rt_test_print(%3)
+  %4 = call.i64 @hash_bytes(%1, 256)
+  callx @rt_test_print(%4)
+  ret %2
+}
+
+func @main_113() -> (i64) {
+b0:
+  %0 = slot.i64 16 align 1
+  call @fill_int(%0, 16, 792, 255, 0, 1)
+  store.u8 0, %0[0]
+  store.u8 7, %0[1]
+  store.u8 14, %0[2]
+  store.u8 21, %0[3]
+  store.u8 28, %0[4]
+  store.u8 35, %0[5]
+  store.u8 42, %0[6]
+  store.u8 49, %0[7]
+  store.u8 56, %0[8]
+  store.u8 63, %0[9]
+  store.u8 70, %0[10]
+  store.u8 77, %0[11]
+  store.u8 84, %0[12]
+  store.u8 91, %0[13]
+  store.u8 98, %0[14]
+  store.u8 105, %0[15]
+  store.u8 250, %0[15]
+  %1 = slot.i64 256 align 1
+  call @fill_int(%1, 256, 793, 255, 0, 1)
+  %2 = call.i64 @k(%0, %1, 16, 250)
+  %3 = call.i64 @hash_bytes(%0, 16)
+  callx @rt_test_print(%3)
+  %4 = call.i64 @hash_bytes(%1, 256)
+  callx @rt_test_print(%4)
+  ret %2
+}
+
+func @main_114() -> (i64) {
+b0:
+  %0 = slot.i64 16 align 1
+  call @fill_int(%0, 16, 799, 255, 0, 1)
+  store.u8 0, %0[0]
+  store.u8 7, %0[1]
+  store.u8 14, %0[2]
+  store.u8 21, %0[3]
+  store.u8 28, %0[4]
+  store.u8 35, %0[5]
+  store.u8 42, %0[6]
+  store.u8 49, %0[7]
+  store.u8 56, %0[8]
+  store.u8 63, %0[9]
+  store.u8 70, %0[10]
+  store.u8 77, %0[11]
+  store.u8 84, %0[12]
+  store.u8 91, %0[13]
+  store.u8 98, %0[14]
+  store.u8 105, %0[15]
+  %1 = slot.i64 256 align 1
+  call @fill_int(%1, 256, 800, 255, 0, 1)
+  %2 = call.i64 @k(%0, %1, 16, 256)
+  %3 = call.i64 @hash_bytes(%0, 16)
+  callx @rt_test_print(%3)
+  %4 = call.i64 @hash_bytes(%1, 256)
+  callx @rt_test_print(%4)
+  ret %2
+}
+
+func @main_115() -> (i64) {
+b0:
+  %0 = slot.i64 16 align 1
+  call @fill_int(%0, 16, 806, 255, 0, 1)
+  store.u8 0, %0[0]
+  store.u8 7, %0[1]
+  store.u8 14, %0[2]
+  store.u8 21, %0[3]
+  store.u8 28, %0[4]
+  store.u8 35, %0[5]
+  store.u8 42, %0[6]
+  store.u8 49, %0[7]
+  store.u8 56, %0[8]
+  store.u8 63, %0[9]
+  store.u8 70, %0[10]
+  store.u8 77, %0[11]
+  store.u8 84, %0[12]
+  store.u8 91, %0[13]
+  store.u8 98, %0[14]
+  store.u8 105, %0[15]
+  %1 = slot.i64 256 align 1
+  call @fill_int(%1, 256, 807, 255, 0, 1)
+  %2 = call.i64 @k(%0, %1, 16, 251)
+  %3 = call.i64 @hash_bytes(%0, 16)
+  callx @rt_test_print(%3)
+  %4 = call.i64 @hash_bytes(%1, 256)
+  callx @rt_test_print(%4)
+  ret %2
+}
+
+func @main_116() -> (i64) {
+b0:
+  %0 = slot.i64 16 align 1
+  call @fill_int(%0, 16, 813, 255, 0, 1)
+  store.u8 0, %0[0]
+  store.u8 7, %0[1]
+  store.u8 14, %0[2]
+  store.u8 21, %0[3]
+  store.u8 28, %0[4]
+  store.u8 35, %0[5]
+  store.u8 42, %0[6]
+  store.u8 49, %0[7]
+  store.u8 56, %0[8]
+  store.u8 63, %0[9]
+  store.u8 70, %0[10]
+  store.u8 77, %0[11]
+  store.u8 84, %0[12]
+  store.u8 91, %0[13]
+  store.u8 98, %0[14]
+  store.u8 105, %0[15]
+  %1 = slot.i64 256 align 1
+  call @fill_int(%1, 256, 814, 255, 0, 1)
+  %2 = call.i64 @k(%0, %1, 16, 250)
+  %3 = call.i64 @hash_bytes(%0, 16)
+  callx @rt_test_print(%3)
+  %4 = call.i64 @hash_bytes(%1, 256)
+  callx @rt_test_print(%4)
+  ret %2
+}
+
+func @main_117() -> (i64) {
+b0:
+  %0 = slot.i64 17 align 1
+  call @fill_int(%0, 17, 820, 255, 0, 1)
+  store.u8 0, %0[0]
+  store.u8 7, %0[1]
+  store.u8 14, %0[2]
+  store.u8 21, %0[3]
+  store.u8 28, %0[4]
+  store.u8 35, %0[5]
+  store.u8 42, %0[6]
+  store.u8 49, %0[7]
+  store.u8 56, %0[8]
+  store.u8 63, %0[9]
+  store.u8 70, %0[10]
+  store.u8 77, %0[11]
+  store.u8 84, %0[12]
+  store.u8 91, %0[13]
+  store.u8 98, %0[14]
+  store.u8 105, %0[15]
+  store.u8 112, %0[16]
+  store.u8 250, %0[0]
+  %1 = slot.i64 256 align 1
+  call @fill_int(%1, 256, 821, 255, 0, 1)
+  %2 = call.i64 @k(%0, %1, 17, 256)
+  %3 = call.i64 @hash_bytes(%0, 17)
+  callx @rt_test_print(%3)
+  %4 = call.i64 @hash_bytes(%1, 256)
+  callx @rt_test_print(%4)
+  ret %2
+}
+
+func @main_118() -> (i64) {
+b0:
+  %0 = slot.i64 17 align 1
+  call @fill_int(%0, 17, 827, 255, 0, 1)
+  store.u8 0, %0[0]
+  store.u8 7, %0[1]
+  store.u8 14, %0[2]
+  store.u8 21, %0[3]
+  store.u8 28, %0[4]
+  store.u8 35, %0[5]
+  store.u8 42, %0[6]
+  store.u8 49, %0[7]
+  store.u8 56, %0[8]
+  store.u8 63, %0[9]
+  store.u8 70, %0[10]
+  store.u8 77, %0[11]
+  store.u8 84, %0[12]
+  store.u8 91, %0[13]
+  store.u8 98, %0[14]
+  store.u8 105, %0[15]
+  store.u8 112, %0[16]
+  store.u8 250, %0[0]
+  %1 = slot.i64 256 align 1
+  call @fill_int(%1, 256, 828, 255, 0, 1)
+  %2 = call.i64 @k(%0, %1, 17, 251)
+  %3 = call.i64 @hash_bytes(%0, 17)
+  callx @rt_test_print(%3)
+  %4 = call.i64 @hash_bytes(%1, 256)
+  callx @rt_test_print(%4)
+  ret %2
+}
+
+func @main_119() -> (i64) {
+b0:
+  %0 = slot.i64 17 align 1
+  call @fill_int(%0, 17, 834, 255, 0, 1)
+  store.u8 0, %0[0]
+  store.u8 7, %0[1]
+  store.u8 14, %0[2]
+  store.u8 21, %0[3]
+  store.u8 28, %0[4]
+  store.u8 35, %0[5]
+  store.u8 42, %0[6]
+  store.u8 49, %0[7]
+  store.u8 56, %0[8]
+  store.u8 63, %0[9]
+  store.u8 70, %0[10]
+  store.u8 77, %0[11]
+  store.u8 84, %0[12]
+  store.u8 91, %0[13]
+  store.u8 98, %0[14]
+  store.u8 105, %0[15]
+  store.u8 112, %0[16]
+  store.u8 250, %0[0]
+  %1 = slot.i64 256 align 1
+  call @fill_int(%1, 256, 835, 255, 0, 1)
+  %2 = call.i64 @k(%0, %1, 17, 250)
+  %3 = call.i64 @hash_bytes(%0, 17)
+  callx @rt_test_print(%3)
+  %4 = call.i64 @hash_bytes(%1, 256)
+  callx @rt_test_print(%4)
+  ret %2
+}
+
+func @main_120() -> (i64) {
+b0:
+  %0 = slot.i64 17 align 1
+  call @fill_int(%0, 17, 841, 255, 0, 1)
+  store.u8 0, %0[0]
+  store.u8 7, %0[1]
+  store.u8 14, %0[2]
+  store.u8 21, %0[3]
+  store.u8 28, %0[4]
+  store.u8 35, %0[5]
+  store.u8 42, %0[6]
+  store.u8 49, %0[7]
+  store.u8 56, %0[8]
+  store.u8 63, %0[9]
+  store.u8 70, %0[10]
+  store.u8 77, %0[11]
+  store.u8 84, %0[12]
+  store.u8 91, %0[13]
+  store.u8 98, %0[14]
+  store.u8 105, %0[15]
+  store.u8 112, %0[16]
+  store.u8 250, %0[1]
+  %1 = slot.i64 256 align 1
+  call @fill_int(%1, 256, 842, 255, 0, 1)
+  %2 = call.i64 @k(%0, %1, 17, 256)
+  %3 = call.i64 @hash_bytes(%0, 17)
+  callx @rt_test_print(%3)
+  %4 = call.i64 @hash_bytes(%1, 256)
+  callx @rt_test_print(%4)
+  ret %2
+}
+
+func @main_121() -> (i64) {
+b0:
+  %0 = slot.i64 17 align 1
+  call @fill_int(%0, 17, 848, 255, 0, 1)
+  store.u8 0, %0[0]
+  store.u8 7, %0[1]
+  store.u8 14, %0[2]
+  store.u8 21, %0[3]
+  store.u8 28, %0[4]
+  store.u8 35, %0[5]
+  store.u8 42, %0[6]
+  store.u8 49, %0[7]
+  store.u8 56, %0[8]
+  store.u8 63, %0[9]
+  store.u8 70, %0[10]
+  store.u8 77, %0[11]
+  store.u8 84, %0[12]
+  store.u8 91, %0[13]
+  store.u8 98, %0[14]
+  store.u8 105, %0[15]
+  store.u8 112, %0[16]
+  store.u8 250, %0[1]
+  %1 = slot.i64 256 align 1
+  call @fill_int(%1, 256, 849, 255, 0, 1)
+  %2 = call.i64 @k(%0, %1, 17, 251)
+  %3 = call.i64 @hash_bytes(%0, 17)
+  callx @rt_test_print(%3)
+  %4 = call.i64 @hash_bytes(%1, 256)
+  callx @rt_test_print(%4)
+  ret %2
+}
+
+func @main_122() -> (i64) {
+b0:
+  %0 = slot.i64 17 align 1
+  call @fill_int(%0, 17, 855, 255, 0, 1)
+  store.u8 0, %0[0]
+  store.u8 7, %0[1]
+  store.u8 14, %0[2]
+  store.u8 21, %0[3]
+  store.u8 28, %0[4]
+  store.u8 35, %0[5]
+  store.u8 42, %0[6]
+  store.u8 49, %0[7]
+  store.u8 56, %0[8]
+  store.u8 63, %0[9]
+  store.u8 70, %0[10]
+  store.u8 77, %0[11]
+  store.u8 84, %0[12]
+  store.u8 91, %0[13]
+  store.u8 98, %0[14]
+  store.u8 105, %0[15]
+  store.u8 112, %0[16]
+  store.u8 250, %0[1]
+  %1 = slot.i64 256 align 1
+  call @fill_int(%1, 256, 856, 255, 0, 1)
+  %2 = call.i64 @k(%0, %1, 17, 250)
+  %3 = call.i64 @hash_bytes(%0, 17)
+  callx @rt_test_print(%3)
+  %4 = call.i64 @hash_bytes(%1, 256)
+  callx @rt_test_print(%4)
+  ret %2
+}
+
+func @main_123() -> (i64) {
+b0:
+  %0 = slot.i64 17 align 1
+  call @fill_int(%0, 17, 862, 255, 0, 1)
+  store.u8 0, %0[0]
+  store.u8 7, %0[1]
+  store.u8 14, %0[2]
+  store.u8 21, %0[3]
+  store.u8 28, %0[4]
+  store.u8 35, %0[5]
+  store.u8 42, %0[6]
+  store.u8 49, %0[7]
+  store.u8 56, %0[8]
+  store.u8 63, %0[9]
+  store.u8 70, %0[10]
+  store.u8 77, %0[11]
+  store.u8 84, %0[12]
+  store.u8 91, %0[13]
+  store.u8 98, %0[14]
+  store.u8 105, %0[15]
+  store.u8 112, %0[16]
+  store.u8 250, %0[8]
+  %1 = slot.i64 256 align 1
+  call @fill_int(%1, 256, 863, 255, 0, 1)
+  %2 = call.i64 @k(%0, %1, 17, 256)
+  %3 = call.i64 @hash_bytes(%0, 17)
+  callx @rt_test_print(%3)
+  %4 = call.i64 @hash_bytes(%1, 256)
+  callx @rt_test_print(%4)
+  ret %2
+}
+
+func @main_124() -> (i64) {
+b0:
+  %0 = slot.i64 17 align 1
+  call @fill_int(%0, 17, 869, 255, 0, 1)
+  store.u8 0, %0[0]
+  store.u8 7, %0[1]
+  store.u8 14, %0[2]
+  store.u8 21, %0[3]
+  store.u8 28, %0[4]
+  store.u8 35, %0[5]
+  store.u8 42, %0[6]
+  store.u8 49, %0[7]
+  store.u8 56, %0[8]
+  store.u8 63, %0[9]
+  store.u8 70, %0[10]
+  store.u8 77, %0[11]
+  store.u8 84, %0[12]
+  store.u8 91, %0[13]
+  store.u8 98, %0[14]
+  store.u8 105, %0[15]
+  store.u8 112, %0[16]
+  store.u8 250, %0[8]
+  %1 = slot.i64 256 align 1
+  call @fill_int(%1, 256, 870, 255, 0, 1)
+  %2 = call.i64 @k(%0, %1, 17, 251)
+  %3 = call.i64 @hash_bytes(%0, 17)
+  callx @rt_test_print(%3)
+  %4 = call.i64 @hash_bytes(%1, 256)
+  callx @rt_test_print(%4)
+  ret %2
+}
+
+func @main_125() -> (i64) {
+b0:
+  %0 = slot.i64 17 align 1
+  call @fill_int(%0, 17, 876, 255, 0, 1)
+  store.u8 0, %0[0]
+  store.u8 7, %0[1]
+  store.u8 14, %0[2]
+  store.u8 21, %0[3]
+  store.u8 28, %0[4]
+  store.u8 35, %0[5]
+  store.u8 42, %0[6]
+  store.u8 49, %0[7]
+  store.u8 56, %0[8]
+  store.u8 63, %0[9]
+  store.u8 70, %0[10]
+  store.u8 77, %0[11]
+  store.u8 84, %0[12]
+  store.u8 91, %0[13]
+  store.u8 98, %0[14]
+  store.u8 105, %0[15]
+  store.u8 112, %0[16]
+  store.u8 250, %0[8]
+  %1 = slot.i64 256 align 1
+  call @fill_int(%1, 256, 877, 255, 0, 1)
+  %2 = call.i64 @k(%0, %1, 17, 250)
+  %3 = call.i64 @hash_bytes(%0, 17)
+  callx @rt_test_print(%3)
+  %4 = call.i64 @hash_bytes(%1, 256)
+  callx @rt_test_print(%4)
+  ret %2
+}
+
+func @main_126() -> (i64) {
+b0:
+  %0 = slot.i64 17 align 1
+  call @fill_int(%0, 17, 883, 255, 0, 1)
+  store.u8 0, %0[0]
+  store.u8 7, %0[1]
+  store.u8 14, %0[2]
+  store.u8 21, %0[3]
+  store.u8 28, %0[4]
+  store.u8 35, %0[5]
+  store.u8 42, %0[6]
+  store.u8 49, %0[7]
+  store.u8 56, %0[8]
+  store.u8 63, %0[9]
+  store.u8 70, %0[10]
+  store.u8 77, %0[11]
+  store.u8 84, %0[12]
+  store.u8 91, %0[13]
+  store.u8 98, %0[14]
+  store.u8 105, %0[15]
+  store.u8 112, %0[16]
+  store.u8 250, %0[16]
+  %1 = slot.i64 256 align 1
+  call @fill_int(%1, 256, 884, 255, 0, 1)
+  %2 = call.i64 @k(%0, %1, 17, 256)
+  %3 = call.i64 @hash_bytes(%0, 17)
+  callx @rt_test_print(%3)
+  %4 = call.i64 @hash_bytes(%1, 256)
+  callx @rt_test_print(%4)
+  ret %2
+}
+
+func @main_127() -> (i64) {
+b0:
+  %0 = slot.i64 17 align 1
+  call @fill_int(%0, 17, 890, 255, 0, 1)
+  store.u8 0, %0[0]
+  store.u8 7, %0[1]
+  store.u8 14, %0[2]
+  store.u8 21, %0[3]
+  store.u8 28, %0[4]
+  store.u8 35, %0[5]
+  store.u8 42, %0[6]
+  store.u8 49, %0[7]
+  store.u8 56, %0[8]
+  store.u8 63, %0[9]
+  store.u8 70, %0[10]
+  store.u8 77, %0[11]
+  store.u8 84, %0[12]
+  store.u8 91, %0[13]
+  store.u8 98, %0[14]
+  store.u8 105, %0[15]
+  store.u8 112, %0[16]
+  store.u8 250, %0[16]
+  %1 = slot.i64 256 align 1
+  call @fill_int(%1, 256, 891, 255, 0, 1)
+  %2 = call.i64 @k(%0, %1, 17, 251)
+  %3 = call.i64 @hash_bytes(%0, 17)
+  callx @rt_test_print(%3)
+  %4 = call.i64 @hash_bytes(%1, 256)
+  callx @rt_test_print(%4)
+  ret %2
+}
+
+func @main_128() -> (i64) {
+b0:
+  %0 = slot.i64 17 align 1
+  call @fill_int(%0, 17, 897, 255, 0, 1)
+  store.u8 0, %0[0]
+  store.u8 7, %0[1]
+  store.u8 14, %0[2]
+  store.u8 21, %0[3]
+  store.u8 28, %0[4]
+  store.u8 35, %0[5]
+  store.u8 42, %0[6]
+  store.u8 49, %0[7]
+  store.u8 56, %0[8]
+  store.u8 63, %0[9]
+  store.u8 70, %0[10]
+  store.u8 77, %0[11]
+  store.u8 84, %0[12]
+  store.u8 91, %0[13]
+  store.u8 98, %0[14]
+  store.u8 105, %0[15]
+  store.u8 112, %0[16]
+  store.u8 250, %0[16]
+  %1 = slot.i64 256 align 1
+  call @fill_int(%1, 256, 898, 255, 0, 1)
+  %2 = call.i64 @k(%0, %1, 17, 250)
+  %3 = call.i64 @hash_bytes(%0, 17)
+  callx @rt_test_print(%3)
+  %4 = call.i64 @hash_bytes(%1, 256)
+  callx @rt_test_print(%4)
+  ret %2
+}
+
+func @main_129() -> (i64) {
+b0:
+  %0 = slot.i64 17 align 1
+  call @fill_int(%0, 17, 904, 255, 0, 1)
+  store.u8 0, %0[0]
+  store.u8 7, %0[1]
+  store.u8 14, %0[2]
+  store.u8 21, %0[3]
+  store.u8 28, %0[4]
+  store.u8 35, %0[5]
+  store.u8 42, %0[6]
+  store.u8 49, %0[7]
+  store.u8 56, %0[8]
+  store.u8 63, %0[9]
+  store.u8 70, %0[10]
+  store.u8 77, %0[11]
+  store.u8 84, %0[12]
+  store.u8 91, %0[13]
+  store.u8 98, %0[14]
+  store.u8 105, %0[15]
+  store.u8 112, %0[16]
+  %1 = slot.i64 256 align 1
+  call @fill_int(%1, 256, 905, 255, 0, 1)
+  %2 = call.i64 @k(%0, %1, 17, 256)
+  %3 = call.i64 @hash_bytes(%0, 17)
+  callx @rt_test_print(%3)
+  %4 = call.i64 @hash_bytes(%1, 256)
+  callx @rt_test_print(%4)
+  ret %2
+}
+
+func @main_130() -> (i64) {
+b0:
+  %0 = slot.i64 17 align 1
+  call @fill_int(%0, 17, 911, 255, 0, 1)
+  store.u8 0, %0[0]
+  store.u8 7, %0[1]
+  store.u8 14, %0[2]
+  store.u8 21, %0[3]
+  store.u8 28, %0[4]
+  store.u8 35, %0[5]
+  store.u8 42, %0[6]
+  store.u8 49, %0[7]
+  store.u8 56, %0[8]
+  store.u8 63, %0[9]
+  store.u8 70, %0[10]
+  store.u8 77, %0[11]
+  store.u8 84, %0[12]
+  store.u8 91, %0[13]
+  store.u8 98, %0[14]
+  store.u8 105, %0[15]
+  store.u8 112, %0[16]
+  %1 = slot.i64 256 align 1
+  call @fill_int(%1, 256, 912, 255, 0, 1)
+  %2 = call.i64 @k(%0, %1, 17, 251)
+  %3 = call.i64 @hash_bytes(%0, 17)
+  callx @rt_test_print(%3)
+  %4 = call.i64 @hash_bytes(%1, 256)
+  callx @rt_test_print(%4)
+  ret %2
+}
+
+func @main_131() -> (i64) {
+b0:
+  %0 = slot.i64 17 align 1
+  call @fill_int(%0, 17, 918, 255, 0, 1)
+  store.u8 0, %0[0]
+  store.u8 7, %0[1]
+  store.u8 14, %0[2]
+  store.u8 21, %0[3]
+  store.u8 28, %0[4]
+  store.u8 35, %0[5]
+  store.u8 42, %0[6]
+  store.u8 49, %0[7]
+  store.u8 56, %0[8]
+  store.u8 63, %0[9]
+  store.u8 70, %0[10]
+  store.u8 77, %0[11]
+  store.u8 84, %0[12]
+  store.u8 91, %0[13]
+  store.u8 98, %0[14]
+  store.u8 105, %0[15]
+  store.u8 112, %0[16]
+  %1 = slot.i64 256 align 1
+  call @fill_int(%1, 256, 919, 255, 0, 1)
+  %2 = call.i64 @k(%0, %1, 17, 250)
+  %3 = call.i64 @hash_bytes(%0, 17)
+  callx @rt_test_print(%3)
+  %4 = call.i64 @hash_bytes(%1, 256)
+  callx @rt_test_print(%4)
+  ret %2
+}
+
+func @main_132() -> (i64) {
+b0:
+  %0 = slot.i64 31 align 1
+  call @fill_int(%0, 31, 925, 255, 0, 1)
+  store.u8 0, %0[0]
+  store.u8 7, %0[1]
+  store.u8 14, %0[2]
+  store.u8 21, %0[3]
+  store.u8 28, %0[4]
+  store.u8 35, %0[5]
+  store.u8 42, %0[6]
+  store.u8 49, %0[7]
+  store.u8 56, %0[8]
+  store.u8 63, %0[9]
+  store.u8 70, %0[10]
+  store.u8 77, %0[11]
+  store.u8 84, %0[12]
+  store.u8 91, %0[13]
+  store.u8 98, %0[14]
+  store.u8 105, %0[15]
+  store.u8 112, %0[16]
+  store.u8 119, %0[17]
+  store.u8 126, %0[18]
+  store.u8 133, %0[19]
+  store.u8 140, %0[20]
+  store.u8 147, %0[21]
+  store.u8 154, %0[22]
+  store.u8 161, %0[23]
+  store.u8 168, %0[24]
+  store.u8 175, %0[25]
+  store.u8 182, %0[26]
+  store.u8 189, %0[27]
+  store.u8 196, %0[28]
+  store.u8 3, %0[29]
+  store.u8 10, %0[30]
+  store.u8 250, %0[0]
+  %1 = slot.i64 256 align 1
+  call @fill_int(%1, 256, 926, 255, 0, 1)
+  %2 = call.i64 @k(%0, %1, 31, 256)
+  %3 = call.i64 @hash_bytes(%0, 31)
+  callx @rt_test_print(%3)
+  %4 = call.i64 @hash_bytes(%1, 256)
+  callx @rt_test_print(%4)
+  ret %2
+}
+
+func @main_133() -> (i64) {
+b0:
+  %0 = slot.i64 31 align 1
+  call @fill_int(%0, 31, 932, 255, 0, 1)
+  store.u8 0, %0[0]
+  store.u8 7, %0[1]
+  store.u8 14, %0[2]
+  store.u8 21, %0[3]
+  store.u8 28, %0[4]
+  store.u8 35, %0[5]
+  store.u8 42, %0[6]
+  store.u8 49, %0[7]
+  store.u8 56, %0[8]
+  store.u8 63, %0[9]
+  store.u8 70, %0[10]
+  store.u8 77, %0[11]
+  store.u8 84, %0[12]
+  store.u8 91, %0[13]
+  store.u8 98, %0[14]
+  store.u8 105, %0[15]
+  store.u8 112, %0[16]
+  store.u8 119, %0[17]
+  store.u8 126, %0[18]
+  store.u8 133, %0[19]
+  store.u8 140, %0[20]
+  store.u8 147, %0[21]
+  store.u8 154, %0[22]
+  store.u8 161, %0[23]
+  store.u8 168, %0[24]
+  store.u8 175, %0[25]
+  store.u8 182, %0[26]
+  store.u8 189, %0[27]
+  store.u8 196, %0[28]
+  store.u8 3, %0[29]
+  store.u8 10, %0[30]
+  store.u8 250, %0[0]
+  %1 = slot.i64 256 align 1
+  call @fill_int(%1, 256, 933, 255, 0, 1)
+  %2 = call.i64 @k(%0, %1, 31, 251)
+  %3 = call.i64 @hash_bytes(%0, 31)
+  callx @rt_test_print(%3)
+  %4 = call.i64 @hash_bytes(%1, 256)
+  callx @rt_test_print(%4)
+  ret %2
+}
+
+func @main_134() -> (i64) {
+b0:
+  %0 = slot.i64 31 align 1
+  call @fill_int(%0, 31, 939, 255, 0, 1)
+  store.u8 0, %0[0]
+  store.u8 7, %0[1]
+  store.u8 14, %0[2]
+  store.u8 21, %0[3]
+  store.u8 28, %0[4]
+  store.u8 35, %0[5]
+  store.u8 42, %0[6]
+  store.u8 49, %0[7]
+  store.u8 56, %0[8]
+  store.u8 63, %0[9]
+  store.u8 70, %0[10]
+  store.u8 77, %0[11]
+  store.u8 84, %0[12]
+  store.u8 91, %0[13]
+  store.u8 98, %0[14]
+  store.u8 105, %0[15]
+  store.u8 112, %0[16]
+  store.u8 119, %0[17]
+  store.u8 126, %0[18]
+  store.u8 133, %0[19]
+  store.u8 140, %0[20]
+  store.u8 147, %0[21]
+  store.u8 154, %0[22]
+  store.u8 161, %0[23]
+  store.u8 168, %0[24]
+  store.u8 175, %0[25]
+  store.u8 182, %0[26]
+  store.u8 189, %0[27]
+  store.u8 196, %0[28]
+  store.u8 3, %0[29]
+  store.u8 10, %0[30]
+  store.u8 250, %0[0]
+  %1 = slot.i64 256 align 1
+  call @fill_int(%1, 256, 940, 255, 0, 1)
+  %2 = call.i64 @k(%0, %1, 31, 250)
+  %3 = call.i64 @hash_bytes(%0, 31)
+  callx @rt_test_print(%3)
+  %4 = call.i64 @hash_bytes(%1, 256)
+  callx @rt_test_print(%4)
+  ret %2
+}
+
+func @main_135() -> (i64) {
+b0:
+  %0 = slot.i64 31 align 1
+  call @fill_int(%0, 31, 946, 255, 0, 1)
+  store.u8 0, %0[0]
+  store.u8 7, %0[1]
+  store.u8 14, %0[2]
+  store.u8 21, %0[3]
+  store.u8 28, %0[4]
+  store.u8 35, %0[5]
+  store.u8 42, %0[6]
+  store.u8 49, %0[7]
+  store.u8 56, %0[8]
+  store.u8 63, %0[9]
+  store.u8 70, %0[10]
+  store.u8 77, %0[11]
+  store.u8 84, %0[12]
+  store.u8 91, %0[13]
+  store.u8 98, %0[14]
+  store.u8 105, %0[15]
+  store.u8 112, %0[16]
+  store.u8 119, %0[17]
+  store.u8 126, %0[18]
+  store.u8 133, %0[19]
+  store.u8 140, %0[20]
+  store.u8 147, %0[21]
+  store.u8 154, %0[22]
+  store.u8 161, %0[23]
+  store.u8 168, %0[24]
+  store.u8 175, %0[25]
+  store.u8 182, %0[26]
+  store.u8 189, %0[27]
+  store.u8 196, %0[28]
+  store.u8 3, %0[29]
+  store.u8 10, %0[30]
+  store.u8 250, %0[1]
+  %1 = slot.i64 256 align 1
+  call @fill_int(%1, 256, 947, 255, 0, 1)
+  %2 = call.i64 @k(%0, %1, 31, 256)
+  %3 = call.i64 @hash_bytes(%0, 31)
+  callx @rt_test_print(%3)
+  %4 = call.i64 @hash_bytes(%1, 256)
+  callx @rt_test_print(%4)
+  ret %2
+}
+
+func @main_136() -> (i64) {
+b0:
+  %0 = slot.i64 31 align 1
+  call @fill_int(%0, 31, 953, 255, 0, 1)
+  store.u8 0, %0[0]
+  store.u8 7, %0[1]
+  store.u8 14, %0[2]
+  store.u8 21, %0[3]
+  store.u8 28, %0[4]
+  store.u8 35, %0[5]
+  store.u8 42, %0[6]
+  store.u8 49, %0[7]
+  store.u8 56, %0[8]
+  store.u8 63, %0[9]
+  store.u8 70, %0[10]
+  store.u8 77, %0[11]
+  store.u8 84, %0[12]
+  store.u8 91, %0[13]
+  store.u8 98, %0[14]
+  store.u8 105, %0[15]
+  store.u8 112, %0[16]
+  store.u8 119, %0[17]
+  store.u8 126, %0[18]
+  store.u8 133, %0[19]
+  store.u8 140, %0[20]
+  store.u8 147, %0[21]
+  store.u8 154, %0[22]
+  store.u8 161, %0[23]
+  store.u8 168, %0[24]
+  store.u8 175, %0[25]
+  store.u8 182, %0[26]
+  store.u8 189, %0[27]
+  store.u8 196, %0[28]
+  store.u8 3, %0[29]
+  store.u8 10, %0[30]
+  store.u8 250, %0[1]
+  %1 = slot.i64 256 align 1
+  call @fill_int(%1, 256, 954, 255, 0, 1)
+  %2 = call.i64 @k(%0, %1, 31, 251)
+  %3 = call.i64 @hash_bytes(%0, 31)
+  callx @rt_test_print(%3)
+  %4 = call.i64 @hash_bytes(%1, 256)
+  callx @rt_test_print(%4)
+  ret %2
+}
+
+func @main_137() -> (i64) {
+b0:
+  %0 = slot.i64 31 align 1
+  call @fill_int(%0, 31, 960, 255, 0, 1)
+  store.u8 0, %0[0]
+  store.u8 7, %0[1]
+  store.u8 14, %0[2]
+  store.u8 21, %0[3]
+  store.u8 28, %0[4]
+  store.u8 35, %0[5]
+  store.u8 42, %0[6]
+  store.u8 49, %0[7]
+  store.u8 56, %0[8]
+  store.u8 63, %0[9]
+  store.u8 70, %0[10]
+  store.u8 77, %0[11]
+  store.u8 84, %0[12]
+  store.u8 91, %0[13]
+  store.u8 98, %0[14]
+  store.u8 105, %0[15]
+  store.u8 112, %0[16]
+  store.u8 119, %0[17]
+  store.u8 126, %0[18]
+  store.u8 133, %0[19]
+  store.u8 140, %0[20]
+  store.u8 147, %0[21]
+  store.u8 154, %0[22]
+  store.u8 161, %0[23]
+  store.u8 168, %0[24]
+  store.u8 175, %0[25]
+  store.u8 182, %0[26]
+  store.u8 189, %0[27]
+  store.u8 196, %0[28]
+  store.u8 3, %0[29]
+  store.u8 10, %0[30]
+  store.u8 250, %0[1]
+  %1 = slot.i64 256 align 1
+  call @fill_int(%1, 256, 961, 255, 0, 1)
+  %2 = call.i64 @k(%0, %1, 31, 250)
+  %3 = call.i64 @hash_bytes(%0, 31)
+  callx @rt_test_print(%3)
+  %4 = call.i64 @hash_bytes(%1, 256)
+  callx @rt_test_print(%4)
+  ret %2
+}
+
+func @main_138() -> (i64) {
+b0:
+  %0 = slot.i64 31 align 1
+  call @fill_int(%0, 31, 967, 255, 0, 1)
+  store.u8 0, %0[0]
+  store.u8 7, %0[1]
+  store.u8 14, %0[2]
+  store.u8 21, %0[3]
+  store.u8 28, %0[4]
+  store.u8 35, %0[5]
+  store.u8 42, %0[6]
+  store.u8 49, %0[7]
+  store.u8 56, %0[8]
+  store.u8 63, %0[9]
+  store.u8 70, %0[10]
+  store.u8 77, %0[11]
+  store.u8 84, %0[12]
+  store.u8 91, %0[13]
+  store.u8 98, %0[14]
+  store.u8 105, %0[15]
+  store.u8 112, %0[16]
+  store.u8 119, %0[17]
+  store.u8 126, %0[18]
+  store.u8 133, %0[19]
+  store.u8 140, %0[20]
+  store.u8 147, %0[21]
+  store.u8 154, %0[22]
+  store.u8 161, %0[23]
+  store.u8 168, %0[24]
+  store.u8 175, %0[25]
+  store.u8 182, %0[26]
+  store.u8 189, %0[27]
+  store.u8 196, %0[28]
+  store.u8 3, %0[29]
+  store.u8 10, %0[30]
+  store.u8 250, %0[15]
+  %1 = slot.i64 256 align 1
+  call @fill_int(%1, 256, 968, 255, 0, 1)
+  %2 = call.i64 @k(%0, %1, 31, 256)
+  %3 = call.i64 @hash_bytes(%0, 31)
+  callx @rt_test_print(%3)
+  %4 = call.i64 @hash_bytes(%1, 256)
+  callx @rt_test_print(%4)
+  ret %2
+}
+
+func @main_139() -> (i64) {
+b0:
+  %0 = slot.i64 31 align 1
+  call @fill_int(%0, 31, 974, 255, 0, 1)
+  store.u8 0, %0[0]
+  store.u8 7, %0[1]
+  store.u8 14, %0[2]
+  store.u8 21, %0[3]
+  store.u8 28, %0[4]
+  store.u8 35, %0[5]
+  store.u8 42, %0[6]
+  store.u8 49, %0[7]
+  store.u8 56, %0[8]
+  store.u8 63, %0[9]
+  store.u8 70, %0[10]
+  store.u8 77, %0[11]
+  store.u8 84, %0[12]
+  store.u8 91, %0[13]
+  store.u8 98, %0[14]
+  store.u8 105, %0[15]
+  store.u8 112, %0[16]
+  store.u8 119, %0[17]
+  store.u8 126, %0[18]
+  store.u8 133, %0[19]
+  store.u8 140, %0[20]
+  store.u8 147, %0[21]
+  store.u8 154, %0[22]
+  store.u8 161, %0[23]
+  store.u8 168, %0[24]
+  store.u8 175, %0[25]
+  store.u8 182, %0[26]
+  store.u8 189, %0[27]
+  store.u8 196, %0[28]
+  store.u8 3, %0[29]
+  store.u8 10, %0[30]
+  store.u8 250, %0[15]
+  %1 = slot.i64 256 align 1
+  call @fill_int(%1, 256, 975, 255, 0, 1)
+  %2 = call.i64 @k(%0, %1, 31, 251)
+  %3 = call.i64 @hash_bytes(%0, 31)
+  callx @rt_test_print(%3)
+  %4 = call.i64 @hash_bytes(%1, 256)
+  callx @rt_test_print(%4)
+  ret %2
+}
+
+func @main_140() -> (i64) {
+b0:
+  %0 = slot.i64 31 align 1
+  call @fill_int(%0, 31, 981, 255, 0, 1)
+  store.u8 0, %0[0]
+  store.u8 7, %0[1]
+  store.u8 14, %0[2]
+  store.u8 21, %0[3]
+  store.u8 28, %0[4]
+  store.u8 35, %0[5]
+  store.u8 42, %0[6]
+  store.u8 49, %0[7]
+  store.u8 56, %0[8]
+  store.u8 63, %0[9]
+  store.u8 70, %0[10]
+  store.u8 77, %0[11]
+  store.u8 84, %0[12]
+  store.u8 91, %0[13]
+  store.u8 98, %0[14]
+  store.u8 105, %0[15]
+  store.u8 112, %0[16]
+  store.u8 119, %0[17]
+  store.u8 126, %0[18]
+  store.u8 133, %0[19]
+  store.u8 140, %0[20]
+  store.u8 147, %0[21]
+  store.u8 154, %0[22]
+  store.u8 161, %0[23]
+  store.u8 168, %0[24]
+  store.u8 175, %0[25]
+  store.u8 182, %0[26]
+  store.u8 189, %0[27]
+  store.u8 196, %0[28]
+  store.u8 3, %0[29]
+  store.u8 10, %0[30]
+  store.u8 250, %0[15]
+  %1 = slot.i64 256 align 1
+  call @fill_int(%1, 256, 982, 255, 0, 1)
+  %2 = call.i64 @k(%0, %1, 31, 250)
+  %3 = call.i64 @hash_bytes(%0, 31)
+  callx @rt_test_print(%3)
+  %4 = call.i64 @hash_bytes(%1, 256)
+  callx @rt_test_print(%4)
+  ret %2
+}
+
+func @main_141() -> (i64) {
+b0:
+  %0 = slot.i64 31 align 1
+  call @fill_int(%0, 31, 988, 255, 0, 1)
+  store.u8 0, %0[0]
+  store.u8 7, %0[1]
+  store.u8 14, %0[2]
+  store.u8 21, %0[3]
+  store.u8 28, %0[4]
+  store.u8 35, %0[5]
+  store.u8 42, %0[6]
+  store.u8 49, %0[7]
+  store.u8 56, %0[8]
+  store.u8 63, %0[9]
+  store.u8 70, %0[10]
+  store.u8 77, %0[11]
+  store.u8 84, %0[12]
+  store.u8 91, %0[13]
+  store.u8 98, %0[14]
+  store.u8 105, %0[15]
+  store.u8 112, %0[16]
+  store.u8 119, %0[17]
+  store.u8 126, %0[18]
+  store.u8 133, %0[19]
+  store.u8 140, %0[20]
+  store.u8 147, %0[21]
+  store.u8 154, %0[22]
+  store.u8 161, %0[23]
+  store.u8 168, %0[24]
+  store.u8 175, %0[25]
+  store.u8 182, %0[26]
+  store.u8 189, %0[27]
+  store.u8 196, %0[28]
+  store.u8 3, %0[29]
+  store.u8 10, %0[30]
+  store.u8 250, %0[30]
+  %1 = slot.i64 256 align 1
+  call @fill_int(%1, 256, 989, 255, 0, 1)
+  %2 = call.i64 @k(%0, %1, 31, 256)
+  %3 = call.i64 @hash_bytes(%0, 31)
+  callx @rt_test_print(%3)
+  %4 = call.i64 @hash_bytes(%1, 256)
+  callx @rt_test_print(%4)
+  ret %2
+}
+
+func @main_142() -> (i64) {
+b0:
+  %0 = slot.i64 31 align 1
+  call @fill_int(%0, 31, 995, 255, 0, 1)
+  store.u8 0, %0[0]
+  store.u8 7, %0[1]
+  store.u8 14, %0[2]
+  store.u8 21, %0[3]
+  store.u8 28, %0[4]
+  store.u8 35, %0[5]
+  store.u8 42, %0[6]
+  store.u8 49, %0[7]
+  store.u8 56, %0[8]
+  store.u8 63, %0[9]
+  store.u8 70, %0[10]
+  store.u8 77, %0[11]
+  store.u8 84, %0[12]
+  store.u8 91, %0[13]
+  store.u8 98, %0[14]
+  store.u8 105, %0[15]
+  store.u8 112, %0[16]
+  store.u8 119, %0[17]
+  store.u8 126, %0[18]
+  store.u8 133, %0[19]
+  store.u8 140, %0[20]
+  store.u8 147, %0[21]
+  store.u8 154, %0[22]
+  store.u8 161, %0[23]
+  store.u8 168, %0[24]
+  store.u8 175, %0[25]
+  store.u8 182, %0[26]
+  store.u8 189, %0[27]
+  store.u8 196, %0[28]
+  store.u8 3, %0[29]
+  store.u8 10, %0[30]
+  store.u8 250, %0[30]
+  %1 = slot.i64 256 align 1
+  call @fill_int(%1, 256, 996, 255, 0, 1)
+  %2 = call.i64 @k(%0, %1, 31, 251)
+  %3 = call.i64 @hash_bytes(%0, 31)
+  callx @rt_test_print(%3)
+  %4 = call.i64 @hash_bytes(%1, 256)
+  callx @rt_test_print(%4)
+  ret %2
+}
+
+func @main_143() -> (i64) {
+b0:
+  %0 = slot.i64 31 align 1
+  call @fill_int(%0, 31, 1002, 255, 0, 1)
+  store.u8 0, %0[0]
+  store.u8 7, %0[1]
+  store.u8 14, %0[2]
+  store.u8 21, %0[3]
+  store.u8 28, %0[4]
+  store.u8 35, %0[5]
+  store.u8 42, %0[6]
+  store.u8 49, %0[7]
+  store.u8 56, %0[8]
+  store.u8 63, %0[9]
+  store.u8 70, %0[10]
+  store.u8 77, %0[11]
+  store.u8 84, %0[12]
+  store.u8 91, %0[13]
+  store.u8 98, %0[14]
+  store.u8 105, %0[15]
+  store.u8 112, %0[16]
+  store.u8 119, %0[17]
+  store.u8 126, %0[18]
+  store.u8 133, %0[19]
+  store.u8 140, %0[20]
+  store.u8 147, %0[21]
+  store.u8 154, %0[22]
+  store.u8 161, %0[23]
+  store.u8 168, %0[24]
+  store.u8 175, %0[25]
+  store.u8 182, %0[26]
+  store.u8 189, %0[27]
+  store.u8 196, %0[28]
+  store.u8 3, %0[29]
+  store.u8 10, %0[30]
+  store.u8 250, %0[30]
+  %1 = slot.i64 256 align 1
+  call @fill_int(%1, 256, 1003, 255, 0, 1)
+  %2 = call.i64 @k(%0, %1, 31, 250)
+  %3 = call.i64 @hash_bytes(%0, 31)
+  callx @rt_test_print(%3)
+  %4 = call.i64 @hash_bytes(%1, 256)
+  callx @rt_test_print(%4)
+  ret %2
+}
+
+func @main_144() -> (i64) {
+b0:
+  %0 = slot.i64 31 align 1
+  call @fill_int(%0, 31, 1009, 255, 0, 1)
+  store.u8 0, %0[0]
+  store.u8 7, %0[1]
+  store.u8 14, %0[2]
+  store.u8 21, %0[3]
+  store.u8 28, %0[4]
+  store.u8 35, %0[5]
+  store.u8 42, %0[6]
+  store.u8 49, %0[7]
+  store.u8 56, %0[8]
+  store.u8 63, %0[9]
+  store.u8 70, %0[10]
+  store.u8 77, %0[11]
+  store.u8 84, %0[12]
+  store.u8 91, %0[13]
+  store.u8 98, %0[14]
+  store.u8 105, %0[15]
+  store.u8 112, %0[16]
+  store.u8 119, %0[17]
+  store.u8 126, %0[18]
+  store.u8 133, %0[19]
+  store.u8 140, %0[20]
+  store.u8 147, %0[21]
+  store.u8 154, %0[22]
+  store.u8 161, %0[23]
+  store.u8 168, %0[24]
+  store.u8 175, %0[25]
+  store.u8 182, %0[26]
+  store.u8 189, %0[27]
+  store.u8 196, %0[28]
+  store.u8 3, %0[29]
+  store.u8 10, %0[30]
+  %1 = slot.i64 256 align 1
+  call @fill_int(%1, 256, 1010, 255, 0, 1)
+  %2 = call.i64 @k(%0, %1, 31, 256)
+  %3 = call.i64 @hash_bytes(%0, 31)
+  callx @rt_test_print(%3)
+  %4 = call.i64 @hash_bytes(%1, 256)
+  callx @rt_test_print(%4)
+  ret %2
+}
+
+func @main_145() -> (i64) {
+b0:
+  %0 = slot.i64 31 align 1
+  call @fill_int(%0, 31, 1016, 255, 0, 1)
+  store.u8 0, %0[0]
+  store.u8 7, %0[1]
+  store.u8 14, %0[2]
+  store.u8 21, %0[3]
+  store.u8 28, %0[4]
+  store.u8 35, %0[5]
+  store.u8 42, %0[6]
+  store.u8 49, %0[7]
+  store.u8 56, %0[8]
+  store.u8 63, %0[9]
+  store.u8 70, %0[10]
+  store.u8 77, %0[11]
+  store.u8 84, %0[12]
+  store.u8 91, %0[13]
+  store.u8 98, %0[14]
+  store.u8 105, %0[15]
+  store.u8 112, %0[16]
+  store.u8 119, %0[17]
+  store.u8 126, %0[18]
+  store.u8 133, %0[19]
+  store.u8 140, %0[20]
+  store.u8 147, %0[21]
+  store.u8 154, %0[22]
+  store.u8 161, %0[23]
+  store.u8 168, %0[24]
+  store.u8 175, %0[25]
+  store.u8 182, %0[26]
+  store.u8 189, %0[27]
+  store.u8 196, %0[28]
+  store.u8 3, %0[29]
+  store.u8 10, %0[30]
+  %1 = slot.i64 256 align 1
+  call @fill_int(%1, 256, 1017, 255, 0, 1)
+  %2 = call.i64 @k(%0, %1, 31, 251)
+  %3 = call.i64 @hash_bytes(%0, 31)
+  callx @rt_test_print(%3)
+  %4 = call.i64 @hash_bytes(%1, 256)
+  callx @rt_test_print(%4)
+  ret %2
+}
+
+func @main_146() -> (i64) {
+b0:
+  %0 = slot.i64 31 align 1
+  call @fill_int(%0, 31, 1023, 255, 0, 1)
+  store.u8 0, %0[0]
+  store.u8 7, %0[1]
+  store.u8 14, %0[2]
+  store.u8 21, %0[3]
+  store.u8 28, %0[4]
+  store.u8 35, %0[5]
+  store.u8 42, %0[6]
+  store.u8 49, %0[7]
+  store.u8 56, %0[8]
+  store.u8 63, %0[9]
+  store.u8 70, %0[10]
+  store.u8 77, %0[11]
+  store.u8 84, %0[12]
+  store.u8 91, %0[13]
+  store.u8 98, %0[14]
+  store.u8 105, %0[15]
+  store.u8 112, %0[16]
+  store.u8 119, %0[17]
+  store.u8 126, %0[18]
+  store.u8 133, %0[19]
+  store.u8 140, %0[20]
+  store.u8 147, %0[21]
+  store.u8 154, %0[22]
+  store.u8 161, %0[23]
+  store.u8 168, %0[24]
+  store.u8 175, %0[25]
+  store.u8 182, %0[26]
+  store.u8 189, %0[27]
+  store.u8 196, %0[28]
+  store.u8 3, %0[29]
+  store.u8 10, %0[30]
+  %1 = slot.i64 256 align 1
+  call @fill_int(%1, 256, 1024, 255, 0, 1)
+  %2 = call.i64 @k(%0, %1, 31, 250)
+  %3 = call.i64 @hash_bytes(%0, 31)
+  callx @rt_test_print(%3)
+  %4 = call.i64 @hash_bytes(%1, 256)
+  callx @rt_test_print(%4)
+  ret %2
+}
+
+func @main_147() -> (i64) {
+b0:
+  %0 = slot.i64 33 align 1
+  call @fill_int(%0, 33, 1030, 255, 0, 1)
+  store.u8 0, %0[0]
+  store.u8 7, %0[1]
+  store.u8 14, %0[2]
+  store.u8 21, %0[3]
+  store.u8 28, %0[4]
+  store.u8 35, %0[5]
+  store.u8 42, %0[6]
+  store.u8 49, %0[7]
+  store.u8 56, %0[8]
+  store.u8 63, %0[9]
+  store.u8 70, %0[10]
+  store.u8 77, %0[11]
+  store.u8 84, %0[12]
+  store.u8 91, %0[13]
+  store.u8 98, %0[14]
+  store.u8 105, %0[15]
+  store.u8 112, %0[16]
+  store.u8 119, %0[17]
+  store.u8 126, %0[18]
+  store.u8 133, %0[19]
+  store.u8 140, %0[20]
+  store.u8 147, %0[21]
+  store.u8 154, %0[22]
+  store.u8 161, %0[23]
+  store.u8 168, %0[24]
+  store.u8 175, %0[25]
+  store.u8 182, %0[26]
+  store.u8 189, %0[27]
+  store.u8 196, %0[28]
+  store.u8 3, %0[29]
+  store.u8 10, %0[30]
+  store.u8 17, %0[31]
+  store.u8 24, %0[32]
+  store.u8 250, %0[0]
+  %1 = slot.i64 256 align 1
+  call @fill_int(%1, 256, 1031, 255, 0, 1)
+  %2 = call.i64 @k(%0, %1, 33, 256)
+  %3 = call.i64 @hash_bytes(%0, 33)
+  callx @rt_test_print(%3)
+  %4 = call.i64 @hash_bytes(%1, 256)
+  callx @rt_test_print(%4)
+  ret %2
+}
+
+func @main_148() -> (i64) {
+b0:
+  %0 = slot.i64 33 align 1
+  call @fill_int(%0, 33, 1037, 255, 0, 1)
+  store.u8 0, %0[0]
+  store.u8 7, %0[1]
+  store.u8 14, %0[2]
+  store.u8 21, %0[3]
+  store.u8 28, %0[4]
+  store.u8 35, %0[5]
+  store.u8 42, %0[6]
+  store.u8 49, %0[7]
+  store.u8 56, %0[8]
+  store.u8 63, %0[9]
+  store.u8 70, %0[10]
+  store.u8 77, %0[11]
+  store.u8 84, %0[12]
+  store.u8 91, %0[13]
+  store.u8 98, %0[14]
+  store.u8 105, %0[15]
+  store.u8 112, %0[16]
+  store.u8 119, %0[17]
+  store.u8 126, %0[18]
+  store.u8 133, %0[19]
+  store.u8 140, %0[20]
+  store.u8 147, %0[21]
+  store.u8 154, %0[22]
+  store.u8 161, %0[23]
+  store.u8 168, %0[24]
+  store.u8 175, %0[25]
+  store.u8 182, %0[26]
+  store.u8 189, %0[27]
+  store.u8 196, %0[28]
+  store.u8 3, %0[29]
+  store.u8 10, %0[30]
+  store.u8 17, %0[31]
+  store.u8 24, %0[32]
+  store.u8 250, %0[0]
+  %1 = slot.i64 256 align 1
+  call @fill_int(%1, 256, 1038, 255, 0, 1)
+  %2 = call.i64 @k(%0, %1, 33, 251)
+  %3 = call.i64 @hash_bytes(%0, 33)
+  callx @rt_test_print(%3)
+  %4 = call.i64 @hash_bytes(%1, 256)
+  callx @rt_test_print(%4)
+  ret %2
+}
+
+func @main_149() -> (i64) {
+b0:
+  %0 = slot.i64 33 align 1
+  call @fill_int(%0, 33, 1044, 255, 0, 1)
+  store.u8 0, %0[0]
+  store.u8 7, %0[1]
+  store.u8 14, %0[2]
+  store.u8 21, %0[3]
+  store.u8 28, %0[4]
+  store.u8 35, %0[5]
+  store.u8 42, %0[6]
+  store.u8 49, %0[7]
+  store.u8 56, %0[8]
+  store.u8 63, %0[9]
+  store.u8 70, %0[10]
+  store.u8 77, %0[11]
+  store.u8 84, %0[12]
+  store.u8 91, %0[13]
+  store.u8 98, %0[14]
+  store.u8 105, %0[15]
+  store.u8 112, %0[16]
+  store.u8 119, %0[17]
+  store.u8 126, %0[18]
+  store.u8 133, %0[19]
+  store.u8 140, %0[20]
+  store.u8 147, %0[21]
+  store.u8 154, %0[22]
+  store.u8 161, %0[23]
+  store.u8 168, %0[24]
+  store.u8 175, %0[25]
+  store.u8 182, %0[26]
+  store.u8 189, %0[27]
+  store.u8 196, %0[28]
+  store.u8 3, %0[29]
+  store.u8 10, %0[30]
+  store.u8 17, %0[31]
+  store.u8 24, %0[32]
+  store.u8 250, %0[0]
+  %1 = slot.i64 256 align 1
+  call @fill_int(%1, 256, 1045, 255, 0, 1)
+  %2 = call.i64 @k(%0, %1, 33, 250)
+  %3 = call.i64 @hash_bytes(%0, 33)
+  callx @rt_test_print(%3)
+  %4 = call.i64 @hash_bytes(%1, 256)
+  callx @rt_test_print(%4)
+  ret %2
+}
+
+func @main_150() -> (i64) {
+b0:
+  %0 = slot.i64 33 align 1
+  call @fill_int(%0, 33, 1051, 255, 0, 1)
+  store.u8 0, %0[0]
+  store.u8 7, %0[1]
+  store.u8 14, %0[2]
+  store.u8 21, %0[3]
+  store.u8 28, %0[4]
+  store.u8 35, %0[5]
+  store.u8 42, %0[6]
+  store.u8 49, %0[7]
+  store.u8 56, %0[8]
+  store.u8 63, %0[9]
+  store.u8 70, %0[10]
+  store.u8 77, %0[11]
+  store.u8 84, %0[12]
+  store.u8 91, %0[13]
+  store.u8 98, %0[14]
+  store.u8 105, %0[15]
+  store.u8 112, %0[16]
+  store.u8 119, %0[17]
+  store.u8 126, %0[18]
+  store.u8 133, %0[19]
+  store.u8 140, %0[20]
+  store.u8 147, %0[21]
+  store.u8 154, %0[22]
+  store.u8 161, %0[23]
+  store.u8 168, %0[24]
+  store.u8 175, %0[25]
+  store.u8 182, %0[26]
+  store.u8 189, %0[27]
+  store.u8 196, %0[28]
+  store.u8 3, %0[29]
+  store.u8 10, %0[30]
+  store.u8 17, %0[31]
+  store.u8 24, %0[32]
+  store.u8 250, %0[1]
+  %1 = slot.i64 256 align 1
+  call @fill_int(%1, 256, 1052, 255, 0, 1)
+  %2 = call.i64 @k(%0, %1, 33, 256)
+  %3 = call.i64 @hash_bytes(%0, 33)
+  callx @rt_test_print(%3)
+  %4 = call.i64 @hash_bytes(%1, 256)
+  callx @rt_test_print(%4)
+  ret %2
+}
+
+func @main_151() -> (i64) {
+b0:
+  %0 = slot.i64 33 align 1
+  call @fill_int(%0, 33, 1058, 255, 0, 1)
+  store.u8 0, %0[0]
+  store.u8 7, %0[1]
+  store.u8 14, %0[2]
+  store.u8 21, %0[3]
+  store.u8 28, %0[4]
+  store.u8 35, %0[5]
+  store.u8 42, %0[6]
+  store.u8 49, %0[7]
+  store.u8 56, %0[8]
+  store.u8 63, %0[9]
+  store.u8 70, %0[10]
+  store.u8 77, %0[11]
+  store.u8 84, %0[12]
+  store.u8 91, %0[13]
+  store.u8 98, %0[14]
+  store.u8 105, %0[15]
+  store.u8 112, %0[16]
+  store.u8 119, %0[17]
+  store.u8 126, %0[18]
+  store.u8 133, %0[19]
+  store.u8 140, %0[20]
+  store.u8 147, %0[21]
+  store.u8 154, %0[22]
+  store.u8 161, %0[23]
+  store.u8 168, %0[24]
+  store.u8 175, %0[25]
+  store.u8 182, %0[26]
+  store.u8 189, %0[27]
+  store.u8 196, %0[28]
+  store.u8 3, %0[29]
+  store.u8 10, %0[30]
+  store.u8 17, %0[31]
+  store.u8 24, %0[32]
+  store.u8 250, %0[1]
+  %1 = slot.i64 256 align 1
+  call @fill_int(%1, 256, 1059, 255, 0, 1)
+  %2 = call.i64 @k(%0, %1, 33, 251)
+  %3 = call.i64 @hash_bytes(%0, 33)
+  callx @rt_test_print(%3)
+  %4 = call.i64 @hash_bytes(%1, 256)
+  callx @rt_test_print(%4)
+  ret %2
+}
+
+func @main_152() -> (i64) {
+b0:
+  %0 = slot.i64 33 align 1
+  call @fill_int(%0, 33, 1065, 255, 0, 1)
+  store.u8 0, %0[0]
+  store.u8 7, %0[1]
+  store.u8 14, %0[2]
+  store.u8 21, %0[3]
+  store.u8 28, %0[4]
+  store.u8 35, %0[5]
+  store.u8 42, %0[6]
+  store.u8 49, %0[7]
+  store.u8 56, %0[8]
+  store.u8 63, %0[9]
+  store.u8 70, %0[10]
+  store.u8 77, %0[11]
+  store.u8 84, %0[12]
+  store.u8 91, %0[13]
+  store.u8 98, %0[14]
+  store.u8 105, %0[15]
+  store.u8 112, %0[16]
+  store.u8 119, %0[17]
+  store.u8 126, %0[18]
+  store.u8 133, %0[19]
+  store.u8 140, %0[20]
+  store.u8 147, %0[21]
+  store.u8 154, %0[22]
+  store.u8 161, %0[23]
+  store.u8 168, %0[24]
+  store.u8 175, %0[25]
+  store.u8 182, %0[26]
+  store.u8 189, %0[27]
+  store.u8 196, %0[28]
+  store.u8 3, %0[29]
+  store.u8 10, %0[30]
+  store.u8 17, %0[31]
+  store.u8 24, %0[32]
+  store.u8 250, %0[1]
+  %1 = slot.i64 256 align 1
+  call @fill_int(%1, 256, 1066, 255, 0, 1)
+  %2 = call.i64 @k(%0, %1, 33, 250)
+  %3 = call.i64 @hash_bytes(%0, 33)
+  callx @rt_test_print(%3)
+  %4 = call.i64 @hash_bytes(%1, 256)
+  callx @rt_test_print(%4)
+  ret %2
+}
+
+func @main_153() -> (i64) {
+b0:
+  %0 = slot.i64 33 align 1
+  call @fill_int(%0, 33, 1072, 255, 0, 1)
+  store.u8 0, %0[0]
+  store.u8 7, %0[1]
+  store.u8 14, %0[2]
+  store.u8 21, %0[3]
+  store.u8 28, %0[4]
+  store.u8 35, %0[5]
+  store.u8 42, %0[6]
+  store.u8 49, %0[7]
+  store.u8 56, %0[8]
+  store.u8 63, %0[9]
+  store.u8 70, %0[10]
+  store.u8 77, %0[11]
+  store.u8 84, %0[12]
+  store.u8 91, %0[13]
+  store.u8 98, %0[14]
+  store.u8 105, %0[15]
+  store.u8 112, %0[16]
+  store.u8 119, %0[17]
+  store.u8 126, %0[18]
+  store.u8 133, %0[19]
+  store.u8 140, %0[20]
+  store.u8 147, %0[21]
+  store.u8 154, %0[22]
+  store.u8 161, %0[23]
+  store.u8 168, %0[24]
+  store.u8 175, %0[25]
+  store.u8 182, %0[26]
+  store.u8 189, %0[27]
+  store.u8 196, %0[28]
+  store.u8 3, %0[29]
+  store.u8 10, %0[30]
+  store.u8 17, %0[31]
+  store.u8 24, %0[32]
+  store.u8 250, %0[16]
+  %1 = slot.i64 256 align 1
+  call @fill_int(%1, 256, 1073, 255, 0, 1)
+  %2 = call.i64 @k(%0, %1, 33, 256)
+  %3 = call.i64 @hash_bytes(%0, 33)
+  callx @rt_test_print(%3)
+  %4 = call.i64 @hash_bytes(%1, 256)
+  callx @rt_test_print(%4)
+  ret %2
+}
+
+func @main_154() -> (i64) {
+b0:
+  %0 = slot.i64 33 align 1
+  call @fill_int(%0, 33, 1079, 255, 0, 1)
+  store.u8 0, %0[0]
+  store.u8 7, %0[1]
+  store.u8 14, %0[2]
+  store.u8 21, %0[3]
+  store.u8 28, %0[4]
+  store.u8 35, %0[5]
+  store.u8 42, %0[6]
+  store.u8 49, %0[7]
+  store.u8 56, %0[8]
+  store.u8 63, %0[9]
+  store.u8 70, %0[10]
+  store.u8 77, %0[11]
+  store.u8 84, %0[12]
+  store.u8 91, %0[13]
+  store.u8 98, %0[14]
+  store.u8 105, %0[15]
+  store.u8 112, %0[16]
+  store.u8 119, %0[17]
+  store.u8 126, %0[18]
+  store.u8 133, %0[19]
+  store.u8 140, %0[20]
+  store.u8 147, %0[21]
+  store.u8 154, %0[22]
+  store.u8 161, %0[23]
+  store.u8 168, %0[24]
+  store.u8 175, %0[25]
+  store.u8 182, %0[26]
+  store.u8 189, %0[27]
+  store.u8 196, %0[28]
+  store.u8 3, %0[29]
+  store.u8 10, %0[30]
+  store.u8 17, %0[31]
+  store.u8 24, %0[32]
+  store.u8 250, %0[16]
+  %1 = slot.i64 256 align 1
+  call @fill_int(%1, 256, 1080, 255, 0, 1)
+  %2 = call.i64 @k(%0, %1, 33, 251)
+  %3 = call.i64 @hash_bytes(%0, 33)
+  callx @rt_test_print(%3)
+  %4 = call.i64 @hash_bytes(%1, 256)
+  callx @rt_test_print(%4)
+  ret %2
+}
+
+func @main_155() -> (i64) {
+b0:
+  %0 = slot.i64 33 align 1
+  call @fill_int(%0, 33, 1086, 255, 0, 1)
+  store.u8 0, %0[0]
+  store.u8 7, %0[1]
+  store.u8 14, %0[2]
+  store.u8 21, %0[3]
+  store.u8 28, %0[4]
+  store.u8 35, %0[5]
+  store.u8 42, %0[6]
+  store.u8 49, %0[7]
+  store.u8 56, %0[8]
+  store.u8 63, %0[9]
+  store.u8 70, %0[10]
+  store.u8 77, %0[11]
+  store.u8 84, %0[12]
+  store.u8 91, %0[13]
+  store.u8 98, %0[14]
+  store.u8 105, %0[15]
+  store.u8 112, %0[16]
+  store.u8 119, %0[17]
+  store.u8 126, %0[18]
+  store.u8 133, %0[19]
+  store.u8 140, %0[20]
+  store.u8 147, %0[21]
+  store.u8 154, %0[22]
+  store.u8 161, %0[23]
+  store.u8 168, %0[24]
+  store.u8 175, %0[25]
+  store.u8 182, %0[26]
+  store.u8 189, %0[27]
+  store.u8 196, %0[28]
+  store.u8 3, %0[29]
+  store.u8 10, %0[30]
+  store.u8 17, %0[31]
+  store.u8 24, %0[32]
+  store.u8 250, %0[16]
+  %1 = slot.i64 256 align 1
+  call @fill_int(%1, 256, 1087, 255, 0, 1)
+  %2 = call.i64 @k(%0, %1, 33, 250)
+  %3 = call.i64 @hash_bytes(%0, 33)
+  callx @rt_test_print(%3)
+  %4 = call.i64 @hash_bytes(%1, 256)
+  callx @rt_test_print(%4)
+  ret %2
+}
+
+func @main_156() -> (i64) {
+b0:
+  %0 = slot.i64 33 align 1
+  call @fill_int(%0, 33, 1093, 255, 0, 1)
+  store.u8 0, %0[0]
+  store.u8 7, %0[1]
+  store.u8 14, %0[2]
+  store.u8 21, %0[3]
+  store.u8 28, %0[4]
+  store.u8 35, %0[5]
+  store.u8 42, %0[6]
+  store.u8 49, %0[7]
+  store.u8 56, %0[8]
+  store.u8 63, %0[9]
+  store.u8 70, %0[10]
+  store.u8 77, %0[11]
+  store.u8 84, %0[12]
+  store.u8 91, %0[13]
+  store.u8 98, %0[14]
+  store.u8 105, %0[15]
+  store.u8 112, %0[16]
+  store.u8 119, %0[17]
+  store.u8 126, %0[18]
+  store.u8 133, %0[19]
+  store.u8 140, %0[20]
+  store.u8 147, %0[21]
+  store.u8 154, %0[22]
+  store.u8 161, %0[23]
+  store.u8 168, %0[24]
+  store.u8 175, %0[25]
+  store.u8 182, %0[26]
+  store.u8 189, %0[27]
+  store.u8 196, %0[28]
+  store.u8 3, %0[29]
+  store.u8 10, %0[30]
+  store.u8 17, %0[31]
+  store.u8 24, %0[32]
+  store.u8 250, %0[32]
+  %1 = slot.i64 256 align 1
+  call @fill_int(%1, 256, 1094, 255, 0, 1)
+  %2 = call.i64 @k(%0, %1, 33, 256)
+  %3 = call.i64 @hash_bytes(%0, 33)
+  callx @rt_test_print(%3)
+  %4 = call.i64 @hash_bytes(%1, 256)
+  callx @rt_test_print(%4)
+  ret %2
+}
+
+func @main_157() -> (i64) {
+b0:
+  %0 = slot.i64 33 align 1
+  call @fill_int(%0, 33, 1100, 255, 0, 1)
+  store.u8 0, %0[0]
+  store.u8 7, %0[1]
+  store.u8 14, %0[2]
+  store.u8 21, %0[3]
+  store.u8 28, %0[4]
+  store.u8 35, %0[5]
+  store.u8 42, %0[6]
+  store.u8 49, %0[7]
+  store.u8 56, %0[8]
+  store.u8 63, %0[9]
+  store.u8 70, %0[10]
+  store.u8 77, %0[11]
+  store.u8 84, %0[12]
+  store.u8 91, %0[13]
+  store.u8 98, %0[14]
+  store.u8 105, %0[15]
+  store.u8 112, %0[16]
+  store.u8 119, %0[17]
+  store.u8 126, %0[18]
+  store.u8 133, %0[19]
+  store.u8 140, %0[20]
+  store.u8 147, %0[21]
+  store.u8 154, %0[22]
+  store.u8 161, %0[23]
+  store.u8 168, %0[24]
+  store.u8 175, %0[25]
+  store.u8 182, %0[26]
+  store.u8 189, %0[27]
+  store.u8 196, %0[28]
+  store.u8 3, %0[29]
+  store.u8 10, %0[30]
+  store.u8 17, %0[31]
+  store.u8 24, %0[32]
+  store.u8 250, %0[32]
+  %1 = slot.i64 256 align 1
+  call @fill_int(%1, 256, 1101, 255, 0, 1)
+  %2 = call.i64 @k(%0, %1, 33, 251)
+  %3 = call.i64 @hash_bytes(%0, 33)
+  callx @rt_test_print(%3)
+  %4 = call.i64 @hash_bytes(%1, 256)
+  callx @rt_test_print(%4)
+  ret %2
+}
+
+func @main_158() -> (i64) {
+b0:
+  %0 = slot.i64 33 align 1
+  call @fill_int(%0, 33, 1107, 255, 0, 1)
+  store.u8 0, %0[0]
+  store.u8 7, %0[1]
+  store.u8 14, %0[2]
+  store.u8 21, %0[3]
+  store.u8 28, %0[4]
+  store.u8 35, %0[5]
+  store.u8 42, %0[6]
+  store.u8 49, %0[7]
+  store.u8 56, %0[8]
+  store.u8 63, %0[9]
+  store.u8 70, %0[10]
+  store.u8 77, %0[11]
+  store.u8 84, %0[12]
+  store.u8 91, %0[13]
+  store.u8 98, %0[14]
+  store.u8 105, %0[15]
+  store.u8 112, %0[16]
+  store.u8 119, %0[17]
+  store.u8 126, %0[18]
+  store.u8 133, %0[19]
+  store.u8 140, %0[20]
+  store.u8 147, %0[21]
+  store.u8 154, %0[22]
+  store.u8 161, %0[23]
+  store.u8 168, %0[24]
+  store.u8 175, %0[25]
+  store.u8 182, %0[26]
+  store.u8 189, %0[27]
+  store.u8 196, %0[28]
+  store.u8 3, %0[29]
+  store.u8 10, %0[30]
+  store.u8 17, %0[31]
+  store.u8 24, %0[32]
+  store.u8 250, %0[32]
+  %1 = slot.i64 256 align 1
+  call @fill_int(%1, 256, 1108, 255, 0, 1)
+  %2 = call.i64 @k(%0, %1, 33, 250)
+  %3 = call.i64 @hash_bytes(%0, 33)
+  callx @rt_test_print(%3)
+  %4 = call.i64 @hash_bytes(%1, 256)
+  callx @rt_test_print(%4)
+  ret %2
+}
+
+func @main_159() -> (i64) {
+b0:
+  %0 = slot.i64 33 align 1
+  call @fill_int(%0, 33, 1114, 255, 0, 1)
+  store.u8 0, %0[0]
+  store.u8 7, %0[1]
+  store.u8 14, %0[2]
+  store.u8 21, %0[3]
+  store.u8 28, %0[4]
+  store.u8 35, %0[5]
+  store.u8 42, %0[6]
+  store.u8 49, %0[7]
+  store.u8 56, %0[8]
+  store.u8 63, %0[9]
+  store.u8 70, %0[10]
+  store.u8 77, %0[11]
+  store.u8 84, %0[12]
+  store.u8 91, %0[13]
+  store.u8 98, %0[14]
+  store.u8 105, %0[15]
+  store.u8 112, %0[16]
+  store.u8 119, %0[17]
+  store.u8 126, %0[18]
+  store.u8 133, %0[19]
+  store.u8 140, %0[20]
+  store.u8 147, %0[21]
+  store.u8 154, %0[22]
+  store.u8 161, %0[23]
+  store.u8 168, %0[24]
+  store.u8 175, %0[25]
+  store.u8 182, %0[26]
+  store.u8 189, %0[27]
+  store.u8 196, %0[28]
+  store.u8 3, %0[29]
+  store.u8 10, %0[30]
+  store.u8 17, %0[31]
+  store.u8 24, %0[32]
+  %1 = slot.i64 256 align 1
+  call @fill_int(%1, 256, 1115, 255, 0, 1)
+  %2 = call.i64 @k(%0, %1, 33, 256)
+  %3 = call.i64 @hash_bytes(%0, 33)
+  callx @rt_test_print(%3)
+  %4 = call.i64 @hash_bytes(%1, 256)
+  callx @rt_test_print(%4)
+  ret %2
+}
+
+func @main_160() -> (i64) {
+b0:
+  %0 = slot.i64 33 align 1
+  call @fill_int(%0, 33, 1121, 255, 0, 1)
+  store.u8 0, %0[0]
+  store.u8 7, %0[1]
+  store.u8 14, %0[2]
+  store.u8 21, %0[3]
+  store.u8 28, %0[4]
+  store.u8 35, %0[5]
+  store.u8 42, %0[6]
+  store.u8 49, %0[7]
+  store.u8 56, %0[8]
+  store.u8 63, %0[9]
+  store.u8 70, %0[10]
+  store.u8 77, %0[11]
+  store.u8 84, %0[12]
+  store.u8 91, %0[13]
+  store.u8 98, %0[14]
+  store.u8 105, %0[15]
+  store.u8 112, %0[16]
+  store.u8 119, %0[17]
+  store.u8 126, %0[18]
+  store.u8 133, %0[19]
+  store.u8 140, %0[20]
+  store.u8 147, %0[21]
+  store.u8 154, %0[22]
+  store.u8 161, %0[23]
+  store.u8 168, %0[24]
+  store.u8 175, %0[25]
+  store.u8 182, %0[26]
+  store.u8 189, %0[27]
+  store.u8 196, %0[28]
+  store.u8 3, %0[29]
+  store.u8 10, %0[30]
+  store.u8 17, %0[31]
+  store.u8 24, %0[32]
+  %1 = slot.i64 256 align 1
+  call @fill_int(%1, 256, 1122, 255, 0, 1)
+  %2 = call.i64 @k(%0, %1, 33, 251)
+  %3 = call.i64 @hash_bytes(%0, 33)
+  callx @rt_test_print(%3)
+  %4 = call.i64 @hash_bytes(%1, 256)
+  callx @rt_test_print(%4)
+  ret %2
+}
+
+func @main_161() -> (i64) {
+b0:
+  %0 = slot.i64 33 align 1
+  call @fill_int(%0, 33, 1128, 255, 0, 1)
+  store.u8 0, %0[0]
+  store.u8 7, %0[1]
+  store.u8 14, %0[2]
+  store.u8 21, %0[3]
+  store.u8 28, %0[4]
+  store.u8 35, %0[5]
+  store.u8 42, %0[6]
+  store.u8 49, %0[7]
+  store.u8 56, %0[8]
+  store.u8 63, %0[9]
+  store.u8 70, %0[10]
+  store.u8 77, %0[11]
+  store.u8 84, %0[12]
+  store.u8 91, %0[13]
+  store.u8 98, %0[14]
+  store.u8 105, %0[15]
+  store.u8 112, %0[16]
+  store.u8 119, %0[17]
+  store.u8 126, %0[18]
+  store.u8 133, %0[19]
+  store.u8 140, %0[20]
+  store.u8 147, %0[21]
+  store.u8 154, %0[22]
+  store.u8 161, %0[23]
+  store.u8 168, %0[24]
+  store.u8 175, %0[25]
+  store.u8 182, %0[26]
+  store.u8 189, %0[27]
+  store.u8 196, %0[28]
+  store.u8 3, %0[29]
+  store.u8 10, %0[30]
+  store.u8 17, %0[31]
+  store.u8 24, %0[32]
+  %1 = slot.i64 256 align 1
+  call @fill_int(%1, 256, 1129, 255, 0, 1)
+  %2 = call.i64 @k(%0, %1, 33, 250)
+  %3 = call.i64 @hash_bytes(%0, 33)
+  callx @rt_test_print(%3)
+  %4 = call.i64 @hash_bytes(%1, 256)
+  callx @rt_test_print(%4)
+  ret %2
+}
+
+func @main_162() -> (i64) {
+b0:
+  %0 = slot.i64 64 align 1
+  call @fill_int(%0, 64, 1135, 255, 0, 1)
+  store.u8 0, %0[0]
+  store.u8 7, %0[1]
+  store.u8 14, %0[2]
+  store.u8 21, %0[3]
+  store.u8 28, %0[4]
+  store.u8 35, %0[5]
+  store.u8 42, %0[6]
+  store.u8 49, %0[7]
+  store.u8 56, %0[8]
+  store.u8 63, %0[9]
+  store.u8 70, %0[10]
+  store.u8 77, %0[11]
+  store.u8 84, %0[12]
+  store.u8 91, %0[13]
+  store.u8 98, %0[14]
+  store.u8 105, %0[15]
+  store.u8 112, %0[16]
+  store.u8 119, %0[17]
+  store.u8 126, %0[18]
+  store.u8 133, %0[19]
+  store.u8 140, %0[20]
+  store.u8 147, %0[21]
+  store.u8 154, %0[22]
+  store.u8 161, %0[23]
+  store.u8 168, %0[24]
+  store.u8 175, %0[25]
+  store.u8 182, %0[26]
+  store.u8 189, %0[27]
+  store.u8 196, %0[28]
+  store.u8 3, %0[29]
+  store.u8 10, %0[30]
+  store.u8 17, %0[31]
+  store.u8 24, %0[32]
+  store.u8 31, %0[33]
+  store.u8 38, %0[34]
+  store.u8 45, %0[35]
+  store.u8 52, %0[36]
+  store.u8 59, %0[37]
+  store.u8 66, %0[38]
+  store.u8 73, %0[39]
+  store.u8 80, %0[40]
+  store.u8 87, %0[41]
+  store.u8 94, %0[42]
+  store.u8 101, %0[43]
+  store.u8 108, %0[44]
+  store.u8 115, %0[45]
+  store.u8 122, %0[46]
+  store.u8 129, %0[47]
+  store.u8 136, %0[48]
+  store.u8 143, %0[49]
+  store.u8 150, %0[50]
+  store.u8 157, %0[51]
+  store.u8 164, %0[52]
+  store.u8 171, %0[53]
+  store.u8 178, %0[54]
+  store.u8 185, %0[55]
+  store.u8 192, %0[56]
+  store.u8 199, %0[57]
+  store.u8 6, %0[58]
+  store.u8 13, %0[59]
+  store.u8 20, %0[60]
+  store.u8 27, %0[61]
+  store.u8 34, %0[62]
+  store.u8 41, %0[63]
+  store.u8 250, %0[0]
+  %1 = slot.i64 256 align 1
+  call @fill_int(%1, 256, 1136, 255, 0, 1)
+  %2 = call.i64 @k(%0, %1, 64, 256)
+  %3 = call.i64 @hash_bytes(%0, 64)
+  callx @rt_test_print(%3)
+  %4 = call.i64 @hash_bytes(%1, 256)
+  callx @rt_test_print(%4)
+  ret %2
+}
+
+func @main_163() -> (i64) {
+b0:
+  %0 = slot.i64 64 align 1
+  call @fill_int(%0, 64, 1142, 255, 0, 1)
+  store.u8 0, %0[0]
+  store.u8 7, %0[1]
+  store.u8 14, %0[2]
+  store.u8 21, %0[3]
+  store.u8 28, %0[4]
+  store.u8 35, %0[5]
+  store.u8 42, %0[6]
+  store.u8 49, %0[7]
+  store.u8 56, %0[8]
+  store.u8 63, %0[9]
+  store.u8 70, %0[10]
+  store.u8 77, %0[11]
+  store.u8 84, %0[12]
+  store.u8 91, %0[13]
+  store.u8 98, %0[14]
+  store.u8 105, %0[15]
+  store.u8 112, %0[16]
+  store.u8 119, %0[17]
+  store.u8 126, %0[18]
+  store.u8 133, %0[19]
+  store.u8 140, %0[20]
+  store.u8 147, %0[21]
+  store.u8 154, %0[22]
+  store.u8 161, %0[23]
+  store.u8 168, %0[24]
+  store.u8 175, %0[25]
+  store.u8 182, %0[26]
+  store.u8 189, %0[27]
+  store.u8 196, %0[28]
+  store.u8 3, %0[29]
+  store.u8 10, %0[30]
+  store.u8 17, %0[31]
+  store.u8 24, %0[32]
+  store.u8 31, %0[33]
+  store.u8 38, %0[34]
+  store.u8 45, %0[35]
+  store.u8 52, %0[36]
+  store.u8 59, %0[37]
+  store.u8 66, %0[38]
+  store.u8 73, %0[39]
+  store.u8 80, %0[40]
+  store.u8 87, %0[41]
+  store.u8 94, %0[42]
+  store.u8 101, %0[43]
+  store.u8 108, %0[44]
+  store.u8 115, %0[45]
+  store.u8 122, %0[46]
+  store.u8 129, %0[47]
+  store.u8 136, %0[48]
+  store.u8 143, %0[49]
+  store.u8 150, %0[50]
+  store.u8 157, %0[51]
+  store.u8 164, %0[52]
+  store.u8 171, %0[53]
+  store.u8 178, %0[54]
+  store.u8 185, %0[55]
+  store.u8 192, %0[56]
+  store.u8 199, %0[57]
+  store.u8 6, %0[58]
+  store.u8 13, %0[59]
+  store.u8 20, %0[60]
+  store.u8 27, %0[61]
+  store.u8 34, %0[62]
+  store.u8 41, %0[63]
+  store.u8 250, %0[0]
+  %1 = slot.i64 256 align 1
+  call @fill_int(%1, 256, 1143, 255, 0, 1)
+  %2 = call.i64 @k(%0, %1, 64, 251)
+  %3 = call.i64 @hash_bytes(%0, 64)
+  callx @rt_test_print(%3)
+  %4 = call.i64 @hash_bytes(%1, 256)
+  callx @rt_test_print(%4)
+  ret %2
+}
+
+func @main_164() -> (i64) {
+b0:
+  %0 = slot.i64 64 align 1
+  call @fill_int(%0, 64, 1149, 255, 0, 1)
+  store.u8 0, %0[0]
+  store.u8 7, %0[1]
+  store.u8 14, %0[2]
+  store.u8 21, %0[3]
+  store.u8 28, %0[4]
+  store.u8 35, %0[5]
+  store.u8 42, %0[6]
+  store.u8 49, %0[7]
+  store.u8 56, %0[8]
+  store.u8 63, %0[9]
+  store.u8 70, %0[10]
+  store.u8 77, %0[11]
+  store.u8 84, %0[12]
+  store.u8 91, %0[13]
+  store.u8 98, %0[14]
+  store.u8 105, %0[15]
+  store.u8 112, %0[16]
+  store.u8 119, %0[17]
+  store.u8 126, %0[18]
+  store.u8 133, %0[19]
+  store.u8 140, %0[20]
+  store.u8 147, %0[21]
+  store.u8 154, %0[22]
+  store.u8 161, %0[23]
+  store.u8 168, %0[24]
+  store.u8 175, %0[25]
+  store.u8 182, %0[26]
+  store.u8 189, %0[27]
+  store.u8 196, %0[28]
+  store.u8 3, %0[29]
+  store.u8 10, %0[30]
+  store.u8 17, %0[31]
+  store.u8 24, %0[32]
+  store.u8 31, %0[33]
+  store.u8 38, %0[34]
+  store.u8 45, %0[35]
+  store.u8 52, %0[36]
+  store.u8 59, %0[37]
+  store.u8 66, %0[38]
+  store.u8 73, %0[39]
+  store.u8 80, %0[40]
+  store.u8 87, %0[41]
+  store.u8 94, %0[42]
+  store.u8 101, %0[43]
+  store.u8 108, %0[44]
+  store.u8 115, %0[45]
+  store.u8 122, %0[46]
+  store.u8 129, %0[47]
+  store.u8 136, %0[48]
+  store.u8 143, %0[49]
+  store.u8 150, %0[50]
+  store.u8 157, %0[51]
+  store.u8 164, %0[52]
+  store.u8 171, %0[53]
+  store.u8 178, %0[54]
+  store.u8 185, %0[55]
+  store.u8 192, %0[56]
+  store.u8 199, %0[57]
+  store.u8 6, %0[58]
+  store.u8 13, %0[59]
+  store.u8 20, %0[60]
+  store.u8 27, %0[61]
+  store.u8 34, %0[62]
+  store.u8 41, %0[63]
+  store.u8 250, %0[0]
+  %1 = slot.i64 256 align 1
+  call @fill_int(%1, 256, 1150, 255, 0, 1)
+  %2 = call.i64 @k(%0, %1, 64, 250)
+  %3 = call.i64 @hash_bytes(%0, 64)
+  callx @rt_test_print(%3)
+  %4 = call.i64 @hash_bytes(%1, 256)
+  callx @rt_test_print(%4)
+  ret %2
+}
+
+func @main_165() -> (i64) {
+b0:
+  %0 = slot.i64 64 align 1
+  call @fill_int(%0, 64, 1156, 255, 0, 1)
+  store.u8 0, %0[0]
+  store.u8 7, %0[1]
+  store.u8 14, %0[2]
+  store.u8 21, %0[3]
+  store.u8 28, %0[4]
+  store.u8 35, %0[5]
+  store.u8 42, %0[6]
+  store.u8 49, %0[7]
+  store.u8 56, %0[8]
+  store.u8 63, %0[9]
+  store.u8 70, %0[10]
+  store.u8 77, %0[11]
+  store.u8 84, %0[12]
+  store.u8 91, %0[13]
+  store.u8 98, %0[14]
+  store.u8 105, %0[15]
+  store.u8 112, %0[16]
+  store.u8 119, %0[17]
+  store.u8 126, %0[18]
+  store.u8 133, %0[19]
+  store.u8 140, %0[20]
+  store.u8 147, %0[21]
+  store.u8 154, %0[22]
+  store.u8 161, %0[23]
+  store.u8 168, %0[24]
+  store.u8 175, %0[25]
+  store.u8 182, %0[26]
+  store.u8 189, %0[27]
+  store.u8 196, %0[28]
+  store.u8 3, %0[29]
+  store.u8 10, %0[30]
+  store.u8 17, %0[31]
+  store.u8 24, %0[32]
+  store.u8 31, %0[33]
+  store.u8 38, %0[34]
+  store.u8 45, %0[35]
+  store.u8 52, %0[36]
+  store.u8 59, %0[37]
+  store.u8 66, %0[38]
+  store.u8 73, %0[39]
+  store.u8 80, %0[40]
+  store.u8 87, %0[41]
+  store.u8 94, %0[42]
+  store.u8 101, %0[43]
+  store.u8 108, %0[44]
+  store.u8 115, %0[45]
+  store.u8 122, %0[46]
+  store.u8 129, %0[47]
+  store.u8 136, %0[48]
+  store.u8 143, %0[49]
+  store.u8 150, %0[50]
+  store.u8 157, %0[51]
+  store.u8 164, %0[52]
+  store.u8 171, %0[53]
+  store.u8 178, %0[54]
+  store.u8 185, %0[55]
+  store.u8 192, %0[56]
+  store.u8 199, %0[57]
+  store.u8 6, %0[58]
+  store.u8 13, %0[59]
+  store.u8 20, %0[60]
+  store.u8 27, %0[61]
+  store.u8 34, %0[62]
+  store.u8 41, %0[63]
+  store.u8 250, %0[1]
+  %1 = slot.i64 256 align 1
+  call @fill_int(%1, 256, 1157, 255, 0, 1)
+  %2 = call.i64 @k(%0, %1, 64, 256)
+  %3 = call.i64 @hash_bytes(%0, 64)
+  callx @rt_test_print(%3)
+  %4 = call.i64 @hash_bytes(%1, 256)
+  callx @rt_test_print(%4)
+  ret %2
+}
+
+func @main_166() -> (i64) {
+b0:
+  %0 = slot.i64 64 align 1
+  call @fill_int(%0, 64, 1163, 255, 0, 1)
+  store.u8 0, %0[0]
+  store.u8 7, %0[1]
+  store.u8 14, %0[2]
+  store.u8 21, %0[3]
+  store.u8 28, %0[4]
+  store.u8 35, %0[5]
+  store.u8 42, %0[6]
+  store.u8 49, %0[7]
+  store.u8 56, %0[8]
+  store.u8 63, %0[9]
+  store.u8 70, %0[10]
+  store.u8 77, %0[11]
+  store.u8 84, %0[12]
+  store.u8 91, %0[13]
+  store.u8 98, %0[14]
+  store.u8 105, %0[15]
+  store.u8 112, %0[16]
+  store.u8 119, %0[17]
+  store.u8 126, %0[18]
+  store.u8 133, %0[19]
+  store.u8 140, %0[20]
+  store.u8 147, %0[21]
+  store.u8 154, %0[22]
+  store.u8 161, %0[23]
+  store.u8 168, %0[24]
+  store.u8 175, %0[25]
+  store.u8 182, %0[26]
+  store.u8 189, %0[27]
+  store.u8 196, %0[28]
+  store.u8 3, %0[29]
+  store.u8 10, %0[30]
+  store.u8 17, %0[31]
+  store.u8 24, %0[32]
+  store.u8 31, %0[33]
+  store.u8 38, %0[34]
+  store.u8 45, %0[35]
+  store.u8 52, %0[36]
+  store.u8 59, %0[37]
+  store.u8 66, %0[38]
+  store.u8 73, %0[39]
+  store.u8 80, %0[40]
+  store.u8 87, %0[41]
+  store.u8 94, %0[42]
+  store.u8 101, %0[43]
+  store.u8 108, %0[44]
+  store.u8 115, %0[45]
+  store.u8 122, %0[46]
+  store.u8 129, %0[47]
+  store.u8 136, %0[48]
+  store.u8 143, %0[49]
+  store.u8 150, %0[50]
+  store.u8 157, %0[51]
+  store.u8 164, %0[52]
+  store.u8 171, %0[53]
+  store.u8 178, %0[54]
+  store.u8 185, %0[55]
+  store.u8 192, %0[56]
+  store.u8 199, %0[57]
+  store.u8 6, %0[58]
+  store.u8 13, %0[59]
+  store.u8 20, %0[60]
+  store.u8 27, %0[61]
+  store.u8 34, %0[62]
+  store.u8 41, %0[63]
+  store.u8 250, %0[1]
+  %1 = slot.i64 256 align 1
+  call @fill_int(%1, 256, 1164, 255, 0, 1)
+  %2 = call.i64 @k(%0, %1, 64, 251)
+  %3 = call.i64 @hash_bytes(%0, 64)
+  callx @rt_test_print(%3)
+  %4 = call.i64 @hash_bytes(%1, 256)
+  callx @rt_test_print(%4)
+  ret %2
+}
+
+func @main_167() -> (i64) {
+b0:
+  %0 = slot.i64 64 align 1
+  call @fill_int(%0, 64, 1170, 255, 0, 1)
+  store.u8 0, %0[0]
+  store.u8 7, %0[1]
+  store.u8 14, %0[2]
+  store.u8 21, %0[3]
+  store.u8 28, %0[4]
+  store.u8 35, %0[5]
+  store.u8 42, %0[6]
+  store.u8 49, %0[7]
+  store.u8 56, %0[8]
+  store.u8 63, %0[9]
+  store.u8 70, %0[10]
+  store.u8 77, %0[11]
+  store.u8 84, %0[12]
+  store.u8 91, %0[13]
+  store.u8 98, %0[14]
+  store.u8 105, %0[15]
+  store.u8 112, %0[16]
+  store.u8 119, %0[17]
+  store.u8 126, %0[18]
+  store.u8 133, %0[19]
+  store.u8 140, %0[20]
+  store.u8 147, %0[21]
+  store.u8 154, %0[22]
+  store.u8 161, %0[23]
+  store.u8 168, %0[24]
+  store.u8 175, %0[25]
+  store.u8 182, %0[26]
+  store.u8 189, %0[27]
+  store.u8 196, %0[28]
+  store.u8 3, %0[29]
+  store.u8 10, %0[30]
+  store.u8 17, %0[31]
+  store.u8 24, %0[32]
+  store.u8 31, %0[33]
+  store.u8 38, %0[34]
+  store.u8 45, %0[35]
+  store.u8 52, %0[36]
+  store.u8 59, %0[37]
+  store.u8 66, %0[38]
+  store.u8 73, %0[39]
+  store.u8 80, %0[40]
+  store.u8 87, %0[41]
+  store.u8 94, %0[42]
+  store.u8 101, %0[43]
+  store.u8 108, %0[44]
+  store.u8 115, %0[45]
+  store.u8 122, %0[46]
+  store.u8 129, %0[47]
+  store.u8 136, %0[48]
+  store.u8 143, %0[49]
+  store.u8 150, %0[50]
+  store.u8 157, %0[51]
+  store.u8 164, %0[52]
+  store.u8 171, %0[53]
+  store.u8 178, %0[54]
+  store.u8 185, %0[55]
+  store.u8 192, %0[56]
+  store.u8 199, %0[57]
+  store.u8 6, %0[58]
+  store.u8 13, %0[59]
+  store.u8 20, %0[60]
+  store.u8 27, %0[61]
+  store.u8 34, %0[62]
+  store.u8 41, %0[63]
+  store.u8 250, %0[1]
+  %1 = slot.i64 256 align 1
+  call @fill_int(%1, 256, 1171, 255, 0, 1)
+  %2 = call.i64 @k(%0, %1, 64, 250)
+  %3 = call.i64 @hash_bytes(%0, 64)
+  callx @rt_test_print(%3)
+  %4 = call.i64 @hash_bytes(%1, 256)
+  callx @rt_test_print(%4)
+  ret %2
+}
+
+func @main_168() -> (i64) {
+b0:
+  %0 = slot.i64 64 align 1
+  call @fill_int(%0, 64, 1177, 255, 0, 1)
+  store.u8 0, %0[0]
+  store.u8 7, %0[1]
+  store.u8 14, %0[2]
+  store.u8 21, %0[3]
+  store.u8 28, %0[4]
+  store.u8 35, %0[5]
+  store.u8 42, %0[6]
+  store.u8 49, %0[7]
+  store.u8 56, %0[8]
+  store.u8 63, %0[9]
+  store.u8 70, %0[10]
+  store.u8 77, %0[11]
+  store.u8 84, %0[12]
+  store.u8 91, %0[13]
+  store.u8 98, %0[14]
+  store.u8 105, %0[15]
+  store.u8 112, %0[16]
+  store.u8 119, %0[17]
+  store.u8 126, %0[18]
+  store.u8 133, %0[19]
+  store.u8 140, %0[20]
+  store.u8 147, %0[21]
+  store.u8 154, %0[22]
+  store.u8 161, %0[23]
+  store.u8 168, %0[24]
+  store.u8 175, %0[25]
+  store.u8 182, %0[26]
+  store.u8 189, %0[27]
+  store.u8 196, %0[28]
+  store.u8 3, %0[29]
+  store.u8 10, %0[30]
+  store.u8 17, %0[31]
+  store.u8 24, %0[32]
+  store.u8 31, %0[33]
+  store.u8 38, %0[34]
+  store.u8 45, %0[35]
+  store.u8 52, %0[36]
+  store.u8 59, %0[37]
+  store.u8 66, %0[38]
+  store.u8 73, %0[39]
+  store.u8 80, %0[40]
+  store.u8 87, %0[41]
+  store.u8 94, %0[42]
+  store.u8 101, %0[43]
+  store.u8 108, %0[44]
+  store.u8 115, %0[45]
+  store.u8 122, %0[46]
+  store.u8 129, %0[47]
+  store.u8 136, %0[48]
+  store.u8 143, %0[49]
+  store.u8 150, %0[50]
+  store.u8 157, %0[51]
+  store.u8 164, %0[52]
+  store.u8 171, %0[53]
+  store.u8 178, %0[54]
+  store.u8 185, %0[55]
+  store.u8 192, %0[56]
+  store.u8 199, %0[57]
+  store.u8 6, %0[58]
+  store.u8 13, %0[59]
+  store.u8 20, %0[60]
+  store.u8 27, %0[61]
+  store.u8 34, %0[62]
+  store.u8 41, %0[63]
+  store.u8 250, %0[32]
+  %1 = slot.i64 256 align 1
+  call @fill_int(%1, 256, 1178, 255, 0, 1)
+  %2 = call.i64 @k(%0, %1, 64, 256)
+  %3 = call.i64 @hash_bytes(%0, 64)
+  callx @rt_test_print(%3)
+  %4 = call.i64 @hash_bytes(%1, 256)
+  callx @rt_test_print(%4)
+  ret %2
+}
+
+func @main_169() -> (i64) {
+b0:
+  %0 = slot.i64 64 align 1
+  call @fill_int(%0, 64, 1184, 255, 0, 1)
+  store.u8 0, %0[0]
+  store.u8 7, %0[1]
+  store.u8 14, %0[2]
+  store.u8 21, %0[3]
+  store.u8 28, %0[4]
+  store.u8 35, %0[5]
+  store.u8 42, %0[6]
+  store.u8 49, %0[7]
+  store.u8 56, %0[8]
+  store.u8 63, %0[9]
+  store.u8 70, %0[10]
+  store.u8 77, %0[11]
+  store.u8 84, %0[12]
+  store.u8 91, %0[13]
+  store.u8 98, %0[14]
+  store.u8 105, %0[15]
+  store.u8 112, %0[16]
+  store.u8 119, %0[17]
+  store.u8 126, %0[18]
+  store.u8 133, %0[19]
+  store.u8 140, %0[20]
+  store.u8 147, %0[21]
+  store.u8 154, %0[22]
+  store.u8 161, %0[23]
+  store.u8 168, %0[24]
+  store.u8 175, %0[25]
+  store.u8 182, %0[26]
+  store.u8 189, %0[27]
+  store.u8 196, %0[28]
+  store.u8 3, %0[29]
+  store.u8 10, %0[30]
+  store.u8 17, %0[31]
+  store.u8 24, %0[32]
+  store.u8 31, %0[33]
+  store.u8 38, %0[34]
+  store.u8 45, %0[35]
+  store.u8 52, %0[36]
+  store.u8 59, %0[37]
+  store.u8 66, %0[38]
+  store.u8 73, %0[39]
+  store.u8 80, %0[40]
+  store.u8 87, %0[41]
+  store.u8 94, %0[42]
+  store.u8 101, %0[43]
+  store.u8 108, %0[44]
+  store.u8 115, %0[45]
+  store.u8 122, %0[46]
+  store.u8 129, %0[47]
+  store.u8 136, %0[48]
+  store.u8 143, %0[49]
+  store.u8 150, %0[50]
+  store.u8 157, %0[51]
+  store.u8 164, %0[52]
+  store.u8 171, %0[53]
+  store.u8 178, %0[54]
+  store.u8 185, %0[55]
+  store.u8 192, %0[56]
+  store.u8 199, %0[57]
+  store.u8 6, %0[58]
+  store.u8 13, %0[59]
+  store.u8 20, %0[60]
+  store.u8 27, %0[61]
+  store.u8 34, %0[62]
+  store.u8 41, %0[63]
+  store.u8 250, %0[32]
+  %1 = slot.i64 256 align 1
+  call @fill_int(%1, 256, 1185, 255, 0, 1)
+  %2 = call.i64 @k(%0, %1, 64, 251)
+  %3 = call.i64 @hash_bytes(%0, 64)
+  callx @rt_test_print(%3)
+  %4 = call.i64 @hash_bytes(%1, 256)
+  callx @rt_test_print(%4)
+  ret %2
+}
+
+func @main_170() -> (i64) {
+b0:
+  %0 = slot.i64 64 align 1
+  call @fill_int(%0, 64, 1191, 255, 0, 1)
+  store.u8 0, %0[0]
+  store.u8 7, %0[1]
+  store.u8 14, %0[2]
+  store.u8 21, %0[3]
+  store.u8 28, %0[4]
+  store.u8 35, %0[5]
+  store.u8 42, %0[6]
+  store.u8 49, %0[7]
+  store.u8 56, %0[8]
+  store.u8 63, %0[9]
+  store.u8 70, %0[10]
+  store.u8 77, %0[11]
+  store.u8 84, %0[12]
+  store.u8 91, %0[13]
+  store.u8 98, %0[14]
+  store.u8 105, %0[15]
+  store.u8 112, %0[16]
+  store.u8 119, %0[17]
+  store.u8 126, %0[18]
+  store.u8 133, %0[19]
+  store.u8 140, %0[20]
+  store.u8 147, %0[21]
+  store.u8 154, %0[22]
+  store.u8 161, %0[23]
+  store.u8 168, %0[24]
+  store.u8 175, %0[25]
+  store.u8 182, %0[26]
+  store.u8 189, %0[27]
+  store.u8 196, %0[28]
+  store.u8 3, %0[29]
+  store.u8 10, %0[30]
+  store.u8 17, %0[31]
+  store.u8 24, %0[32]
+  store.u8 31, %0[33]
+  store.u8 38, %0[34]
+  store.u8 45, %0[35]
+  store.u8 52, %0[36]
+  store.u8 59, %0[37]
+  store.u8 66, %0[38]
+  store.u8 73, %0[39]
+  store.u8 80, %0[40]
+  store.u8 87, %0[41]
+  store.u8 94, %0[42]
+  store.u8 101, %0[43]
+  store.u8 108, %0[44]
+  store.u8 115, %0[45]
+  store.u8 122, %0[46]
+  store.u8 129, %0[47]
+  store.u8 136, %0[48]
+  store.u8 143, %0[49]
+  store.u8 150, %0[50]
+  store.u8 157, %0[51]
+  store.u8 164, %0[52]
+  store.u8 171, %0[53]
+  store.u8 178, %0[54]
+  store.u8 185, %0[55]
+  store.u8 192, %0[56]
+  store.u8 199, %0[57]
+  store.u8 6, %0[58]
+  store.u8 13, %0[59]
+  store.u8 20, %0[60]
+  store.u8 27, %0[61]
+  store.u8 34, %0[62]
+  store.u8 41, %0[63]
+  store.u8 250, %0[32]
+  %1 = slot.i64 256 align 1
+  call @fill_int(%1, 256, 1192, 255, 0, 1)
+  %2 = call.i64 @k(%0, %1, 64, 250)
+  %3 = call.i64 @hash_bytes(%0, 64)
+  callx @rt_test_print(%3)
+  %4 = call.i64 @hash_bytes(%1, 256)
+  callx @rt_test_print(%4)
+  ret %2
+}
+
+func @main_171() -> (i64) {
+b0:
+  %0 = slot.i64 64 align 1
+  call @fill_int(%0, 64, 1198, 255, 0, 1)
+  store.u8 0, %0[0]
+  store.u8 7, %0[1]
+  store.u8 14, %0[2]
+  store.u8 21, %0[3]
+  store.u8 28, %0[4]
+  store.u8 35, %0[5]
+  store.u8 42, %0[6]
+  store.u8 49, %0[7]
+  store.u8 56, %0[8]
+  store.u8 63, %0[9]
+  store.u8 70, %0[10]
+  store.u8 77, %0[11]
+  store.u8 84, %0[12]
+  store.u8 91, %0[13]
+  store.u8 98, %0[14]
+  store.u8 105, %0[15]
+  store.u8 112, %0[16]
+  store.u8 119, %0[17]
+  store.u8 126, %0[18]
+  store.u8 133, %0[19]
+  store.u8 140, %0[20]
+  store.u8 147, %0[21]
+  store.u8 154, %0[22]
+  store.u8 161, %0[23]
+  store.u8 168, %0[24]
+  store.u8 175, %0[25]
+  store.u8 182, %0[26]
+  store.u8 189, %0[27]
+  store.u8 196, %0[28]
+  store.u8 3, %0[29]
+  store.u8 10, %0[30]
+  store.u8 17, %0[31]
+  store.u8 24, %0[32]
+  store.u8 31, %0[33]
+  store.u8 38, %0[34]
+  store.u8 45, %0[35]
+  store.u8 52, %0[36]
+  store.u8 59, %0[37]
+  store.u8 66, %0[38]
+  store.u8 73, %0[39]
+  store.u8 80, %0[40]
+  store.u8 87, %0[41]
+  store.u8 94, %0[42]
+  store.u8 101, %0[43]
+  store.u8 108, %0[44]
+  store.u8 115, %0[45]
+  store.u8 122, %0[46]
+  store.u8 129, %0[47]
+  store.u8 136, %0[48]
+  store.u8 143, %0[49]
+  store.u8 150, %0[50]
+  store.u8 157, %0[51]
+  store.u8 164, %0[52]
+  store.u8 171, %0[53]
+  store.u8 178, %0[54]
+  store.u8 185, %0[55]
+  store.u8 192, %0[56]
+  store.u8 199, %0[57]
+  store.u8 6, %0[58]
+  store.u8 13, %0[59]
+  store.u8 20, %0[60]
+  store.u8 27, %0[61]
+  store.u8 34, %0[62]
+  store.u8 41, %0[63]
+  store.u8 250, %0[63]
+  %1 = slot.i64 256 align 1
+  call @fill_int(%1, 256, 1199, 255, 0, 1)
+  %2 = call.i64 @k(%0, %1, 64, 256)
+  %3 = call.i64 @hash_bytes(%0, 64)
+  callx @rt_test_print(%3)
+  %4 = call.i64 @hash_bytes(%1, 256)
+  callx @rt_test_print(%4)
+  ret %2
+}
+
+func @main_172() -> (i64) {
+b0:
+  %0 = slot.i64 64 align 1
+  call @fill_int(%0, 64, 1205, 255, 0, 1)
+  store.u8 0, %0[0]
+  store.u8 7, %0[1]
+  store.u8 14, %0[2]
+  store.u8 21, %0[3]
+  store.u8 28, %0[4]
+  store.u8 35, %0[5]
+  store.u8 42, %0[6]
+  store.u8 49, %0[7]
+  store.u8 56, %0[8]
+  store.u8 63, %0[9]
+  store.u8 70, %0[10]
+  store.u8 77, %0[11]
+  store.u8 84, %0[12]
+  store.u8 91, %0[13]
+  store.u8 98, %0[14]
+  store.u8 105, %0[15]
+  store.u8 112, %0[16]
+  store.u8 119, %0[17]
+  store.u8 126, %0[18]
+  store.u8 133, %0[19]
+  store.u8 140, %0[20]
+  store.u8 147, %0[21]
+  store.u8 154, %0[22]
+  store.u8 161, %0[23]
+  store.u8 168, %0[24]
+  store.u8 175, %0[25]
+  store.u8 182, %0[26]
+  store.u8 189, %0[27]
+  store.u8 196, %0[28]
+  store.u8 3, %0[29]
+  store.u8 10, %0[30]
+  store.u8 17, %0[31]
+  store.u8 24, %0[32]
+  store.u8 31, %0[33]
+  store.u8 38, %0[34]
+  store.u8 45, %0[35]
+  store.u8 52, %0[36]
+  store.u8 59, %0[37]
+  store.u8 66, %0[38]
+  store.u8 73, %0[39]
+  store.u8 80, %0[40]
+  store.u8 87, %0[41]
+  store.u8 94, %0[42]
+  store.u8 101, %0[43]
+  store.u8 108, %0[44]
+  store.u8 115, %0[45]
+  store.u8 122, %0[46]
+  store.u8 129, %0[47]
+  store.u8 136, %0[48]
+  store.u8 143, %0[49]
+  store.u8 150, %0[50]
+  store.u8 157, %0[51]
+  store.u8 164, %0[52]
+  store.u8 171, %0[53]
+  store.u8 178, %0[54]
+  store.u8 185, %0[55]
+  store.u8 192, %0[56]
+  store.u8 199, %0[57]
+  store.u8 6, %0[58]
+  store.u8 13, %0[59]
+  store.u8 20, %0[60]
+  store.u8 27, %0[61]
+  store.u8 34, %0[62]
+  store.u8 41, %0[63]
+  store.u8 250, %0[63]
+  %1 = slot.i64 256 align 1
+  call @fill_int(%1, 256, 1206, 255, 0, 1)
+  %2 = call.i64 @k(%0, %1, 64, 251)
+  %3 = call.i64 @hash_bytes(%0, 64)
+  callx @rt_test_print(%3)
+  %4 = call.i64 @hash_bytes(%1, 256)
+  callx @rt_test_print(%4)
+  ret %2
+}
+
+func @main_173() -> (i64) {
+b0:
+  %0 = slot.i64 64 align 1
+  call @fill_int(%0, 64, 1212, 255, 0, 1)
+  store.u8 0, %0[0]
+  store.u8 7, %0[1]
+  store.u8 14, %0[2]
+  store.u8 21, %0[3]
+  store.u8 28, %0[4]
+  store.u8 35, %0[5]
+  store.u8 42, %0[6]
+  store.u8 49, %0[7]
+  store.u8 56, %0[8]
+  store.u8 63, %0[9]
+  store.u8 70, %0[10]
+  store.u8 77, %0[11]
+  store.u8 84, %0[12]
+  store.u8 91, %0[13]
+  store.u8 98, %0[14]
+  store.u8 105, %0[15]
+  store.u8 112, %0[16]
+  store.u8 119, %0[17]
+  store.u8 126, %0[18]
+  store.u8 133, %0[19]
+  store.u8 140, %0[20]
+  store.u8 147, %0[21]
+  store.u8 154, %0[22]
+  store.u8 161, %0[23]
+  store.u8 168, %0[24]
+  store.u8 175, %0[25]
+  store.u8 182, %0[26]
+  store.u8 189, %0[27]
+  store.u8 196, %0[28]
+  store.u8 3, %0[29]
+  store.u8 10, %0[30]
+  store.u8 17, %0[31]
+  store.u8 24, %0[32]
+  store.u8 31, %0[33]
+  store.u8 38, %0[34]
+  store.u8 45, %0[35]
+  store.u8 52, %0[36]
+  store.u8 59, %0[37]
+  store.u8 66, %0[38]
+  store.u8 73, %0[39]
+  store.u8 80, %0[40]
+  store.u8 87, %0[41]
+  store.u8 94, %0[42]
+  store.u8 101, %0[43]
+  store.u8 108, %0[44]
+  store.u8 115, %0[45]
+  store.u8 122, %0[46]
+  store.u8 129, %0[47]
+  store.u8 136, %0[48]
+  store.u8 143, %0[49]
+  store.u8 150, %0[50]
+  store.u8 157, %0[51]
+  store.u8 164, %0[52]
+  store.u8 171, %0[53]
+  store.u8 178, %0[54]
+  store.u8 185, %0[55]
+  store.u8 192, %0[56]
+  store.u8 199, %0[57]
+  store.u8 6, %0[58]
+  store.u8 13, %0[59]
+  store.u8 20, %0[60]
+  store.u8 27, %0[61]
+  store.u8 34, %0[62]
+  store.u8 41, %0[63]
+  store.u8 250, %0[63]
+  %1 = slot.i64 256 align 1
+  call @fill_int(%1, 256, 1213, 255, 0, 1)
+  %2 = call.i64 @k(%0, %1, 64, 250)
+  %3 = call.i64 @hash_bytes(%0, 64)
+  callx @rt_test_print(%3)
+  %4 = call.i64 @hash_bytes(%1, 256)
+  callx @rt_test_print(%4)
+  ret %2
+}
+
+func @main_174() -> (i64) {
+b0:
+  %0 = slot.i64 64 align 1
+  call @fill_int(%0, 64, 1219, 255, 0, 1)
+  store.u8 0, %0[0]
+  store.u8 7, %0[1]
+  store.u8 14, %0[2]
+  store.u8 21, %0[3]
+  store.u8 28, %0[4]
+  store.u8 35, %0[5]
+  store.u8 42, %0[6]
+  store.u8 49, %0[7]
+  store.u8 56, %0[8]
+  store.u8 63, %0[9]
+  store.u8 70, %0[10]
+  store.u8 77, %0[11]
+  store.u8 84, %0[12]
+  store.u8 91, %0[13]
+  store.u8 98, %0[14]
+  store.u8 105, %0[15]
+  store.u8 112, %0[16]
+  store.u8 119, %0[17]
+  store.u8 126, %0[18]
+  store.u8 133, %0[19]
+  store.u8 140, %0[20]
+  store.u8 147, %0[21]
+  store.u8 154, %0[22]
+  store.u8 161, %0[23]
+  store.u8 168, %0[24]
+  store.u8 175, %0[25]
+  store.u8 182, %0[26]
+  store.u8 189, %0[27]
+  store.u8 196, %0[28]
+  store.u8 3, %0[29]
+  store.u8 10, %0[30]
+  store.u8 17, %0[31]
+  store.u8 24, %0[32]
+  store.u8 31, %0[33]
+  store.u8 38, %0[34]
+  store.u8 45, %0[35]
+  store.u8 52, %0[36]
+  store.u8 59, %0[37]
+  store.u8 66, %0[38]
+  store.u8 73, %0[39]
+  store.u8 80, %0[40]
+  store.u8 87, %0[41]
+  store.u8 94, %0[42]
+  store.u8 101, %0[43]
+  store.u8 108, %0[44]
+  store.u8 115, %0[45]
+  store.u8 122, %0[46]
+  store.u8 129, %0[47]
+  store.u8 136, %0[48]
+  store.u8 143, %0[49]
+  store.u8 150, %0[50]
+  store.u8 157, %0[51]
+  store.u8 164, %0[52]
+  store.u8 171, %0[53]
+  store.u8 178, %0[54]
+  store.u8 185, %0[55]
+  store.u8 192, %0[56]
+  store.u8 199, %0[57]
+  store.u8 6, %0[58]
+  store.u8 13, %0[59]
+  store.u8 20, %0[60]
+  store.u8 27, %0[61]
+  store.u8 34, %0[62]
+  store.u8 41, %0[63]
+  %1 = slot.i64 256 align 1
+  call @fill_int(%1, 256, 1220, 255, 0, 1)
+  %2 = call.i64 @k(%0, %1, 64, 256)
+  %3 = call.i64 @hash_bytes(%0, 64)
+  callx @rt_test_print(%3)
+  %4 = call.i64 @hash_bytes(%1, 256)
+  callx @rt_test_print(%4)
+  ret %2
+}
+
+func @main_175() -> (i64) {
+b0:
+  %0 = slot.i64 64 align 1
+  call @fill_int(%0, 64, 1226, 255, 0, 1)
+  store.u8 0, %0[0]
+  store.u8 7, %0[1]
+  store.u8 14, %0[2]
+  store.u8 21, %0[3]
+  store.u8 28, %0[4]
+  store.u8 35, %0[5]
+  store.u8 42, %0[6]
+  store.u8 49, %0[7]
+  store.u8 56, %0[8]
+  store.u8 63, %0[9]
+  store.u8 70, %0[10]
+  store.u8 77, %0[11]
+  store.u8 84, %0[12]
+  store.u8 91, %0[13]
+  store.u8 98, %0[14]
+  store.u8 105, %0[15]
+  store.u8 112, %0[16]
+  store.u8 119, %0[17]
+  store.u8 126, %0[18]
+  store.u8 133, %0[19]
+  store.u8 140, %0[20]
+  store.u8 147, %0[21]
+  store.u8 154, %0[22]
+  store.u8 161, %0[23]
+  store.u8 168, %0[24]
+  store.u8 175, %0[25]
+  store.u8 182, %0[26]
+  store.u8 189, %0[27]
+  store.u8 196, %0[28]
+  store.u8 3, %0[29]
+  store.u8 10, %0[30]
+  store.u8 17, %0[31]
+  store.u8 24, %0[32]
+  store.u8 31, %0[33]
+  store.u8 38, %0[34]
+  store.u8 45, %0[35]
+  store.u8 52, %0[36]
+  store.u8 59, %0[37]
+  store.u8 66, %0[38]
+  store.u8 73, %0[39]
+  store.u8 80, %0[40]
+  store.u8 87, %0[41]
+  store.u8 94, %0[42]
+  store.u8 101, %0[43]
+  store.u8 108, %0[44]
+  store.u8 115, %0[45]
+  store.u8 122, %0[46]
+  store.u8 129, %0[47]
+  store.u8 136, %0[48]
+  store.u8 143, %0[49]
+  store.u8 150, %0[50]
+  store.u8 157, %0[51]
+  store.u8 164, %0[52]
+  store.u8 171, %0[53]
+  store.u8 178, %0[54]
+  store.u8 185, %0[55]
+  store.u8 192, %0[56]
+  store.u8 199, %0[57]
+  store.u8 6, %0[58]
+  store.u8 13, %0[59]
+  store.u8 20, %0[60]
+  store.u8 27, %0[61]
+  store.u8 34, %0[62]
+  store.u8 41, %0[63]
+  %1 = slot.i64 256 align 1
+  call @fill_int(%1, 256, 1227, 255, 0, 1)
+  %2 = call.i64 @k(%0, %1, 64, 251)
+  %3 = call.i64 @hash_bytes(%0, 64)
+  callx @rt_test_print(%3)
+  %4 = call.i64 @hash_bytes(%1, 256)
+  callx @rt_test_print(%4)
+  ret %2
+}
+
+func @main_176() -> (i64) {
+b0:
+  %0 = slot.i64 64 align 1
+  call @fill_int(%0, 64, 1233, 255, 0, 1)
+  store.u8 0, %0[0]
+  store.u8 7, %0[1]
+  store.u8 14, %0[2]
+  store.u8 21, %0[3]
+  store.u8 28, %0[4]
+  store.u8 35, %0[5]
+  store.u8 42, %0[6]
+  store.u8 49, %0[7]
+  store.u8 56, %0[8]
+  store.u8 63, %0[9]
+  store.u8 70, %0[10]
+  store.u8 77, %0[11]
+  store.u8 84, %0[12]
+  store.u8 91, %0[13]
+  store.u8 98, %0[14]
+  store.u8 105, %0[15]
+  store.u8 112, %0[16]
+  store.u8 119, %0[17]
+  store.u8 126, %0[18]
+  store.u8 133, %0[19]
+  store.u8 140, %0[20]
+  store.u8 147, %0[21]
+  store.u8 154, %0[22]
+  store.u8 161, %0[23]
+  store.u8 168, %0[24]
+  store.u8 175, %0[25]
+  store.u8 182, %0[26]
+  store.u8 189, %0[27]
+  store.u8 196, %0[28]
+  store.u8 3, %0[29]
+  store.u8 10, %0[30]
+  store.u8 17, %0[31]
+  store.u8 24, %0[32]
+  store.u8 31, %0[33]
+  store.u8 38, %0[34]
+  store.u8 45, %0[35]
+  store.u8 52, %0[36]
+  store.u8 59, %0[37]
+  store.u8 66, %0[38]
+  store.u8 73, %0[39]
+  store.u8 80, %0[40]
+  store.u8 87, %0[41]
+  store.u8 94, %0[42]
+  store.u8 101, %0[43]
+  store.u8 108, %0[44]
+  store.u8 115, %0[45]
+  store.u8 122, %0[46]
+  store.u8 129, %0[47]
+  store.u8 136, %0[48]
+  store.u8 143, %0[49]
+  store.u8 150, %0[50]
+  store.u8 157, %0[51]
+  store.u8 164, %0[52]
+  store.u8 171, %0[53]
+  store.u8 178, %0[54]
+  store.u8 185, %0[55]
+  store.u8 192, %0[56]
+  store.u8 199, %0[57]
+  store.u8 6, %0[58]
+  store.u8 13, %0[59]
+  store.u8 20, %0[60]
+  store.u8 27, %0[61]
+  store.u8 34, %0[62]
+  store.u8 41, %0[63]
+  %1 = slot.i64 256 align 1
+  call @fill_int(%1, 256, 1234, 255, 0, 1)
+  %2 = call.i64 @k(%0, %1, 64, 250)
+  %3 = call.i64 @hash_bytes(%0, 64)
+  callx @rt_test_print(%3)
+  %4 = call.i64 @hash_bytes(%1, 256)
+  callx @rt_test_print(%4)
+  ret %2
+}
+
+func @main_177() -> (i64) {
+b0:
+  %0 = slot.i64 100 align 1
+  call @fill_int(%0, 100, 1240, 255, 0, 1)
+  store.u8 0, %0[0]
+  store.u8 7, %0[1]
+  store.u8 14, %0[2]
+  store.u8 21, %0[3]
+  store.u8 28, %0[4]
+  store.u8 35, %0[5]
+  store.u8 42, %0[6]
+  store.u8 49, %0[7]
+  store.u8 56, %0[8]
+  store.u8 63, %0[9]
+  store.u8 70, %0[10]
+  store.u8 77, %0[11]
+  store.u8 84, %0[12]
+  store.u8 91, %0[13]
+  store.u8 98, %0[14]
+  store.u8 105, %0[15]
+  store.u8 112, %0[16]
+  store.u8 119, %0[17]
+  store.u8 126, %0[18]
+  store.u8 133, %0[19]
+  store.u8 140, %0[20]
+  store.u8 147, %0[21]
+  store.u8 154, %0[22]
+  store.u8 161, %0[23]
+  store.u8 168, %0[24]
+  store.u8 175, %0[25]
+  store.u8 182, %0[26]
+  store.u8 189, %0[27]
+  store.u8 196, %0[28]
+  store.u8 3, %0[29]
+  store.u8 10, %0[30]
+  store.u8 17, %0[31]
+  store.u8 24, %0[32]
+  store.u8 31, %0[33]
+  store.u8 38, %0[34]
+  store.u8 45, %0[35]
+  store.u8 52, %0[36]
+  store.u8 59, %0[37]
+  store.u8 66, %0[38]
+  store.u8 73, %0[39]
+  store.u8 80, %0[40]
+  store.u8 87, %0[41]
+  store.u8 94, %0[42]
+  store.u8 101, %0[43]
+  store.u8 108, %0[44]
+  store.u8 115, %0[45]
+  store.u8 122, %0[46]
+  store.u8 129, %0[47]
+  store.u8 136, %0[48]
+  store.u8 143, %0[49]
+  store.u8 150, %0[50]
+  store.u8 157, %0[51]
+  store.u8 164, %0[52]
+  store.u8 171, %0[53]
+  store.u8 178, %0[54]
+  store.u8 185, %0[55]
+  store.u8 192, %0[56]
+  store.u8 199, %0[57]
+  store.u8 6, %0[58]
+  store.u8 13, %0[59]
+  store.u8 20, %0[60]
+  store.u8 27, %0[61]
+  store.u8 34, %0[62]
+  store.u8 41, %0[63]
+  store.u8 48, %0[64]
+  store.u8 55, %0[65]
+  store.u8 62, %0[66]
+  store.u8 69, %0[67]
+  store.u8 76, %0[68]
+  store.u8 83, %0[69]
+  store.u8 90, %0[70]
+  store.u8 97, %0[71]
+  store.u8 104, %0[72]
+  store.u8 111, %0[73]
+  store.u8 118, %0[74]
+  store.u8 125, %0[75]
+  store.u8 132, %0[76]
+  store.u8 139, %0[77]
+  store.u8 146, %0[78]
+  store.u8 153, %0[79]
+  store.u8 160, %0[80]
+  store.u8 167, %0[81]
+  store.u8 174, %0[82]
+  store.u8 181, %0[83]
+  store.u8 188, %0[84]
+  store.u8 195, %0[85]
+  store.u8 2, %0[86]
+  store.u8 9, %0[87]
+  store.u8 16, %0[88]
+  store.u8 23, %0[89]
+  store.u8 30, %0[90]
+  store.u8 37, %0[91]
+  store.u8 44, %0[92]
+  store.u8 51, %0[93]
+  store.u8 58, %0[94]
+  store.u8 65, %0[95]
+  store.u8 72, %0[96]
+  store.u8 79, %0[97]
+  store.u8 86, %0[98]
+  store.u8 93, %0[99]
+  store.u8 250, %0[0]
+  %1 = slot.i64 256 align 1
+  call @fill_int(%1, 256, 1241, 255, 0, 1)
+  %2 = call.i64 @k(%0, %1, 100, 256)
+  %3 = call.i64 @hash_bytes(%0, 100)
+  callx @rt_test_print(%3)
+  %4 = call.i64 @hash_bytes(%1, 256)
+  callx @rt_test_print(%4)
+  ret %2
+}
+
+func @main_178() -> (i64) {
+b0:
+  %0 = slot.i64 100 align 1
+  call @fill_int(%0, 100, 1247, 255, 0, 1)
+  store.u8 0, %0[0]
+  store.u8 7, %0[1]
+  store.u8 14, %0[2]
+  store.u8 21, %0[3]
+  store.u8 28, %0[4]
+  store.u8 35, %0[5]
+  store.u8 42, %0[6]
+  store.u8 49, %0[7]
+  store.u8 56, %0[8]
+  store.u8 63, %0[9]
+  store.u8 70, %0[10]
+  store.u8 77, %0[11]
+  store.u8 84, %0[12]
+  store.u8 91, %0[13]
+  store.u8 98, %0[14]
+  store.u8 105, %0[15]
+  store.u8 112, %0[16]
+  store.u8 119, %0[17]
+  store.u8 126, %0[18]
+  store.u8 133, %0[19]
+  store.u8 140, %0[20]
+  store.u8 147, %0[21]
+  store.u8 154, %0[22]
+  store.u8 161, %0[23]
+  store.u8 168, %0[24]
+  store.u8 175, %0[25]
+  store.u8 182, %0[26]
+  store.u8 189, %0[27]
+  store.u8 196, %0[28]
+  store.u8 3, %0[29]
+  store.u8 10, %0[30]
+  store.u8 17, %0[31]
+  store.u8 24, %0[32]
+  store.u8 31, %0[33]
+  store.u8 38, %0[34]
+  store.u8 45, %0[35]
+  store.u8 52, %0[36]
+  store.u8 59, %0[37]
+  store.u8 66, %0[38]
+  store.u8 73, %0[39]
+  store.u8 80, %0[40]
+  store.u8 87, %0[41]
+  store.u8 94, %0[42]
+  store.u8 101, %0[43]
+  store.u8 108, %0[44]
+  store.u8 115, %0[45]
+  store.u8 122, %0[46]
+  store.u8 129, %0[47]
+  store.u8 136, %0[48]
+  store.u8 143, %0[49]
+  store.u8 150, %0[50]
+  store.u8 157, %0[51]
+  store.u8 164, %0[52]
+  store.u8 171, %0[53]
+  store.u8 178, %0[54]
+  store.u8 185, %0[55]
+  store.u8 192, %0[56]
+  store.u8 199, %0[57]
+  store.u8 6, %0[58]
+  store.u8 13, %0[59]
+  store.u8 20, %0[60]
+  store.u8 27, %0[61]
+  store.u8 34, %0[62]
+  store.u8 41, %0[63]
+  store.u8 48, %0[64]
+  store.u8 55, %0[65]
+  store.u8 62, %0[66]
+  store.u8 69, %0[67]
+  store.u8 76, %0[68]
+  store.u8 83, %0[69]
+  store.u8 90, %0[70]
+  store.u8 97, %0[71]
+  store.u8 104, %0[72]
+  store.u8 111, %0[73]
+  store.u8 118, %0[74]
+  store.u8 125, %0[75]
+  store.u8 132, %0[76]
+  store.u8 139, %0[77]
+  store.u8 146, %0[78]
+  store.u8 153, %0[79]
+  store.u8 160, %0[80]
+  store.u8 167, %0[81]
+  store.u8 174, %0[82]
+  store.u8 181, %0[83]
+  store.u8 188, %0[84]
+  store.u8 195, %0[85]
+  store.u8 2, %0[86]
+  store.u8 9, %0[87]
+  store.u8 16, %0[88]
+  store.u8 23, %0[89]
+  store.u8 30, %0[90]
+  store.u8 37, %0[91]
+  store.u8 44, %0[92]
+  store.u8 51, %0[93]
+  store.u8 58, %0[94]
+  store.u8 65, %0[95]
+  store.u8 72, %0[96]
+  store.u8 79, %0[97]
+  store.u8 86, %0[98]
+  store.u8 93, %0[99]
+  store.u8 250, %0[0]
+  %1 = slot.i64 256 align 1
+  call @fill_int(%1, 256, 1248, 255, 0, 1)
+  %2 = call.i64 @k(%0, %1, 100, 251)
+  %3 = call.i64 @hash_bytes(%0, 100)
+  callx @rt_test_print(%3)
+  %4 = call.i64 @hash_bytes(%1, 256)
+  callx @rt_test_print(%4)
+  ret %2
+}
+
+func @main_179() -> (i64) {
+b0:
+  %0 = slot.i64 100 align 1
+  call @fill_int(%0, 100, 1254, 255, 0, 1)
+  store.u8 0, %0[0]
+  store.u8 7, %0[1]
+  store.u8 14, %0[2]
+  store.u8 21, %0[3]
+  store.u8 28, %0[4]
+  store.u8 35, %0[5]
+  store.u8 42, %0[6]
+  store.u8 49, %0[7]
+  store.u8 56, %0[8]
+  store.u8 63, %0[9]
+  store.u8 70, %0[10]
+  store.u8 77, %0[11]
+  store.u8 84, %0[12]
+  store.u8 91, %0[13]
+  store.u8 98, %0[14]
+  store.u8 105, %0[15]
+  store.u8 112, %0[16]
+  store.u8 119, %0[17]
+  store.u8 126, %0[18]
+  store.u8 133, %0[19]
+  store.u8 140, %0[20]
+  store.u8 147, %0[21]
+  store.u8 154, %0[22]
+  store.u8 161, %0[23]
+  store.u8 168, %0[24]
+  store.u8 175, %0[25]
+  store.u8 182, %0[26]
+  store.u8 189, %0[27]
+  store.u8 196, %0[28]
+  store.u8 3, %0[29]
+  store.u8 10, %0[30]
+  store.u8 17, %0[31]
+  store.u8 24, %0[32]
+  store.u8 31, %0[33]
+  store.u8 38, %0[34]
+  store.u8 45, %0[35]
+  store.u8 52, %0[36]
+  store.u8 59, %0[37]
+  store.u8 66, %0[38]
+  store.u8 73, %0[39]
+  store.u8 80, %0[40]
+  store.u8 87, %0[41]
+  store.u8 94, %0[42]
+  store.u8 101, %0[43]
+  store.u8 108, %0[44]
+  store.u8 115, %0[45]
+  store.u8 122, %0[46]
+  store.u8 129, %0[47]
+  store.u8 136, %0[48]
+  store.u8 143, %0[49]
+  store.u8 150, %0[50]
+  store.u8 157, %0[51]
+  store.u8 164, %0[52]
+  store.u8 171, %0[53]
+  store.u8 178, %0[54]
+  store.u8 185, %0[55]
+  store.u8 192, %0[56]
+  store.u8 199, %0[57]
+  store.u8 6, %0[58]
+  store.u8 13, %0[59]
+  store.u8 20, %0[60]
+  store.u8 27, %0[61]
+  store.u8 34, %0[62]
+  store.u8 41, %0[63]
+  store.u8 48, %0[64]
+  store.u8 55, %0[65]
+  store.u8 62, %0[66]
+  store.u8 69, %0[67]
+  store.u8 76, %0[68]
+  store.u8 83, %0[69]
+  store.u8 90, %0[70]
+  store.u8 97, %0[71]
+  store.u8 104, %0[72]
+  store.u8 111, %0[73]
+  store.u8 118, %0[74]
+  store.u8 125, %0[75]
+  store.u8 132, %0[76]
+  store.u8 139, %0[77]
+  store.u8 146, %0[78]
+  store.u8 153, %0[79]
+  store.u8 160, %0[80]
+  store.u8 167, %0[81]
+  store.u8 174, %0[82]
+  store.u8 181, %0[83]
+  store.u8 188, %0[84]
+  store.u8 195, %0[85]
+  store.u8 2, %0[86]
+  store.u8 9, %0[87]
+  store.u8 16, %0[88]
+  store.u8 23, %0[89]
+  store.u8 30, %0[90]
+  store.u8 37, %0[91]
+  store.u8 44, %0[92]
+  store.u8 51, %0[93]
+  store.u8 58, %0[94]
+  store.u8 65, %0[95]
+  store.u8 72, %0[96]
+  store.u8 79, %0[97]
+  store.u8 86, %0[98]
+  store.u8 93, %0[99]
+  store.u8 250, %0[0]
+  %1 = slot.i64 256 align 1
+  call @fill_int(%1, 256, 1255, 255, 0, 1)
+  %2 = call.i64 @k(%0, %1, 100, 250)
+  %3 = call.i64 @hash_bytes(%0, 100)
+  callx @rt_test_print(%3)
+  %4 = call.i64 @hash_bytes(%1, 256)
+  callx @rt_test_print(%4)
+  ret %2
+}
+
+func @main_180() -> (i64) {
+b0:
+  %0 = slot.i64 100 align 1
+  call @fill_int(%0, 100, 1261, 255, 0, 1)
+  store.u8 0, %0[0]
+  store.u8 7, %0[1]
+  store.u8 14, %0[2]
+  store.u8 21, %0[3]
+  store.u8 28, %0[4]
+  store.u8 35, %0[5]
+  store.u8 42, %0[6]
+  store.u8 49, %0[7]
+  store.u8 56, %0[8]
+  store.u8 63, %0[9]
+  store.u8 70, %0[10]
+  store.u8 77, %0[11]
+  store.u8 84, %0[12]
+  store.u8 91, %0[13]
+  store.u8 98, %0[14]
+  store.u8 105, %0[15]
+  store.u8 112, %0[16]
+  store.u8 119, %0[17]
+  store.u8 126, %0[18]
+  store.u8 133, %0[19]
+  store.u8 140, %0[20]
+  store.u8 147, %0[21]
+  store.u8 154, %0[22]
+  store.u8 161, %0[23]
+  store.u8 168, %0[24]
+  store.u8 175, %0[25]
+  store.u8 182, %0[26]
+  store.u8 189, %0[27]
+  store.u8 196, %0[28]
+  store.u8 3, %0[29]
+  store.u8 10, %0[30]
+  store.u8 17, %0[31]
+  store.u8 24, %0[32]
+  store.u8 31, %0[33]
+  store.u8 38, %0[34]
+  store.u8 45, %0[35]
+  store.u8 52, %0[36]
+  store.u8 59, %0[37]
+  store.u8 66, %0[38]
+  store.u8 73, %0[39]
+  store.u8 80, %0[40]
+  store.u8 87, %0[41]
+  store.u8 94, %0[42]
+  store.u8 101, %0[43]
+  store.u8 108, %0[44]
+  store.u8 115, %0[45]
+  store.u8 122, %0[46]
+  store.u8 129, %0[47]
+  store.u8 136, %0[48]
+  store.u8 143, %0[49]
+  store.u8 150, %0[50]
+  store.u8 157, %0[51]
+  store.u8 164, %0[52]
+  store.u8 171, %0[53]
+  store.u8 178, %0[54]
+  store.u8 185, %0[55]
+  store.u8 192, %0[56]
+  store.u8 199, %0[57]
+  store.u8 6, %0[58]
+  store.u8 13, %0[59]
+  store.u8 20, %0[60]
+  store.u8 27, %0[61]
+  store.u8 34, %0[62]
+  store.u8 41, %0[63]
+  store.u8 48, %0[64]
+  store.u8 55, %0[65]
+  store.u8 62, %0[66]
+  store.u8 69, %0[67]
+  store.u8 76, %0[68]
+  store.u8 83, %0[69]
+  store.u8 90, %0[70]
+  store.u8 97, %0[71]
+  store.u8 104, %0[72]
+  store.u8 111, %0[73]
+  store.u8 118, %0[74]
+  store.u8 125, %0[75]
+  store.u8 132, %0[76]
+  store.u8 139, %0[77]
+  store.u8 146, %0[78]
+  store.u8 153, %0[79]
+  store.u8 160, %0[80]
+  store.u8 167, %0[81]
+  store.u8 174, %0[82]
+  store.u8 181, %0[83]
+  store.u8 188, %0[84]
+  store.u8 195, %0[85]
+  store.u8 2, %0[86]
+  store.u8 9, %0[87]
+  store.u8 16, %0[88]
+  store.u8 23, %0[89]
+  store.u8 30, %0[90]
+  store.u8 37, %0[91]
+  store.u8 44, %0[92]
+  store.u8 51, %0[93]
+  store.u8 58, %0[94]
+  store.u8 65, %0[95]
+  store.u8 72, %0[96]
+  store.u8 79, %0[97]
+  store.u8 86, %0[98]
+  store.u8 93, %0[99]
+  store.u8 250, %0[1]
+  %1 = slot.i64 256 align 1
+  call @fill_int(%1, 256, 1262, 255, 0, 1)
+  %2 = call.i64 @k(%0, %1, 100, 256)
+  %3 = call.i64 @hash_bytes(%0, 100)
+  callx @rt_test_print(%3)
+  %4 = call.i64 @hash_bytes(%1, 256)
+  callx @rt_test_print(%4)
+  ret %2
+}
+
+func @main_181() -> (i64) {
+b0:
+  %0 = slot.i64 100 align 1
+  call @fill_int(%0, 100, 1268, 255, 0, 1)
+  store.u8 0, %0[0]
+  store.u8 7, %0[1]
+  store.u8 14, %0[2]
+  store.u8 21, %0[3]
+  store.u8 28, %0[4]
+  store.u8 35, %0[5]
+  store.u8 42, %0[6]
+  store.u8 49, %0[7]
+  store.u8 56, %0[8]
+  store.u8 63, %0[9]
+  store.u8 70, %0[10]
+  store.u8 77, %0[11]
+  store.u8 84, %0[12]
+  store.u8 91, %0[13]
+  store.u8 98, %0[14]
+  store.u8 105, %0[15]
+  store.u8 112, %0[16]
+  store.u8 119, %0[17]
+  store.u8 126, %0[18]
+  store.u8 133, %0[19]
+  store.u8 140, %0[20]
+  store.u8 147, %0[21]
+  store.u8 154, %0[22]
+  store.u8 161, %0[23]
+  store.u8 168, %0[24]
+  store.u8 175, %0[25]
+  store.u8 182, %0[26]
+  store.u8 189, %0[27]
+  store.u8 196, %0[28]
+  store.u8 3, %0[29]
+  store.u8 10, %0[30]
+  store.u8 17, %0[31]
+  store.u8 24, %0[32]
+  store.u8 31, %0[33]
+  store.u8 38, %0[34]
+  store.u8 45, %0[35]
+  store.u8 52, %0[36]
+  store.u8 59, %0[37]
+  store.u8 66, %0[38]
+  store.u8 73, %0[39]
+  store.u8 80, %0[40]
+  store.u8 87, %0[41]
+  store.u8 94, %0[42]
+  store.u8 101, %0[43]
+  store.u8 108, %0[44]
+  store.u8 115, %0[45]
+  store.u8 122, %0[46]
+  store.u8 129, %0[47]
+  store.u8 136, %0[48]
+  store.u8 143, %0[49]
+  store.u8 150, %0[50]
+  store.u8 157, %0[51]
+  store.u8 164, %0[52]
+  store.u8 171, %0[53]
+  store.u8 178, %0[54]
+  store.u8 185, %0[55]
+  store.u8 192, %0[56]
+  store.u8 199, %0[57]
+  store.u8 6, %0[58]
+  store.u8 13, %0[59]
+  store.u8 20, %0[60]
+  store.u8 27, %0[61]
+  store.u8 34, %0[62]
+  store.u8 41, %0[63]
+  store.u8 48, %0[64]
+  store.u8 55, %0[65]
+  store.u8 62, %0[66]
+  store.u8 69, %0[67]
+  store.u8 76, %0[68]
+  store.u8 83, %0[69]
+  store.u8 90, %0[70]
+  store.u8 97, %0[71]
+  store.u8 104, %0[72]
+  store.u8 111, %0[73]
+  store.u8 118, %0[74]
+  store.u8 125, %0[75]
+  store.u8 132, %0[76]
+  store.u8 139, %0[77]
+  store.u8 146, %0[78]
+  store.u8 153, %0[79]
+  store.u8 160, %0[80]
+  store.u8 167, %0[81]
+  store.u8 174, %0[82]
+  store.u8 181, %0[83]
+  store.u8 188, %0[84]
+  store.u8 195, %0[85]
+  store.u8 2, %0[86]
+  store.u8 9, %0[87]
+  store.u8 16, %0[88]
+  store.u8 23, %0[89]
+  store.u8 30, %0[90]
+  store.u8 37, %0[91]
+  store.u8 44, %0[92]
+  store.u8 51, %0[93]
+  store.u8 58, %0[94]
+  store.u8 65, %0[95]
+  store.u8 72, %0[96]
+  store.u8 79, %0[97]
+  store.u8 86, %0[98]
+  store.u8 93, %0[99]
+  store.u8 250, %0[1]
+  %1 = slot.i64 256 align 1
+  call @fill_int(%1, 256, 1269, 255, 0, 1)
+  %2 = call.i64 @k(%0, %1, 100, 251)
+  %3 = call.i64 @hash_bytes(%0, 100)
+  callx @rt_test_print(%3)
+  %4 = call.i64 @hash_bytes(%1, 256)
+  callx @rt_test_print(%4)
+  ret %2
+}
+
+func @main_182() -> (i64) {
+b0:
+  %0 = slot.i64 100 align 1
+  call @fill_int(%0, 100, 1275, 255, 0, 1)
+  store.u8 0, %0[0]
+  store.u8 7, %0[1]
+  store.u8 14, %0[2]
+  store.u8 21, %0[3]
+  store.u8 28, %0[4]
+  store.u8 35, %0[5]
+  store.u8 42, %0[6]
+  store.u8 49, %0[7]
+  store.u8 56, %0[8]
+  store.u8 63, %0[9]
+  store.u8 70, %0[10]
+  store.u8 77, %0[11]
+  store.u8 84, %0[12]
+  store.u8 91, %0[13]
+  store.u8 98, %0[14]
+  store.u8 105, %0[15]
+  store.u8 112, %0[16]
+  store.u8 119, %0[17]
+  store.u8 126, %0[18]
+  store.u8 133, %0[19]
+  store.u8 140, %0[20]
+  store.u8 147, %0[21]
+  store.u8 154, %0[22]
+  store.u8 161, %0[23]
+  store.u8 168, %0[24]
+  store.u8 175, %0[25]
+  store.u8 182, %0[26]
+  store.u8 189, %0[27]
+  store.u8 196, %0[28]
+  store.u8 3, %0[29]
+  store.u8 10, %0[30]
+  store.u8 17, %0[31]
+  store.u8 24, %0[32]
+  store.u8 31, %0[33]
+  store.u8 38, %0[34]
+  store.u8 45, %0[35]
+  store.u8 52, %0[36]
+  store.u8 59, %0[37]
+  store.u8 66, %0[38]
+  store.u8 73, %0[39]
+  store.u8 80, %0[40]
+  store.u8 87, %0[41]
+  store.u8 94, %0[42]
+  store.u8 101, %0[43]
+  store.u8 108, %0[44]
+  store.u8 115, %0[45]
+  store.u8 122, %0[46]
+  store.u8 129, %0[47]
+  store.u8 136, %0[48]
+  store.u8 143, %0[49]
+  store.u8 150, %0[50]
+  store.u8 157, %0[51]
+  store.u8 164, %0[52]
+  store.u8 171, %0[53]
+  store.u8 178, %0[54]
+  store.u8 185, %0[55]
+  store.u8 192, %0[56]
+  store.u8 199, %0[57]
+  store.u8 6, %0[58]
+  store.u8 13, %0[59]
+  store.u8 20, %0[60]
+  store.u8 27, %0[61]
+  store.u8 34, %0[62]
+  store.u8 41, %0[63]
+  store.u8 48, %0[64]
+  store.u8 55, %0[65]
+  store.u8 62, %0[66]
+  store.u8 69, %0[67]
+  store.u8 76, %0[68]
+  store.u8 83, %0[69]
+  store.u8 90, %0[70]
+  store.u8 97, %0[71]
+  store.u8 104, %0[72]
+  store.u8 111, %0[73]
+  store.u8 118, %0[74]
+  store.u8 125, %0[75]
+  store.u8 132, %0[76]
+  store.u8 139, %0[77]
+  store.u8 146, %0[78]
+  store.u8 153, %0[79]
+  store.u8 160, %0[80]
+  store.u8 167, %0[81]
+  store.u8 174, %0[82]
+  store.u8 181, %0[83]
+  store.u8 188, %0[84]
+  store.u8 195, %0[85]
+  store.u8 2, %0[86]
+  store.u8 9, %0[87]
+  store.u8 16, %0[88]
+  store.u8 23, %0[89]
+  store.u8 30, %0[90]
+  store.u8 37, %0[91]
+  store.u8 44, %0[92]
+  store.u8 51, %0[93]
+  store.u8 58, %0[94]
+  store.u8 65, %0[95]
+  store.u8 72, %0[96]
+  store.u8 79, %0[97]
+  store.u8 86, %0[98]
+  store.u8 93, %0[99]
+  store.u8 250, %0[1]
+  %1 = slot.i64 256 align 1
+  call @fill_int(%1, 256, 1276, 255, 0, 1)
+  %2 = call.i64 @k(%0, %1, 100, 250)
+  %3 = call.i64 @hash_bytes(%0, 100)
+  callx @rt_test_print(%3)
+  %4 = call.i64 @hash_bytes(%1, 256)
+  callx @rt_test_print(%4)
+  ret %2
+}
+
+func @main_183() -> (i64) {
+b0:
+  %0 = slot.i64 100 align 1
+  call @fill_int(%0, 100, 1282, 255, 0, 1)
+  store.u8 0, %0[0]
+  store.u8 7, %0[1]
+  store.u8 14, %0[2]
+  store.u8 21, %0[3]
+  store.u8 28, %0[4]
+  store.u8 35, %0[5]
+  store.u8 42, %0[6]
+  store.u8 49, %0[7]
+  store.u8 56, %0[8]
+  store.u8 63, %0[9]
+  store.u8 70, %0[10]
+  store.u8 77, %0[11]
+  store.u8 84, %0[12]
+  store.u8 91, %0[13]
+  store.u8 98, %0[14]
+  store.u8 105, %0[15]
+  store.u8 112, %0[16]
+  store.u8 119, %0[17]
+  store.u8 126, %0[18]
+  store.u8 133, %0[19]
+  store.u8 140, %0[20]
+  store.u8 147, %0[21]
+  store.u8 154, %0[22]
+  store.u8 161, %0[23]
+  store.u8 168, %0[24]
+  store.u8 175, %0[25]
+  store.u8 182, %0[26]
+  store.u8 189, %0[27]
+  store.u8 196, %0[28]
+  store.u8 3, %0[29]
+  store.u8 10, %0[30]
+  store.u8 17, %0[31]
+  store.u8 24, %0[32]
+  store.u8 31, %0[33]
+  store.u8 38, %0[34]
+  store.u8 45, %0[35]
+  store.u8 52, %0[36]
+  store.u8 59, %0[37]
+  store.u8 66, %0[38]
+  store.u8 73, %0[39]
+  store.u8 80, %0[40]
+  store.u8 87, %0[41]
+  store.u8 94, %0[42]
+  store.u8 101, %0[43]
+  store.u8 108, %0[44]
+  store.u8 115, %0[45]
+  store.u8 122, %0[46]
+  store.u8 129, %0[47]
+  store.u8 136, %0[48]
+  store.u8 143, %0[49]
+  store.u8 150, %0[50]
+  store.u8 157, %0[51]
+  store.u8 164, %0[52]
+  store.u8 171, %0[53]
+  store.u8 178, %0[54]
+  store.u8 185, %0[55]
+  store.u8 192, %0[56]
+  store.u8 199, %0[57]
+  store.u8 6, %0[58]
+  store.u8 13, %0[59]
+  store.u8 20, %0[60]
+  store.u8 27, %0[61]
+  store.u8 34, %0[62]
+  store.u8 41, %0[63]
+  store.u8 48, %0[64]
+  store.u8 55, %0[65]
+  store.u8 62, %0[66]
+  store.u8 69, %0[67]
+  store.u8 76, %0[68]
+  store.u8 83, %0[69]
+  store.u8 90, %0[70]
+  store.u8 97, %0[71]
+  store.u8 104, %0[72]
+  store.u8 111, %0[73]
+  store.u8 118, %0[74]
+  store.u8 125, %0[75]
+  store.u8 132, %0[76]
+  store.u8 139, %0[77]
+  store.u8 146, %0[78]
+  store.u8 153, %0[79]
+  store.u8 160, %0[80]
+  store.u8 167, %0[81]
+  store.u8 174, %0[82]
+  store.u8 181, %0[83]
+  store.u8 188, %0[84]
+  store.u8 195, %0[85]
+  store.u8 2, %0[86]
+  store.u8 9, %0[87]
+  store.u8 16, %0[88]
+  store.u8 23, %0[89]
+  store.u8 30, %0[90]
+  store.u8 37, %0[91]
+  store.u8 44, %0[92]
+  store.u8 51, %0[93]
+  store.u8 58, %0[94]
+  store.u8 65, %0[95]
+  store.u8 72, %0[96]
+  store.u8 79, %0[97]
+  store.u8 86, %0[98]
+  store.u8 93, %0[99]
+  store.u8 250, %0[50]
+  %1 = slot.i64 256 align 1
+  call @fill_int(%1, 256, 1283, 255, 0, 1)
+  %2 = call.i64 @k(%0, %1, 100, 256)
+  %3 = call.i64 @hash_bytes(%0, 100)
+  callx @rt_test_print(%3)
+  %4 = call.i64 @hash_bytes(%1, 256)
+  callx @rt_test_print(%4)
+  ret %2
+}
+
+func @main_184() -> (i64) {
+b0:
+  %0 = slot.i64 100 align 1
+  call @fill_int(%0, 100, 1289, 255, 0, 1)
+  store.u8 0, %0[0]
+  store.u8 7, %0[1]
+  store.u8 14, %0[2]
+  store.u8 21, %0[3]
+  store.u8 28, %0[4]
+  store.u8 35, %0[5]
+  store.u8 42, %0[6]
+  store.u8 49, %0[7]
+  store.u8 56, %0[8]
+  store.u8 63, %0[9]
+  store.u8 70, %0[10]
+  store.u8 77, %0[11]
+  store.u8 84, %0[12]
+  store.u8 91, %0[13]
+  store.u8 98, %0[14]
+  store.u8 105, %0[15]
+  store.u8 112, %0[16]
+  store.u8 119, %0[17]
+  store.u8 126, %0[18]
+  store.u8 133, %0[19]
+  store.u8 140, %0[20]
+  store.u8 147, %0[21]
+  store.u8 154, %0[22]
+  store.u8 161, %0[23]
+  store.u8 168, %0[24]
+  store.u8 175, %0[25]
+  store.u8 182, %0[26]
+  store.u8 189, %0[27]
+  store.u8 196, %0[28]
+  store.u8 3, %0[29]
+  store.u8 10, %0[30]
+  store.u8 17, %0[31]
+  store.u8 24, %0[32]
+  store.u8 31, %0[33]
+  store.u8 38, %0[34]
+  store.u8 45, %0[35]
+  store.u8 52, %0[36]
+  store.u8 59, %0[37]
+  store.u8 66, %0[38]
+  store.u8 73, %0[39]
+  store.u8 80, %0[40]
+  store.u8 87, %0[41]
+  store.u8 94, %0[42]
+  store.u8 101, %0[43]
+  store.u8 108, %0[44]
+  store.u8 115, %0[45]
+  store.u8 122, %0[46]
+  store.u8 129, %0[47]
+  store.u8 136, %0[48]
+  store.u8 143, %0[49]
+  store.u8 150, %0[50]
+  store.u8 157, %0[51]
+  store.u8 164, %0[52]
+  store.u8 171, %0[53]
+  store.u8 178, %0[54]
+  store.u8 185, %0[55]
+  store.u8 192, %0[56]
+  store.u8 199, %0[57]
+  store.u8 6, %0[58]
+  store.u8 13, %0[59]
+  store.u8 20, %0[60]
+  store.u8 27, %0[61]
+  store.u8 34, %0[62]
+  store.u8 41, %0[63]
+  store.u8 48, %0[64]
+  store.u8 55, %0[65]
+  store.u8 62, %0[66]
+  store.u8 69, %0[67]
+  store.u8 76, %0[68]
+  store.u8 83, %0[69]
+  store.u8 90, %0[70]
+  store.u8 97, %0[71]
+  store.u8 104, %0[72]
+  store.u8 111, %0[73]
+  store.u8 118, %0[74]
+  store.u8 125, %0[75]
+  store.u8 132, %0[76]
+  store.u8 139, %0[77]
+  store.u8 146, %0[78]
+  store.u8 153, %0[79]
+  store.u8 160, %0[80]
+  store.u8 167, %0[81]
+  store.u8 174, %0[82]
+  store.u8 181, %0[83]
+  store.u8 188, %0[84]
+  store.u8 195, %0[85]
+  store.u8 2, %0[86]
+  store.u8 9, %0[87]
+  store.u8 16, %0[88]
+  store.u8 23, %0[89]
+  store.u8 30, %0[90]
+  store.u8 37, %0[91]
+  store.u8 44, %0[92]
+  store.u8 51, %0[93]
+  store.u8 58, %0[94]
+  store.u8 65, %0[95]
+  store.u8 72, %0[96]
+  store.u8 79, %0[97]
+  store.u8 86, %0[98]
+  store.u8 93, %0[99]
+  store.u8 250, %0[50]
+  %1 = slot.i64 256 align 1
+  call @fill_int(%1, 256, 1290, 255, 0, 1)
+  %2 = call.i64 @k(%0, %1, 100, 251)
+  %3 = call.i64 @hash_bytes(%0, 100)
+  callx @rt_test_print(%3)
+  %4 = call.i64 @hash_bytes(%1, 256)
+  callx @rt_test_print(%4)
+  ret %2
+}
+
+func @main_185() -> (i64) {
+b0:
+  %0 = slot.i64 100 align 1
+  call @fill_int(%0, 100, 1296, 255, 0, 1)
+  store.u8 0, %0[0]
+  store.u8 7, %0[1]
+  store.u8 14, %0[2]
+  store.u8 21, %0[3]
+  store.u8 28, %0[4]
+  store.u8 35, %0[5]
+  store.u8 42, %0[6]
+  store.u8 49, %0[7]
+  store.u8 56, %0[8]
+  store.u8 63, %0[9]
+  store.u8 70, %0[10]
+  store.u8 77, %0[11]
+  store.u8 84, %0[12]
+  store.u8 91, %0[13]
+  store.u8 98, %0[14]
+  store.u8 105, %0[15]
+  store.u8 112, %0[16]
+  store.u8 119, %0[17]
+  store.u8 126, %0[18]
+  store.u8 133, %0[19]
+  store.u8 140, %0[20]
+  store.u8 147, %0[21]
+  store.u8 154, %0[22]
+  store.u8 161, %0[23]
+  store.u8 168, %0[24]
+  store.u8 175, %0[25]
+  store.u8 182, %0[26]
+  store.u8 189, %0[27]
+  store.u8 196, %0[28]
+  store.u8 3, %0[29]
+  store.u8 10, %0[30]
+  store.u8 17, %0[31]
+  store.u8 24, %0[32]
+  store.u8 31, %0[33]
+  store.u8 38, %0[34]
+  store.u8 45, %0[35]
+  store.u8 52, %0[36]
+  store.u8 59, %0[37]
+  store.u8 66, %0[38]
+  store.u8 73, %0[39]
+  store.u8 80, %0[40]
+  store.u8 87, %0[41]
+  store.u8 94, %0[42]
+  store.u8 101, %0[43]
+  store.u8 108, %0[44]
+  store.u8 115, %0[45]
+  store.u8 122, %0[46]
+  store.u8 129, %0[47]
+  store.u8 136, %0[48]
+  store.u8 143, %0[49]
+  store.u8 150, %0[50]
+  store.u8 157, %0[51]
+  store.u8 164, %0[52]
+  store.u8 171, %0[53]
+  store.u8 178, %0[54]
+  store.u8 185, %0[55]
+  store.u8 192, %0[56]
+  store.u8 199, %0[57]
+  store.u8 6, %0[58]
+  store.u8 13, %0[59]
+  store.u8 20, %0[60]
+  store.u8 27, %0[61]
+  store.u8 34, %0[62]
+  store.u8 41, %0[63]
+  store.u8 48, %0[64]
+  store.u8 55, %0[65]
+  store.u8 62, %0[66]
+  store.u8 69, %0[67]
+  store.u8 76, %0[68]
+  store.u8 83, %0[69]
+  store.u8 90, %0[70]
+  store.u8 97, %0[71]
+  store.u8 104, %0[72]
+  store.u8 111, %0[73]
+  store.u8 118, %0[74]
+  store.u8 125, %0[75]
+  store.u8 132, %0[76]
+  store.u8 139, %0[77]
+  store.u8 146, %0[78]
+  store.u8 153, %0[79]
+  store.u8 160, %0[80]
+  store.u8 167, %0[81]
+  store.u8 174, %0[82]
+  store.u8 181, %0[83]
+  store.u8 188, %0[84]
+  store.u8 195, %0[85]
+  store.u8 2, %0[86]
+  store.u8 9, %0[87]
+  store.u8 16, %0[88]
+  store.u8 23, %0[89]
+  store.u8 30, %0[90]
+  store.u8 37, %0[91]
+  store.u8 44, %0[92]
+  store.u8 51, %0[93]
+  store.u8 58, %0[94]
+  store.u8 65, %0[95]
+  store.u8 72, %0[96]
+  store.u8 79, %0[97]
+  store.u8 86, %0[98]
+  store.u8 93, %0[99]
+  store.u8 250, %0[50]
+  %1 = slot.i64 256 align 1
+  call @fill_int(%1, 256, 1297, 255, 0, 1)
+  %2 = call.i64 @k(%0, %1, 100, 250)
+  %3 = call.i64 @hash_bytes(%0, 100)
+  callx @rt_test_print(%3)
+  %4 = call.i64 @hash_bytes(%1, 256)
+  callx @rt_test_print(%4)
+  ret %2
+}
+
+func @main_186() -> (i64) {
+b0:
+  %0 = slot.i64 100 align 1
+  call @fill_int(%0, 100, 1303, 255, 0, 1)
+  store.u8 0, %0[0]
+  store.u8 7, %0[1]
+  store.u8 14, %0[2]
+  store.u8 21, %0[3]
+  store.u8 28, %0[4]
+  store.u8 35, %0[5]
+  store.u8 42, %0[6]
+  store.u8 49, %0[7]
+  store.u8 56, %0[8]
+  store.u8 63, %0[9]
+  store.u8 70, %0[10]
+  store.u8 77, %0[11]
+  store.u8 84, %0[12]
+  store.u8 91, %0[13]
+  store.u8 98, %0[14]
+  store.u8 105, %0[15]
+  store.u8 112, %0[16]
+  store.u8 119, %0[17]
+  store.u8 126, %0[18]
+  store.u8 133, %0[19]
+  store.u8 140, %0[20]
+  store.u8 147, %0[21]
+  store.u8 154, %0[22]
+  store.u8 161, %0[23]
+  store.u8 168, %0[24]
+  store.u8 175, %0[25]
+  store.u8 182, %0[26]
+  store.u8 189, %0[27]
+  store.u8 196, %0[28]
+  store.u8 3, %0[29]
+  store.u8 10, %0[30]
+  store.u8 17, %0[31]
+  store.u8 24, %0[32]
+  store.u8 31, %0[33]
+  store.u8 38, %0[34]
+  store.u8 45, %0[35]
+  store.u8 52, %0[36]
+  store.u8 59, %0[37]
+  store.u8 66, %0[38]
+  store.u8 73, %0[39]
+  store.u8 80, %0[40]
+  store.u8 87, %0[41]
+  store.u8 94, %0[42]
+  store.u8 101, %0[43]
+  store.u8 108, %0[44]
+  store.u8 115, %0[45]
+  store.u8 122, %0[46]
+  store.u8 129, %0[47]
+  store.u8 136, %0[48]
+  store.u8 143, %0[49]
+  store.u8 150, %0[50]
+  store.u8 157, %0[51]
+  store.u8 164, %0[52]
+  store.u8 171, %0[53]
+  store.u8 178, %0[54]
+  store.u8 185, %0[55]
+  store.u8 192, %0[56]
+  store.u8 199, %0[57]
+  store.u8 6, %0[58]
+  store.u8 13, %0[59]
+  store.u8 20, %0[60]
+  store.u8 27, %0[61]
+  store.u8 34, %0[62]
+  store.u8 41, %0[63]
+  store.u8 48, %0[64]
+  store.u8 55, %0[65]
+  store.u8 62, %0[66]
+  store.u8 69, %0[67]
+  store.u8 76, %0[68]
+  store.u8 83, %0[69]
+  store.u8 90, %0[70]
+  store.u8 97, %0[71]
+  store.u8 104, %0[72]
+  store.u8 111, %0[73]
+  store.u8 118, %0[74]
+  store.u8 125, %0[75]
+  store.u8 132, %0[76]
+  store.u8 139, %0[77]
+  store.u8 146, %0[78]
+  store.u8 153, %0[79]
+  store.u8 160, %0[80]
+  store.u8 167, %0[81]
+  store.u8 174, %0[82]
+  store.u8 181, %0[83]
+  store.u8 188, %0[84]
+  store.u8 195, %0[85]
+  store.u8 2, %0[86]
+  store.u8 9, %0[87]
+  store.u8 16, %0[88]
+  store.u8 23, %0[89]
+  store.u8 30, %0[90]
+  store.u8 37, %0[91]
+  store.u8 44, %0[92]
+  store.u8 51, %0[93]
+  store.u8 58, %0[94]
+  store.u8 65, %0[95]
+  store.u8 72, %0[96]
+  store.u8 79, %0[97]
+  store.u8 86, %0[98]
+  store.u8 93, %0[99]
+  store.u8 250, %0[99]
+  %1 = slot.i64 256 align 1
+  call @fill_int(%1, 256, 1304, 255, 0, 1)
+  %2 = call.i64 @k(%0, %1, 100, 256)
+  %3 = call.i64 @hash_bytes(%0, 100)
+  callx @rt_test_print(%3)
+  %4 = call.i64 @hash_bytes(%1, 256)
+  callx @rt_test_print(%4)
+  ret %2
+}
+
+func @main_187() -> (i64) {
+b0:
+  %0 = slot.i64 100 align 1
+  call @fill_int(%0, 100, 1310, 255, 0, 1)
+  store.u8 0, %0[0]
+  store.u8 7, %0[1]
+  store.u8 14, %0[2]
+  store.u8 21, %0[3]
+  store.u8 28, %0[4]
+  store.u8 35, %0[5]
+  store.u8 42, %0[6]
+  store.u8 49, %0[7]
+  store.u8 56, %0[8]
+  store.u8 63, %0[9]
+  store.u8 70, %0[10]
+  store.u8 77, %0[11]
+  store.u8 84, %0[12]
+  store.u8 91, %0[13]
+  store.u8 98, %0[14]
+  store.u8 105, %0[15]
+  store.u8 112, %0[16]
+  store.u8 119, %0[17]
+  store.u8 126, %0[18]
+  store.u8 133, %0[19]
+  store.u8 140, %0[20]
+  store.u8 147, %0[21]
+  store.u8 154, %0[22]
+  store.u8 161, %0[23]
+  store.u8 168, %0[24]
+  store.u8 175, %0[25]
+  store.u8 182, %0[26]
+  store.u8 189, %0[27]
+  store.u8 196, %0[28]
+  store.u8 3, %0[29]
+  store.u8 10, %0[30]
+  store.u8 17, %0[31]
+  store.u8 24, %0[32]
+  store.u8 31, %0[33]
+  store.u8 38, %0[34]
+  store.u8 45, %0[35]
+  store.u8 52, %0[36]
+  store.u8 59, %0[37]
+  store.u8 66, %0[38]
+  store.u8 73, %0[39]
+  store.u8 80, %0[40]
+  store.u8 87, %0[41]
+  store.u8 94, %0[42]
+  store.u8 101, %0[43]
+  store.u8 108, %0[44]
+  store.u8 115, %0[45]
+  store.u8 122, %0[46]
+  store.u8 129, %0[47]
+  store.u8 136, %0[48]
+  store.u8 143, %0[49]
+  store.u8 150, %0[50]
+  store.u8 157, %0[51]
+  store.u8 164, %0[52]
+  store.u8 171, %0[53]
+  store.u8 178, %0[54]
+  store.u8 185, %0[55]
+  store.u8 192, %0[56]
+  store.u8 199, %0[57]
+  store.u8 6, %0[58]
+  store.u8 13, %0[59]
+  store.u8 20, %0[60]
+  store.u8 27, %0[61]
+  store.u8 34, %0[62]
+  store.u8 41, %0[63]
+  store.u8 48, %0[64]
+  store.u8 55, %0[65]
+  store.u8 62, %0[66]
+  store.u8 69, %0[67]
+  store.u8 76, %0[68]
+  store.u8 83, %0[69]
+  store.u8 90, %0[70]
+  store.u8 97, %0[71]
+  store.u8 104, %0[72]
+  store.u8 111, %0[73]
+  store.u8 118, %0[74]
+  store.u8 125, %0[75]
+  store.u8 132, %0[76]
+  store.u8 139, %0[77]
+  store.u8 146, %0[78]
+  store.u8 153, %0[79]
+  store.u8 160, %0[80]
+  store.u8 167, %0[81]
+  store.u8 174, %0[82]
+  store.u8 181, %0[83]
+  store.u8 188, %0[84]
+  store.u8 195, %0[85]
+  store.u8 2, %0[86]
+  store.u8 9, %0[87]
+  store.u8 16, %0[88]
+  store.u8 23, %0[89]
+  store.u8 30, %0[90]
+  store.u8 37, %0[91]
+  store.u8 44, %0[92]
+  store.u8 51, %0[93]
+  store.u8 58, %0[94]
+  store.u8 65, %0[95]
+  store.u8 72, %0[96]
+  store.u8 79, %0[97]
+  store.u8 86, %0[98]
+  store.u8 93, %0[99]
+  store.u8 250, %0[99]
+  %1 = slot.i64 256 align 1
+  call @fill_int(%1, 256, 1311, 255, 0, 1)
+  %2 = call.i64 @k(%0, %1, 100, 251)
+  %3 = call.i64 @hash_bytes(%0, 100)
+  callx @rt_test_print(%3)
+  %4 = call.i64 @hash_bytes(%1, 256)
+  callx @rt_test_print(%4)
+  ret %2
+}
+
+func @main_188() -> (i64) {
+b0:
+  %0 = slot.i64 100 align 1
+  call @fill_int(%0, 100, 1317, 255, 0, 1)
+  store.u8 0, %0[0]
+  store.u8 7, %0[1]
+  store.u8 14, %0[2]
+  store.u8 21, %0[3]
+  store.u8 28, %0[4]
+  store.u8 35, %0[5]
+  store.u8 42, %0[6]
+  store.u8 49, %0[7]
+  store.u8 56, %0[8]
+  store.u8 63, %0[9]
+  store.u8 70, %0[10]
+  store.u8 77, %0[11]
+  store.u8 84, %0[12]
+  store.u8 91, %0[13]
+  store.u8 98, %0[14]
+  store.u8 105, %0[15]
+  store.u8 112, %0[16]
+  store.u8 119, %0[17]
+  store.u8 126, %0[18]
+  store.u8 133, %0[19]
+  store.u8 140, %0[20]
+  store.u8 147, %0[21]
+  store.u8 154, %0[22]
+  store.u8 161, %0[23]
+  store.u8 168, %0[24]
+  store.u8 175, %0[25]
+  store.u8 182, %0[26]
+  store.u8 189, %0[27]
+  store.u8 196, %0[28]
+  store.u8 3, %0[29]
+  store.u8 10, %0[30]
+  store.u8 17, %0[31]
+  store.u8 24, %0[32]
+  store.u8 31, %0[33]
+  store.u8 38, %0[34]
+  store.u8 45, %0[35]
+  store.u8 52, %0[36]
+  store.u8 59, %0[37]
+  store.u8 66, %0[38]
+  store.u8 73, %0[39]
+  store.u8 80, %0[40]
+  store.u8 87, %0[41]
+  store.u8 94, %0[42]
+  store.u8 101, %0[43]
+  store.u8 108, %0[44]
+  store.u8 115, %0[45]
+  store.u8 122, %0[46]
+  store.u8 129, %0[47]
+  store.u8 136, %0[48]
+  store.u8 143, %0[49]
+  store.u8 150, %0[50]
+  store.u8 157, %0[51]
+  store.u8 164, %0[52]
+  store.u8 171, %0[53]
+  store.u8 178, %0[54]
+  store.u8 185, %0[55]
+  store.u8 192, %0[56]
+  store.u8 199, %0[57]
+  store.u8 6, %0[58]
+  store.u8 13, %0[59]
+  store.u8 20, %0[60]
+  store.u8 27, %0[61]
+  store.u8 34, %0[62]
+  store.u8 41, %0[63]
+  store.u8 48, %0[64]
+  store.u8 55, %0[65]
+  store.u8 62, %0[66]
+  store.u8 69, %0[67]
+  store.u8 76, %0[68]
+  store.u8 83, %0[69]
+  store.u8 90, %0[70]
+  store.u8 97, %0[71]
+  store.u8 104, %0[72]
+  store.u8 111, %0[73]
+  store.u8 118, %0[74]
+  store.u8 125, %0[75]
+  store.u8 132, %0[76]
+  store.u8 139, %0[77]
+  store.u8 146, %0[78]
+  store.u8 153, %0[79]
+  store.u8 160, %0[80]
+  store.u8 167, %0[81]
+  store.u8 174, %0[82]
+  store.u8 181, %0[83]
+  store.u8 188, %0[84]
+  store.u8 195, %0[85]
+  store.u8 2, %0[86]
+  store.u8 9, %0[87]
+  store.u8 16, %0[88]
+  store.u8 23, %0[89]
+  store.u8 30, %0[90]
+  store.u8 37, %0[91]
+  store.u8 44, %0[92]
+  store.u8 51, %0[93]
+  store.u8 58, %0[94]
+  store.u8 65, %0[95]
+  store.u8 72, %0[96]
+  store.u8 79, %0[97]
+  store.u8 86, %0[98]
+  store.u8 93, %0[99]
+  store.u8 250, %0[99]
+  %1 = slot.i64 256 align 1
+  call @fill_int(%1, 256, 1318, 255, 0, 1)
+  %2 = call.i64 @k(%0, %1, 100, 250)
+  %3 = call.i64 @hash_bytes(%0, 100)
+  callx @rt_test_print(%3)
+  %4 = call.i64 @hash_bytes(%1, 256)
+  callx @rt_test_print(%4)
+  ret %2
+}
+
+func @main_189() -> (i64) {
+b0:
+  %0 = slot.i64 100 align 1
+  call @fill_int(%0, 100, 1324, 255, 0, 1)
+  store.u8 0, %0[0]
+  store.u8 7, %0[1]
+  store.u8 14, %0[2]
+  store.u8 21, %0[3]
+  store.u8 28, %0[4]
+  store.u8 35, %0[5]
+  store.u8 42, %0[6]
+  store.u8 49, %0[7]
+  store.u8 56, %0[8]
+  store.u8 63, %0[9]
+  store.u8 70, %0[10]
+  store.u8 77, %0[11]
+  store.u8 84, %0[12]
+  store.u8 91, %0[13]
+  store.u8 98, %0[14]
+  store.u8 105, %0[15]
+  store.u8 112, %0[16]
+  store.u8 119, %0[17]
+  store.u8 126, %0[18]
+  store.u8 133, %0[19]
+  store.u8 140, %0[20]
+  store.u8 147, %0[21]
+  store.u8 154, %0[22]
+  store.u8 161, %0[23]
+  store.u8 168, %0[24]
+  store.u8 175, %0[25]
+  store.u8 182, %0[26]
+  store.u8 189, %0[27]
+  store.u8 196, %0[28]
+  store.u8 3, %0[29]
+  store.u8 10, %0[30]
+  store.u8 17, %0[31]
+  store.u8 24, %0[32]
+  store.u8 31, %0[33]
+  store.u8 38, %0[34]
+  store.u8 45, %0[35]
+  store.u8 52, %0[36]
+  store.u8 59, %0[37]
+  store.u8 66, %0[38]
+  store.u8 73, %0[39]
+  store.u8 80, %0[40]
+  store.u8 87, %0[41]
+  store.u8 94, %0[42]
+  store.u8 101, %0[43]
+  store.u8 108, %0[44]
+  store.u8 115, %0[45]
+  store.u8 122, %0[46]
+  store.u8 129, %0[47]
+  store.u8 136, %0[48]
+  store.u8 143, %0[49]
+  store.u8 150, %0[50]
+  store.u8 157, %0[51]
+  store.u8 164, %0[52]
+  store.u8 171, %0[53]
+  store.u8 178, %0[54]
+  store.u8 185, %0[55]
+  store.u8 192, %0[56]
+  store.u8 199, %0[57]
+  store.u8 6, %0[58]
+  store.u8 13, %0[59]
+  store.u8 20, %0[60]
+  store.u8 27, %0[61]
+  store.u8 34, %0[62]
+  store.u8 41, %0[63]
+  store.u8 48, %0[64]
+  store.u8 55, %0[65]
+  store.u8 62, %0[66]
+  store.u8 69, %0[67]
+  store.u8 76, %0[68]
+  store.u8 83, %0[69]
+  store.u8 90, %0[70]
+  store.u8 97, %0[71]
+  store.u8 104, %0[72]
+  store.u8 111, %0[73]
+  store.u8 118, %0[74]
+  store.u8 125, %0[75]
+  store.u8 132, %0[76]
+  store.u8 139, %0[77]
+  store.u8 146, %0[78]
+  store.u8 153, %0[79]
+  store.u8 160, %0[80]
+  store.u8 167, %0[81]
+  store.u8 174, %0[82]
+  store.u8 181, %0[83]
+  store.u8 188, %0[84]
+  store.u8 195, %0[85]
+  store.u8 2, %0[86]
+  store.u8 9, %0[87]
+  store.u8 16, %0[88]
+  store.u8 23, %0[89]
+  store.u8 30, %0[90]
+  store.u8 37, %0[91]
+  store.u8 44, %0[92]
+  store.u8 51, %0[93]
+  store.u8 58, %0[94]
+  store.u8 65, %0[95]
+  store.u8 72, %0[96]
+  store.u8 79, %0[97]
+  store.u8 86, %0[98]
+  store.u8 93, %0[99]
+  %1 = slot.i64 256 align 1
+  call @fill_int(%1, 256, 1325, 255, 0, 1)
+  %2 = call.i64 @k(%0, %1, 100, 256)
+  %3 = call.i64 @hash_bytes(%0, 100)
+  callx @rt_test_print(%3)
+  %4 = call.i64 @hash_bytes(%1, 256)
+  callx @rt_test_print(%4)
+  ret %2
+}
+
+func @main_190() -> (i64) {
+b0:
+  %0 = slot.i64 100 align 1
+  call @fill_int(%0, 100, 1331, 255, 0, 1)
+  store.u8 0, %0[0]
+  store.u8 7, %0[1]
+  store.u8 14, %0[2]
+  store.u8 21, %0[3]
+  store.u8 28, %0[4]
+  store.u8 35, %0[5]
+  store.u8 42, %0[6]
+  store.u8 49, %0[7]
+  store.u8 56, %0[8]
+  store.u8 63, %0[9]
+  store.u8 70, %0[10]
+  store.u8 77, %0[11]
+  store.u8 84, %0[12]
+  store.u8 91, %0[13]
+  store.u8 98, %0[14]
+  store.u8 105, %0[15]
+  store.u8 112, %0[16]
+  store.u8 119, %0[17]
+  store.u8 126, %0[18]
+  store.u8 133, %0[19]
+  store.u8 140, %0[20]
+  store.u8 147, %0[21]
+  store.u8 154, %0[22]
+  store.u8 161, %0[23]
+  store.u8 168, %0[24]
+  store.u8 175, %0[25]
+  store.u8 182, %0[26]
+  store.u8 189, %0[27]
+  store.u8 196, %0[28]
+  store.u8 3, %0[29]
+  store.u8 10, %0[30]
+  store.u8 17, %0[31]
+  store.u8 24, %0[32]
+  store.u8 31, %0[33]
+  store.u8 38, %0[34]
+  store.u8 45, %0[35]
+  store.u8 52, %0[36]
+  store.u8 59, %0[37]
+  store.u8 66, %0[38]
+  store.u8 73, %0[39]
+  store.u8 80, %0[40]
+  store.u8 87, %0[41]
+  store.u8 94, %0[42]
+  store.u8 101, %0[43]
+  store.u8 108, %0[44]
+  store.u8 115, %0[45]
+  store.u8 122, %0[46]
+  store.u8 129, %0[47]
+  store.u8 136, %0[48]
+  store.u8 143, %0[49]
+  store.u8 150, %0[50]
+  store.u8 157, %0[51]
+  store.u8 164, %0[52]
+  store.u8 171, %0[53]
+  store.u8 178, %0[54]
+  store.u8 185, %0[55]
+  store.u8 192, %0[56]
+  store.u8 199, %0[57]
+  store.u8 6, %0[58]
+  store.u8 13, %0[59]
+  store.u8 20, %0[60]
+  store.u8 27, %0[61]
+  store.u8 34, %0[62]
+  store.u8 41, %0[63]
+  store.u8 48, %0[64]
+  store.u8 55, %0[65]
+  store.u8 62, %0[66]
+  store.u8 69, %0[67]
+  store.u8 76, %0[68]
+  store.u8 83, %0[69]
+  store.u8 90, %0[70]
+  store.u8 97, %0[71]
+  store.u8 104, %0[72]
+  store.u8 111, %0[73]
+  store.u8 118, %0[74]
+  store.u8 125, %0[75]
+  store.u8 132, %0[76]
+  store.u8 139, %0[77]
+  store.u8 146, %0[78]
+  store.u8 153, %0[79]
+  store.u8 160, %0[80]
+  store.u8 167, %0[81]
+  store.u8 174, %0[82]
+  store.u8 181, %0[83]
+  store.u8 188, %0[84]
+  store.u8 195, %0[85]
+  store.u8 2, %0[86]
+  store.u8 9, %0[87]
+  store.u8 16, %0[88]
+  store.u8 23, %0[89]
+  store.u8 30, %0[90]
+  store.u8 37, %0[91]
+  store.u8 44, %0[92]
+  store.u8 51, %0[93]
+  store.u8 58, %0[94]
+  store.u8 65, %0[95]
+  store.u8 72, %0[96]
+  store.u8 79, %0[97]
+  store.u8 86, %0[98]
+  store.u8 93, %0[99]
+  %1 = slot.i64 256 align 1
+  call @fill_int(%1, 256, 1332, 255, 0, 1)
+  %2 = call.i64 @k(%0, %1, 100, 251)
+  %3 = call.i64 @hash_bytes(%0, 100)
+  callx @rt_test_print(%3)
+  %4 = call.i64 @hash_bytes(%1, 256)
+  callx @rt_test_print(%4)
+  ret %2
+}
+
+func @main_191() -> (i64) {
+b0:
+  %0 = slot.i64 100 align 1
+  call @fill_int(%0, 100, 1338, 255, 0, 1)
+  store.u8 0, %0[0]
+  store.u8 7, %0[1]
+  store.u8 14, %0[2]
+  store.u8 21, %0[3]
+  store.u8 28, %0[4]
+  store.u8 35, %0[5]
+  store.u8 42, %0[6]
+  store.u8 49, %0[7]
+  store.u8 56, %0[8]
+  store.u8 63, %0[9]
+  store.u8 70, %0[10]
+  store.u8 77, %0[11]
+  store.u8 84, %0[12]
+  store.u8 91, %0[13]
+  store.u8 98, %0[14]
+  store.u8 105, %0[15]
+  store.u8 112, %0[16]
+  store.u8 119, %0[17]
+  store.u8 126, %0[18]
+  store.u8 133, %0[19]
+  store.u8 140, %0[20]
+  store.u8 147, %0[21]
+  store.u8 154, %0[22]
+  store.u8 161, %0[23]
+  store.u8 168, %0[24]
+  store.u8 175, %0[25]
+  store.u8 182, %0[26]
+  store.u8 189, %0[27]
+  store.u8 196, %0[28]
+  store.u8 3, %0[29]
+  store.u8 10, %0[30]
+  store.u8 17, %0[31]
+  store.u8 24, %0[32]
+  store.u8 31, %0[33]
+  store.u8 38, %0[34]
+  store.u8 45, %0[35]
+  store.u8 52, %0[36]
+  store.u8 59, %0[37]
+  store.u8 66, %0[38]
+  store.u8 73, %0[39]
+  store.u8 80, %0[40]
+  store.u8 87, %0[41]
+  store.u8 94, %0[42]
+  store.u8 101, %0[43]
+  store.u8 108, %0[44]
+  store.u8 115, %0[45]
+  store.u8 122, %0[46]
+  store.u8 129, %0[47]
+  store.u8 136, %0[48]
+  store.u8 143, %0[49]
+  store.u8 150, %0[50]
+  store.u8 157, %0[51]
+  store.u8 164, %0[52]
+  store.u8 171, %0[53]
+  store.u8 178, %0[54]
+  store.u8 185, %0[55]
+  store.u8 192, %0[56]
+  store.u8 199, %0[57]
+  store.u8 6, %0[58]
+  store.u8 13, %0[59]
+  store.u8 20, %0[60]
+  store.u8 27, %0[61]
+  store.u8 34, %0[62]
+  store.u8 41, %0[63]
+  store.u8 48, %0[64]
+  store.u8 55, %0[65]
+  store.u8 62, %0[66]
+  store.u8 69, %0[67]
+  store.u8 76, %0[68]
+  store.u8 83, %0[69]
+  store.u8 90, %0[70]
+  store.u8 97, %0[71]
+  store.u8 104, %0[72]
+  store.u8 111, %0[73]
+  store.u8 118, %0[74]
+  store.u8 125, %0[75]
+  store.u8 132, %0[76]
+  store.u8 139, %0[77]
+  store.u8 146, %0[78]
+  store.u8 153, %0[79]
+  store.u8 160, %0[80]
+  store.u8 167, %0[81]
+  store.u8 174, %0[82]
+  store.u8 181, %0[83]
+  store.u8 188, %0[84]
+  store.u8 195, %0[85]
+  store.u8 2, %0[86]
+  store.u8 9, %0[87]
+  store.u8 16, %0[88]
+  store.u8 23, %0[89]
+  store.u8 30, %0[90]
+  store.u8 37, %0[91]
+  store.u8 44, %0[92]
+  store.u8 51, %0[93]
+  store.u8 58, %0[94]
+  store.u8 65, %0[95]
+  store.u8 72, %0[96]
+  store.u8 79, %0[97]
+  store.u8 86, %0[98]
+  store.u8 93, %0[99]
+  %1 = slot.i64 256 align 1
+  call @fill_int(%1, 256, 1339, 255, 0, 1)
+  %2 = call.i64 @k(%0, %1, 100, 250)
+  %3 = call.i64 @hash_bytes(%0, 100)
+  callx @rt_test_print(%3)
+  %4 = call.i64 @hash_bytes(%1, 256)
+  callx @rt_test_print(%4)
+  ret %2
+}

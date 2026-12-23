@@ -1,0 +1,54 @@
+; checked sums that never leave their range, although sums of every second or fourth element would
+; out: 0
+; out: 0
+; out: 3
+; out: 9223372036854775807
+; out: 7
+; expect: -9223372036854775808
+data @run0 align 16 x"ffffffffffffff7f0100000000000080ffffffffffffff7f0100000000000080ffffffffffffff7f0100000000000080ffffffffffffff7f0100000000000080ffffffffffffff7f0100000000000080ffffffffffffff7f0100000000000080ffffffffffffff7f0100000000000080ffffffffffffff7f0100000000000080"
+data @run1 align 16 x"ffffffffffffff7f01000000000000800100000000000080ffffffffffffff7fffffffffffffff7f01000000000000800100000000000080ffffffffffffff7fffffffffffffff7f01000000000000800100000000000080ffffffffffffff7fffffffffffffff7f01000000000000800100000000000080ffffffffffffff7fffffffffffffff7f01000000000000800100000000000080ffffffffffffff7fffffffffffffff7f01000000000000800100000000000080ffffffffffffff7f"
+data @run2 align 16 x"ffffffffffffff7ffbffffffffffffff01000000000000800500000000000000ffffffffffffff7ffbffffffffffffff01000000000000800500000000000000ffffffffffffff7ffbffffffffffffff01000000000000800500000000000000ffffffffffffff7ffbffffffffffffff01000000000000800500000000000000ffffffffffffff7ffbffffffffffffff010000000000008005000000000000000300000000000000"
+data @run3 align 16 x"000000000000004000000000000000c0000000000000004000000000000000c0000000000000004000000000000000c0000000000000004000000000000000c0000000000000004000000000000000c0000000000000004000000000000000c0000000000000004000000000000000c0000000000000004000000000000000c0000000000000004000000000000000c00000000000000040"
+data @run4 align 16 x""
+data @run5 align 16 x"ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff"
+func @sum(i64, i64, i64) -> (i64) noinline {
+b0:
+  %0 = param.i64 0
+  %1 = param.i64 1
+  %2 = param.i64 2
+  extent %0, %1, 8
+  jmp b1
+b1:
+  %3 = phi.i64 [b0 %2] [b2 %7]
+  %4 = phi.i64 [b0 0] [b2 %8]
+  %5 = icmp.ge.i64 %4, %1
+  br %5, b3, b2
+b2:
+  %6 = load.i64 %0[%4*8+0]
+  %7 = saddt.i64 %3, %6, site 1
+  %8 = add.i64 %4, 1
+  jmp b1
+b3:
+  ret %3
+}
+func @main() -> (i64) {
+b0:
+  %0 = addr.i64 @run0
+  %1 = call.i64 @sum(%0, 16, 0)
+  callx @rt_test_print(%1)
+  %2 = addr.i64 @run1
+  %3 = call.i64 @sum(%2, 24, 0)
+  callx @rt_test_print(%3)
+  %4 = addr.i64 @run2
+  %5 = call.i64 @sum(%4, 21, 0)
+  callx @rt_test_print(%5)
+  %6 = addr.i64 @run3
+  %7 = call.i64 @sum(%6, 19, 4611686018427387903)
+  callx @rt_test_print(%7)
+  %8 = addr.i64 @run4
+  %9 = call.i64 @sum(%8, 0, 7)
+  callx @rt_test_print(%9)
+  %10 = addr.i64 @run5
+  %11 = call.i64 @sum(%10, 5, -9223372036854775803)
+  ret %11
+}

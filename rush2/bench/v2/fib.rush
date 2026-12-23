@@ -1,0 +1,12 @@
+// Naive double recursion that counts its own calls: cost of call, return and a compare.
+// args: seed n
+fn calls(n: int) -> int {
+    if n < 2 { 1 } else { calls(n - 1) + calls(n - 2) + 1 }
+}
+
+fn main() ! Error {
+    let args = env.args()
+    let seed = int.parse(args[0])?
+    let n = int.parse(args[1])?
+    print(calls(n) ^ seed)
+}

@@ -1,0 +1,68 @@
+// More ways to write the product of two matrices: dimensions as bounds, type parameters, a name for a factor, several ranges in one loop
+fn hidden(x: int) -> int { if x > 0 { x } else { hidden(x + 1) } }
+fn make(m: int, n: int, by: int) -> Tensor<f32, [_, _]> { let r[i in 0..m, j in 0..n] = f32((i * 37 + j * 101 + by) % 2017 - 1000) / 7.0; r }
+fn same(a: Tensor<f32, [_, _]>, b: Tensor<f32, [_, _]>) -> bool { a.shape == b.shape && all[i, j](u32.from_bits(a[i, j]) == u32.from_bits(b[i, j])) }
+fn zeros(m: int, n: int) -> Tensor<f32, [_, _]> { Tensor<f32, [_, _]>.zeros([m, n]) }
+fn slow(a: Tensor<f32, [_, _]>, b: Tensor<f32, [_, _]>) -> Tensor<f32, [_, _]> {
+    mut c = zeros(a.shape[0], b.shape[1])
+    for i in 0..a.shape[0] { for j in 0..b.shape[1] { mut s: f32 = 0.0; strict for k in 0..a.shape[1] { s += a[i, k] * b[k, j] }; c[i, j] = s } }
+    c
+}
+fn shapes(a: Tensor<f32, [_, _]>, b: Tensor<f32, [_, _]>) -> Tensor<f32, [_, _]> {
+    mut c = zeros(a.shape[0], b.shape[1])
+    for i in 0..a.shape[0] { for k in 0..a.shape[1] { for j in 0..c.shape[1] { c[i, j] += a[i, k] * b[k, j] } } }
+    c
+}
+fn typed<m, l, n>(a: Tensor<f32, [m, l]>, b: Tensor<f32, [l, n]>) -> Tensor<f32, [m, n]> {
+    mut c = Tensor<f32, [m, n]>.zeros([m, n])
+    for i in 0..m { for k in 0..l { for j in 0..n { c[i, j] += a[i, k] * b[k, j] } } }
+    c
+}
+fn named(a: Tensor<f32, [_, _]>, b: Tensor<f32, [_, _]>) -> Tensor<f32, [_, _]> {
+    let (m, l, n) = (a.shape[0], a.shape[1], b.shape[1])
+    mut c = zeros(m, n)
+    for i in 0..m { for k in 0..l { let x = a[i, k]; for j in 0..n { c[i, j] += x * b[k, j] } } }
+    c
+}
+fn named_right(a: Tensor<f32, [_, _]>, b: Tensor<f32, [_, _]>) -> Tensor<f32, [_, _]> {
+    let (m, l, n) = (a.shape[0], a.shape[1], b.shape[1])
+    mut c = zeros(m, n)
+    for k in 0..l { for j in 0..n { let x = b[k, j]; for i in 0..m { c[i, j] += x * a[i, k] } } }
+    c
+}
+fn ranges(a: Tensor<f32, [_, _]>, b: Tensor<f32, [_, _]>) -> Tensor<f32, [_, _]> {
+    let (m, l, n) = (a.shape[0], a.shape[1], b.shape[1])
+    mut c = zeros(m, n)
+    for (i, k, j) in (0..m, 0..l, 0..n) { c[i, j] += a[i, k] * b[k, j] }
+    c
+}
+fn two_ranges(a: Tensor<f32, [_, _]>, b: Tensor<f32, [_, _]>) -> Tensor<f32, [_, _]> {
+    let (m, l, n) = (a.shape[0], a.shape[1], b.shape[1])
+    mut c = zeros(m, n)
+    for (i, j) in (0..m, 0..n) { mut s: f32 = 0.0; for k in 0..l { s += a[i, k] * b[k, j] }; c[i, j] = s }
+    c
+}
+// Not products: the name stands for something else, or the wrong index is summed
+fn others(a: Tensor<f32, [_, _]>, b: Tensor<f32, [_, _]>, n: int) -> f32 {
+    mut (c, d) = (zeros(n, n), zeros(n, n))
+    for i in 0..n { for k in 0..n { let x = a[k, i]; for j in 0..n { c[i, j] += x * b[k, j] } } }
+    for i in 0..n { for k in 0..n { let x = a[i, k] + 1.0; for j in 0..n { d[i, j] += x * b[k, j] } } }
+    mut right: f32 = 0.0
+    for (i, j) in (0..n, 0..n) {
+        mut (s, t) = (f32(0.0), f32(0.0))
+        strict for k in 0..n { s += a[k, i] * b[k, j]; t += (a[i, k] + 1.0) * b[k, j] }
+        right += (c[i, j] - s).abs() + (d[i, j] - t).abs()
+    }
+    right
+}
+fn main() {
+    let one = hidden(-2)
+    mut good = 0
+    for (m, l, n) in [(1, 1, 1), (3, 40, 9), (4, 4, 4), (5, 7, 6), (2, 33, 21), (17, 33, 21), (40, 5, 64)] {
+        let (a, b) = (make(m * one, l * one, 1), make(l * one, n * one, 2))
+        let want = slow(a, b)
+        for c in [shapes(a, b), typed(a, b), named(a, b), named_right(a, b), ranges(a, b), two_ranges(a, b)] { if same(c, want) { good += 1 } }
+    }
+    print(good)
+    print(others(make(9, 9, 3), make(9, 9, 4), 9))
+}

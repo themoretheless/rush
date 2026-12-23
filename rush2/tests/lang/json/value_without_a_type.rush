@@ -1,0 +1,15 @@
+//! spec: 9.3 j["a"][0] of a Json never fails: what is missing is null; get tells the difference
+//! expect:
+//! | Some(20)
+//! | true
+//! | true
+//! | true
+//! | false
+fn main() ! Error {
+    let j = json.parse("{\"a\": [10, 20], \"n\": null}")?
+    print(j["a"][1].as_int())
+    print(j["a"][5].is_null())
+    print(j["x"]["y"].is_null())
+    print(j.get("n").is_some())
+    print(j.get("x").is_some())
+}

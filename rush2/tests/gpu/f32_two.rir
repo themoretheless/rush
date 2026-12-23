@@ -1,0 +1,60 @@
+; Float operations with two operands; subnormal numbers are left out
+; kernel @f32_two$gpu 2000 1 1
+; buf a f32 2000 edge 40
+; env 0 ptr a 0
+; env 8 i64 2000
+; buf b f32 2000 edge 41
+; env 16 ptr b 0
+; env 24 i64 2000
+; buf o f32 12000 zero
+; env 32 ptr o 0
+; env 40 i64 12000
+func @f32_two$gpu(i64, i64, i64, i64) -> () {
+b0:
+  %0 = param.i64 0
+  %1 = param.i64 1
+  %2 = param.i64 2
+  %3 = param.i64 3
+  %4 = load.i64 %3[0]
+  %5 = load.f32 %4[%0*4]
+  %6 = load.i64 %3[16]
+  %7 = load.f32 %6[%0*4]
+  %8 = const.i64 6
+  %9 = mul.i64 %0, %8
+  %10 = const.i64 0
+  %11 = add.i64 %9, %10
+  %12 = fadd.f32 %5, %7
+  %13 = load.i64 %3[32]
+  store.f32 %12, %13[%11*4]
+  %14 = const.i64 6
+  %15 = mul.i64 %0, %14
+  %16 = const.i64 1
+  %17 = add.i64 %15, %16
+  %18 = fsub.f32 %5, %7
+  store.f32 %18, %13[%17*4]
+  %19 = const.i64 6
+  %20 = mul.i64 %0, %19
+  %21 = const.i64 2
+  %22 = add.i64 %20, %21
+  %23 = fmul.f32 %5, %7
+  store.f32 %23, %13[%22*4]
+  %24 = const.i64 6
+  %25 = mul.i64 %0, %24
+  %26 = const.i64 3
+  %27 = add.i64 %25, %26
+  %28 = fdiv.f32 %5, %7
+  store.f32 %28, %13[%27*4]
+  %29 = const.i64 6
+  %30 = mul.i64 %0, %29
+  %31 = const.i64 4
+  %32 = add.i64 %30, %31
+  %33 = fmin.f32 %5, %7
+  store.f32 %33, %13[%32*4]
+  %34 = const.i64 6
+  %35 = mul.i64 %0, %34
+  %36 = const.i64 5
+  %37 = add.i64 %35, %36
+  %38 = fmax.f32 %5, %7
+  store.f32 %38, %13[%37*4]
+  ret
+}

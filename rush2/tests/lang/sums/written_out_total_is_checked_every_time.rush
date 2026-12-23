@@ -1,0 +1,11 @@
+//! spec: 6.1 an accumulator is changed only by v += e and v -= e; a = a + x is an ordinary addition
+//! expect:
+//! trap: addition at 8
+fn main() {
+    let big = int.parse("9223372036854775807") ?? 0
+    mut a = 0
+    for x in [big, 1, -1] {
+        a = a + x
+    }
+    print(a)
+}

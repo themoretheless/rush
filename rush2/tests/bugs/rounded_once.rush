@@ -1,0 +1,33 @@
+// Expected, exact values: 4377498837804122112 twice, -4845873199050653696, 4377498837804122112 three times, 4384254237245177856, 880803840, -1291845632.
+// Found: in code with T the product was rounded alone. Repaired by the part for lanes (operators of generic code count when the type is a number).
+// a * b + c is rounded once, in generic code as in code with numbers (spec 2.1 rule 5)
+fn plain(a: f64, b: f64, c: f64) -> f64 { a * b + c }
+fn sum<T: Float>(a: T, b: T, c: T) -> T { a * b + c }
+fn minus<T: Float>(a: T, b: T, c: T) -> T { c - a * b }
+fn both<T: Float>(a: T, b: T, c: T) -> T { a * b - c * c }
+fn named<T: Float>(a: T, b: T, c: T) -> T { let p = a * b
+    p + c }
+fn change<T: Float>(a: T, b: T, c: T) -> T { mut s = c
+    s += a * b
+    s }
+fn total<T: Float>(a: [T], b: [T], start: T) -> T { mut s = start
+    for i in 0..a.len() { s += a[i] * b[i] }
+    s }
+trait Third { const THIRD: Self
+    fn rest(self, n: Self) -> Self }
+impl Third for f32 { const THIRD: f32 = 0.33333334
+    fn rest(self, n: f32) -> f32 { self - n * f32.THIRD } }
+fn main() {
+    let e = 2.220446049250313e-16
+    let x = 1.0 + e
+    print(int.from_bits(plain(x, x, -1.0)))
+    print(int.from_bits(sum(x, x, -1.0)))
+    print(int.from_bits(minus(x, x, 1.0)))
+    print(int.from_bits(both(x, x, 1.0)))
+    print(int.from_bits(named(x, x, -1.0)))
+    print(int.from_bits(change(x, x, -1.0)))
+    print(int.from_bits(total([x, x, x], [x, x, x], -3.0)))
+    let y = f32(1.0) + 1.1920929e-7
+    print(i32.from_bits(sum(y, y, f32(-1.0))))
+    print(i32.from_bits(f32(1.0).rest(3.0)))
+}

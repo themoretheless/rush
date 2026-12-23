@@ -1,0 +1,16 @@
+//! spec: 1.2 functions may stand inside of the braces of a structure
+//! expect:
+//! | 8
+//! | Counter(n: 4)
+struct Counter {
+    n: int = 0
+    fn new() -> Counter { Counter() }
+    fn add(mut self, k: int) { self.n += k }
+    fn double(self) -> int { self.n * 2 }
+}
+fn main() {
+    mut c = Counter.new()
+    c.add(4)
+    print(c.double())
+    print(c)
+}

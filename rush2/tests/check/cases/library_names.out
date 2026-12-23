@@ -1,0 +1,50 @@
+error[E0111]: `=` is missing, found `:`
+  --> ../cases/library_names.rush:11:24 in main
+11 |     let d = dict(x=5, y: 6)
+                            ^
+  try F1: let d = dict(x=5, y =: 6)
+error[E0205]: `list` is called `read_dir` here
+  --> ../cases/library_names.rush:3:17 in main
+3 |     for e in fs.list("a")? { print(fs.read_text(e)?) }
+                    ^^^^
+  std/fs.rush:11:57 fn read_dir(path: str = ".") -> List<Entry> !
+  fix F2: for e in fs.read_dir("a")? { print(fs.read_text(e)?) }
+error[E0308]: expected `str`, found `Entry`
+  --> ../cases/library_names.rush:3:49 in main
+3 |     for e in fs.list("a")? { print(fs.read_text(e)?) }
+                                                    ^
+  wanted `str`, found `Entry`
+  std/fs.rush:4:43 the parameter is `path: str`
+  fix F3: for e in fs.list("a")? { print(fs.read_text(e.path)?) }
+error[E0205]: `http.serve` answers until the program ends and gives nothing back; the server that runs beside the program is `http.start`
+  --> ../cases/library_names.rush:4:18 in main
+4 |     let s = http.serve(8080, |r| Response.text("x"))
+                     ^^^^^
+  fix F4: let s = http.start(8080, |r| Response.text("x"))
+error[E0201]: the module `http` has no `start`
+  --> ../cases/library_names.rush:4:18 in main
+4 |     let s = http.serve(8080, |r| Response.text("x"))
+                     ^^^^^
+error[E0308]: expected `Mesh`, found `Sdf`
+  --> ../cases/library_names.rush:7:19 in main
+7 |     let m: Mesh = q
+                      ^
+  wanted `Mesh`, found `Sdf`
+  7:12 the type is written here
+  try F5: the type of the value: let m: Sdf = q
+  try F6: let m: Mesh = q.to_mesh(?cell)?
+error[E0206]: `Response !` has no field `status`, the value inside has one
+  --> ../cases/library_names.rush:10:10 in main
+10 |     if r.status == 200 { print(1) }
+              ^^^^^^
+  try F7: pass the error on: if r?.status == 200 { print(1) }
+  try F8: it is always there; otherwise the task ends: if r.unwrap().status == 200 { print(1) }
+error[E0205]: `http.serve` answers until the program ends and gives nothing back; the server that runs beside the program is `http.start`
+  --> ../cases/library_names.rush:13:16 in main
+13 |     spawn http.serve("a:80", |r| Response())
+                    ^^^^^
+  fix F9: spawn http.start("a:80", |r| Response())
+error[E0201]: the module `http` has no `start`
+  --> ../cases/library_names.rush:13:16 in main
+13 |     spawn http.serve("a:80", |r| Response())
+                    ^^^^^

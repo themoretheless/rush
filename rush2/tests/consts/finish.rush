@@ -1,0 +1,22 @@
+// finish gives an Err when the value would not fulfil the invariants of its structure
+struct Span { low: int, high: int, invariant low <= high }
+struct Even { xs: List<int>, n: int = 1, invariant forall x in xs: x % 2 == 0, invariant n > 0 }
+struct Two<T> { n: T, span: Span, invariant span.low != 5 }
+trait Read { fn read(all: [int], i: int) -> Self }
+impl Read for int { fn read(all: [int], i: int) -> int { all[i] } }
+impl Read for List<int> { fn read(all: [int], i: int) -> List<int> { mut l = List<int>(); for x in all[i..] { l.push(x) }; l } }
+impl Read for Span { fn read(all: [int], i: int) -> Span { Span(low: all[i], high: 100) } }
+fn fill<T>(all: [int]) -> T ! Error {
+    mut p = Partial<T>()
+    for f in fields_of<T>() { if !f.has_default { p.set(f, f.Type.read(all, f.index)) } }
+    p.finish()
+}
+fn show<T: Show>(x: T ! Error) { match x { Ok(v) => print(v), Err(e) => print(f"! {e}") } }
+fn main() {
+    show(fill<Span>([1, 2]))
+    show(fill<Span>([3, 2]))
+    show(fill<Even>([2, 4, 6]))
+    show(fill<Even>([2, 3, 6]))
+    show(fill<Two<int>>([1, 7]))
+    show(fill<Two<int>>([1, 5]))
+}

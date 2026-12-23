@@ -1,0 +1,8 @@
+//! spec: 2.6, 9.3 where a Json is wanted a literal of maps and lists becomes one, name is a visible variable
+//! expect:
+//! | {"model":"m","stream":true,"parts":[1,"b",null]}
+fn main() {
+    let name = "m"
+    let j: Json = {"model": name, "stream": true, "parts": [1, "b", None]}
+    print(json.stringify(j).replace(" ", ""))
+}

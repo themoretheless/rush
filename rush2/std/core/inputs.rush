@@ -1,0 +1,206 @@
+//! Inputs for `test "…" for x: T { … }`. An input is made from a row of choices. When a test fails, choices are taken away and made smaller as long
+//! as it still fails, so every type that can be made can also be made smaller
+
+/// How many inputs a test gets, and how many smaller ones are tried when one fails
+const INPUTS = 256
+const TRIES = 600
+
+/// The seed of all tests. `rush test --cases N --seed N` puts other numbers here (target_set in check_body.r)
+const FIRST_SEED = 20250101
+/// One of so many inputs has to get through what the test `requires`
+const RARELY = 40
+
+/// Where the choices come from: the first ones from `fixed`, the others by chance, or 0 while a failure is made smaller
+struct Dice { fixed: List<int> = List(), taken: List<int> = List(), state: u64 = 0, round: int = INPUTS, depth: int = 0 }
+impl Dice {
+    /// A number below n; 0 is the simplest choice. Among the fixed ones -1 is the greatest, -2 the one below it
+    fn draw(mut self, n: int) -> int requires n >= 1 {
+        let i = self.taken.len()
+        mut x = 0
+        if i < self.fixed.len() { let y = self.fixed[i]; x = if y < 0 { (n + y).max(0) } else { y % n } } else if self.state != 0 {
+            self.state = self.state *% 6364136223846793005 +% 1442695040888963407
+            x = int((self.state ^ self.state >> 29) >> 1) % n
+        }
+        self.taken.push(x)
+        x
+    }
+    /// The same, but the first inputs of a test get x
+    fn first(mut self, n: int, x: int) -> int { if self.round < 8 && self.state != 0 { self.taken.push(x); x } else { self.draw(n) } }
+    /// Is there one more element? Lists have about 5, those deep inside of others fewer
+    fn more(mut self) -> bool { self.draw(6) > self.depth.min(5) }
+}
+
+/// 0, 1, -1, 2, -2 …
+fn around(x: int) -> int { if x % 2 == 1 { x / 2 + 1 } else { -(x / 2) } }
+fn whole<T: Int>(mut d: Dice) -> T {
+    let r = d.round
+    let kind = d.first(8, if r == 3 || r == 4 { 2 } else { 0 })
+    if kind == 0 { return T.wrapping(around(d.first(41, if r < 3 { r } else { 0 }))) }
+    if kind == 1 { return T.wrapping(around(d.draw(2001))) }
+    if kind == 2 { return match d.first(4, r - 3) { 0 => T.MIN, 1 => T.MAX, 2 => T.wrapping(T.MIN +% 1), _ => T.wrapping(T.MAX -% 1) } }
+    let bits = d.draw(T.BITS) + 1
+    let x = d.draw(int.MAX) >> (63 - bits).max(0)
+    T.wrapping(if d.draw(2) == 1 { -x } else { x })
+}
+fn real<T: Float>(mut d: Dice) -> T {
+    let r = d.round
+    let kind = d.first(6, if r < 3 { 0 } else { 2 })
+    if kind == 0 { return T(around(d.first(41, r))) }
+    if kind == 1 { return T(around(d.draw(20001))) / 16 }
+    if kind == 2 { return match d.first(7, (r - 3).max(0)) { 0 => T.NAN, 1 => T.INFINITY, 2 => -T.INFINITY, 3 => T(-0.0), 4 => T.MAX, 5 => T.MIN, _ => T.EPSILON } }
+    if kind == 3 { return T(f64.from_bits(d.draw(int.MAX))) }
+    T(f64(around(d.draw(1 << 40))) / 1e6)
+}
+fn letter(mut d: Dice) -> char {
+    let kind = d.draw(12)
+    if kind < 7 { return char(97 + d.draw(26)) }
+    if kind == 7 { return char(48 + d.draw(10)) }
+    if kind == 8 { return ' ' }
+    if kind == 9 { return ['\n', '"', '\\', '\0', '\t', '{', '\'', ','][d.draw(8)] }
+    if kind == 10 { return ['é', 'ß', '日', '😀', '\u{301}', '\u{feff}', '\u{10ffff}', '\u{2028}'][d.draw(8)] }
+    let c = d.draw(0x11_0000 - 0x800)
+    char(if c < 0xd800 { c } else { c + 0x800 })
+}
+
+/// A value of the type from choices; all 0 give a small one
+trait Input { fn input(mut d: Dice) -> Self }
+impl Input for int { fn input(mut d: Dice) -> int { whole(mut d) } }
+impl Input for i8 { fn input(mut d: Dice) -> i8 { whole(mut d) } }
+impl Input for i16 { fn input(mut d: Dice) -> i16 { whole(mut d) } }
+impl Input for i32 { fn input(mut d: Dice) -> i32 { whole(mut d) } }
+impl Input for u8 { fn input(mut d: Dice) -> u8 { whole(mut d) } }
+impl Input for u16 { fn input(mut d: Dice) -> u16 { whole(mut d) } }
+impl Input for u32 { fn input(mut d: Dice) -> u32 { whole(mut d) } }
+impl Input for u64 { fn input(mut d: Dice) -> u64 { whole(mut d) } }
+impl Input for f32 { fn input(mut d: Dice) -> f32 { real(mut d) } }
+impl Input for f64 { fn input(mut d: Dice) -> f64 { real(mut d) } }
+impl Input for bool { fn input(mut d: Dice) -> bool { d.first(2, d.round & 1) == 1 } }
+impl Input for char { fn input(mut d: Dice) -> char { letter(mut d) } }
+impl Input for String { fn input(mut d: Dice) -> String { mut s = String(); while d.more() { s += letter(mut d) } s } }
+impl Input for str { fn input(mut d: Dice) -> str { String.input(mut d) } }
+impl<T> Input for List<T> {
+    fn input(mut d: Dice) -> List<T> {
+        mut xs = List<T>()
+        d.depth += 1
+        while d.more() { xs.push(T.input(mut d)) }
+        d.depth -= 1
+        xs
+    }
+}
+impl<T> Input for [T] { fn input(mut d: Dice) -> [T] { List<T>.input(mut d) } }
+impl<T, n> Input for [T; n] {
+    fn input(mut d: Dice) -> [T; n] {
+        mut xs = List<T>.with_capacity(n)
+        for _ in 0..n { xs.push(T.input(mut d)) }
+        mem.ptr(xs).cast<[T; n]>().load(0)
+    }
+}
+impl<K, V> Input for Map<K, V> { fn input(mut d: Dice) -> Map<K, V> { Map.from(List<(K, V)>.input(mut d)) } }
+impl<T> Input for Set<T> { fn input(mut d: Dice) -> Set<T> { Set.from(List<T>.input(mut d)) } }
+impl<T> Input for T {
+    fn input(mut d: Dice) -> T {
+        d.depth += 1
+        let x = if const T.is_enum { variant(mut d) } else {
+            mut p = Partial<T>()
+            for f in fields_of<T>() { p.set(f, f.Type.input(mut d)) }
+            p.build()
+        }
+        d.depth -= 1
+        x
+    }
+}
+/// Deep inside of a type that contains itself: the variants with the fewest parts
+fn variant<T>(mut d: Dice) -> T {
+    if d.depth > 60 { mem.stop(9, f"no input for a test: every value of {T.name} contains another one") }
+    mut (many, least) = (0, 1000)
+    for v in variants_of<T>() { many += 1; least = least.min(v.fields.len()) }
+    let deep = d.depth > 4
+    if deep { many = 0; for v in variants_of<T>() { if v.fields.len() == least { many += 1 } } }
+    mut left = d.draw(many)
+    for v in variants_of<T>() {
+        if !deep || v.fields.len() == least {
+            if left == 0 {
+                mut p = v.partial()
+                for f in v.fields { p.set(f, f.Type.input(mut d)) }
+                return v.build(p)
+            }
+            left -= 1
+        }
+    }
+    mem.stop(9, "a variant is missing")
+}
+
+/// The input of these dice and what the test says to it. None: the test is content, or no value can be made of the choices, as with an invariant
+/// seen: how many inputs the test has taken
+fn fails<T: Show>(body: fn(T) -> bool ! Error, d: Dice, mut seen: int) -> (T, Error, List<int>)? {
+    let Ok((x, taken)) = attempt { mut e = d; let x = T.input(mut e); (x, e.taken) } else { return None }
+    match attempt { body(x)? } {
+        Ok(let_in) => { if let_in { seen += 1 }; None }
+        Err(e) => Some((x, e, taken))
+    }
+}
+
+/// `test "…" for x: T { … }` is a call of this: the test runs with 256 inputs. The first that fails is made smaller and named. The body
+/// gives false for an input that `requires` does not let through; others are made in its place
+@prelude pub fn test_inputs<T: Show>(body: fn(T) -> bool ! Error) {
+    let seed = u64.from_bits(FIRST_SEED) *% 0x9e37_79b9_7f4a_7c15 | 1
+    mut (seen, round) = (0, 0)
+    while seen < INPUTS {
+        if round >= INPUTS * RARELY {
+            mem.stop(7, f"`requires` lets only {seen} of {round} inputs through; make inputs that fit: a smaller type, or numbers from which the test makes them")
+        }
+        let now = round
+        round += 1
+        let Some(found) = fails<T>(body, Dice(state: seed +% u64(now) *% 0xd134_2543_de82_ef94 *% 2, round: now), mut seen) else { continue }
+        let (x, e, _) = smaller<T>(body, found)
+        mut w = String()
+        x.show_source(mut w)
+        let at = if e.place() == "" { "" } else { f" ({e.place()})" }
+        mem.stop(7, f"the test fails for {w}: {e}{at}")
+    }
+}
+
+fn smaller<T: Show>(body: fn(T) -> bool ! Error, found: (T, Error, List<int>)) -> (T, Error, List<int>) {
+    mut (best, tries, again, seen) = (found, 0, true, 0)
+    while again {
+        again = false
+        // Choices are left out, eight neighbours at first, then fewer
+        for size in [8, 4, 2, 1] {
+            mut i = best.2.len() - size
+            while i >= 0 && tries < TRIES {
+                mut row: List<int> = best.2[..i]
+                row.extend(best.2[i + size..])
+                tries += 1
+                if let Some(b) = fails<T>(body, Dice(fixed: row), mut seen) { if simpler(b.2, best.2) { best = b; again = true } }
+                i = (i - 1).min(best.2.len() - size)
+            }
+        }
+        // Each choice becomes smaller: 0, half, one less
+        mut i = 0
+        while i < best.2.len() && tries < TRIES {
+            mut step = best.2[i]
+            while step > 0 && i < best.2.len() && tries < TRIES {
+                mut row = best.2
+                row[i] = (row[i] - step).max(0)
+                tries += 1
+                let b = fails<T>(body, Dice(fixed: row), mut seen)
+                if let Some(b) = b { if simpler(b.2, best.2) { best = b; again = true; step = step.min(best.2[i.min(best.2.len() - 1)]); continue } }
+                step = step / 2
+            }
+            // A simpler kind of number often needs another number behind it
+            for kind in 0..(if i + 1 < best.2.len() && best.2[i] <= 8 { best.2[i] } else { 0 }) {
+                for end in [-2, -1] {
+                    if i + 1 >= best.2.len() || kind >= best.2[i] || tries >= TRIES { break }
+                    mut row = best.2
+                    (row[i], row[i + 1]) = (kind, end)
+                    tries += 1
+                    if let Some(b) = fails<T>(body, Dice(fixed: row), mut seen) { if simpler(b.2, best.2) { best = b; again = true } }
+                }
+            }
+            i += 1
+        }
+    }
+    best
+}
+/// Fewer choices are simpler, then smaller ones
+fn simpler(a: [int], b: [int]) -> bool { if a.len() != b.len() { a.len() < b.len() } else { a < b } }

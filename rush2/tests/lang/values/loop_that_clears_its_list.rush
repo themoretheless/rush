@@ -1,0 +1,15 @@
+//! spec: 3.4 rule S: a loop goes over the elements that the list had at its begin
+//! expect:
+//! | [1]
+//! | [2]
+//! | [3]
+//! | [[101], [102], [103]]
+fn main() {
+    mut xs: List<List<int>> = [[1], [2], [3]]
+    for (i, x) in xs.enumerate() {
+        if i == 0 { xs.clear() }
+        xs.push([x[0] + 100])
+        print(x)
+    }
+    print(xs)
+}

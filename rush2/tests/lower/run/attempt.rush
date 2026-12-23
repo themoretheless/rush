@@ -1,0 +1,39 @@
+// attempt: results that leave the task, failures as errors, nested, in loops, with ? and return, locks of code that failed
+struct P { name: String, xs: List<int> }
+fn risky(k: int) -> int { let xs = [1, 2, 3]; xs[k] }
+fn main() {
+    let a = attempt { risky(1) }
+    match a { Ok(v) => print(v), Err(e) => print(e.text) }
+    let b = attempt { risky(7) }
+    match b { Ok(v) => print(v), Err(e) => { print(e.text != ""); print(e.kind == ErrorKind.Trap) } }
+    let base = [10, 20, 30]
+    let s = f"base{base.len()}"
+    let c = attempt {
+        mut p = P(String(), [])
+        for i in 0..5 { p.xs.push(base[i % 3] + i) }
+        p.name = f"{s}!"
+        p
+    }
+    match c { Ok(p) => print(f"{p.name} {p.xs}"), Err(e) => print(e.text) }
+    mut good = 0
+    for k in 0..200 {
+        let r = attempt { if k % 3 == 0 { panic(f"no {k}") }; [f"x{k}", s] }
+        match r { Ok(v) => { if v[0] == f"x{k}" && v[1] == "base3" { good += 1 } }, Err(e) => { if e.text != f"no {k}" { print(e.text) } } }
+    }
+    print(good)
+    let d = attempt { if base.len() == 3 { return 5 }; 6 }
+    print(d ?? 0)
+    print((attempt { panic("nobody looks") }) is Err(_))
+    let nested = attempt {
+        let i = attempt { risky(9) }
+        match i { Ok(v) => v, Err(e) => e.text.len() }
+    }
+    print((nested ?? 0) > 0)
+    let m = Mutex(1)
+    let q = attempt { m.lock(|mut v| { v = 2; panic("in the lock") }) }
+    print(q is Err(_))
+    let q2 = attempt { m.lock(|v| v) }
+    match q2 { Ok(v) => print(v), Err(e) => print(e.text) }
+    m.reset(9)
+    print(m.lock(|v| v))
+}

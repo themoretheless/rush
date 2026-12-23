@@ -1,0 +1,13 @@
+; needs: strict
+; misuse: reading 8 bytes at offset 88 of a chunk of a region with 4096 bytes, which were given back to the region
+func @main() -> (i64) {
+b0:
+  %1 = slot.i64 48 align 16
+  mfill %1, 0, 48
+  %2 = callx.i64 @rt_region_more(%1, 64, 16)
+  %3 = callx.i64 @rt_region_more(%1, 5000, 16)
+  mfill %2, 1, 64
+  callx @rt_region_give(%1, %2, 64)
+  %4 = load.i64 %2[56]
+  ret %4
+}

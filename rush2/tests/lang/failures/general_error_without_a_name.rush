@@ -1,0 +1,12 @@
+//! spec: 1.2 T ! is a result with the general Error
+//! expect:
+//! | 4
+//! | 7 is odd
+fn half(n: int) -> int ! {
+    if n % 2 != 0 { return Err(f"{n} is odd") }
+    n / 2
+}
+fn main() ! {
+    print(half(8)?)
+    if let Err(e) = half(7) { print(e.text) }
+}

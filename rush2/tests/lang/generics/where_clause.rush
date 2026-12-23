@@ -1,0 +1,14 @@
+//! spec: 1.2, 2.4 where behind the signature
+//! expect:
+//! | dog+dog
+trait Name { fn name(self) -> str }
+struct Dog {}
+impl Name for Dog { fn name(self) -> str { "dog" } }
+fn both<A, B>(a: A, b: B) -> str
+    where A: Name, B: Name
+{
+    a.name() + "+" + b.name()
+}
+fn main() {
+    print(both(Dog(), Dog()))
+}

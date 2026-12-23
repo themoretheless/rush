@@ -1,0 +1,99 @@
+; arguments that must change places before the call: swaps, rotations, copies, values from the stack
+; out: 1034259876
+; out: 9876543210
+; out: 1119998
+; out: 1234567890
+; out: 4
+; out: 3
+; out: c057000000000000
+; expect: 12146490974
+func @show(i64, i64, i64, i64, i64, i64, i64, i64, i64, i64) -> (i64) noinline {
+b0:
+  %0 = param.i64 0
+  %1 = param.i64 1
+  %2 = param.i64 2
+  %3 = param.i64 3
+  %4 = param.i64 4
+  %5 = param.i64 5
+  %6 = param.i64 6
+  %7 = param.i64 7
+  %8 = param.i64 8
+  %9 = param.i64 9
+  %10 = mul.i64 %0, 10
+  %11 = add.i64 %10, %1
+  %12 = mul.i64 %11, 10
+  %13 = add.i64 %12, %2
+  %14 = mul.i64 %13, 10
+  %15 = add.i64 %14, %3
+  %16 = mul.i64 %15, 10
+  %17 = add.i64 %16, %4
+  %18 = mul.i64 %17, 10
+  %19 = add.i64 %18, %5
+  %20 = mul.i64 %19, 10
+  %21 = add.i64 %20, %6
+  %22 = mul.i64 %21, 10
+  %23 = add.i64 %22, %7
+  %24 = mul.i64 %23, 10
+  %25 = add.i64 %24, %8
+  %26 = mul.i64 %25, 10
+  %27 = add.i64 %26, %9
+  callx @rt_test_print(%27)
+  ret %27
+}
+func @f(i64, i64, i64, i64, i64, i64, i64, i64, i64, i64) -> (i64) noinline {
+b0:
+  %0 = param.i64 0
+  %1 = param.i64 1
+  %2 = param.i64 2
+  %3 = param.i64 3
+  %4 = param.i64 4
+  %5 = param.i64 5
+  %6 = param.i64 6
+  %7 = param.i64 7
+  %8 = param.i64 8
+  %9 = param.i64 9
+  %10 = call.i64 @show(%1, %0, %3, %4, %2, %5, %9, %8, %7, %6)
+  %11 = call.i64 @show(%9, %8, %7, %6, %5, %4, %3, %2, %1, %0)
+  %12 = call.i64 @show(%0, %0, %0, %1, %1, %1, %9, %9, %9, %8)
+  %13 = call.i64 @show(%1, %2, %3, %4, %5, %6, %7, %8, %9, %0)
+  %14 = add.i64 %10, %11
+  %15 = add.i64 %12, %13
+  %16 = add.i64 %14, %15
+  ret %16
+}
+func @g(f64, f32, f64, v, v) -> (f64) noinline {
+b0:
+  %0 = param.f64 0
+  %1 = param.f32 1
+  %2 = param.f64 2
+  %3 = param.v 3
+  %4 = param.v 4
+  %5 = fcut.f32 %0
+  %6 = fext.f64 %1
+  %7 = icmp.eq.i32 1, 1
+  %8 = fcmp.gt.f64 %0, %2
+  br %8, b1, b2
+b1:
+  %9 = call.f64 @g(%2, %5, %6, %4, %3)
+  ret %9
+b2:
+  %10 = vext.i64.2d %3, 0
+  %11 = vext.i64.2d %4, 0
+  callx @rt_test_print(%10)
+  callx @rt_test_print(%11)
+  %12 = fsub.f64 %2, %0
+  %13 = fsub.f64 %12, %6
+  ret %13
+}
+func @main() -> (i64) {
+b0:
+  %1 = call.i64 @f(0, 1, 2, 3, 4, 5, 6, 7, 8, 9)
+  %2 = const.f64 0x4059000000000000
+  %3 = const.f32 0x41200000
+  %4 = const.f64 0x4000000000000000
+  %5 = vsplat.v.2d 3
+  %6 = vsplat.v.2d 4
+  %7 = call.f64 @g(%2, %3, %4, %5, %6)
+  callx @rt_test_print_f64(%7)
+  ret %1
+}

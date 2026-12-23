@@ -1,0 +1,14 @@
+// The caller would read xs[s.at] without a test
+struct Cursor1 { at: int, len: int
+    invariant 0 <= at && at < len  //! fails
+    fn step(mut self) { self.at += 1 }
+}
+fn main() -> int {
+    let xs = [4, 5]
+    mut s = Cursor1(0, 2)
+    s.step()
+    out(xs[s.at])  //> 5
+    s.step()
+    out(xs[s.at])
+    0
+}

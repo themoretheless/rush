@@ -1,0 +1,18 @@
+//! spec: 2.1 rule 5: floats follow IEEE 754 strictly: no reordering
+//! expect:
+//! | 0.30000000000000004
+//! | false
+//! | false
+//! | 0.0
+//! | 1.0
+fn main() {
+    let a = 0.1
+    let b = 0.2
+    let c = 0.3
+    print(a + b)
+    print(a + b == c)
+    print((a + b) + c == a + (b + c))
+    let big = 1e16
+    print(big + 1.0 - big)
+    print(big - big + 1.0)
+}

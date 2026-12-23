@@ -1,0 +1,17 @@
+//! spec: 6.1 over an Iter, whose elements have no positions, the values are added in order
+//! expect:
+//! | 0.0
+struct Ones { left: int }
+impl Iter<f64> for Ones {
+    fn next(mut self) -> f64? {
+        if self.left == 0 { return None }
+        self.left -= 1
+        if self.left == 63 { Some(1e16) } else { Some(1.0) }
+    }
+}
+fn main() {
+    let big = 1e16
+    mut s = 0.0
+    for x in Ones(64) { s += x }
+    print(s - big)
+}

@@ -1,0 +1,18 @@
+//! spec: 3.3 a resource closes when its variable gets another value, and only once
+//! expect:
+//! | 1
+//! | 2
+struct Two { files: List<File>, one: File }
+fn made(p: str) -> Two ! Error { Two(files: [fs.create(p)?], one: fs.create(p + "2")?) }
+fn main() ! Error {
+    let p = path.join(fs.temp_dir()?, "a.txt")
+    mut two = made(p)?
+    two = made(p)?
+    print(two.files.len())
+    mut f = fs.create(p)?
+    f = fs.create(p)?
+    f.write("x")
+    mut l = [fs.create(p)?, fs.create(p)?]
+    l = [fs.create(p)?, fs.create(p)?]
+    print(l.len())
+}

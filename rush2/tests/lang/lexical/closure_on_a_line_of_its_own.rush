@@ -1,0 +1,8 @@
+//! spec: 1.1 a line that begins with | and no blank behind it begins a statement: a closure as the value of the block
+//! expect:
+//! | 11
+fn adder(k: int) -> dyn fn(int) -> int {
+    let twice = k * 2
+    |x| x + twice
+}
+fn main() { print(adder(5)(1)) }

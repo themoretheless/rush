@@ -1,0 +1,116 @@
+# MEM-29: a taken argument is not used again
+fn end(line: String) -> String {
+    mut r: String = line
+    r += "abcd" // grow D
+    return r
+}
+fn main() {
+    while ? {
+        let s: String = "abc" // new F1
+        let t: String = end(s)
+        print(t)
+    }
+}
+
+# MEM-30: a list sees an element that another list with the same home owns
+struct Two { a: List<String>, b: List<str> }
+fn main() {
+    let a: List<String> = ["abcd", "abc"] // new F0 x3
+    mut b: List<str> = []
+    b.push(a[0][..]) // append F0
+    let t: Two = Two { a: a, b: b }
+    print(t)
+}
+
+# MEM-31: the copy that a view gets is new memory that travels on
+struct Tok { s: str, at: int }
+fn main() {
+    mut toks: List<Tok> = []
+    while ? {
+        let l: List<String> = ["abc"] // new F0 x2
+        let v: [String] = l[..]
+        toks.push(Tok { s: v[0][..], at: 8 }) // grow F0
+    }
+    print(toks)
+}
+
+# MEM-32: a function called through dyn stores new memory in its parameter
+closed fn fill(mut out: List<str>, n: int) {
+    out.push(fmt(n)) // grow R0, new R0
+}
+fn main() {
+    mut best: str = "abcd"
+    let n: int = 3
+    while ? {
+        mut names: List<str> = []
+        fill(mut names, n)
+        best = names[0] // give
+    }
+    print(best)
+}
+
+# MEM-32: a function called through dyn replaces its parameter and gives back a view of the new value
+closed fn next(mut line: String, n: int) -> str {
+    line = fmt(n) // new R0, give
+    line += "abcd" // grow R0
+    return line[..]
+}
+fn main() {
+    mut line: String = "ab" // new F0
+    mut seen: List<str> = []
+    let old: str = line[..] // copy F0
+    while ? {
+        seen.push(next(mut line, 4)) // deep F0, grow F0
+    }
+    print(old)
+    line += "abcd" // grow F0
+    print(seen)
+}
+
+# MEM-36: a second name that can stand for several elements
+fn main() {
+    let xs: List<String> = ["ab", "abc", "abcd"] // new F0 x4
+    mut out: List<String> = []
+    mut best: String = xs[0]
+    for x in xs {
+        if ? {
+            best = x
+        }
+    }
+    out.push(best) // grow F0, copy F0
+    out[0] += "abcd" // grow F0
+    print(xs)
+    print(out)
+}
+
+# MEM-31: the same, a callee changes the owner, so there has to be a copy
+struct Tok { s: str, at: int }
+fn longer(mut line: String) {
+    line += "ab" // grow R0
+}
+fn main() {
+    mut toks: List<Tok> = []
+    mut l: List<String> = ["abc"] // new F0 x2
+    while ? {
+        let v: str = l[0][..] // copy F0
+        let w: str = v
+        longer(mut l[0])
+        toks.push(Tok { s: w, at: 8 }) // grow F0
+    }
+    print(toks)
+}
+
+# MEM-32: a function called through dyn gives a view in its parameter another value
+closed fn step(mut at: str, n: int) {
+    at = fmt(n) // new R0
+}
+fn main() {
+    mut best: str = "abcd"
+    while ? {
+        mut at: str = "ab"
+        step(mut at, 3)
+        best = at
+    }
+    print(best)
+}
+

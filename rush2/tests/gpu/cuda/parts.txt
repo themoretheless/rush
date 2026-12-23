@@ -1,0 +1,22 @@
+# grids that are cut because they have more than 65535 blocks
+# FAKECUDA world=linux threads=16
+open
+kernel cube 32 3
+kernel fill 16 1
+block a 16M
+go fill 1100001 1 1 1 a:4:4400004 0
+wait 1
+log
+go cube 1 1100000 1 1 a:3:4400000 1 1100000 1100000
+wait 1
+sum a 0 1100001
+log
+# the lowest failing round lies in the second part
+go cube 1 1100000 1 1 a:3:4400000 1 1100000 1048999
+wait 1
+log
+go cube 3 5 200 1 a:3:12000 3 5 3000
+wait 1
+log
+close
+count

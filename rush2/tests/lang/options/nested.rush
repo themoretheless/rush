@@ -1,0 +1,20 @@
+//! spec: 1.2 type = base ('?')*: an option of an option
+//! expect:
+//! | value 1
+//! | empty
+//! | missing
+fn look(m: Map<str, int?>, k: str) -> str {
+    match m.get(k) {
+        Some(Some(n)) => f"value {n}"
+        Some(None) => "empty"
+        None => "missing"
+    }
+}
+fn main() {
+    mut m = Map<str, int?>()
+    m["a"] = 1
+    m["b"] = None
+    print(look(m, "a"))
+    print(look(m, "b"))
+    print(look(m, "c"))
+}

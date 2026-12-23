@@ -1,0 +1,13 @@
+inside: ok
+outside: Denied cannot read `other/a.txt`: a function around it has `uses fs.read("data/")`, which does not cover fs.read("other/a.txt")
+up: Denied cannot read `data/../other/a.txt`: a function around it has `uses fs.read("data/")`, which does not cover fs.read("other/a.txt")
+after an early return: Other early
+this place itself: ok
+two bounds, both: ok
+two bounds, one: Denied cannot read `data/b.txt`: a function around it has `uses fs.read("data/a.txt"), fs.write("out/")`, which does not cover fs.read("data/b.txt")
+only a kind: ok
+in a task: Denied cannot read `other/a.txt`: a function around it has `uses fs.read("data/")`, which does not cover fs.read("other/a.txt")
+a parameter: ok
+1000
+a failure: Trap index 10 is outside 0..10
+after it: ok

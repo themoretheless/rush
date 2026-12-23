@@ -1,0 +1,142 @@
+//! Colours. `Color` is an amount of light: linear numbers with the primaries of Rec. 709. `Rgba8` is what files and screens
+//! hold: 8 bits, sRGB. Everything that adds or mixes light works on `Color`; the way between the two is exact.
+
+/// An amount of light, 1 is the white of a screen and more is allowed; `a` tells how much covers what lies behind: ```Color(1, 0, 0) == Color.RED```
+@simd
+pub struct Color { pub r: f32, pub g: f32, pub b: f32, pub a: f32 = 1 }
+
+/// A colour of a file or screen: ```Rgba8(217, 72, 43).a == 255```
+pub struct Rgba8 { pub r: u8, pub g: u8, pub b: u8, pub a: u8 = 255 }
+
+impl Color {
+    pub const WHITE = Color(1, 1, 1)
+    pub const BLACK = Color(0, 0, 0)
+    /// Half of the light of WHITE, #bcbcbc on a screen
+    pub const GRAY = Color(0.5, 0.5, 0.5)
+    pub const RED = Color(1, 0, 0)
+    pub const GREEN = Color(0, 1, 0)
+    pub const BLUE = Color(0, 0, 1)
+
+    /// The colour of a constant like "#d9482b", checked while compiling; the forms are those of `parse`: ```Color.hex("#fff") == Color.WHITE```
+    @alias("from_hex") @comptime
+    pub fn hex(text: str) -> Color {
+        match Color.parse(text) { Ok(c) => c, Err(e) => panic(e.text) }
+    }
+
+    /// Reads "#rgb", "#rrggbb" or "#rrggbbaa", the "#" may be missing: ```Color.parse("d9482b")?.to_srgb8() == Rgba8(217, 72, 43)```
+    pub fn parse(text: str) -> Color ! Error {
+        let digits = text.strip_prefix("#") ?? text
+        let bad = Error(f"a colour looks like #d9482b, not {text:?}", Format)
+        if digits.len() > 8 { return Err(bad) }
+        mut n = 0
+        for d in digits.bytes() { n = n * 16 + (d.to_digit(radix: 16) ?? return Err(bad)) }
+        match digits.len() {
+            3 => Color.srgb((n >> 8) * 17, (n >> 4 & 15) * 17, (n & 15) * 17)
+            6 => Color.srgb(n >> 16, n >> 8 & 255, n & 255)
+            8 => Color.srgb(n >> 24, n >> 16 & 255, n >> 8 & 255, n & 255)
+            _ => Err(bad)
+        }
+    }
+
+    /// The colour with these numbers of a screen, 0 to 255: ```Color.srgb(255, 0, 0) == Color.RED```
+    @alias("from_srgb8", "rgb8")
+    pub fn srgb(r: int, g: int, b: int, a: int = 255) -> Color { Rgba8(r, g, b, a).to_linear() }
+
+    /// The nearest colour of a screen; what is brighter than white becomes white: ```Color.WHITE.to_srgb8() == Rgba8(255, 255, 255)```
+    @alias("srgb8", "bytes", "to_rgba8")
+    pub fn to_srgb8(self) -> Rgba8 noalloc {
+        Rgba8(code_of(self.r), code_of(self.g), code_of(self.b), u8.saturating(self.a * 255 + 0.5))
+    }
+
+    /// How bright the colour looks, 1 for white: ```Color.GREEN.luminance() > Color.RED.luminance()```
+    pub fn luminance(self) -> f32 noalloc { self.r * 0.2126 + self.g * 0.7152 + self.b * 0.0722 }
+
+    /// The colour at t between self (0) and another one (1): ```Color.BLACK.lerp(Color.WHITE, 0.5) == Color.GRAY```
+    @alias("mix")
+    pub fn lerp(self, o: Color, t: f32) -> Color noalloc { self + (o - self) * t }
+}
+
+impl Rgba8 {
+    /// The amount of light: ```Rgba8(255, 255, 255).to_linear() == Color.WHITE```
+    @alias("linear")
+    pub fn to_linear(self) -> Color noalloc { Color(LIGHT[self.r], LIGHT[self.g], LIGHT[self.b], f32(self.a) / 255) }
+}
+
+impl Add for Color { fn add(self, o: Color) -> Color { Color(self.r + o.r, self.g + o.g, self.b + o.b, self.a + o.a) } }
+impl Sub for Color { fn sub(self, o: Color) -> Color { Color(self.r - o.r, self.g - o.g, self.b - o.b, self.a - o.a) } }
+impl Mul for Color { fn mul(self, o: Color) -> Color { Color(self.r * o.r, self.g * o.g, self.b * o.b, self.a * o.a) } }
+impl Mul<f32> for Color { fn mul(self, k: f32) -> Color { Color(self.r * k, self.g * k, self.b * k, self.a * k) } }
+impl Div<f32> for Color { fn div(self, k: f32) -> Color { Color(self.r / k, self.g / k, self.b / k, self.a / k) } }
+impl Mul<Color> for f32 { fn mul(self, c: Color) -> Color { c * self } }
+
+// ---- the curve of sRGB ----------------------------------------------------------------------------------------------
+
+/// The light of a code from 0 to 255 or of a place between two codes
+fn light_of(code: f64) -> f64 {
+    let u = code / 255
+    if u <= 0.04045 { u / 12.92 } else { ((u + 0.055) / 1.055).pow(2.4) }
+}
+
+/// The light of every code
+const LIGHT: [f32; 256] = (0..256).map(|c| f32(light_of(f64(c)))).collect()
+
+/// The smallest number whose nearest code is above c
+const NEXT: [f32; 256] = (0..256).map(|c| if c < 255 { not_below(light_of(c + 0.5)) } else { f32.INFINITY }).collect()
+
+fn not_below(x: f64) -> f32 {
+    let y = f32(x)
+    if y < x { f32.from_bits(u32.from_bits(y) +% 1) } else { y }
+}
+
+/// The numbers from DARKEST (code 0) to BRIGHTEST (code 255) have 13 exponents. With the first 7 digits behind the point an
+/// exponent gives a place in this table: the code of the smallest number that begins like this. No beginning holds two steps
+const DARKEST: f32 = 1.0 / 8192.0
+const BRIGHTEST: f32 = 0.99999994
+const CODE: [u8; 2048] = codes()
+
+fn codes() -> List<u8> {
+    mut out = [u8(0); 2048]
+    for k in u32.from_bits(DARKEST) >> 16..=u32.from_bits(BRIGHTEST) >> 16 {
+        out[k & 2047] = NEXT.upper_bound(f32.from_bits(u32(k) << 16))
+    }
+    out
+}
+
+/// The nearest code, exact for every number; 0 for NaN
+@inline
+fn code_of(x: f32) -> u8 {
+    let v = x.max(DARKEST).min(BRIGHTEST)                             // in this order NaN becomes DARKEST
+    let c = CODE[u32.from_bits(v) >> 16 & 2047]
+    if v < NEXT[c] { c } else { c +% 1 }
+}
+
+test "every code comes back" {
+    for c in 0..256 {
+        let p = Rgba8(c, 255 - c, c / 2, c)
+        assert p.to_linear().to_srgb8() == p
+    }
+}
+
+test "the code is the nearest one, also beside the steps between two codes" {
+    for c in 0..255 {
+        let step = NEXT[c]
+        assert code_of(step) == c + 1 && code_of(f32.from_bits(u32.from_bits(step) -% 1)) == c
+        assert (light_of(c + 0.5) / step - 1).abs() < 1.2e-7
+    }
+    assert code_of(f32.NAN) == 0 && code_of(-1.0) == 0 && code_of(-f32.INFINITY) == 0 && code_of(1e-30) == 0
+    assert code_of(1.0) == 255 && code_of(7.5) == 255 && code_of(f32.INFINITY) == 255
+}
+
+test "colours as text" {
+    assert Color.parse("#d9482b")?.to_srgb8() == Rgba8(217, 72, 43)
+    assert Color.parse("#F00")? == Color.RED && Color.parse("00ff0080")?.to_srgb8() == Rgba8(0, 255, 0, 128)
+    for bad in ["", "#", "#12", "#12345", "#1234567", "#123456789", "red", "#ggg", "# 12345", "#-12345", "ё12"] {
+        assert Color.parse(bad).is_err()
+    }
+}
+
+test "arithmetic by parts" {
+    let c = Color(0.25, 0.5, 1)
+    assert c + c == 2 * c - Color(0, 0, 0, 0) && c * Color(1, 1, 1) == c && (c * 4) / 4 == c
+    assert Color.WHITE.luminance() == 1 && Color.BLACK.lerp(c, 1) == c
+}

@@ -1,0 +1,10 @@
+//! spec: 5.2 push to an outer list: the pieces are joined in the order of the rounds
+//! expect:
+//! | [0, 9, 36, 81, 144, 225, 324]
+fn main() {
+    mut out = List<int>()
+    par for i in 0..20 {
+        if i % 3 == 0 { out.push(i * i) }
+    }
+    print(out)
+}

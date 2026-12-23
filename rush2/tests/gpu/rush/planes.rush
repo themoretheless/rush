@@ -1,0 +1,11 @@
+// Three ranges, a start that is not 0, a number from outside, a check that may fail
+fn main() {
+    let n = 4
+    let shift = 3
+    let table = [7, 1, 8, 2, 9, 3, 5]
+    mut out = [0; 2 * 3 * n]
+    par(gpu) for (z, y, x) in (0..2, 1..4, 0..n) {
+        out[(z * 3 + y - 1) * n + x] = table[(x + shift) % table.len()] * 100 + z * 10 + y
+    }
+    print(out.sum())
+}

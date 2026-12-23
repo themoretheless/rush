@@ -1,0 +1,12 @@
+//! spec: 4.2 a clause may call functions without effects that change nothing
+//! expect:
+//! | a-b-c-d
+fn is_even(n: int) -> bool { n % 2 == 0 }
+fn longer(a: str, b: str) -> bool { a.len() > b.len() }
+fn join_all(xs: [str], sep: str) -> String
+    requires is_even(xs.len())
+    ensures longer(result, sep)
+{
+    xs.join(sep)
+}
+fn main() { print(join_all(["a", "b", "c", "d"], "-")) }

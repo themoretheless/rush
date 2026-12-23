@@ -1,0 +1,14 @@
+//! spec: 4.1 ? converts the error when E2 is Error
+//! expect:
+//! | Ok(41)
+//! | true
+struct Low(int)
+fn double(n: int) -> int ! Low {
+    if n < 10 { return Err(Low(n)) }
+    n * 2
+}
+fn work(n: int) -> int ! Error { double(n)? + 1 }
+fn main() {
+    print(work(20))
+    print(work(5).is_err())
+}

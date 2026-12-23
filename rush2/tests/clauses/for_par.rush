@@ -1,0 +1,13 @@
+// `par for`: the invariant speaks about one round and is owed at its end
+fn doubles(mut xs: [int], n: int) {
+    par for i in 0..n
+        invariant xs[i] % 2 == 0 && xs[i] < 12  //! fails
+    { xs[i] = xs[i] * 2 }
+}
+fn main() -> int {
+    mut xs = [1, 5, 6]
+    doubles(mut xs, 2)
+    out(xs[0] * 100 + xs[1])  //> 210
+    doubles(mut xs, 3)
+    0
+}

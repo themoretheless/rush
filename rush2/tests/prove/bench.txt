@@ -1,0 +1,65 @@
+# Loops of the benchmark programs (bench-suite/rust and v1), written down by hand. No invariants are given: all come from templates.
+# want = index inside of the run, or a result that fits into its type.
+
+# ---- one counter
+aos_sum | proved | head i = 0 ; { i < len(ps) ; want 0 <= i < len(ps) ; next i = i + 1 } ; done |- true
+sum_f64, 4 at a time and rest | proved | head i = 0 ; { i + 4 <= len(a) ; want 0 <= i && i + 3 < len(a) ; next i = i + 4 } ; done ; i + 4 > len(a) ; head k = i ; { k < len(a) ; want 0 <= k < len(a) ; next k = k + 1 } ; done |- true
+dot_f32, two runs | proved | len(a) == len(b) ; head i = 0 ; { i < len(a) ; want 0 <= i < len(a) ; want i < len(b) ; next i = i + 1 } ; done |- true
+dot_f64, 16 at a time | proved | len(a) == len(b) ; let n = len(a) - len(a) % 16 ; head i = 0 ; { i < n ; want 0 <= i && i + 15 < len(a) ; want i + 15 < len(b) ; next i = i + 16 } ; done ; i >= n ; head k = n ; { k < len(a) ; want 0 <= k < len(b) ; next k = k + 1 } ; done |- i == n
+saxpy | proved | len(x) == len(y) ; head i = 0 ; { i < len(y) ; want 0 <= i < len(x) ; want i < len(y) ; next i = i + 1 } ; done |- true
+minmax | proved | len(a) >= 1 ; want 0 < len(a) ; head i = 1 ; { i < len(a) ; want 0 <= i < len(a) ; next i = i + 1 } ; done |- true
+byte_count | proved | head i = 0, c = 0 ; { i < len(d) ; want 0 <= i < len(d) ; { d[i] == 10 ; next i = i + 1, c = c + 1 } ; { d[i] != 10 ; next i = i + 1 } } ; done |- 0 <= c <= len(d)
+filter_count, without branch | proved | head i = 0, c = 0 ; { i < len(a) ; let t = truth(a[i] >= lo && a[i] < hi) ; want c + t <= len(a) ; next i = i + 1, c = c + t } ; done |- 0 <= c <= len(a)
+histogram | proved | run d 0..255 ; len(h) == 256 ; head i = 0 ; { i < len(d) ; want 0 <= d[i] < len(h) ; want 0 <= i < len(d) ; next i = i + 1 } ; done |- true
+sum of bytes in 32 bits | proved | run d 0..255 ; len(d) <= 16777216 ; head i = 0, s = 0 ; { i < len(d) ; want 0 <= s + d[i] <= 4294967295 ; next i = i + 1, s = s + d[i] } ; done |- true
+prefix_sum | proved | len(out) == len(a) ; head i = 0 ; { i < len(out) ; want 0 <= i < len(a) ; next i = i + 1 } ; done |- true
+prefix sums with a zero in front | proved | len(p) == len(a) + 1 ; want 0 < len(p) ; head i = 0 ; { i < len(a) ; want 0 <= i && i + 1 < len(p) ; next i = i + 1 } ; done |- true
+softmax | proved | len(out) == len(x) ; head i = 0 ; { i < len(x) ; want 0 <= i < len(out) ; next i = i + 1 } ; done ; head k = 0 ; { k < len(out) ; want 0 <= k < len(out) ; next k = k + 1 } ; done |- true
+backwards | proved | head i = len(a) ; { i > 0 ; want 0 <= i - 1 < len(a) ; next i = i - 1 } ; done |- i >= 0
+
+# ---- rows and columns
+matmul | proved | n >= 0 ; len(a) == n * n ; len(b) == n * n ; len(c) == n * n ; head i = 0 ; { i < n ; head k = 0 ; { k < n ; want 0 <= i * n + k < len(a) ; head j = 0 ; { j < n ; want 0 <= i * n + j < len(c) ; want 0 <= k * n + j < len(b) ; next j = j + 1 } ; done ; next k = k + 1 } ; done ; next i = i + 1 } ; done |- true
+matvec | proved | rows >= 0 ; len(w) == rows * len(x) ; len(out) == rows ; head r = 0 ; { r < rows ; head c = 0 ; { c < len(x) ; want 0 <= r * len(x) + c < len(w) ; next c = c + 1 } ; done ; want 0 <= r < len(out) ; next r = r + 1 } ; done |- true
+rows by a pointer | proved | h >= 0 ; w >= 0 ; len(img) == h * w ; head y = 0, o = 0 ; { y < h ; head x = 0 ; { x < w ; want 0 <= o + x < len(img) ; next x = x + 1 } ; done ; next y = y + 1, o = o + w } ; done |- true
+stencil | proved | n >= 3 ; len(src) == n * n ; len(dst) == n * n ; head i = 1 ; { i < n - 1 ; head j = 1 ; { j < n - 1 ; want 0 <= (i - 1) * n + j < len(src) ; want 0 <= (i + 1) * n + j < len(src) ; want 0 <= i * n + j - 1 ; want i * n + j + 1 < len(src) ; want 0 <= i * n + j < len(dst) ; next j = j + 1 } ; done ; next i = i + 1 } ; done |- true
+spectral_norm | proved | n <= 30000 ; n == len(v) ; head i = 0 ; { i < n ; head j = 0 ; { j < n ; want 0 <= j < len(v) ; want (i + j) * (i + j + 1) / 2 + i + 1 > 0 ; want (i + j) * (i + j + 1) <= 9223372036854775807 ; next j = j + 1 } ; done ; next i = i + 1 } ; done |- true
+tiles of 64 | proved | n >= 0 ; len(m) == n * n ; head b = 0 ; { b < n ; let e = min(b + 64, n) ; head i = b ; { i < e ; want 0 <= i < n ; head j = 0 ; { j < n ; want 0 <= i * n + j < len(m) ; next j = j + 1 } ; done ; next i = i + 1 } ; done ; next b = b + 64 } ; done |- true
+image with 4 bytes for a pixel | proved | w >= 0 ; h >= 0 ; len(p) == w * h * 4 ; head y = 0 ; { y < h ; head x = 0 ; { x < w ; want 0 <= (y * w + x) * 4 ; want (y * w + x) * 4 + 3 < len(p) ; next x = x + 1 } ; done ; next y = y + 1 } ; done |- true
+triangle | proved | n >= 0 ; len(t) == n * (n + 1) / 2 ; head i = 0, o = 0 ; { i < n ; head j = 0 ; { j <= i ; want 0 <= j < n ; next j = j + 1 } ; done ; next i = i + 1 } ; done |- true
+nbody, pairs | proved | len(b) == 5 ; head i = 0 ; { i < len(b) ; head j = i + 1 ; { j < len(b) ; want 0 <= i < len(b) ; want 0 <= j < len(b) ; want i != j ; next j = j + 1 } ; done ; next i = i + 1 } ; done |- true
+
+# ---- several cursors
+base64, whole groups | proved | run s 0..255 ; len(out) == (len(s) + 2) / 3 * 4 ; head i = 0, o = 0 ; { i + 3 <= len(s) ; want 0 <= i && i + 2 < len(s) ; want 0 <= o && o + 3 < len(out) ; want 0 <= s[i] >> 2 < 64 ; want 0 <= (s[i] & 3) * 16 + (s[i + 1] >> 4) < 64 ; next i = i + 3, o = o + 4 } ; done ; i + 3 > len(s) ; i < len(s) ; want o + 3 < len(out) |- i + 2 >= len(s)
+rgba to rgb | proved | n >= 0 ; len(s) == 4 * n ; len(d) == 3 * n ; head k = 0, a = 0, b = 0 ; { k < n ; want 0 <= a && a + 3 < len(s) ; want 0 <= b && b + 2 < len(d) ; next k = k + 1, a = a + 4, b = b + 3 } ; done |- true
+merge two sorted runs | proved | len(c) == len(a) + len(b) ; head i = 0, j = 0, k = 0 ; { i < len(a) && j < len(b) ; want 0 <= k < len(c) ; { a[i] <= b[j] ; next i = i + 1, k = k + 1 } ; { a[i] > b[j] ; next j = j + 1, k = k + 1 } } ; done ; want k == i + j ; head p = i, q = k ; { p < len(a) ; want 0 <= q < len(c) ; next p = p + 1, q = q + 1 } ; done |- true
+reverse in place | proved | head i = 0, j = len(a) - 1 ; { i < j ; want 0 <= i < len(a) ; want 0 <= j < len(a) ; next i = i + 1, j = j - 1 } ; done |- true
+reverse with one counter | proved | head i = 0 ; { i < len(a) / 2 ; want 0 <= i < len(a) ; want 0 <= len(a) - 1 - i < len(a) ; next i = i + 1 } ; done |- true
+filter in place | proved | head r = 0, w = 0 ; { r < len(a) ; want 0 <= w <= r ; want w < len(a) ; { a[r] >= 0 ; next r = r + 1, w = w + 1 } ; { a[r] < 0 ; next r = r + 1 } } ; done |- 0 <= w <= len(a)
+partition | proved | len(a) >= 1 ; let hi = len(a) - 1 ; head i = 0, s = 0 ; { i < hi ; want 0 <= i < len(a) ; want 0 <= s < len(a) ; { a[i] < a[hi] ; next i = i + 1, s = s + 1 } ; { a[i] >= a[hi] ; next i = i + 1 } } ; done |- 0 <= s < len(a)
+partition from both ends | proved | len(a) >= 1 ; head i = 0, j = len(a) - 1 ; { i <= j ; want 0 <= i < len(a) ; want 0 <= j < len(a) ; { a[i] < p ; next i = i + 1 } ; { a[i] >= p && a[j] > p ; next j = j - 1 } ; { a[i] >= p && a[j] <= p ; next i = i + 1, j = j - 1 } } ; done |- 0 <= i <= len(a)
+insertion sort | proved | head i = 1 ; { i < len(a) ; let x = a[i] ; head j = i ; { j > 0 ; want 0 <= j - 1 < len(a) ; want j < len(a) ; next j = j - 1 } ; done ; want 0 <= j < len(a) ; next i = i + 1 } ; done |- true
+binary search | proved | head lo = 0, hi = len(xs) ; { lo < hi ; let mid = lo + (hi - lo) / 2 ; want 0 <= mid < len(xs) ; { xs[mid] < key ; next lo = mid + 1 } ; { xs[mid] >= key ; next hi = mid } } ; done |- 0 <= lo <= len(xs)
+binary search, last index inclusive | proved | head lo = 0, hi = len(xs) - 1 ; { lo <= hi ; let mid = (lo + hi) >> 1 ; want 0 <= mid < len(xs) ; { xs[mid] < key ; next lo = mid + 1 } ; { xs[mid] > key ; next hi = mid - 1 } } ; done |- 0 <= lo <= len(xs)
+binary search by halves | proved | len(xs) >= 1 ; head base = 0, size = len(xs) ; { size > 1 ; let half = size / 2 ; want 0 <= base + half < len(xs) ; { xs[base + half] <= key ; next base = base + half, size = size - half } ; { xs[base + half] > key ; next size = size - half } } ; done |- 0 <= base < len(xs)
+word_count, start and end of a word | proved | head at = 0 ; { at < len(t) ; head e = at ; { e < len(t) ; want 0 <= e < len(t) ; t[e] != 32 ; next e = e + 1 } ; done ; want 0 <= at <= e ; want e <= len(t) ; next at = e + 1 } ; done |- true
+json_scan, spaces and digits | proved | head at = 0 ; { at < len(t) ; head p = at ; { p < len(t) ; t[p] <= 32 ; want 0 <= p < len(t) ; next p = p + 1 } ; done ; p < len(t) ; want 0 <= p < len(t) ; head q = p + 1 ; { q < len(t) ; t[q] >= 48 ; want 0 <= q < len(t) ; next q = q + 1 } ; done ; next at = q } ; done |- true
+utf8_validate | proved | run t 0..255 ; head i = 0 ; { i < len(t) ; want 0 <= i < len(t) ; { t[i] < 128 ; next i = i + 1 } ; { t[i] >= 192 && t[i] < 224 && i + 1 < len(t) ; want i + 1 < len(t) ; next i = i + 2 } ; { t[i] >= 224 && t[i] < 240 && i + 2 < len(t) ; want i + 2 < len(t) ; next i = i + 3 } ; { t[i] >= 240 && i + 3 < len(t) ; want i + 3 < len(t) ; next i = i + 4 } } ; done |- 0 <= i <= len(t)
+parse_int | proved | run t 0..255 ; head i = 0, v = 0 ; { i < len(t) ; i < 18 ; 48 <= t[i] <= 57 ; want 0 <= t[i] - 48 <= 9 ; next i = i + 1, v = v * 10 + t[i] - 48 } ; done |- true
+run length | proved | len(o) == 2 * len(a) ; head i = 0, w = 0 ; { i < len(a) ; head j = i + 1 ; { j < len(a) ; a[j] == a[i] ; next j = j + 1 } ; done ; want 0 <= w && w + 1 < len(o) ; next i = j, w = w + 2 } ; done |- true
+vec_growth | proved | cap0 >= 1 ; head n = 0, cap = cap0 ; { n < total ; { n == cap ; let c = cap * 2 ; want 0 <= n < c ; next n = n + 1, cap = c } ; { n != cap ; want 0 <= n < cap ; next n = n + 1 } } ; done |- n <= cap
+
+# ---- remainders and masks
+ring buffer with modulo | proved | len(q) >= 1 ; head h = 0, c = 0 ; { want 0 <= h < len(q) ; { c < len(q) ; want 0 <= (h + c) % len(q) < len(q) ; next c = c + 1 } ; { c > 0 ; next h = (h + 1) % len(q), c = c - 1 } } ; done |- 0 <= c <= len(q)
+ring buffer with a branch | proved | len(q) >= 1 ; head h = 0 ; { want 0 <= h < len(q) ; { h + 1 == len(q) ; next h = 0 } ; { h + 1 != len(q) ; next h = h + 1 } } ; done |- true
+hash_map, probe with a mask | proved | len(k) == cap ; 1 <= cap ; head p = x & (cap - 1) ; { want 0 <= p < len(k) ; k[p] != key ; next p = (p + 1) & (cap - 1) } ; done |- true
+random index | proved | run d 0..255 ; len(d) >= 1 ; head r = 0 ; { r < reps ; want 0 <= r % len(d) < len(d) ; next r = r + 1 } ; done |- true
+gcd | proved | a0 >= 0 ; b0 >= 0 ; head a = a0, b = b0 ; { b != 0 ; want b > 0 ; next a = b, b = a % b } ; done |- a >= 0
+sha256, schedule | proved | len(w) == 64 ; head t = 16 ; { t < 64 ; want 0 <= t - 16 ; want t - 2 < len(w) ; want t < len(w) ; next t = t + 1 } ; done |- true
+sha256, rounds with a ring of 16 | proved | len(w) == 16 ; len(k) == 64 ; head t = 0 ; { t < 64 ; want 0 <= t & 15 < len(w) ; want 0 <= (t + 9) & 15 < len(w) ; want 0 <= t < len(k) ; next t = t + 1 } ; done |- true
+sha256, blocks | proved | let blocks = len(d) / 64 ; head b = 0 ; { b < blocks ; head i = 0 ; { i < 16 ; want 0 <= b * 64 + i * 4 ; want b * 64 + i * 4 + 3 < len(d) ; next i = i + 1 } ; done ; next b = b + 1 } ; done ; want 0 <= len(d) - blocks * 64 < 64 |- true
+
+# ---- heaps and trees
+heap, sift down | proved | head r = 0 ; { 2 * r + 1 < len(h) ; let l = 2 * r + 1 ; let c = if l + 1 < len(h) && h[l + 1] > h[l] { l + 1 } else { l } ; want 0 <= c < len(h) ; want 0 <= r < len(h) ; next r = c } ; done |- true
+heap, sift up | proved | 0 <= at < len(h) ; head c = at ; { c > 0 ; let p = (c - 1) / 2 ; want 0 <= p < len(h) ; want c < len(h) ; next c = p } ; done |- 0 <= c < len(h)
+linked_list, indices in a pool | proved | run nx 0..1000000 ; forall i in 0..len(nx): nx[i] <= len(nx) ; head p = 0 ; { p < len(nx) ; want 0 <= p < len(nx) ; next p = nx[p] } ; done |- true
+binary_trees, children of a node | proved | n >= 0 ; head i = 0 ; { i < n ; want 0 <= 2 * i + 2 < 2 * n + 1 ; next i = i + 1 } ; done |- true

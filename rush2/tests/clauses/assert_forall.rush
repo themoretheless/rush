@@ -1,0 +1,10 @@
+// An assert that is not proved is tested in every build, also with a quantifier
+fn f(xs: [int]) -> int {
+    assert forall i in 0..xs.len(): xs[i] > 0  //! fails
+    xs[0]
+}
+fn main() -> int {
+    out(f([1, 2]))  //> 1
+    out(f([1, 0, 3]))
+    0
+}

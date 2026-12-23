@@ -1,0 +1,7 @@
+//! A closure far inside of a chain
+fn f(xs: List<int>, ys: [int; 1]) -> int {
+    mut n = 0
+    mut s = 0
+    for x in xs.map(|x| { n = n +% 1 ; x }).take(9).skip(0).take(9).skip(0).take(9) { s = s +% x }
+    ys[n] +% s    //~ kept index
+}

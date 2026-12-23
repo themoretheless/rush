@@ -1,0 +1,33 @@
+// Escape-time iteration over a w x w grid: scalar f64 arithmetic with an early exit.
+// args: seed w max_iter
+
+/// Rounds until the point leaves the circle of radius 2, at most `limit`.
+fn escape(cr: f64, ci: f64, limit: int) -> int {
+    mut zr = 0.0
+    mut zi = 0.0
+    for i in 0..limit {
+        let r2 = zr * zr
+        let i2 = zi * zi
+        if r2 + i2 > 4.0 { return i }
+        zi = 2.0 * zr * zi + ci
+        zr = r2 - i2 + cr
+    }
+    limit
+}
+
+fn main() ! Error {
+    let args = env.args()
+    let seed = int.parse(args[0])?
+    let w = int.parse(args[1])?
+    let limit = int.parse(args[2])?
+    let shift = (seed % 97) * 0.0001
+    let step = 2.5 / w
+    mut total = 0
+    for y in 0..w {
+        let ci = y * step - 1.25 + shift
+        for x in 0..w {
+            total += escape(x * step - 2.0 + shift, ci, limit)
+        }
+    }
+    print(total)
+}

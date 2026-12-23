@@ -1,0 +1,12 @@
+//! spec: 3.4 rule S: an element with a name stays what it was
+//! expect:
+//! | [1] [2] 0
+fn main() {
+    mut names: List<List<int>> = [[1], [2]]
+    let first = names[0]
+    names[0].push(9)
+    let second = names[1]
+    names[1] = [7, 7]
+    names.clear()
+    print(f"{first} {second} {names.len()}")
+}

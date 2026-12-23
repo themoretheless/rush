@@ -1,0 +1,151 @@
+; a loop with conditional stores, conditional sums and a count, the shape that is turned into selects
+; out: 35
+; out: -1526
+; out: 62
+; out: -995717914384111520
+; out: 17
+; out: -1020
+; out: 60
+; out: 3211066035137081200
+; out: 64
+; out: 63
+; out: 63
+; out: 5825243494978590987
+; out: 0
+; out: 288
+; out: -1
+; out: 0
+; expect: 0
+data @a align 16 x"9cffffffecffffff3c000000c3ffffff1300000063000000eaffffff3a000000c1ffffff1100000061000000e8ffffff38000000bfffffff0f0000005f000000e6ffffff36000000bdffffff0d0000005d000000e4ffffff34000000bbffffff0b0000005b000000e2ffffff32000000b9ffffff0900000059000000e0ffffff30000000b7ffffff0700000057000000deffffff2e000000b5ffffff0500000055000000dcffffff2c000000b3ffffff0300000053000000daffffff2a000000b1ffffff0100000051000000d8ffffff28000000afffffffffffffff4f000000d6ffffff26000000adfffffffdffffff4d000000d4ffffff24000000abffffff"
+func @f(i64, i64, i64, i64) -> (i64, i64, i64) noinline {
+b0:
+  %0 = param.i64 0
+  %1 = param.i64 1
+  %2 = param.i64 2
+  %3 = param.i64 3
+  jmp b1
+b1:
+  %4 = phi.i64 [b0 0] [b7 %13]
+  %5 = phi.i64 [b0 0] [b7 %19]
+  %6 = phi.i64 [b0 -1] [b7 %15]
+  %7 = phi.i64 [b0 0] [b7 %20]
+  %8 = icmp.ge.i64 %7, %2
+  br %8, b8, b2
+b2:
+  %9 = load.i32 %0[%7*4+0] ro
+  %10 = icmp.gt.i64 %9, %3
+  br %10, b3, b4
+b3:
+  store.i32 %9, %1[%4*4+0]
+  %11 = add.i64 %4, 1
+  jmp b5
+b4:
+  %12 = add.i64 %5, %9
+  jmp b5
+b5:
+  %13 = phi.i64 [b3 %11] [b4 %4]
+  %14 = phi.i64 [b3 %5] [b4 %12]
+  %15 = phi.i64 [b3 %7] [b4 %6]
+  %16 = and.i64 %9, 1
+  %17 = icmp.ne.i64 %16, 0
+  br %17, b6, b7
+b6:
+  %18 = xor.i64 %14, %7
+  jmp b7
+b7:
+  %19 = phi.i64 [b5 %14] [b6 %18]
+  %20 = add.i64 %7, 1
+  jmp b1
+b8:
+  ret %4, %5, %6
+}
+func @main() -> (i64) {
+b0:
+  %0 = addr.i64 @a
+  %1 = slot.i64 256 align 16
+  mfill %1, 0, 256
+  %2 = call.i64 @f(%0, %1, 64, 0)
+  %3 = proj.i64 %2, 1
+  %4 = proj.i64 %2, 2
+  callx @rt_test_print(%2)
+  callx @rt_test_print(%3)
+  callx @rt_test_print(%4)
+  jmp b1
+b1:
+  %5 = phi.i64 [b0 0] [b2 %10]
+  %6 = phi.i64 [b0 0] [b2 %11]
+  %7 = icmp.ge.i64 %6, 64
+  br %7, b3, b2
+b2:
+  %8 = mul.i64 %5, 31
+  %9 = load.i32 %1[%6*4+0]
+  %10 = add.i64 %8, %9
+  %11 = add.i64 %6, 1
+  jmp b1
+b3:
+  callx @rt_test_print(%5)
+  mfill %1, 0, 256
+  %12 = call.i64 @f(%0, %1, 64, 50)
+  %13 = proj.i64 %12, 1
+  %14 = proj.i64 %12, 2
+  callx @rt_test_print(%12)
+  callx @rt_test_print(%13)
+  callx @rt_test_print(%14)
+  jmp b4
+b4:
+  %15 = phi.i64 [b3 0] [b5 %20]
+  %16 = phi.i64 [b3 0] [b5 %21]
+  %17 = icmp.ge.i64 %16, 64
+  br %17, b6, b5
+b5:
+  %18 = mul.i64 %15, 31
+  %19 = load.i32 %1[%16*4+0]
+  %20 = add.i64 %18, %19
+  %21 = add.i64 %16, 1
+  jmp b4
+b6:
+  callx @rt_test_print(%15)
+  mfill %1, 0, 256
+  %22 = call.i64 @f(%0, %1, 64, -101)
+  %23 = proj.i64 %22, 1
+  %24 = proj.i64 %22, 2
+  callx @rt_test_print(%22)
+  callx @rt_test_print(%23)
+  callx @rt_test_print(%24)
+  jmp b7
+b7:
+  %25 = phi.i64 [b6 0] [b8 %30]
+  %26 = phi.i64 [b6 0] [b8 %31]
+  %27 = icmp.ge.i64 %26, 64
+  br %27, b9, b8
+b8:
+  %28 = mul.i64 %25, 31
+  %29 = load.i32 %1[%26*4+0]
+  %30 = add.i64 %28, %29
+  %31 = add.i64 %26, 1
+  jmp b7
+b9:
+  callx @rt_test_print(%25)
+  mfill %1, 0, 256
+  %32 = call.i64 @f(%0, %1, 64, 1000)
+  %33 = proj.i64 %32, 1
+  %34 = proj.i64 %32, 2
+  callx @rt_test_print(%32)
+  callx @rt_test_print(%33)
+  callx @rt_test_print(%34)
+  jmp b10
+b10:
+  %35 = phi.i64 [b9 0] [b11 %40]
+  %36 = phi.i64 [b9 0] [b11 %41]
+  %37 = icmp.ge.i64 %36, 64
+  br %37, b12, b11
+b11:
+  %38 = mul.i64 %35, 31
+  %39 = load.i32 %1[%36*4+0]
+  %40 = add.i64 %38, %39
+  %41 = add.i64 %36, 1
+  jmp b10
+b12:
+  callx @rt_test_print(%35)
+  ret 0
+}

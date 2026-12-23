@@ -1,0 +1,7 @@
+//! spec: 5.1 uses none as the first line of a file forbids every outer effect in it
+//! error: E05 at 5:5
+uses none
+fn load(path: str) -> String ! Error {
+    fs.read_text(path)?
+}
+fn main() { print(load("a.txt").is_err()) }

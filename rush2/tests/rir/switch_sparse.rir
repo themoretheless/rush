@@ -1,0 +1,43 @@
+; cases far apart: negative ones, the edges of i64, numbers that differ only in the upper half
+; expect: 12345678999
+func @f(i64) -> (i64) noinline {
+b0:
+  %0 = param.i64 0
+  switch %0, b9 [-9223372036854775808 b1] [9223372036854775807 b2] [-1 b3] [1000000 b4] [4294967296 b5] [0 b6] [8589934592 b7] [4096 b8]
+b1:
+  ret 1
+b2:
+  ret 2
+b3:
+  ret 3
+b4:
+  ret 4
+b5:
+  ret 5
+b6:
+  ret 6
+b7:
+  ret 7
+b8:
+  ret 8
+b9:
+  ret 9
+}
+data @t align 8 x"0000000000000080ffffffffffffff7fffffffffffffffff40420f0000000000000000000100000000000000000000000000000002000000001000000000000001000000000000000100000001000000ffffffff00000000"
+func @main() -> (i64) {
+b0:
+  %9 = addr.i64 @t
+  jmp b1
+b1:
+  %1 = phi.i64 [b0 0] [b1 %6]
+  %2 = phi.i64 [b0 0] [b1 %5]
+  %3 = load.i64 %9[%1*8] ro
+  %4 = call.i64 @f(%3)
+  %7 = mul.i64 %2, 10
+  %5 = add.i64 %7, %4
+  %6 = add.i64 %1, 1
+  %8 = icmp.lt.i64 %6, 11
+  br %8, b1, b2
+b2:
+  ret %5
+}

@@ -1,0 +1,41 @@
+//! -t
+fn sq(x: int) -> int { x * x }
+fn main() {
+    let xs = [1, 2, 3]
+    let once = xs.map(|x| x + 1)
+    print(once.sum())
+    let twice = xs.map(|x| x + 1)
+    print(twice.sum())
+    print(twice.max())
+    let loop1 = xs.filter(|x| x > 1)
+    for i in 0..2 { print(loop1.sum() + i) }
+    let source = xs.map(|x| x * 2)
+    for y in source { print(y) }
+    let n = xs.map(|x| x * 2)
+    print(n.len())
+    print(n.sum())
+    let cheap = xs.iter().rev()
+    print(cheap.sum())
+    print(cheap.sum())
+    let own = xs.map(sq)
+    print(own.sum())
+    let r = 0..5
+    print(r.sum())
+    print(r.sum())
+    let endless = (0..).map(|i| i * 2)
+    print(endless.take(2).sum())
+    print(endless.take(3).sum())
+    mut it = xs.map(|x| x * 10)
+    print(it.next())
+    let m = {"a": 1}
+    print(m)
+    print(m)
+}
+fn acts() {
+    mut n = 0
+    let c = [5, 6].map(|x| {
+        n += 1
+        x * n
+    })
+    print(c.sum() + n)
+}

@@ -1,0 +1,82 @@
+; mcopy of overlapping areas in both directions, of nothing, of known and unknown sizes; mfill
+; out: -8622045561225189182
+; out: -6536744030971539122
+; out: 7080677157257707518
+; out: -1530991757205087211
+; out: -1530991757205087211
+; out: -5466898867575196380
+; out: -3281982727063912170
+; expect: 0
+func @show(i64) -> () noinline {
+b0:
+  %0 = param.i64 0
+  jmp b1
+b1:
+  %1 = phi.i64 [b0 0] [b1 %4]
+  %2 = phi.i64 [b0 0] [b1 %6]
+  %3 = load.u8 %0[%1*1]
+  %5 = mul.i64 %2, 131
+  %6 = add.i64 %5, %3
+  %4 = add.i64 %1, 1
+  %7 = icmp.lt.i64 %4, 100
+  br %7, b1, b2
+b2:
+  callx @rt_test_print(%6)
+  ret
+}
+func @reset(i64) -> () noinline {
+b0:
+  %0 = param.i64 0
+  jmp b1
+b1:
+  %1 = phi.i64 [b0 0] [b1 %2]
+  store.u8 %1, %0[%1*1]
+  %2 = add.i64 %1, 1
+  %3 = icmp.lt.i64 %2, 100
+  br %3, b1, b2
+b2:
+  ret
+}
+func @copy(i64, i64, i64) -> () noinline {
+b0:
+  %0 = param.i64 0
+  %1 = param.i64 1
+  %2 = param.i64 2
+  mcopy %0, %1, %2
+  ret
+}
+func @main() -> (i64) {
+b0:
+  %0 = slot.i64 100 align 1
+  call @reset(%0)
+  call @show(%0)
+  %1 = add.i64 %0, 3
+  call @copy(%1, %0, 90)
+  call @show(%0)
+  call @reset(%0)
+  call @copy(%0, %1, 90)
+  call @show(%0)
+  call @reset(%0)
+  %2 = add.i64 %0, 33
+  call @copy(%2, %0, 67)
+  call @show(%0)
+  call @copy(%0, %0, 100)
+  call @show(%0)
+  call @copy(0, 0, 0)
+  call @reset(%0)
+  %3 = add.i64 %0, 50
+  mcopy %3, %0, 1
+  mcopy %3, %1, 8
+  %4 = add.i64 %3, 1
+  mcopy %4, %3, 16
+  mcopy %0, %1, 31
+  %5 = add.i64 %0, 7
+  mcopy %5, %0, 64
+  call @show(%0)
+  mfill %1, 255, 0
+  mfill %1, 511, 5
+  mfill %2, -2, 33
+  mfill %0, 7, 1
+  call @show(%0)
+  ret 0
+}

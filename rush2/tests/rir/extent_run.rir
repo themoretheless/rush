@@ -1,0 +1,146 @@
+; `extent` says that a run of elements is valid memory; a run of no elements may stand anywhere
+; out: 0
+; out: 0
+; out: 0
+; out: 14
+; out: 10
+; out: 0
+; out: -10363158
+; out: -10363158
+; out: -10363158
+; out: 0
+; out: 0
+; expect: 432
+data @words align 16 x"03000000000000000100000000000000040000000000000001000000000000000500000000000000"
+func @sum(i64, i64, i64) -> (i64) noinline {
+b0:
+  %0 = param.i64 0
+  %1 = param.i64 1
+  %2 = param.i64 2
+  extent %0, %1, 8
+  %3 = mul.i64 %1, 8
+  extent %0, %3, 1
+  extent %0, %1, 8
+  jmp b1
+b1:
+  %4 = phi.i64 [b0 0] [b2 %8]
+  %5 = phi.i64 [b0 0] [b2 %9]
+  %6 = icmp.ge.i64 %5, %1
+  br %6, b3, b2
+b2:
+  %7 = load.i64 %0[%5*8+0]
+  %8 = add.i64 %4, %7
+  %9 = add.i64 %5, 1
+  jmp b1
+b3:
+  ret %4
+}
+func @table(i64, i64, i64) -> (i64) noinline {
+b0:
+  %0 = param.i64 0
+  %1 = param.i64 1
+  %2 = param.i64 2
+  jmp b1
+b1:
+  %3 = phi.i64 [b0 0] [b5 %9]
+  %4 = phi.i64 [b0 0] [b5 %16]
+  %5 = icmp.ge.i64 %4, %1
+  br %5, b6, b2
+b2:
+  %6 = mul.i64 %4, %2
+  %7 = mul.i64 %6, 2
+  %8 = add.i64 %0, %7
+  extent %8, %2, 2
+  jmp b3
+b3:
+  %9 = phi.i64 [b2 %3] [b4 %14]
+  %10 = phi.i64 [b2 0] [b4 %15]
+  %11 = icmp.ge.i64 %10, %2
+  br %11, b5, b4
+b4:
+  %12 = mul.i64 %9, 3
+  %13 = load.i16 %8[%10*2+0]
+  %14 = add.i64 %12, %13
+  %15 = add.i64 %10, 1
+  jmp b3
+b5:
+  %16 = add.i64 %4, 1
+  jmp b1
+b6:
+  ret %3
+}
+func @records(i64, i64) -> (i64) noinline {
+b0:
+  %0 = param.i64 0
+  %1 = param.i64 1
+  extent %0, %1, 24
+  jmp b1
+b1:
+  %2 = phi.i64 [b0 0] [b2 %11]
+  %3 = phi.i64 [b0 0] [b2 %12]
+  %4 = icmp.ge.i64 %3, %1
+  br %4, b3, b2
+b2:
+  %5 = mul.i64 %3, 24
+  %6 = add.i64 %0, %5
+  %7 = load.i64 %6[0]
+  %8 = add.i64 %0, %5
+  %9 = load.u8 %8[23]
+  %10 = mul.i64 %7, %9
+  %11 = add.i64 %2, %10
+  %12 = add.i64 %3, 1
+  jmp b1
+b3:
+  ret %2
+}
+func @main() -> (i64) {
+b0:
+  %0 = call.i64 @sum(0, 0, 0)
+  callx @rt_test_print(%0)
+  %1 = call.i64 @sum(-1, 0, 0)
+  callx @rt_test_print(%1)
+  %2 = call.i64 @sum(12345, 0, 0)
+  callx @rt_test_print(%2)
+  %3 = addr.i64 @words
+  %4 = call.i64 @sum(%3, 5, 0)
+  callx @rt_test_print(%4)
+  %5 = add.i64 %3, 16
+  %6 = call.i64 @sum(%5, 3, 0)
+  callx @rt_test_print(%6)
+  %7 = add.i64 %3, 40
+  %8 = call.i64 @sum(%7, 0, 0)
+  callx @rt_test_print(%8)
+  %9 = callx.i64 @rt_test_alloc(24)
+  store.i16 -40, %9[0]
+  store.i16 -39, %9[2]
+  store.i16 -36, %9[4]
+  store.i16 -31, %9[6]
+  store.i16 -24, %9[8]
+  store.i16 -15, %9[10]
+  store.i16 -4, %9[12]
+  store.i16 9, %9[14]
+  store.i16 24, %9[16]
+  store.i16 41, %9[18]
+  store.i16 60, %9[20]
+  store.i16 81, %9[22]
+  %10 = call.i64 @table(%9, 3, 4)
+  callx @rt_test_print(%10)
+  %11 = call.i64 @table(%9, 12, 1)
+  callx @rt_test_print(%11)
+  %12 = call.i64 @table(%9, 1, 12)
+  callx @rt_test_print(%12)
+  %13 = call.i64 @table(%9, 0, 12)
+  callx @rt_test_print(%13)
+  %14 = call.i64 @table(%9, 12, 0)
+  callx @rt_test_print(%14)
+  %15 = slot.i64 72 align 8
+  mfill %15, 0, 72
+  store.i64 1, %15[0]
+  store.u8 2, %15[23]
+  store.i64 10, %15[24]
+  store.u8 3, %15[47]
+  store.i64 100, %15[48]
+  store.u8 4, %15[71]
+  %16 = call.i64 @records(%15, 3)
+  ret %16
+}

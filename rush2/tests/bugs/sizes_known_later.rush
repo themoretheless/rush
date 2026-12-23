@@ -1,0 +1,18 @@
+// 6.4: `_` is a size without a name. A tensor with named sizes goes where `_` is wanted; one with `_` goes where a name is wanted,
+// and the sizes are compared while running, as at the entry of a function (kind 10). The checker says E0308 in `same` (argument
+// and result) and in `sum_of` (argument).
+// expected: 2 2 then 5.0
+fn corner<T: Num>(a: Tensor<T, [_, _]>) -> T { a[0, 0] }
+fn same<n>(a: Tensor<f64, [n, n]>) -> Tensor<f64, [n, n]> {
+    mut b = Tensor<f64, [_, _]>.zeros([n, n])
+    for i in 0..n { for j in 0..n { b[i, j] = a[i, j] + corner(a) } }
+    b
+}
+fn sum_of<n>(a: Tensor<f64, [n, n]>, b: Tensor<f64, [n, _]>) -> f64 { a[0, 0] + b[n - 1, 0] }
+fn main() {
+    mut a = Tensor<f64, [_, _]>.zeros([2, 2])
+    a[0, 0] = 1.0
+    let b = same(a)
+    print(f"{b.shape[0]} {b.shape[1]}")
+    print(sum_of(b, same(b)))
+}

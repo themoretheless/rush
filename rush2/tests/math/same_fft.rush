@@ -1,0 +1,23 @@
+// Numbers from std/fft: the C translation and the reference model have to give the same bits.
+
+pub fn numbers() -> List<u64> {
+    mut out = List<u64>()
+    mut rng = Rng(seed: 6)
+    for n in [1, 2, 3, 4, 5, 8, 12, 15, 16, 32] {
+        mut (re, im, fs) = ([0.0; n], [0.0; n], [f32(0.0); n])
+        for i in 0..n { re[i] = rng.normal(); im[i] = rng.normal(); fs[i] = rng.f32() }
+        let (a, b) = fft.real(re)
+        for i in 0..a.len() { add(mut out, a[i]); add(mut out, b[i]) }
+        for x in fft.real_inverse(a, b, n) { add(mut out, x) }
+        for x in fft.convolve(re, im) { add(mut out, x) }
+        let (c, d) = fft.real(fs)
+        for i in 0..c.len() { add(mut out, f64(c[i])); add(mut out, f64(d[i])) }
+        fft.forward(mut re, mut im)
+        for i in 0..n { add(mut out, re[i]); add(mut out, im[i]) }
+        fft.inverse(mut re, mut im)
+        for i in 0..n { add(mut out, re[i]); add(mut out, im[i]) }
+    }
+    out
+}
+
+fn add(mut out: List<u64>, x: f64) { out.push(if x.is_nan() { 1 } else { u64.from_bits(x) }) }

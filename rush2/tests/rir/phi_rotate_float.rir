@@ -1,0 +1,35 @@
+; cycles of floating point numbers of both widths
+; out: 4008000000000000
+; out: 3ff0000000000000
+; out: 4000000000000000
+; out: 3ff0000000000000
+; out: 4000000000000000
+; expect: 0
+func @main() -> (i64) {
+b0:
+  %20 = const.f64 0x3ff0000000000000
+  %21 = const.f64 0x4000000000000000
+  %22 = const.f64 0x4008000000000000
+  %23 = const.f32 0x3f800000
+  %24 = const.f32 0x40000000
+  jmp b1
+b1:
+  %1 = phi.f64 [b0 %20] [b1 %3]
+  %2 = phi.f64 [b0 %21] [b1 %1]
+  %3 = phi.f64 [b0 %22] [b1 %2]
+  %4 = phi.f32 [b0 %23] [b1 %5]
+  %5 = phi.f32 [b0 %24] [b1 %4]
+  %6 = phi.i64 [b0 5] [b1 %7]
+  %7 = sub.i64 %6, 1
+  %8 = icmp.ne.i64 %7, 0
+  br %8, b1, b2
+b2:
+  callx @rt_test_print_f64(%1)
+  callx @rt_test_print_f64(%2)
+  callx @rt_test_print_f64(%3)
+  %9 = fext.f64 %4
+  callx @rt_test_print_f64(%9)
+  %10 = fext.f64 %5
+  callx @rt_test_print_f64(%10)
+  ret 0
+}

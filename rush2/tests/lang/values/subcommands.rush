@@ -1,0 +1,21 @@
+//! spec: 9.3 an enum is a subcommand: its parts, or the fields of its one structure, follow the rules of a structure
+//! expect:
+//! | Add(AddArgs(path: "x", force: true))
+//! | List(all: false, most: 10)
+//! | List(all: true, most: 3)
+//! | most: expected a number, got "x"
+//! | <path> is missing
+struct AddArgs { path: str, force: bool = false }
+enum Cmd {
+    /// puts a file into the index
+    Add(AddArgs)
+    List(all: bool = false, most: int = 10)
+}
+fn show(args: [str]) { match cli.parse_from<Cmd>(args) { Ok(c) => print(c), Err(e) => print(e.text) } }
+fn main() {
+    show(["add", "x", "--force"])
+    show(["list"])
+    show(["list", "-a", "--most", "3"])
+    show(["list", "--most=x"])
+    show(["add"])
+}

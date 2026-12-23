@@ -1,0 +1,19 @@
+//! spec: 2.3, 3.1 a changed tree does not change the tree that it was made from
+//! expect:
+//! | 6 16 22
+//! | Fork(Fork(Leaf(1), Leaf(2)), Leaf(3))
+enum Tree { Leaf(int), Fork(Tree, Tree) }
+fn add(t: Tree, k: int) -> Tree {
+    match t {
+        Leaf(x) => Leaf(x + k)
+        Fork(a, b) => Fork(add(a, k), b)
+    }
+}
+fn sum(t: Tree) -> int { match t { Leaf(x) => x, Fork(a, b) => sum(a) + sum(b) } }
+fn main() {
+    let t = Fork(Fork(Leaf(1), Leaf(2)), Leaf(3))
+    let u = add(t, 10)
+    let v = Fork(u, t)
+    print(f"{sum(t)} {sum(u)} {sum(v)}")
+    print(t)
+}

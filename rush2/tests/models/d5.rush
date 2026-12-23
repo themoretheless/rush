@@ -1,0 +1,90 @@
+enum Kind { Name, Number, Text, Op }
+
+struct Token { kind: Kind, text: String, line: int, col: int }
+struct LexError { line: int, col: int, message: String }
+fn is_word(c: char) -> bool { c.is_alphabetic() || c.is_digit() || c == '_' }
+struct Lexer { chars: List<char>, pos: int = 0, line: int = 1, col: int = 1 }
+
+impl Lexer {
+    fn peek(self, ahead: int) -> char {
+        if self.pos + ahead < self.chars.len() { self.chars[self.pos + ahead] } else { '\0' }
+    }
+
+    fn advance(mut self) -> char {
+        let c = self.chars[self.pos]
+        self.pos += 1
+        self.col += 1
+        if c == '\n' { (self.line, self.col) = (self.line + 1, 1) }
+        c
+    }
+
+    fn string(mut self, line: int, col: int) -> String ! LexError {
+        mut text = ""
+        loop {
+            if self.peek(0) == '\0' || self.peek(0) == '\n' {
+                return Err(LexError(line: line, col: col, message: "unterminated string"))
+            }
+            let at = self.col
+            let c = self.advance()
+            if c == '"' { break }
+            if c != '\\' {
+                text.push(c)
+                continue
+            }
+            if self.peek(0) == '\0' { continue }
+            let escape = self.advance()
+            text.push(match escape {
+                'n' => '\n', 't' => '\t', '"' => '"', '\\' => '\\',
+                _ => return Err(LexError(line: self.line, col: at, message: f"unknown escape \\{escape}")),
+            })
+        }
+        text
+    }
+
+    fn next(mut self) -> Token? ! LexError {
+        while self.peek(0).is_whitespace() || (self.peek(0) == '/' && self.peek(1) == '/') {
+            if self.advance() == '/' {
+                while self.peek(0) != '\0' && self.peek(0) != '\n' { self.advance() }
+            }
+        }
+        if self.pos >= self.chars.len() { return None }
+        let (line, col) = (self.line, self.col)
+        let c = self.advance()
+        mut text = f"{c}"
+        mut kind = Op
+        if c.is_alphabetic() || c == '_' {
+            kind = Name
+            while is_word(self.peek(0)) { text.push(self.advance()) }
+        } else if c.is_digit() {
+            kind = Number
+            while self.peek(0).is_digit() || (self.peek(0) == '.' && self.peek(1).is_digit() && !text.contains(".")) {
+                text.push(self.advance())
+            }
+        } else if c == '"' {
+            kind = Text
+            text = self.string(line, col)?
+        } else if ["==", "!=", "<=", ">=", "&&", "||", "->"].contains(f"{c}{self.peek(0)}") {
+            text.push(self.advance())
+        } else if !"+-*/=<>!(){},;".contains(c) {
+            return Err(LexError(line: line, col: col, message: f"unexpected character '{c}'"))
+        }
+        Some(Token(kind: kind, text: text, line: line, col: col))
+    }
+}
+
+fn tokenize(source: str) -> List<Token> ! LexError {
+    mut lexer = Lexer(chars: source.chars().collect())
+    mut tokens = List<Token>()
+    while let Some(token) = lexer.next()? { tokens.push(token) }
+    tokens
+}
+
+fn main() {
+    let good = "let x = 3.14; // pi\nif x >= 3 && x != 4 { print(\"a\\t\\\"b\\\"\") }"
+    for source in [good, "a = \"open", "x = 1\n  y = @", "s = \"bad \\q\""] {
+        match tokenize(source) {
+            Ok(tokens) => for t in tokens { print(f"{t.line}:{t.col:<4} {t.kind} {t.text}") },
+            Err(e) => print(f"error at {e.line}:{e.col}: {e.message}"),
+        }
+    }
+}

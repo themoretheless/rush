@@ -1,0 +1,17 @@
+//! spec: 3.1 a map is a value
+//! expect:
+//! | m a 10
+//! | m c 3
+//! | n a 1
+//! | n b 2
+fn main() {
+    mut m = Map<str, int>()
+    m["a"] = 1
+    m["b"] = 2
+    let n = m
+    m["a"] = 10
+    m["c"] = 3
+    m.remove("b")
+    for (k, v) in m { print(f"m {k} {v}") }
+    for (k, v) in n { print(f"n {k} {v}") }
+}

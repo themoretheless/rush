@@ -1,0 +1,30 @@
+struct Rng { s: u64 }
+impl Rng {
+    fn next(mut self, n: int) -> int { self.s = self.s *% 6364136223846793005 +% 1442695040888963407; int(self.s >> 33) % n }
+}
+/// Slow and simple, to compare with
+fn slow<T: Copy>(xs: [T], before: fn(T, T) -> bool) -> List<T> {
+    mut out: List<T> = xs.collect()
+    for i in 1..out.len() {
+        mut k = i
+        while k > 0 && before(out[k], out[k - 1]) { out.swap(k, k - 1); k -= 1 }
+    }
+    out
+}
+fn try_ints(mut r: Rng, n: int, range: int) {
+    mut a = List<int>()
+    for _ in 0..n { a.push(r.next(range) - range / 2) }
+    let want = slow(a, |x, y| x < y)
+    mut b = a.copy(); b.sort(); assert b == want
+    mut c = a.copy(); c.sort_by(|x, y| y < x); mut back = want.copy(); back.reverse(); assert c == back
+    mut d: List<i16> = a.map(|x| i16.wrapping(x)).collect(); let wd = slow(d, |x, y| x < y); d.sort(); assert d == wd
+    mut e: List<u8> = a.map(|x| u8.wrapping(x)).collect(); let we = slow(e, |x, y| x < y); e.sort(); assert e == we
+    mut g: List<i8> = a.map(|x| i8.wrapping(x)).collect(); let wg = slow(g, |x, y| x < y); g.sort(); assert g == wg
+    mut u: List<u64> = a.map(|x| u64.from_bits(x)).collect(); let wu = slow(u, |x, y| x < y); u.sort(); assert u == wu
+}
+fn main() {
+    mut r = Rng(7)
+    for n in 0..40 { try_ints(mut r, n, 10); try_ints(mut r, n, 100000) }
+    for n in [63, 64, 65, 127, 200, 201, 300, 500] { try_ints(mut r, n, 5); try_ints(mut r, n, 1 << 40); try_ints(mut r, n, 300) }
+    print("ints ok")
+}

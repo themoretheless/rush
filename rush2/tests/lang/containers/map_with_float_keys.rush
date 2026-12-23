@@ -1,0 +1,17 @@
+//! spec: 9.3 keys compare floats by their bits
+//! expect:
+//! | 3
+//! | plus minus true
+//! | x
+fn main() {
+    mut m = Map<f64, str>()
+    let zero = 0.0
+    m[zero] = "plus"
+    m[-zero] = "minus"
+    let none = zero / zero
+    m[none] = "none"
+    print(m.len())
+    print(f"{m[0.0]} {m[-0.0]} {m.contains(none)}")
+    m[1.5] = "x"
+    print(m[3.0 / 2.0])
+}

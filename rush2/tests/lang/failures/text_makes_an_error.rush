@@ -1,0 +1,22 @@
+//! spec: 4.1 Error("text") makes an Error, Err("text") is short for Err(Error("text"))
+//! expect:
+//! | fine
+//! | one
+//! | two
+//! | number 3
+fn check(n: int) ! Error {
+    if n == 1 { return Err("one") }
+    if n == 2 { return Err(Error("two")) }
+    if n == 3 {
+        let e = Error(f"number {n}")
+        return Err(e)
+    }
+}
+fn main() {
+    for n in 0..4 {
+        match check(n) {
+            Ok(_) => print("fine")
+            Err(e) => print(e.text)
+        }
+    }
+}

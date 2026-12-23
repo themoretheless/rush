@@ -1,0 +1,11 @@
+//! spec: 2.6 function results are never inferred: without -> the last value is dropped
+//! error: E03 at 9:18
+fn show(n: int) -> int {
+    print(n)
+    n
+}
+fn twice(n: int) { show(n * 2) }
+fn main() {
+    let x: int = twice(4)
+    print(x)
+}

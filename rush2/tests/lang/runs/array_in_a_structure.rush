@@ -1,0 +1,15 @@
+//! spec: 2.2 [T; N]: N elements in place; becomes a [T] wherever one is wanted
+//! expect:
+//! | 16.0
+//! | Matrix(m: [1.0, 2.0, 3.0, 10.0], rows: 2)
+//! | [0, 0, 0]
+struct Matrix { m: [f64; 4], rows: int }
+fn sum(xs: [f64]) -> f64 { xs.sum() }
+fn main() {
+    mut a = Matrix(m: [1, 2, 3, 4], rows: 2)
+    a.m[3] = 10
+    print(sum(a.m))
+    print(a)
+    let zero: [int; 3] = [0; 3]
+    print(zero)
+}

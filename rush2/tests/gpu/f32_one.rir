@@ -1,0 +1,61 @@
+; Float operations with one operand
+; kernel @f32_one$gpu 2000 1 1
+; buf a f32 2000 edge 42
+; env 0 ptr a 0
+; env 8 i64 2000
+; buf o f32 14000 zero
+; env 16 ptr o 0
+; env 24 i64 14000
+func @f32_one$gpu(i64, i64, i64, i64) -> () {
+b0:
+  %0 = param.i64 0
+  %1 = param.i64 1
+  %2 = param.i64 2
+  %3 = param.i64 3
+  %4 = load.i64 %3[0]
+  %5 = load.f32 %4[%0*4]
+  %6 = const.i64 7
+  %7 = mul.i64 %0, %6
+  %8 = const.i64 0
+  %9 = add.i64 %7, %8
+  %10 = fneg.f32 %5
+  %11 = load.i64 %3[16]
+  store.f32 %10, %11[%9*4]
+  %12 = const.i64 7
+  %13 = mul.i64 %0, %12
+  %14 = const.i64 1
+  %15 = add.i64 %13, %14
+  %16 = fabs.f32 %5
+  store.f32 %16, %11[%15*4]
+  %17 = const.i64 7
+  %18 = mul.i64 %0, %17
+  %19 = const.i64 2
+  %20 = add.i64 %18, %19
+  %21 = fsqrt.f32 %5
+  store.f32 %21, %11[%20*4]
+  %22 = const.i64 7
+  %23 = mul.i64 %0, %22
+  %24 = const.i64 3
+  %25 = add.i64 %23, %24
+  %26 = ffloor.f32 %5
+  store.f32 %26, %11[%25*4]
+  %27 = const.i64 7
+  %28 = mul.i64 %0, %27
+  %29 = const.i64 4
+  %30 = add.i64 %28, %29
+  %31 = fceil.f32 %5
+  store.f32 %31, %11[%30*4]
+  %32 = const.i64 7
+  %33 = mul.i64 %0, %32
+  %34 = const.i64 5
+  %35 = add.i64 %33, %34
+  %36 = ftrunc.f32 %5
+  store.f32 %36, %11[%35*4]
+  %37 = const.i64 7
+  %38 = mul.i64 %0, %37
+  %39 = const.i64 6
+  %40 = add.i64 %38, %39
+  %41 = fround.f32 %5
+  store.f32 %41, %11[%40*4]
+  ret
+}

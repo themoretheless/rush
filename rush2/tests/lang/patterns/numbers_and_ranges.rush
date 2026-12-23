@@ -1,0 +1,26 @@
+//! spec: 1.2 patterns: literals, ranges with ..= and .., negative numbers, _
+//! expect:
+//! | zero
+//! | digit
+//! | digit
+//! | teen
+//! | teen
+//! | other
+//! | minus five
+//! | other
+//! | low
+//! | low
+//! | other
+fn name(n: int) -> str {
+    match n {
+        0 => "zero"
+        1..=9 => "digit"
+        10..20 => "teen"
+        -5 => "minus five"
+        -100..=-10 => "low"
+        _ => "other"
+    }
+}
+fn main() {
+    for n in [0, 1, 9, 10, 19, 20, -5, -4, -100, -10, -101] { print(name(n)) }
+}

@@ -1,0 +1,145 @@
+fn add
+  flags pub
+  doc "/// Adds two numbers"
+  param a
+    type: type
+      name int
+  param b
+    type: type
+      name int
+    default: int 2
+  result: type
+    name int
+  requires small
+    binary <
+      name a
+      int 100
+  ensures
+    binary ==
+      name result
+      binary +
+        name a
+        name b
+  body: block
+    let
+      bind c
+      value: binary +
+        name a
+        binary *
+          name b
+          int 2
+    let
+      bind x mut
+      type: type
+        name f64
+      value: float 3ff8000000000000
+    do
+      if
+        binary &&
+          binary <
+            name a
+            name b
+          chain
+            name b
+            <=
+            name c
+            <
+            int 10
+        then: block
+          return
+            name c
+        else: if
+          binary ==
+            name a
+            int 1
+          then: block
+            assign +
+              name x
+              value: float 4000000000000000
+          else: block
+    for
+      bind i
+      in: range
+        from: int 0
+        to: name c
+      do: block
+        assign
+          name x
+          value: binary +
+            name x
+            call
+              name f64
+              arg: arg
+                name i
+    value: name c
+struct Point
+  generic T
+    bound: type
+      name Ord
+    bound: type
+      name Show
+  invariant
+    binary >
+      name x
+      int 0
+  field x
+    type: type
+      name T
+  field y
+    type: type
+      name T
+    default: int 0
+  fn len
+    flags self
+    param self
+    result: type
+      name f64
+    body: block
+      value: call
+        field sqrt
+          binary *
+            field x
+              name self
+            field x
+              name self
+fn main
+  flags script
+  body: block
+    value: call
+      name print
+      arg: arg
+        ftext
+          str "a = "
+          value
+            call
+              name add
+              arg: arg
+                int 1
+              arg: arg b
+                int 2
+            format align=2
+              width: int 8
+              digits: int 2
+          str " "
+          value
+            str "q"
+---- formatted
+/// Adds two numbers
+pub fn add(a: int, b: int = 2) -> int
+    requires small: a < 100
+    ensures result == a + b
+{
+    let c = a + b * 2
+    mut x: f64 = 1.5
+    if a < b && b <= c < 10 { return c } else if a == 1 { x += 2.0 } else {}
+    for i in 0..c { x = x + f64(i) }
+    c
+}
+
+struct Point<T: Ord + Show> {
+    x: T
+    y: T = 0
+    invariant x > 0
+    fn len(self) -> f64 { (self.x * self.x).sqrt() }
+}
+print(f"a = {add(1, b: 2):>8.2} {"q"}")

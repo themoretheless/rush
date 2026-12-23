@@ -1,0 +1,12 @@
+//! spec: 2.2 xs[a..b] = ys stores a run of the same length (kind 10)
+//! expect:
+//! | [8, 9, 3, 4]
+//! trap: slice at 11
+fn main() {
+    mut xs = [1, 2, 3, 4]
+    let n = int.parse("2") ?? 0
+    xs[..n] = [8, 9]
+    print(xs)
+    let ys = [0; n + 1]
+    xs[..n] = ys
+}

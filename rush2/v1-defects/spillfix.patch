@@ -1,0 +1,72 @@
+--- ../v1/src/compiler/ir/spill.inc	2026-12-22 17:26:43
++++ v1dev/src/compiler/ir/spill.inc	2026-12-22 17:39:46
+@@ -243,6 +243,31 @@
+     csel w10, w26, w10, eq
+     strh w10, [x11, #N_B]
+     ldp x29, x30, [sp], #32
++    ret
++
++// w0 = compare read by a select or a branch. When it is also computed as a
++// value somewhere, that home gets a reload of its own, which need not reach
++// this reader: give the reader a copy of its own -> w0
++.Lsp_own_compare:
++    IR_NODE x9, x0
++    ldrb w10, [x9, #N_FLAGS]
++    tbz w10, #0, 1f
++    ldrh w10, [x9, #N_A]
++    ldrh w11, [x9, #N_B]
++    cmp w10, w20
++    ccmp w11, w20, #4, ne
++    b.ne 1f
++    ldrb w10, [x9, #N_OP]
++    cmp w10, #IR_ICMP
++    ccmp w10, #IR_FCMP, #4, ne
++    b.ne 1f
++    stp x29, x30, [sp, #-16]!
++    mov x29, sp
++    ldr w0, [x9, #N_OP]
++    ldp x1, x2, [x9, #N_A]
++    bl .Lir_node
++    ldp x29, x30, [sp], #16
++1:
+     ret
+ 
+ // Value w0 found no register at position w1 -> w0 = 1: some value gave its
+@@ -351,6 +376,37 @@
+     str x10, [x28, #IR_SPILL_SLOT]
+     str xzr, [x28, #IR_SPILL_NODE]
+ 
++    mov w22, #1
++.Lsp_split:
++    ldr x9, [x28, #IR_NBLOCKS]
++    cmp x22, x9
++    b.hs .Lsp_split_done
++    IR_BLOCK x23, x22
++    ldrb w9, [x23, #B_DEAD]
++    cbnz w9, 3f
++    ldrh w25, [x23, #B_HEAD]
++1:
++    cbz w25, 2f
++    IR_NODE x21, x25
++    ldrh w25, [x21, #N_NEXT]
++    ldrb w9, [x21, #N_OP]
++    cmp w9, #IR_SELECT
++    b.ne 1b
++    ldrh w0, [x21, #N_A]
++    bl .Lsp_own_compare
++    strh w0, [x21, #N_A]
++    b 1b
++2:
++    ldrb w9, [x23, #B_TERM]
++    cmp w9, #BT_BR
++    b.ne 3f
++    ldrh w0, [x23, #B_COND]
++    bl .Lsp_own_compare
++    strh w0, [x23, #B_COND]
++3:
++    add w22, w22, #1
++    b .Lsp_split
++.Lsp_split_done:
+     mov w22, #1
+ .Lsp_block:
+     ldr x9, [x28, #IR_NBLOCKS]

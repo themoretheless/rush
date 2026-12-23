@@ -1,0 +1,22 @@
+fn rounds(cx: f32, cy: f32) -> int {
+    mut x: f32 = 0.0
+    mut y: f32 = 0.0
+    mut n = 0
+    while n < 100 && x * x + y * y < 4.0 {
+        let t = x * x - y * y + cx
+        y = 2.0 * x * y + cy
+        x = t
+        n += 1
+    }
+    n
+}
+
+fn main() {
+    let w = 60
+    let h = 20
+    mut out = [0; w * h]
+    par(gpu) for (y, x) in (0..h, 0..w) {
+        out[y * w + x] = rounds(f32(x) / f32(w) * 3.0 - 2.0, f32(y) / f32(h) * 2.0 - 1.0)
+    }
+    print(out.sum())
+}

@@ -1,0 +1,103 @@
+/// Translates lines `name = expression` and `expression` (printed) into a program for ARM64.
+struct Args { file: str, out: str = "a.out" }
+enum Expr { Num(int), Var(str), Bin(op: u8, a: Expr, b: Expr) }
+
+struct Parser { text: str, at: int = 0 }
+impl Parser {
+    /// The next byte that is not a blank, 0 at the end of the line.
+    fn peek(mut self) -> u8 {
+        while self.at < self.text.len() && self.text.byte_at(self.at) == ' ' { self.at += 1 }
+        if self.at < self.text.len() { self.text.byte_at(self.at) } else { 0 }
+    }
+    fn atom(mut self) -> Expr ! Error {
+        let c = self.peek()
+        let start = self.at
+        if c == '(' {
+            self.at += 1
+            let e = self.expr(0)?
+            if self.peek() != ')' { return Err(f"column {self.at + 1}: expected )") }
+            self.at += 1
+            return e
+        }
+        while self.at < self.text.len() && self.text.byte_at(self.at).is_alphanumeric() { self.at += 1 }
+        if self.at == start { return Err(f"column {start + 1}: expected a value") }
+        let word = self.text[start..self.at]
+        if c.is_digit() { Num(int.parse(word)?) } else { Var(word) }
+    }
+    fn expr(mut self, least: int) -> Expr ! Error {
+        mut a = self.atom()?
+        loop {
+            let op = self.peek()
+            let power = match op { '+' | '-' => 1, '*' | '/' => 2, _ => 0 }
+            if power <= least { return a }
+            self.at += 1
+            a = Bin(op: op, a: a, b: self.expr(power)?)
+        }
+    }
+}
+
+fn emit(e: Expr, vars: Map<str, int>, mut out: String) ! Error {
+    match e {
+        Num(n) => out.writeln(f"  ldr x0, ={n}")
+        Var(name) => {
+            let slot = vars.get(name) ?? return Err(f"{name} has no value yet")
+            out.writeln(f"  ldr x0, [x29, #{16 + 8 * slot}]")
+        }
+        Bin(op, a, b) => {
+            emit(a, vars, mut out)?
+            out.writeln("  str x0, [sp, #-16]!")
+            emit(b, vars, mut out)?
+            out.writeln("  ldr x1, [sp], #16")
+            let name = match op { '+' => "add", '-' => "sub", '*' => "mul", _ => "sdiv" }
+            out.writeln(f"  {name} x0, x1, x0")
+        }
+    }
+}
+
+fn compile(text: str) -> String ! Error {
+    mut body = ""
+    mut vars = Map<str, int>()
+    for (i, line) in text.lines().enumerate() {
+        if line.trim().is_empty() { continue }
+        let (name, source) = match line.split("=").collect() { [n, s] => (n.trim(), s), _ => ("", line) }
+        mut p = Parser(text: source)
+        let e = p.expr(0).map_err(|why| Error(text: f"line {i + 1}, {why}"))?
+        emit(e, vars, mut body)?
+        if name.is_empty() {
+            body.writeln("  str x0, [sp, #-16]!\n  adrp x0, fmt@PAGE\n  add x0, x0, fmt@PAGEOFF\n  bl _printf\n  add sp, sp, #16")
+        } else {
+            let next = vars.len()
+            let slot = vars.entry(name, next)
+            body.writeln(f"  str x0, [x29, #{16 + 8 * slot}]")
+        }
+    }
+    let frame = 16 + (vars.len() + 1) / 2 * 16
+    f"""
+    .globl _main
+    .p2align 2
+    _main:
+      stp x29, x30, [sp, #-{frame}]!
+      mov x29, sp
+    {body}  mov w0, #0
+      ldp x29, x30, [sp], #{frame}
+      ret
+    .cstring
+    fmt: .asciz "%ld\\n"
+    """
+}
+
+fn main() -> int ! Error {
+    let a = cli.parse<Args>()
+    match compile(fs.read_text(a.file)?) {
+        Ok(asm) => {
+            proc.run("clang", ["-x", "assembler", "-", "-o", a.out], input: asm)?
+            0
+        }
+        Err(why) => {
+            eprint(f"{a.file}: {why}")
+            1
+        }
+    }
+}
+
+test "strength of the operators" { assert compile("a = 2\na + 3 * 4\n")?.contains("mul x0, x1, x0") }

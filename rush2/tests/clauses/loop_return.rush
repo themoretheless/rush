@@ -1,0 +1,14 @@
+fn find(xs: [int], x: int) -> int {
+    mut i = 0
+    loop
+        invariant 0 <= i && i < xs.len()  //! fails
+    {
+        if xs[i] == x { return i }
+        i += 1
+    }
+}
+fn main() -> int {
+    out(find([4, 7, 1], 1))  //> 2
+    out(find([4, 7, 1], 5))
+    0
+}

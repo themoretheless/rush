@@ -1,0 +1,16 @@
+//! spec: 2.2 List<T>() and List<T>.new() are the same for all containers
+//! expect:
+//! | [1] 2 true Some(4) 5
+fn main() {
+    mut a = List<int>.new()
+    mut b = Map<str, int>.new()
+    mut c = Set<int>.new()
+    mut d = MinHeap<int>.new()
+    mut e = Deque<int>.new()
+    a.push(1)
+    b["x"] = 2
+    c.insert(3)
+    d.push(4)
+    e.push_back(5)
+    print(f"{a} {b["x"]} {c.contains(3)} {d.peek()} {e[0]}")
+}

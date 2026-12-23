@@ -1,0 +1,21 @@
+//! spec: 2.1 T.from_le_bytes(b), T.from_be_bytes(b), x.to_le_bytes(), x.to_be_bytes()
+//! expect:
+//! | [120, 86, 52, 18]
+//! | [18, 52, 86, 120]
+//! | true
+//! | 258
+//! | 513
+//! | [254, 255, 255, 255, 255, 255, 255, 255]
+//! | -2
+//! | -128
+fn main() {
+    let x: u32 = 0x12345678
+    print(x.to_le_bytes())
+    print(x.to_be_bytes())
+    print(u32.from_le_bytes(x.to_be_bytes()) == x.swap_bytes())
+    print(u16.from_be_bytes([1, 2]))
+    print(u16.from_le_bytes([1, 2]))
+    print((-2).to_le_bytes())
+    print(int.from_le_bytes([254, 255, 255, 255, 255, 255, 255, 255]))
+    print(i8.from_be_bytes([128]))
+}

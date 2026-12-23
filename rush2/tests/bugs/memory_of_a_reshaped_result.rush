@@ -1,0 +1,6 @@
+// --interp: "reading 352 bytes in a chunk of a region that was freed", also with -m; machine code prints the right sum by luck, and wrong derivatives in larger
+// programs. y.reshape gives a second name for the memory of y, which has to live as long as the result. With one reshape in front instead of two it is right
+// expected: 88.0
+fn rows<s>(x: Tensor<f32, s>) -> Tensor<f32, [_, _]> { x.reshape([_, x.shape[^1]]) }
+fn g<s>(x: Tensor<f32, s>) -> Tensor<f32, s> { let s[i] = mean[j](x.reshape([11, 8])[i, j]); let r = x.reshape([11, 8]); let y[i, j] = r[i, j] * s[i]; y.reshape(x.shape) }
+fn main() { let w = Tensor<f32, [_, _]>.full([11, 8], 1.0); mut l: List<f32> = []; l.extend(g(w).flatten()); print(l.sum()) }

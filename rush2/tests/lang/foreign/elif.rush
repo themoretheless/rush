@@ -1,0 +1,14 @@
+//! spec: 1.4 elif, elsif -> else if
+//! expect:
+//! | smallmiddlelarge
+//! fixed: 8:     else if n < 10 { "small" }
+//! fixed: 9:     else if n < 100 { "middle" }
+fn size(n: int) -> str {
+    if n < 1 { "none" }
+    elif n < 10 { "small" }
+    elsif n < 100 { "middle" }
+    else { "large" }
+}
+fn main() {
+    print(size(5) + size(50) + size(500))
+}

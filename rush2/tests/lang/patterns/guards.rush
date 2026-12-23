@@ -1,0 +1,17 @@
+//! spec: 1.2 arm = pattern ('if' expr)? => …: arms are tried from above
+//! expect:
+//! | minus 3
+//! | zero
+//! | large
+//! | plus 100
+fn sign(n: int) -> str {
+    match n {
+        x if x < 0 => f"minus {-x}"
+        0 => "zero"
+        x if x > 100 => "large"
+        x => f"plus {x}"
+    }
+}
+fn main() {
+    for n in [-3, 0, 101, 100] { print(sign(n)) }
+}

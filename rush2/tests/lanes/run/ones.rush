@@ -1,0 +1,18 @@
+// Bits counted in lanes of every width, negative numbers included
+fn wide(a: [u64]) -> int { a.map(|x| x.count_ones()).sum() }
+fn main() {
+    mut (a, b, c, d) = (List<u64>(), List<i32>(), List<u16>(), List<u8>())
+    mut s: u64 = 88172645463325252
+    for i in 0..300 {
+        s = s *% 6364136223846793005 +% 1442695040888963407
+        a.push(if i % 7 == 0 { 0xffffffffffffffff } else { s }); b.push(i32.from_bits(u32(s & 0xffffffff))); c.push(u16(s >> 9 & 0xffff)); d.push(u8(s >> 17 & 255))
+    }
+    mut h = 0
+    for n in [0, 1, 15, 16, 17, 31, 64, 65, 200, 300] {
+        mut (p, q, r) = (0, 0, 0)
+        for x in b[..n] { p += x.count_ones() }
+        for x in c[..n] { q += x.count_ones() }
+        for x in d[..n] { if x > 40 { r += x.count_ones() } }
+        print(f"{wide(a[..n])} {p} {q} {r}")
+    }
+}

@@ -1,0 +1,91 @@
+; quicksort of 1000 pseudo random numbers, then a check of the order and a sum that depends on it
+; out: -1073008172
+; out: 1073565655
+; expect: 9147792552396277258
+func @sort(i64, i64, i64) -> () {
+b0:
+  %0 = param.i64 0
+  %1 = param.i64 1
+  %2 = param.i64 2
+  %3 = icmp.lt.i64 %1, %2
+  br %3, b1, b9
+b1:
+  %4 = add.i64 %1, %2
+  %5 = shr.i64 %4, 1
+  %6 = load.i64 %0[%5*8]
+  jmp b2
+b2:
+  %7 = phi.i64 [b1 %1] [b8 %20]
+  %8 = phi.i64 [b1 %2] [b8 %21]
+  jmp b3
+b3:
+  %9 = phi.i64 [b2 %7] [b3 %11]
+  %10 = load.i64 %0[%9*8]
+  %11 = add.i64 %9, 1
+  %12 = icmp.lt.i64 %10, %6
+  br %12, b3, b4
+b4:
+  %13 = phi.i64 [b3 %8] [b4 %15]
+  %14 = load.i64 %0[%13*8]
+  %15 = sub.i64 %13, 1
+  %16 = icmp.gt.i64 %14, %6
+  br %16, b4, b5
+b5:
+  %17 = icmp.le.i64 %9, %13
+  br %17, b6, b7
+b6:
+  store.i64 %14, %0[%9*8]
+  store.i64 %10, %0[%13*8]
+  %18 = add.i64 %9, 1
+  %19 = sub.i64 %13, 1
+  jmp b7
+b7:
+  %20 = phi.i64 [b5 %9] [b6 %18]
+  %21 = phi.i64 [b5 %13] [b6 %19]
+  %22 = icmp.le.i64 %20, %21
+  br %22, b8, b10
+b8:
+  jmp b2
+b10:
+  call @sort(%0, %1, %21)
+  call @sort(%0, %20, %2)
+  ret
+b9:
+  ret
+}
+func @main() -> (i64) {
+b0:
+  %0 = slot.i64 8000 align 8
+  jmp b1
+b1:
+  %1 = phi.i64 [b0 0] [b1 %6]
+  %2 = phi.i64 [b0 12345] [b1 %4]
+  %3 = mul.i64 %2, 6364136223846793005
+  %4 = add.i64 %3, 1442695040888963407
+  %5 = sar.i64 %4, 33
+  store.i64 %5, %0[%1*8]
+  %6 = add.i64 %1, 1
+  %7 = icmp.lt.i64 %6, 1000
+  br %7, b1, b2
+b2:
+  call @sort(%0, 0, 999)
+  %8 = load.i64 %0[0]
+  callx @rt_test_print(%8)
+  jmp b3
+b3:
+  %9 = phi.i64 [b2 1] [b3 %17]
+  %10 = phi.i64 [b2 %8] [b3 %12]
+  %11 = phi.i64 [b2 0] [b3 %16]
+  %12 = load.i64 %0[%9*8]
+  %13 = icmp.le.i64 %10, %12
+  chk %13, site 1
+  %14 = mul.i64 %11, 3
+  %15 = xor.i64 %14, %12
+  %16 = add.i64 %15, %9
+  %17 = add.i64 %9, 1
+  %18 = icmp.lt.i64 %17, 1000
+  br %18, b3, b4
+b4:
+  callx @rt_test_print(%12)
+  ret %16
+}

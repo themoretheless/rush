@@ -1,0 +1,561 @@
+//! Texts as numbers and back, as a model was trained with them: pairs of bytes merged in the order of the file (byte-level models), or
+//! pieces with scores (files whose tokenizer is called `llama`). The words are cut by scanners written by hand, one for each known pattern
+//!
+//! A special token, `<|im_start|>`, begins and ends the parts of a conversation. `encode` never makes one, whatever the text contains:
+//! they come only from `apply_chat_template` and only where the template of the model has them, so no user can pretend to be the system
+
+pub enum Role { System, User, Assistant, Tool }
+/// One entry of a conversation. An assistant may call tools, a message with `results` answers these calls; `opaque` are parts of a
+/// hosted model that go back to it unchanged
+pub struct Message { pub role: Role, pub text: str = "", pub calls: List<Call> = [], pub results: List<CallResult> = [], pub opaque: [u8] = [] }
+/// A tool that the model wants to run
+pub struct Call { pub id: str, pub name: str, pub input: Json }
+pub struct CallResult { pub id: str, pub text: str, pub failed: bool = false }
+
+/// What a model file says about its tokens
+pub struct Tokenizer {
+    text: List<u8> = []                             // the bytes of all tokens, one behind the other
+    ends: List<int> = []                            // where each of them ends
+    kinds: List<u8> = []                            // NORMAL, CONTROL, OWN or BYTE
+    single: List<int> = []                          // the token of each byte, -1 when there is none
+    pairs: Map<(int, int), (int, int)> = Map()      // two tokens that become one: its rank, the lowest first, and the token
+    words: Map<String, int> = Map()                 // pieces with scores: the token of a text …
+    ranks: List<int> = []                           // … and its place in the order of the scores
+    special_ids: List<(String, int)> = []           // the longest text first
+    split: Split = Split()
+    pieces: bool = false                            // pieces with scores instead of pairs with ranks
+    prefix: bool = false                            // pieces: a blank goes in front of the text
+    unknown: int = -1
+    first: int? = None                              // the token that a text begins with, when the model wants one
+    end: int? = None
+    template: String = ""
+}
+
+const NORMAL: u8 = 1
+const CONTROL: u8 = 3
+const OWN: u8 = 4
+const BYTE: u8 = 6
+
+/// How a text is cut into words. The patterns of the models differ in little:
+/// digits: how many stand together, 0 = all, with a blank in front; old: the pattern of GPT-2, where only blanks lead a word
+struct Split { digits: int = 1, old: bool = false }
+
+/// The bytes of a token are texts in which every byte is a visible character (GPT-2): the byte of such a character
+fn byte_of(c: char) -> int {
+    let x = int(u32(c))
+    if 33 <= x && x <= 126 || 161 <= x && x <= 172 || 174 <= x && x <= 255 { return x }
+    if 256 <= x && x < 256 + 33 { return x - 256 }
+    if x < 256 + 33 + 34 { return x - 256 - 33 + 127 }
+    if x == 256 + 67 { 173 } else { -1 }
+}
+/// The way back
+fn char_of(b: u8) -> char {
+    let x = int(b)
+    if 33 <= x && x <= 126 || 161 <= x && x <= 172 || x >= 174 { return char(b) }
+    let y = if x < 33 { 256 + x } else if x < 161 { 256 + 33 + x - 127 } else { 256 + 67 }
+    char(u32(y))
+}
+
+impl Tokenizer {
+    /// The tokenizer inside of a GGUF file. Err when its kind or the pattern of its words is not known; the text names it
+    pub fn from_gguf(w: weights.Weights) -> Tokenizer ! Error {
+        let kind = text_at(w, "tokenizer.ggml.model")?
+        let tokens = w.texts("tokenizer.ggml.tokens").ok_or(Error("the file has no list `tokenizer.ggml.tokens`", NotFound))?
+        let types = w.numbers("tokenizer.ggml.token_type") ?? []
+        mut t = Tokenizer(pieces: kind == "llama")
+        if kind != "llama" && kind != "gpt2" { return Err(Error(f"tokenizers of the kind `{kind}` are not known, only gpt2 and llama", Unsupported)) }
+        for (i, s) in tokens.enumerate() {
+            let mark = if i < types.len() { u8.saturating(types[i]) } else { NORMAL }
+            t.add(s, mark).context(f"token {i}")?
+        }
+        if t.pieces {
+            let scores = w.numbers("tokenizer.ggml.scores") ?? []
+            if scores.len() != tokens.len() { return Err(Error(f"{scores.len()} scores for {tokens.len()} tokens", Format)) }
+            let order = (0..tokens.len()).collect<List<int>>().sorted_by_key(|i| (-scores[i], i))
+            t.ranks = [0; tokens.len()]
+            for (rank, i) in order.enumerate() { t.ranks[i] = rank }
+            t.prefix = flag(w, "tokenizer.ggml.add_space_prefix") ?? true
+        } else {
+            t.split = pattern(w.metadata("tokenizer.ggml.pre").and_then(|j| j.as_str()) ?? "default")?
+            t.merges(w.texts("tokenizer.ggml.merges").ok_or(Error("the file has no list `tokenizer.ggml.merges`", NotFound))?)?
+        }
+        t.unknown = number_at(w, "tokenizer.ggml.unknown_token_id") ?? -1
+        t.end = t.valid(number_at(w, "tokenizer.ggml.eos_token_id"))
+        if flag(w, "tokenizer.ggml.add_bos_token") ?? t.pieces { t.first = t.valid(number_at(w, "tokenizer.ggml.bos_token_id")) }
+        t.template = w.metadata("tokenizer.chat_template").and_then(|j| j.as_str()) ?? ""
+        t.finish()?
+        Ok(t)
+    }
+
+    /// The tokenizer of a file `tokenizer.json`: pairs of bytes with one of the known patterns
+    pub fn from_json(text: str) -> Tokenizer ! Error {
+        let j = json.parse<Json>(text).context("tokenizer.json")?
+        let model = j["model"]
+        if model["type"].as_str() ?? "BPE" != "BPE" || model["byte_fallback"].as_bool() == Some(true) {
+            return Err(Error("only tokenizers that merge pairs of bytes are known", Unsupported))
+        }
+        mut names: List<(int, str, u8)> = []
+        for (s, id) in model["vocab"].items() { names.push((id.as_int().ok_or(Error(f"the number of `{s}` is missing", Format))?, s, NORMAL)) }
+        for a in j["added_tokens"].as_array() ?? [] {
+            let (Some(id), Some(s)) = (a["id"].as_int(), a["content"].as_str()) else { return Err(Error("a token in `added_tokens` has no number or no text", Format)) }
+            if !names.any(|n| n.0 == id) { names.push((id, s, if a["special"].as_bool() == Some(true) { CONTROL } else { OWN })) }
+        }
+        names.sort_by_key(|n| n.0)
+        mut t = Tokenizer()
+        for (i, (id, s, mark)) in names.enumerate() {
+            if id != i { return Err(Error(f"token {i} is missing or stands twice", Format)) }
+            t.add(s, mark).context(f"token {i}")?
+        }
+        mut merges: List<String> = []
+        for m in model["merges"].as_array() ?? [] {
+            match (m.as_str(), m[0].as_str(), m[1].as_str()) {
+                (Some(s), _, _) => merges.push(s)
+                (_, Some(a), Some(b)) => merges.push(f"{a} {b}")
+                _ => return Err(Error(f"{m} is no pair", Format))
+            }
+        }
+        t.merges(merges)?
+        t.split = split_of(j["pre_tokenizer"])?
+        t.finish()?
+        Ok(t)
+    }
+
+    /// Learns a vocabulary from a text: the 256 bytes, then again and again the pair that stands together most often inside of words, of
+    /// equal ones the one with the smaller numbers, until there are `vocabulary` tokens or no pair stands twice. The special tokens
+    /// come last; the first of them ends an answer: ```token.Tokenizer.train("abab abab", vocabulary: 258).encode("abab").len() == 1```
+    pub fn train(text: str, vocabulary: int = 4096, special: [str] = []) -> Tokenizer {
+        mut t = Tokenizer()
+        for b in 0..256 { t.add(char_of(u8(b)).to_string(), NORMAL).unwrap() }
+        t.single = (0..256).collect()
+        // every different word once, with its number
+        mut counts: Map<str, int> = Map()
+        for (a, b) in words_of(text, t.split) { counts.entry(text[a..b], 0) += 1 }
+        mut words = counts.keys().map(|w| w.bytes().map(|b| int(b)).collect<List<int>>()).collect<List<List<int>>>()
+        let times = counts.values().collect<List<int>>()
+        mut seen: Map<(int, int), int> = Map()                   // how often a pair stands together
+        mut places: Map<(int, int), List<int>> = Map()           // the words that had it at some time
+        for (i, w) in words.enumerate() {
+            for p in w.windows(2) {
+                seen.entry((p[0], p[1]), 0) += times[i]
+                places.entry((p[0], p[1]), []).push(i)
+            }
+        }
+        // entries that are not true any more are passed over when they come up
+        mut best = MaxHeap.from(seen.keys().map(|p| (seen[p], -p.0, -p.1)).collect<List<(int, int, int)>>())
+        while t.ends.len() < vocabulary - special.len() {
+            let Some((n, a, b)) = best.pop() else { break }
+            let pair = (-a, -b)
+            if seen[pair] != n { continue }
+            if n < 2 { break }
+            let id = t.join(pair)
+            mut changed: Set<(int, int)> = Set()
+            for i in places[pair] {
+                let old = words[i]
+                let new = merged(old, pair, id)
+                if new.len() == old.len() { continue }
+                for p in old.windows(2) { seen[(p[0], p[1])] -= times[i]; changed.insert((p[0], p[1])) }
+                for p in new.windows(2) {
+                    seen.entry((p[0], p[1]), 0) += times[i]
+                    changed.insert((p[0], p[1]))
+                    if p[0] == id || p[1] == id { places.entry((p[0], p[1]), []).push(i) }
+                }
+                words[i] = new
+            }
+            for p in changed { if seen[p] > 0 { best.push((seen[p], -p.0, -p.1)) } }
+        }
+        for s in special {
+            t.special_ids.push((s, t.ends.len()))
+            t.add(s, CONTROL).unwrap()
+        }
+        if special.len() > 0 { t.end = Some(t.ends.len() - special.len()) }
+        t.finish().unwrap()
+        t
+    }
+
+    /// Writes the tokenizer into the metadata of a model file, as from_gguf reads it:
+    /// ```mut w = weights.Weights(); token.Tokenizer.train("abab abab", vocabulary: 258).to_gguf(mut w); token.Tokenizer.from_gguf(w)?.count("abab") == 1```
+    pub fn to_gguf(self, mut w: weights.Weights) {
+        assert !self.pieces, "only a tokenizer of pairs can be written"
+        let names = (0..self.ends.len()).map(|i| self.name(i)).collect<List<String>>()
+        mut merges: List<(int, String)> = []
+        for ((a, b), (rank, _)) in self.pairs { merges.push((rank, f"{names[a]} {names[b]}")) }
+        merges.sort()
+        w.set_metadata("tokenizer.ggml.model", "gpt2")
+        w.set_metadata("tokenizer.ggml.pre", if self.split.old { "gpt-2" } else if self.split.digits == 3 { "llama-bpe" } else { "qwen2" })
+        w.set_metadata("tokenizer.ggml.tokens", Json.from(names))
+        w.set_metadata("tokenizer.ggml.token_type", Json.from(self.kinds.map(|k| int(k)).collect<List<int>>()))
+        w.set_metadata("tokenizer.ggml.merges", Json.from(merges.map(|m| m.1).collect<List<String>>()))
+        if let Some(e) = self.end { w.set_metadata("tokenizer.ggml.eos_token_id", e) }
+        if let Some(b) = self.first { w.set_metadata("tokenizer.ggml.bos_token_id", b) }
+        w.set_metadata("tokenizer.ggml.add_bos_token", self.first != None)
+        if self.template != "" { w.set_metadata("tokenizer.chat_template", self.template) }
+    }
+
+    /// The tokens of a text, never a special one: ```token.Tokenizer.train("", special: ["<|end|>"]).encode("<|end|>").len() == 7```
+    @alias("tokenize") pub fn encode(self, text: str) -> List<int> {
+        mut out: List<int> = []
+        self.put(text, mut out)
+        out
+    }
+    /// How many tokens a text has: ```token.Tokenizer.train("").count("four") == 4```
+    @alias("num_tokens", "count_tokens") pub fn count(self, text: str) -> int { self.encode(text).len() }
+
+    /// The text of tokens. Control tokens have none, bytes that are no character become U+FFFD:
+    /// ```let t = token.Tokenizer.train("the cat, the cat"); t.decode(t.encode("the cat")) == "the cat"```
+    @alias("detokenize") pub fn decode(self, ids: [int]) -> String {
+        mut b: List<u8> = []
+        for id in ids { self.put_bytes(id, mut b) }
+        let from = if self.prefix && b.starts_with(b" ") { 1 } else { 0 }
+        str.from_utf8_lossy(b[from..])
+    }
+    /// For tokens that come one by one: ```let t = token.Tokenizer.train(""); mut d = t.decoder(); d.push(0xc3) == "" && d.push(0xa9) == "é"```
+    pub fn decoder(self) -> Decoder { Decoder(tokens: self, blank: self.prefix) }
+
+    /// The number of a special token: ```token.Tokenizer.train("", special: ["<|end|>"]).special("<|end|>") == Some(256)```
+    @alias("special_id", "token_to_id") pub fn special(self, name: str) -> int? { self.special_ids.find(|s| s.0 == name).map(|s| s.1) }
+    /// The number of tokens: ```token.Tokenizer.train("").len() == 256```
+    @alias("vocab_size") pub fn len(self) -> int { self.ends.len() }
+
+    /// The tokens of a conversation, up to the place where the assistant answers, written by the template of the model. Special tokens
+    /// come only from the text of the template itself. Err when the model has no template or uses something that is not known
+    pub fn apply_chat_template(self, messages: [Message], tools: [tools.Tool] = []) -> List<int> ! Error {
+        if self.template == "" { return Err(Error("the model has no template for conversations", NotFound)) }
+        let text = jinja.render(self.template, self.chat_values(messages, tools)).context("the template for conversations")?
+        mut out: List<int> = []
+        if let Some(b) = self.first { if !text.text.starts_with(self.name(b)) { out.push(b) } }
+        // a special token counts where every byte of it was written by the template; what lies between two of them is one text
+        mut (from, i) = (0, 0)
+        while i < text.text.len() {
+            let found = if text.user[i] == 0 { self.special_ids.find(|s| starts_at(text.text, i, s.0) && text.user[i..i + s.0.len()].all(|u| u == 0)) } else { None }
+            if let Some((s, id)) = found {
+                self.put(text.text[from..i], mut out)
+                out.push(id)
+                i += s.len()
+                from = i
+            } else { i += 1 }
+        }
+        self.put(text.text[from..], mut out)
+        Ok(out)
+    }
+
+    fn chat_values(self, messages: [Message], tools: [tools.Tool]) -> List<(String, jinja.V)> {
+        mut list: List<jinja.V> = []
+        for m in messages {
+            for r in m.results { list.push(jinja.dict([("role", jinja.own("tool")), ("content", jinja.user(r.text)), ("tool_call_id", jinja.user(r.id))])) }
+            if !m.results.is_empty() && m.text == "" { continue }
+            let role = match m.role { System => "system", User => "user", Assistant => "assistant", Tool => "tool" }
+            mut entry = [("role", jinja.own(role)), ("content", jinja.user(m.text))]
+            if !m.calls.is_empty() {
+                entry.push(("tool_calls", jinja.V.Array(m.calls.map(|c| jinja.dict([
+                    ("type", jinja.own("function")), ("id", jinja.user(c.id)),
+                    ("function", jinja.dict([("name", jinja.user(c.name)), ("arguments", jinja.from_json(c.input))]))])).collect())))
+            }
+            list.push(jinja.dict(entry))
+        }
+        mut out: List<(String, jinja.V)> = [("messages", jinja.V.Array(list)), ("add_generation_prompt", jinja.V.Truth(true))]
+        out.push(("bos_token", jinja.own(self.first.map(|i| self.name(i)) ?? "")))
+        out.push(("eos_token", jinja.own(self.end.map(|i| self.name(i)) ?? "")))
+        if !tools.is_empty() {
+            out.push(("tools", jinja.V.Array(tools.map(|t| jinja.dict([("type", jinja.own("function")), ("function", jinja.dict([
+                ("name", jinja.user(t.name)), ("description", jinja.user(t.doc)), ("parameters", jinja.from_json(t.input))]))])).collect())))
+        }
+        out
+    }
+
+    // ---- making it ---------------------------------------------------------------------------------------------------
+
+    /// The next token with its text as the file has it
+    fn add(mut self, s: str, mark: u8) -> () ! Error {
+        let id = self.ends.len()
+        if mark == CONTROL || mark == OWN {
+            self.text.extend(s.bytes())
+            self.special_ids.push((s, id))
+        } else if self.pieces {
+            if mark == BYTE {
+                let b = hex.decode(s.strip_prefix("<0x").and_then(|x| x.strip_suffix(">")) ?? "").ok().and_then(|b| b.first())
+                self.text.push(b.ok_or(Error(f"`{s}` is no byte", Format))?)
+            } else {
+                self.text.extend(s.replace("▁", " ").bytes())
+                self.words.insert(s.replace("▁", " "), id)
+            }
+        } else {
+            let start = self.text.len()
+            for c in s.chars() {
+                let b = byte_of(c)
+                if b < 0 { return Err(Error(f"`{s}` has a character that stands for no byte", Format)) }
+                self.text.push(u8(b))
+            }
+            if self.text.len() == start { return Err(Error("the token has no bytes", Format)) }
+        }
+        self.kinds.push(mark)
+        self.ends.push(self.text.len())
+        Ok(())
+    }
+
+    fn merges(mut self, all: [str]) -> () ! Error {
+        mut ids: Map<String, int> = Map()
+        for i in 0..self.ends.len() { if self.kinds[i] == NORMAL { ids.insert(self.name(i), i) } }
+        for (rank, m) in all.enumerate() {
+            let Some((a, b)) = m.split_once(" ") else { return Err(Error(f"`{m}` is no pair", Format)) }
+            let (Some(x), Some(y), Some(z)) = (ids.get(a), ids.get(b), ids.get(f"{a}{b}")) else { return Err(Error(f"`{m}`: a token of this pair is missing", Format)) }
+            if !self.pairs.contains((x, y)) { self.pairs.insert((x, y), (rank, z)) }
+        }
+        Ok(())
+    }
+
+    /// A new token of two others
+    fn join(mut self, pair: (int, int)) -> int {
+        let id = self.ends.len()
+        let name = f"{self.name(pair.0)}{self.name(pair.1)}"
+        self.add(name, NORMAL).unwrap()
+        self.pairs.insert(pair, (self.pairs.len(), id))
+        id
+    }
+
+    fn finish(mut self) -> () ! Error {
+        self.special_ids.sort_by_key(|s| (-s.0.len(), s.1))
+        if self.special_ids.any(|s| s.0 == "") { return Err(Error("a special token has no text", Format)) }
+        self.single = [-1; 256]
+        for i in 0..self.ends.len() {
+            let b = self.bytes(i)
+            if b.len() == 1 && self.kinds[i] == (if self.pieces { BYTE } else { NORMAL }) { self.single[int(b[0])] = i }
+        }
+        if let Some(b) = self.single.position(|i| i < 0) { if !self.pieces { return Err(Error(f"the byte {b} has no token", Format)) } }
+        Ok(())
+    }
+
+    fn valid(self, id: int?) -> int? { id.filter(|i| 0 <= i && i < self.ends.len()) }
+    fn bytes(self, id: int) -> [u8] { self.text[(if id == 0 { 0 } else { self.ends[id - 1] })..self.ends[id]] }
+    /// The text of a token as the file has it
+    fn name(self, id: int) -> String {
+        let b = self.bytes(id)
+        if self.pieces || self.kinds[id] == CONTROL || self.kinds[id] == OWN { return str.from_utf8_lossy(b) }
+        b.map(|x| char_of(x)).collect<String>()
+    }
+    fn put_bytes(self, id: int, mut out: List<u8>) {
+        if 0 <= id && id < self.ends.len() && self.kinds[id] != CONTROL { out.extend(self.bytes(id)) }
+    }
+
+    // ---- merging -----------------------------------------------------------------------------------------------------
+
+    fn put(self, text: str, mut out: List<int>) {
+        if text == "" { return }
+        if self.pieces { self.put_word(if self.prefix { f" {text}".bytes() } else { text.bytes() }, mut out); return }
+        for (a, b) in words_of(text, self.split) { self.put_word(text.bytes()[a..b], mut out) }
+    }
+
+    /// The parts of a word at the start: characters for pieces, bytes for pairs. Merging takes the pair with the lowest rank first, of equal
+    /// ones the left one
+    fn put_word(self, b: [u8], mut out: List<int>) {
+        mut parts: List<Part> = []
+        mut i = 0
+        while i < b.len() {
+            let n = if self.pieces { length(b[i]).min(b.len() - i) } else { 1 }
+            parts.push(Part(i, if self.pieces { self.word(b[i..i + n]) } else { self.single[int(b[i])] }))
+            i += n
+        }
+        if parts.len() <= 48 { self.merge_short(b, mut parts) } else { parts = self.merge_long(b, parts) }
+        for (k, p) in parts.enumerate() {
+            if p.id >= 0 { out.push(p.id); continue }
+            for x in b[p.from..if k + 1 < parts.len() { parts[k + 1].from } else { b.len() }] {
+                let id = self.single[int(x)]
+                if id >= 0 { out.push(id) } else if self.unknown >= 0 { out.push(self.unknown) }
+            }
+        }
+    }
+
+    fn word(self, b: [u8]) -> int { match str.from_utf8(b) { Ok(s) => self.words.get(s) ?? -1, Err(_) => -1 } }
+
+    /// What p and the part behind it, up to `end`, become: rank and token
+    fn pair(self, b: [u8], p: Part, next: Part, end: int) -> (int, int)? {
+        if !self.pieces { return self.pairs.get((p.id, next.id)) }
+        let id = self.word(b[p.from..end])
+        if id < 0 { None } else { Some((self.ranks[id], id)) }
+    }
+
+    /// Looks through all pairs for each step: the fastest way for a word of usual length
+    fn merge_short(self, b: [u8], mut parts: List<Part>) {
+        loop {
+            mut best: (int, int, int)? = None                  // rank, place, token
+            for k in 1..parts.len() {
+                if let Some((rank, id)) = self.pair(b, parts[k - 1], parts[k], if k + 1 < parts.len() { parts[k + 1].from } else { b.len() }) {
+                    if match best { None => true, Some(o) => rank < o.0 } { best = Some((rank, k - 1, id)) }
+                }
+            }
+            let Some((_, k, id)) = best else { return }
+            parts[k].id = id
+            parts.remove(k + 1)
+        }
+    }
+
+    /// The same with a heap, for words without end: n log n steps
+    fn merge_long(self, b: [u8], start: [Part]) -> List<Part> {
+        let n = start.len()
+        mut parts = List.from(start)
+        parts.push(Part(b.len(), -1))
+        mut next = (1..=n).collect<List<int>>()                       // -1 = swallowed by the one in front of it
+        mut before = (-1..n).collect<List<int>>()
+        mut heap: MinHeap<(int, int, int, int, int)> = MinHeap()        // rank, place, places of the end of both, token
+        for k in 0..n - 1 { if let Some((rank, id)) = self.pair(b, parts[k], parts[k + 1], parts[k + 2].from) { heap.push((rank, k, k + 1, k + 2, id)) } }
+        while let Some((_, k, mid, end, id)) = heap.pop() {
+            if next[k] != mid || next[mid] != end { continue }          // one of the two is another part now
+            parts[k].id = id
+            next[k] = end
+            next[mid] = -1
+            before[end] = k
+            for left in [before[k], k] {
+                if left < 0 || next[left] >= n { continue }
+                let (m, e) = (next[left], next[next[left]])
+                if let Some((rank, id)) = self.pair(b, parts[left], parts[m], parts[e].from) { heap.push((rank, left, m, e, id)) }
+            }
+        }
+        (0..n).filter(|k| next[k] >= 0).map(|k| parts[k]).collect()
+    }
+}
+
+/// A part of a word while it is merged; id -1: no token yet
+struct Part { from: int, id: int }
+
+/// Holds back what is not complete: a character of several tokens comes with its last one
+pub struct Decoder { tokens: Tokenizer, rest: List<u8> = [], out: String = "", blank: bool = false }
+
+impl Decoder {
+    /// The text that this token completes, valid until the next push
+    pub fn push(mut self, id: int) -> str {
+        self.tokens.put_bytes(id, mut self.rest)
+        if self.blank && !self.rest.is_empty() { self.blank = false; if self.rest[0] == ' ' { self.rest.remove(0) } }
+        let n = complete(self.rest)
+        self.out = str.from_utf8_lossy(self.rest[0..n])
+        self.rest = List.from(self.rest[n..])
+        self.out
+    }
+}
+
+/// The bytes of a character that begins with b; 1 for a byte that begins none
+fn length(b: u8) -> int noalloc { if b >= 0xf0 && b < 0xf5 { 4 } else if b >= 0xe0 && b < 0xf0 { 3 } else if b >= 0xc2 && b < 0xe0 { 2 } else { 1 } }
+
+/// How many bytes from the front do not end in the middle of a character
+fn complete(b: [u8]) -> int noalloc {
+    for back in 1..=b.len().min(3) {
+        let x = b[^back]
+        if x & 0xc0 != 0x80 { return if length(x) > back { b.len() - back } else { b.len() } }
+    }
+    b.len()
+}
+
+fn merged(w: [int], pair: (int, int), id: int) -> List<int> {
+    mut out: List<int> = []
+    mut i = 0
+    while i < w.len() {
+        if i + 1 < w.len() && w[i] == pair.0 && w[i + 1] == pair.1 { out.push(id); i += 2 } else { out.push(w[i]); i += 1 }
+    }
+    out
+}
+
+fn starts_at(text: str, i: int, s: str) -> bool { i + s.len() <= text.len() && text.bytes()[i..i + s.len()] == s.bytes() }
+
+fn text_at(w: weights.Weights, key: str) -> str ! Error { w.metadata(key).and_then(|j| j.as_str()).ok_or(Error(f"the file has no `{key}`", NotFound)) }
+fn number_at(w: weights.Weights, key: str) -> int? { w.metadata(key)?.as_int() }
+fn flag(w: weights.Weights, key: str) -> bool? { w.metadata(key)?.as_bool() }
+
+// ---- words -----------------------------------------------------------------------------------------------------------
+// The patterns, as the models write them, L letters and N numbers of Unicode:
+//   GPT-2       's|'t|'re|'ve|'m|'ll|'d| ?L+| ?N+| ?[^\s L N]+|\s+(?!\S)|\s+
+//   Llama 3     (?i:'s|'t|'re|'ve|'m|'ll|'d)|[^\r\n L N]?L+|N{1,3}| ?[^\s L N]+[\r\n]*|\s*[\r\n]+|\s+(?!\S)|\s+
+//   Qwen 2      the same with N instead of N{1,3}
+
+/// The scanner for a name that converters write into `tokenizer.ggml.pre`
+fn pattern(name: str) -> Split ! Error {
+    match name {
+        "gpt-2" | "phi-2" | "jina-es" | "jina-de" | "roberta-bpe" => Ok(Split(digits: 0, old: true))
+        "llama3" | "llama-v3" | "llama-bpe" | "falcon3" | "pixtral" | "smaug-bpe" | "dbrx" => Ok(Split(digits: 3))
+        "qwen2" | "deepseek-r1-qwen" | "megrez" | "stablelm2" | "hunyuan" => Ok(Split(digits: 1))
+        _ => Err(Error(f"the pattern `{name}` for the words of a text is not known", Unsupported))
+    }
+}
+
+/// The scanner for the pattern in a file tokenizer.json
+fn split_of(j: Json) -> Split ! Error {
+    if j["type"].as_str() == Some("ByteLevel") && j["use_regex"].as_bool() != Some(false) { return Ok(Split(digits: 0, old: true)) }
+    for x in (j["pretokenizers"].as_array() ?? [j]) {
+        let Some(s) = x["pattern"]["Regex"].as_str() else {
+            if x["type"].as_str() == Some("ByteLevel") && x["use_regex"].as_bool() != Some(false) { return Ok(Split(digits: 0, old: true)) }
+            continue
+        }
+        let tail = "| ?[^\\s\\p{L}\\p{N}]+[\\r\\n]*|\\s*[\\r\\n]+|\\s+(?!\\S)|\\s+"
+        let head = "(?i:'s|'t|'re|'ve|'m|'ll|'d)|[^\\r\\n\\p{L}\\p{N}]?\\p{L}+|"
+        if s == f"{head}\\p{{N}}{{1,3}}{tail}" { return Ok(Split(digits: 3)) }
+        if s == f"{head}\\p{{N}}{tail}" { return Ok(Split(digits: 1)) }
+        return Err(Error(f"the pattern `{s}` for the words of a text is not known", Unsupported))
+    }
+    Err(Error("the file has no pattern for the words of a text", Format))
+}
+
+enum Class { Letter, Number, Blank, Line, Other }
+
+fn class_at(text: str, i: int) -> (Class, int) {
+    let b = text.bytes()[i]
+    if b < 0x80 {
+        let c = if b.is_alphabetic() { Letter } else if b.is_digit() { Number } else if b == 10 || b == 13 { Line } else if b.is_whitespace() { Blank } else { Other }
+        return (c, 1)
+    }
+    let n = length(b)
+    let c = text[i..i + n].chars().next().unwrap()
+    (if c.is_alphabetic() { Letter } else if c.is_alphanumeric() { Number } else if c.is_whitespace() { Blank } else { Other }, n)
+}
+
+/// All words of a text, from and to
+fn words_of(text: str, how: Split) -> List<(int, int)> {
+    mut out: List<(int, int)> = []
+    mut i = 0
+    while i < text.len() {
+        let e = word_end(text, i, how)
+        out.push((i, e))
+        i = e
+    }
+    out
+}
+
+/// The end of the characters of one class from i on, at most `most` of them
+fn run_end(text: str, i: int, class: Class, most: int = int.MAX) -> int {
+    mut (e, n) = (i, 0)
+    while e < text.len() && n < most {
+        let (c, k) = class_at(text, e)
+        if c != class { break }
+        e += k
+        n += 1
+    }
+    e
+}
+
+/// The end of the word that begins at i
+fn word_end(text: str, i: int, how: Split) -> int {
+    let b = text.bytes()
+    if b[i] == '\'' && i + 1 < b.len() {
+        let (x, y) = (if how.old { b[i + 1] } else { b[i + 1].to_lowercase() }, if i + 2 < b.len() { if how.old { b[i + 2] } else { b[i + 2].to_lowercase() } } else { 0 })
+        if x == 's' || x == 't' || x == 'm' || x == 'd' { return i + 2 }
+        if x == 'r' && y == 'e' || x == 'v' && y == 'e' || x == 'l' && y == 'l' { return i + 3 }
+    }
+    let (first, n) = class_at(text, i)
+    let behind = if i + n < b.len() { class_at(text, i + n).0 } else { Line }
+    if first == Letter { return run_end(text, i, Letter) }
+    // one character in front of a word belongs to it: a blank, in the newer patterns also a sign
+    if behind == Letter && (if how.old { b[i] == ' ' } else { first == Blank || first == Other }) { return run_end(text, i + n, Letter) }
+    if first == Number { return run_end(text, i, Number, if how.digits == 0 { int.MAX } else { how.digits }) }
+    if how.old && b[i] == ' ' && behind == Number { return run_end(text, i + 1, Number) }
+    if first == Other || b[i] == ' ' && behind == Other {
+        let e = run_end(text, if first == Other { i } else { i + 1 }, Other)
+        return if how.old { e } else { run_end(text, e, Line) }
+    }
+    // blanks and ends of lines: in the newer patterns up to the last end of a line, otherwise all but the last one, which leads what follows
+    mut (e, last, line) = (i, i, i)
+    while e < b.len() {
+        let (c, k) = class_at(text, e)
+        if c != Blank && c != Line { break }
+        last = e
+        e += k
+        if c == Line { line = e }
+    }
+    if !how.old && line > i { return line }
+    if e < b.len() && last > i { last } else { e }
+}

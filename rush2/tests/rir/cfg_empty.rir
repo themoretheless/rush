@@ -1,0 +1,61 @@
+; empty blocks in a row, jumps to jumps, branches whose sides meet at once
+; expect: 56811234566
+func @f(i64) -> (i64) noinline {
+b0:
+  %0 = param.i64 0
+  %1 = icmp.gt.i64 %0, 3
+  br %1, b1, b6
+b1:
+  jmp b2
+b2:
+  jmp b3
+b3:
+  jmp b4
+b4:
+  jmp b5
+b5:
+  jmp b13
+b6:
+  %2 = icmp.gt.i64 %0, 1
+  br %2, b7, b8
+b7:
+  jmp b9
+b8:
+  jmp b9
+b9:
+  %3 = icmp.gt.i64 %0, 2
+  br %3, b10, b11
+b10:
+  jmp b12
+b11:
+  jmp b12
+b12:
+  %4 = phi.i64 [b10 7] [b11 5]
+  jmp b13
+b13:
+  %5 = phi.i64 [b5 6] [b12 %4]
+  %6 = icmp.eq.i64 %0, 9
+  br %6, b14, b15
+b14:
+  jmp b15
+b15:
+  %7 = add.i64 %5, %0
+  ret %7
+}
+func @main() -> (i64) {
+b0:
+  jmp b1
+b1:
+  %0 = phi.i64 [b0 0] [b2 %5]
+  %1 = phi.i64 [b0 0] [b2 %6]
+  %2 = icmp.ge.i64 %1, 11
+  br %2, b3, b2
+b2:
+  %3 = mul.i64 %0, 10
+  %4 = call.i64 @f(%1)
+  %5 = add.i64 %3, %4
+  %6 = add.i64 %1, 1
+  jmp b1
+b3:
+  ret %0
+}

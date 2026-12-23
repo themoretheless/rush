@@ -1,0 +1,18 @@
+//! spec: 2.5 every use of a chain begins at its first element; it sees the variables as they were when it was made
+//! expect:
+//! | 12
+//! | Some(6)
+//! | 2
+//! | 4
+//! | 6
+//! | [100, 2, 3, 4]
+fn main() {
+    mut xs = [1, 2, 3]
+    let c = xs.map(|x| x * 2)
+    xs[0] = 100
+    xs.push(4)
+    print(c.sum())
+    print(c.max())
+    for x in c { print(x) }
+    print(xs)
+}

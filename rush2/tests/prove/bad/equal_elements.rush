@@ -1,0 +1,6 @@
+//! Elements with an == of their own: equal runs need not have the same elements, and different elements may be equal
+enum Tone { Low, High }
+impl Eq for Tone { fn eq(self, other: Tone) -> bool { true } }
+fn a(xs: [Tone; 2], ys: [Tone; 2]) { if xs == ys { assert int(xs[0] is Low) == int(ys[0] is Low) } }    //~ kept assert
+fn b() { let xs = [Low, High] ; let ys = [High, High] ; assert xs != ys }    //~ kept assert
+fn c(xs: List<Tone>, ys: List<Tone>) { if xs == ys && xs.len() == 1 && ys.len() == 1 { assert int(xs[0] is Low) == int(ys[0] is Low) } }    //~ kept assert

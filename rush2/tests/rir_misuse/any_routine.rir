@@ -1,0 +1,13 @@
+; The size of a piece of memory was never written
+; needs: strict
+; misuse: this depends on bytes that were never written
+func @main() -> (i64) {
+b0:
+  %9 = slot.i64 48 align 16
+  mfill %9, 0, 48
+  %1 = slot.i64 16 align 8
+  store.i64 0, %1[0]
+  %2 = load.i64 %1[8] any
+  %3 = callx.i64 @rt_region_more(%9, %2, 16)
+  ret 0
+}

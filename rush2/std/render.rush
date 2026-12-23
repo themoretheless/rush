@@ -1,0 +1,997 @@
+//! Pictures of scenes. `raster` draws triangles on the CPU: the places of the corners are whole numbers of 1/256 pixel, every
+//! sample belongs to exactly one of two triangles that share an edge, and each triangle is shaded once for each pixel that shows
+//! it. The result does not depend on the number of cores.
+
+/// The scene as a picture. The camera given counts, else that of the scene, else `Camera.fit`; a scene without light gets a
+/// neutral studio. `samples` for each pixel make edges smooth (1 to 64):
+/// ```render.raster(Scene.from_mesh(geo.cube(1)), 64, 48).width() == 64```
+@alias("rasterize")
+pub fn raster(s: Scene, width: int = 960, height: int = 540, camera: Camera? = None, samples: int = 4) -> Image<Rgba8> {
+    draw(s, Lens.of(s, camera, width, height), samples, false)
+}
+
+/// Which node each pixel shows: 0 for none, otherwise 1 + its place in `s.nodes.iter()`:
+/// ```render.object_ids(Scene.from_mesh(geo.cube(1)), 9, 9)[4, 4] == 1```
+@alias("ids", "id_buffer")
+pub fn object_ids(s: Scene, width: int = 960, height: int = 540, camera: Camera? = None) -> Image<u32> {
+    let soup = Soup.of(s)
+    let seen = Seen.of(soup, Lens.of(s, camera, width, height), 1)
+    mut out = seen.id
+    par for y in 0..height {
+        for x in 0..width { out[y, x] = if seen.id[y, x] == NONE { 0 } else { soup.parts[soup.part_of(seen.id[y, x])].number } }
+    }
+    out
+}
+
+/// How far away each pixel is in metres, measured along the axis of the camera; infinite where nothing is:
+/// ```let s = Scene.from_mesh(geo.cube(1)); (render.depth(s, 9, 9, Camera(Vec3(0, 0, 3)))[4, 4] - 2.5).abs() < 1e-5```
+@alias("depth_buffer")
+pub fn depth(s: Scene, width: int = 960, height: int = 540, camera: Camera? = None) -> Image<f32> {
+    let lens = Lens.of(s, camera, width, height)
+    let seen = Seen.of(Soup.of(s), lens, 1)
+    seen.near.map(|k| lens.away(k))
+}
+
+/// The scene with shadows, mirrors, glass and light that bounces: rays are followed backwards from each pixel, `samples` for each and
+/// `bounces` more surfaces for each ray. More samples, less noise; the noise depends only on pixel, sample and seed. The same light
+/// and materials as `raster`. `on: Gpu` runs the same function as a kernel: ```render.path_trace(Scene.from_mesh(geo.cube(1)), 16, 12, samples: 1).width() == 16```
+@alias("trace", "pathtrace")
+pub fn path_trace(s: Scene, width: int = 960, height: int = 540, camera: Camera? = None, samples: int = 16, bounces: int = 3, seed: int = 0, on: Device = Cpu) -> Image<Rgba8> {
+    let stage = Stage.of(s, Lens.of(s, camera, width, height), samples.max(1), bounces.max(0), seed)
+    mut out = Image.new(width, height, Rgba8(0, 0, 0))
+    if on == Device.Gpu {
+        // in bands of about eight million rays, because the screen waits while a kernel runs
+        let rows = (8_000_000 / (width * stage.samples)).clamp(1, height)
+        for band in (0..height).step_by(rows) {
+            par(gpu) for (y, x) in (band..(band + rows).min(height), 0..width) { out[y, x] = pixel_of(stage, x, y) }
+        }
+    } else {
+        par for (y, x) in (0..height, 0..width) { out[y, x] = pixel_of(stage, x, y) }
+    }
+    out
+}
+
+/// Everything that a pixel needs, as plain elements, so that a kernel can read it. `sides` as in Glow; `sky` is a picture of the
+/// surroundings or empty, then `heaven` counts: above, at the horizon, below. `pictures` says for each slot of `images` where its
+/// pixels begin in `texels` and its width and height
+struct Stage {
+    flat: Flat, lens: Lens, samples: int, bounces: int, seed: int, sides: [Color; 6], bright: bool, open: bool
+    heaven: [Color; 3], sky: Image<Color>, texels: List<Rgba8>, pictures: List<[int; 3]>
+}
+
+impl Stage {
+    fn of(s: Scene, lens: Lens, samples: int, bounces: int, seed: int) -> Stage {
+        let glow = Glow.of(s, lens.view)
+        mut flat = s.flatten()
+        flat.lights = glow.lights
+        mut out = Stage(flat, lens, samples, bounces, seed, glow.sides, glow.sky != None, s.sky == None, [Color.BLACK; 3], Image.new(0, 0, Color.BLACK), [], [])
+        match glow.sky {
+            Some(Solid(c)) => out.heaven = [c, c, c]
+            Some(Gradient(top, horizon, ground)) => out.heaven = [top, horizon, ground]
+            Some(Hdri(img)) => out.sky = img
+            None => {}
+        }
+        for (h, img) in s.images.iter() {
+            while out.pictures.len() <= h.index() { out.pictures.push([0, 0, 0]) }
+            out.pictures[h.index()] = [out.texels.len(), img.width(), img.height()]
+            out.texels.extend(img.flatten())
+        }
+        out
+    }
+
+    /// The light from outside; `first` when the viewer looks there himself
+    fn outside(self, dir: Vec3, first: bool) -> Color noalloc {
+        if first && self.open { return EMPTY }
+        if !self.bright { return self.sides[0] }                          // the same from everywhere
+        let (w, h) = (self.sky.width(), self.sky.height())
+        if w * h > 0 {
+            let x = (0.5 + dir.x.atan2(-dir.z) / (2 * PI)) * f32(w)
+            let y = dir.y.max(-1).min(1).acos() / PI * f32(h)
+            return self.sky[int(y).clamp(0, h - 1), int(x).clamp(0, w - 1)]
+        }
+        let (to, much) = if dir.y >= 0 { (self.heaven[0], dir.y) } else { (self.heaven[2], -dir.y) }
+        self.heaven[1].lerp(to, much.sqrt())
+    }
+
+    /// The colour of picture k at a place, between the four nearest pixels; the picture repeats itself
+    fn picture_at(self, k: int, uv: Vec2) -> Color noalloc {
+        let [from, w, h] = self.pictures[k]
+        if w * h == 0 || !uv.is_finite() { return Color.WHITE }
+        let (x, y) = ((uv.x - uv.x.floor()) * f32(w) - 0.5, (uv.y - uv.y.floor()) * f32(h) - 0.5)
+        let (x0, y0) = (int(x.floor()), int(y.floor()))
+        let at = |i: int, j: int| self.texels[from + (j + h) % h * w + (i + w) % w].to_linear()
+        let (s, t) = (x - x.floor(), y - y.floor())
+        at(x0, y0).lerp(at(x0 + 1, y0), s).lerp(at(x0, y0 + 1).lerp(at(x0 + 1, y0 + 1), s), t)
+    }
+}
+
+/// The mean of all rays of a pixel
+fn pixel_of(stage: Stage, x: int, y: int) -> Rgba8 noalloc {
+    mut sum = Color(0, 0, 0, 0)
+    for k in 0..stage.samples {
+        mut dice = Dice.of(x, y, k, stage.seed)
+        // spread over the pixel: the samples of one pixel stand in strips, each at a random place in its own
+        let (u, v) = ((f32(k) + dice.roll()) / f32(stage.samples), dice.roll())
+        let (_, back) = stage.lens.back(f32(x) + u, f32(y) + v, 1)
+        let c = follow(stage, Ray(stage.lens.view.t, -back), mut dice)
+        // one ray that finds a lamp in a mirror must not become a white dot
+        if (c.r + c.g + c.b).is_finite() { sum += Color(c.r.min(8), c.g.min(8), c.b.min(8)) }
+    }
+    let c = sum / f32(stage.samples)
+    Color(c.r, c.g, c.b).to_srgb8()
+}
+
+/// Random numbers that depend only on where they are used
+struct Dice { state: u32 }
+
+impl Dice {
+    fn of(x: int, y: int, k: int, seed: int) -> Dice noalloc {
+        mut d = Dice(u32.wrapping(seed))
+        for v in [x, y, k] { d.state = mixed(d.state +% u32.wrapping(v) *% 0x9e37_79b9) }
+        d
+    }
+    /// From 0 to just below 1
+    fn roll(mut self) -> f32 noalloc {
+        self.state = self.state *% 747796405 +% 2891336453
+        f32(mixed(self.state) >> 8) / 16777216
+    }
+}
+
+/// Every bit of the result depends on every bit of x
+fn mixed(x: u32) -> u32 noalloc {
+    mut v = (x ^ x >> 16) *% 0x7feb_352d
+    v = (v ^ v >> 15) *% 0x846c_a68b
+    v ^ v >> 16
+}
+
+/// The light that comes back along a ray
+fn follow(stage: Stage, start: Ray, mut dice: Dice) -> Color noalloc {
+    let tiny = 1e-4
+    mut (ray, light, share) = (start, Color(0, 0, 0, 0), Color.WHITE)
+    for step in 0..=stage.bounces {
+        let Some(hit) = stage.flat.bvh.raycast(ray) else {
+            return light + share * stage.outside(ray.dir, step == 0)
+        }
+        let t = stage.flat.mesh.triangles[hit.triangle]
+        let m = stage.flat.materials[stage.flat.owner[hit.triangle]]
+        let (wa, wb, wc) = (1 - hit.u - hit.v, hit.u, hit.v)
+        let v = -ray.dir
+        let face = stage.flat.bvh.normal(hit)
+        let outside = face.dot(v) >= 0
+        let side = if outside { face } else { -face }
+        // the smooth normal, unless it looks away from the viewer
+        let smooth = (stage.flat.mesh.normals[t[0]] * wa + stage.flat.mesh.normals[t[1]] * wb + stage.flat.mesh.normals[t[2]] * wc).normalize() * (if outside { 1 } else { -1 })
+        let n = if smooth.is_finite() && smooth.dot(v) > 1e-3 && smooth.dot(side) > 0.1 { smooth } else { side }
+        mut color = m.color
+        if let Some(h) = m.map { color = color * stage.picture_at(h.index(), stage.flat.mesh.uvs[t[0]] * wa + stage.flat.mesh.uvs[t[1]] * wb + stage.flat.mesh.uvs[t[2]] * wc) }
+        let p = stage.flat.bvh.point(hit)
+        let lift = side * (tiny * (1 + p.length()))
+        if m.alpha < 1 && dice.roll() >= m.alpha {
+            ray = Ray(p - lift, ray.dir)
+            continue
+        }
+        light += share * m.emissive
+        let skin = Skin.of(m, color)
+        let nv = n.dot(v).max(1e-3)
+
+        // glass: a part of the light is mirrored, the rest goes through and is bent
+        if dice.roll() < m.transmission.max(0).min(1) {
+            let h = bent_normal(n, v, skin.a, mut dice)
+            let ratio = if outside { 1 / m.ior.max(1) } else { m.ior.max(1) }
+            let c = v.dot(h).max(0)
+            let k = 1 - ratio * ratio * (1 - c * c)
+            let r0 = (1 - m.ior) / (1 + m.ior) * ((1 - m.ior) / (1 + m.ior))
+            let edge = if outside { c } else { k.max(0).sqrt() }
+            if k <= 0 || dice.roll() < r0 + (1 - r0) * fifth(1 - edge) {
+                ray = Ray(p + lift, (h * (2 * c) - v).normalize())
+            } else {
+                ray = Ray(p - lift, (h * (ratio * c - k.sqrt()) - v * ratio).normalize())
+                if outside { share = share * color }
+            }
+            continue
+        }
+
+        for l in stage.flat.lights {
+            mut from = l
+            if l.radius > 0 { from.at = l.at + on_ball(mut dice) * l.radius }
+            let (to, strong, far) = lamp_at(from, p)
+            if side.dot(to) <= 0 { continue }
+            let c = skin.lit(n, v, to) * strong
+            if c.r + c.g + c.b > 0 && !stage.flat.bvh.occluded(Ray(p + lift, to, far: far * (1 - tiny))) { light += share * c }
+        }
+
+        // the next direction: like a mirror as often as it reflects, otherwise scattered
+        let f = skin.mirror(nv)
+        let shiny = f.luminance().max(0.05).min(if skin.matte.luminance() > 0 { 0.95 } else { 1 })
+        if dice.roll() < shiny {
+            let h = bent_normal(n, v, skin.a, mut dice)
+            let to = (h * (2 * v.dot(h)) - v).normalize()
+            let nl = n.dot(to)
+            if nl <= 0 || side.dot(to) <= 0 { return light }
+            // what is left of the shape after choosing h: the shadow of the way out
+            let k = skin.a * skin.a
+            let shadow = 2 * nl / (nl + (k + (1 - k) * nl * nl).sqrt())
+            share = share * skin.mirror(v.dot(h).max(0)) * (shadow / shiny)
+            ray = Ray(p + lift, to)
+        } else {
+            let to = (n + on_ball(mut dice)).normalize()
+            if side.dot(to) <= 0 || !to.is_finite() { return light }
+            share = share * skin.matte * (Color.WHITE - f) / (1 - shiny)
+            ray = Ray(p + lift, to)
+        }
+    }
+    light
+}
+
+/// An even direction
+fn on_ball(mut dice: Dice) -> Vec3 noalloc {
+    let y = 1 - 2 * dice.roll()
+    let (r, turn) = ((1 - y * y).max(0).sqrt(), dice.roll() * 2 * PI)
+    Vec3(r * turn.cos(), y, r * turn.sin())
+}
+
+/// The normal of a little face of a rough surface that the viewer can see, as often as he sees such faces (Heitz 2018)
+fn bent_normal(n: Vec3, v: Vec3, a: f32, mut dice: Dice) -> Vec3 noalloc {
+    let x = n.any_orthogonal()
+    let y = n.cross(x)
+    let w = Vec3(v.dot(x) * a, v.dot(y) * a, v.dot(n).max(1e-3)).normalize()
+    let flat = w.x * w.x + w.y * w.y
+    let s = if flat > 1e-12 { Vec3(-w.y, w.x, 0) / flat.sqrt() } else { Vec3.X }
+    let t = w.cross(s)
+    let (r, turn) = (dice.roll().sqrt(), dice.roll() * 2 * PI)
+    let p = r * turn.cos()
+    let high = 0.5 * (1 + w.z)
+    let q = (1 - high) * (1 - p * p).max(0).sqrt() + high * r * turn.sin()
+    let h = s * p + t * q + w * (1 - p * p - q * q).max(0).sqrt()
+    (x * (h.x * a) + y * (h.y * a) + n * h.z.max(1e-6)).normalize()
+}
+
+// ---- the way from the world to pixels -------------------------------------------------------------------------------
+
+/// How places become pixels. `step` is the size of a pixel, at a distance of 1 or, when the rays are parallel, everywhere
+struct Lens { view: Affine3, step: f32, parallel: bool, width: int, height: int, near: f32 }
+
+impl Lens {
+    fn of(s: Scene, camera: Camera?, width: int, height: int) -> Lens {
+        assert width >= 1 && height >= 1 && width <= 32768 && height <= 32768, f"a picture of {width} x {height} pixels cannot be drawn"
+        let c = usable(camera ?? s.camera ?? Camera.fit_picture(s.bounds(), radians(35), radians(20), radians(40), f32(width) / f32(height)))
+        let step = 2 * (c.fov / 2).tan() / f32(height)
+        Lens(c.axes(), step, false, width, height, (c.at.distance(c.target) * 1e-4).max(1e-6))
+    }
+
+    /// Parallel rays along -view.z; the middle of the picture is view.t
+    fn parallel_to(view: Affine3, step: f32, width: int, height: int) -> Lens { Lens(view, step, true, width, height, 0) }
+
+    /// A place as (right, up, distance): with a perspective the pixel is right / distance, otherwise right itself
+    fn see(self, p: Vec3) -> Vec3 noalloc {
+        let q = p - self.view.t
+        Vec3(q.dot(self.view.x) / self.step, q.dot(self.view.y) / self.step, -q.dot(self.view.z))
+    }
+
+    /// The nearest place on the picture in 1/256 pixel for (right, up, distance)
+    @inline
+    fn place(self, q: Vec3) -> Dot noalloc {
+        let d = if self.parallel { 1 } else { 1 / q.z }
+        let (x, y) = (f64(self.width) * 128 + f64(q.x * d) * 256, f64(self.height) * 128 - f64(q.y * d) * 256)
+        Dot(i32((x + 0.5).floor()), i32((y + 0.5).floor()), if self.parallel { -q.z } else { d }, true)
+    }
+
+    @inline
+    fn dot(self, p: Vec3) -> Dot noalloc {
+        let q = self.see(p)
+        let wide = if self.parallel { WIDE } else { WIDE * q.z }
+        // also false when a number is none
+        let good = wide < f32.INFINITY && q.x.abs() <= wide && q.y.abs() <= wide && (if self.parallel { q.z.is_finite() } else { q.z >= self.near && q.z < f32.INFINITY })
+        if good { self.place(q) } else { Dot() }
+    }
+
+    /// The distance for a nearness: 1 / distance with a perspective, -distance otherwise
+    fn away(self, near: f32) -> f32 noalloc {
+        if near == -f32.INFINITY { f32.INFINITY } else if self.parallel { -near } else { 1 / near }
+    }
+
+    /// The place in the world that a place of the picture shows at this nearness, and the direction to the viewer
+    fn back(self, x: f32, y: f32, near: f32) -> (Vec3, Vec3) noalloc {
+        let d = self.away(near)
+        let (u, v) = ((x - f32(self.width) / 2) * self.step, (f32(self.height) / 2 - y) * self.step)
+        let ray = self.view.x * u + self.view.y * v
+        if self.parallel { return (self.view.t + ray - self.view.z * d, self.view.z) }
+        (self.view.t + (ray - self.view.z) * d, (self.view.z - ray).normalize())
+    }
+}
+
+/// The angle of a camera lies between 0 and PI; 45 is no angle, radians(45) is one
+fn usable(c: Camera) -> Camera requires c.fov > 0 && c.fov < PI { c }
+
+/// A visible node: its mesh, how normals turn, and the numbers of its first corner and first triangle among all
+struct Part { number: u32, mesh: Mesh, material: Material, turn: Mat3, first: int, from: int, mirrored: bool, solid: bool }
+
+/// All visible meshes of a scene: their corners in the coordinates of the world, one mesh behind the other
+struct Soup { points: List<Vec3>, parts: List<Part>, count: int }
+
+impl Soup {
+    fn of(s: Scene) -> Soup {
+        mut out = Soup([], [], 0)
+        mut slots = 0
+        for (h, _) in s.nodes.iter() { slots = slots.max(h.index() + 1) }
+        mut order = [u32(0); slots]
+        mut number = 0
+        for (h, _) in s.nodes.iter() {
+            number += 1
+            order[h.index()] = u32(number)
+        }
+        for p in s.placed() {
+            let m = s.meshes[p.mesh]
+            let material = match s.nodes[p.node].material { Some(h) => s.materials[h], None => Material() }
+            out.parts.push(Part(order[p.node.index()], m, material, p.to_world.normal_map(), out.points.len(), out.count, p.to_world.determinant() < 0, material.alpha >= 1 && material.transmission <= 0))
+            let first = out.points.len()
+            out.points.resize(first + m.positions.len(), Vec3.ZERO)
+            let mine = mut out.points[first..]
+            par for i in 0..mine.len() { mine[i] = p.to_world.transform_point(m.positions[i]) }
+            out.count += m.triangles.len()
+        }
+        out
+    }
+
+    /// The part that a triangle belongs to
+    fn part_of(self, id: u32) -> int noalloc {
+        mut (low, high) = (0, self.parts.len())
+        while high - low > 1 {
+            let mid = (low + high) / 2
+            if self.parts[mid].from <= id { low = mid } else { high = mid }
+        }
+        low
+    }
+
+    /// The direction in front of a triangle
+    fn normal_of(self, id: u32) -> Vec3 noalloc {
+        let k = self.part_of(id)
+        let (first, t) = (self.parts[k].first, self.parts[k].mesh.triangles[id - self.parts[k].from])
+        let (a, b, c) = (self.points[first + t[0]], self.points[first + t[1]], self.points[first + t[2]])
+        (b - a).cross(c - a).normalize()
+    }
+
+    /// Whether a triangle that lets light through is there for this sample: a part of the samples as large as alpha
+    /// says, where of glass that lets everything through a fifth stays, in a pattern of 4 x 4 pixels that differs from node to node
+    fn holds(self, id: u32, x: int, y: int, spot: int) -> bool noalloc {
+        let k = self.part_of(id)
+        let place = ORDER[((y & 3) * 4 + (x & 3) + self.parts[k].number * 7) & 15] + spot * 5
+        let clear = self.parts[k].material.transmission.max(0).min(1)
+        f32(place & 15) + 0.5 < self.parts[k].material.alpha * (1 - 0.8 * clear) * 16
+    }
+}
+
+const ORDER: [int; 16] = [0, 8, 2, 10, 12, 4, 14, 6, 3, 11, 1, 9, 15, 7, 13, 5]
+
+// ---- which triangle a sample shows ----------------------------------------------------------------------------------
+
+const NONE: u32 = u32.MAX
+const TILE = 64
+/// Four pixels side by side: in 1/256 pixel, and in pixels
+const LANES: i32x4 = i32x4.from([0, 256, 512, 768])
+const STEPS: f32x4 = f32x4.from([0, 1, 2, 3])
+const FINE = 256                                                      // parts of a pixel
+const WIDE: f32 = 1048576                                             // pixels beside the picture where triangles are cut
+
+/// A corner on the picture in 1/256 pixel and its nearness; `good` when it is in front of the viewer and not far beside
+struct Dot { x: i32 = 0, y: i32 = 0, near: f32 = 0, good: bool = false }
+
+/// A triangle on the picture: the numbers of its corners among all dots, its own number, and the tiles that its box touches, from
+/// the first at the top left to the last, each as row << 16 | column
+struct Cut { a: u32, b: u32, c: u32, id: u32, from: u32, to: u32, solid: bool }
+
+/// Some of the triangles, prepared by one task: those of tile t have the numbers items[start[t]..start[t + 1]] among `cuts`. Corners
+/// that came into being when a triangle was cut stand in `extra`; their numbers begin behind those of the scene
+struct Batch { cuts: List<Cut> = [], extra: List<Dot> = [], start: List<u32> = [], items: List<u32> = [] }
+const BATCH = 16384
+
+/// For every sample the triangle that it shows and how near that is. Row y has all pixels for spot 0, behind them all for spot 1
+/// and so on: spot i of pixel (x, y) stands at column i * width + x
+struct Seen { id: Image<u32>, near: Image<f32>, spots: List<(int, int)> }
+
+impl Seen {
+    fn of(soup: Soup, lens: Lens, samples: int) -> Seen {
+        let (width, height) = (lens.width, lens.height)
+        let spots = spots(samples)
+        mut dots = [Dot(); soup.points.len()]
+        par for i in 0..soup.points.len() { dots[i] = lens.dot(soup.points[i]) }
+        // the box of all spots, to leave out triangles that lie between them
+        mut (least, most) = ((255, 255), (0, 0))
+        for (x, y) in spots {
+            least = (least.0.min(x), least.1.min(y))
+            most = (most.0.max(x), most.1.max(y))
+        }
+        let (across, down) = ((width + TILE - 1) / TILE, (height + TILE - 1) / TILE)
+        mut batches = List<Batch>()
+        batches.resize((soup.count + BATCH - 1) / BATCH, Batch())
+        par for k in 0..batches.len() {
+            batches[k] = Batch.of(soup, dots, lens, (least, most), k * BATCH, ((k + 1) * BATCH).min(soup.count), across, across * down)
+        }
+        let n = spots.len()
+        let stride = width * n
+        mut id = Image.new(width * n, height, NONE)
+        mut near = Image.new(width * n, height, -f32.INFINITY)
+        par for (ty, tx) in (0..down, 0..across) {
+            let (left, top) = (tx * TILE, ty * TILE)
+            let (right, bottom) = ((left + TILE).min(width), (top + TILE).min(height))
+            for batch in batches {
+            let t = ty * across + tx
+            for item in batch.items[batch.start[t]..batch.start[t + 1]] {
+                let cut = batch.cuts[item]
+                let number = cut.id
+                let (a, p, q) = (batch.dot(dots, cut.a), batch.dot(dots, cut.b), batch.dot(dots, cut.c))
+                let (x1, y1, x2, y2) = (int(p.x) -% a.x, int(p.y) -% a.y, int(q.x) -% a.x, int(q.y) -% a.y)
+                let area = x1 *% y2 -% x2 *% y1
+                if area == 0 { continue }
+                // nearness is a plane: a.near + kx * dx + ky * dy in pixels from a, and never outside of what the corners have
+                let (n1, n2, scale) = (f64(p.near) - a.near, f64(q.near) - a.near, 256 / f64(area))
+                let (kx, ky) = (f32((n1 * y2 - n2 * y1) * scale), f32((n2 * x1 - n1 * x2) * scale))
+                let (low, high) = (a.near.min(p.near).min(q.near), a.near.max(p.near).max(q.near))
+                let (b, c) = if area > 0 { (p, q) } else { (q, p) }                 // clockwise as seen on the picture
+                let (ax, ay, bx, by, cx, cy) = (int(a.x), int(a.y), int(b.x), int(b.y), int(c.x), int(c.y))
+                let (x_low, x_high) = (ax.min(bx).min(cx), ax.max(bx).max(cx))
+                let (y_low, y_high) = (ay.min(by).min(cy), ay.max(by).max(cy))
+                // three numbers that are not negative inside; one step to the right adds a, one step down adds b. They cannot
+                // be too large, because places are below 2^28 (WIDE), so nothing has to be checked
+                let (a0, a1, a2) = (ay -% by, by -% cy, cy -% ay)
+                let (b0, b1, b2) = (bx -% ax, cx -% bx, ax -% cx)
+                for (i, (sx, sy)) in spots.enumerate() {
+                    // the pixels whose spot lies in the box around the triangle
+                    let (x0, x1) = (left.max((x_low + 255 - sx) >> 8), right.min(((x_high - sx) >> 8) + 1))
+                    let (y0, y1) = (top.max((y_low + 255 - sy) >> 8), bottom.min(((y_high - sy) >> 8) + 1))
+                    if x0 >= x1 || y0 >= y1 { continue }
+                    // most are at most four pixels wide: then each row is one vector. It never leaves the tile, where another
+                    // core may write, and the numbers fit into 32 bits
+                    let four = x0.min(right - 4)
+                    let narrow = cut.solid && four >= left && x1 - four <= 4 && x_high - x_low < 2048 && y_high - y_low < 2048
+                    let begin = if narrow { four } else { x0 }
+                    let (px, py) = (begin * FINE + sx, y0 * FINE + sy)
+                    mut e0 = a0 *% (px -% ax) +% b0 *% (py -% ay) -% outside(a0, b0)
+                    mut e1 = a1 *% (px -% bx) +% b1 *% (py -% by) -% outside(a1, b1)
+                    mut e2 = a2 *% (px -% cx) +% b2 *% (py -% cy) -% outside(a2, b2)
+                    mut row = a.near + kx * (f32(px -% ax) / 256) + ky * (f32(py -% ay) / 256)
+                    if narrow {
+                        mut f0 = LANES *% i32.wrapping(a0) +% i32.wrapping(e0)
+                        mut f1 = LANES *% i32.wrapping(a1) +% i32.wrapping(e1)
+                        mut f2 = LANES *% i32.wrapping(a2) +% i32.wrapping(e2)
+                        let (d0, d1, d2) = (i32.wrapping(b0 *% FINE), i32.wrapping(b1 *% FINE), i32.wrapping(b2 *% FINE))
+                        let across = STEPS * kx
+                        // the part of both buffers from the first of these pixels to the last
+                        let first = y0 * stride + i * width + begin
+                        let depths = mut near.items[first..first + (y1 - y0 - 1) * stride + 4]
+                        let numbers = mut id.items[first..first + (y1 - y0 - 1) * stride + 4]
+                        let mine = u32x4.splat(number)
+                        let (lowest, highest) = (f32x4.splat(low), f32x4.splat(high))
+                        mut at = 0
+                        for _ in y0..y1 {
+                            let v = (across + row).max(lowest).min(highest)
+                            let was = f32x4.load(depths, at)
+                            let shown = ((f0 | f1 | f2) >= 0) & (v > was)
+                            shown.select(v, was).store(mut depths, at)
+                            shown.select(mine, u32x4.load(numbers, at)).store(mut numbers, at)
+                            f0 = f0 +% d0
+                            f1 = f1 +% d1
+                            f2 = f2 +% d2
+                            row += ky
+                            at += stride
+                        }
+                        continue
+                    }
+                    for y in y0..y1 {
+                        mut (f0, f1, f2, k) = (e0, e1, e2, row)
+                        mut at = i * width + x0
+                        for x in x0..x1 {
+                            let v = k.max(low).min(high)
+                            if (f0 | f1 | f2) >= 0 && v > near[y, at] && (cut.solid || soup.holds(number, x, y, i)) {
+                                near[y, at] = v
+                                id[y, at] = number
+                            }
+                            f0 = f0 +% a0 *% FINE
+                            f1 = f1 +% a1 *% FINE
+                            f2 = f2 +% a2 *% FINE
+                            k += kx
+                            at += 1
+                        }
+                        e0 = e0 +% b0 *% FINE
+                        e1 = e1 +% b1 *% FINE
+                        e2 = e2 +% b2 *% FINE
+                        row += ky
+                    }
+                }
+            }
+            }
+        }
+        Seen(id, near, spots)
+    }
+}
+
+impl Batch {
+    /// The triangles from..to of the scene, sorted into tiles
+    fn of(soup: Soup, dots: [Dot], lens: Lens, spots: ((int, int), (int, int)), from: int, to: int, across: int, tiles: int) -> Batch {
+        mut out = Batch(cuts: List<Cut>.with_capacity(to - from))
+        let (least, most) = spots
+        mut k = soup.part_of(u32(from))
+        mut i = from
+        while i < to {
+            while k + 1 < soup.parts.len() && soup.parts[k + 1].from <= i { k += 1 }
+            let part = soup.parts[k]
+            let end = to.min(part.from + part.mesh.triangles.len())
+            let n = part.mesh.positions.len()
+            let first = u32(part.first)
+            for (j, [a, b, c]) in part.mesh.triangles[i - part.from..end - part.from].enumerate() {
+                if a >= n || b >= n || c >= n { continue }                          // `inspect.check` reports it
+                let (ka, kb, kc, id) = (first +% a, first +% b, first +% c, u32.wrapping(i + j))
+                let (p, q, r) = (dots[ka], dots[kb], dots[kc])
+                if p.good && q.good && r.good {
+                    out.add(p, q, r, ka, kb, kc, id, part.solid, lens, least, most)
+                } else {
+                    let all = cut([lens.see(soup.points[ka]), lens.see(soup.points[kb]), lens.see(soup.points[kc])], lens)
+                    for x in 1..all.len() - 1 {
+                        let k0 = u32(dots.len() + out.extra.len())
+                        for d in [all[0], all[x], all[x + 1]] { out.extra.push(d) }
+                        out.add(all[0], all[x], all[x + 1], k0, k0 + 1, k0 + 2, id, part.solid, lens, least, most)
+                    }
+                }
+            }
+            i = end
+        }
+        // the numbers of each tile, one tile behind the other
+        out.start.resize(tiles + 1, 0)
+        for c in out.cuts {
+            if c.from == c.to { out.start[tile(c.from, across) + 1] += 1 } else {
+                for y in c.from >> 16..=c.to >> 16 { for x in c.from & 0xffff..=c.to & 0xffff { out.start[y * across + x + 1] += 1 } }
+            }
+        }
+        for t in 1..tiles + 1 { out.start[t] += out.start[t - 1] }
+        mut next = out.start
+        out.items.resize(out.start[tiles], 0)
+        for (i, c) in out.cuts.enumerate() {
+            for y in c.from >> 16..=c.to >> 16 {
+                for x in c.from & 0xffff..=c.to & 0xffff {
+                    let t = y * across + x
+                    out.items[next[t]] = u32(i)
+                    next[t] += 1
+                }
+            }
+        }
+        out
+    }
+
+    /// Keeps a triangle unless it lies beside the picture or so between the spots that no sample can show it
+    @inline
+    fn add(mut self, p: Dot, q: Dot, r: Dot, a: u32, b: u32, c: u32, id: u32, solid: bool, lens: Lens, least: (int, int), most: (int, int)) {
+        let (x0, x1) = (int(p.x.min(q.x).min(r.x)), int(p.x.max(q.x).max(r.x)))
+        let (y0, y1) = (int(p.y.min(q.y).min(r.y)), int(p.y.max(q.y).max(r.y)))
+        // the first and last pixel with a spot in the box, as far as the picture goes
+        let (left, right) = (((x0 + 255 - most.0) >> 8).max(0), ((x1 - least.0) >> 8).min(lens.width - 1))
+        let (top, bottom) = (((y0 + 255 - most.1) >> 8).max(0), ((y1 - least.1) >> 8).min(lens.height - 1))
+        if left > right || top > bottom { return }
+        self.cuts.push(Cut(a, b, c, id, u32.wrapping(top >> 6 << 16 | left >> 6), u32.wrapping(bottom >> 6 << 16 | right >> 6), solid))
+    }
+
+    @inline
+    fn dot(self, dots: [Dot], k: u32) -> Dot noalloc { if k < dots.len() { dots[k] } else { self.extra[k - dots.len()] } }
+}
+
+fn tile(c: u32, across: int) -> int noalloc { (c >> 16) * across + (c & 0xffff) }
+
+/// 1 for an edge whose own points do not belong to the triangle: those on its left and its upper edges do
+fn outside(a: int, b: int) -> int noalloc { if a > 0 || (a == 0 && b > 0) { 0 } else { 1 } }
+
+/// Places inside of a pixel in 1/256: its middle, four that are turned, or a lattice with a different x and y for each
+fn spots(samples: int) -> List<(int, int)> {
+    let n = samples.clamp(1, 64)
+    if n == 1 { return [(128, 128)] }
+    if n == 4 { return [(96, 32), (224, 96), (32, 160), (160, 224)] }
+    (0..n).map(|i| ((2 * i + 1) * 128 / n, int((f64(i) * 0.6180339887498949 + 0.5).fract() * 256))).collect()
+}
+
+/// What remains of a triangle that reaches behind the viewer or far beside the picture: a flat shape with up to eight corners
+fn cut(q: [Vec3; 3], lens: Lens) -> List<Dot> {
+    if !(q[0].is_finite() && q[1].is_finite() && q[2].is_finite()) { return [] }
+    // cut by one plane after the other; what lies at the side where `room` is negative goes away
+    mut shape = List<Vec3>()
+    for p in q { shape.push(p) }
+    for side in 0..5 {
+        mut rest = List<Vec3>()
+        for i in 0..shape.len() {
+            let (p, o) = (shape[i], shape[(i + 1) % shape.len()])
+            let (rp, ro) = (room(p, side, lens), room(o, side, lens))
+            if rp >= 0 { rest.push(p) }
+            // always counted from the corner inside, so that two triangles with a common edge get the same new corner
+            if rp >= 0 && ro < 0 { rest.push(p + (o - p) * (rp / (rp - ro))) }
+            if rp < 0 && ro >= 0 { rest.push(o + (p - o) * (ro / (ro - rp))) }
+        }
+        shape = rest
+        if shape.len() < 3 { return [] }
+    }
+    shape.map(|p| lens.place(p)).collect()
+}
+
+/// How far a corner is on the good side of the plane in front of the viewer (0) and of the four beside the picture
+fn room(p: Vec3, side: int, lens: Lens) -> f32 noalloc {
+    let wide = if lens.parallel { WIDE } else { WIDE * p.z }
+    match side {
+        0 => if lens.parallel { 0 } else { p.z - lens.near }
+        1 => wide - p.x
+        2 => wide + p.x
+        3 => wide - p.y
+        _ => wide + p.y
+    }
+}
+
+// ---- light ----------------------------------------------------------------------------------------------------------
+
+/// The light of a scene as the shading needs it: lamps, and what comes from all sides as six means, one for each half space
+struct Glow { lights: List<Light>, sky: Sky?, sides: [Color; 6] }
+
+/// What stands behind a scene without a sky
+const EMPTY = Color(0.83, 0.85, 0.88)
+
+impl Glow {
+    fn of(s: Scene, view: Affine3) -> Glow {
+        if let Some(sky) = s.sky { return Glow(s.lights, s.sky, sides(sky)) }
+        if !s.lights.is_empty() { return Glow(s.lights, None, [Color(0.1, 0.1, 0.1); 6]) }
+        // a studio that goes with the camera: one lamp above on the left, a weak one on the right, one from behind
+        let from = |x: f32, y: f32, z: f32, power: f32| Light.sun(-(view.x * x + view.y * y + view.z * z), power)
+        let sky = Sky.Gradient(top: Color(0.34, 0.35, 0.37), horizon: Color(0.24, 0.24, 0.25), ground: Color(0.13, 0.125, 0.12))
+        Glow([from(-0.5, 0.7, 0.8, 0.62), from(0.9, 0.1, 0.5, 0.16), from(0.2, 0.6, -1, 0.12)], Some(sky), sides(sky))
+    }
+
+    /// The mean light that reaches a surface with this normal
+    fn around(self, n: Vec3) -> Color noalloc {
+        let x = self.sides[if n.x >= 0 { 0 } else { 1 }] * (n.x * n.x)
+        let y = self.sides[if n.y >= 0 { 2 } else { 3 }] * (n.y * n.y)
+        let z = self.sides[if n.z >= 0 { 4 } else { 5 }] * (n.z * n.z)
+        x + y + z
+    }
+}
+
+/// The light of a sky from a direction
+fn sky_light(sky: Sky, dir: Vec3) -> Color {
+    match sky {
+        Solid(c) => c
+        Gradient(top, horizon, ground) => if dir.y >= 0 { horizon.lerp(top, dir.y.sqrt()) } else { horizon.lerp(ground, (-dir.y).sqrt()) }
+        Hdri(img) => {
+            if img.len() == 0 { return Color.BLACK }
+            let x = (0.5 + dir.x.atan2(-dir.z) / (2 * PI)) * f32(img.width())
+            let y = dir.y.max(-1).min(1).acos() / PI * f32(img.height())
+            img[int(y).clamp(0, img.height() - 1), int(x).clamp(0, img.width() - 1)]
+        }
+    }
+}
+
+/// The mean light over the half spaces around +X -X +Y -Y +Z -Z, weighted as a matte surface does it
+fn sides(sky: Sky) -> [Color; 6] {
+    let rays = 2048
+    mut out = [Color(0, 0, 0, 0); 6]
+    for i in 0..rays {
+        // points of a spiral cover a ball evenly
+        let y = 1 - (2 * f32(i) + 1) / f32(rays)
+        let r = (1 - y * y).sqrt()
+        let turn = f32((f64(i) * 0.6180339887498949).fract()) * 2 * PI
+        let d = Vec3(r * turn.cos(), y, r * turn.sin())
+        let light = sky_light(sky, d)
+        for (k, w) in [d.x, -d.x, d.y, -d.y, d.z, -d.z].enumerate() { if w > 0 { out[k] += light * w } }
+    }
+    // the weights of one half space add up to a quarter of the number of rays
+    for k in 0..6 { out[k] = out[k] * (4 / f32(rays)) }
+    out
+}
+
+/// How a surface reflects at a place: `straight` is what it reflects of light from straight ahead, `matte` what it scatters, `a` the
+/// square of its roughness
+struct Skin { straight: Color, matte: Color, a: f32 }
+
+impl Skin {
+    fn of(m: Material, color: Color) -> Skin noalloc {
+        let rough = m.roughness.max(0.045).min(1)
+        let glass = ((m.ior - 1) / (m.ior + 1)) * ((m.ior - 1) / (m.ior + 1))
+        let metal = m.metallic.max(0).min(1)
+        Skin(Color(glass, glass, glass).lerp(color, metal), color * (1 - metal), rough * rough)
+    }
+
+    /// How much it reflects like a mirror when the light comes at this cosine
+    fn mirror(self, cosine: f32) -> Color noalloc { self.straight + (Color.WHITE - self.straight) * fifth(1 - cosine) }
+
+    /// The light towards v from a lamp in the direction `to` that would make a white surface in front of it just white
+    fn lit(self, n: Vec3, v: Vec3, to: Vec3) -> Color noalloc {
+        let nl = n.dot(to)
+        if !(nl > 0) { return Color(0, 0, 0, 0) }
+        let (h, nv, k) = ((to + v).normalize(), n.dot(v).max(1e-3), self.a * self.a)
+        let nh = n.dot(h).max(0)
+        // the shape of GGX with the joined shadow term of Smith; without the factor 1 / pi, because power has it already
+        let q = (nh * k - nh) * nh + 1
+        let bright = k / (q * q)
+        let shadow = 0.5 / (nl * (nv * nv * (1 - k) + k).sqrt() + nv * (nl * nl * (1 - k) + k).sqrt())
+        let f = self.mirror(v.dot(h).max(0))
+        (self.matte * (Color.WHITE - f) + f * (bright * shadow)) * nl
+    }
+}
+
+/// The direction to a lamp, how strong its light is at p, and how far away it stands
+fn lamp_at(l: Light, p: Vec3) -> (Vec3, Color, f32) noalloc {
+    if l.kind == Lamp.Sun { return (-l.dir, l.color * l.power, f32.INFINITY) }
+    let way = l.at - p
+    let square = way.length_squared().max(1e-6)
+    (way.normalize(), l.color * (l.power / square), square.sqrt())
+}
+
+/// The light that leaves the place p of a surface towards the viewer v; n is the normal on the side of the viewer
+fn shade(p: Vec3, n: Vec3, v: Vec3, m: Material, color: Color, glow: Glow) -> Color {
+    let skin = Skin.of(m, color)
+    mut out = m.emissive
+    for l in glow.lights {
+        let (to, light, _) = lamp_at(l, p)
+        out += skin.lit(n, v, to) * light
+    }
+    // from all sides: the matte part, and a mirror that shows the sky more softly the rougher it is
+    let rough = m.roughness.max(0.045).min(1)
+    let r = n * (2 * n.dot(v)) - v
+    let soft = glow.around(r)
+    let sharp = match glow.sky { Some(sky) => sky_light(sky, r), None => soft }
+    let mirror = skin.straight + (Color.WHITE - skin.straight) * (fifth(1 - n.dot(v).max(1e-3)) * (1 - rough))
+    out + skin.matte * (Color.WHITE - mirror) * glow.around(n) + mirror * sharp.lerp(soft, rough)
+}
+
+/// x to the power of five
+fn fifth(x: f32) -> f32 noalloc { x * x * (x * x) * x }
+
+/// The colour of a picture at a place, between the four nearest pixels; the picture repeats itself
+fn picture_at(img: Image<Rgba8>, uv: Vec2) -> Color {
+    if img.len() == 0 || !uv.is_finite() { return Color.WHITE }
+    let (w, h) = (img.width(), img.height())
+    let (x, y) = ((uv.x - uv.x.floor()) * f32(w) - 0.5, (uv.y - uv.y.floor()) * f32(h) - 0.5)
+    let (x0, y0) = (int(x.floor()), int(y.floor()))
+    let at = |i: int, j: int| img[(j % h + h) % h, (i % w + w) % w].to_linear()
+    let (s, t) = (x - x.floor(), y - y.floor())
+    at(x0, y0).lerp(at(x0 + 1, y0), s).lerp(at(x0, y0 + 1).lerp(at(x0 + 1, y0 + 1), s), t)
+}
+
+/// The colour that a triangle shows at a place of the picture. With `red` the inner sides of surfaces are red
+fn colour_of(soup: Soup, s: Scene, glow: Glow, lens: Lens, id: u32, x: f32, y: f32, near: f32, red: bool) -> Color {
+    let (p, v) = lens.back(x, y, near)
+    let part = soup.parts[soup.part_of(id)]
+    let m = part.mesh
+    let t = m.triangles[id - part.from]
+    let (a, b, c) = (soup.points[part.first + t[0]], soup.points[part.first + t[1]], soup.points[part.first + t[2]])
+    let flat = if part.mirrored { (c - a).cross(b - a) } else { (b - a).cross(c - a) }
+    let front = flat.dot(v) >= 0
+    if red && !front { return Color(0.8, 0.02, 0.02) * (0.35 + 0.65 * flat.normalize().dot(v).abs()) }
+    // how much of each corner is in p
+    let square = flat.length_squared().max(f32.MIN_POSITIVE)
+    let side = if part.mirrored { f32(-1) } else { 1 }
+    let wb = ((p - a).cross(c - a).dot(flat) * side / square).max(0).min(1)
+    let wc = ((b - a).cross(p - a).dot(flat) * side / square).max(0).min(1 - wb)
+    let wa = 1 - wb - wc
+    mut n = flat.normalize()
+    if m.normals.len() == m.positions.len() {
+        let turned = |k: int| (part.turn * m.normals[t[k]]).normalize()
+        let mixed = (turned(0) * wa + turned(1) * wb + turned(2) * wc).normalize()
+        if mixed.is_finite() && mixed != Vec3.ZERO { n = mixed }
+    }
+    if !front { n = -n }
+    mut base = part.material.color
+    if let Some(h) = part.material.map {
+        if m.uvs.len() == m.positions.len() { base = base * picture_at(s.images[h], m.uvs[t[0]] * wa + m.uvs[t[1]] * wb + m.uvs[t[2]] * wc) }
+    }
+    shade(p, n, v, part.material, base, glow)
+}
+
+/// The whole way from a scene to a picture
+fn draw(s: Scene, lens: Lens, samples: int, red: bool) -> Image<Rgba8> {
+    let soup = Soup.of(s)
+    let glow = Glow.of(s, lens.view)
+    let seen = Seen.of(soup, lens, samples)
+    let n = seen.spots.len()
+    // the middle of all spots
+    mut middle = (f32(0), f32(0))
+    for (sx, sy) in seen.spots { middle = (middle.0 + f32(sx) / f32(256 * n), middle.1 + f32(sy) / f32(256 * n)) }
+    let empty = EMPTY.to_srgb8()
+    let plain = s.sky == None
+    mut out = Image.new(lens.width, lens.height, empty)
+    par for y in 0..lens.height {
+        for x in 0..lens.width {
+            // mostly all samples show the same, and often nothing
+            let first = seen.id[y, x]
+            mut same = true
+            for i in 1..n { if seen.id[y, i * lens.width + x] != first { same = false } }
+            if same && first == NONE && plain { continue }
+            if same && first != NONE {
+                mut near = f32(0)
+                for i in 0..n { near += seen.near[y, i * lens.width + x] }
+                let c = colour_of(soup, s, glow, lens, first, f32(x) + middle.0, f32(y) + middle.1, near / f32(n), red)
+                out[y, x] = Color(c.r.max(0), c.g.max(0), c.b.max(0)).to_srgb8()
+                continue
+            }
+            mut sum = Color(0, 0, 0, 0)
+            for i in 0..n {
+                let id = seen.id[y, i * lens.width + x]
+                if (0..i).any(|j| seen.id[y, j * lens.width + x] == id) { continue }       // counted with the first sample that shows it
+                // the middle of the samples that show this triangle lies in it, the middle of the pixel may not
+                mut (count, sx, sy) = (0, 0, 0)
+                mut near = f32(0)
+                for j in i..n {
+                    if seen.id[y, j * lens.width + x] == id {
+                        count += 1
+                        sx += seen.spots[j].0
+                        sy += seen.spots[j].1
+                        near += if id == NONE { 0 } else { seen.near[y, j * lens.width + x] }
+                    }
+                }
+                let k = f32(count)
+                let (px, py) = (f32(x) + f32(sx) / (256 * k), f32(y) + f32(sy) / (256 * k))
+                let c = if id != NONE {
+                    colour_of(soup, s, glow, lens, id, px, py, near / k, red)
+                } else {
+                    match s.sky { Some(sky) => sky_light(sky, -lens.back(px, py, 1).1), None => EMPTY }
+                }
+                sum += Color(c.r.max(0).min(1), c.g.max(0).min(1), c.b.max(0).min(1)) * k
+            }
+            out[y, x] = (sum / f32(n)).to_srgb8()
+        }
+    }
+    out
+}
+
+/// A number from 0 to 1 that depends only on i
+fn noise(i: int) -> f32 { f32((f64(i) * 0.7548776662466927 + f64(i * i % 1009) * 0.5698402909980532).fract()) }
+
+test "triangles with common edges cover every sample exactly once" {
+    // a net of bent quadrangles, larger than the picture
+    let n = 12
+    mut m = Mesh([], [])
+    for y in 0..=n {
+        for x in 0..=n {
+            let k = y * (n + 1) + x
+            m.positions.push(Vec3(f32(x) - 6 + noise(k) * 0.9, f32(y) - 6 + noise(k + 500) * 0.9, noise(k + 900)))
+        }
+    }
+    for y in 0..n {
+        for x in 0..n {
+            let k = u32(y * (n + 1) + x)
+            m.triangles.push([k, k + 1, k + 14])
+            m.triangles.push([k, k + 14, k + 13])
+        }
+    }
+    let lens = Lens.of(Scene(), Camera(Vec3(0, 0, 9)), 90, 70)
+    for samples in [1, 4, 7] {
+        let soup = Soup.of(Scene.from_mesh(m))
+        let all = Seen.of(soup, lens, samples)
+        mut times = Image.new(all.id.width(), all.id.height(), 0)
+        for t in m.triangles {
+            mut one = soup
+            one.parts[0].mesh.triangles = [t]
+            one.count = 1
+            let seen = Seen.of(one, lens, samples)
+            for y in 0..times.height() { for x in 0..times.width() { if seen.id[y, x] != NONE { times[y, x] += 1 } } }
+        }
+        assert times.flatten().iter().all(|k| k == 1) && all.id.flatten().iter().all(|t| t != NONE)
+    }
+}
+
+/// The nearest triangle that a ray hits and its distance; `sure` is false when the ray passes close to an edge or to a second one
+fn by_ray(soup: Soup, r: Ray) -> (u32, f32, bool) {
+    mut (id, far, sure) = (NONE, f32.INFINITY, true)
+    for (i, t) in soup.parts[0].mesh.triangles.enumerate() {
+        let (a, b, c) = (soup.points[t[0]], soup.points[t[1]], soup.points[t[2]])
+        let n = (b - a).cross(c - a)
+        let d = (a - r.origin).dot(n) / r.dir.dot(n)
+        if !(d > 1e-3) { continue }
+        let p = r.at(d)
+        let parts = [(b - a).cross(p - a).dot(n), (c - b).cross(p - b).dot(n), (a - c).cross(p - c).dot(n)]
+        let low = parts[0].min(parts[1]).min(parts[2]) / n.length_squared()
+        if low.abs() < 0.002 { sure = false }
+        if low < 0 { continue }
+        if (d - far).abs() < 0.001 * d { sure = false }
+        if d < far { (id, far) = (u32(i), d) }
+    }
+    (id, far, sure)
+}
+
+test "every pixel shows what its ray meets first, also when triangles reach behind the viewer" {
+    mut m = Mesh([], [])
+    for i in 0..180 { m.positions.push(Vec3(noise(3 * i) - 0.5, noise(3 * i + 1) - 0.5, noise(3 * i + 2) - 0.5) * 6) }
+    for i in 0..60 { m.triangles.push([u32(3 * i), u32(3 * i + 1), u32(3 * i + 2)]) }
+    let s = Scene.from_mesh(m)
+    let soup = Soup.of(s)
+    mut compared = 0
+    for c in [Camera(Vec3(0, 0, 8)), Camera(Vec3(0.1, 0.2, 0.3), Vec3(1, 0.5, 2)), Camera(Vec3(-1, 1, 0), Vec3(3, 0, 0), fov: radians(120))] {
+        let seen = Seen.of(soup, Lens.of(s, c, 60, 40), 1)
+        let far = depth(s, 60, 40, c)
+        for y in 0..40 {
+            for x in 0..60 {
+                let ray = c.ray(f32(x) + 0.5, f32(y) + 0.5, 60, 40)
+                let (id, d, sure) = by_ray(soup, ray)
+                if !sure { continue }
+                compared += 1
+                assert seen.id[y, x] == id, f"pixel {x}, {y} shows {seen.id[y, x]}, the ray meets {id}"
+                let along = d * ray.dir.dot((c.target - c.at).normalize())
+                assert if id == NONE { far[y, x] == f32.INFINITY } else { (far[y, x] / along - 1).abs() < 2e-3 }, f"{far[y, x]} {along}"
+            }
+        }
+    }
+    assert compared > 4000, f"{compared}"
+}
+
+test "light" {
+    // a white plate that faces a lamp of power 1 is white; turned by 60 degrees it has half of that light
+    let white = Material(color: Color.WHITE, roughness: 1)
+    let from_front = Camera(Vec3(0, 0, 3))
+    for light in [Light.sun(Vec3(0, 0, -1)), Light.point(Vec3(0, 0, 1))] {
+        mut s = Scene.from_mesh(geo.box(Vec3(0.2, 0.2, 0.0001)), white)
+        s.add_light(light)
+        assert raster(s, 21, 21, from_front)[10, 10].r == 255
+    }
+    mut s = Scene.from_mesh(geo.box(Vec3(9, 9, 0.0001)), white)
+    s.sky = Some(Sky.Solid(Color.BLACK))
+    s.add_light(Light.sun(Vec3(0, 0, -1)))
+    let whole = raster(s, 21, 21, from_front).to_linear()[10, 10].r
+    s.lights[0] = Light.sun(Vec3(0, -radians(60).sin(), -0.5))
+    let half = raster(s, 21, 21, from_front).to_linear()[10, 10].r
+    assert whole > 0.93 && whole <= 1 && (half / whole - 0.5).abs() < 0.03, f"{whole} {half}"
+    // in a room of even light a white body is as bright as the room and can hardly be seen
+    s.lights.clear()
+    s.sky = Some(Sky.Solid(Color(0.5, 0.5, 0.5)))
+    for p in raster(s, 21, 21, Camera(Vec3(1, 2, 12))).to_linear().flatten() { assert (p.r - 0.5).abs() < 0.02, f"{p.r}" }
+}
+
+test "nothing, numbers that are none, and hidden nodes" {
+    assert object_ids(Scene(), 8, 8).flatten().iter().all(|i| i == 0) && raster(Scene(), 1, 1).len() == 1
+    mut s = Scene.from_mesh(geo.cube(1))
+    let clean = object_ids(s, 32, 32, Camera(Vec3(0, 0, 4)))
+    s.add("broken", Mesh([Vec3(f32.NAN, 0, 0), Vec3(0, f32.INFINITY, 0), Vec3(1e38, 1e38, -1e38), Vec3.ZERO], [[0, 1, 2], [1, 2, 3], [3, 3, 3], [2, 3, 99]]))
+    assert object_ids(s, 32, 32, Camera(Vec3(0, 0, 4))) == clean
+    let hidden = s.add("hidden", geo.cube(3))
+    s[hidden].visible = false
+    assert object_ids(s, 32, 32, Camera(Vec3(0, 0, 4))) == clean
+}
+
+/// The mean light of a square in the middle of a picture
+fn middle_of(img: Image<Rgba8>, size: int) -> Color {
+    mut sum = Color(0, 0, 0, 0)
+    for p in img.crop((img.width() - size) / 2, (img.height() - size) / 2, size, size).flatten() { sum += p.to_linear() }
+    sum / f32(size * size)
+}
+
+test "a white room: what a surface does not swallow comes back" {
+    let eye = Camera(Vec3(0.4, 0.8, 4))
+    for (rough, metal) in [(f32(1), f32(0)), (0.5, 0), (0.1, 0), (0.05, 1), (0.4, 1)] {
+        mut s = Scene.from_mesh(geo.sphere(1), Material(color: Color.WHITE, roughness: rough, metallic: metal))
+        s.sky = Some(Sky.Solid(Color(0.5, 0.5, 0.5)))
+        let c = middle_of(path_trace(s, 40, 40, eye, samples: 32, bounces: 6), 12)
+        assert c.r > 0.44 && c.r < 0.507, f"{rough} {metal}: {c.r}"
+    }
+    // glass without colour changes only where the light goes
+    mut s = Scene.from_mesh(geo.sphere(1), Material(color: Color.WHITE, transmission: 1, roughness: 0))
+    s.sky = Some(Sky.Solid(Color(0.5, 0.5, 0.5)))
+    let c = middle_of(path_trace(s, 40, 40, eye, samples: 32, bounces: 12), 12)
+    assert (c.r - 0.5).abs() < 0.01, f"{c.r}"
+}
+
+test "the same light as raster where nothing throws a shadow" {
+    mut s = Scene.from_mesh(geo.sphere(1), Material(color: Color(0.8, 0.4, 0.2), roughness: 0.6))
+    s.sky = Some(Sky.Solid(Color.BLACK))
+    s.add_light(Light.sun(Vec3(-0.3, -0.5, -1)))
+    let eye = Camera(Vec3(0, 0, 4))
+    let (a, b) = (middle_of(raster(s, 60, 60, eye), 20), middle_of(path_trace(s, 60, 60, eye, samples: 16, bounces: 0), 20))
+    assert (a.r - b.r).abs() < 0.005 && (a.b - b.b).abs() < 0.005, f"{a} {b}"
+}
+
+test "the GPU gives the same bits, or the loop runs on the processor" {
+    mut s = Scene.from_mesh(geo.sphere(1), Material(color: Color(0.8, 0.4, 0.2), transmission: 0.5, roughness: 0.2))
+    s.add("floor", geo.plane(Vec2(9, 9)), at: Vec3(0, -1, 0))
+    assert path_trace(s, 70, 50, samples: 3, on: Gpu) == path_trace(s, 70, 50, samples: 3)
+}
+
+test "shadows, and noise that only the seed changes" {
+    mut s = Scene.from_mesh(geo.plane(Vec2(8, 8)), Material(color: Color.WHITE, roughness: 1))
+    s.add("lid", geo.box(Vec3(2, 0.1, 2)), at: Vec3(0, 1, 0))
+    s.add_light(Light.sun(-Vec3.Y))
+    s.sky = Some(Sky.Solid(Color.BLACK))
+    let below = Camera(Vec3(0, 0.5, 3.5), Vec3(0, 0, 0))
+    let img = path_trace(s, 60, 60, below, samples: 8, bounces: 0)
+    assert img[31, 30].r == 0 && img[55, 30].r > 200, f"{img[31, 30]} {img[55, 30]}"
+    let soft = |seed: int| path_trace(Scene.from_mesh(geo.sphere(1)), 24, 24, samples: 2, seed: seed)
+    assert soft(1) == soft(1) && soft(1) != soft(2)
+}

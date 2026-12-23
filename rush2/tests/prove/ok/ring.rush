@@ -1,0 +1,62 @@
+//! A ring: the loops that call push and pop need no invariant, the demands of the two are guesses for them
+struct Ring { buf: List<int>, head: int, count: int }
+// The language has no type invariant: every operation requires and ensures these three lines.
+impl Ring {
+    prove fn new(cap: int) -> Ring
+        requires cap > 0
+        ensures result.buf.len() == cap && result.head == 0 && result.count == 0
+    { Ring(buf: [0; cap], head: 0, count: 0) }
+    prove fn empty(self) -> bool
+        ensures result == (self.count == 0)
+    { self.count == 0 }
+    prove fn full(self) -> bool
+        ensures result == (self.count == self.buf.len())
+    { self.count == self.buf.len() }
+    prove fn push(mut self, x: int) -> bool
+        requires 0 <= self.head && self.head < self.buf.len()
+        requires 0 <= self.count && self.count <= self.buf.len()
+        ensures 0 <= self.head && self.head < self.buf.len()
+        ensures 0 <= self.count && self.count <= self.buf.len()
+        ensures result == (old(self.count) < old(self.buf.len()))
+        ensures self.buf.len() == old(self.buf.len()) && self.head == old(self.head)
+        ensures !result || self.count == old(self.count) + 1
+        ensures result || self.count == old(self.count)
+        ensures !result || self.buf[(self.head + old(self.count)) % self.buf.len()] == x
+        ensures forall i in 0..self.buf.len(): i == (self.head + old(self.count)) % self.buf.len() || self.buf[i] == old(self.buf)[i]
+        ensures result || (forall i in 0..self.buf.len(): self.buf[i] == old(self.buf)[i])
+    {
+        if self.count == self.buf.len() { return false }
+        let tail = (self.head + self.count) % self.buf.len()
+        self.buf[tail] = x
+        self.count += 1
+        true
+    }
+    prove fn pop(mut self) -> int?
+        requires 0 <= self.head && self.head < self.buf.len()
+        requires 0 <= self.count && self.count <= self.buf.len()
+        ensures 0 <= self.head && self.head < self.buf.len()
+        ensures 0 <= self.count && self.count <= self.buf.len()
+        ensures self.buf.len() == old(self.buf.len())
+        ensures forall i in 0..self.buf.len(): self.buf[i] == old(self.buf)[i]
+        ensures old(self.count) != 0 || (result == None && self.count == 0 && self.head == old(self.head))
+        ensures old(self.count) == 0 || result == Some(old(self.buf[self.head]))
+        ensures old(self.count) == 0 || self.count == old(self.count) - 1
+        ensures old(self.count) == 0 || self.head == (old(self.head) + 1) % self.buf.len()
+    {
+        if self.count == 0 { return None }
+        let v = self.buf[self.head]
+        self.head = (self.head + 1) % self.buf.len()
+        self.count -= 1
+        Some(v)
+    }
+}
+fn main() {
+    mut r = Ring.new(3)
+    print(r.empty())
+    for i in 1..=4 { print(f"push {i}: {r.push(i)}") }
+    print(r.full())
+    print(r.pop())
+    print(r.push(5))
+    while let Some(v) = r.pop() { print(v) }
+    print(r.empty())
+}

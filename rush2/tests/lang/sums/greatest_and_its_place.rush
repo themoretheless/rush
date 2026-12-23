@@ -1,0 +1,26 @@
+//! spec: 6.1 if e > v { v = e } with other plain variables means what it says: with > the first of equal ones stays, with >= the last
+//! expect:
+//! | 49 24 0 97
+//! | 49 74
+fn main() {
+    let xs = (0..100).map(|i| (i * 37 + 11) % 50).collect()     // every number from 0 to 49 twice
+    mut high = -1
+    mut at = -1
+    mut low = 1000
+    mut where_low = -1
+    for i in 0..xs.len() {
+        if xs[i] > high {
+            high = xs[i]
+            at = i
+        }
+        if xs[i] <= low {
+            low = xs[i]
+            where_low = i
+        }
+    }
+    print(f"{high} {at} {low} {where_low}")
+    mut b = -1
+    mut last = -1
+    for (i, x) in xs.enumerate() { if x >= b { (b, last) = (x, i) } }
+    print(f"{b} {last}")
+}

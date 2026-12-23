@@ -1,0 +1,52 @@
+type Matrix = Tensor<f32, [_, _]>
+
+fn filled(rows: int, cols: int, seed: int) -> Tensor<f32, [_, _]> {
+    mut m = Tensor<f32, [_, _]>.zeros([rows, cols])
+    for i in 0..rows {
+        for j in 0..cols {
+            m[i, j] = f32((i * cols + j + seed) % 7) * 0.5
+        }
+    }
+    m
+}
+
+fn multiply_loops(a: Tensor<f32, [_, _]>, b: Tensor<f32, [_, _]>, n: int, m: int, p: int) -> Tensor<f32, [_, _]> {
+    mut c = Tensor<f32, [_, _]>.zeros([n, p])
+    for i in 0..n {
+        for j in 0..p {
+            mut total = f32(0.0)
+            for k in 0..m { total += a[i, k] * b[k, j] }
+            c[i, j] = total
+        }
+    }
+    c
+}
+
+fn close(x: f32, y: f32) -> bool { (x - y).abs() < 0.0001 }
+
+fn main() {
+    let n = 3
+    let m = 4
+    let p = 2
+    let a = filled(n, m, 1)
+    let b = filled(m, p, 3)
+    let c[i, j] = sum[k](a[i, k] * b[k, j])
+    let d = a.matmul(b)
+    let expected = multiply_loops(a, b, n, m, p)
+    for row in 0..n {
+        for col in 0..p {
+            assert close(c[row, col], expected[row, col]), "index notation differs from loops"
+            assert close(d[row, col], expected[row, col]), "matmul differs from loops"
+        }
+    }
+    print(f"product:\n{c}")
+
+    let probs = softmax(c, axis: 1)
+    for row in 0..n {
+        mut total = f32(0.0)
+        for col in 0..p { total += probs[row, col] }
+        assert close(total, 1.0), "row does not sum to one"
+        print(f"row {row}: sum {total:.4}")
+    }
+    print(f"softmax:\n{probs}")
+}

@@ -1,0 +1,43 @@
+struct Ball {
+    name: str,
+    radius: f64,
+    x: f64,
+    z: f64,
+    material: Material,
+}
+
+fn balls() -> List<Ball> {
+    [
+        Ball(name: "matte", radius: 0.5, x: -1.3, z: 0.0,
+             material: Material(color: Color(0.8, 0.15, 0.1), roughness: 0.9)),
+        Ball(name: "metal", radius: 0.6, x: 0.0, z: -0.4,
+             material: Material(color: Color(0.95, 0.75, 0.35), metallic: 1.0, roughness: 0.15)),
+        Ball(name: "glass", radius: 0.4, x: 1.1, z: 0.4,
+             material: Material(color: Color(0.9, 0.95, 1.0), roughness: 0.02, transmission: 1.0, ior: 1.5)),
+    ]
+}
+
+fn build_scene() -> Scene {
+    mut s = Scene()
+    s.add("floor", geo.box(Vec3(8.0, 0.1, 8.0)), at: Vec3(0.0, -0.05, 0.0),
+          material: Material(color: Color(0.5, 0.5, 0.52), roughness: 0.8))
+    for b in balls() {
+        s.add(b.name, geo.sphere(b.radius), at: Vec3(b.x, b.radius, b.z), material: b.material)
+    }
+    s.add_light("sun", Light.sun(direction: Vec3(-0.5, -1.0, -0.6), intensity: 3.0))
+    s.camera = Camera(at: Vec3(0.0, 1.8, 4.2), look_at: Vec3(0.0, 0.4, 0.0), fov: 45.0)
+    s
+}
+
+fn main() ! Error {
+    let scene = build_scene()
+    for f in inspect.check(scene) { print(f"note: {f.fix}") }
+
+    let picture = render.raster(scene, 1280, 720)
+    fs.write_bytes("spheres.png", png.encode(picture))?
+    print(f"wrote spheres.png, {picture.shape[1]} x {picture.shape[0]}")
+
+    let sheet = inspect.sheet(scene)
+    fs.write_bytes("spheres_sheet.png", png.encode(sheet))?
+    print(f"wrote spheres_sheet.png, {sheet.shape[1]} x {sheet.shape[0]}")
+}

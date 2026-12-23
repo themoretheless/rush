@@ -1,0 +1,108 @@
+; rt_region_grow: a list that grows alone stays where it is or moves, one with neighbours always moves; contents stay
+; needs: region
+; out: -7718282012713801844
+; out: 1
+; out: 1
+; out: 651061555542690057
+; out: 1
+; out: 998001
+; expect: 1024
+func @take(i64, i64) -> (i64) noinline {
+b0:
+  %0 = param.i64 0
+  %1 = param.i64 1
+  %2 = load.i64 %0[0]
+  %3 = load.i64 %0[8]
+  %4 = add.i64 %2, %1
+  %5 = icmp.ule.i64 %4, %3
+  br %5, b1, b2
+b1:
+  %6 = add.i64 %2, %1
+  store.i64 %6, %0[0]
+  jmp b3
+b2:
+  %7 = callx.i64 @rt_region_more(%0, %1, 16) keeps
+  jmp b3
+b3:
+  %8 = phi.i64 [b1 %2] [b2 %7]
+  ret %8
+}
+func @main() -> (i64) {
+b0:
+  %0 = slot.i64 48 align 16
+  mfill %0, 0, 48
+  jmp b1
+b1:
+  %1 = phi.i64 [b0 0] [b6 %17]
+  %2 = phi.i64 [b0 0] [b6 %18]
+  %3 = phi.i64 [b0 0] [b6 %20]
+  %4 = phi.i64 [b0 0] [b6 %21]
+  %5 = icmp.ge.i64 %4, 1000
+  br %5, b7, b2
+b2:
+  %6 = icmp.eq.i64 %3, %2
+  br %6, b3, b6
+b3:
+  %7 = icmp.eq.i64 %2, 0
+  %8 = const.i64 1
+  %9 = mul.i64 %2, 2
+  %10 = select.i64 %7, %8, %9
+  %11 = mul.i64 %2, 8
+  %12 = mul.i64 %10, 8
+  %13 = callx.i64 @rt_region_grow(%0, %1, %11, %12)
+  %14 = and.i64 %4, 2
+  %15 = icmp.eq.i64 %14, 2
+  br %15, b4, b5
+b4:
+  %16 = call.i64 @take(%0, 16)
+  store.i64 -1, %16[0]
+  jmp b5
+b5:
+  jmp b6
+b6:
+  %17 = phi.i64 [b2 %1] [b5 %13]
+  %18 = phi.i64 [b2 %2] [b5 %10]
+  %19 = mul.i64 %4, %4
+  store.i64 %19, %17[%3*8+0]
+  %20 = add.i64 %3, 1
+  %21 = add.i64 %4, 1
+  jmp b1
+b7:
+  jmp b8
+b8:
+  %22 = phi.i64 [b7 0] [b9 %27]
+  %23 = phi.i64 [b7 0] [b9 %28]
+  %24 = icmp.ge.i64 %23, %3
+  br %24, b10, b9
+b9:
+  %25 = mul.i64 %22, 7
+  %26 = load.i64 %1[%23*8+0]
+  %27 = add.i64 %25, %26
+  %28 = add.i64 %23, 1
+  jmp b8
+b10:
+  callx @rt_test_print(%22)
+  %29 = call.i64 @take(%0, 64)
+  mfill %29, 9, 64
+  %30 = callx.i64 @rt_region_grow(%0, %29, 64, 100)
+  %31 = icmp.eq.i64 %30, %29
+  %32 = sext.i64 %31
+  callx @rt_test_print(%32)
+  %33 = add.i64 %30, 96
+  mfill %33, 7, 16
+  %34 = callx.i64 @rt_region_grow(%0, %30, 100, 20)
+  %35 = icmp.eq.i64 %34, %30
+  %36 = sext.i64 %35
+  callx @rt_test_print(%36)
+  %37 = load.i64 %34[16]
+  callx @rt_test_print(%37)
+  %38 = call.i64 @take(%0, 80)
+  %39 = add.i64 %34, 32
+  %40 = icmp.eq.i64 %38, %39
+  %41 = sext.i64 %40
+  callx @rt_test_print(%41)
+  %42 = load.i64 %1[7992]
+  callx @rt_test_print(%42)
+  callx @rt_region_free(%0)
+  ret %2
+}

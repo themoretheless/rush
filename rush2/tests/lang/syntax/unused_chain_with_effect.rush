@@ -1,0 +1,11 @@
+//! spec: 1.3 a chain with a closure that has effects gets .for_each
+//! expect:
+//! | 1
+//! | 4
+//! | 9
+//! | end
+//! fixed: 9:     [1, 2, 3].for_each(|x| print(x * x))
+fn main() {
+    [1, 2, 3].map(|x| print(x * x))
+    print("end")
+}

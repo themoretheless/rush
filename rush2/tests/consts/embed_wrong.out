@@ -1,0 +1,51 @@
+status 1
+error[E0525]: `data/none.bin` cannot be embedded
+  --> embed_wrong.rush:1:17 in A
+1 | const A = embed("data/none.bin")
+                    ^^^^^^^^^^^^^^^
+  there is no such file below the folder of the package
+error[E0525]: `../plain.rush` cannot be embedded
+  --> embed_wrong.rush:2:17 in B
+2 | const B = embed("../plain.rush")
+                    ^^^^^^^^^^^^^^^
+  no part of the name begins with a dot: neither the folder above nor hidden files can be embedded
+error[E0525]: `/etc/hosts` cannot be embedded
+  --> embed_wrong.rush:3:17 in C
+3 | const C = embed("/etc/hosts")
+                    ^^^^^^^^^^^^
+  it begins at the root of the disk; names begin at the folder of the package
+error[E0525]: `data/.hidden` cannot be embedded
+  --> embed_wrong.rush:4:17 in D
+4 | const D = embed("data/.hidden")
+                    ^^^^^^^^^^^^^^
+  no part of the name begins with a dot: neither the folder above nor hidden files can be embedded
+error[E0525]: `data/raw.bin` is no text in UTF-8
+  --> embed_wrong.rush:5:22 in E
+5 | const E = embed_text("data/raw.bin")
+                         ^^^^^^^^^^^^^^
+  `embed` gives the bytes of any file
+error[E0525]: `data/link.txt` cannot be embedded
+  --> embed_wrong.rush:6:17 in F
+6 | const F = embed("data/link.txt")
+                    ^^^^^^^^^^^^^^^
+  it is a link, or a folder on the way is one; put the file itself there
+error[E0525]: `data` cannot be embedded
+  --> embed_wrong.rush:7:17 in G
+7 | const G = embed("data")
+                    ^^^^^^
+  it is no file, or it cannot be read
+error[E0525]: `` cannot be embedded
+  --> embed_wrong.rush:8:17 in H
+8 | const H = embed("")
+                    ^^
+  the name is empty
+error[E0525]: `data//hello.txt` cannot be embedded
+  --> embed_wrong.rush:9:17 in I
+9 | const I = embed("data//hello.txt")
+                    ^^^^^^^^^^^^^^^^^
+  a part of the name is empty
+error[E0525]: the name of an embedded file has to be known while compiling
+  --> embed_wrong.rush:10:35 in load
+10 | fn load(name: str) -> int { embed(name).len() }
+                                       ^^^^
+  write the text here; a file whose name comes later is read with fs.read

@@ -1,0 +1,53 @@
+fn fill(n: int, m: int, seed: int) -> Tensor<f32, [_, _]> {
+    mut t = Tensor<f32, [_, _]>.zeros([n, m])
+    for i in 0..n {
+        for j in 0..m {
+            t[i, j] = f32((i * 7 + j * 3 + seed) % 11) - 5.0
+        }
+    }
+    t
+}
+
+fn triple_loop(a: Tensor<f32, [_, _]>, b: Tensor<f32, [_, _]>, n: int, k: int, m: int) -> List<f32> {
+    mut out = List<f32>()
+    for i in 0..n {
+        for j in 0..m {
+            mut acc: f32 = 0.0
+            for p in 0..k {
+                acc += a[i, p] * b[p, j]
+            }
+            out.push(acc)
+        }
+    }
+    out
+}
+
+fn main() {
+    let n = 4
+    let k = 5
+    let m = 3
+    let a = fill(n, k, 1)
+    let b = fill(k, m, 2)
+    let c = a.matmul(b)
+    let c2[i, j] = sum[p](a[i, p] * b[p, j])
+    let reference = triple_loop(a, b, n, k, m)
+    for i in 0..n {
+        for j in 0..m {
+            let d = c[i, j] - reference[i * m + j]
+            assert d < 0.001 && d > -0.001, "matmul differs from the triple loop"
+            let d2 = c2[i, j] - reference[i * m + j]
+            assert d2 < 0.001 && d2 > -0.001, "einsum differs from the triple loop"
+        }
+    }
+    print("matmul matches the triple loop")
+    let probs = softmax(c, axis: 1)
+    for i in 0..n {
+        mut total: f32 = 0.0
+        mut line = ""
+        for j in 0..m {
+            total += probs[i, j]
+            line += f"{probs[i, j]:.3} "
+        }
+        print(f"row {i}: {line} sum {total:.3}")
+    }
+}

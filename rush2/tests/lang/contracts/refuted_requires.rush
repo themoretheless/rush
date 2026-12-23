@@ -1,0 +1,11 @@
+//! spec: 4.3 refuted: a requires that fails in every run is a compile error at the caller
+//! error: E06 at 10:11
+fn root(n: int) -> int
+    requires n >= 0
+{
+    n / 2
+}
+fn main() {
+    print(root(4))
+    print(root(-4))
+}

@@ -1,0 +1,12 @@
+//! spec: 5.2 a parallel loop writes the elements that belong to its rounds
+//! expect:
+//! | 0
+//! | 9801
+//! | 328350
+fn main() {
+    mut out = [0; 100]
+    par for i in 0..100 { out[i] = i * i }
+    print(out[0])
+    print(out[99])
+    print(out.sum())
+}

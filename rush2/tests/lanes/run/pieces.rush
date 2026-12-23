@@ -1,0 +1,15 @@
+// Parts of tensors see the elements where they lie, and can be assigned
+fn sizes<m, k>(x: Tensor<int, [m, k]>) -> int { m * 10 + k }
+fn set(mut x: Tensor<int, [_, _]>) { x[1, 1] = 99 }
+fn main() {
+    let a[i in 0..4, j in 0..3, k in 0..2] = i * 100 + j * 10 + k
+    print(sizes(a[1])); print(a[1][2, 1]); print(a[3, 1][0]); print(a[2..4].shape[0]); print(a[2..4][1, 0, 1]); print(a[3, 1..3][1, 1])
+    let c[i, j] = a[i, j, 0]
+    mut b = c
+    b[1] = [7, 8, 9]
+    b[2..4] = c[0..2]
+    set(mut b)
+    set(mut b[2..4])
+    for i in 0..4 { print(f"{b[i, 0]} {b[i, 1]} {b[i, 2]}") }
+    print(b[1..].shape[0])
+}

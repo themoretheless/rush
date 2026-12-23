@@ -1,0 +1,13 @@
+//! spec: 2.2 digit in a program
+//! expect:
+//! | Some(4071)
+//! | None
+fn number(s: str) -> int? {
+    mut n = 0
+    for c in s.chars() { n = n * 10 + c.to_digit()? }
+    n
+}
+fn main() {
+    print(number("4071"))
+    print(number("4o71"))
+}

@@ -1,0 +1,735 @@
+; f32: rounding and conversions one behind the other
+; f0: ftosi.i64.f32(ffloor.f32(a))
+; out: 0
+; out: 0
+; out: 1
+; out: -2
+; out: 2
+; out: 3
+; out: -3
+; out: 9223372036854775807
+; out: -9223372036854775808
+; out: 0
+; out: 0
+; out: 8388609
+; out: -9223372036854775808
+; out: 0
+; out: -1
+; out: 2147483648
+; out: -2147483648
+; out: 127
+; out: 4294967296
+; out: -9223372036854775808
+; f2: ftosi.i64.f32(fceil.f32(a))
+; out: 0
+; out: 0
+; out: 1
+; out: -1
+; out: 3
+; out: 4
+; out: -2
+; out: 9223372036854775807
+; out: -9223372036854775808
+; out: 1
+; out: 1
+; out: 8388609
+; out: -9223372036854775808
+; out: 1
+; out: 0
+; out: 2147483648
+; out: -2147483648
+; out: 128
+; out: 4294967296
+; out: -9223372036854775808
+; f3: ftosi.i64.f32(fround.f32(a))
+; out: 0
+; out: 0
+; out: 1
+; out: -2
+; out: 2
+; out: 4
+; out: -2
+; out: 9223372036854775807
+; out: -9223372036854775808
+; out: 0
+; out: 0
+; out: 8388609
+; out: -9223372036854775808
+; out: 0
+; out: 0
+; out: 2147483648
+; out: -2147483648
+; out: 128
+; out: 4294967296
+; out: -9223372036854775808
+; f4: ftosi.i64.f32(ftrunc.f32(a))
+; out: 0
+; out: 0
+; out: 1
+; out: -1
+; out: 2
+; out: 3
+; out: -2
+; out: 9223372036854775807
+; out: -9223372036854775808
+; out: 0
+; out: 0
+; out: 8388609
+; out: -9223372036854775808
+; out: 0
+; out: 0
+; out: 2147483648
+; out: -2147483648
+; out: 127
+; out: 4294967296
+; out: -9223372036854775808
+; f5: ftoui.i64.f32(ffloor.f32(a))
+; out: 0
+; out: 0
+; out: 1
+; out: 0
+; out: 2
+; out: 3
+; out: 0
+; out: -1
+; out: 0
+; out: 0
+; out: 0
+; out: 8388609
+; out: 0
+; out: 0
+; out: 0
+; out: 2147483648
+; out: 0
+; out: 127
+; out: 4294967296
+; out: 0
+; f6: ftosi.i32.f32(fround.f32(a))
+; out: 0
+; out: 0
+; out: 1
+; out: -2
+; out: 2
+; out: 4
+; out: -2
+; out: 2147483647
+; out: -2147483648
+; out: 0
+; out: 0
+; out: 8388609
+; out: -2147483648
+; out: 0
+; out: 0
+; out: 2147483647
+; out: -2147483648
+; out: 128
+; out: 2147483647
+; out: -2147483648
+; f8: ftoui.i32.f32(fceil.f32(a))
+; out: 0
+; out: 0
+; out: 1
+; out: 0
+; out: 3
+; out: 4
+; out: 0
+; out: -1
+; out: 0
+; out: 1
+; out: 1
+; out: 8388609
+; out: 0
+; out: 1
+; out: 0
+; out: -2147483648
+; out: 0
+; out: 128
+; out: -1
+; out: 0
+; f9: sitof.f32.i64(ftosi.i64.f32(a))
+; out: 0000000000000000
+; out: 0000000000000000
+; out: 3ff0000000000000
+; out: bff0000000000000
+; out: 4000000000000000
+; out: 4008000000000000
+; out: c000000000000000
+; out: 43e0000000000000
+; out: c3e0000000000000
+; out: 0000000000000000
+; out: 0000000000000000
+; out: 4160000020000000
+; out: c3e0000000000000
+; out: 0000000000000000
+; out: 0000000000000000
+; out: 41e0000000000000
+; out: c1e0000000000000
+; out: 405fc00000000000
+; out: 41f0000000000000
+; out: c3e0000000000000
+; f12: uitof.f32.i64(ftoui.i64.f32(a))
+; out: 0000000000000000
+; out: 0000000000000000
+; out: 3ff0000000000000
+; out: 0000000000000000
+; out: 4000000000000000
+; out: 4008000000000000
+; out: 0000000000000000
+; out: 43f0000000000000
+; out: 0000000000000000
+; out: 0000000000000000
+; out: 0000000000000000
+; out: 4160000020000000
+; out: 0000000000000000
+; out: 0000000000000000
+; out: 0000000000000000
+; out: 41e0000000000000
+; out: 0000000000000000
+; out: 405fc00000000000
+; out: 41f0000000000000
+; out: 0000000000000000
+; f13: sitof.f32.i32(ftosi.i32.f32(a))
+; out: 0000000000000000
+; out: 0000000000000000
+; out: 3ff0000000000000
+; out: bff0000000000000
+; out: 4000000000000000
+; out: 4008000000000000
+; out: c000000000000000
+; out: 41e0000000000000
+; out: c1e0000000000000
+; out: 0000000000000000
+; out: 0000000000000000
+; out: 4160000020000000
+; out: c1e0000000000000
+; out: 0000000000000000
+; out: 0000000000000000
+; out: 41e0000000000000
+; out: c1e0000000000000
+; out: 405fc00000000000
+; out: 41e0000000000000
+; out: c1e0000000000000
+; f14: sext.i64(ftosi.i32.f32(a))
+; out: 0
+; out: 0
+; out: 1
+; out: -1
+; out: 2
+; out: 3
+; out: -2
+; out: 2147483647
+; out: -2147483648
+; out: 0
+; out: 0
+; out: 8388609
+; out: -2147483648
+; out: 0
+; out: 0
+; out: 2147483647
+; out: -2147483648
+; out: 127
+; out: 2147483647
+; out: -2147483648
+; f15: trunc.i32(ftosi.i64.f32(a))
+; out: 0
+; out: 0
+; out: 1
+; out: -1
+; out: 2
+; out: 3
+; out: -2
+; out: -1
+; out: 0
+; out: 0
+; out: 0
+; out: 8388609
+; out: 0
+; out: 0
+; out: 0
+; out: -2147483648
+; out: -2147483648
+; out: 127
+; out: 0
+; out: 0
+; f16: sext8.i64(ftosi.i64.f32(a))
+; out: 0
+; out: 0
+; out: 1
+; out: -1
+; out: 2
+; out: 3
+; out: -2
+; out: -1
+; out: 0
+; out: 0
+; out: 0
+; out: 1
+; out: 0
+; out: 0
+; out: 0
+; out: 0
+; out: 0
+; out: 127
+; out: 0
+; out: 0
+; f17: ffloor.f32(ffloor.f32(a))
+; out: 0000000000000000
+; out: 8000000000000000
+; out: 3ff0000000000000
+; out: c000000000000000
+; out: 4000000000000000
+; out: 4008000000000000
+; out: c008000000000000
+; out: 7ff0000000000000
+; out: fff0000000000000
+; out: 0000000000000000
+; out: 0000000000000000
+; out: 4160000020000000
+; out: c7d2ced320000000
+; out: 0000000000000000
+; out: bff0000000000000
+; out: 41e0000000000000
+; out: c1e0000000000000
+; out: 405fc00000000000
+; out: 41f0000000000000
+; out: c3e158e460000000
+; f18: ftrunc.f32(fadd.f32(a, 0.5))
+; out: 0000000000000000
+; out: 0000000000000000
+; out: 3ff0000000000000
+; out: bff0000000000000
+; out: 4008000000000000
+; out: 4010000000000000
+; out: c000000000000000
+; out: 7ff0000000000000
+; out: fff0000000000000
+; out: 0000000000000000
+; out: 0000000000000000
+; out: 4160000040000000
+; out: c7d2ced320000000
+; out: 3ff0000000000000
+; out: 0000000000000000
+; out: 41e0000000000000
+; out: c1e0000000000000
+; out: 4060000000000000
+; out: 41f0000000000000
+; out: c3e158e460000000
+; f19: fsub.f32(a, ffloor.f32(a))
+; out: 0000000000000000
+; out: 0000000000000000
+; out: 0000000000000000
+; out: 3fe0000000000000
+; out: 3fe0000000000000
+; out: 3fe0000000000000
+; out: 3fe0000000000000
+; out: 7ff8000000000000
+; out: 7ff8000000000000
+; out: 36a0000000000000
+; out: 3810000000000000
+; out: 0000000000000000
+; out: 0000000000000000
+; out: 3fdfffffe0000000
+; out: 3fe0000000000000
+; out: 0000000000000000
+; out: 0000000000000000
+; out: 3fe0000000000000
+; out: 0000000000000000
+; out: 0000000000000000
+; f20: bits.i32.f32(fneg.f32(a))
+; out: -2147483648
+; out: 0
+; out: -1082130432
+; out: 1069547520
+; out: -1071644672
+; out: -1067450368
+; out: 1075838976
+; out: -8388608
+; out: 2139095040
+; out: -2147483647
+; out: -2139095040
+; out: -889192447
+; out: 2123789977
+; out: -1090519041
+; out: 1056964608
+; out: -822083584
+; out: 1325400064
+; out: -1023475712
+; out: -813694976
+; out: 1594541859
+; f21: bits.f32.i32(xor.i32(bits.i32.f32(a), 0x80000000))
+; out: 8000000000000000
+; out: 0000000000000000
+; out: bff0000000000000
+; out: 3ff8000000000000
+; out: c004000000000000
+; out: c00c000000000000
+; out: 4004000000000000
+; out: fff0000000000000
+; out: 7ff0000000000000
+; out: b6a0000000000000
+; out: b810000000000000
+; out: c160000020000000
+; out: 47d2ced320000000
+; out: bfdfffffe0000000
+; out: 3fe0000000000000
+; out: c1e0000000000000
+; out: 41e0000000000000
+; out: c05fe00000000000
+; out: c1f0000000000000
+; out: 43e158e460000000
+; f22: bits.f32.i32(and.i32(bits.i32.f32(a), 0x7fffffff))
+; out: 0000000000000000
+; out: 0000000000000000
+; out: 3ff0000000000000
+; out: 3ff8000000000000
+; out: 4004000000000000
+; out: 400c000000000000
+; out: 4004000000000000
+; out: 7ff0000000000000
+; out: 7ff0000000000000
+; out: 36a0000000000000
+; out: 3810000000000000
+; out: 4160000020000000
+; out: 47d2ced320000000
+; out: 3fdfffffe0000000
+; out: 3fe0000000000000
+; out: 41e0000000000000
+; out: 41e0000000000000
+; out: 405fe00000000000
+; out: 41f0000000000000
+; out: 43e158e460000000
+; f23: shr.i32(bits.i32.f32(a), 31)
+; out: 0
+; out: 1
+; out: 0
+; out: 1
+; out: 0
+; out: 0
+; out: 1
+; out: 0
+; out: 1
+; out: 0
+; out: 0
+; out: 0
+; out: 1
+; out: 0
+; out: 1
+; out: 0
+; out: 1
+; out: 0
+; out: 0
+; out: 1
+; f24: icmp.lt.i32(bits.i32.f32(a), 0)
+; out: 0
+; out: 1
+; out: 0
+; out: 1
+; out: 0
+; out: 0
+; out: 1
+; out: 0
+; out: 1
+; out: 0
+; out: 0
+; out: 0
+; out: 1
+; out: 0
+; out: 1
+; out: 0
+; out: 1
+; out: 0
+; out: 0
+; out: 1
+; expect: 420
+data @t0 align 16 x"000000000000000000000080000000000000803f000000000000c0bf0000000000002040000000000000604000000000000020c0000000000000807f00000000000080ff00000000010000000000000000008000000000000100004b00000000997696fe00000000ffffff3e00000000000000bf000000000000004f00000000000000cf000000000000ff42000000000000804f0000000023c70adf00000000"
+func @f0(f32) -> (i64) noinline {
+b0:
+  %0 = param.f32 0
+  %10 = ffloor.f32 %0
+  %9 = ftosi.i64.f32 %10
+  ret %9
+}
+func @each_f32_to_i64(i64, i64, i64) -> () noinline {
+b0:
+  %0 = param.i64 0
+  %1 = param.i64 1
+  %2 = param.i64 2
+  jmp b1
+b1:
+  %3 = phi.i64 [b0 0] [b1 %5]
+  %4 = phi.i64 [b0 %1] [b1 %6]
+  %7 = phi.i64 [b0 0] [b1 %8]
+  %20 = load.f32 %4[0] ro
+  %9 = callp.i64(%0, %20)
+  callx @rt_test_print(%9)
+  %8 = add.i64 %7, 1
+  %5 = add.i64 %3, 1
+  %6 = add.i64 %4, 8
+  %12 = icmp.lt.i64 %5, %2
+  br %12, b1, b2
+b2:
+  ret
+}
+func @f2(f32) -> (i64) noinline {
+b0:
+  %0 = param.f32 0
+  %10 = fceil.f32 %0
+  %9 = ftosi.i64.f32 %10
+  ret %9
+}
+func @f3(f32) -> (i64) noinline {
+b0:
+  %0 = param.f32 0
+  %10 = fround.f32 %0
+  %9 = ftosi.i64.f32 %10
+  ret %9
+}
+func @f4(f32) -> (i64) noinline {
+b0:
+  %0 = param.f32 0
+  %10 = ftrunc.f32 %0
+  %9 = ftosi.i64.f32 %10
+  ret %9
+}
+func @f5(f32) -> (i64) noinline {
+b0:
+  %0 = param.f32 0
+  %10 = ffloor.f32 %0
+  %9 = ftoui.i64.f32 %10
+  ret %9
+}
+func @f6(f32) -> (i32) noinline {
+b0:
+  %0 = param.f32 0
+  %10 = fround.f32 %0
+  %9 = ftosi.i32.f32 %10
+  ret %9
+}
+func @each_f32_to_i32(i64, i64, i64) -> () noinline {
+b0:
+  %0 = param.i64 0
+  %1 = param.i64 1
+  %2 = param.i64 2
+  jmp b1
+b1:
+  %3 = phi.i64 [b0 0] [b1 %5]
+  %4 = phi.i64 [b0 %1] [b1 %6]
+  %7 = phi.i64 [b0 0] [b1 %8]
+  %20 = load.f32 %4[0] ro
+  %9 = callp.i32(%0, %20)
+  %111 = sext.i64 %9
+  callx @rt_test_print(%111)
+  %8 = add.i64 %7, 1
+  %5 = add.i64 %3, 1
+  %6 = add.i64 %4, 8
+  %12 = icmp.lt.i64 %5, %2
+  br %12, b1, b2
+b2:
+  ret
+}
+func @f8(f32) -> (i32) noinline {
+b0:
+  %0 = param.f32 0
+  %10 = fceil.f32 %0
+  %9 = ftoui.i32.f32 %10
+  ret %9
+}
+func @f9(f32) -> (f32) noinline {
+b0:
+  %0 = param.f32 0
+  %10 = ftosi.i64.f32 %0
+  %9 = sitof.f32.i64 %10
+  ret %9
+}
+func @number(f64) -> (f64) {
+b0:
+  %0 = param.f64 0
+  %1 = fcmp.eq.f64 %0, %0
+  %2 = const.f64 0x7ff8000000000000
+  %3 = select.f64 %1, %0, %2
+  ret %3
+}
+func @each_f32_to_f32(i64, i64, i64) -> () noinline {
+b0:
+  %0 = param.i64 0
+  %1 = param.i64 1
+  %2 = param.i64 2
+  jmp b1
+b1:
+  %3 = phi.i64 [b0 0] [b1 %5]
+  %4 = phi.i64 [b0 %1] [b1 %6]
+  %7 = phi.i64 [b0 0] [b1 %8]
+  %20 = load.f32 %4[0] ro
+  %9 = callp.f32(%0, %20)
+  %116 = fext.f64 %9
+  %117 = call.f64 @number(%116)
+  callx @rt_test_print_f64(%117)
+  %8 = add.i64 %7, 1
+  %5 = add.i64 %3, 1
+  %6 = add.i64 %4, 8
+  %12 = icmp.lt.i64 %5, %2
+  br %12, b1, b2
+b2:
+  ret
+}
+func @f12(f32) -> (f32) noinline {
+b0:
+  %0 = param.f32 0
+  %10 = ftoui.i64.f32 %0
+  %9 = uitof.f32.i64 %10
+  ret %9
+}
+func @f13(f32) -> (f32) noinline {
+b0:
+  %0 = param.f32 0
+  %10 = ftosi.i32.f32 %0
+  %9 = sitof.f32.i32 %10
+  ret %9
+}
+func @f14(f32) -> (i64) noinline {
+b0:
+  %0 = param.f32 0
+  %10 = ftosi.i32.f32 %0
+  %9 = sext.i64 %10
+  ret %9
+}
+func @f15(f32) -> (i32) noinline {
+b0:
+  %0 = param.f32 0
+  %10 = ftosi.i64.f32 %0
+  %9 = trunc.i32 %10
+  ret %9
+}
+func @f16(f32) -> (i64) noinline {
+b0:
+  %0 = param.f32 0
+  %10 = ftosi.i64.f32 %0
+  %9 = sext8.i64 %10
+  ret %9
+}
+func @f17(f32) -> (f32) noinline {
+b0:
+  %0 = param.f32 0
+  %10 = ffloor.f32 %0
+  %9 = ffloor.f32 %10
+  ret %9
+}
+func @f18(f32) -> (f32) noinline {
+b0:
+  %0 = param.f32 0
+  %10 = const.f32 0x3f000000
+  %11 = fadd.f32 %0, %10
+  %9 = ftrunc.f32 %11
+  ret %9
+}
+func @f19(f32) -> (f32) noinline {
+b0:
+  %0 = param.f32 0
+  %10 = ffloor.f32 %0
+  %9 = fsub.f32 %0, %10
+  ret %9
+}
+func @f20(f32) -> (i32) noinline {
+b0:
+  %0 = param.f32 0
+  %10 = fneg.f32 %0
+  %9 = bits.i32.f32 %10
+  ret %9
+}
+func @f21(f32) -> (f32) noinline {
+b0:
+  %0 = param.f32 0
+  %10 = bits.i32.f32 %0
+  %11 = xor.i32 %10, -2147483648
+  %9 = bits.f32.i32 %11
+  ret %9
+}
+func @f22(f32) -> (f32) noinline {
+b0:
+  %0 = param.f32 0
+  %10 = bits.i32.f32 %0
+  %11 = and.i32 %10, 2147483647
+  %9 = bits.f32.i32 %11
+  ret %9
+}
+func @f23(f32) -> (i32) noinline {
+b0:
+  %0 = param.f32 0
+  %10 = bits.i32.f32 %0
+  %9 = shr.i32 %10, 31
+  ret %9
+}
+func @f24(f32) -> (i32) noinline {
+b0:
+  %0 = param.f32 0
+  %10 = bits.i32.f32 %0
+  %9 = icmp.lt.i32 %10, 0
+  ret %9
+}
+func @main() -> (i64) {
+b0:
+  %101 = addr.i64 @f0
+  %102 = addr.i64 @t0
+  call @each_f32_to_i64(%101, %102, 20)
+  %103 = addr.i64 @f2
+  %104 = addr.i64 @t0
+  call @each_f32_to_i64(%103, %104, 20)
+  %105 = addr.i64 @f3
+  %106 = addr.i64 @t0
+  call @each_f32_to_i64(%105, %106, 20)
+  %107 = addr.i64 @f4
+  %108 = addr.i64 @t0
+  call @each_f32_to_i64(%107, %108, 20)
+  %109 = addr.i64 @f5
+  %110 = addr.i64 @t0
+  call @each_f32_to_i64(%109, %110, 20)
+  %112 = addr.i64 @f6
+  %113 = addr.i64 @t0
+  call @each_f32_to_i32(%112, %113, 20)
+  %114 = addr.i64 @f8
+  %115 = addr.i64 @t0
+  call @each_f32_to_i32(%114, %115, 20)
+  %118 = addr.i64 @f9
+  %119 = addr.i64 @t0
+  call @each_f32_to_f32(%118, %119, 20)
+  %120 = addr.i64 @f12
+  %121 = addr.i64 @t0
+  call @each_f32_to_f32(%120, %121, 20)
+  %122 = addr.i64 @f13
+  %123 = addr.i64 @t0
+  call @each_f32_to_f32(%122, %123, 20)
+  %124 = addr.i64 @f14
+  %125 = addr.i64 @t0
+  call @each_f32_to_i64(%124, %125, 20)
+  %126 = addr.i64 @f15
+  %127 = addr.i64 @t0
+  call @each_f32_to_i32(%126, %127, 20)
+  %128 = addr.i64 @f16
+  %129 = addr.i64 @t0
+  call @each_f32_to_i64(%128, %129, 20)
+  %130 = addr.i64 @f17
+  %131 = addr.i64 @t0
+  call @each_f32_to_f32(%130, %131, 20)
+  %132 = addr.i64 @f18
+  %133 = addr.i64 @t0
+  call @each_f32_to_f32(%132, %133, 20)
+  %134 = addr.i64 @f19
+  %135 = addr.i64 @t0
+  call @each_f32_to_f32(%134, %135, 20)
+  %136 = addr.i64 @f20
+  %137 = addr.i64 @t0
+  call @each_f32_to_i32(%136, %137, 20)
+  %138 = addr.i64 @f21
+  %139 = addr.i64 @t0
+  call @each_f32_to_f32(%138, %139, 20)
+  %140 = addr.i64 @f22
+  %141 = addr.i64 @t0
+  call @each_f32_to_f32(%140, %141, 20)
+  %142 = addr.i64 @f23
+  %143 = addr.i64 @t0
+  call @each_f32_to_i32(%142, %143, 20)
+  %144 = addr.i64 @f24
+  %145 = addr.i64 @t0
+  call @each_f32_to_i32(%144, %145, 20)
+  ret 420
+}

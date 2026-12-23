@@ -1,0 +1,38 @@
+// par for whose rounds take memory for a list outside: texts and lists, written again and again, all read afterwards
+struct Row { name: String, cells: List<int> }
+fn check(names: List<str>, n: int, turn: int) -> int {
+    mut bad = 0
+    for i in 0..n { if names[i] != f"{turn}/{i}" { bad += 1 } }
+    bad
+}
+fn work(i: int) -> List<int> { mut xs = List<int>(); for k in 0..i % 40 { xs.push(i * k) }; xs }
+fn main() {
+    let n = 700
+    mut names = [""; n]
+    mut bad = 0
+    for turn in 0..3 {
+        par for i in 0..n { names[i] = f"{turn}/{i}" }
+        bad += check(names, n, turn)
+    }
+    print(bad)
+    mut rows = [Row("", []); 200]
+    for turn in 0..3 {
+        par(grain: 7) for i in 0..200 {
+            let xs = work(i + turn)
+            rows[i] = Row(f"row {i}", xs)
+            rows[i].cells.push(turn)
+        }
+        for i in 0..200 {
+            let c = rows[i].cells
+            if c.len() != (i + turn) % 40 + 1 || c[c.len() - 1] != turn || rows[i].name != f"row {i}" { bad += 1 }
+        }
+    }
+    print(bad)
+    // Pairs of numbers: every row belongs to a round
+    let (h, w) = (60, 70)
+    mut pixels = [0; 4200]
+    mut grid = [[0; 70]; 60]
+    par for (y, x) in (0..h, 0..w) { grid[y][x] = y * 100 + x }
+    par for i in 0..=4199 { pixels[i] = grid[i / w][i % w] }
+    print(pixels.sum())
+}

@@ -1,0 +1,15 @@
+// A change of an element is found where the element is given away
+struct Span { from: int, to: int
+    invariant from <= to  //! fails
+    fn size(self) -> int { self.to - self.from }
+    fn all(mut xs: [Span], k: int) { for i in 0..xs.len() { xs[i].from += k } }
+}
+fn main() -> int {
+    mut xs = [Span(1, 4), Span(2, 3)]
+    Span.all(mut xs, 1)
+    out(xs[1].size())  //> 0
+    Span.all(mut xs, 1)
+    out(xs[0].size())  //> 1
+    out(xs[1].size())
+    0
+}

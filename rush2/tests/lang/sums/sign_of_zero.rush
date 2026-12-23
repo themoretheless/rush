@@ -1,0 +1,19 @@
+//! spec: 6.1 the lanes begin with -0.0, sum() begins with 0.0
+//! expect:
+//! | 0.0
+//! | 0.0
+//! | -0.0
+//! | -0.0
+//! | 0.0
+fn main() {
+    let xs = [-0.0; 64]
+    print(xs.sum())
+    print(xs[..2].sum())
+    mut a = -0.0
+    for x in xs { a += x }
+    print(a)
+    mut b = -0.0
+    for x in xs[..0] { b += x }
+    print(b)
+    print(xs[..0].sum())
+}

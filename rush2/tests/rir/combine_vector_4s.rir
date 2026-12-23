@@ -1,0 +1,869 @@
+; 4s: chains of integer operations that look like one instruction
+; f0: vadd.v.4s(c, vmul.v.4s(a, b))
+; out: -8815862344630547714
+; out: -2399499532139084705
+; out: 614288492524011521
+; out: 3346358761909526937
+; out: 562947805904895
+; out: 9187344886947381503
+; out: -131121365728249584
+; out: -9053616334437056
+; f2: vadd.v.4s(vmul.v.4s(a, b), c)
+; out: -8815862344630547714
+; out: -2399499532139084705
+; out: 614288492524011521
+; out: 3346358761909526937
+; out: 562947805904895
+; out: 9187344886947381503
+; out: -131121365728249584
+; out: -9053616334437056
+; f3: vsub.v.4s(c, vmul.v.4s(a, b))
+; out: -8237127733544629506
+; out: -2402606648752060817
+; out: -614288496818978815
+; out: -3346358766204494233
+; out: 562939215970305
+; out: 9187344886947381503
+; out: 1143316411556710640
+; out: 2178691431867092176
+; f4: vsub.v.4s(vmul.v.4s(a, b), c)
+; out: 8237127737839596802
+; out: 2402606653047028113
+; out: 614288501113946111
+; out: 3346358770499461529
+; out: -562934921003009
+; out: -9187344882652414207
+; out: -1143316407261743344
+; out: -2178691427572124880
+; f5: vabs.v.4s(vsub.v.4s(a, b))
+; out: 8717837457451482880
+; out: 1120846059434014711
+; out: 696314054256249598
+; out: 2365025942685662104
+; out: -9223372036854775806
+; out: 6442450944
+; out: 7514016306306821370
+; out: 2473676952383439265
+; f7: vsub.v.4s(vsmax.v.4s(a, b), vsmin.v.4s(a, b))
+; out: -8717837453257507072
+; out: 1120846059434014711
+; out: 696314054791247106
+; out: 2365025942685662104
+; out: -9223372036854775806
+; out: -2147483648
+; out: 7514016306306821370
+; out: 2473676952383439265
+; f8: vadd.v.4s(a, vshr.v.4s(b, 3))
+; out: 1659089392238719232
+; out: 3386158517336017191
+; out: -7982777967774189217
+; out: 1969684218974071211
+; out: 1152921496553783296
+; out: -8070450534395412480
+; out: -6347211877913941507
+; out: -2391975112266742200
+; f9: vadd.v.4s(a, vsar.v.4s(b, 31))
+; out: 506097518619263232
+; out: 1084818901323876616
+; out: -9222809097638805505
+; out: -36027154202361601
+; out: -4294967296
+; out: 9223372030412324864
+; out: -8526495043382555907
+; out: -2401053092593056409
+; f10: vor.v.16b(vshl.v.4s(a, 3), vshr.v.4s(a, 29))
+; out: 4048780183313844224
+; out: 8678551244950751296
+; out: 4503552382468099
+; out: -288217182079285253
+; out: -4294967288
+; out: -21474836476
+; out: 5575015969252595703
+; out: -761680641265095880
+; f12: vor.v.16b(vshl.v.4s(a, 3), vshr.v.4s(b, 29))
+; out: 4048780200493713411
+; out: 8678551275015522371
+; out: 4503552382468103
+; out: -288217186374252552
+; out: -21474836465
+; out: -17179869184
+; out: 5575015982137497591
+; out: -761680667034899656
+; f13: vand.v.16b(a, vnot.v.16b(b))
+; out: 506092008125759744
+; out: 3953843814140160
+; out: 55044568383488
+; out: 2377901773605044376
+; out: -9223372036854775808
+; out: 9223372034707292160
+; out: 579007268478584838
+; out: -2401055308813090713
+; f14: vor.v.16b(a, vnot.v.16b(b))
+; out: 9222814608132308991
+; out: 1116892211712098056
+; out: -696369098824633087
+; out: -12875830919382273
+; out: -4294967295
+; out: 9223372036854775807
+; out: -8093023574785406209
+; out: -72621643570348553
+; f15: vnot.v.16b(vor.v.16b(a, b))
+; out: 8716717085218078463
+; out: 32073306093254144
+; out: 8526439994519205121
+; out: 23151318988012032
+; out: 0
+; out: 2147483647
+; out: 433471464302182401
+; out: 2328431449022707856
+; f16: vnot.v.16b(vcmeq.v.4s(a, b))
+; out: -1
+; out: -1
+; out: -1
+; out: -1
+; out: -1
+; out: -1
+; out: -1
+; out: -1
+; f17: vnot.v.16b(vcmgt.v.4s(a, b))
+; out: 4294967295
+; out: 4294967295
+; out: -4294967296
+; out: 0
+; out: -4294967296
+; out: 4294967295
+; out: -1
+; out: -1
+; f18: vnot.v.16b(vcmeq.v.4s(vand.v.16b(a, b), vsplat.v.4s(0)))
+; out: -1
+; out: -1
+; out: -1
+; out: -1
+; out: -1
+; out: 0
+; out: -1
+; out: -1
+; f19: vbsl.v.16b(vcmgt.v.4s(a, b), a, b)
+; out: 506097525011218432
+; out: 1084818907572732159
+; out: -8526495040967573504
+; out: -36027149907394305
+; out: 9223372032559808513
+; out: 9223372032559808512
+; out: -1012478732780767240
+; out: 72623859790382856
+; f20: vbsl.v.16b(vcmhi.v.4s(a, b), b, a)
+; out: 506097522914230528
+; out: 1084818905618843912
+; out: -9222809093343838208
+; out: -2401053092593056409
+; out: 9223372032559808513
+; out: 9223372032559808512
+; out: -8526495039087588610
+; out: 72623859725190503
+; f21: vbsl.v.16b(vnot.v.16b(a), b, c)
+; out: -9150188549402951680
+; out: -104694949764529673
+; out: -8526439996666656002
+; out: 9200220715727668480
+; out: -9222809091196321794
+; out: -36027152046489600
+; out: 8165649633514763520
+; out: 1084818905517916936
+; f22: vor.v.16b(vand.v.16b(a, b), vand.v.16b(vnot.v.16b(a), c))
+; out: -8599115583028475138
+; out: -2332385292735921041
+; out: -55046715899903
+; out: -2377901773613432729
+; out: 9223372034707259393
+; out: -9223372034715680513
+; out: -8672030843381300232
+; out: 72623859891309832
+; f23: vcmgt.v.4s(a, vsplat.v.4s(0))
+; out: -1
+; out: -1
+; out: 4294967295
+; out: 4294967295
+; out: 4294967295
+; out: -4294967296
+; out: 0
+; out: 4294967295
+; f24: vcmgt.v.4s(vsplat.v.4s(0), a)
+; out: 0
+; out: 0
+; out: -4294967296
+; out: -4294967296
+; out: -4294967296
+; out: 4294967295
+; out: -1
+; out: -4294967296
+; f25: vcmge.v.4s(a, vsplat.v.4s(0))
+; out: -1
+; out: -1
+; out: 4294967295
+; out: 4294967295
+; out: 4294967295
+; out: -4294967296
+; out: 0
+; out: 4294967295
+; f26: vcmhs.v.4s(a, vsplat.v.4s(1))
+; out: -1
+; out: -1
+; out: -1
+; out: -1
+; out: -1
+; out: -1
+; out: -1
+; out: -1
+; f27: vneg.v.4s(vneg.v.4s(a))
+; out: 506097522914230528
+; out: 1084818905618843912
+; out: -9222809093343838208
+; out: -36027149907394305
+; out: -4294967295
+; out: 9223372034707292160
+; out: -8526495039087588610
+; out: -2401053092593056409
+; f28: vsub.v.4s(vsplat.v.4s(0), a)
+; out: -506097518619263232
+; out: -1084818901323876616
+; out: 9222809097638805504
+; out: 36027154202361601
+; out: 8589934591
+; out: -9223372030412324864
+; out: 8526495043382555906
+; out: 2401053096888023705
+; f29: vmul.v.4s(a, vsplat.v.4s(2))
+; out: 1012195045828461056
+; out: 2169637811237687824
+; out: 1125887021875200
+; out: -72054299814788610
+; out: -8589934590
+; out: -8589934592
+; out: 1393753991239407100
+; out: -4802106185186112818
+; f30: vmul.v.4s(a, vsplat.v.4s(-1))
+; out: -506097518619263232
+; out: -1084818901323876616
+; out: 9222809097638805504
+; out: 36027154202361601
+; out: 8589934591
+; out: -9223372030412324864
+; out: 8526495043382555906
+; out: 2401053096888023705
+; f31: vmul.v.4s(a, vsplat.v.4s(10))
+; out: 5060975229142305280
+; out: -7598555017521112496
+; out: 5629417929506816
+; out: -360271516253812234
+; out: -42949672950
+; out: -42949672960
+; out: 6968769939017166316
+; out: -5563786852221012474
+; f32: vsar.v.4s(vshl.v.4s(a, 16), 16)
+; out: 5514738008320
+; out: 14345190770952
+; out: -4295000064
+; out: 1644972474623
+; out: -4294967295
+; out: -4294967296
+; out: -55044300879106
+; out: -71541270231705
+; f33: vuzp1.v.4s(vzip1.v.4s(a, b), vzip2.v.4s(a, b))
+; out: 506097522914230528
+; out: 1084818905618843912
+; out: -9222809093343838208
+; out: -36027149907394305
+; out: -4294967295
+; out: 9223372034707292160
+; out: -8526495039087588610
+; out: -2401053092593056409
+; f34: vzip1.v.4s(vuzp1.v.4s(a, b), vuzp2.v.4s(a, b))
+; out: 506097522914230528
+; out: 1084818905618843912
+; out: -9222809093343838208
+; out: -36027149907394305
+; out: -4294967295
+; out: 9223372034707292160
+; out: -8526495039087588610
+; out: -2401053092593056409
+; f35: vaddp.v.4s(a, a)
+; out: 1880277119750637060
+; out: 1880277119750637060
+; out: 9151317183006081022
+; out: 9151317183006081022
+; out: -4294967296
+; out: -4294967296
+; out: -2319067563663189779
+; out: -2319067563663189779
+; f36: vzip1.v.4s(a, a)
+; out: 216736831629295872
+; out: 506097522981602564
+; out: 9223231301513871360
+; out: -9222809093343674370
+; out: 4294967297
+; out: -1
+; out: -1149039133611668738
+; out: -8526495040805286417
+; f37: vadd.v.2d(vsxtl.v.4s(a, 0), vsxtl.v.4s(b, 0))
+; out: 2197913856
+; out: -2029517566
+; out: 1879919358
+; out: -4132581907
+; out: 0
+; out: 2147483646
+; out: -435895562
+; out: -2220965405
+; f38: vadd.v.2d(c, vuxtl.v.4s(a, 1))
+; out: -8526495038902381562
+; out: -2401053092340477325
+; out: -2155872000
+; out: -9223372034715680385
+; out: -9222809091196354560
+; out: -36027147759910658
+; out: 506097522933319271
+; out: 1084818909354772471
+; f39: vxtn.v.4s(vadd.v.2d(a, b), vadd.v.2d(b, c))
+; out: -8463941522310463232
+; out: -9177414209870411010
+; out: -9177414209870411010
+; out: -9141386505920591105
+; out: -9223372036854775808
+; out: 9187344337199923199
+; out: 443970081756857078
+; out: 1157442769316804856
+; f40: vshrn.v.4s(vadd.v.2d(a, b), 32)
+; out: 1048791755652596994
+; out: 0
+; out: -2437080244496249362
+; out: 0
+; out: -2147483649
+; out: 0
+; out: -2328429230832041500
+; out: 0
+; f41: vxtn.v.4s(vshr.v.2d(a, 32), vshr.v.2d(b, 32))
+; out: 1084818905551471876
+; out: -36027149898874882
+; out: -36027149898874882
+; out: -2401053090302407185
+; out: 9223372036854775807
+; out: -9223372034707292161
+; out: -2401053090302407185
+; out: 72623863765332980
+; expect: 312
+data @t0 align 16 x"000102030405060708090a0b0c0d0e0f0080ff7ffeff0180ff00807f7f0180fffeca0df0efcdab8967452301efbeadde0080ff7ffeff0180ff00807f7f0180fffeca0df0efcdab8967452301efbeadde01000000ffffffff00000080ffffff7f01000000ffffffff00000080ffffff7fffffffffffffff7f00000000000000800080ff7ffeff0180ff00807f7f0180fffeca0df0efcdab8967452301efbeaddef8f7f6f5f4f3f2f10807060504030201000102030405060708090a0b0c0d0e0f"
+data @t1 align 16 x"000102030405060708090a0b0c0d0e0f0080ff7ffeff0180ff00807f7f0180ff0080ff7ffeff0180ff00807f7f0180fffeca0df0efcdab8967452301efbeadde01000000ffffffff00000080ffffff7fffffffffffffff7f0000000000000080feca0df0efcdab8967452301efbeaddef8f7f6f5f4f3f2f10807060504030201"
+data @t2 align 16 x"000102030405060708090a0b0c0d0e0f0080ff7ffeff0180ff00807f7f0180ff01000000ffffffff00000080ffffff7ffeca0df0efcdab8967452301efbeadde"
+func @f0(v, v, v) -> (v) noinline {
+b0:
+  %0 = param.v 0
+  %1 = param.v 1
+  %2 = param.v 2
+  %10 = vmul.v.4s %0, %1
+  %9 = vadd.v.4s %2, %10
+  ret %9
+}
+func @each_v_v_v_to_v(i64, i64, i64) -> () noinline {
+b0:
+  %0 = param.i64 0
+  %1 = param.i64 1
+  %2 = param.i64 2
+  jmp b1
+b1:
+  %3 = phi.i64 [b0 0] [b1 %5]
+  %4 = phi.i64 [b0 %1] [b1 %6]
+  %7 = phi.i64 [b0 0] [b1 %8]
+  %20 = load.v %4[0] ro
+  %21 = load.v %4[16] ro
+  %22 = load.v %4[32] ro
+  %9 = callp.v(%0, %20, %21, %22)
+  %101 = vext.i64.2d %9, 0
+  callx @rt_test_print(%101)
+  %102 = vext.i64.2d %9, 1
+  callx @rt_test_print(%102)
+  %8 = add.i64 %7, 1
+  %5 = add.i64 %3, 1
+  %6 = add.i64 %4, 48
+  %12 = icmp.lt.i64 %5, %2
+  br %12, b1, b2
+b2:
+  ret
+}
+func @f2(v, v, v) -> (v) noinline {
+b0:
+  %0 = param.v 0
+  %1 = param.v 1
+  %2 = param.v 2
+  %10 = vmul.v.4s %0, %1
+  %9 = vadd.v.4s %10, %2
+  ret %9
+}
+func @f3(v, v, v) -> (v) noinline {
+b0:
+  %0 = param.v 0
+  %1 = param.v 1
+  %2 = param.v 2
+  %10 = vmul.v.4s %0, %1
+  %9 = vsub.v.4s %2, %10
+  ret %9
+}
+func @f4(v, v, v) -> (v) noinline {
+b0:
+  %0 = param.v 0
+  %1 = param.v 1
+  %2 = param.v 2
+  %10 = vmul.v.4s %0, %1
+  %9 = vsub.v.4s %10, %2
+  ret %9
+}
+func @f5(v, v) -> (v) noinline {
+b0:
+  %0 = param.v 0
+  %1 = param.v 1
+  %10 = vsub.v.4s %0, %1
+  %9 = vabs.v.4s %10
+  ret %9
+}
+func @each_v_v_to_v(i64, i64, i64) -> () noinline {
+b0:
+  %0 = param.i64 0
+  %1 = param.i64 1
+  %2 = param.i64 2
+  jmp b1
+b1:
+  %3 = phi.i64 [b0 0] [b1 %5]
+  %4 = phi.i64 [b0 %1] [b1 %6]
+  %7 = phi.i64 [b0 0] [b1 %8]
+  %20 = load.v %4[0] ro
+  %21 = load.v %4[16] ro
+  %9 = callp.v(%0, %20, %21)
+  %111 = vext.i64.2d %9, 0
+  callx @rt_test_print(%111)
+  %112 = vext.i64.2d %9, 1
+  callx @rt_test_print(%112)
+  %8 = add.i64 %7, 1
+  %5 = add.i64 %3, 1
+  %6 = add.i64 %4, 32
+  %12 = icmp.lt.i64 %5, %2
+  br %12, b1, b2
+b2:
+  ret
+}
+func @f7(v, v) -> (v) noinline {
+b0:
+  %0 = param.v 0
+  %1 = param.v 1
+  %10 = vsmax.v.4s %0, %1
+  %11 = vsmin.v.4s %0, %1
+  %9 = vsub.v.4s %10, %11
+  ret %9
+}
+func @f8(v, v) -> (v) noinline {
+b0:
+  %0 = param.v 0
+  %1 = param.v 1
+  %10 = vshr.v.4s %1, 3
+  %9 = vadd.v.4s %0, %10
+  ret %9
+}
+func @f9(v, v) -> (v) noinline {
+b0:
+  %0 = param.v 0
+  %1 = param.v 1
+  %10 = vsar.v.4s %1, 31
+  %9 = vadd.v.4s %0, %10
+  ret %9
+}
+func @f10(v) -> (v) noinline {
+b0:
+  %0 = param.v 0
+  %10 = vshl.v.4s %0, 3
+  %11 = vshr.v.4s %0, 29
+  %9 = vor.v.16b %10, %11
+  ret %9
+}
+func @each_v_to_v(i64, i64, i64) -> () noinline {
+b0:
+  %0 = param.i64 0
+  %1 = param.i64 1
+  %2 = param.i64 2
+  jmp b1
+b1:
+  %3 = phi.i64 [b0 0] [b1 %5]
+  %4 = phi.i64 [b0 %1] [b1 %6]
+  %7 = phi.i64 [b0 0] [b1 %8]
+  %20 = load.v %4[0] ro
+  %9 = callp.v(%0, %20)
+  %121 = vext.i64.2d %9, 0
+  callx @rt_test_print(%121)
+  %122 = vext.i64.2d %9, 1
+  callx @rt_test_print(%122)
+  %8 = add.i64 %7, 1
+  %5 = add.i64 %3, 1
+  %6 = add.i64 %4, 16
+  %12 = icmp.lt.i64 %5, %2
+  br %12, b1, b2
+b2:
+  ret
+}
+func @f12(v, v) -> (v) noinline {
+b0:
+  %0 = param.v 0
+  %1 = param.v 1
+  %10 = vshl.v.4s %0, 3
+  %11 = vshr.v.4s %1, 29
+  %9 = vor.v.16b %10, %11
+  ret %9
+}
+func @f13(v, v) -> (v) noinline {
+b0:
+  %0 = param.v 0
+  %1 = param.v 1
+  %10 = vnot.v.16b %1
+  %9 = vand.v.16b %0, %10
+  ret %9
+}
+func @f14(v, v) -> (v) noinline {
+b0:
+  %0 = param.v 0
+  %1 = param.v 1
+  %10 = vnot.v.16b %1
+  %9 = vor.v.16b %0, %10
+  ret %9
+}
+func @f15(v, v) -> (v) noinline {
+b0:
+  %0 = param.v 0
+  %1 = param.v 1
+  %10 = vor.v.16b %0, %1
+  %9 = vnot.v.16b %10
+  ret %9
+}
+func @f16(v, v) -> (v) noinline {
+b0:
+  %0 = param.v 0
+  %1 = param.v 1
+  %10 = vcmeq.v.4s %0, %1
+  %9 = vnot.v.16b %10
+  ret %9
+}
+func @f17(v, v) -> (v) noinline {
+b0:
+  %0 = param.v 0
+  %1 = param.v 1
+  %10 = vcmgt.v.4s %0, %1
+  %9 = vnot.v.16b %10
+  ret %9
+}
+func @f18(v, v) -> (v) noinline {
+b0:
+  %0 = param.v 0
+  %1 = param.v 1
+  %10 = vand.v.16b %0, %1
+  %11 = vsplat.v.4s 0
+  %12 = vcmeq.v.4s %10, %11
+  %9 = vnot.v.16b %12
+  ret %9
+}
+func @f19(v, v) -> (v) noinline {
+b0:
+  %0 = param.v 0
+  %1 = param.v 1
+  %10 = vcmgt.v.4s %0, %1
+  %9 = vbsl.v.16b %10, %0, %1
+  ret %9
+}
+func @f20(v, v) -> (v) noinline {
+b0:
+  %0 = param.v 0
+  %1 = param.v 1
+  %10 = vcmhi.v.4s %0, %1
+  %9 = vbsl.v.16b %10, %1, %0
+  ret %9
+}
+func @f21(v, v, v) -> (v) noinline {
+b0:
+  %0 = param.v 0
+  %1 = param.v 1
+  %2 = param.v 2
+  %10 = vnot.v.16b %0
+  %9 = vbsl.v.16b %10, %1, %2
+  ret %9
+}
+func @f22(v, v, v) -> (v) noinline {
+b0:
+  %0 = param.v 0
+  %1 = param.v 1
+  %2 = param.v 2
+  %10 = vand.v.16b %0, %1
+  %11 = vnot.v.16b %0
+  %12 = vand.v.16b %11, %2
+  %9 = vor.v.16b %10, %12
+  ret %9
+}
+func @f23(v) -> (v) noinline {
+b0:
+  %0 = param.v 0
+  %10 = vsplat.v.4s 0
+  %9 = vcmgt.v.4s %0, %10
+  ret %9
+}
+func @f24(v) -> (v) noinline {
+b0:
+  %0 = param.v 0
+  %10 = vsplat.v.4s 0
+  %9 = vcmgt.v.4s %10, %0
+  ret %9
+}
+func @f25(v) -> (v) noinline {
+b0:
+  %0 = param.v 0
+  %10 = vsplat.v.4s 0
+  %9 = vcmge.v.4s %0, %10
+  ret %9
+}
+func @f26(v) -> (v) noinline {
+b0:
+  %0 = param.v 0
+  %10 = vsplat.v.4s 1
+  %9 = vcmhs.v.4s %0, %10
+  ret %9
+}
+func @f27(v) -> (v) noinline {
+b0:
+  %0 = param.v 0
+  %10 = vneg.v.4s %0
+  %9 = vneg.v.4s %10
+  ret %9
+}
+func @f28(v) -> (v) noinline {
+b0:
+  %0 = param.v 0
+  %10 = vsplat.v.4s 0
+  %9 = vsub.v.4s %10, %0
+  ret %9
+}
+func @f29(v) -> (v) noinline {
+b0:
+  %0 = param.v 0
+  %10 = vsplat.v.4s 2
+  %9 = vmul.v.4s %0, %10
+  ret %9
+}
+func @f30(v) -> (v) noinline {
+b0:
+  %0 = param.v 0
+  %10 = vsplat.v.4s -1
+  %9 = vmul.v.4s %0, %10
+  ret %9
+}
+func @f31(v) -> (v) noinline {
+b0:
+  %0 = param.v 0
+  %10 = vsplat.v.4s 10
+  %9 = vmul.v.4s %0, %10
+  ret %9
+}
+func @f32(v) -> (v) noinline {
+b0:
+  %0 = param.v 0
+  %10 = vshl.v.4s %0, 16
+  %9 = vsar.v.4s %10, 16
+  ret %9
+}
+func @f33(v, v) -> (v) noinline {
+b0:
+  %0 = param.v 0
+  %1 = param.v 1
+  %10 = vzip1.v.4s %0, %1
+  %11 = vzip2.v.4s %0, %1
+  %9 = vuzp1.v.4s %10, %11
+  ret %9
+}
+func @f34(v, v) -> (v) noinline {
+b0:
+  %0 = param.v 0
+  %1 = param.v 1
+  %10 = vuzp1.v.4s %0, %1
+  %11 = vuzp2.v.4s %0, %1
+  %9 = vzip1.v.4s %10, %11
+  ret %9
+}
+func @f35(v) -> (v) noinline {
+b0:
+  %0 = param.v 0
+  %9 = vaddp.v.4s %0, %0
+  ret %9
+}
+func @f36(v) -> (v) noinline {
+b0:
+  %0 = param.v 0
+  %9 = vzip1.v.4s %0, %0
+  ret %9
+}
+func @f37(v, v) -> (v) noinline {
+b0:
+  %0 = param.v 0
+  %1 = param.v 1
+  %10 = vsxtl.v.4s %0, 0
+  %11 = vsxtl.v.4s %1, 0
+  %9 = vadd.v.2d %10, %11
+  ret %9
+}
+func @f38(v, v, v) -> (v) noinline {
+b0:
+  %0 = param.v 0
+  %1 = param.v 1
+  %2 = param.v 2
+  %10 = vuxtl.v.4s %0, 1
+  %9 = vadd.v.2d %2, %10
+  ret %9
+}
+func @f39(v, v, v) -> (v) noinline {
+b0:
+  %0 = param.v 0
+  %1 = param.v 1
+  %2 = param.v 2
+  %10 = vadd.v.2d %0, %1
+  %11 = vadd.v.2d %1, %2
+  %9 = vxtn.v.4s %10, %11
+  ret %9
+}
+func @f40(v, v) -> (v) noinline {
+b0:
+  %0 = param.v 0
+  %1 = param.v 1
+  %10 = vadd.v.2d %0, %1
+  %9 = vshrn.v.4s %10, 32
+  ret %9
+}
+func @f41(v, v) -> (v) noinline {
+b0:
+  %0 = param.v 0
+  %1 = param.v 1
+  %10 = vshr.v.2d %0, 32
+  %11 = vshr.v.2d %1, 32
+  %9 = vxtn.v.4s %10, %11
+  ret %9
+}
+func @main() -> (i64) {
+b0:
+  %103 = addr.i64 @f0
+  %104 = addr.i64 @t0
+  call @each_v_v_v_to_v(%103, %104, 4)
+  %105 = addr.i64 @f2
+  %106 = addr.i64 @t0
+  call @each_v_v_v_to_v(%105, %106, 4)
+  %107 = addr.i64 @f3
+  %108 = addr.i64 @t0
+  call @each_v_v_v_to_v(%107, %108, 4)
+  %109 = addr.i64 @f4
+  %110 = addr.i64 @t0
+  call @each_v_v_v_to_v(%109, %110, 4)
+  %113 = addr.i64 @f5
+  %114 = addr.i64 @t1
+  call @each_v_v_to_v(%113, %114, 4)
+  %115 = addr.i64 @f7
+  %116 = addr.i64 @t1
+  call @each_v_v_to_v(%115, %116, 4)
+  %117 = addr.i64 @f8
+  %118 = addr.i64 @t1
+  call @each_v_v_to_v(%117, %118, 4)
+  %119 = addr.i64 @f9
+  %120 = addr.i64 @t1
+  call @each_v_v_to_v(%119, %120, 4)
+  %123 = addr.i64 @f10
+  %124 = addr.i64 @t2
+  call @each_v_to_v(%123, %124, 4)
+  %125 = addr.i64 @f12
+  %126 = addr.i64 @t1
+  call @each_v_v_to_v(%125, %126, 4)
+  %127 = addr.i64 @f13
+  %128 = addr.i64 @t1
+  call @each_v_v_to_v(%127, %128, 4)
+  %129 = addr.i64 @f14
+  %130 = addr.i64 @t1
+  call @each_v_v_to_v(%129, %130, 4)
+  %131 = addr.i64 @f15
+  %132 = addr.i64 @t1
+  call @each_v_v_to_v(%131, %132, 4)
+  %133 = addr.i64 @f16
+  %134 = addr.i64 @t1
+  call @each_v_v_to_v(%133, %134, 4)
+  %135 = addr.i64 @f17
+  %136 = addr.i64 @t1
+  call @each_v_v_to_v(%135, %136, 4)
+  %137 = addr.i64 @f18
+  %138 = addr.i64 @t1
+  call @each_v_v_to_v(%137, %138, 4)
+  %139 = addr.i64 @f19
+  %140 = addr.i64 @t1
+  call @each_v_v_to_v(%139, %140, 4)
+  %141 = addr.i64 @f20
+  %142 = addr.i64 @t1
+  call @each_v_v_to_v(%141, %142, 4)
+  %143 = addr.i64 @f21
+  %144 = addr.i64 @t0
+  call @each_v_v_v_to_v(%143, %144, 4)
+  %145 = addr.i64 @f22
+  %146 = addr.i64 @t0
+  call @each_v_v_v_to_v(%145, %146, 4)
+  %147 = addr.i64 @f23
+  %148 = addr.i64 @t2
+  call @each_v_to_v(%147, %148, 4)
+  %149 = addr.i64 @f24
+  %150 = addr.i64 @t2
+  call @each_v_to_v(%149, %150, 4)
+  %151 = addr.i64 @f25
+  %152 = addr.i64 @t2
+  call @each_v_to_v(%151, %152, 4)
+  %153 = addr.i64 @f26
+  %154 = addr.i64 @t2
+  call @each_v_to_v(%153, %154, 4)
+  %155 = addr.i64 @f27
+  %156 = addr.i64 @t2
+  call @each_v_to_v(%155, %156, 4)
+  %157 = addr.i64 @f28
+  %158 = addr.i64 @t2
+  call @each_v_to_v(%157, %158, 4)
+  %159 = addr.i64 @f29
+  %160 = addr.i64 @t2
+  call @each_v_to_v(%159, %160, 4)
+  %161 = addr.i64 @f30
+  %162 = addr.i64 @t2
+  call @each_v_to_v(%161, %162, 4)
+  %163 = addr.i64 @f31
+  %164 = addr.i64 @t2
+  call @each_v_to_v(%163, %164, 4)
+  %165 = addr.i64 @f32
+  %166 = addr.i64 @t2
+  call @each_v_to_v(%165, %166, 4)
+  %167 = addr.i64 @f33
+  %168 = addr.i64 @t1
+  call @each_v_v_to_v(%167, %168, 4)
+  %169 = addr.i64 @f34
+  %170 = addr.i64 @t1
+  call @each_v_v_to_v(%169, %170, 4)
+  %171 = addr.i64 @f35
+  %172 = addr.i64 @t2
+  call @each_v_to_v(%171, %172, 4)
+  %173 = addr.i64 @f36
+  %174 = addr.i64 @t2
+  call @each_v_to_v(%173, %174, 4)
+  %175 = addr.i64 @f37
+  %176 = addr.i64 @t1
+  call @each_v_v_to_v(%175, %176, 4)
+  %177 = addr.i64 @f38
+  %178 = addr.i64 @t0
+  call @each_v_v_v_to_v(%177, %178, 4)
+  %179 = addr.i64 @f39
+  %180 = addr.i64 @t0
+  call @each_v_v_v_to_v(%179, %180, 4)
+  %181 = addr.i64 @f40
+  %182 = addr.i64 @t1
+  call @each_v_v_to_v(%181, %182, 4)
+  %183 = addr.i64 @f41
+  %184 = addr.i64 @t1
+  call @each_v_v_to_v(%183, %184, 4)
+  ret 312
+}

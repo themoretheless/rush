@@ -1,0 +1,15 @@
+//! spec: 1.3 the last expression of a function without a value is dropped, also behind ! Error
+//! expect:
+//! | true
+//! | false
+fn check(n: int) -> int ! Error {
+    if n < 0 { return Err("negative") }
+    n * 2
+}
+fn go(n: int) ! Error {
+    check(n)?
+}
+fn main() {
+    print(go(3).is_ok())
+    print(go(-3).is_ok())
+}

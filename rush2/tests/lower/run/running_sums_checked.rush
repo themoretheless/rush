@@ -1,0 +1,55 @@
+// Running sums that are checked, in longer turns: right values, the same failure at the same place, lists that overlap
+fn sums(a: [int], mut o: [int], start: int) -> int { mut s = start; for i in 0..a.len() { s += a[i]; o[i] = s } s }
+// Reads what an earlier round has written, `by` places further on
+fn moved(mut a: [int], from: int, to: int, n: int) -> int { mut s = 1; for i in 0..n { s += a[from + i]; a[to + i] = s } s }
+fn two(a: [int], mut o: [int]) -> int { mut s = 0; mut t = 7; for i in 0..a.len() { s += a[i]; t += a[i] >> 1; o[i] = s -% t } s -% t }
+fn number(i: int) -> int { (i *% 6364136223846793005 +% 1442695040888963407) >> 24 }
+fn main() {
+    mut bad = 0
+    for n in 0..45 {
+        let a = (0..n).map(|i| number(i + n)).collect()
+        mut o = [0; n]
+        mut s = 5
+        let end = sums(a, mut o, 5)
+        for i in 0..n { s = s +% a[i]; if o[i] != s { bad += 1 } }
+        if end != s { bad += 1 }
+        let last = two(a, mut o)
+        s = 0
+        mut t = 7
+        for i in 0..n { s = s +% a[i]; t = t +% (a[i] >> 1); if o[i] != s -% t { bad += 1 } }
+        if last != s -% t { bad += 1 }
+        // In one list, the places written before, at and behind those that are read
+        for by in 0..21 {
+            let (from, to) = (10, by)
+            mut c = (0..n + 30).map(|i| number(i) >> 30).collect()
+            mut d = c.copy()
+            let r = moved(mut c, from, to, n)
+            s = 1
+            for i in 0..n { s = s +% d[from + i]; d[to + i] = s }
+            if r != s || c != d { bad += 1 }
+        }
+    }
+    print(f"wrong {bad}")
+    // One large number at every place: nothing fails as long as the sum stays inside, else exactly there
+    mut fails = 0
+    for at in 0..40 {
+        mut a = [3; 40]
+        a[at] = 9223372036854775807 - 3 * at - 60
+        let b = a.copy()
+        let r = attempt { mut o = [0; 40]; sums(b, mut o, 0) }
+        // The sum before the last rounds: 2^63 - 1 - 60 + 3 * (rounds behind it)
+        let right = 39 - at <= 20
+        if r.is_ok() != right { bad += 1 }
+        if r.is_err() { fails += 1 }
+        a[at] = -9223372036854775807
+        let d = a.copy()
+        for start in [0, -3 * at - 1, -3 * at - 2] {
+            let q = attempt { mut o = [0; 40]; sums(d, mut o, start) }
+            if q.is_ok() != (start >= -3 * at - 1) { bad += 1 }
+        }
+    }
+    print(f"wrong {bad} fails {fails}")
+    let near = attempt { mut o = [0; 16]; sums([1; 16], mut o, 9223372036854775807 - 15) }
+    let just = attempt { mut o = [0; 16]; sums([1; 16], mut o, 9223372036854775807 - 16) }
+    print(f"{near.is_err()} {just.is_ok()}")
+}

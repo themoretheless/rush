@@ -1,0 +1,262 @@
+fn g
+  param limit
+    type: type
+      name int
+    attribute name
+      arg: arg
+        str "limit"
+  param text
+    type: type
+      name str
+    default: str ""
+    doc "/// how many""/// the text"
+    attribute hidden
+  result: type
+    name int
+  body: block
+    value: int 0
+struct S
+  generic T
+    else: type
+      name Json
+  generic U
+    bound: type
+      name Ord
+    bound: type
+      name Show
+    else: type
+      name int
+  field x pub
+    type: type
+      name int
+    default: int 0
+    doc "/// first"
+    attribute name
+      arg: arg
+        str "x"
+  field y
+    type: type
+      name T
+    attribute skip
+  fn f
+    flags self
+    attribute inline
+    param self
+    result: type
+      name int
+    body: block
+      value: int 1
+enum E
+  variant A
+    attribute old
+  variant B
+    field
+      type: type
+        name int
+    field r
+      type: type
+        name int
+      attribute name
+        arg: arg
+          str "q"
+    doc "/// b"
+  variant C
+    number: int 3
+    attribute new
+fn main
+  flags script
+  body: block
+    let
+      bind m
+      value: map
+        pair
+          str "a"
+          int 1
+        pair
+          str "b"
+          int 2
+    let
+      bind n
+      value: map
+        pair
+          str "name"
+          str "x"
+        pair
+          str "list"
+          array
+            int 1
+            int 2
+        pair
+          str "inner"
+          map
+            pair
+              str "q"
+              none
+            pair
+              str "z"
+              float 3ff8000000000000
+    let
+      bind k
+      value: map named
+        pair
+          name a
+          int 1
+        pair
+          name b
+          binary +
+            name x
+            int 1
+        pair
+          name type
+          int 3
+    let
+      bind l
+      value: map
+        pair
+          ftext
+            value
+              name x
+          int 1
+    let
+      bind e
+      value: map
+    let
+      bind t
+      value: map
+        pair
+          tuple
+            int 0
+            int 0
+          str "o"
+        pair
+          tuple
+            int 1
+            int 0
+          str "x"
+    let
+      bind u
+      value: map
+        pair
+          field Red
+            name Color
+          int 1
+    let
+      bind b
+      value: block
+        for
+          bind i
+          in: range
+            from: int 0
+            to: int 3
+          do: block
+            break outer
+          label outer
+    do
+      call
+        name f
+        arg: arg spread
+          name args
+    do
+      call
+        name g
+        arg: arg
+          map
+            pair
+              str "a"
+              int 1
+        arg: arg
+          map named
+            pair
+              name b
+              int 2
+    do
+      match
+        call
+          field len
+            map
+              pair
+                str "a"
+                int 1
+        arm
+          const
+            int 1
+          do: map
+            pair
+              str "b"
+              int 2
+        arm
+          any
+          do: block
+    do
+      call
+        field map
+          name xs
+        arg: arg
+          closure
+            par: cpar
+              bind x
+            do: map
+              pair
+                str "id"
+                name x
+    do
+      call
+        name print
+        arg: arg
+          ftext
+            value
+              index
+                map
+                  pair
+                    str "a"
+                    int 1
+                at: str "a"
+    value: call
+      field parse
+        name json
+      arg: arg
+        name text
+      arg: arg
+        inst
+          name List
+          type: type
+            name Point
+---- formatted
+let m = {"a": 1, "b": 2}
+let n = {
+    "name": "x",
+    "list": [1, 2],
+    "inner": {"q": None, "z": 1.5},
+}
+let k = {a: 1, b: x + 1, type: 3}
+let l = {f"{x}": 1}
+let e = {}
+let t = {(0, 0): "o", (1, 0): "x"}
+let u = {Color.Red: 1}
+let b = { outer: for i in 0..3 { break outer } }
+fn g(
+    @name("limit") limit: int,
+    /// how many
+    /// the text
+    @hidden text: str = "",
+) -> int {
+    0
+}
+struct S<T = Json, U: Ord + Show = int> {
+    /// first
+    @name("x") pub x: int = 0
+    @skip y: T
+    @inline fn f(self) -> int { 1 }
+}
+enum E {
+    @old A
+    /// b
+    B(int, @name("q") r: int)
+    @new C = 3
+}
+f(..args)
+g({"a": 1}, {b: 2})
+match ({"a": 1}).len() { 1 => {"b": 2}, _ => {} }
+xs.map(|x| {"id": x})
+print(f"{({"a": 1}["a"])}")
+json.parse(text, List<Point>)

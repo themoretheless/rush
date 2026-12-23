@@ -1,0 +1,10 @@
+//! spec: 3.4 for p in mut xs changes the list, not a value that was made from it
+//! expect:
+//! | [[0, 0], [1, 0]] [[1], [2]]
+fn main() {
+    mut xs: List<List<int>> = [[1], [2]]
+    let old = xs
+    for x in mut xs { x.push(0) }
+    for i in 0..2 { xs[i][0] = i }
+    print(f"{xs} {old}")
+}

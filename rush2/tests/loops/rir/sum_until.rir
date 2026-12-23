@@ -1,0 +1,1550 @@
+; A sum of what stands in front of the first zero, and how many there are
+func @k(i64, i64, i64) -> (i64) {
+b0:
+  %0 = param.i64 0
+  %1 = param.i64 1
+  %2 = param.i64 2
+  extent %0, %1, 4
+  jmp b1
+b1:
+  %3 = phi.i64 [b0 0] [b2 %4]
+  %5 = phi.i64 [b0 0] [b2 %6]
+  %7 = icmp.lt.i64 %3, %1
+  br %7, b3, b4
+b3:
+  %8 = load.i32 %0[%3*4]
+  %9 = icmp.eq.i64 %8, 0
+  br %9, b4, b5
+b5:
+  %6 = add.i64 %5, %8
+  jmp b2
+b2:
+  %4 = add.i64 %3, 1
+  jmp b1
+b4:
+  %10 = phi.i64 [b1 %5] [b3 %5]
+  %11 = phi.i64 [b1 %3] [b3 %3]
+  %12 = mul.i64 %10, 1000
+  %13 = add.i64 %12, %11
+  ret %13
+}
+
+func @fill_int(i64, i64, i64, i64, i64, i64) -> () {
+b0:
+  %0 = param.i64 0
+  %1 = param.i64 1
+  %2 = param.i64 2
+  %3 = param.i64 3
+  %4 = param.i64 4
+  %5 = param.i64 5
+  jmp b1
+b1:
+  %6 = phi.i64 [b0 0] [b2 %7]
+  %8 = phi.i64 [b0 %2] [b2 %9]
+  %10 = icmp.lt.i64 %6, %1
+  br %10, b3, b4
+b3:
+  %11 = mul.i64 %8, 6364136223846793005
+  %9 = add.i64 %11, 1442695040888963407
+  %12 = sar.i64 %9, 29
+  %13 = xor.i64 %12, %9
+  %14 = and.i64 %13, %3
+  %15 = add.i64 %14, %4
+  %16 = mul.i64 %6, %5
+  %17 = add.i64 %0, %16
+  switch %5, b5 [1 b6] [2 b7] [4 b8]
+b6:
+  store.u8 %15, %17[0]
+  jmp b2
+b7:
+  store.u16 %15, %17[0]
+  jmp b2
+b8:
+  store.i32 %15, %17[0]
+  jmp b2
+b5:
+  store.i64 %15, %17[0]
+  jmp b2
+b2:
+  %7 = add.i64 %6, 1
+  jmp b1
+b4:
+  ret
+}
+
+func @fill_f32(i64, i64, i64) -> () {
+b0:
+  %0 = param.i64 0
+  %1 = param.i64 1
+  %2 = param.i64 2
+  jmp b1
+b1:
+  %3 = phi.i64 [b0 0] [b2 %4]
+  %5 = phi.i64 [b0 %2] [b2 %6]
+  %7 = icmp.lt.i64 %3, %1
+  br %7, b2, b3
+b2:
+  %8 = mul.i64 %5, 6364136223846793005
+  %6 = add.i64 %8, 1442695040888963407
+  %9 = sar.i64 %6, 53
+  %10 = sitof.f32.i64 %9
+  %11 = const.f32 1040187392
+  %12 = fmul.f32 %10, %11
+  store.f32 %12, %0[%3*4]
+  %4 = add.i64 %3, 1
+  jmp b1
+b3:
+  ret
+}
+
+func @fill_f64(i64, i64, i64) -> () {
+b0:
+  %0 = param.i64 0
+  %1 = param.i64 1
+  %2 = param.i64 2
+  jmp b1
+b1:
+  %3 = phi.i64 [b0 0] [b2 %4]
+  %5 = phi.i64 [b0 %2] [b2 %6]
+  %7 = icmp.lt.i64 %3, %1
+  br %7, b2, b3
+b2:
+  %8 = mul.i64 %5, 6364136223846793005
+  %6 = add.i64 %8, 1442695040888963407
+  %9 = sar.i64 %6, 53
+  %10 = sitof.f64.i64 %9
+  %11 = const.f64 4593671619917905920
+  %12 = fmul.f64 %10, %11
+  store.f64 %12, %0[%3*8]
+  %4 = add.i64 %3, 1
+  jmp b1
+b3:
+  ret
+}
+
+func @hash_bytes(i64, i64) -> (i64) {
+b0:
+  %0 = param.i64 0
+  %1 = param.i64 1
+  jmp b1
+b1:
+  %2 = phi.i64 [b0 0] [b2 %3]
+  %4 = phi.i64 [b0 7] [b2 %5]
+  %6 = icmp.lt.i64 %2, %1
+  br %6, b2, b3
+b2:
+  %7 = load.u8 %0[%2]
+  %8 = mul.i64 %4, 1000003
+  %5 = add.i64 %8, %7
+  %3 = add.i64 %2, 1
+  jmp b1
+b3:
+  ret %4
+}
+
+func @hash_f32(i64, i64) -> (i64) {
+b0:
+  %0 = param.i64 0
+  %1 = param.i64 1
+  jmp b1
+b1:
+  %2 = phi.i64 [b0 0] [b2 %3]
+  %4 = phi.i64 [b0 7] [b2 %5]
+  %6 = icmp.lt.i64 %2, %1
+  br %6, b2, b3
+b2:
+  %7 = load.f32 %0[%2*4]
+  %8 = fcmp.eq.f32 %7, %7
+  %9 = const.f32 0
+  %10 = select.f32 %8, %7, %9
+  %11 = bits.i32.f32 %10
+  %12 = sext.i64 %11
+  %13 = mul.i64 %4, 1000003
+  %5 = add.i64 %13, %12
+  %3 = add.i64 %2, 1
+  jmp b1
+b3:
+  ret %4
+}
+
+func @hash_f64(i64, i64) -> (i64) {
+b0:
+  %0 = param.i64 0
+  %1 = param.i64 1
+  jmp b1
+b1:
+  %2 = phi.i64 [b0 0] [b2 %3]
+  %4 = phi.i64 [b0 7] [b2 %5]
+  %6 = icmp.lt.i64 %2, %1
+  br %6, b2, b3
+b2:
+  %7 = load.f64 %0[%2*8]
+  %8 = fcmp.eq.f64 %7, %7
+  %9 = const.f64 0
+  %10 = select.f64 %8, %7, %9
+  %11 = bits.i64.f64 %10
+  %12 = mul.i64 %4, 1000003
+  %5 = add.i64 %12, %11
+  %3 = add.i64 %2, 1
+  jmp b1
+b3:
+  ret %4
+}
+
+func @main_0() -> (i64) {
+b0:
+  %0 = slot.i64 4 align 4
+  call @fill_int(%0, 0, 1, 1023, -500, 4)
+  %1 = call.i64 @k(%0, 0, 0)
+  %2 = call.i64 @hash_bytes(%0, 0)
+  callx @rt_test_print(%2)
+  ret %1
+}
+
+func @main_1() -> (i64) {
+b0:
+  %0 = slot.i64 4 align 4
+  call @fill_int(%0, 0, 8, 1023, -500, 4)
+  %1 = call.i64 @k(%0, 0, 0)
+  %2 = call.i64 @hash_bytes(%0, 0)
+  callx @rt_test_print(%2)
+  ret %1
+}
+
+func @main_2() -> (i64) {
+b0:
+  %0 = slot.i64 4 align 4
+  call @fill_int(%0, 0, 15, 1023, -500, 4)
+  %1 = call.i64 @k(%0, 0, 0)
+  %2 = call.i64 @hash_bytes(%0, 0)
+  callx @rt_test_print(%2)
+  ret %1
+}
+
+func @main_3() -> (i64) {
+b0:
+  %0 = slot.i64 4 align 4
+  call @fill_int(%0, 0, 22, 1023, -500, 4)
+  %1 = call.i64 @k(%0, 0, 0)
+  %2 = call.i64 @hash_bytes(%0, 0)
+  callx @rt_test_print(%2)
+  ret %1
+}
+
+func @main_4() -> (i64) {
+b0:
+  %0 = slot.i64 4 align 4
+  call @fill_int(%0, 0, 29, 1023, -500, 4)
+  %1 = call.i64 @k(%0, 0, 0)
+  %2 = call.i64 @hash_bytes(%0, 0)
+  callx @rt_test_print(%2)
+  ret %1
+}
+
+func @main_5() -> (i64) {
+b0:
+  %0 = slot.i64 4 align 4
+  call @fill_int(%0, 0, 36, 1023, -500, 4)
+  %1 = call.i64 @k(%0, 0, 0)
+  %2 = call.i64 @hash_bytes(%0, 0)
+  callx @rt_test_print(%2)
+  ret %1
+}
+
+func @main_6() -> (i64) {
+b0:
+  %0 = slot.i64 4 align 4
+  call @fill_int(%0, 0, 43, 1023, -500, 4)
+  %1 = call.i64 @k(%0, 0, 0)
+  %2 = call.i64 @hash_bytes(%0, 0)
+  callx @rt_test_print(%2)
+  ret %1
+}
+
+func @main_7() -> (i64) {
+b0:
+  %0 = slot.i64 4 align 4
+  call @fill_int(%0, 1, 50, 1023, -500, 4)
+  store.i32 1, %0[0]
+  store.i32 0, %0[0]
+  %1 = call.i64 @k(%0, 1, 0)
+  %2 = call.i64 @hash_bytes(%0, 4)
+  callx @rt_test_print(%2)
+  ret %1
+}
+
+func @main_8() -> (i64) {
+b0:
+  %0 = slot.i64 4 align 4
+  call @fill_int(%0, 1, 57, 1023, -500, 4)
+  store.i32 1, %0[0]
+  %1 = call.i64 @k(%0, 1, 0)
+  %2 = call.i64 @hash_bytes(%0, 4)
+  callx @rt_test_print(%2)
+  ret %1
+}
+
+func @main_9() -> (i64) {
+b0:
+  %0 = slot.i64 4 align 4
+  call @fill_int(%0, 1, 64, 1023, -500, 4)
+  store.i32 1, %0[0]
+  %1 = call.i64 @k(%0, 1, 0)
+  %2 = call.i64 @hash_bytes(%0, 4)
+  callx @rt_test_print(%2)
+  ret %1
+}
+
+func @main_10() -> (i64) {
+b0:
+  %0 = slot.i64 4 align 4
+  call @fill_int(%0, 1, 71, 1023, -500, 4)
+  store.i32 1, %0[0]
+  %1 = call.i64 @k(%0, 1, 0)
+  %2 = call.i64 @hash_bytes(%0, 4)
+  callx @rt_test_print(%2)
+  ret %1
+}
+
+func @main_11() -> (i64) {
+b0:
+  %0 = slot.i64 4 align 4
+  call @fill_int(%0, 1, 78, 1023, -500, 4)
+  store.i32 1, %0[0]
+  %1 = call.i64 @k(%0, 1, 0)
+  %2 = call.i64 @hash_bytes(%0, 4)
+  callx @rt_test_print(%2)
+  ret %1
+}
+
+func @main_12() -> (i64) {
+b0:
+  %0 = slot.i64 4 align 4
+  call @fill_int(%0, 1, 85, 1023, -500, 4)
+  store.i32 1, %0[0]
+  %1 = call.i64 @k(%0, 1, 0)
+  %2 = call.i64 @hash_bytes(%0, 4)
+  callx @rt_test_print(%2)
+  ret %1
+}
+
+func @main_13() -> (i64) {
+b0:
+  %0 = slot.i64 4 align 4
+  call @fill_int(%0, 1, 92, 1023, -500, 4)
+  store.i32 1, %0[0]
+  %1 = call.i64 @k(%0, 1, 0)
+  %2 = call.i64 @hash_bytes(%0, 4)
+  callx @rt_test_print(%2)
+  ret %1
+}
+
+func @main_14() -> (i64) {
+b0:
+  %0 = slot.i64 32 align 4
+  call @fill_int(%0, 8, 99, 1023, -500, 4)
+  store.i32 1, %0[0]
+  store.i32 6, %0[4]
+  store.i32 11, %0[8]
+  store.i32 16, %0[12]
+  store.i32 21, %0[16]
+  store.i32 26, %0[20]
+  store.i32 31, %0[24]
+  store.i32 36, %0[28]
+  store.i32 0, %0[0]
+  %1 = call.i64 @k(%0, 8, 0)
+  %2 = call.i64 @hash_bytes(%0, 32)
+  callx @rt_test_print(%2)
+  ret %1
+}
+
+func @main_15() -> (i64) {
+b0:
+  %0 = slot.i64 32 align 4
+  call @fill_int(%0, 8, 106, 1023, -500, 4)
+  store.i32 1, %0[0]
+  store.i32 6, %0[4]
+  store.i32 11, %0[8]
+  store.i32 16, %0[12]
+  store.i32 21, %0[16]
+  store.i32 26, %0[20]
+  store.i32 31, %0[24]
+  store.i32 36, %0[28]
+  store.i32 0, %0[12]
+  %1 = call.i64 @k(%0, 8, 0)
+  %2 = call.i64 @hash_bytes(%0, 32)
+  callx @rt_test_print(%2)
+  ret %1
+}
+
+func @main_16() -> (i64) {
+b0:
+  %0 = slot.i64 32 align 4
+  call @fill_int(%0, 8, 113, 1023, -500, 4)
+  store.i32 1, %0[0]
+  store.i32 6, %0[4]
+  store.i32 11, %0[8]
+  store.i32 16, %0[12]
+  store.i32 21, %0[16]
+  store.i32 26, %0[20]
+  store.i32 31, %0[24]
+  store.i32 36, %0[28]
+  %1 = call.i64 @k(%0, 8, 0)
+  %2 = call.i64 @hash_bytes(%0, 32)
+  callx @rt_test_print(%2)
+  ret %1
+}
+
+func @main_17() -> (i64) {
+b0:
+  %0 = slot.i64 32 align 4
+  call @fill_int(%0, 8, 120, 1023, -500, 4)
+  store.i32 1, %0[0]
+  store.i32 6, %0[4]
+  store.i32 11, %0[8]
+  store.i32 16, %0[12]
+  store.i32 21, %0[16]
+  store.i32 26, %0[20]
+  store.i32 31, %0[24]
+  store.i32 36, %0[28]
+  %1 = call.i64 @k(%0, 8, 0)
+  %2 = call.i64 @hash_bytes(%0, 32)
+  callx @rt_test_print(%2)
+  ret %1
+}
+
+func @main_18() -> (i64) {
+b0:
+  %0 = slot.i64 32 align 4
+  call @fill_int(%0, 8, 127, 1023, -500, 4)
+  store.i32 1, %0[0]
+  store.i32 6, %0[4]
+  store.i32 11, %0[8]
+  store.i32 16, %0[12]
+  store.i32 21, %0[16]
+  store.i32 26, %0[20]
+  store.i32 31, %0[24]
+  store.i32 36, %0[28]
+  %1 = call.i64 @k(%0, 8, 0)
+  %2 = call.i64 @hash_bytes(%0, 32)
+  callx @rt_test_print(%2)
+  ret %1
+}
+
+func @main_19() -> (i64) {
+b0:
+  %0 = slot.i64 32 align 4
+  call @fill_int(%0, 8, 134, 1023, -500, 4)
+  store.i32 1, %0[0]
+  store.i32 6, %0[4]
+  store.i32 11, %0[8]
+  store.i32 16, %0[12]
+  store.i32 21, %0[16]
+  store.i32 26, %0[20]
+  store.i32 31, %0[24]
+  store.i32 36, %0[28]
+  %1 = call.i64 @k(%0, 8, 0)
+  %2 = call.i64 @hash_bytes(%0, 32)
+  callx @rt_test_print(%2)
+  ret %1
+}
+
+func @main_20() -> (i64) {
+b0:
+  %0 = slot.i64 32 align 4
+  call @fill_int(%0, 8, 141, 1023, -500, 4)
+  store.i32 1, %0[0]
+  store.i32 6, %0[4]
+  store.i32 11, %0[8]
+  store.i32 16, %0[12]
+  store.i32 21, %0[16]
+  store.i32 26, %0[20]
+  store.i32 31, %0[24]
+  store.i32 36, %0[28]
+  %1 = call.i64 @k(%0, 8, 0)
+  %2 = call.i64 @hash_bytes(%0, 32)
+  callx @rt_test_print(%2)
+  ret %1
+}
+
+func @main_21() -> (i64) {
+b0:
+  %0 = slot.i64 132 align 4
+  call @fill_int(%0, 33, 148, 1023, -500, 4)
+  store.i32 1, %0[0]
+  store.i32 6, %0[4]
+  store.i32 11, %0[8]
+  store.i32 16, %0[12]
+  store.i32 21, %0[16]
+  store.i32 26, %0[20]
+  store.i32 31, %0[24]
+  store.i32 36, %0[28]
+  store.i32 41, %0[32]
+  store.i32 46, %0[36]
+  store.i32 51, %0[40]
+  store.i32 56, %0[44]
+  store.i32 61, %0[48]
+  store.i32 66, %0[52]
+  store.i32 71, %0[56]
+  store.i32 76, %0[60]
+  store.i32 81, %0[64]
+  store.i32 86, %0[68]
+  store.i32 91, %0[72]
+  store.i32 96, %0[76]
+  store.i32 101, %0[80]
+  store.i32 106, %0[84]
+  store.i32 111, %0[88]
+  store.i32 116, %0[92]
+  store.i32 121, %0[96]
+  store.i32 126, %0[100]
+  store.i32 131, %0[104]
+  store.i32 136, %0[108]
+  store.i32 141, %0[112]
+  store.i32 146, %0[116]
+  store.i32 151, %0[120]
+  store.i32 156, %0[124]
+  store.i32 161, %0[128]
+  store.i32 0, %0[0]
+  %1 = call.i64 @k(%0, 33, 0)
+  %2 = call.i64 @hash_bytes(%0, 132)
+  callx @rt_test_print(%2)
+  ret %1
+}
+
+func @main_22() -> (i64) {
+b0:
+  %0 = slot.i64 132 align 4
+  call @fill_int(%0, 33, 155, 1023, -500, 4)
+  store.i32 1, %0[0]
+  store.i32 6, %0[4]
+  store.i32 11, %0[8]
+  store.i32 16, %0[12]
+  store.i32 21, %0[16]
+  store.i32 26, %0[20]
+  store.i32 31, %0[24]
+  store.i32 36, %0[28]
+  store.i32 41, %0[32]
+  store.i32 46, %0[36]
+  store.i32 51, %0[40]
+  store.i32 56, %0[44]
+  store.i32 61, %0[48]
+  store.i32 66, %0[52]
+  store.i32 71, %0[56]
+  store.i32 76, %0[60]
+  store.i32 81, %0[64]
+  store.i32 86, %0[68]
+  store.i32 91, %0[72]
+  store.i32 96, %0[76]
+  store.i32 101, %0[80]
+  store.i32 106, %0[84]
+  store.i32 111, %0[88]
+  store.i32 116, %0[92]
+  store.i32 121, %0[96]
+  store.i32 126, %0[100]
+  store.i32 131, %0[104]
+  store.i32 136, %0[108]
+  store.i32 141, %0[112]
+  store.i32 146, %0[116]
+  store.i32 151, %0[120]
+  store.i32 156, %0[124]
+  store.i32 161, %0[128]
+  store.i32 0, %0[12]
+  %1 = call.i64 @k(%0, 33, 0)
+  %2 = call.i64 @hash_bytes(%0, 132)
+  callx @rt_test_print(%2)
+  ret %1
+}
+
+func @main_23() -> (i64) {
+b0:
+  %0 = slot.i64 132 align 4
+  call @fill_int(%0, 33, 162, 1023, -500, 4)
+  store.i32 1, %0[0]
+  store.i32 6, %0[4]
+  store.i32 11, %0[8]
+  store.i32 16, %0[12]
+  store.i32 21, %0[16]
+  store.i32 26, %0[20]
+  store.i32 31, %0[24]
+  store.i32 36, %0[28]
+  store.i32 41, %0[32]
+  store.i32 46, %0[36]
+  store.i32 51, %0[40]
+  store.i32 56, %0[44]
+  store.i32 61, %0[48]
+  store.i32 66, %0[52]
+  store.i32 71, %0[56]
+  store.i32 76, %0[60]
+  store.i32 81, %0[64]
+  store.i32 86, %0[68]
+  store.i32 91, %0[72]
+  store.i32 96, %0[76]
+  store.i32 101, %0[80]
+  store.i32 106, %0[84]
+  store.i32 111, %0[88]
+  store.i32 116, %0[92]
+  store.i32 121, %0[96]
+  store.i32 126, %0[100]
+  store.i32 131, %0[104]
+  store.i32 136, %0[108]
+  store.i32 141, %0[112]
+  store.i32 146, %0[116]
+  store.i32 151, %0[120]
+  store.i32 156, %0[124]
+  store.i32 161, %0[128]
+  store.i32 0, %0[32]
+  %1 = call.i64 @k(%0, 33, 0)
+  %2 = call.i64 @hash_bytes(%0, 132)
+  callx @rt_test_print(%2)
+  ret %1
+}
+
+func @main_24() -> (i64) {
+b0:
+  %0 = slot.i64 132 align 4
+  call @fill_int(%0, 33, 169, 1023, -500, 4)
+  store.i32 1, %0[0]
+  store.i32 6, %0[4]
+  store.i32 11, %0[8]
+  store.i32 16, %0[12]
+  store.i32 21, %0[16]
+  store.i32 26, %0[20]
+  store.i32 31, %0[24]
+  store.i32 36, %0[28]
+  store.i32 41, %0[32]
+  store.i32 46, %0[36]
+  store.i32 51, %0[40]
+  store.i32 56, %0[44]
+  store.i32 61, %0[48]
+  store.i32 66, %0[52]
+  store.i32 71, %0[56]
+  store.i32 76, %0[60]
+  store.i32 81, %0[64]
+  store.i32 86, %0[68]
+  store.i32 91, %0[72]
+  store.i32 96, %0[76]
+  store.i32 101, %0[80]
+  store.i32 106, %0[84]
+  store.i32 111, %0[88]
+  store.i32 116, %0[92]
+  store.i32 121, %0[96]
+  store.i32 126, %0[100]
+  store.i32 131, %0[104]
+  store.i32 136, %0[108]
+  store.i32 141, %0[112]
+  store.i32 146, %0[116]
+  store.i32 151, %0[120]
+  store.i32 156, %0[124]
+  store.i32 161, %0[128]
+  store.i32 0, %0[64]
+  %1 = call.i64 @k(%0, 33, 0)
+  %2 = call.i64 @hash_bytes(%0, 132)
+  callx @rt_test_print(%2)
+  ret %1
+}
+
+func @main_25() -> (i64) {
+b0:
+  %0 = slot.i64 132 align 4
+  call @fill_int(%0, 33, 176, 1023, -500, 4)
+  store.i32 1, %0[0]
+  store.i32 6, %0[4]
+  store.i32 11, %0[8]
+  store.i32 16, %0[12]
+  store.i32 21, %0[16]
+  store.i32 26, %0[20]
+  store.i32 31, %0[24]
+  store.i32 36, %0[28]
+  store.i32 41, %0[32]
+  store.i32 46, %0[36]
+  store.i32 51, %0[40]
+  store.i32 56, %0[44]
+  store.i32 61, %0[48]
+  store.i32 66, %0[52]
+  store.i32 71, %0[56]
+  store.i32 76, %0[60]
+  store.i32 81, %0[64]
+  store.i32 86, %0[68]
+  store.i32 91, %0[72]
+  store.i32 96, %0[76]
+  store.i32 101, %0[80]
+  store.i32 106, %0[84]
+  store.i32 111, %0[88]
+  store.i32 116, %0[92]
+  store.i32 121, %0[96]
+  store.i32 126, %0[100]
+  store.i32 131, %0[104]
+  store.i32 136, %0[108]
+  store.i32 141, %0[112]
+  store.i32 146, %0[116]
+  store.i32 151, %0[120]
+  store.i32 156, %0[124]
+  store.i32 161, %0[128]
+  store.i32 0, %0[128]
+  %1 = call.i64 @k(%0, 33, 0)
+  %2 = call.i64 @hash_bytes(%0, 132)
+  callx @rt_test_print(%2)
+  ret %1
+}
+
+func @main_26() -> (i64) {
+b0:
+  %0 = slot.i64 132 align 4
+  call @fill_int(%0, 33, 183, 1023, -500, 4)
+  store.i32 1, %0[0]
+  store.i32 6, %0[4]
+  store.i32 11, %0[8]
+  store.i32 16, %0[12]
+  store.i32 21, %0[16]
+  store.i32 26, %0[20]
+  store.i32 31, %0[24]
+  store.i32 36, %0[28]
+  store.i32 41, %0[32]
+  store.i32 46, %0[36]
+  store.i32 51, %0[40]
+  store.i32 56, %0[44]
+  store.i32 61, %0[48]
+  store.i32 66, %0[52]
+  store.i32 71, %0[56]
+  store.i32 76, %0[60]
+  store.i32 81, %0[64]
+  store.i32 86, %0[68]
+  store.i32 91, %0[72]
+  store.i32 96, %0[76]
+  store.i32 101, %0[80]
+  store.i32 106, %0[84]
+  store.i32 111, %0[88]
+  store.i32 116, %0[92]
+  store.i32 121, %0[96]
+  store.i32 126, %0[100]
+  store.i32 131, %0[104]
+  store.i32 136, %0[108]
+  store.i32 141, %0[112]
+  store.i32 146, %0[116]
+  store.i32 151, %0[120]
+  store.i32 156, %0[124]
+  store.i32 161, %0[128]
+  %1 = call.i64 @k(%0, 33, 0)
+  %2 = call.i64 @hash_bytes(%0, 132)
+  callx @rt_test_print(%2)
+  ret %1
+}
+
+func @main_27() -> (i64) {
+b0:
+  %0 = slot.i64 132 align 4
+  call @fill_int(%0, 33, 190, 1023, -500, 4)
+  store.i32 1, %0[0]
+  store.i32 6, %0[4]
+  store.i32 11, %0[8]
+  store.i32 16, %0[12]
+  store.i32 21, %0[16]
+  store.i32 26, %0[20]
+  store.i32 31, %0[24]
+  store.i32 36, %0[28]
+  store.i32 41, %0[32]
+  store.i32 46, %0[36]
+  store.i32 51, %0[40]
+  store.i32 56, %0[44]
+  store.i32 61, %0[48]
+  store.i32 66, %0[52]
+  store.i32 71, %0[56]
+  store.i32 76, %0[60]
+  store.i32 81, %0[64]
+  store.i32 86, %0[68]
+  store.i32 91, %0[72]
+  store.i32 96, %0[76]
+  store.i32 101, %0[80]
+  store.i32 106, %0[84]
+  store.i32 111, %0[88]
+  store.i32 116, %0[92]
+  store.i32 121, %0[96]
+  store.i32 126, %0[100]
+  store.i32 131, %0[104]
+  store.i32 136, %0[108]
+  store.i32 141, %0[112]
+  store.i32 146, %0[116]
+  store.i32 151, %0[120]
+  store.i32 156, %0[124]
+  store.i32 161, %0[128]
+  %1 = call.i64 @k(%0, 33, 0)
+  %2 = call.i64 @hash_bytes(%0, 132)
+  callx @rt_test_print(%2)
+  ret %1
+}
+
+func @main_28() -> (i64) {
+b0:
+  %0 = slot.i64 400 align 4
+  call @fill_int(%0, 100, 197, 1023, -500, 4)
+  store.i32 1, %0[0]
+  store.i32 6, %0[4]
+  store.i32 11, %0[8]
+  store.i32 16, %0[12]
+  store.i32 21, %0[16]
+  store.i32 26, %0[20]
+  store.i32 31, %0[24]
+  store.i32 36, %0[28]
+  store.i32 41, %0[32]
+  store.i32 46, %0[36]
+  store.i32 51, %0[40]
+  store.i32 56, %0[44]
+  store.i32 61, %0[48]
+  store.i32 66, %0[52]
+  store.i32 71, %0[56]
+  store.i32 76, %0[60]
+  store.i32 81, %0[64]
+  store.i32 86, %0[68]
+  store.i32 91, %0[72]
+  store.i32 96, %0[76]
+  store.i32 101, %0[80]
+  store.i32 106, %0[84]
+  store.i32 111, %0[88]
+  store.i32 116, %0[92]
+  store.i32 121, %0[96]
+  store.i32 126, %0[100]
+  store.i32 131, %0[104]
+  store.i32 136, %0[108]
+  store.i32 141, %0[112]
+  store.i32 146, %0[116]
+  store.i32 151, %0[120]
+  store.i32 156, %0[124]
+  store.i32 161, %0[128]
+  store.i32 166, %0[132]
+  store.i32 171, %0[136]
+  store.i32 176, %0[140]
+  store.i32 181, %0[144]
+  store.i32 186, %0[148]
+  store.i32 191, %0[152]
+  store.i32 196, %0[156]
+  store.i32 201, %0[160]
+  store.i32 206, %0[164]
+  store.i32 211, %0[168]
+  store.i32 216, %0[172]
+  store.i32 221, %0[176]
+  store.i32 226, %0[180]
+  store.i32 231, %0[184]
+  store.i32 236, %0[188]
+  store.i32 241, %0[192]
+  store.i32 246, %0[196]
+  store.i32 251, %0[200]
+  store.i32 256, %0[204]
+  store.i32 261, %0[208]
+  store.i32 266, %0[212]
+  store.i32 271, %0[216]
+  store.i32 276, %0[220]
+  store.i32 281, %0[224]
+  store.i32 286, %0[228]
+  store.i32 291, %0[232]
+  store.i32 296, %0[236]
+  store.i32 301, %0[240]
+  store.i32 306, %0[244]
+  store.i32 311, %0[248]
+  store.i32 316, %0[252]
+  store.i32 321, %0[256]
+  store.i32 326, %0[260]
+  store.i32 331, %0[264]
+  store.i32 336, %0[268]
+  store.i32 341, %0[272]
+  store.i32 346, %0[276]
+  store.i32 351, %0[280]
+  store.i32 356, %0[284]
+  store.i32 361, %0[288]
+  store.i32 366, %0[292]
+  store.i32 371, %0[296]
+  store.i32 376, %0[300]
+  store.i32 381, %0[304]
+  store.i32 386, %0[308]
+  store.i32 391, %0[312]
+  store.i32 396, %0[316]
+  store.i32 401, %0[320]
+  store.i32 406, %0[324]
+  store.i32 411, %0[328]
+  store.i32 416, %0[332]
+  store.i32 421, %0[336]
+  store.i32 426, %0[340]
+  store.i32 431, %0[344]
+  store.i32 436, %0[348]
+  store.i32 441, %0[352]
+  store.i32 446, %0[356]
+  store.i32 451, %0[360]
+  store.i32 456, %0[364]
+  store.i32 461, %0[368]
+  store.i32 466, %0[372]
+  store.i32 471, %0[376]
+  store.i32 476, %0[380]
+  store.i32 481, %0[384]
+  store.i32 486, %0[388]
+  store.i32 491, %0[392]
+  store.i32 496, %0[396]
+  store.i32 0, %0[0]
+  %1 = call.i64 @k(%0, 100, 0)
+  %2 = call.i64 @hash_bytes(%0, 400)
+  callx @rt_test_print(%2)
+  ret %1
+}
+
+func @main_29() -> (i64) {
+b0:
+  %0 = slot.i64 400 align 4
+  call @fill_int(%0, 100, 204, 1023, -500, 4)
+  store.i32 1, %0[0]
+  store.i32 6, %0[4]
+  store.i32 11, %0[8]
+  store.i32 16, %0[12]
+  store.i32 21, %0[16]
+  store.i32 26, %0[20]
+  store.i32 31, %0[24]
+  store.i32 36, %0[28]
+  store.i32 41, %0[32]
+  store.i32 46, %0[36]
+  store.i32 51, %0[40]
+  store.i32 56, %0[44]
+  store.i32 61, %0[48]
+  store.i32 66, %0[52]
+  store.i32 71, %0[56]
+  store.i32 76, %0[60]
+  store.i32 81, %0[64]
+  store.i32 86, %0[68]
+  store.i32 91, %0[72]
+  store.i32 96, %0[76]
+  store.i32 101, %0[80]
+  store.i32 106, %0[84]
+  store.i32 111, %0[88]
+  store.i32 116, %0[92]
+  store.i32 121, %0[96]
+  store.i32 126, %0[100]
+  store.i32 131, %0[104]
+  store.i32 136, %0[108]
+  store.i32 141, %0[112]
+  store.i32 146, %0[116]
+  store.i32 151, %0[120]
+  store.i32 156, %0[124]
+  store.i32 161, %0[128]
+  store.i32 166, %0[132]
+  store.i32 171, %0[136]
+  store.i32 176, %0[140]
+  store.i32 181, %0[144]
+  store.i32 186, %0[148]
+  store.i32 191, %0[152]
+  store.i32 196, %0[156]
+  store.i32 201, %0[160]
+  store.i32 206, %0[164]
+  store.i32 211, %0[168]
+  store.i32 216, %0[172]
+  store.i32 221, %0[176]
+  store.i32 226, %0[180]
+  store.i32 231, %0[184]
+  store.i32 236, %0[188]
+  store.i32 241, %0[192]
+  store.i32 246, %0[196]
+  store.i32 251, %0[200]
+  store.i32 256, %0[204]
+  store.i32 261, %0[208]
+  store.i32 266, %0[212]
+  store.i32 271, %0[216]
+  store.i32 276, %0[220]
+  store.i32 281, %0[224]
+  store.i32 286, %0[228]
+  store.i32 291, %0[232]
+  store.i32 296, %0[236]
+  store.i32 301, %0[240]
+  store.i32 306, %0[244]
+  store.i32 311, %0[248]
+  store.i32 316, %0[252]
+  store.i32 321, %0[256]
+  store.i32 326, %0[260]
+  store.i32 331, %0[264]
+  store.i32 336, %0[268]
+  store.i32 341, %0[272]
+  store.i32 346, %0[276]
+  store.i32 351, %0[280]
+  store.i32 356, %0[284]
+  store.i32 361, %0[288]
+  store.i32 366, %0[292]
+  store.i32 371, %0[296]
+  store.i32 376, %0[300]
+  store.i32 381, %0[304]
+  store.i32 386, %0[308]
+  store.i32 391, %0[312]
+  store.i32 396, %0[316]
+  store.i32 401, %0[320]
+  store.i32 406, %0[324]
+  store.i32 411, %0[328]
+  store.i32 416, %0[332]
+  store.i32 421, %0[336]
+  store.i32 426, %0[340]
+  store.i32 431, %0[344]
+  store.i32 436, %0[348]
+  store.i32 441, %0[352]
+  store.i32 446, %0[356]
+  store.i32 451, %0[360]
+  store.i32 456, %0[364]
+  store.i32 461, %0[368]
+  store.i32 466, %0[372]
+  store.i32 471, %0[376]
+  store.i32 476, %0[380]
+  store.i32 481, %0[384]
+  store.i32 486, %0[388]
+  store.i32 491, %0[392]
+  store.i32 496, %0[396]
+  store.i32 0, %0[12]
+  %1 = call.i64 @k(%0, 100, 0)
+  %2 = call.i64 @hash_bytes(%0, 400)
+  callx @rt_test_print(%2)
+  ret %1
+}
+
+func @main_30() -> (i64) {
+b0:
+  %0 = slot.i64 400 align 4
+  call @fill_int(%0, 100, 211, 1023, -500, 4)
+  store.i32 1, %0[0]
+  store.i32 6, %0[4]
+  store.i32 11, %0[8]
+  store.i32 16, %0[12]
+  store.i32 21, %0[16]
+  store.i32 26, %0[20]
+  store.i32 31, %0[24]
+  store.i32 36, %0[28]
+  store.i32 41, %0[32]
+  store.i32 46, %0[36]
+  store.i32 51, %0[40]
+  store.i32 56, %0[44]
+  store.i32 61, %0[48]
+  store.i32 66, %0[52]
+  store.i32 71, %0[56]
+  store.i32 76, %0[60]
+  store.i32 81, %0[64]
+  store.i32 86, %0[68]
+  store.i32 91, %0[72]
+  store.i32 96, %0[76]
+  store.i32 101, %0[80]
+  store.i32 106, %0[84]
+  store.i32 111, %0[88]
+  store.i32 116, %0[92]
+  store.i32 121, %0[96]
+  store.i32 126, %0[100]
+  store.i32 131, %0[104]
+  store.i32 136, %0[108]
+  store.i32 141, %0[112]
+  store.i32 146, %0[116]
+  store.i32 151, %0[120]
+  store.i32 156, %0[124]
+  store.i32 161, %0[128]
+  store.i32 166, %0[132]
+  store.i32 171, %0[136]
+  store.i32 176, %0[140]
+  store.i32 181, %0[144]
+  store.i32 186, %0[148]
+  store.i32 191, %0[152]
+  store.i32 196, %0[156]
+  store.i32 201, %0[160]
+  store.i32 206, %0[164]
+  store.i32 211, %0[168]
+  store.i32 216, %0[172]
+  store.i32 221, %0[176]
+  store.i32 226, %0[180]
+  store.i32 231, %0[184]
+  store.i32 236, %0[188]
+  store.i32 241, %0[192]
+  store.i32 246, %0[196]
+  store.i32 251, %0[200]
+  store.i32 256, %0[204]
+  store.i32 261, %0[208]
+  store.i32 266, %0[212]
+  store.i32 271, %0[216]
+  store.i32 276, %0[220]
+  store.i32 281, %0[224]
+  store.i32 286, %0[228]
+  store.i32 291, %0[232]
+  store.i32 296, %0[236]
+  store.i32 301, %0[240]
+  store.i32 306, %0[244]
+  store.i32 311, %0[248]
+  store.i32 316, %0[252]
+  store.i32 321, %0[256]
+  store.i32 326, %0[260]
+  store.i32 331, %0[264]
+  store.i32 336, %0[268]
+  store.i32 341, %0[272]
+  store.i32 346, %0[276]
+  store.i32 351, %0[280]
+  store.i32 356, %0[284]
+  store.i32 361, %0[288]
+  store.i32 366, %0[292]
+  store.i32 371, %0[296]
+  store.i32 376, %0[300]
+  store.i32 381, %0[304]
+  store.i32 386, %0[308]
+  store.i32 391, %0[312]
+  store.i32 396, %0[316]
+  store.i32 401, %0[320]
+  store.i32 406, %0[324]
+  store.i32 411, %0[328]
+  store.i32 416, %0[332]
+  store.i32 421, %0[336]
+  store.i32 426, %0[340]
+  store.i32 431, %0[344]
+  store.i32 436, %0[348]
+  store.i32 441, %0[352]
+  store.i32 446, %0[356]
+  store.i32 451, %0[360]
+  store.i32 456, %0[364]
+  store.i32 461, %0[368]
+  store.i32 466, %0[372]
+  store.i32 471, %0[376]
+  store.i32 476, %0[380]
+  store.i32 481, %0[384]
+  store.i32 486, %0[388]
+  store.i32 491, %0[392]
+  store.i32 496, %0[396]
+  store.i32 0, %0[32]
+  %1 = call.i64 @k(%0, 100, 0)
+  %2 = call.i64 @hash_bytes(%0, 400)
+  callx @rt_test_print(%2)
+  ret %1
+}
+
+func @main_31() -> (i64) {
+b0:
+  %0 = slot.i64 400 align 4
+  call @fill_int(%0, 100, 218, 1023, -500, 4)
+  store.i32 1, %0[0]
+  store.i32 6, %0[4]
+  store.i32 11, %0[8]
+  store.i32 16, %0[12]
+  store.i32 21, %0[16]
+  store.i32 26, %0[20]
+  store.i32 31, %0[24]
+  store.i32 36, %0[28]
+  store.i32 41, %0[32]
+  store.i32 46, %0[36]
+  store.i32 51, %0[40]
+  store.i32 56, %0[44]
+  store.i32 61, %0[48]
+  store.i32 66, %0[52]
+  store.i32 71, %0[56]
+  store.i32 76, %0[60]
+  store.i32 81, %0[64]
+  store.i32 86, %0[68]
+  store.i32 91, %0[72]
+  store.i32 96, %0[76]
+  store.i32 101, %0[80]
+  store.i32 106, %0[84]
+  store.i32 111, %0[88]
+  store.i32 116, %0[92]
+  store.i32 121, %0[96]
+  store.i32 126, %0[100]
+  store.i32 131, %0[104]
+  store.i32 136, %0[108]
+  store.i32 141, %0[112]
+  store.i32 146, %0[116]
+  store.i32 151, %0[120]
+  store.i32 156, %0[124]
+  store.i32 161, %0[128]
+  store.i32 166, %0[132]
+  store.i32 171, %0[136]
+  store.i32 176, %0[140]
+  store.i32 181, %0[144]
+  store.i32 186, %0[148]
+  store.i32 191, %0[152]
+  store.i32 196, %0[156]
+  store.i32 201, %0[160]
+  store.i32 206, %0[164]
+  store.i32 211, %0[168]
+  store.i32 216, %0[172]
+  store.i32 221, %0[176]
+  store.i32 226, %0[180]
+  store.i32 231, %0[184]
+  store.i32 236, %0[188]
+  store.i32 241, %0[192]
+  store.i32 246, %0[196]
+  store.i32 251, %0[200]
+  store.i32 256, %0[204]
+  store.i32 261, %0[208]
+  store.i32 266, %0[212]
+  store.i32 271, %0[216]
+  store.i32 276, %0[220]
+  store.i32 281, %0[224]
+  store.i32 286, %0[228]
+  store.i32 291, %0[232]
+  store.i32 296, %0[236]
+  store.i32 301, %0[240]
+  store.i32 306, %0[244]
+  store.i32 311, %0[248]
+  store.i32 316, %0[252]
+  store.i32 321, %0[256]
+  store.i32 326, %0[260]
+  store.i32 331, %0[264]
+  store.i32 336, %0[268]
+  store.i32 341, %0[272]
+  store.i32 346, %0[276]
+  store.i32 351, %0[280]
+  store.i32 356, %0[284]
+  store.i32 361, %0[288]
+  store.i32 366, %0[292]
+  store.i32 371, %0[296]
+  store.i32 376, %0[300]
+  store.i32 381, %0[304]
+  store.i32 386, %0[308]
+  store.i32 391, %0[312]
+  store.i32 396, %0[316]
+  store.i32 401, %0[320]
+  store.i32 406, %0[324]
+  store.i32 411, %0[328]
+  store.i32 416, %0[332]
+  store.i32 421, %0[336]
+  store.i32 426, %0[340]
+  store.i32 431, %0[344]
+  store.i32 436, %0[348]
+  store.i32 441, %0[352]
+  store.i32 446, %0[356]
+  store.i32 451, %0[360]
+  store.i32 456, %0[364]
+  store.i32 461, %0[368]
+  store.i32 466, %0[372]
+  store.i32 471, %0[376]
+  store.i32 476, %0[380]
+  store.i32 481, %0[384]
+  store.i32 486, %0[388]
+  store.i32 491, %0[392]
+  store.i32 496, %0[396]
+  store.i32 0, %0[64]
+  %1 = call.i64 @k(%0, 100, 0)
+  %2 = call.i64 @hash_bytes(%0, 400)
+  callx @rt_test_print(%2)
+  ret %1
+}
+
+func @main_32() -> (i64) {
+b0:
+  %0 = slot.i64 400 align 4
+  call @fill_int(%0, 100, 225, 1023, -500, 4)
+  store.i32 1, %0[0]
+  store.i32 6, %0[4]
+  store.i32 11, %0[8]
+  store.i32 16, %0[12]
+  store.i32 21, %0[16]
+  store.i32 26, %0[20]
+  store.i32 31, %0[24]
+  store.i32 36, %0[28]
+  store.i32 41, %0[32]
+  store.i32 46, %0[36]
+  store.i32 51, %0[40]
+  store.i32 56, %0[44]
+  store.i32 61, %0[48]
+  store.i32 66, %0[52]
+  store.i32 71, %0[56]
+  store.i32 76, %0[60]
+  store.i32 81, %0[64]
+  store.i32 86, %0[68]
+  store.i32 91, %0[72]
+  store.i32 96, %0[76]
+  store.i32 101, %0[80]
+  store.i32 106, %0[84]
+  store.i32 111, %0[88]
+  store.i32 116, %0[92]
+  store.i32 121, %0[96]
+  store.i32 126, %0[100]
+  store.i32 131, %0[104]
+  store.i32 136, %0[108]
+  store.i32 141, %0[112]
+  store.i32 146, %0[116]
+  store.i32 151, %0[120]
+  store.i32 156, %0[124]
+  store.i32 161, %0[128]
+  store.i32 166, %0[132]
+  store.i32 171, %0[136]
+  store.i32 176, %0[140]
+  store.i32 181, %0[144]
+  store.i32 186, %0[148]
+  store.i32 191, %0[152]
+  store.i32 196, %0[156]
+  store.i32 201, %0[160]
+  store.i32 206, %0[164]
+  store.i32 211, %0[168]
+  store.i32 216, %0[172]
+  store.i32 221, %0[176]
+  store.i32 226, %0[180]
+  store.i32 231, %0[184]
+  store.i32 236, %0[188]
+  store.i32 241, %0[192]
+  store.i32 246, %0[196]
+  store.i32 251, %0[200]
+  store.i32 256, %0[204]
+  store.i32 261, %0[208]
+  store.i32 266, %0[212]
+  store.i32 271, %0[216]
+  store.i32 276, %0[220]
+  store.i32 281, %0[224]
+  store.i32 286, %0[228]
+  store.i32 291, %0[232]
+  store.i32 296, %0[236]
+  store.i32 301, %0[240]
+  store.i32 306, %0[244]
+  store.i32 311, %0[248]
+  store.i32 316, %0[252]
+  store.i32 321, %0[256]
+  store.i32 326, %0[260]
+  store.i32 331, %0[264]
+  store.i32 336, %0[268]
+  store.i32 341, %0[272]
+  store.i32 346, %0[276]
+  store.i32 351, %0[280]
+  store.i32 356, %0[284]
+  store.i32 361, %0[288]
+  store.i32 366, %0[292]
+  store.i32 371, %0[296]
+  store.i32 376, %0[300]
+  store.i32 381, %0[304]
+  store.i32 386, %0[308]
+  store.i32 391, %0[312]
+  store.i32 396, %0[316]
+  store.i32 401, %0[320]
+  store.i32 406, %0[324]
+  store.i32 411, %0[328]
+  store.i32 416, %0[332]
+  store.i32 421, %0[336]
+  store.i32 426, %0[340]
+  store.i32 431, %0[344]
+  store.i32 436, %0[348]
+  store.i32 441, %0[352]
+  store.i32 446, %0[356]
+  store.i32 451, %0[360]
+  store.i32 456, %0[364]
+  store.i32 461, %0[368]
+  store.i32 466, %0[372]
+  store.i32 471, %0[376]
+  store.i32 476, %0[380]
+  store.i32 481, %0[384]
+  store.i32 486, %0[388]
+  store.i32 491, %0[392]
+  store.i32 496, %0[396]
+  store.i32 0, %0[128]
+  %1 = call.i64 @k(%0, 100, 0)
+  %2 = call.i64 @hash_bytes(%0, 400)
+  callx @rt_test_print(%2)
+  ret %1
+}
+
+func @main_33() -> (i64) {
+b0:
+  %0 = slot.i64 400 align 4
+  call @fill_int(%0, 100, 232, 1023, -500, 4)
+  store.i32 1, %0[0]
+  store.i32 6, %0[4]
+  store.i32 11, %0[8]
+  store.i32 16, %0[12]
+  store.i32 21, %0[16]
+  store.i32 26, %0[20]
+  store.i32 31, %0[24]
+  store.i32 36, %0[28]
+  store.i32 41, %0[32]
+  store.i32 46, %0[36]
+  store.i32 51, %0[40]
+  store.i32 56, %0[44]
+  store.i32 61, %0[48]
+  store.i32 66, %0[52]
+  store.i32 71, %0[56]
+  store.i32 76, %0[60]
+  store.i32 81, %0[64]
+  store.i32 86, %0[68]
+  store.i32 91, %0[72]
+  store.i32 96, %0[76]
+  store.i32 101, %0[80]
+  store.i32 106, %0[84]
+  store.i32 111, %0[88]
+  store.i32 116, %0[92]
+  store.i32 121, %0[96]
+  store.i32 126, %0[100]
+  store.i32 131, %0[104]
+  store.i32 136, %0[108]
+  store.i32 141, %0[112]
+  store.i32 146, %0[116]
+  store.i32 151, %0[120]
+  store.i32 156, %0[124]
+  store.i32 161, %0[128]
+  store.i32 166, %0[132]
+  store.i32 171, %0[136]
+  store.i32 176, %0[140]
+  store.i32 181, %0[144]
+  store.i32 186, %0[148]
+  store.i32 191, %0[152]
+  store.i32 196, %0[156]
+  store.i32 201, %0[160]
+  store.i32 206, %0[164]
+  store.i32 211, %0[168]
+  store.i32 216, %0[172]
+  store.i32 221, %0[176]
+  store.i32 226, %0[180]
+  store.i32 231, %0[184]
+  store.i32 236, %0[188]
+  store.i32 241, %0[192]
+  store.i32 246, %0[196]
+  store.i32 251, %0[200]
+  store.i32 256, %0[204]
+  store.i32 261, %0[208]
+  store.i32 266, %0[212]
+  store.i32 271, %0[216]
+  store.i32 276, %0[220]
+  store.i32 281, %0[224]
+  store.i32 286, %0[228]
+  store.i32 291, %0[232]
+  store.i32 296, %0[236]
+  store.i32 301, %0[240]
+  store.i32 306, %0[244]
+  store.i32 311, %0[248]
+  store.i32 316, %0[252]
+  store.i32 321, %0[256]
+  store.i32 326, %0[260]
+  store.i32 331, %0[264]
+  store.i32 336, %0[268]
+  store.i32 341, %0[272]
+  store.i32 346, %0[276]
+  store.i32 351, %0[280]
+  store.i32 356, %0[284]
+  store.i32 361, %0[288]
+  store.i32 366, %0[292]
+  store.i32 371, %0[296]
+  store.i32 376, %0[300]
+  store.i32 381, %0[304]
+  store.i32 386, %0[308]
+  store.i32 391, %0[312]
+  store.i32 396, %0[316]
+  store.i32 401, %0[320]
+  store.i32 406, %0[324]
+  store.i32 411, %0[328]
+  store.i32 416, %0[332]
+  store.i32 421, %0[336]
+  store.i32 426, %0[340]
+  store.i32 431, %0[344]
+  store.i32 436, %0[348]
+  store.i32 441, %0[352]
+  store.i32 446, %0[356]
+  store.i32 451, %0[360]
+  store.i32 456, %0[364]
+  store.i32 461, %0[368]
+  store.i32 466, %0[372]
+  store.i32 471, %0[376]
+  store.i32 476, %0[380]
+  store.i32 481, %0[384]
+  store.i32 486, %0[388]
+  store.i32 491, %0[392]
+  store.i32 496, %0[396]
+  store.i32 0, %0[396]
+  %1 = call.i64 @k(%0, 100, 0)
+  %2 = call.i64 @hash_bytes(%0, 400)
+  callx @rt_test_print(%2)
+  ret %1
+}
+
+func @main_34() -> (i64) {
+b0:
+  %0 = slot.i64 400 align 4
+  call @fill_int(%0, 100, 239, 1023, -500, 4)
+  store.i32 1, %0[0]
+  store.i32 6, %0[4]
+  store.i32 11, %0[8]
+  store.i32 16, %0[12]
+  store.i32 21, %0[16]
+  store.i32 26, %0[20]
+  store.i32 31, %0[24]
+  store.i32 36, %0[28]
+  store.i32 41, %0[32]
+  store.i32 46, %0[36]
+  store.i32 51, %0[40]
+  store.i32 56, %0[44]
+  store.i32 61, %0[48]
+  store.i32 66, %0[52]
+  store.i32 71, %0[56]
+  store.i32 76, %0[60]
+  store.i32 81, %0[64]
+  store.i32 86, %0[68]
+  store.i32 91, %0[72]
+  store.i32 96, %0[76]
+  store.i32 101, %0[80]
+  store.i32 106, %0[84]
+  store.i32 111, %0[88]
+  store.i32 116, %0[92]
+  store.i32 121, %0[96]
+  store.i32 126, %0[100]
+  store.i32 131, %0[104]
+  store.i32 136, %0[108]
+  store.i32 141, %0[112]
+  store.i32 146, %0[116]
+  store.i32 151, %0[120]
+  store.i32 156, %0[124]
+  store.i32 161, %0[128]
+  store.i32 166, %0[132]
+  store.i32 171, %0[136]
+  store.i32 176, %0[140]
+  store.i32 181, %0[144]
+  store.i32 186, %0[148]
+  store.i32 191, %0[152]
+  store.i32 196, %0[156]
+  store.i32 201, %0[160]
+  store.i32 206, %0[164]
+  store.i32 211, %0[168]
+  store.i32 216, %0[172]
+  store.i32 221, %0[176]
+  store.i32 226, %0[180]
+  store.i32 231, %0[184]
+  store.i32 236, %0[188]
+  store.i32 241, %0[192]
+  store.i32 246, %0[196]
+  store.i32 251, %0[200]
+  store.i32 256, %0[204]
+  store.i32 261, %0[208]
+  store.i32 266, %0[212]
+  store.i32 271, %0[216]
+  store.i32 276, %0[220]
+  store.i32 281, %0[224]
+  store.i32 286, %0[228]
+  store.i32 291, %0[232]
+  store.i32 296, %0[236]
+  store.i32 301, %0[240]
+  store.i32 306, %0[244]
+  store.i32 311, %0[248]
+  store.i32 316, %0[252]
+  store.i32 321, %0[256]
+  store.i32 326, %0[260]
+  store.i32 331, %0[264]
+  store.i32 336, %0[268]
+  store.i32 341, %0[272]
+  store.i32 346, %0[276]
+  store.i32 351, %0[280]
+  store.i32 356, %0[284]
+  store.i32 361, %0[288]
+  store.i32 366, %0[292]
+  store.i32 371, %0[296]
+  store.i32 376, %0[300]
+  store.i32 381, %0[304]
+  store.i32 386, %0[308]
+  store.i32 391, %0[312]
+  store.i32 396, %0[316]
+  store.i32 401, %0[320]
+  store.i32 406, %0[324]
+  store.i32 411, %0[328]
+  store.i32 416, %0[332]
+  store.i32 421, %0[336]
+  store.i32 426, %0[340]
+  store.i32 431, %0[344]
+  store.i32 436, %0[348]
+  store.i32 441, %0[352]
+  store.i32 446, %0[356]
+  store.i32 451, %0[360]
+  store.i32 456, %0[364]
+  store.i32 461, %0[368]
+  store.i32 466, %0[372]
+  store.i32 471, %0[376]
+  store.i32 476, %0[380]
+  store.i32 481, %0[384]
+  store.i32 486, %0[388]
+  store.i32 491, %0[392]
+  store.i32 496, %0[396]
+  %1 = call.i64 @k(%0, 100, 0)
+  %2 = call.i64 @hash_bytes(%0, 400)
+  callx @rt_test_print(%2)
+  ret %1
+}

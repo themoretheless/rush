@@ -1,0 +1,17 @@
+//! spec: 6.2 simd_chunks and remainder together have every element once
+//! expect:
+//! | 66.0 5
+fn main() {
+    let xs: List<f32> = (1..=11).map(|i| f32(i)).collect()
+    mut total: f32 = 0
+    mut rounds = 0
+    for v in xs.simd_chunks<4>() {
+        total += v.sum()
+        rounds += 1
+    }
+    for x in xs.remainder(4) {
+        total += x
+        rounds += 1
+    }
+    print(f"{total} {rounds}")
+}

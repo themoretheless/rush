@@ -1,0 +1,379 @@
+//! The numbers of a model file, seen where they lie: tensors with name, kind and shape, and the metadata of the file. Read by gguf and
+//! safetensors, or made by hand with add and set_metadata
+
+/// The kinds of numbers in model files; the packed ones are the formats of std/tensor.rush. Other holds the number of a GGUF kind
+/// that 6.4 does not know
+pub enum Kind { F32, F16, BF16, I32, I8, Q8_0, Q6_K, Q5_K, Q4_K, Q4_0, MXFP4, Other(int) }
+
+impl Kind {
+    /// Elements of one block and its bytes; (0, 0) for Other: ```weights.Kind.Q8_0.block() == (32, 34)```
+    pub fn block(self) -> (int, int) {
+        match self {
+            F32 => (1, 4)
+            F16 => (1, 2)
+            BF16 => (1, 2)
+            I32 => (1, 4)
+            I8 => (1, 1)
+            Q8_0 => (32, 34)
+            Q6_K => (256, 210)
+            Q5_K => (256, 176)
+            Q4_K => (256, 144)
+            Q4_0 => (32, 18)
+            MXFP4 => (32, 17)
+            Other(_) => (0, 0)
+        }
+    }
+    /// The number of the kind in GGUF files: ```weights.Kind.Q4_K.gguf() == 12```
+    pub fn gguf(self) -> int {
+        match self { F32 => 0, F16 => 1, Q4_0 => 2, Q8_0 => 8, Q4_K => 12, Q5_K => 13, Q6_K => 14, I8 => 24, I32 => 26, BF16 => 30, MXFP4 => 39, Other(n) => n }
+    }
+    /// The kind of a number of GGUF: ```weights.Kind.from_gguf(8) == weights.Kind.Q8_0```
+    pub fn from_gguf(n: int) -> Kind {
+        match n { 0 => F32, 1 => F16, 2 => Q4_0, 8 => Q8_0, 12 => Q4_K, 13 => Q5_K, 14 => Q6_K, 24 => I8, 26 => I32, 30 => BF16, 39 => MXFP4, _ => Other(n) }
+    }
+    /// The name of the element type in Rush: ```weights.Kind.Q8_0.text() == "q8_0"```
+    pub fn text(self) -> str {
+        match self { F32 => "f32", F16 => "f16", BF16 => "bf16", I32 => "i32", I8 => "i8", Q8_0 => "q8_0", Q6_K => "q6_k", Q5_K => "q5_k", Q4_K => "q4_k", Q4_0 => "q4_0", MXFP4 => "mxfp4", Other(_) => "other" }
+    }
+    /// The bytes of `count` elements; None when the kind is not known or count is no multiple of its block: ```weights.Kind.Q4_0.bytes(64) == Some(36)```
+    pub fn bytes(self, count: int) -> int? {
+        let (n, b) = self.block()
+        if n == 0 || count < 0 || count % n != 0 || count / n > int.MAX / b { return None }
+        Some(count / n * b)
+    }
+}
+
+/// The kind of a Rush element type
+fn kind_of<K>() -> Kind {
+    for k in [F32, F16, BF16, I32, I8, Q8_0, Q6_K, Q5_K, Q4_K, Q4_0, MXFP4] { if k.text() == K.name { return k } }
+    Other(-1)
+}
+
+/// One tensor of a file: a view, nothing is read or copied. Rows are the last dimension, as in Rush (GGUF writes the dimensions the other way round)
+pub struct Weight { pub name: str, pub kind: Kind, pub shape: [int], pub data: [u8] }
+
+impl Weight {
+    /// Elements of a row and number of rows
+    fn columns(self) -> (int, int) {
+        let cols = if self.shape.is_empty() { 1 } else { self.shape[^1] }
+        (cols, if cols == 0 { 0 } else { tensor.count(self.shape) / cols })
+    }
+
+    /// Row i as f32, by the formula of its kind: ```let w = weights.Weight(name: "w", kind: F32, shape: [1, 2], data: [0, 0, 128, 63, 0, 0, 0, 64]); mut r = List<f32>.from([0, 0]); w.row(0, mut r); r == [1.0, 2.0]```
+    pub fn row(self, i: int, mut out: [f32]) noalloc {
+        let (cols, rows) = self.columns()
+        assert 0 <= i && i < rows && out.len() == cols, f"row {i} of {rows} rows of {cols} into {out.len()} numbers"
+        let size = self.kind.bytes(cols).expect(f"{self.name}: the kind {self.kind.text()} cannot be read")
+        let b = self.data[i * size..i * size + size]
+        match self.kind {
+            F32 => { let t = Tensor<f32, [_]>.of_bytes(b, [cols]).expect("a row of f32"); for j in 0..cols { out[j] = t[j] } }
+            I32 => { let t = Tensor<i32, [_]>.of_bytes(b, [cols]).expect("a row of i32"); for j in 0..cols { out[j] = f32(t[j]) } }
+            F16 => row_as<f16>(b, mut out)
+            BF16 => row_as<bf16>(b, mut out)
+            I8 => row_as<i8>(b, mut out)
+            Q8_0 => row_as<q8_0>(b, mut out)
+            Q6_K => row_as<q6_k>(b, mut out)
+            Q5_K => row_as<q5_k>(b, mut out)
+            Q4_K => row_as<q4_k>(b, mut out)
+            Q4_0 => row_as<q4_0>(b, mut out)
+            MXFP4 => row_as<mxfp4>(b, mut out)
+            Other(_) => {}
+        }
+    }
+
+    /// The product with a vector, one sum for each row, the elements read where they lie. The sums are those of `products`:
+    /// ```let w = weights.Weight(name: "w", kind: F32, shape: [1, 2], data: [0, 0, 128, 63, 0, 0, 0, 64]); mut y = [f32(0)]; w.matvec([3.0, 4.0], mut y); y == [11.0]```
+    pub fn matvec(self, x: [f32], mut out: [f32]) noalloc {
+        let (cols, rows) = self.columns()
+        assert x.len() == cols && out.len() == rows, f"{self.name}: {rows} x {cols} times {x.len()} into {out.len()}"
+        self.products(x, mut out)
+    }
+
+    /// The products with many vectors, which lie one behind the other in x: out[i, j] = sum[k](x[i, k] * w[j, k]). Each is the product of
+    /// matrices of 6.4, so a vector gives the same bits alone and among others
+    fn products(self, x: [f32], mut out: [f32]) noalloc {
+        let (cols, rows) = self.columns()
+        assert x.len() * rows == out.len() * cols, f"{self.name}: {rows} x {cols} times {x.len()} into {out.len()}"
+        match self.kind {
+            F32 => {
+                let w = Tensor<f32, [_, _]>.of_bytes(self.data, [rows, cols]).expect("a tensor of f32")
+                for (i, j) in (0..out.len() / rows.max(1), 0..rows) { out[i * rows + j] = sum[k in 0..cols](x[i * cols + k] * w[j, k]) }
+            }
+            F16 => products_as<f16>(self.data, rows, cols, x, mut out)
+            BF16 => products_as<bf16>(self.data, rows, cols, x, mut out)
+            I8 => products_as<i8>(self.data, rows, cols, x, mut out)
+            Q8_0 => products_as<q8_0>(self.data, rows, cols, x, mut out)
+            Q6_K => products_as<q6_k>(self.data, rows, cols, x, mut out)
+            Q5_K => products_as<q5_k>(self.data, rows, cols, x, mut out)
+            Q4_K => products_as<q4_k>(self.data, rows, cols, x, mut out)
+            Q4_0 => products_as<q4_0>(self.data, rows, cols, x, mut out)
+            MXFP4 => products_as<mxfp4>(self.data, rows, cols, x, mut out)
+            I32 => panic(f"{self.name}: a product with whole numbers")
+            Other(n) => panic(f"{self.name}: the kind {n} cannot be read")
+        }
+    }
+
+    /// Its only row, element by element times x and a number: what a norm does with its vector
+    fn row_times(self, x: [f32], k: f32, mut out: [f32]) noalloc {
+        self.row(0, mut out)
+        for i in 0..x.len() { out[i] = x[i] * k * out[i] }
+    }
+
+    /// The part with the first index fixed: one of several matrices that lie in one tensor
+    fn part(self, i: int) -> Weight noalloc {
+        let size = self.data.len() / self.shape[0].max(1)
+        Weight(name: self.name, kind: self.kind, shape: self.shape[1..], data: self.data[i * size..i * size + size])
+    }
+
+    /// A copy as f32; Err when the kind is not known or the shape does not fit s:
+    /// ```let w = weights.Weight(name: "w", kind: F32, shape: [1, 2], data: [0, 0, 128, 63, 0, 0, 0, 64]); w.to_tensor<[_, _]>()?[0, 1] == 2.0```
+    pub fn to_tensor<s>(self) -> Tensor<f32, s> ! Error {
+        if self.kind.bytes(tensor.count(self.shape)) == None { return Err(Error(f"{self.name}: the kind {self.kind.text()} cannot be read", Unsupported)) }
+        let (cols, rows) = self.columns()
+        mut items = List<f32>()
+        items.resize(rows * cols, 0)
+        for r in 0..rows { self.row(r, mut items[r * cols..r * cols + cols]) }
+        attempt { Tensor<f32, s>(items: items, shape: self.shape) }.context(f"{self.name} has the shape {self.shape}")
+    }
+
+    /// The numbers where they lie, as a tensor of their own kind; Err when kind, shape or the address do not fit:
+    /// ```let w = weights.Weight(name: "w", kind: F32, shape: [2], data: [0, 0, 128, 63, 0, 0, 0, 64]); w.view<f32, [_]>()?[1] == 2.0```
+    pub fn view<K, s>(self) -> Tensor<K, s> ! Error {
+        if self.kind.text() != K.name { return Err(Error(f"{self.name} holds {self.kind.text()}, not {K.name}", Format)) }
+        let t = attempt { Tensor<K, s>.of_bytes(self.data, self.shape) }.context(f"{self.name} has the shape {self.shape}")?
+        t.ok_or(Error(f"{self.name}: the bytes do not lie at an address that suits {K.name}", Format))
+    }
+}
+
+fn row_as<K: Packed>(b: [u8], mut out: [f32]) noalloc {
+    let t = Tensor<K, [_]>.of_bytes(b, [out.len()]).expect("a row that does not suit its kind")
+    for j in 0..out.len() { out[j] = t[j] }
+}
+
+fn products_as<K: Packed>(data: [u8], rows: int, cols: int, x: [f32], mut out: [f32]) noalloc {
+    let w = Tensor<K, [_, _]>.of_bytes(data, [rows, cols]).expect("a tensor that does not suit its kind")
+    for (i, j) in (0..out.len() / rows.max(1), 0..rows) { out[i * rows + j] = sum[k in 0..cols](x[i * cols + k] * w[j, k]) }
+}
+
+/// One tensor of a collection: where its bytes are
+struct Entry { name: String, kind: Kind, shape: List<int>, from: int, len: int, own: bool }
+
+/// One value of the metadata: where its bytes are, in the encoding of GGUF, and their type there
+struct Meta { kind: int, from: int, len: int, own: bool }
+
+/// The tensors and metadata of a file, seen where they lie, or made by hand. Both keep the order in which they came. The metadata stay
+/// in the encoding of GGUF until somebody asks, so a file with a large vocabulary opens at once and is written again without a change
+pub struct Weights { file: [u8] = [], own: List<u8> = [], entries: List<Entry> = [], places: Map<String, int> = Map(), meta: Map<String, Meta> = Map() }
+
+impl Weights {
+    /// The tensor of this name: ```mut w = weights.Weights(); w.add("a", Tensor<f32, [_]>.zeros([3])); w.get("a").unwrap().shape == [3]```
+    pub fn get(self, name: str) -> Weight? { Some(self.weight(self.entries[self.places.get(name)?])) }
+    fn weight(self, e: Entry) -> Weight { Weight(name: e.name, kind: e.kind, shape: e.shape, data: self.bytes(e.from, e.len, e.own)) }
+    fn bytes(self, from: int, len: int, own: bool) -> [u8] { if own { self.own[from..from + len] } else { self.file[from..from + len] } }
+    /// All tensors in the order of the file: ```weights.Weights().tensors().is_empty()```
+    pub fn tensors(self) -> [Weight] { self.entries.map(|e| self.weight(e)).collect() }
+    /// A value of the metadata: ```mut w = weights.Weights(); w.set_metadata("general.name", "x"); w.metadata("general.name").unwrap().as_str() == Some("x")```
+    pub fn metadata(self, key: str) -> Json? {
+        let m = self.meta.get(key)?
+        mut r = bytes.Reader(self.bytes(m.from, m.len, m.own))
+        mut out = json.JsonWriter(out: String())
+        write_value(mut r, m.kind, mut out)
+        json.parse<Json>(out.out).ok()
+    }
+    /// All keys of the metadata in their order: ```mut w = weights.Weights(); w.set_metadata("b", 1); w.set_metadata("a", 2); w.keys() == ["b", "a"]```
+    pub fn keys(self) -> List<str> { self.meta.keys().map(|k| k[..]).collect() }
+
+    /// A tensor made in this program; one of the same name is replaced:
+    /// ```mut w = weights.Weights(); w.add("q", Tensor<f32, [_, _]>.zeros([2, 32]).quantize<q8_0>()); w.get("q").unwrap().kind == weights.Kind.Q8_0```
+    pub fn add<K, s>(mut self, name: str, x: Tensor<K, s>) {
+        let kind = kind_of<K>()
+        assert kind != Other(-1), f"{K.name} is no kind of model files"
+        let b = x.bytes()
+        while self.own.len() % 32 != 0 { self.own.push(0) }
+        self.enter(Entry(name: name, kind: kind, shape: List.from(x.shape), from: self.own.len(), len: b.len(), own: true))
+        self.own.extend(b)
+    }
+    fn enter(mut self, e: Entry) {
+        if let Some(i) = self.places.get(e.name) { self.entries[i] = e; return }
+        self.places.insert(e.name, self.entries.len())
+        self.entries.push(e)
+    }
+    /// A value of the metadata. In GGUF a whole number is a u32, i32 or i64, whichever holds it first, a number with a point f32 when that
+    /// keeps its value, otherwise f64; a list has one type for all its elements; an object is written as text; `null` takes the key away:
+    /// ```mut w = weights.Weights(); w.set_metadata("n", 3); w.metadata("n").unwrap().as_int() == Some(3)```
+    pub fn set_metadata(mut self, key: str, value: Json) {
+        self.meta.remove(key)
+        if value.is_null() { return }
+        let (kind, from) = (type_of(value), self.own.len())
+        put_value(mut self.own, value, kind)
+        self.meta.insert(key, Meta(kind: kind, from: from, len: self.own.len() - from, own: true))
+    }
+
+    // For the readers and for token and llm: a list of the metadata without a detour through JSON
+    fn texts(self, key: str) -> List<str>? {
+        let m = self.meta.get(key)?
+        mut r = bytes.Reader(self.bytes(m.from, m.len, m.own))
+        if m.kind != LIST { return None }
+        let (kind, n) = (int(r.read_le<u32>().ok()?), int(r.read_le<u64>().ok()?))
+        if kind != TEXT && n > 0 { return None }                 // a list without elements may have been written with any type
+        (0..n).map(|_| text(mut r).unwrap()).collect()
+    }
+    fn numbers(self, key: str) -> List<f64>? {
+        let m = self.meta.get(key)?
+        mut r = bytes.Reader(self.bytes(m.from, m.len, m.own))
+        if m.kind != LIST { return None }
+        let (kind, n) = (int(r.read_le<u32>().ok()?), int(r.read_le<u64>().ok()?))
+        if n > 0 && (width(kind) == 0 || kind == 7) { return None }
+        (0..n).map(|_| match kind {
+            6 => f64(r.read_le<f32>().unwrap())
+            10 => f64(r.read_le<u64>().unwrap())
+            12 => r.read_le<f64>().unwrap()
+            _ => f64(whole(mut r, kind))
+        }).collect()
+    }
+}
+
+// ---- values in the encoding of GGUF ----------------------------------------------------------------------------------
+// The types: 0 u8, 1 i8, 2 u16, 3 i16, 4 u32, 5 i32, 6 f32, 7 bool, 8 text (length as u64, UTF-8), 9 list (type and number of its elements
+// as u32 and u64), 10 u64, 11 i64, 12 f64
+
+const TEXT: int = 8
+const LIST: int = 9
+
+/// The bytes of a number or bool of this type, 0 for the others
+fn width(kind: int) -> int noalloc { match kind { 0 | 1 | 7 => 1, 2 | 3 => 2, 4 | 5 | 6 => 4, 10 | 11 | 12 => 8, _ => 0 } }
+
+/// Length and UTF-8; both are checked
+fn text(mut r: bytes.Reader) -> str ! Error {
+    let (at, n) = (r.at, r.read_le<u64>()?)
+    if n > u64(r.remaining().len()) { return Err(Error(f"a text of {n} bytes at {at}, {r.remaining().len()} are there", Format)) }
+    str.from_utf8(r.take(int(n))?).context(f"the text at {at}")
+}
+
+/// Goes behind a value and checks all of it, lists in lists at most four deep. Afterwards no reader of this value can fail
+fn skip_value(mut r: bytes.Reader, kind: int, depth: int = 4) -> () ! Error {
+    let at = r.at
+    if kind == TEXT { text(mut r)?; return Ok(()) }
+    if kind != LIST {
+        if width(kind) == 0 { return Err(Error(f"GGUF has no type {kind}, at {at}", Format)) }
+        let b = r.take(width(kind))?
+        if kind == 7 && b[0] > 1 { return Err(Error(f"a bool is 0 or 1, not {b[0]}, at {at}", Format)) }
+        return Ok(())
+    }
+    if depth == 0 { return Err(Error(f"lists in lists are too deep at {at}", Format)) }
+    let (inner, n) = (int(r.read_le<u32>()?), r.read_le<u64>()?)
+    let least = match inner { 8 => 8, 9 => 12, _ => width(inner) }
+    if least == 0 { return Err(Error(f"GGUF has no type {inner}, at {at}", Format)) }
+    if n > u64(r.remaining().len() / least) { return Err(Error(f"a list of {n} elements at {at}, {r.remaining().len()} bytes are there", Format)) }
+    if width(inner) > 0 && inner != 7 { r.take(int(n) * least)?; return Ok(()) }
+    for _ in 0..int(n) { skip_value(mut r, inner, depth - 1)? }
+    Ok(())
+}
+
+/// A number of a whole type below u64
+fn whole(mut r: bytes.Reader, kind: int) -> int {
+    match kind {
+        0 => int(r.read_le<u8>().unwrap())
+        1 => int(r.read_le<i8>().unwrap())
+        2 => int(r.read_le<u16>().unwrap())
+        3 => int(r.read_le<i16>().unwrap())
+        4 => int(r.read_le<u32>().unwrap())
+        5 => int(r.read_le<i32>().unwrap())
+        _ => r.read_le<int>().unwrap()
+    }
+}
+
+/// A checked value as JSON; a float that is not finite becomes null
+fn write_value(mut r: bytes.Reader, kind: int, mut w: json.JsonWriter) {
+    match kind {
+        8 => w.text(text(mut r).unwrap())
+        9 => {
+            let (inner, n) = (int(r.read_le<u32>().unwrap()), int(r.read_le<u64>().unwrap()))
+            w.open('[')
+            for _ in 0..n { w.item(); write_value(mut r, inner, mut w) }
+            w.close(']')
+        }
+        6 => r.read_le<f32>().unwrap().write_json(mut w)
+        7 => w.out += if r.read_le<u8>().unwrap() == 1 { "true" } else { "false" }
+        10 => w.out += f"{r.read_le<u64>().unwrap()}"
+        12 => r.read_le<f64>().unwrap().write_json(mut w)
+        _ => w.out += f"{whole(mut r, kind)}"
+    }
+}
+
+/// The type for a value: the first of u32, i32 and i64 that holds a whole number, f32 when it keeps the value, otherwise f64. A list
+/// takes the type of its elements; of different numbers the one that holds all
+fn type_of(j: Json) -> int {
+    if j.as_bool() != None { return 7 }
+    if j.as_array() != None { return LIST }
+    if let Some(i) = j.as_int() { return if i < 0 { if i >= int(i32.MIN) { 5 } else { 11 } } else if i <= int(u32.MAX) { 4 } else { 11 } }
+    if let Some(x) = j.as_f64() { return if f64(f32(x)) == x { 6 } else { 12 } }
+    TEXT
+}
+fn common(a: int, b: int) -> int {
+    if a == b { return a }
+    if width(a) == 0 || width(b) == 0 || a == 7 || b == 7 { return TEXT }
+    if a == 6 || a == 12 || b == 6 || b == 12 { 12 } else { 11 }
+}
+
+fn put_text(mut out: List<u8>, s: str) {
+    out.push_le(u64(s.len()))
+    out.extend(s.bytes())
+}
+
+fn put_value(mut out: List<u8>, j: Json, kind: int) {
+    match kind {
+        4 => out.push_le(u32(j.as_int().unwrap()))
+        5 => out.push_le(i32(j.as_int().unwrap()))
+        6 => out.push_le(f32(j.as_f64().unwrap()))
+        7 => out.push(u8(j.as_bool().unwrap()))
+        11 => out.push_le(j.as_int().unwrap())
+        12 => out.push_le(j.as_f64().unwrap())
+        9 => {
+            let xs = j.as_array().unwrap()
+            let inner = xs.map(|x| type_of(x)).reduce(|a, b| common(a, b)) ?? 4
+            out.push_le(u32(inner))
+            out.push_le(u64(xs.len()))
+            for x in xs { put_value(mut out, x, inner) }
+        }
+        _ => match j.as_str() { Some(s) => put_text(mut out, s), None => put_text(mut out, json.stringify(j)) }
+    }
+}
+
+test "values of the metadata come back" {
+    mut w = Weights()
+    let values = json.parse("[1, -1, 5000000000, 1.5, 0.1, true, \"é\\\"\", [1, 2], [1, -2], [1, 2.5], [\"a\", \"\"], [], [[1], [2, 3]], [true, false], 1e300]").unwrap().as_array().unwrap()
+    for (i, v) in values.enumerate() { w.set_metadata(f"k{i}", v) }
+    for (i, v) in values.enumerate() { assert w.metadata(f"k{i}") == Some(v), f"{i}" }
+    w.set_metadata("k3", Json())
+    assert w.metadata("k3") == None && w.keys()[3] == "k4"
+    w.set_metadata("k0", {"a": 1})
+    assert w.metadata("k0").unwrap().as_str() == Some("{\"a\":1}")
+    assert w.texts("k10") == Some(["a", ""]) && w.numbers("k9") == Some([1.0, 2.5]) && w.numbers("k8") == Some([1.0, -2.0])
+    assert w.texts("k7") == None && w.numbers("k5") == None && w.numbers("none") == None
+}
+
+test "rows of every kind give what dequantize gives" {
+    mut rng = Rng(seed: 9)
+    let x = Tensor<f32, [_, _]>.randn([2, 256], mut rng)
+    mut w = Weights()
+    w.add("f16", x.quantize<f16>())
+    w.add("q4_k", x.quantize<q4_k>())
+    w.add("q8_0", x.quantize<q8_0>())
+    let want = x.quantize<q4_k>().dequantize()
+    mut r = [f32(0); 256]
+    w.get("q4_k").unwrap().row(1, mut r)
+    for j in 0..256 { assert r[j] == want[1, j] }
+    let v = [f32(1); 256]
+    mut y = [f32(0); 2]
+    w.get("q8_0").unwrap().matvec(v, mut y)
+    let q = x.quantize<q8_0>().dequantize()
+    let two = [f32(1); 512]
+    mut z = [f32(0); 4]
+    w.get("q8_0").unwrap().products(two, mut z)
+    assert (y[1] - q[1].flatten().sum()).abs() < 1e-4 && z == [y[0], y[1], y[0], y[1]]
+    assert w.get("f16").unwrap().to_tensor<[_, _]>().unwrap() == x.quantize<f16>().dequantize()
+    assert w.get("q8_0").unwrap().view<q8_0, [_, _]>().unwrap().dequantize() == q
+    assert w.get("q8_0").unwrap().view<q4_0, [_, _]>().is_err()
+    assert w.get("q8_0").unwrap().to_tensor<[_, _, _]>().is_err()
+}

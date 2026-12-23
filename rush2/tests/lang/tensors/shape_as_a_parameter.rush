@@ -1,0 +1,13 @@
+//! spec: 2.4 a small name in the place of the whole list is a shape of any rank
+//! expect:
+//! | 5
+//! | 24
+fn elements<s>(t: Tensor<f32, s>) -> int {
+    mut n = 1
+    for d in t.shape { n *= d }
+    n
+}
+fn main() {
+    print(elements(Tensor<f32, [5]>.zeros([5])))
+    print(elements(Tensor<f32, [2, 3, 4]>.zeros([2, 3, 4])))
+}

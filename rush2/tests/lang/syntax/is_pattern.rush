@@ -1,0 +1,19 @@
+//! spec: 1.3 e is Pattern is a bool
+//! expect:
+//! | true
+//! | true
+//! | false
+//! | true
+//! | false
+//! | true
+enum Shape { Circle(r: f64), Box(w: f64, h: f64), Empty }
+fn main() {
+    let s = Circle(1.0)
+    print(s is Circle(_))
+    print(s is Circle(..))
+    print(s is Box(..))
+    let n: int? = 4
+    print(n is Some(_))
+    print(n is None)
+    print(7 is 1..=9)
+}

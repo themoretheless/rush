@@ -1,0 +1,10 @@
+// A structure of shared values goes to several tasks and stays usable outside: they use it, nobody takes it
+struct Shared { a: Atomic<int>, c: Channel<int>, m: Mutex<int> }
+fn work(s: Shared) { s.a.fetch_add(1); s.c.send(1) }
+fn main() {
+    let s = Shared(Atomic(0), Channel(100), Mutex(0))
+    for _ in 0..5 { spawn work(s) }
+    mut n = 0
+    for _ in 0..5 { n += s.c.recv() ?? 0 }
+    print(f"{n} {s.a.load()}")
+}

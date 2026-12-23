@@ -1,0 +1,44 @@
+/// Prints the lines that match. Status 0: found, 1: nothing found, 2: wrong arguments.
+struct Args {
+    /// what to look for, a regular expression
+    pattern: str
+    /// files and folders; without any: standard input
+    files: List<str>
+    /// small and capital letters are the same
+    ignore_case: bool = false
+    /// at most so many lines of each file
+    max: int = 1000
+}
+
+fn search(r: Regex, name: str, text: str, max: int) -> int {
+    mut found = 0
+    for (i, line) in text.lines().enumerate() {
+        if found == max { break }
+        if r.is_match(line) {
+            print(f"{name}:{i + 1}: {line}")
+            found += 1
+        }
+    }
+    found
+}
+
+fn main() -> int ! Error {
+    let a = cli.parse<Args>()
+    let r = Regex.new(a.pattern, ignore_case: a.ignore_case)?
+    mut found = 0
+    if a.files.is_empty() { found = search(r, "-", term.read_all()?, a.max) }
+    for f in a.files {
+        for e in fs.walk(f)? {
+            match fs.read_text(e.path) {
+                Ok(text) => found += search(r, e.path, text, a.max)
+                Err(why) => eprint(f"{e.path}: {why}")
+            }
+        }
+    }
+    if found > 0 { 0 } else { 1 }
+}
+
+test "arguments" {
+    let a = cli.parse_from<Args>(["--ignore-case", "--max", "5", "fn .*map", "src"])?
+    assert a == Args(pattern: "fn .*map", files: ["src"], ignore_case: true, max: 5)
+}

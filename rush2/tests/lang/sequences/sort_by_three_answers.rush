@@ -1,0 +1,15 @@
+//! spec: 2.5 the closure of a _by answers with a bool, an Ordering or a number below zero
+//! expect:
+//! | bcxa
+//! | bcxa
+//! | bcax
+//! | xacb
+struct P { name: str, age: int }
+fn main() {
+    let ps = [P("x", 3), P("b", 1), P("a", 3), P("c", 2)]
+    let names = |xs: List<P>| xs.map(|p| p.name).join("")
+    print(names(ps.sorted_by(|a, b| a.age < b.age)))
+    print(names(ps.sorted_by(|a, b| a.age - b.age)))
+    print(names(ps.sorted_by(|a, b| a.age.cmp(b.age).then(a.name.cmp(b.name)))))
+    print(names(ps.sorted_by(|a, b| b.age.cmp(a.age))))
+}

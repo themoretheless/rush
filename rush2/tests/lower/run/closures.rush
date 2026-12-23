@@ -1,0 +1,34 @@
+// Functions as values: expanded where they are called, captures by value unless the closure changes them
+fn apply(f: fn(int) -> int, x: int) -> int { f(x) }
+fn twice(f: fn(int) -> int, x: int) -> int { f(f(x)) }
+fn double(x: int) -> int { x * 2 }
+fn count_up(n: int, f: fn(int)) { for i in 0..n { f(i) } }
+struct Op { f: fn(int) -> int, k: int }
+fn run(o: Op, x: int) -> int { (o.f)(x) + o.k }
+fn main() -> int {
+    out(apply(|x| x + 1, 5))
+    out(twice(|x| x * x, 3))
+    out(twice(double, 7))
+    let k = 10
+    out(apply(|x| x + k, 1))
+    mut n = 1
+    let g = |x: int| x + n
+    n = 5
+    out(g(1))
+    out(n)
+    mut total = 0
+    count_up(5, |i| { total += i })
+    out(total)
+    count_up(3, |i| total += i * 100)
+    out(total)
+    out(run(Op(f: |x| x - 1, k: 1000), 5))
+    let h = double
+    out(h(21))
+    mut calls = 0
+    let next = || { calls += 1; calls }
+    out(next() + next() * 10)
+    out(calls)
+    let add = |a: int, b: int| -> int { let s = a + b; s }
+    out(add(3, 4))
+    0
+}

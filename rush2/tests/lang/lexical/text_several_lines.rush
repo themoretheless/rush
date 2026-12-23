@@ -1,0 +1,15 @@
+//! spec: 1.1 """ for several lines: the indentation of the closing quotes is removed
+//! expect:
+//! | [one]
+//! | [  two]
+//! | [three]
+fn main() {
+    let s = """
+        one
+          two
+        three
+        """
+    for l in s.lines() {
+        if !l.is_empty() { print(f"[{l}]") }
+    }
+}

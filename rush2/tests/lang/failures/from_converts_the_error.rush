@@ -1,0 +1,24 @@
+//! spec: 4.1 ? converts the error when impl From<E1> for E2 exists
+//! expect:
+//! | Err(Empty)
+//! | Err(Bad("low 5"))
+//! | Ok(41)
+enum Fault { Empty, Bad(str) }
+struct Low(int)
+impl From<Low> for Fault {
+    fn from(e: Low) -> Fault { Bad(f"low {e.0}") }
+}
+fn double(n: int) -> int ! Low {
+    if n < 10 { return Err(Low(n)) }
+    n * 2
+}
+fn work(n: int) -> int ! Fault {
+    if n == 0 { return Err(Empty) }
+    let x = double(n)?
+    x + 1
+}
+fn main() {
+    print(work(0))
+    print(work(5))
+    print(work(20))
+}

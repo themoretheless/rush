@@ -1,0 +1,52 @@
+trait Area { fn area(self) -> int }
+struct Sq { s: int }
+struct Two { a: int, b: int }
+impl Area for Sq { fn area(self) -> int { self.s * self.s } }
+impl Area for Two { fn area(self) -> int { self.a * self.b } }
+struct Holder { what: dyn Area, n: int }
+fn make(n: int) -> dyn Area { if n > 3 { Sq(s: n) } else { Two(a: n, b: 10) } }
+const S: dyn Area = make(4)
+const H = Holder(what: make(2), n: 5)
+const ALL = [make(1), make(9)]
+const SUM = S.area() + H.what.area()
+fn five() -> int { 5 + 6 }
+fn twice(x: int) -> int { 2 * x }
+struct Op { name: str, run: dyn fn(int) -> int }
+const OPS = [Op(name: "a", run: twice), Op(name: "bc", run: |x| x + 1)]
+const ONE = Op(name: "n", run: twice)
+const FORTY = (ONE.run)(20)
+enum Shape3 { Dot, Box(int) }
+struct Maker { make: dyn fn(int) -> Shape3, next: Maker? }
+fn adder(k: int) -> dyn fn(int) -> int { |x| x + k }
+const ADD = [adder(5), adder(7)]
+static LATER = Once(|| 5 + 6)
+const DEEP = Maker(make: Shape3.Box, next: Some(Maker(make: |n| Box(n + 1), next: None)))
+const FLAT = Maker(make: Shape3.Box, next: Some(Maker(make: Shape3.Box, next: None)))
+fn size(s: Shape3) -> int { match s { Dot => 0, Box(n) => n } }
+fn pick(b: bool) -> dyn Area { if b { S } else { H.what } }
+fn main() -> int {
+    out(S.area())
+    out(H.what.area() + H.n)
+    out(SUM)
+    mut n = 0
+    for a in ALL { n += a.area() }
+    out(n)
+    for o in OPS { out((o.run)(20)) }
+    out((ONE.run)(4) + FORTY)
+    out(size((DEEP.make)(5)) + size((FLAT.make)(6)))
+    if let Some(m) = FLAT.next { out(size((m.make)(70))) }
+    if let Some(m) = DEEP.next { out(size((m.make)(70))) }
+    for a in ADD { out(a(1000)) }
+    mut l = List<dyn Area>()
+    l.push(pick(true))
+    l.push(pick(false))
+    l.push(Two(a: 3, b: 3))
+    mut sum = 0
+    for a in l { sum = sum * 100 + a.area() }
+    out(sum)
+    out(TRIED + GROWN.get().len() + LATER.get())
+    0
+}
+static GROWN = Once(|| { mut xs = [0]; for i in 1..5 { xs.push(xs[i - 1] + i) }; xs })
+const TRICKY = [Op(name: "g", run: |n| { mut xs = [0]; for i in 1..n { xs.push(xs[i - 1] + i) }; xs[n - 1] })]
+const TRIED = (TRICKY[0].run)(5)

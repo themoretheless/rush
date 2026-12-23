@@ -1,0 +1,17 @@
+//! spec: 5.1 uses behind a signature is an upper bound for what the function opens, also when the program may do more
+//! expect:
+//! | true
+//! allow: net:127.0.0.1:18436
+//! allow: net:127.0.0.1:18437
+fn call(port: int) -> bool ! Error
+    uses net("127.0.0.1", 18436)
+{
+    net.connect("127.0.0.1", port)?.close()
+    true
+}
+fn main() {
+    match call(int.parse("18437") ?? 0) {
+        Ok(_) => print("connected")
+        Err(e) => print(e.kind == Denied)
+    }
+}

@@ -1,0 +1,14 @@
+//! spec: 2.5, 8.1 where a [T] or List<T> is wanted, .collect() is added at the end of the chain
+//! expect:
+//! | 12
+//! | [2, 3]
+//! fixed: 12:     print(total([1, 2, 3].map(|x| x * 2).collect()))
+//! fixed: 9:     [1, 2, 3].filter(|x| x > 1).collect()
+fn total(xs: [int]) -> int { xs[0] + xs[1] + xs[2] }
+fn big() -> List<int> {
+    [1, 2, 3].filter(|x| x > 1)
+}
+fn main() {
+    print(total([1, 2, 3].map(|x| x * 2)))
+    print(big())
+}

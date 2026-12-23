@@ -1,0 +1,17 @@
+//! Module weights of the library, written by tests/check/mklib.py from spec/api
+pub enum Kind { F32, F16, BF16, I32, Q8_0, Q6_K, Q5_K, Q4_K, Q4_0, Other(int) }
+pub struct Weight { pub name: str, pub kind: Kind, pub shape: [int], pub data: [u8] }
+impl Weight {
+    pub fn matvec(self, x: [f32], mut out: [f32]) noalloc { }
+    pub fn row(self, i: int, mut out: [f32]) noalloc { }
+    @alias("tensor", "to_f32") pub fn to_tensor<s>(self) -> Tensor<f32, s> ! Error { panic("") }
+    pub fn view<K, s>(self) -> Tensor<K, s> ! Error { panic("") }
+}
+pub struct Weights { hidden: int = 0 }
+impl Weights {
+    @alias("tensor", "tensor_view") pub fn get(self, name: str) -> Weight? { panic("") }
+    pub fn tensors(self) -> [Weight] { panic("") }
+    @alias("meta") pub fn metadata(self, key: str) -> Json? { panic("") }
+    pub fn add<K, s>(mut self, name: str, x: Tensor<K, s>) { }
+    @alias("set_meta", "add_metadata", "set") pub fn set_metadata(mut self, key: str, value: Json) { }
+}

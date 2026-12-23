@@ -1,0 +1,21 @@
+//! spec: 2.3 hashing exists for every type whose parts have it
+//! expect:
+//! | 2 p 3 None 4 12
+struct Point { x: int, y: int }
+enum Side { Left, Right(int) }
+fn main() {
+    mut a = Map<(int, str), int>()
+    a[(1, "x")] = 1
+    a[(1, "y")] = 2
+    mut b = Map<Point, str>()
+    b[Point(1, 2)] = "p"
+    mut c = Map<Side, int>()
+    c[Left] = 1
+    c[Right(3)] = 2
+    c[Right(4)] = 3
+    mut d = Map<char, bool>()
+    for x in "hello".chars() { d[x] = true }
+    mut e = Map<[int], int>()
+    e[[1, 2]] = 12
+    print(f"{a[(1, "y")]} {b[Point(x: 1, y: 2)]} {c[Right(4)]} {c.get(Right(5))} {d.len()} {e[[1, 2]]}")
+}

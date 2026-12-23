@@ -1,0 +1,14 @@
+//! spec: 3.3 a resource closes when it is overwritten
+//! expect:
+//! | first
+//! | second
+fn main() ! Error {
+    let dir = fs.temp_dir()?
+    mut f = fs.create(path.join(dir, "a.txt"))?
+    f.write("first")
+    f = fs.create(path.join(dir, "b.txt"))?
+    print(fs.read_text(path.join(dir, "a.txt"))?)
+    f.write("second")
+    f.close()?
+    print(fs.read_text(path.join(dir, "b.txt"))?)
+}

@@ -1,0 +1,23 @@
+//! What tasks share is a `Mutex`, `Atomic`, `Channel` or `Once`. Here is what works on two of them, and what a loop does that waits for one.
+
+@trusted("docs/runtime.md") extern fn rt_spin() uses none
+
+/// Calls f with the values of both while nobody else has one of them. It is the only way to hold two: they are taken in an order that is
+/// the same for everybody, so nobody waits for ever.
+///
+/// ```
+/// let (a, b) = (Mutex(10), Mutex(1))
+/// sync.lock_both(a, b, |mut x, mut y| { x -= 3; y += 3 })
+/// assert a.lock(|v| v) == 7 && b.lock(|v| v) == 4
+/// ```
+@no_wait @alias("with_both", "lock2", "lock_pair")
+pub fn lock_both<A, B, R>(a: Mutex<A>, b: Mutex<B>, f: fn(mut A, mut B) -> R) -> R uses shared, waits { hold_both(a, b, f) }
+
+/// Tells the processor that a loop waits for an `Atomic` that another task is about to change.
+///
+/// ```
+/// let ready = Atomic(true)
+/// while !ready.load() { sync.spin_loop() }
+/// ```
+@alias("spin_hint", "pause")
+pub fn spin_loop() { rt_spin() }

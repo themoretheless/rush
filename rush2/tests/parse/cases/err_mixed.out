@@ -1,0 +1,119 @@
+struct Point
+  field x
+    type: type
+      name int
+  field y
+    type: type
+      name int
+impl
+  for: type
+    name Point
+  fn sum
+    flags self
+    param self
+    result: type
+      name int
+    body: block
+      let
+        bind z
+        value: binary +
+          field x
+            name self
+          return
+            binary *
+              name z
+              binary +
+                int 3
+                int 4
+fn wide
+  param a
+    type: type
+      name int
+  param b
+    type: _
+  result: type
+    name int
+  body: block
+    let
+      bind s
+      value: str "Größe → 日本語 und noch viel mehr Text"
+    return
+      match
+        name a
+        arm
+          const
+            int 1
+          do: int 2
+        arm
+          any
+          do: error
+test names
+  body: block
+    assert
+      binary ==
+        call
+          name wide
+          arg: arg
+            int 1
+          arg: arg
+            int 2
+        error
+---- messages
+error[E0112]: this `(` is never closed
+  --> err_mixed.rush:9:20 in Point.sum
+9 |         return z * (3 + 4
+                       ^
+  9:26 `)` belongs here, as the next line shows
+  try F1: return z * (3 + 4)
+error[E0124]: `b` needs a type; only names inside of functions get theirs from the value
+  --> err_mixed.rush:13:17 in wide
+13 | fn wide(a: int, b) -> int {
+                     ^
+  try F2: fn wide(a: int, b: int) -> int {
+error[E0115]: the statement should end before `foo`
+  --> err_mixed.rush:14:61 in wide
+14 |     let s = "Größe → 日本語 und noch viel mehr Text" foo
+                                                          ^^^
+  14:5 it begins here
+  try F3:
+       let s = "Größe → 日本語 und noch viel mehr Text"
+       foo
+error[E0110]: an expression is missing here, found `}`
+  --> err_mixed.rush:15:31 in wide
+15 |     return match a { 1 => 2, _ => }
+                                      ^
+  `?` marks a place that is still open; `rush check` tells what fits there
+  try F4: return match a { 1 => 2, _ => ? }
+error[E0110]: an expression is missing here, found the end of the line
+  --> err_mixed.rush:19:25 in test "names"
+19 |     assert wide(1, 2) == 
+                             ^
+  `?` marks a place that is still open; `rush check` tells what fits there
+  try F5: assert wide(1, 2) == ? 
+note[N524]: the type stands behind the name: `x: int` (err_mixed.rush:3:5)
+---- repaired
+struct Point {
+    x: int
+    y: int
+}
+
+impl Point {
+    fn sum(self) -> int {
+        let z = self.x +
+        return z * (3 + 4
+    }
+}
+
+fn wide(a: int, b) -> int {
+    let s = "Größe → 日本語 und noch viel mehr Text" foo
+	return match a { 1 => 2, _ => }
+}
+
+test "names" {
+    assert wide(1, 2) == 
+}
+9:20 E0112 this `(` is never closed
+13:17 E0124 `b` needs a type; only names inside of functions get theirs from the value
+14:61 E0115 the statement should end before `foo`
+15:31 E0110 an expression is missing here, found `}`
+19:25 E0110 an expression is missing here, found the end of the line

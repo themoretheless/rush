@@ -1,0 +1,363 @@
+//! Sorting. Numbers, characters and truth values are sorted in place without memory, all others by merging: equal elements keep their order
+
+impl<T> mut [T] {
+    /// The smallest first. Equal elements keep their order, floats have their total order with NaN last: ```mut xs = [3, 1, 2]; xs.sort(); xs == [1, 2, 3]```
+    pub fn sort(mut self) {
+        let (p, n, size, kind) = (mem.ptr(self), self.len(), size_of<T>(), T.sorts_as())
+        if kind == 0 { merge_sort(p, n, |a: T, b: T| a.below(b)) }
+        else if size == 1 && n > 200 { count_sort(p.cast<u8>(), n, if kind == 2 { 128 } else { 0 }) }
+        else if kind == 1 {
+            if size == 8 { quick_sort(p.cast<u64>(), n) } else if size == 4 { quick_sort(p.cast<u32>(), n) } else if size == 2 { quick_sort(p.cast<u16>(), n) } else { quick_sort(p.cast<u8>(), n) }
+        } else {
+            let m = if kind == 3 { nan_last(p, n) } else { n }
+            if size == 8 { signed_sort(p.cast<int>(), m, kind == 3) } else if size == 4 { signed_sort(p.cast<i32>(), m, kind == 3) } else if size == 2 { signed_sort(p.cast<i16>(), m, kind == 3) } else { quick_sort(p.cast<i8>(), n) }
+        }
+        mem.touch(mut self)
+    }
+    /// `before(a, b)` answers whether a comes first: ```mut xs = [3, 1, 2]; xs.sort_by(|a, b| b < a); xs == [3, 2, 1]```
+    pub fn sort_by<O: Order>(mut self, before: fn(T, T) -> O) { merge_sort(mem.ptr(self), self.len(), |a: T, b: T| before(a, b).less()); mem.touch(mut self) }
+    /// By the value of f, which may be called several times for one element: ```mut xs = [-3, 1, 2]; xs.sort_by_key(|x| x.abs()); xs == [1, 2, -3]```
+    pub fn sort_by_key<K: Ord>(mut self, f: fn(T) -> K) {
+        if const mem.owned<K>() {
+            // Keys that need memory are made once for each element
+            let (p, n) = (mem.ptr(self), self.len())
+            mut keys: List<(K, int)> = self.enumerate().map(|(i, x)| (f(x), i)).collect()
+            keys.sort_by(|a, b| a.0.below(b.0))
+            let old = List<T>.with_capacity(n)
+            mem.copy(old.ptr, p, n)
+            for i in 0..n { mem.set(p, i, old.ptr, keys[i].1) }
+            mem.touch(mut self)
+        } else { self.sort_by(|a, b| f(a).below(f(b))) }
+    }
+}
+
+// ---- numbers
+
+/// Quicksort: the partition has no branch that depends on an element, parts of up to 32 elements go through a network, long runs are split by digits first, and after too many bad pivots a heap ends it
+fn quick_sort<T: Int>(p: Ptr<T>, n: int) {
+    if n < 2 { return }
+    // One run, up or down, needs no more
+    let down = p.load(1) < p.load(0)
+    mut m = 2
+    while m < n && (p.load(m) < p.load(m -% 1)) == down { m = m +% 1 }
+    if m < n { quick_part(p, n, 2 * n.ilog2(), None) } else if down { mem.mrun(p, n).reverse() }
+}
+fn quick_part<T: Int>(p: Ptr<T>, n: int, tries: int, below: T?) {
+    mut (p, n, tries, below) = (p, n, tries, below)
+    while n > 32 {
+        if n >= DIGITS && digits_help(p, n) { digit_sort(p, n, tries); return }
+        if tries == 0 {
+            for i in (0..n / 2).rev() { sink(p, i, n, |a: T, b: T| b < a) }
+            for i in (1..n).rev() { mem.exchange(p, 0, i); sink(p, 0, i, |a: T, b: T| b < a) }
+            return
+        }
+        tries -= 1
+        let pivot = middle(p, n)
+        // Nothing here is below the pivot of the part in front. When this one is equal to it, all its equals go to the front and are done
+        let again = below == Some(pivot)
+        let m = if again { split(p, n, |x: T| x <= pivot) } else { split(p, n, |x: T| x < pivot) }
+        if !again { quick_part(p, m, tries, below) }
+        (p, n, below) = (p.add(m), n -% m, Some(pivot))
+    }
+    small_sort(p, n)
+}
+/// What 64 elements say: a pivot does better when the run is nearly sorted, and when many elements have the same digit, as floats around zero have
+fn digits_help<T: Int>(p: Ptr<T>, n: int) -> bool {
+    let step = n / 64
+    mut (least, most, falls) = (p.load(0), p.load(0), 0)
+    for i in 0..64 {
+        let x = p.load(i *% step)
+        (least, most) = (least.min(x), most.max(x))
+        falls = falls +% int(p.load(i *% step +% 1) < x)
+    }
+    if falls < 8 { return false }
+    let shift = (T.BITS - 4 - (most -% least).leading_zeros()).max(0)
+    mut counts = [0; 16]
+    let c = Ptr.of(mut counts[0])
+    mut many = 0
+    for i in 0..64 {
+        let d = digit(p.load(i *% step), least, shift) & 15             // a signed difference may bring its sign along
+        c.store(d, c.load(d) +% 1)
+        many = many.max(c.load(d))
+    }
+    many <= 24
+}
+/// From so many elements on a digit of eight bits splits better than a pivot
+const DIGITS: int = 1500
+/// Radix sort in place: the elements go to one of 256 parts by the eight highest bits in which the numbers from the least to the greatest differ, and
+/// each part is sorted on its own
+fn digit_sort<T: Int>(p: Ptr<T>, n: int, tries: int) {
+    mut (least, most) = (p.load(0), p.load(0))
+    for i in 0..n { let x = p.load(i); least = least.min(x); most = most.max(x) }
+    // For signed numbers the difference may not fit: its bits are right, and so are the eight that are cut out
+    let bits = T.BITS - (most -% least).leading_zeros()
+    if bits == 0 { return }
+    let shift = (bits - 8).max(0)
+    mut (starts, places, ends, open) = ([0; 256], [0; 256], [0; 256], [0; 256])
+    let (starts, places, ends, open) = (Ptr.of(mut starts[0]), Ptr.of(mut places[0]), Ptr.of(mut ends[0]), Ptr.of(mut open[0]))
+    for i in 0..n { let d = digit(p.load(i), least, shift); ends.store(d, ends.load(d) +% 1) }
+    mut (at, left) = (0, 0)
+    for d in 0..256 {
+        starts.store(d, at)
+        places.store(d, at)
+        at = at +% ends.load(d)
+        ends.store(d, at)
+        if at > places.load(d) { open.store(left, d); left = left +% 1 }
+    }
+    // Each round walks over what is not in order yet and exchanges every element with the next place of its part. No exchange waits for the one before,
+    // and in every round each part gets at least one element
+    while left > 1 {
+        mut still = 0
+        for k in 0..left {
+            let part = open.load(k)
+            let to = ends.load(part)
+            for i in places.load(part)..to {
+                let x = p.load(i)
+                let d = digit(x, least, shift)
+                let q = places.load(d)
+                places.store(d, q +% 1)
+                p.store(i, p.load(q))
+                p.store(q, x)
+            }
+            open.store(still, part)
+            still = still +% int(places.load(part) < to)
+        }
+        left = still
+    }
+    if shift == 0 { return }
+    for d in 0..256 {
+        let from = starts.load(d)
+        let m = ends.load(d) -% from
+        if m > 1 { quick_part(p.add(from), m, tries, None) }
+    }
+}
+@inline fn digit<T: Int>(x: T, least: T, shift: int) -> int { int(u8.wrapping((x -% least) >> shift)) }
+/// About the middle: the median of three, of three medians of three …
+fn middle<T: Int>(p: Ptr<T>, n: int) -> T {
+    let step = n / 8
+    let (a, b, c) = if n < 128 { (p.load(0), p.load(step *% 4), p.load(step *% 7)) } else { (middle(p, step), middle(p.add(step *% 4), step), middle(p.add(step *% 7), step)) }
+    a.min(b).max(a.max(b).min(c))
+}
+/// Moves the elements for which `front` holds to the front, and tells how many they are
+fn split<T>(p: Ptr<T>, n: int, front: fn(T) -> bool) -> int {
+    let first = p.load(0)
+    mut m = 0
+    for i in 1..n {
+        let x = p.load(i)
+        p.store(i -% 1, p.load(m))
+        p.store(m, x)
+        m = m +% int(front(x))
+    }
+    p.store(n -% 1, p.load(m))
+    p.store(m, first)
+    m +% int(front(first))
+}
+/// Up to 32 elements: groups of eight, filled up with the greatest number, and one or two rounds of merging
+fn small_sort<T: Int>(p: Ptr<T>, n: int) {
+    mut (a, b) = ([T.MAX; 32], [T.MAX; 32])
+    let (a, b) = (Ptr.of(mut a[0]), Ptr.of(mut b[0]))
+    mem.copy(a, p, n)
+    for i in 0..(n + 7) / 8 { sort_eight(a.add(i *% 8)) }
+    if n <= 8 { mem.copy(p, a, n); return }
+    merge_ends(a, b, 8)
+    if n <= 16 { mem.copy(p, b, n); return }
+    merge_ends(a.add(16), b.add(16), 8)
+    merge_ends(b, a, 16)
+    mem.copy(p, a, n)
+}
+@inline fn two<T: Int>(a: T, b: T) -> (T, T) { let turned = b < a; (if turned { b } else { a }, if turned { a } else { b }) }
+fn sort_eight<T: Int>(p: Ptr<T>) {
+    mut (a, b, c, d, e, f, g, h) = (p.load(0), p.load(1), p.load(2), p.load(3), p.load(4), p.load(5), p.load(6), p.load(7))
+    (a, c) = two(a, c); (b, d) = two(b, d); (e, g) = two(e, g); (f, h) = two(f, h)
+    (a, e) = two(a, e); (b, f) = two(b, f); (c, g) = two(c, g); (d, h) = two(d, h)
+    (a, b) = two(a, b); (c, d) = two(c, d); (e, f) = two(e, f); (g, h) = two(g, h)
+    (c, e) = two(c, e); (d, f) = two(d, f); (b, e) = two(b, e); (d, g) = two(d, g)
+    (b, c) = two(b, c); (d, e) = two(d, e); (f, g) = two(f, g)
+    p.store(0, a); p.store(1, b); p.store(2, c); p.store(3, d); p.store(4, e); p.store(5, f); p.store(6, g); p.store(7, h)
+}
+/// Two sorted runs of k elements side by side become one, from both ends at once: no end has to be tested
+fn merge_ends<T: Int>(a: Ptr<T>, to: Ptr<T>, k: int) {
+    mut (l, r, x, y) = (0, k, k -% 1, 2 *% k -% 1)
+    for i in 0..k {
+        let (u, v) = (a.load(l), a.load(r))
+        let right = v < u
+        to.store(i, if right { v } else { u })
+        (l, r) = (l +% int(!right), r +% int(right))
+        let (u, v) = (a.load(x), a.load(y))
+        let left = v < u
+        to.store(2 *% k -% 1 -% i, if left { u } else { v })
+        (x, y) = (x -% int(left), y -% int(!left))
+    }
+}
+/// The bits of floats as numbers in the total order, and back
+fn signed_sort<T: Int>(p: Ptr<T>, n: int, turn: bool) {
+    if turn { turn_bits(p, n) }
+    quick_sort(p, n)
+    if turn { turn_bits(p, n) }
+}
+fn turn_bits<T: Int>(p: Ptr<T>, n: int) { for i in 0..n { let x = p.load(i); p.store(i, x ^ (x >> (T.BITS - 1) & T.MAX)) } }
+/// Moves every NaN to the end, in their order, and tells how many other elements there are
+fn nan_last<T>(p: Ptr<T>, n: int) -> int {
+    mut m = n
+    for i in (0..n).rev() { let x = p.load(i); if x != x { m -= 1; mem.exchange(p, i, m) } }
+    m
+}
+/// Elements of one byte: counted and written anew
+fn count_sort(p: Ptr<u8>, n: int, flip: int) {
+    mut counts = [0; 256]
+    for i in 0..n { counts[p.load(i)] += 1 }
+    mut at = 0
+    for i in 0..256 { let x = i ^ flip; mem.fill(p.add(at), x, counts[x]); at = at +% counts[x] }
+}
+
+// ---- elements of any type, in the order of `before`. When its answers contradict each other the order is some order, but no element is lost or doubled
+
+/// Elements without order are split by pivots, which is quick when many are equal; runs that are there already are merged
+fn merge_sort<T>(p: Ptr<T>, n: int, before: fn(T, T) -> bool) {
+    if run_at(p, n, before) == n { return }
+    let spare = List<T>.with_capacity(n + 1)
+    if n > 64 && no_runs(p, n, before) { stable_quick(p, spare.ptr, n, 2 * n.ilog2(), before) } else { merge_runs(p, spare.ptr, n, before) }
+}
+/// Do neighbours stand in no order? 32 pairs are asked
+fn no_runs<T>(p: Ptr<T>, n: int, before: fn(T, T) -> bool) -> bool {
+    let step = (n - 20) / 32
+    mut (falls, rises) = (0, 0)
+    for i in 0..32 { let k = 19 + i * step; falls += int(before(p.load(k + 1), p.load(k))); rises += int(before(p.load(k), p.load(k + 1))) }
+    falls >= 4 && rises >= 4
+}
+/// Stable quicksort: the elements go to q, those for the front from its start on, the others from its end backwards, and return. q has room for n + 1; the
+/// pivot waits behind the elements. Whatever `before` answers, every element is written exactly once, and after too many bad pivots the runs are merged
+fn stable_quick<T>(p: Ptr<T>, q: Ptr<T>, n: int, tries: int, before: fn(T, T) -> bool) {
+    // Parts that wait: begin, number, tries, whether the pivot in front of it stands at its end in q
+    mut (starts, counts, left, top) = ([0; 64], [0; 64], [0; 64], 0)
+    mut (at, n, tries) = (0, n, tries)
+    loop {
+        if n > 32 && tries > 0 {
+            let (a, b) = (p.add(at), q.add(at))
+            let k = pivot_of(a, n, before)
+            mem.copy(b.add(n), a.add(k), 1)
+            mut m = halves(a, b, n, |x: T| before(x, b.load(n)))
+            if m == 0 {
+                // Nothing comes before the pivot: its equals are done
+                m = halves(a, b, n, |x: T| !before(b.load(n), x))
+                (at, n, tries) = (at + m, n - m, tries - 1)
+                continue
+            }
+            // The smaller part waits, so 64 places are enough
+            let (l, r) = (m, n - m)
+            tries -= 1
+            if l < r { (starts[top], counts[top], left[top]) = (at, l, tries); (at, n) = (at + m, r) } else { (starts[top], counts[top], left[top]) = (at + m, r, tries); n = l }
+            top += 1
+            continue
+        }
+        if n > 1 { merge_runs(p.add(at), q.add(at), n, before) }
+        if top == 0 { break }
+        top -= 1
+        (at, n, tries) = (starts[top], counts[top], left[top])
+    }
+}
+/// Those for which `front` holds go to the front, both parts keep their order: how many there are
+@inline fn halves<T>(a: Ptr<T>, b: Ptr<T>, n: int, front: fn(T) -> bool) -> int {
+    mut m = 0
+    for i in 0..n { let yes = front(a.load(i)); mem.set(b, if yes { m } else { n -% 1 -% i +% m }, a, i); m = m +% int(yes) }
+    mem.copy(a, b, m)
+    for k in 0..n -% m { mem.set(a, m +% k, b, n -% 1 -% k) }
+    m
+}
+/// The position of the median of three medians of three
+fn pivot_of<T>(p: Ptr<T>, n: int, before: fn(T, T) -> bool) -> int {
+    let step = n / 9
+    let three = |a: int, b: int, c: int| {
+        let (ab, bc, ac) = (before(p.load(a), p.load(b)), before(p.load(b), p.load(c)), before(p.load(a), p.load(c)))
+        if ab == bc { b } else if ab == ac { c } else { a }
+    }
+    three(three(0, step, 2 * step), three(3 * step, 4 * step, 5 * step), three(6 * step, 7 * step, 8 * step))
+}
+/// Powersort: runs that are there already are used, short ones are made longer, and neighbours are merged in the order of a balanced tree. Each merge goes
+/// from the elements to a second place for them, or back
+fn merge_runs<T>(p: Ptr<T>, q: Ptr<T>, n: int, before: fn(T, T) -> bool) {
+    mut (at, len, over) = (0, run_at(p, n, before), false)
+    if len == n { return }
+    // Runs that wait: where each begins, whether it lies in the second place, and the depth of its merge with the one behind it
+    mut (start, away, depth, top) = ([0; 64], [false; 64], [0; 64], 0)
+    loop {
+        let next = at + len
+        let more = if next < n { run_at(p.add(next), n - next, before) } else { 0 }
+        let d = if next < n { depth_of(2 * at + len, 2 * next + more, n) } else { 0 }
+        while top > 0 && depth[top - 1] > d {
+            top -= 1
+            let from = start[top]
+            let h = at - from
+            // Both have to lie in one place: the shorter one moves
+            if away[top] != over {
+                let (a, b) = if over { (q, p) } else { (p, q) }
+                if h < len { mem.copy(a.add(from), b.add(from), h) } else { mem.copy(b.add(at), a.add(at), len); over = !over }
+            }
+            let (a, to) = if over { (q, p) } else { (p, q) }
+            if merge(a.add(from), to.add(from), h, h + len, before) { over = !over }
+            (at, len) = (from, h + len)
+        }
+        if next == n { break }
+        (start[top], away[top], depth[top]) = (at, over, d)
+        top += 1
+        (at, len, over) = (next, more, false)
+    }
+    if over { mem.copy(p, q, n) }
+}
+/// The depth in a balanced tree over n elements of the border between two runs, whose middles are a / 2 and b / 2: the first binary digit of a / 2n and b / 2n that differs
+fn depth_of(a: int, b: int, n: int) -> int {
+    mut (a, b, d) = (a, b, 1)
+    while (a >= n) == (b >= n) {
+        if a >= n { a -= n; b -= n }
+        (a, b, d) = (2 * a, 2 * b, d + 1)
+    }
+    d
+}
+/// The length of the run at the beginning. One that goes down is turned round, a short one is made longer
+fn run_at<T>(p: Ptr<T>, n: int, before: fn(T, T) -> bool) -> int {
+    if n < 2 { return n }
+    let down = before(p.load(1), p.load(0))
+    mut m = 2
+    while m < n && before(p.load(m), p.load(m -% 1)) == down { m = m +% 1 }
+    if down { for k in 0..m / 2 { mem.exchange(p, k, m -% 1 -% k) } }
+    while m < n && m < 20 {
+        let x = p.take(m)
+        mut k = m
+        while k > 0 && before(x, p.load(k -% 1)) { mem.set(p, k, p, k -% 1); k = k -% 1 }
+        p.store(k, x)
+        m = m +% 1
+    }
+    m
+}
+/// The sorted parts a[..h] and a[h..n] in one at `to`; false = they are in order already and stay where they are
+fn merge<T>(a: Ptr<T>, to: Ptr<T>, h: int, n: int, before: fn(T, T) -> bool) -> bool {
+    // What comes before the other part, and what comes behind it, moves as it is
+    let low = mem.run(a, h).partition_point(|x: T| !before(a.load(h), x))
+    if low == h { return false }
+    let high = h + mem.run(a.add(h), n - h).partition_point(|x: T| before(x, a.load(h - 1)))
+    mem.copy(to, a, low)
+    mem.copy(to.add(high), a.add(high), n - high)
+    // Both ends grow at once: two chains of loads that do not wait for each other
+    let k = (h - low).min(high - h)
+    mut (l, r, x, y) = (low, h, h -% 1, high -% 1)
+    for i in 0..k {
+        let right = before(a.load(r), a.load(l))
+        mem.set(to, low +% i, a, if right { r } else { l })
+        (l, r) = (l +% int(!right), r +% int(right))
+        let left = before(a.load(y), a.load(x))
+        mem.set(to, high -% 1 -% i, a, if left { x } else { y })
+        (x, y) = (x -% int(left), y -% int(!left))
+    }
+    // Did both ends take the same element? Then `before` contradicts itself, and the front does it alone
+    if l > x +% 1 || r > y +% 1 { merge_between(a, to.add(low), low, h -% 1, h, high -% 1, before) } else { merge_between(a, to.add(low +% k), l, x, r, y, before) }
+    true
+}
+/// Merges a[l..=x] and a[r..=y], from the front alone
+fn merge_between<T>(a: Ptr<T>, to: Ptr<T>, l: int, x: int, r: int, y: int, before: fn(T, T) -> bool) {
+    mut (l, r) = (l, r)
+    for i in 0..x -% l +% y -% r +% 2 {
+        let right = l > x || (r <= y && before(a.load(r), a.load(l)))
+        mem.set(to, i, a, if right { r } else { l })
+        (l, r) = (l +% int(!right), r +% int(right))
+    }
+}

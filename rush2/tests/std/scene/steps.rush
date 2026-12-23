@@ -1,0 +1,17 @@
+// The pile of pile.rush without pictures: STEPS steps, for the memory that they take
+fn main() {
+    mut w = World()
+    w.add_body(Body(Ground, mass: 0))
+    mut rng = Rng(seed: 3)
+    let wedge = [Vec3(-0.25, -0.12, -0.2), Vec3(0.25, -0.12, -0.2), Vec3(-0.25, -0.12, 0.2), Vec3(0.25, -0.12, 0.2), Vec3(0, 0.25, -0.2), Vec3(0, 0.25, 0.2)]
+    for i in 0..60 {
+        let at = Vec3(rng.f32() * 1.6 - 0.8, 0.5 + 0.3 * f32(i), rng.f32() * 1.6 - 0.8)
+        let turn = Quat.from_euler(rng.f32() * 6, rng.f32() * 6, rng.f32() * 6)
+        let shape: Collider = match i % 4 { 0 => Box(Vec3(0.4, 0.3, 0.5)), 1 => Ball(0.2), 2 => Capsule(0.12, 0.6), _ => Hull(wedge) }
+        w.add_body(Body(shape, at: at, turn: turn))
+    }
+    for _ in 0..STEPS { w.step() }
+    mut fastest = f32(0)
+    for (_, b) in w.bodies.iter() { fastest = fastest.max(b.velocity.length()) }
+    print(f"{w.contacts.len()} contacts, fastest {fastest:.4}")
+}

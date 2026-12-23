@@ -1,0 +1,267 @@
+// The library, part 4: geometry, solids, meshes, pictures, scenes, rendering. Conventions: first paragraph of chapter 10.
+// A method without `mut self` gives a new value: mesh.translate(v) does not change the mesh. No effects, except where it is said.
+// module geom: layer 2
+const MM = 0.001
+const CM = 0.01
+fn radians(degrees: f32) -> f32                                   // known without a module, like MM and CM
+struct Vec2 { x: f32 = 0, y: f32 = 0 }
+struct Vec3 { x: f32 = 0, y: f32 = 0, z: f32 = 0 }                // 12 bytes. + - * / with a vector (by parts) and with a number
+struct Vec4 { x: f32 = 0, y: f32 = 0, z: f32 = 0, w: f32 = 0 }
+impl Vec3 {                                                       // Vec2 and Vec4 have the same functions without cross; constants ZERO ONE X Y Z
+    fn splat(v: f32) -> Vec3
+    fn dot(self, o: Vec3) -> f32  fn cross(self, o: Vec3) -> Vec3
+    fn length(self) -> f32  fn length_squared(self) -> f32  fn distance(self, o: Vec3) -> f32
+    fn normalize(self) -> Vec3                                    // shorter than about 1e-19: ZERO
+    fn lerp(self, o: Vec3, t: f32) -> Vec3  fn min(self, o: Vec3) -> Vec3  fn max(self, o: Vec3) -> Vec3  fn abs(self) -> Vec3
+    fn reflect(self, normal: Vec3) -> Vec3  fn any_orthogonal(self) -> Vec3  fn angle_between(self, o: Vec3) -> f32  fn is_finite(self) -> bool
+}
+struct Quat { x: f32 = 0, y: f32 = 0, z: f32 = 0, w: f32 = 1 }    // Quat() turns nothing; q * v turns v, a * b turns by b first
+impl Quat {
+    fn from_axis_angle(axis: Vec3, angle: f32) -> Quat
+    fn from_euler(yaw: f32 = 0, pitch: f32 = 0, roll: f32 = 0) -> Quat      // roll about Z first, then pitch about X, then yaw about Y
+    fn from_rotation_arc(from: Vec3, to: Vec3) -> Quat            // the shortest turn from one direction to the other
+    fn inverse(self) -> Quat  fn normalize(self) -> Quat  fn slerp(self, o: Quat, t: f32) -> Quat
+    fn to_mat3(self) -> Mat3  fn to_axis_angle(self) -> (Vec3, f32)
+}
+struct Mat3 { x: Vec3 = Vec3.X, y: Vec3 = Vec3.Y, z: Vec3 = Vec3.Z }      // columns; m * v, m * n
+impl Mat3 { fn transpose(self) -> Mat3  fn inverse(self) -> Mat3?  fn determinant(self) -> f32 }
+struct Affine3 { x: Vec3 = Vec3.X, y: Vec3 = Vec3.Y, z: Vec3 = Vec3.Z, t: Vec3 = Vec3.ZERO }      // 48 bytes; a * b applies b first
+impl Affine3 {
+    fn translation(v: Vec3) -> Affine3  fn rotation(q: Quat) -> Affine3  fn scale(v: Vec3) -> Affine3
+    fn from_trs(at: Vec3 = Vec3.ZERO, turn: Quat = Quat(), scale: Vec3 = Vec3.ONE) -> Affine3
+    fn transform_point(self, p: Vec3) -> Vec3  fn transform_vector(self, v: Vec3) -> Vec3  fn transform_normal(self, n: Vec3) -> Vec3
+    fn inverse(self) -> Affine3?  fn decompose(self) -> (Vec3, Quat, Vec3)
+}
+struct Mat4 { x: Vec4 = Vec4.X, y: Vec4 = Vec4.Y, z: Vec4 = Vec4.Z, w: Vec4 = Vec4.W }      // Mat4() changes nothing; m * n, m * v
+impl Mat4 {
+    fn look_at(eye: Vec3, target: Vec3, up: Vec3 = Vec3.Y) -> Mat4
+    fn perspective(fov: f32, aspect: f32, near: f32 = 0.01) -> Mat4
+    fn orthographic(width: f32, height: f32, near: f32, far: f32) -> Mat4
+    fn project_point(self, p: Vec3) -> Vec3  fn inverse(self) -> Mat4?  fn transpose(self) -> Mat4
+}
+struct Aabb { min: Vec3 = Vec3.splat(f32.INFINITY), max: Vec3 = Vec3.splat(-f32.INFINITY) }      // Aabb() is empty
+impl Aabb {
+    fn from_points(points: [Vec3]) -> Aabb
+    fn size(self) -> Vec3  fn center(self) -> Vec3
+    fn expand(self, p: Vec3) -> Aabb  fn union(self, o: Aabb) -> Aabb  fn inflate(self, by: f32) -> Aabb
+    fn contains(self, p: Vec3) -> bool  fn intersects(self, o: Aabb) -> bool  fn intersect_ray(self, r: Ray) -> (f32, f32)?
+}
+struct Ray { origin: Vec3, dir: Vec3, near: f32 = 0, far: f32 = f32.INFINITY }
+impl Ray { fn at(self, t: f32) -> Vec3 }
+struct Plane { normal: Vec3, offset: f32 = 0 }
+
+// module geo: layer 2. Meshes: centred at the origin, axis Y, closed, faces outwards. An outline lies in the XY plane
+struct Mesh { positions: List<Vec3>, triangles: List<[u32; 3]>, normals: List<Vec3> = [], uvs: List<Vec2> = [] }
+fn box(size: Vec3) -> Mesh
+fn cube(size: f32) -> Mesh
+fn sphere(radius: f32, segments: int = 32) -> Mesh
+fn icosphere(radius: f32, levels: int = 3) -> Mesh
+fn cylinder(radius: f32, height: f32, segments: int = 32) -> Mesh      // upright: axis Y, from -height / 2 to height / 2
+fn cone(radius: f32, height: f32, top: f32 = 0, segments: int = 32) -> Mesh      // upright: axis Y, from -height / 2 to height / 2
+fn capsule(radius: f32, height: f32, segments: int = 32) -> Mesh      // upright: axis Y, from -height / 2 to height / 2
+fn torus(radius: f32, tube: f32, segments: int = 48, sides: int = 24) -> Mesh      // lies flat: axis Y, round from above; rotate_x(radians(90)) stands it up, like the handle of a mug
+fn disk(radius: f32, segments: int = 32) -> Mesh                  // in the XZ plane, faces up, like plane and heightfield
+fn plane(size: Vec2, cells: (int, int) = (1, 1)) -> Mesh
+fn heightfield(size: Vec2, cells: (int, int), height: fn(f32, f32) -> f32) -> Mesh
+fn extrude(outline: [Vec2], height: f32, holes: [[Vec2]] = []) -> Mesh      // along Z, from -height / 2 to height / 2
+fn revolve(outline: [Vec2], segments: int = 48) -> Mesh           // about Y
+fn sweep(outline: [Vec2], path: [Vec3], closed: bool = false) -> Mesh      // [2]
+fn convex_hull(points: [Vec3]) -> Mesh                            // [2]
+fn rect(size: Vec2, round: f32 = 0) -> List<Vec2>                 // outlines
+fn circle(radius: f32, segments: int = 48) -> List<Vec2>
+impl Mesh {
+    fn translate(self, v: Vec3) -> Mesh  fn rotate(self, q: Quat) -> Mesh  fn scale(self, k: Vec3) -> Mesh  fn transform(self, a: Affine3) -> Mesh
+    fn rotate_x(self, angle: f32) -> Mesh  fn rotate_y(self, angle: f32) -> Mesh  fn rotate_z(self, angle: f32) -> Mesh      // radians: rotate(Quat.from_axis_angle(Vec3.X, angle))
+    fn merge(self, o: Mesh) -> Mesh                               // both side by side; solids are united with sdf
+    fn flip(self) -> Mesh                                         // inside out
+    fn weld(self, within: f32 = 1e-6) -> Mesh
+    fn compute_normals(self, crease: f32 = radians(30)) -> Mesh
+    fn split(self, by: Plane) -> (Mesh, Mesh)
+    fn components(self) -> List<Mesh>                             // the parts that do not touch each other
+    fn bounds(self) -> Aabb  fn size(self) -> Vec3  fn area(self) -> f64  fn volume(self) -> f64  fn centroid(self) -> Vec3  fn euler_characteristic(self) -> int
+    fn is_watertight(self) -> bool                                // every directed edge has its opposite equally often; equal positions are one corner
+    fn validate(self) -> List<Finding>                            // numbers that are not finite, indices, triangles without area, open edges
+    fn simplify(self, keep: f32 = 0.25, within: f32 = 0) -> Mesh      // [2] down to this part of the triangles; or with `within` as far as no place moves by more. uvs go along
+    fn subdivide(self, times: int = 1) -> Mesh                    // [2]
+    fn generate_uvs(self, how: Unwrap = Box) -> Mesh              // [2]
+    fn meshlets(self, vertices: int = 64, triangles: int = 126) -> Meshlets      // [2]
+    fn subtract(self, o: Mesh) -> Mesh ! Error                    // [3] exact difference of meshes, union and intersect alike
+}
+struct Finding { rule: str, node: str, at: Vec3, value: f64, text: str, fix: str }
+enum Unwrap { Box, Cylinder, Planar }                             // [2]
+struct Meshlets { vertices: List<u32>, triangles: List<u8>, ranges: List<[u32; 4]>, bounds: List<Aabb> }      // [2]
+
+// module bvh: layer 2. Runs of plain elements: usable in par(gpu)
+struct Bvh
+struct Hit { t: f32, triangle: int, u: f32, v: f32 }
+impl Bvh {
+    fn build(m: Mesh) -> Bvh
+    fn raycast(self, r: Ray) -> Hit? noalloc                      // the nearest
+    fn occluded(self, r: Ray) -> bool noalloc                     // anything in the way
+    fn closest_point(self, p: Vec3, within: f32 = f32.INFINITY) -> Hit? noalloc
+    fn point(self, h: Hit) -> Vec3 noalloc
+    fn normal(self, h: Hit) -> Vec3 noalloc
+    fn query(self, box: Aabb, mut out: List<int>)                 // [2] all triangles that touch the box
+    fn refit(mut self, m: Mesh)                                   // [2] the same triangles at other places
+}
+
+// module sdf: layer 2. A solid is a value of one type, whatever it is made of; names and first parameters are those of geo
+struct Sdf
+fn box(size: Vec3, round: f32 = 0) -> Sdf requires within: 0 <= round && 2 * round <= size.x.min(size.y).min(size.z) * 1.000001      // round: the radius of all edges
+fn plate(size: Vec3, round: f32) -> Sdf requires within: 0 <= round && 2 * round <= size.x.min(size.z) * 1.000001      // a box whose four edges along Y are round; geo has none
+fn sphere(radius: f32) -> Sdf
+fn cylinder(radius: f32, height: f32, round: f32 = 0) -> Sdf requires within: 0 <= round && round <= radius * 1.000001 && 2 * round <= height * 1.000001      // upright: axis Y, from -height / 2 to height / 2
+fn cone(radius: f32, height: f32, top: f32 = 0) -> Sdf      // upright: axis Y, from -height / 2 to height / 2
+fn capsule(radius: f32, height: f32) -> Sdf      // upright: axis Y, from -height / 2 to height / 2
+fn torus(radius: f32, tube: f32) -> Sdf      // lies flat: axis Y, round from above; rotate_x(radians(90)) stands it up, like the handle of a mug
+fn half_space(p: Plane) -> Sdf                                    // everything behind the plane; only for subtract and intersect
+fn extrude(outline: [Vec2], height: f32, holes: [[Vec2]] = []) -> Sdf      // along Z, from -height / 2 to height / 2
+fn revolve(outline: [Vec2]) -> Sdf      // about Y
+fn from_fn(bounds: Aabb, f: dyn fn(Vec3) -> f32, slope: f32 = 1) -> Sdf      // [2] own function; slope = greatest change per metre
+impl Sdf {
+    fn translate(self, v: Vec3) -> Sdf  fn rotate(self, q: Quat) -> Sdf  fn scale(self, k: f32) -> Sdf
+    fn rotate_x(self, angle: f32) -> Sdf  fn rotate_y(self, angle: f32) -> Sdf  fn rotate_z(self, angle: f32) -> Sdf      // as for Mesh
+    fn union(self, o: Sdf, fillet: f32 = 0) -> Sdf                // a fillet stays inside of the box around both (10.3)
+    fn subtract(self, o: Sdf, fillet: f32 = 0) -> Sdf
+    fn intersect(self, o: Sdf, fillet: f32 = 0) -> Sdf
+    fn offset(self, by: f32) -> Sdf                               // thicker, with round edges
+    fn shell(self, wall: f32) -> Sdf                              // the wall lies inside the surface
+    fn mirror(self, normal: Vec3) -> Sdf                          // the solid and its mirror image
+    fn repeat(self, step: Vec3, count: int) -> Sdf
+    fn bounds(self) -> Aabb  fn size(self) -> Vec3
+    fn distance(self, p: Vec3) -> f32 noalloc
+    fn normal(self, p: Vec3) -> Vec3 noalloc
+    fn to_mesh(self, cell: f32, error: f32 = 0.01) -> Mesh ! Error                   // closed; edges stay sharp; Err with place and cell size when a detail falls between the cells
+}
+
+// module color: layer 2
+struct Color { r: f32, g: f32, b: f32, a: f32 = 1 }               // linear, Rec. 709; constants WHITE BLACK GRAY RED GREEN BLUE
+impl Color {
+    fn hex(text: str) -> Color                                    // "#d9482b", sRGB; only constants, checked while compiling
+    fn parse(text: str) -> Color ! Error                          // the same for a text known at run time
+    fn srgb(r: int, g: int, b: int, a: int = 255) -> Color
+    fn to_srgb8(self) -> Rgba8
+    fn luminance(self) -> f32
+    fn lerp(self, o: Color, t: f32) -> Color
+}
+struct Rgba8 { r: u8, g: u8, b: u8, a: u8 = 255 }                 // sRGB
+impl Rgba8 { fn to_linear(self) -> Color }
+
+// module image: layer 2. An image is a tensor: img[y, x], row 0 on top, index notation and par work on it
+type Image<P> = Tensor<P, [_, _]>
+enum Curve { Neutral, Linear, Agx }
+impl<P> Image<P> {
+    fn new(width: int, height: int, fill: P) -> Image<P>
+    fn width(self) -> int  fn height(self) -> int
+    fn crop(self, x: int, y: int, width: int, height: int) -> Image<P>
+    fn rotate90(self, times: int = 1) -> Image<P>                 // clockwise
+    fn flip_horizontal(self) -> Image<P>  fn flip_vertical(self) -> Image<P>
+    fn blit(mut self, o: Image<P>, x: int, y: int)                // puts o into this picture; what lies outside is left out
+}
+impl Image<Rgba8> {
+    fn resize(self, width: int, height: int) -> Image<Rgba8>      // mean when smaller, cubic when larger, computed in linear light
+    fn blur(self, radius: f32) -> Image<Rgba8>
+    fn sharpen(self, amount: f32 = 0.5) -> Image<Rgba8>
+    fn adjust(self, exposure: f32 = 0, contrast: f32 = 1, saturation: f32 = 1) -> Image<Rgba8>
+    fn to_linear(self) -> Image<Color>
+    fn grayscale(self) -> Image<f32>                              // luminance, linear
+    fn diff(self, o: Image<Rgba8>) -> ImageDiff ! Error           // Err when the sizes differ
+    fn draw_line(mut self, x0: int, y0: int, x1: int, y1: int, color: Color, width: int = 1)
+    fn draw_rect(mut self, x: int, y: int, width: int, height: int, color: Color)      // filled
+    fn draw_circle(mut self, x: int, y: int, radius: int, color: Color)      // filled
+    fn draw_text(mut self, x: int, y: int, text: str, color: Color, scale: int = 1)      // built-in 8 x 16 font: Latin, Greek, Cyrillic
+}
+impl Image<Color> { fn tonemap(self, exposure: f32 = 0, curve: Curve = Neutral) -> Image<Rgba8> }
+impl Image<f32> { fn to_u8(self, low: f32 = 0, high: f32 = 1) -> Image<Rgba8> }      // low becomes black, high white
+struct ImageDiff { max: int, mean: f64, psnr: f64, pixels: int }
+
+// module scene: layer 2
+// transmission: the share of the light that goes through, bent by ior and coloured by color; raster shows it like alpha, without bending; GLB: KHR_materials_transmission and KHR_materials_ior
+struct Material { color: Color = Color.GRAY, metallic: f32 = 0, roughness: f32 = 0.5, emissive: Color = Color.BLACK, ior: f32 = 1.5, alpha: f32 = 1, transmission: f32 = 0, map: Handle<Image<Rgba8>>? = None }
+struct Node { name: str, at: Vec3 = Vec3.ZERO, turn: Quat = Quat(), scale: Vec3 = Vec3.ONE, mesh: Handle<Mesh>? = None, material: Handle<Material>? = None, parent: Handle<Node>? = None, visible: bool = true }
+enum Lamp { Sun, Point }
+struct Light { kind: Lamp, at: Vec3, dir: Vec3, power: f32, color: Color, radius: f32 }
+impl Light {                                                      // power 1: a white matte surface facing the light is just white, for a point light at one metre; GLB stores power * PI
+    fn sun(dir: Vec3, power: f32 = 1, color: Color = Color.WHITE) -> Light
+    fn point(at: Vec3, power: f32 = 1, color: Color = Color.WHITE, radius: f32 = 0) -> Light
+}
+enum Sky { Solid(Color), Gradient(top: Color, horizon: Color, ground: Color), Hdri(Image<Color>) }
+struct Camera { at: Vec3, target: Vec3 = Vec3.ZERO, up: Vec3 = Vec3.Y, fov: f32 = radians(40) }      // fov: radians from top to bottom, between 0 and PI (10.1)
+impl Camera {
+    fn fit(b: Aabb, azimuth: f32 = radians(35), elevation: f32 = radians(20), fov: f32 = radians(40)) -> Camera
+    fn ray(self, x: f32, y: f32, width: int, height: int) -> Ray noalloc      // pixels, the middle of the first one is (0.5, 0.5)
+}
+struct Scene { nodes: Pool<Node> = Pool(), meshes: Pool<Mesh> = Pool(), materials: Pool<Material> = Pool(), images: Pool<Image<Rgba8>> = Pool(), lights: List<Light> = [], sky: Sky? = None, camera: Camera? = None }
+impl Scene {                                                      // s[node] is s.nodes[node]
+    fn from_mesh(m: Mesh, material: Material = Material()) -> Scene
+    fn add(mut self, name: str, mesh: Mesh, material: Material = Material(), at: Vec3 = Vec3.ZERO, turn: Quat = Quat(), scale: Vec3 = Vec3.ONE, parent: Handle<Node>? = None) -> Handle<Node>
+    fn instance(mut self, node: Handle<Node>, name: str, at: Vec3 = Vec3.ZERO, turn: Quat = Quat(), scale: Vec3 = Vec3.ONE, parent: Handle<Node>? = None) -> Handle<Node>      // the same mesh once more
+    fn add_group(mut self, name: str, at: Vec3 = Vec3.ZERO, turn: Quat = Quat(), parent: Handle<Node>? = None) -> Handle<Node>
+    fn add_light(mut self, light: Light)
+    fn find(self, name: str) -> Handle<Node>?
+    fn world_transform(self, node: Handle<Node>) -> Affine3       // always up to date
+    fn bounds(self) -> Aabb
+    fn flatten(self) -> Flat                                      // what a kernel reads (6.5): one mesh in world coordinates and lists of plain elements
+    fn tree(self) -> String                                       // the nodes with places and sizes as short text
+}
+struct Flat { mesh: Mesh, bvh: Bvh, owner: List<u32>, materials: List<Material>, lights: List<Light> }      // materials[owner[t]] belongs to triangle t
+
+// module png: layer 3. Every binary format has decode and encode, on bytes; files are the business of fs. max: bytes of the unpacked result
+fn decode(data: [u8], max: int = 256 * MIB) -> Image<Rgba8> ! Error
+fn encode(img: Image<Rgba8>) -> List<u8>
+fn animate(frames: [Image<Rgba8>], fps: int = 30) -> List<u8>     // [2]
+// module jpeg: layer 3
+fn decode(data: [u8], max: int = 256 * MIB) -> Image<Rgba8> ! Error      // baseline and progressive, turned upright by its EXIF mark
+fn encode(img: Image<Rgba8>, quality: int = 85) -> List<u8>       // [2]
+// module qoi: layer 3
+fn decode(data: [u8], max: int = 256 * MIB) -> Image<Rgba8> ! Error
+fn encode(img: Image<Rgba8>) -> List<u8>
+// module stl: layer 3. An STL file has no unit and by custom +Z up
+fn decode(data: [u8], unit: f32 = MM, z_up: bool = true) -> Mesh ! Error
+fn encode(m: Mesh, unit: f32 = MM, z_up: bool = true) -> List<u8>
+// module obj: layer 3
+fn decode(data: [u8]) -> Mesh ! Error
+fn encode(m: Mesh) -> List<u8>
+// module ply: layer 3
+fn decode(data: [u8]) -> Mesh ! Error
+fn encode(m: Mesh) -> List<u8>
+// module glb: layer 3. A glTF file that names other files is an Err with their names
+fn decode(data: [u8], max: int = 1 * GIB) -> Scene ! Error
+fn encode(s: Scene) -> List<u8>
+
+// module render: layer 5. No effects, except path_trace with on: Gpu
+fn raster(s: Scene, width: int = 960, height: int = 540, camera: Camera? = None, samples: int = 4) -> Image<Rgba8>      // the camera given, else that of the scene, else Camera.fit
+fn object_ids(s: Scene, width: int = 960, height: int = 540, camera: Camera? = None) -> Image<u32>
+fn depth(s: Scene, width: int = 960, height: int = 540, camera: Camera? = None) -> Image<f32>
+fn path_trace(s: Scene, width: int = 960, height: int = 540, camera: Camera? = None, samples: int = 16, bounces: int = 3, seed: int = 0, on: Device = Cpu) -> Image<Rgba8>      // [2]
+
+// module inspect: layer 5. A Mesh where a Scene is wanted is repaired to Scene.from_mesh(m)
+struct Measures { size: Vec3, center: Vec3, volume: f64, area: f64, components: int, watertight: bool, triangles: int, open_edges: int }
+enum Rule { Closed(str), OnePart(str), Touches(str, str, within: f32), Apart(str, str, by: f32), Inside(str, str), Size(str, least: Vec3, most: Vec3), Thickness(str, least: f32) }
+fn measure(m: Mesh) -> Measures
+fn sheet(s: Scene, views: int = 6) -> Image<Rgba8>                // one picture: front, right, top, two corners, a section; back faces red, scale bar, names
+fn check(s: Scene, rules: [Rule] = []) -> List<Finding>           // always: finite numbers, no triangle without area, closed meshes face outwards, gaps below 5 % of a part, light that is far too strong or too weak (10.9)
+fn printable(m: Mesh, wall: f32 = 0.8 * MM) -> List<Finding>      // for a 3D printer: closed, one body, faces outwards, no wall thinner than `wall`, a flat face at the bottom
+fn diff(a: Scene, b: Scene) -> Difference                         // [2]
+struct Difference { moved: List<str>, resized: List<str>, added: List<str>, removed: List<str>, picture: Image<Rgba8> }      // [2]
+
+// module phys: layer 5 [2]
+enum Collider { Ball(radius: f32), Box(size: Vec3), Capsule(radius: f32, height: f32), Hull(points: List<Vec3>), Ground }
+struct Body { shape: Collider, at: Vec3 = Vec3.ZERO, turn: Quat = Quat(), velocity: Vec3 = Vec3.ZERO, spin: Vec3 = Vec3.ZERO, mass: f32 = 1, bounce: f32 = 0, friction: f32 = 0.5, rolling: f32 = 0.05 }      // mass 0: never moves; rolling brakes balls and capsules, which come to rest within some seconds
+struct Contact { a: Handle<Body>, b: Handle<Body>, at: Vec3, normal: Vec3, depth: f32 }
+struct World { gravity: Vec3 = Vec3(0, -9.81, 0), bodies: Pool<Body> = Pool(), contacts: List<Contact> = [] }
+impl World {
+    fn add_body(mut self, b: Body) -> Handle<Body>
+    fn step(mut self, dt: f32 = 1.0 / 60)                         // same input, same bits; touches: self.contacts
+    fn raycast(self, r: Ray) -> (Handle<Body>, f32)?
+}
+
+// module window: layer 4, effect term, only in the task that runs main of a program that a person started; in a cell Err(Denied) [2]
+struct Window
+struct Input { dt: f32 = 1.0 / 60, width: int = 1280, height: int = 720, down: Set<Key> = Set(), pressed: Set<Key> = Set(), mouse: Vec2 = Vec2(), wheel: f32 = 0, text: str = "" }
+enum Key { Left, Right, Up, Down, Space, Enter, Escape, Tab, Shift, Control, Alt, MouseLeft, MouseRight, Letter(char) }
+fn open(title: str, width: int = 1280, height: int = 720) -> Window ! Error
+impl Window {
+    fn next_frame(mut self) -> Input?                             // waits for the next frame; None: closed
+    fn present(mut self, img: Image<Rgba8>)
+}

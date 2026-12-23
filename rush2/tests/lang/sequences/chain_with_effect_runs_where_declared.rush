@@ -1,0 +1,26 @@
+//! spec: 2.5 the elements of a chain with a name are stored where it is declared when one of its closures has an effect
+//! expect:
+//! | f 1
+//! | f 2
+//! | made
+//! | 3
+//! | 3
+//! | test 5
+//! | test 6
+//! | made too
+//! | Some(5)
+fn main() {
+    let c = [1, 2].map(|x| {
+        print(f"f {x}")
+        x
+    })
+    print("made")
+    print(c.sum())
+    print(c.sum())
+    let d = [5, 6].filter(|x| {
+        print(f"test {x}")
+        true
+    })
+    print("made too")
+    print(d.first())
+}

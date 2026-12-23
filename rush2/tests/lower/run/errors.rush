@@ -1,0 +1,25 @@
+// Options, results, `?`, `??`, let .. else
+fn half(n: int) -> int ! int { if n % 2 == 0 { Ok(n / 2) } else { Err(n) } }
+fn quarter(n: int) -> int ! int { let h = half(n)?; let q = half(h)?; Ok(q) }
+fn look(xs: [int], x: int) -> int? { for (i, y) in xs.enumerate() { if y == x { return Some(i) } } None }
+fn next_of(xs: [int], x: int) -> int? { let i = look(xs, x)?; if i + 1 < xs.len() { Some(xs[i + 1]) } else { None } }
+fn need(x: int?) -> int { let Some(v) = x else { return -7 }; v * 2 }
+fn show(r: int ! int) { match r { Ok(v) => out(v), Err(e) => out(-e) } }
+fn main() -> int {
+    show(quarter(12)); show(quarter(6)); show(quarter(3))
+    out(next_of([3, 4, 5], 4) ?? -1)
+    out(next_of([3, 4, 5], 5) ?? -1)
+    out(next_of([3, 4, 5], 9) ?? -1)
+    out(need(Some(4))); out(need(None))
+    let o: int?? = Some(None)
+    out(match o { Some(Some(x)) => x, Some(None) => 1, None => 2 })
+    mut e: int? = Some(5)
+    if let Some(v) = mut e { v += 1 }
+    out(e ?? 0)
+    while let Some(v) = e { e = if v > 8 { None } else { Some(v + 1) } }
+    if e is None { out(1) }
+    let b: bool? = Some(false)
+    out(match b { Some(true) => 1, Some(false) => 2, None => 3 })
+    out(half(8) ?? 0)
+    0
+}

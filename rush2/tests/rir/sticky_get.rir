@@ -1,0 +1,74 @@
+; the flag as a value: 0 behind qcclr, 1 once something was cut, reading it changes nothing
+; out: 0
+; out: 6
+; out: 4
+; out: 4
+; out: 4
+; expect: 5
+data @v00000000000000070000000000000005 align 16 x"05000000000000000700000000000000"
+data @v00000000000000010000000000000001 align 16 x"01000000000000000100000000000000"
+data @v00000000000000007fffffffffffffff align 16 x"ffffffffffffff7f0000000000000000"
+data @v00000000000000000000000000000001 align 16 x"01000000000000000000000000000000"
+data @v7fffffffffffffff0000000000000000 align 16 x"0000000000000000ffffffffffffff7f"
+data @v00000000000000000000000000000000 align 16 x"00000000000000000000000000000000"
+data @v80000000000000000000000000000001 align 16 x"01000000000000000000000000000080"
+data @v7fffffffffffffff7fffffffffffffff align 16 x"ffffffffffffff7fffffffffffffff7f"
+func @f(v, v) -> (i32) noinline {
+b0:
+  %0 = param.v 0
+  %1 = param.v 1
+  qcclr
+  %2 = qcget.i32
+  %3 = vsqadd.v.2d %0, %1
+  %4 = qcget.i32
+  %5 = vsqadd.v.2d %0, %0
+  %6 = qcget.i32
+  qcclr
+  %7 = qcget.i32
+  %10 = shl.i32 %4, 1
+  %11 = shl.i32 %6, 2
+  %12 = shl.i32 %7, 3
+  %13 = or.i32 %2, %10
+  %14 = or.i32 %11, %12
+  %9 = or.i32 %13, %14
+  ret %9
+}
+func @main() -> (i64) {
+b0:
+  %1 = addr.i64 @v00000000000000070000000000000005
+  %2 = load.v %1[0]
+  %3 = addr.i64 @v00000000000000010000000000000001
+  %4 = load.v %3[0]
+  %5 = call.i32 @f(%2, %4)
+  %6 = sext.i64 %5
+  callx @rt_test_print(%6)
+  %7 = addr.i64 @v00000000000000007fffffffffffffff
+  %8 = load.v %7[0]
+  %9 = addr.i64 @v00000000000000000000000000000001
+  %10 = load.v %9[0]
+  %11 = call.i32 @f(%8, %10)
+  %12 = sext.i64 %11
+  callx @rt_test_print(%12)
+  %13 = addr.i64 @v7fffffffffffffff0000000000000000
+  %14 = load.v %13[0]
+  %15 = addr.i64 @v00000000000000000000000000000000
+  %16 = load.v %15[0]
+  %17 = call.i32 @f(%14, %16)
+  %18 = sext.i64 %17
+  callx @rt_test_print(%18)
+  %19 = addr.i64 @v80000000000000000000000000000001
+  %20 = load.v %19[0]
+  %21 = addr.i64 @v00000000000000000000000000000001
+  %22 = load.v %21[0]
+  %23 = call.i32 @f(%20, %22)
+  %24 = sext.i64 %23
+  callx @rt_test_print(%24)
+  %25 = addr.i64 @v7fffffffffffffff7fffffffffffffff
+  %26 = load.v %25[0]
+  %27 = addr.i64 @v00000000000000000000000000000000
+  %28 = load.v %27[0]
+  %29 = call.i32 @f(%26, %28)
+  %30 = sext.i64 %29
+  callx @rt_test_print(%30)
+  ret 5
+}

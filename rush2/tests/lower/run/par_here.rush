@@ -1,0 +1,34 @@
+// Parallel loops that stay on the calling thread, because their text does not show that no two rounds touch the same place (low_par.r):
+// tests/lower.sh looks that none of them asks the runtime for threads. The result is that of the loop without par
+struct Box { xs: List<int>, k: int }
+fn main() {
+    let n = 100
+    mut list = List<str>()
+    par for i in 0..n { if i % 10 == 0 { list.push(f"x{i}") } }
+    print(list)
+    mut sum = 0.0
+    par for i in 0..n { sum += f64(i) }
+    print(sum == 4950.0)
+    mut own = [2; 5]
+    par for x in mut own { x += own.len() }
+    print(own)
+    mut out = [0; 100]
+    par for i in 0..n { out[n - 1 - i] = i }
+    print(out[0])
+    mut both = [1; 100]
+    par for i in 0..n { both[i] = both[(i + 1) % n] + 1 }
+    print(both[99])
+    mut b = Box([0; 100], 0)
+    par for i in 0..n { b.xs[i] = i }
+    print(b.xs[42])
+    par for i in 0..3 { print(f"round {i}") }
+    let f = |x: int| x * 2
+    par for i in 0..n { out[i] = f(i) }
+    print(out[7])
+    par for i in 0..=n - 1 { out[i] = i }
+    print(out[99])
+    mut best = -1
+    mut at = -1
+    par for i in 0..n { let v = (i * 37) % 101; if v > best { best = v; at = i } }
+    print(f"{best} {at}")
+}

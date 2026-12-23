@@ -1,0 +1,12 @@
+//! spec: 4.1 a file that does not exist gives NotFound
+//! expect:
+//! | false
+//! | true
+fn main() ! Error {
+    let p = path.join(fs.temp_dir()?, "none")
+    print(fs.exists(p))
+    match fs.remove(p) {
+        Ok(_) => print("removed")
+        Err(e) => print(e.kind == NotFound)
+    }
+}

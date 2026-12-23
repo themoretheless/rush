@@ -1,0 +1,51 @@
+// Walls, gaps, wires and holes thinner and thicker than a cell; common solids are never refused
+fn hint_of(t: str) -> f32 {
+    let at = t.find(", take ") ?? return 0
+    let rest = t[at + 7..]
+    let end = rest.find(" ") ?? rest.len()
+    f32(f64.parse(rest[..end]) ?? 0.0)
+}
+fn dir(mut r: Rng) -> Vec3 { Vec3(r.normal_f32(), r.normal_f32(), r.normal_f32()).normalize() }
+fn main() {
+    mut r = Rng(3)
+    // [relative thickness bucket] -> tries, errors, wrong shapes; for walls, gaps, wires
+    for what in 0..4 {
+        mut (n, bad, wrong, again) = ([0; 12], [0; 12], [0; 12], [0; 12])
+        for i in 0..400 {
+            let c: f32 = 0.1
+            let w = r.f32() * 2.4 * c
+            let q = Quat.from_axis_angle(dir(mut r), r.f32() * 3)
+            let t = dir(mut r) * r.f32() * 0.1
+            let s = match what {
+                0 => sdf.box(Vec3(1.5, w, 1.5))
+                1 => sdf.box(Vec3(1.5, 1.5, 1.5)).subtract(sdf.box(Vec3(1.1, w, 1.1)))
+                2 => sdf.cylinder(w / 2, 1.5)
+                _ => sdf.box(Vec3(1.5, 1.5, 1.5)).subtract(sdf.cylinder(w / 2, 3))
+            }.rotate(q).translate(t)
+            let b = int(w / c * 5)
+            n[b] += 1
+            match s.to_mesh(c, error: 0) {
+                Ok(m) => { if m.components().len() != (if what == 1 { 2 } else { 1 }) || m.positions.len() - m.triangles.len() / 2 != [2, 4, 2, 0][what] { wrong[b] += 1 } }
+                Err(e) => {
+                    bad[b] += 1
+                    let hint = hint_of(e.text)
+                    if hint > 0.004 { match s.to_mesh(hint, error: 0) { Ok(m) => { if m.components().len() != (if what == 1 { 2 } else { 1 }) { again[b] += 1 } }, Err(_) => { again[b] += 1 } } }
+                }
+            }
+        }
+        // Nothing gets a wrong shape without an error; from 1.2 cells on a wall or a gap is never refused, from 1.8 a wire
+        print(f"{what}: tried {n} errors {bad} wrong {wrong}")
+        for b in 0..12 {
+            assert wrong[b] == 0, f"{what} {b}"
+            if b >= 9 || (b >= 6 && what < 2) { assert bad[b] == 0, f"{what} {b}" }
+        }
+    }
+    let common = [("ball on plate", sdf.box(Vec3(4, 0.5, 4)).union(sdf.sphere(1).translate(Vec3(0, 1.25, 0)))), ("cone", sdf.cone(1, 3)), ("plate", sdf.plate(Vec3(3, 0.4, 2), round: 0.5)), ("flush fillet", sdf.box(Vec3(2, 0.4, 1)).union(sdf.box(Vec3(0.4, 2, 1)).translate(Vec3(0.8, 0.8, 0)), fillet: 0.3)), ("needle", sdf.cone(0.3, 4)),
+        ("wedge", sdf.extrude([Vec2(0, 0), Vec2(3, 0), Vec2(3, 0.5)], 1)), ("capsule on plate", sdf.box(Vec3(4, 0.5, 4)).union(sdf.capsule(0.4, 3).rotate(Quat.from_axis_angle(Vec3.X, 1.5707964)).translate(Vec3(0, 0.65, 0)))),
+        ("stacked", sdf.box(Vec3(1, 1, 1)).union(sdf.box(Vec3(1, 1, 1)).translate(Vec3(1, 0, 0)))), ("flush cut", sdf.box(Vec3(1, 1, 1)).subtract(sdf.box(Vec3(0.5, 0.5, 1)).translate(Vec3(0.25, 0.25, 0)))),
+        ("shell", sdf.sphere(1).shell(0.2)), ("open box", sdf.box(Vec3(2, 2, 2)).shell(0.2).intersect(sdf.half_space(Plane(Vec3.Y, 0.5)))), ("two balls", sdf.sphere(1).union(sdf.sphere(1).translate(Vec3(2, 0, 0)))),
+        ("row", sdf.sphere(0.5).repeat(Vec3(0.8, 0, 0), 5)), ("kiss", sdf.cylinder(1, 1).subtract(sdf.cylinder(0.5, 2).translate(Vec3(0.5, 0, 0))))]
+    for (name, s) in common {
+        for c in [0.13, 0.1, 0.05, 0.03] { if let Err(e) = s.to_mesh(f32(c), error: 0) { panic(f"{name} {c}: {e}") } }
+    }
+}

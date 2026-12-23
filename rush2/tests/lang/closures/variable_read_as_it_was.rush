@@ -1,0 +1,16 @@
+//! spec: 2.4 a variable that a closure only reads is seen as it was when the closure was made (rule S)
+//! expect:
+//! | 11
+//! | 100
+//! | true 0
+fn main() {
+    mut k = 10
+    let add = |x: int| x + k
+    k = 100
+    print(add(1))
+    print(k)
+    mut xs = [1, 2, 3]
+    let has = |x: int| xs.contains(x)
+    xs.clear()
+    print(f"{has(2)} {xs.len()}")
+}

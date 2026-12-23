@@ -1,0 +1,9 @@
+//! spec: 5.3 a static holds only the shared kinds; every function sees the same one
+//! expect:
+//! | 5
+static COUNT = Atomic(0)
+fn hit() { COUNT.fetch_add(1) }
+fn main() {
+    for _ in 0..5 { hit() }
+    print(COUNT.load())
+}

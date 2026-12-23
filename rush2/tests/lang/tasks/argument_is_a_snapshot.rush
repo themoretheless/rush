@@ -1,0 +1,12 @@
+//! spec: 5.3 what a task uses from outside is a snapshot in meaning (rule S)
+//! expect:
+//! | 3
+//! | [100, 2]
+fn total(xs: List<int>) -> int { xs.sum() }
+fn main() {
+    mut xs = [1, 2]
+    let t = spawn total(xs)
+    xs[0] = 100
+    print(t.join())
+    print(xs)
+}

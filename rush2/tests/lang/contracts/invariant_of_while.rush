@@ -1,0 +1,19 @@
+//! spec: 4.2 invariant at while: before the first and after every round
+//! expect:
+//! | 1 9
+//! | 2 8
+//! | 3 6
+//! trap: contract at 12?
+fn main() {
+    let n = int.parse("10") ?? 0
+    mut a = 0
+    mut b = n
+    while a < b
+        invariant a + b == n
+    {
+        a += 1
+        b -= 1
+        if a == 3 { b -= 1 }
+        print(f"{a} {b}")
+    }
+}

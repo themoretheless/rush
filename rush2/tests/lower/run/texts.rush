@@ -1,0 +1,31 @@
+// Texts: comparisons, parts, joining, f-texts, the made Show
+struct P { x: int, name: str }
+enum E { A, B(int, str), C(p: P) }
+fn main() -> int {
+    let s = "hello"
+    out(s.len())
+    if s == "hello" { out(1) }
+    if s < "help" { out(2) }
+    if s != "hell" { out(3) }
+    let t = s + ", " + "world"
+    print(t)
+    out(t.len())
+    print(t[7..])
+    print(t[..5])
+    mut b = String()
+    for i in 0..5 { b += "ab" }
+    b += "!"
+    print(b)
+    let n = 42
+    print(f"n = {n}, twice {n * 2}, text {s}")
+    print(P(x: 3, name: "q"))
+    print([1, 2, 3])
+    print(E.B(7, "seven"))
+    print(E.C(p: P(x: 1, name: "z")))
+    print(E.A)
+    match s { "hallo" => out(0), "hello" => out(5), _ => out(9) }
+    print(true)
+    print(-15)
+    print(1)
+    0
+}

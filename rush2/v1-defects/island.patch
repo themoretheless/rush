@@ -1,0 +1,28 @@
+--- a/src/compiler/jit/emitter.inc	2026-12-23 00:29:37
++++ b/src/compiler/jit/emitter.inc	2026-12-23 00:29:37
+@@ -82,8 +82,8 @@
+ 
+ // Reserve branch islands at statement boundaries, never between the
+ // instructions of a peephole pattern or the two words of an AOT literal.
+-// The normal path executes one unconditional skip per ~512 KiB. The
+-// anonymous mapping starts zeroed. Unused slots remain unreachable.
++// The normal path executes one unconditional skip per ~512 KiB. Unused
++// slots are zero and remain unreachable.
+ .Lreserve_island:
+     ldr x9, [x19, #COMP_IS_FN]
+     cbz x9, 9f
+@@ -109,6 +109,14 @@
+     add w11, w11, #(ISLAND_SLOTS + 1)
+     ldr x9, [x19, #COMP_CODE]
+     str w11, [x9, x10, lsl #2]
++    // A version of a function that was given up may have left words here,
++    // and an AOT marker among them would be resolved a second time.
++    add x11, x10, #1
++1:
++    str wzr, [x9, x11, lsl #2]
++    add x11, x11, #1
++    cmp x11, x12
++    b.lo 1b
+     str x12, [x19, #COMP_FN_LEN]
+     str x12, [x19, #COMP_FN_HIGH]
+ 9:

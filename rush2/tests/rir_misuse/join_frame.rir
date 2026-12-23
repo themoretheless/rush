@@ -1,0 +1,15 @@
+; misuse: a region that begins with memory of a frame cannot be handed over
+func @main() -> (i64) {
+b0:
+  %1 = slot.i64 48 align 16
+  mfill %1, 0, 48
+  %8 = slot.i64 128 align 16
+  store.i64 %8, %1[0]
+  %9 = add.i64 %8, 128
+  store.i64 %9, %1[8]
+  store.i64 %8, %1[40]
+  %2 = slot.i64 48 align 16
+  mfill %2, 0, 48
+  callx @rt_region_join(%2, %1)
+  ret 0
+}

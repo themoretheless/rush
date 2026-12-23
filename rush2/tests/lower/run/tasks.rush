@@ -1,0 +1,24 @@
+// Tasks: values of any size, lists of tasks, channels between them, scopes, tasks that nobody holds
+fn work(k: int) -> List<int> { mut xs = List<int>(); for i in 0..k { xs.push(i * i) }; xs }
+fn both() -> int { let a = spawn work(10); let b = spawn work(20); a.join().sum() + b.join().sum() }
+fn main() {
+    let t = spawn 6 * 7
+    print(t.join())
+    print(both())
+    let name = f"n{1}"
+    let u = spawn { f"{name}!" }
+    print(u.join()); print(name)
+    mut ts = List<Task<int>>()
+    for i in 0..10 { ts.push(spawn work(i).sum()) }
+    mut total = 0
+    for x in ts { total += x.join() }
+    print(total)
+    let c = Channel<int>(100)
+    spawn { for i in 0..5 { c.send(i) }; c.close() }
+    for x in c { print(x) }
+    let r = attempt { let b = spawn work(3)[9]; b.join() }
+    match r { Ok(v) => print(v), Err(e) => print(e.text != "") }
+    let s = Atomic(0)
+    scope { for i in 0..20 { spawn s.fetch_add(i) } }
+    print(s.load())
+}

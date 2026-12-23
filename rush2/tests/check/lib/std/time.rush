@@ -1,0 +1,13 @@
+//! Module time of the library, written by tests/check/mklib.py from spec/api
+pub struct Instant { hidden: int = 0 }
+pub fn now() -> Instant uses time { panic("") }
+pub fn sleep(d: Duration) uses time { }
+pub fn zone(name: str) -> Zone ! Error uses time { panic("") }
+pub fn local_zone() -> Zone uses time { panic("") }
+impl Instant {
+    @alias("utc") pub fn to_utc(self) -> DateTime { panic("") }
+    @alias("local") pub fn to_local(self) -> DateTime { panic("") }
+    pub fn elapsed(self) -> Duration uses time { panic("") }
+    @alias("timestamp", "epoch") pub fn unix(self) -> int { panic("") }
+    pub fn from_unix(seconds: f64) -> Instant { panic("") }
+}

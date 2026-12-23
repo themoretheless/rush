@@ -1,0 +1,104 @@
+; The nearest of several centres
+; kernel @nearest$gpu 200 1 1
+; buf p f32 600 rand 135 -99 99
+; env 0 ptr p 0
+; env 8 i64 600
+; buf c f32 24 rand 136 -99 99
+; env 16 ptr c 0
+; env 24 i64 24
+; buf o i32 200 zero
+; env 32 ptr o 0
+; env 40 i64 200
+func @nearest$gpu(i64, i64, i64, i64) -> () {
+b0:
+  %0 = param.i64 0
+  %1 = param.i64 1
+  %2 = param.i64 2
+  %3 = param.i64 3
+  %4 = const.f32 1900671690
+  %5 = const.i64 0
+  %6 = const.i64 0
+  %7 = const.i64 8
+  jmp b1
+b1:
+  %8 = phi.f32 [b0 %4] [b3 %52]
+  %9 = phi.i64 [b0 %5] [b3 %53]
+  %10 = phi.i64 [b0 %6] [b3 %56]
+  %11 = icmp.lt.i64 %10, %7
+  br %11, b2, b4
+b2:
+  %12 = const.f32 0
+  %13 = const.i64 0
+  %14 = const.i64 3
+  jmp b5
+b3:
+  %52 = phi.f32 [b11 %48]
+  %53 = phi.i64 [b11 %49]
+  %54 = phi.i64 [b11 %50]
+  %55 = const.i64 1
+  %56 = add.i64 %54, %55
+  jmp b1
+b4:
+  %57 = phi.f32 [b1 %8]
+  %58 = phi.i64 [b1 %9]
+  %59 = phi.i64 [b1 %10]
+  %60 = load.i64 %3[40]
+  chkidx %0, %60, site 3
+  %61 = trunc.i32 %58
+  %62 = load.i64 %3[32]
+  store.i32 %61, %62[%0*4]
+  ret
+b5:
+  %15 = phi.f32 [b2 %8] [b7 %35]
+  %16 = phi.i64 [b2 %9] [b7 %36]
+  %17 = phi.i64 [b2 %10] [b7 %37]
+  %18 = phi.f32 [b2 %12] [b7 %38]
+  %19 = phi.i64 [b2 %13] [b7 %41]
+  %20 = icmp.lt.i64 %19, %14
+  br %20, b6, b8
+b6:
+  %21 = const.i64 3
+  %22 = mul.i64 %0, %21
+  %23 = add.i64 %22, %19
+  %24 = load.i64 %3[8]
+  chkidx %23, %24, site 1
+  %25 = load.i64 %3[0]
+  %26 = load.f32 %25[%23*4]
+  %27 = const.i64 3
+  %28 = mul.i64 %10, %27
+  %29 = add.i64 %28, %19
+  %30 = load.i64 %3[24]
+  chkidx %29, %30, site 2
+  %31 = load.i64 %3[16]
+  %32 = load.f32 %31[%29*4]
+  %33 = fsub.f32 %26, %32
+  %34 = fma.f32 %33, %33, %18
+  jmp b7
+b7:
+  %35 = phi.f32 [b6 %15]
+  %36 = phi.i64 [b6 %16]
+  %37 = phi.i64 [b6 %17]
+  %38 = phi.f32 [b6 %34]
+  %39 = phi.i64 [b6 %19]
+  %40 = const.i64 1
+  %41 = add.i64 %39, %40
+  jmp b5
+b8:
+  %42 = phi.f32 [b5 %15]
+  %43 = phi.i64 [b5 %16]
+  %44 = phi.i64 [b5 %17]
+  %45 = phi.f32 [b5 %18]
+  %46 = phi.i64 [b5 %19]
+  %47 = fcmp.lt.f32 %45, %42
+  br %47, b9, b10
+b9:
+  jmp b11
+b10:
+  jmp b11
+b11:
+  %48 = phi.f32 [b9 %45] [b10 %42]
+  %49 = phi.i64 [b9 %10] [b10 %43]
+  %50 = phi.i64 [b9 %44] [b10 %44]
+  %51 = phi.f32 [b9 %45] [b10 %45]
+  jmp b3
+}

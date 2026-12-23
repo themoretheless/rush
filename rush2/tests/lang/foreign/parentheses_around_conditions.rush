@@ -1,0 +1,14 @@
+//! spec: 1.4 while (c) {, if (c) {, for (x of xs) { -> without parentheses
+//! expect:
+//! | three
+//! | 4
+//! | 5
+//! fixed: 11:     while n < 3 { n += 1 }
+//! fixed: 12:     if n == 3 { print("three") }
+//! fixed: 13:     for x in [4, 5] { print(x) }
+fn main() {
+    mut n = 0
+    while (n < 3) { n += 1 }
+    if (n == 3) { print("three") }
+    for (x of [4, 5]) { print(x) }
+}

@@ -1,0 +1,8 @@
+//! spec: 6.5 the body of a kernel calls no function that calls itself
+//! error: E07 at 6:39?
+fn depth(n: int) -> int { if n == 0 { 0 } else { depth(n / 2) + 1 } }
+fn main() {
+    mut out = [0; 4]
+    par(gpu) for i in 0..4 { out[i] = depth(i) }
+    print(out)
+}

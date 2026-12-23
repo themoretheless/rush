@@ -1,0 +1,50 @@
+; a state machine: a switch inside a loop whose cases change the state, with phis on every edge
+; out: 9
+; out: 0
+; expect: 82
+data @text align 1 "12+34*5-(6+78)*9 "
+func @main() -> (i64) {
+b0:
+  %0 = addr.i64 @text
+  jmp b1
+b1:
+  %1 = phi.i64 [b0 0] [b9 %30]
+  %2 = phi.i64 [b0 0] [b9 %31]
+  %3 = phi.i64 [b0 0] [b9 %32]
+  %4 = phi.i64 [b0 0] [b9 %33]
+  %5 = icmp.lt.i64 %1, 17
+  br %5, b2, b10
+b2:
+  %6 = load.u8 %0[%1*1] ro
+  switch %6, b3 [43 b4] [45 b4] [42 b5] [40 b6] [41 b7] [32 b8]
+b3:
+  %7 = mul.i64 %3, 10
+  %8 = sub.i64 %6, 48
+  %9 = add.i64 %7, %8
+  jmp b9
+b4:
+  %10 = add.i64 %4, %3
+  jmp b9
+b5:
+  %11 = xor.i64 %4, %3
+  %12 = shl.i64 %11, 1
+  jmp b9
+b6:
+  %13 = add.i64 %2, 1
+  jmp b9
+b7:
+  %14 = sub.i64 %2, 1
+  jmp b9
+b8:
+  callx @rt_test_print(%3)
+  jmp b9
+b9:
+  %31 = phi.i64 [b3 %2] [b4 %2] [b5 %2] [b6 %13] [b7 %14] [b8 %2]
+  %32 = phi.i64 [b3 %9] [b4 0] [b5 0] [b6 0] [b7 %3] [b8 0]
+  %33 = phi.i64 [b3 %4] [b4 %10] [b5 %12] [b6 %4] [b7 %4] [b8 %4]
+  %30 = add.i64 %1, 1
+  jmp b1
+b10:
+  callx @rt_test_print(%2)
+  ret %4
+}

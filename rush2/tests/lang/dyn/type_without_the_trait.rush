@@ -1,0 +1,10 @@
+//! spec: 2.4 only a value whose type has the trait becomes a dyn Trait
+//! error: E03 at 9:15
+trait Area { fn area(self) -> int }
+struct Sq { a: int }
+impl Area for Sq { fn area(self) -> int { self.a } }
+fn one(x: dyn Area) -> int { x.area() }
+fn main() {
+    print(one(Sq(1)))
+    print(one(5))
+}

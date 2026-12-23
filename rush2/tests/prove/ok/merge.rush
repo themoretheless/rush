@@ -1,0 +1,38 @@
+//! Merging two sorted runs; removing what is there twice
+
+prove fn merge(a: [int], b: [int], mut out: [int])
+    requires out.len() == a.len() + b.len()
+    requires forall i in 0..a.len(), j in i..a.len(): a[i] <= a[j]
+    requires forall i in 0..b.len(), j in i..b.len(): b[i] <= b[j]
+    ensures forall i in 0..out.len(), j in i..out.len(): out[i] <= out[j]
+{
+    mut i = 0
+    mut j = 0
+    while i < a.len() || j < b.len()
+        invariant 0 <= i <= a.len() && 0 <= j <= b.len()
+        invariant forall x in 0..i + j, y in x..i + j: out[x] <= out[y]
+        invariant forall x in 0..i + j: (i == a.len() || out[x] <= a[i]) && (j == b.len() || out[x] <= b[j])
+    {
+        if j == b.len() || (i < a.len() && a[i] <= b[j]) {
+            out[i + j] = a[i]
+            i += 1
+        } else {
+            out[i + j] = b[j]
+            j += 1
+        }
+    }
+}
+
+fn dedup(mut xs: [int]) -> int
+    ensures 0 <= result <= xs.len()
+{
+    if xs.len() == 0 { return 0 }
+    mut k = 1
+    for i in 1..xs.len() {
+        if xs[i] != xs[k - 1] {
+            xs[k] = xs[i]
+            k += 1
+        }
+    }
+    k
+}

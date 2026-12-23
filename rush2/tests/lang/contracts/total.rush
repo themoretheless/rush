@@ -1,0 +1,12 @@
+//! spec: 4.2 total: notrap, and every loop and recursion ends
+//! expect:
+//! | 9
+fn largest(xs: [int]) -> int
+    requires xs.len() > 0
+    total
+{
+    mut m = xs[0]
+    for x in xs { m = m.max(x) }
+    m
+}
+fn main() { print(largest([3, 9, 4])) }

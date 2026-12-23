@@ -1,0 +1,38 @@
+; undef has a value that nobody may rely on: it is masked away, cancelled or never chosen
+; expect: 23
+func @main() -> (i64) {
+b0:
+  %1 = undef.i64
+  %2 = and.i64 %1, 0
+  %3 = xor.i64 %1, %1
+  %4 = undef.f64
+  %5 = undef.v
+  %6 = undef.i32
+  %7 = vxor.v.16b %5, %5
+  %8 = vext.i64.2d %7, 1
+  jmp b1
+b1:
+  %9 = phi.i64 [b0 %1] [b3 %15]
+  %10 = phi.i64 [b0 0] [b3 %14]
+  %11 = icmp.eq.i64 %10, 0
+  br %11, b2, b3
+b2:
+  jmp b3
+b3:
+  %12 = phi.i64 [b1 %9] [b2 5]
+  %15 = add.i64 %12, 3
+  %14 = add.i64 %10, 1
+  %16 = icmp.lt.i64 %14, 6
+  br %16, b1, b4
+b4:
+  %17 = add.i64 %2, %3
+  %18 = add.i64 %17, %8
+  %19 = add.i64 %18, %15
+  %30 = const.i32 31
+  %31 = const.i32 1
+  %20 = shr.i32 %6, %30
+  %21 = shr.i32 %20, %31
+  %22 = zext.i64 %21
+  %23 = add.i64 %19, %22
+  ret %23
+}

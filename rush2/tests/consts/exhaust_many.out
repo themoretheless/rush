@@ -1,0 +1,21 @@
+status 1
+error[E0526]: these are too many cases, `by exhaust` tries at most 16,777,216
+  --> exhaust_many.rush:1:17 in a
+1 | fn a() -> int { assert forall i in 0..9223372036854775807: i >= 0 by exhaust; 1 }
+                    ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  1:24 use smaller types or a range for one of the values
+error[E0526]: these are too many cases, `by exhaust` tries at most 16,777,216
+  --> exhaust_many.rush:2:17 in b
+2 | fn b() -> int { assert forall i in -9223372036854775807..=9223372036854775807: i == i by exhaust; 1 }
+                    ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  2:24 use smaller types or a range for one of the values
+error[E0526]: these are too many cases, `by exhaust` tries at most 16,777,216
+  --> exhaust_many.rush:3:17 in c
+3 | fn c() -> int { assert forall i in 0..5000, j in 0..5000: i + j == j + i by exhaust; 1 }
+                    ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  3:24 use smaller types or a range for one of the values
+error[E0526]: these are too many cases, `by exhaust` tries at most 16,777,216
+  --> exhaust_many.rush:9:20 in main
+9 | fn main() -> int { assert forall a: u16, b: u16: a == b || a != b by exhaust; 0 }
+                       ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  9:27 use smaller types or a range for one of the values

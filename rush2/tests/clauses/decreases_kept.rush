@@ -1,0 +1,38 @@
+fn gcd(a: int, b: int) -> int
+    requires a >= 0 && b >= 0
+{
+    mut x = a
+    mut y = b
+    while y != 0
+        decreases y
+    { let t = x % y; x = y; y = t }
+    x
+}
+fn pairs(n: int) -> int {
+    mut i = n
+    mut j = 0
+    mut k = 0
+    while i > 0 || j > 0
+        decreases (i, j)
+    {
+        k += 1
+        if j == 0 { i -= 1; j = i; continue }
+        j -= 1
+    }
+    k
+}
+fn collatz(n: int) -> int {
+    mut x = n
+    mut k = 0
+    while x != 1
+        decreases x  //! fails
+    { x = if x % 2 == 0 { x / 2 } else { 3 * x + 1 }; k += 1 }
+    k
+}
+fn main() -> int {
+    out(gcd(12, 18))  //> 6
+    out(pairs(4))  //> 10
+    out(collatz(8))  //> 3
+    out(collatz(3))
+    0
+}

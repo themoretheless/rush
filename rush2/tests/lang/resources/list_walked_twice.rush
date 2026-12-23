@@ -1,0 +1,9 @@
+//! spec: 3.4 rule M: a loop takes the resources out of a container; a second loop is E0402
+//! error: E0402 at 8:14?
+fn square(n: int) -> int { n * n }
+fn main() {
+    mut tasks = List<Task<int>>()
+    for i in 0..3 { tasks.push(spawn square(i)) }
+    for t in tasks { print(t.join()) }
+    for t in tasks { print(t.join()) }
+}

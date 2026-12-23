@@ -1,0 +1,48 @@
+// Traits, generic functions, operators
+trait Area { fn area(self) -> int
+    fn twice(self) -> int { self.area() * 2 } }
+struct Sq { a: int }
+struct Rect { w: int, h: int }
+impl Area for Sq { fn area(self) -> int { self.a * self.a } }
+impl Area for Rect { fn area(self) -> int { self.w * self.h }
+    fn twice(self) -> int { 1 } }
+fn both<A: Area, B: Area>(a: A, b: B) -> int { a.area() + b.twice() }
+fn largest<T: Ord>(xs: [T]) -> T { mut m = xs[0]; for x in xs { if x > m { m = x } } m }
+struct V2 { x: int, y: int }
+impl Add for V2 { fn add(self, o: V2) -> V2 { V2(x: self.x + o.x, y: self.y + o.y) } }
+impl Neg for V2 { fn neg(self) -> V2 { V2(x: -self.x, y: -self.y) } }
+impl Mul<int> for V2 { fn mul(self, k: int) -> V2 { V2(x: self.x * k, y: self.y * k) } }
+impl V2 {
+    const ZERO: V2 = V2(x: 0, y: 0)
+    fn dot(self, o: V2) -> int { self.x * o.x + self.y * o.y }
+    fn grow(mut self, k: int) { self.x *= k; self.y *= k }
+}
+struct Pair<A, B> { a: A, b: B }
+impl<A, B> Pair<A, B> { fn swap(self) -> Pair<B, A> { Pair(a: self.b, b: self.a) } }
+struct Stack<T> { items: List<T> }
+impl<T> Stack<T> {
+    fn push(mut self, x: T) { self.items.push(x) }
+    fn pop(mut self) -> T? { self.items.pop() }
+    fn size(self) -> int { self.items.len() }
+}
+fn main() -> int {
+    out(both(Sq(a: 3), Sq(a: 2))); out(both(Sq(a: 3), Rect(w: 5, h: 6)))
+    out(largest([3, 9, 2]))
+    let v = V2(x: 1, y: 2) + V2(x: 10, y: 20) * 3
+    out(v.x); out(v.y)
+    let w = -v
+    out(w.dot(v))
+    mut u = V2.ZERO
+    u += V2(x: 2, y: 5)
+    u.grow(3)
+    out(u.x * 100 + u.y)
+    let p = Pair(a: 1, b: true).swap()
+    out(p.b); if p.a { out(1) }
+    if V2(x: 1, y: 2) == V2(x: 1, y: 2) { out(1) }
+    if V2(x: 1, y: 2) != V2(x: 1, y: 3) { out(2) }
+    if (1, 5) < (2, 0) { out(3) }
+    mut s = Stack(items: List<int>())
+    s.push(4); s.push(5); s.push(6)
+    out(s.pop() ?? 0); out(s.size())
+    0
+}

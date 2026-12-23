@@ -1,0 +1,42 @@
+// Totals over records that hold numbers of several sizes, under a condition from one of them
+struct X(id: int, value: f64, ok: bool)
+struct Y(tag: u8, more: i16, a: f32, b: f32)
+fn hidden(x: int) -> int { if x > 0 { x } else { hidden(x + 1) } }
+fn total(xs: [X]) -> (f64, int) {
+    mut sum = 0.0
+    mut n = 0
+    for x in xs { if x.ok { sum += x.value; n += 1 } }
+    (sum, n)
+}
+// The definition (6.1): lanes of 32 rounds in blocks of 16384, the lanes and the blocks added up as a tree
+fn by_hand(xs: [X]) -> f64 {
+    let n = xs.len()
+    if n < 16 { mut s = 0.0; strict for x in xs { if x.ok { s += x.value } }; return s }
+    mut l = [-0.0; 32]
+    strict for i in 0..n { if xs[i].ok { l[i & 31] += xs[i].value } }
+    mut w = 16
+    while w > 0 { strict for j in 0..w { l[j] += l[j + w] }; w /= 2 }
+    0.0 + l[0]
+}
+fn marked(ys: [Y]) -> (int, int) {
+    mut n = 0
+    mut s = 0
+    for y in ys { if y.tag > 2 { n += 1; s += int(y.more) } }
+    (n, s)
+}
+fn main() {
+    mut good = 0
+    for n in [0, 1, 7, 15, 16, 17, 31, 32, 33, 64, 95, 100, 1000, 5003] {
+        let n = n * hidden(-1)
+        let xs = (0..n).map(|i| X(i, f64(i * 7919 % 1013 - 500) * 0.37, i * 31 % 7 > 2)).collect()
+        let (s, c) = total(xs)
+        mut k = 0
+        for i in 0..n { if i * 31 % 7 > 2 { k += 1 } }
+        if u64.from_bits(s) == u64.from_bits(by_hand(xs)) && c == k { good += 1 }
+        let ys = (0..n).map(|i| Y(u8(i % 5), i16(i % 301 - 150), f32(i), 0.5)).collect()
+        mut (p, q) = (0, 0)
+        for i in 0..n { if i % 5 > 2 { p += 1; q += i % 301 - 150 } }
+        if marked(ys) == (p, q) { good += 1 }
+    }
+    print(good)
+}

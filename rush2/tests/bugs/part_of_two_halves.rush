@@ -1,0 +1,16 @@
+//! With -m: "the memory analysis cannot read what the lowering tells it". A run that is a part of one half or of the other (split_at)
+//! of a run that changes, in a loop. Found in std/png.rush, unfilter_rows. With `rows[..]` in both arms it works.
+//! expect:
+//! | 0
+//! | 1
+fn f(mut rows: [u8], size: int) {
+    for start in (0..rows.len()).step_by(size) {
+        let (done, rest) = rows.split_at(start)
+        let above = if start == 0 { rest[0..0] } else { done[start - size + 1..] }
+        print(above.len())
+    }
+}
+fn main() {
+    mut x = List.from([u8(0), 2, 0, 4])
+    f(mut x, 2)
+}

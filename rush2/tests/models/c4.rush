@@ -1,0 +1,93 @@
+struct Item { name: str, category: str, count: int, price: f64 }
+
+enum InvError { UnknownItem(name: str), NotEnough(name: str, have: int, want: int) }
+
+impl Item {
+    fn worth(self) -> f64 { f64(self.count) * self.price }
+}
+
+struct Inventory { items: Map<str, Item> }
+
+impl Inventory {
+    fn new() -> Inventory { Inventory(items: Map<str, Item>()) }
+
+    fn add(mut self, name: str, category: str, count: int, price: f64) {
+        match self.items.get(name) {
+            Some(_) => { self.items[name].count += count }
+            None => { self.items[name] = Item(name: name, category: category, count: count, price: price) }
+        }
+    }
+
+    fn remove(mut self, name: str, count: int) ! InvError {
+        let Some(item) = self.items.get(name) else { return Err(UnknownItem(name)) }
+        if item.count < count { return Err(NotEnough(name, item.count, count)) }
+        self.items[name].count -= count
+    }
+
+    fn by_value(self) -> List<Item> {
+        mut list = List<Item>()
+        for (_, item) in self.items { list.push(item) }
+        list.sort_by(|a, b| a.worth() > b.worth())
+        list
+    }
+
+    fn low(self, limit: int) -> List<Item> {
+        mut list = List<Item>()
+        for (_, item) in self.items {
+            if item.count <= limit { list.push(item) }
+        }
+        list.sort_by(|a, b| a.count < b.count)
+        list
+    }
+
+    fn category_totals(self) -> List<(str, f64)> {
+        mut sums = Map<str, f64>()
+        for (_, item) in self.items {
+            sums.entry(item.category, 0.0) += item.worth()
+        }
+        mut out = List<(str, f64)>()
+        for (cat, sum) in sums { out.push((cat, sum)) }
+        out.sort_by(|a, b| a.0 < b.0)
+        out
+    }
+
+    fn total(self) -> f64 {
+        self.by_value().map(|i| i.worth()).sum()
+    }
+}
+
+fn main() {
+    mut inv = Inventory.new()
+    inv.add("flour", "baking", 12, 1.5)
+    inv.add("sugar", "baking", 3, 2.0)
+    inv.add("tea", "drinks", 40, 0.25)
+    inv.add("kettle", "kitchen", 1, 29.9)
+    inv.add("cocoa", "drinks", 2, 4.0)
+    inv.add("tea", "drinks", 10, 0.25)
+
+    print("by value:")
+    for item in inv.by_value() {
+        let w = item.worth()
+        print(f"  {item.name:<8} {item.category:<8} {item.count:>4} {w:>8.2}")
+    }
+
+    for (name, n) in [("flour", 5), ("sugar", 9), ("laser", 1)] {
+        match inv.remove(name, n) {
+            Ok(_) => print(f"removed {n} {name}"),
+            Err(UnknownItem(who)) => print(f"no item called {who}"),
+            Err(NotEnough(who, have, want)) => print(f"only {have} {who}, cannot take {want}"),
+        }
+    }
+
+    print("running low:")
+    for item in inv.low(3) {
+        print(f"  {item.name}: {item.count} left")
+    }
+
+    print("value per category:")
+    for (cat, sum) in inv.category_totals() {
+        print(f"  {cat:<10} {sum:>8.2}")
+    }
+    let grand = inv.total()
+    print(f"total {grand:.2}")
+}

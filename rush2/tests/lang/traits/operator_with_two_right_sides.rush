@@ -1,0 +1,23 @@
+//! spec: 2.4 a op b takes the implementation whose argument is the type of b; a constant the only one whose argument is a number; otherwise the only one to which b can be converted
+//! expect:
+//! | V(x: 2.5, y: 5.0)
+//! | V(x: 2.0, y: 4.0)
+//! | V(x: 3.0, y: 6.0)
+//! | V(x: 0.5, y: 1.0)
+//! | V(x: 4.0, y: 8.0)
+//! | V(x: 1.0, y: 4.0)
+struct V { x: f32, y: f32 }
+impl Mul for V { fn mul(self, k: f32) -> V { V(self.x * k, self.y * k) } }
+impl Mul for V { fn mul(self, o: V) -> V { V(self.x * o.x, self.y * o.y) } }
+fn main() {
+    let v = V(1, 2)
+    let dt = 0.5
+    let n = "abc".len()
+    let k: f32 = 4
+    print(v * 2.5)
+    print(v * 2)
+    print(v * n)
+    print(v * dt)
+    print(v * k)
+    print(v * v)
+}

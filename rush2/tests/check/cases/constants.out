@@ -1,0 +1,291 @@
+== V3: 
+== Mul<f32, V3> for V3.mul: self: V3, k: f32
+3:51	{ V3(self.x * k, self.y * k, self.z * k) }	V3
+3:53	V3(self.x * k, self.y * k, self.z * k)	V3  = new
+3:53	V3	-  = type
+3:56	self.x * k	-  = field 0
+3:56	self.x * k	f32
+3:56	self.x	f32  = field 0
+3:56	self	V3  = local self
+3:65	k	f32  = local k
+3:68	self.y * k	-  = field 1
+3:68	self.y * k	f32
+3:68	self.y	f32  = field 1
+3:68	self	V3  = local self
+3:77	k	f32  = local k
+3:80	self.z * k	-  = field 2
+3:80	self.z * k	f32
+3:80	self.z	f32  = field 2
+3:80	self	V3  = local self
+3:89	k	f32  = local k
+== Mul<V3, V3> for V3.mul: self: V3, o: V3
+4:49	{ V3(self.x * o.x, self.y * o.y, self.z * o.z) }	V3
+4:51	V3(self.x * o.x, self.y * o.y, self.z * o.z)	V3  = new
+4:51	V3	-  = type
+4:54	self.x * o.x	-  = field 0
+4:54	self.x * o.x	f32
+4:54	self.x	f32  = field 0
+4:54	self	V3  = local self
+4:63	o.x	f32  = field 0
+4:63	o	V3  = local o
+4:68	self.y * o.y	-  = field 1
+4:68	self.y * o.y	f32
+4:68	self.y	f32  = field 1
+4:68	self	V3  = local self
+4:77	o.y	f32  = field 1
+4:77	o	V3  = local o
+4:82	self.z * o.z	-  = field 2
+4:82	self.z * o.z	f32
+4:82	self.z	f32  = field 2
+4:82	self	V3  = local self
+4:91	o.z	f32  = field 2
+4:91	o	V3  = local o
+== STEP: f64
+5:14	0.1	f64
+== a: x: f32
+6:14	{ print(x) }	()
+6:16	print(x)	()  = decl print<f32>
+6:16	print	-  = decl print
+6:22	x	-  = field 0
+6:22	x	f32  = local x
+== b: x: f64
+7:14	{ print(x) }	()
+7:16	print(x)	()  = decl print<f64>
+7:16	print	-  = decl print
+7:22	x	-  = field 0
+7:22	x	f64  = local x
+== names: z: f32, big: u64, dt: f64, m: int, |: fn(int) -> f64, x: int
+8:28	{...	()
+9:5	let dt = 0.1	()
+9:14	0.1	f64
+9:9	dt	f64  = local dt
+10:5	a(dt)	()
+10:5	a(dt)	()  = decl a
+10:5	a	-  = decl a
+10:7	dt	-  = field 0
+10:7	dt	f32  = local dt
+11:5	b(dt)	()
+11:5	b(dt)	()  = decl b
+11:5	b	-  = decl b
+11:7	dt	-  = field 0
+11:7	dt	f64  = local dt
+12:5	a(STEP * 2)	()
+12:5	a(STEP * 2)	()  = decl a
+12:5	a	-  = decl a
+12:7	STEP * 2	-  = field 0
+12:7	STEP * 2	f32
+12:7	STEP	f32  = decl STEP
+12:14	2	f32
+13:5	let m = 1 << 3	()
+13:13	1 << 3	int
+13:13	1	int
+13:18	3	int
+13:9	m	int  = local m
+14:5	print(z * m)	()
+14:5	print(z * m)	()  = decl print<f32>
+14:5	print	-  = decl print
+14:11	z * m	-  = field 0
+14:11	z * m	f32
+14:11	z	f32  = local z
+14:15	m	int  > tofloat to f32
+14:15	m	int  = local m
+14:15	m	int  = local m
+15:5	print(big & m)	()
+15:5	print(big & m)	()  = decl print<u64>
+15:5	print	-  = decl print
+15:11	big & m	-  = field 0
+15:11	big & m	u64
+15:11	big	u64  = local big
+15:17	m	u64
+15:17	m	u64  = local m
+15:17	m	int  = local m
+16:5	print(big + 1)	()
+16:5	print(big + 1)	()  = decl print<u64>
+16:5	print	-  = decl print
+16:11	big + 1	-  = field 0
+16:11	big + 1	u64
+16:11	big	u64  = local big
+16:17	1	u64
+17:5	print([1, 2].map(|x| x * 0.5).sum())	()  = decl print<f64>
+17:5	print	-  = decl print
+17:11	[1, 2].map(|x| x * 0.5).sum()	-  = field 0
+17:11	[1, 2].map(|x| x * 0.5).sum()	f64  = method Iter.sum<Mapped<Cursor<[int; 2], int>, int, f64>, f64>
+17:11	[1, 2].map(|x| x * 0.5).sum	()  = method Iter.sum
+17:11	[1, 2].map(|x| x * 0.5)	Mapped<Cursor<[int; 2], int>, int, f64>  = method Iter.map<Cursor<[int; 2], int>, int, f64>
+17:11	[1, 2].map	()  = method Iter.map
+17:11	[1, 2]	[int; 2]  > iter to Cursor<[int; 2], int>
+17:12	1	int
+17:15	2	int
+17:22	|x| x * 0.5	-  = field 1
+17:22	|x| x * 0.5	fn(int) -> f64
+17:23	x	int
+17:23	x	int  = local x
+17:26	x * 0.5	f64
+17:26	x	int  = local x  > tofloat to f64
+17:30	0.5	f64
+== mutable: xs: [f32], n: int, mut best: f32, x: f32, mut low: f32, x: f32, mut i: int, mut never: f32
+19:31	{...	()
+20:5	mut best = 0.0	()
+20:16	0.0	f32
+20:9	best	f32  = local best
+21:5	for x in xs { best = best.max(x) }	f32  = decl Seq<f32>
+21:14	xs	[f32]  = local xs
+21:9	x	f32  = local x
+21:17	{ best = best.max(x) }	()
+21:19	best = best.max(x)	()
+21:19	best	f32  = local best
+21:26	best.max(x)	f32  = method T.max<f32>
+21:26	best.max	()  = method T.max
+21:26	best	f32  = local best
+21:35	x	-  = field 1
+21:35	x	f32  = local x
+22:5	mut low = 1.0	()
+22:15	1.0	f32
+22:9	low	f32  = local low
+23:5	for x in xs { if x < low { low = x } }	f32  = decl Seq<f32>
+23:14	xs	[f32]  = local xs
+23:9	x	f32  = local x
+23:17	{ if x < low { low = x } }	()
+23:19	if x < low { low = x }	()
+23:22	x < low	bool
+23:22	x	f32  = local x
+23:26	low	f32  = local low
+23:30	{ low = x }	()
+23:32	low = x	()
+23:32	low	f32  = local low
+23:38	x	f32  = local x
+24:5	mut i = 0	()
+24:13	0	int
+24:9	i	int  = local i
+25:5	while i < n { i += 1 }	()
+25:11	i < n	bool
+25:11	i	int  = local i
+25:15	n	int  = local n
+25:17	{ i += 1 }	()
+25:19	i += 1	()
+25:19	i	int  = local i
+25:24	1	int
+26:5	mut never = 0.5	()
+26:17	0.5	f32
+26:9	never	f32  = local never
+27:5	never *= 2	()
+27:5	never	f32  = local never
+27:14	2	f32
+28:5	print(best + low + never)	()  = decl print<f32>
+28:5	print	-  = decl print
+28:11	best + low + never	-  = field 0
+28:11	best + low + never	f32
+28:11	best + low	f32
+28:11	best	f32  = local best
+28:18	low	f32  = local low
+28:24	never	f32  = local never
+== operators: v: V3, n: int, dt: f64
+30:29	{...	()
+31:5	let dt = 0.5	()
+31:14	0.5	f64
+31:9	dt	f64  = local dt
+32:5	print((v * 2.5).x + (v * 2).x + (v * n).x + (v * dt).x + (v * v).x)	()  = decl print<f32>
+32:5	print	-  = decl print
+32:11	(v * 2.5).x + (v * 2).x + (v * n).x + (v * dt).x + (v * v).x	-  = field 0
+32:11	(v * 2.5).x + (v * 2).x + (v * n).x + (v * dt).x + (v * v).x	f32
+32:11	(v * 2.5).x + (v * 2).x + (v * n).x + (v * dt).x	f32
+32:11	(v * 2.5).x + (v * 2).x + (v * n).x	f32
+32:11	(v * 2.5).x + (v * 2).x	f32
+32:11	(v * 2.5).x	f32  = field 0
+32:12	v * 2.5	V3  = method Mul.mul<V3, f32, V3>
+32:12	v	V3  = local v
+32:16	2.5	f32
+32:25	(v * 2).x	f32  = field 0
+32:26	v * 2	V3  = method Mul.mul<V3, f32, V3>
+32:26	v	V3  = local v
+32:30	2	f32
+32:37	(v * n).x	f32  = field 0
+32:38	v * n	V3  = method Mul.mul<V3, f32, V3>
+32:38	v	V3  = local v
+32:42	n	int  = local n  > tofloat to f32
+32:49	(v * dt).x	f32  = field 0
+32:50	v * dt	V3  = method Mul.mul<V3, f32, V3>
+32:50	v	V3  = local v
+32:54	dt	f32  = local dt
+32:62	(v * v).x	f32  = field 0
+32:63	v * v	V3  = method Mul.mul<V3, V3, V3>
+32:63	v	V3  = local v
+32:67	v	V3  = local v
+== common: byte: u8, n: int, r: int, k: int
+34:29	{...	()
+35:5	let r = loop {...	()
+35:13	loop {...	int
+35:18	{...	never
+36:9	if n == 3 { break byte }	()
+36:9	if n == 3 { break byte }	()
+36:12	n == 3	bool
+36:12	n	int  = local n
+36:17	3	int
+36:19	{ break byte }	never
+36:21	break byte	never
+36:27	byte	u8  = local byte  > widen to int
+37:9	if n > 5 { break n }	()
+37:9	if n > 5 { break n }	()
+37:12	n > 5	bool
+37:12	n	int  = local n
+37:16	5	int
+37:18	{ break n }	never
+37:20	break n	never
+37:26	n	int  = local n
+38:9	break 7	never
+38:15	7	int
+35:9	r	int  = local r
+40:5	print(max(byte, n) + max(n, byte) + r)	()
+40:5	print(max(byte, n) + max(n, byte) + r)	()  = decl print<int>
+40:5	print	-  = decl print
+40:11	max(byte, n) + max(n, byte) + r	-  = field 0
+40:11	max(byte, n) + max(n, byte) + r	int
+40:11	max(byte, n) + max(n, byte)	int
+40:11	max(byte, n)	int  = decl max<int>
+40:11	max	-  = decl max
+40:15	byte	-  = field 0
+40:15	byte	u8  = local byte  > widen to int
+40:21	n	-  = field 1
+40:21	n	int  = local n
+40:26	max(n, byte)	int  = decl max<int>
+40:26	max	-  = decl max
+40:30	n	-  = field 0
+40:30	n	int  = local n
+40:33	byte	-  = field 1
+40:33	byte	u8  = local byte  > widen to int
+40:41	r	int  = local r
+41:5	print([byte, n].len() + ([byte].first() ?? n))	()
+41:5	print([byte, n].len() + ([byte].first() ?? n))	()  = decl print<int>
+41:5	print	-  = decl print
+41:11	[byte, n].len() + ([byte].first() ?? n)	-  = field 0
+41:11	[byte, n].len() + ([byte].first() ?? n)	int
+41:11	[byte, n].len()	int  = method Seq.len<[int], int>
+41:11	[byte, n].len	()  = method Seq.len
+41:11	[byte, n]	[int; 2]  > freeze to [int]
+41:12	byte	u8  = local byte  > widen to int
+41:18	n	int  = local n
+41:30	[byte].first() ?? n	int
+41:30	[byte].first()	u8?  = method [T].first<u8>
+41:30	[byte].first	()  = method [T].first
+41:30	[byte]	[u8; 1]  > freeze to [u8]
+41:31	byte	u8  = local byte
+41:48	n	int  = local n
+42:5	let k = -1	()
+42:13	-1	int
+42:14	1	int
+42:9	k	int  = local k
+43:5	print(k & byte)	()
+43:5	print(k & byte)	()  = decl print<int>
+43:5	print	-  = decl print
+43:11	k & byte	-  = field 0
+43:11	k & byte	int
+43:11	k	int
+43:11	k	int  = local k
+43:15	byte	u8  = local byte  > widen to int
+44:5	print(byte +% k)	()  = decl print<int>
+44:5	print	-  = decl print
+44:11	byte +% k	-  = field 0
+44:11	byte +% k	int
+44:11	byte	u8  = local byte  > widen to int
+44:19	k	int
+44:19	k	int  = local k

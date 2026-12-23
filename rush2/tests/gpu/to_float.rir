@@ -1,0 +1,48 @@
+; Integers to floats: rounding to the nearest even
+; kernel @to_float$gpu 2000 1 1
+; buf a i32 2000 edge 50
+; env 0 ptr a 0
+; env 8 i64 2000
+; buf b i64 2000 edge 51
+; env 16 ptr b 0
+; env 24 i64 2000
+; buf o f32 8000 zero
+; env 32 ptr o 0
+; env 40 i64 8000
+func @to_float$gpu(i64, i64, i64, i64) -> () {
+b0:
+  %0 = param.i64 0
+  %1 = param.i64 1
+  %2 = param.i64 2
+  %3 = param.i64 3
+  %4 = load.i64 %3[0]
+  %5 = load.i32.i32 %4[%0*4]
+  %6 = load.i64 %3[16]
+  %7 = load.i64 %6[%0*8]
+  %8 = const.i64 4
+  %9 = mul.i64 %0, %8
+  %10 = const.i64 0
+  %11 = add.i64 %9, %10
+  %12 = sitof.f32.i32 %5
+  %13 = load.i64 %3[32]
+  store.f32 %12, %13[%11*4]
+  %14 = const.i64 4
+  %15 = mul.i64 %0, %14
+  %16 = const.i64 1
+  %17 = add.i64 %15, %16
+  %18 = uitof.f32.i32 %5
+  store.f32 %18, %13[%17*4]
+  %19 = const.i64 4
+  %20 = mul.i64 %0, %19
+  %21 = const.i64 2
+  %22 = add.i64 %20, %21
+  %23 = sitof.f32.i64 %7
+  store.f32 %23, %13[%22*4]
+  %24 = const.i64 4
+  %25 = mul.i64 %0, %24
+  %26 = const.i64 3
+  %27 = add.i64 %25, %26
+  %28 = uitof.f32.i64 %7
+  store.f32 %28, %13[%27*4]
+  ret
+}

@@ -1,0 +1,29 @@
+; saturation in front of qcclr does not count, two checked stretches one after the other
+; out: 4294967206
+; expect: 0
+func @f(v, v) -> (v) noinline {
+b0:
+  %0 = param.v 0
+  %1 = param.v 1
+  %2 = vuqadd.v.16b %0, %1
+  qcclr
+  %3 = vuqsub.v.16b %2, %0
+  %4 = vuqadd.v.16b %3, %3
+  chkqc site 1
+  %5 = vsqsub.v.2d %4, %0
+  qcclr
+  %6 = vsqxtn.v.4s %5, none
+  chkqc site 2
+  ret %6
+}
+func @main() -> (i64) {
+b0:
+  %0 = vsplat.v.16b 0
+  %1 = vins.v.16b %0, 200, 0
+  %2 = vins.v.16b %0, 100, 0
+  %3 = call.v @f(%1, %2)
+  %4 = vext.i64.2d %3, 0
+  callx @rt_test_print(%4)
+  %5 = vext.i64.2d %3, 1
+  ret %5
+}

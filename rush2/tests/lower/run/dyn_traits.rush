@@ -1,0 +1,50 @@
+// dyn Trait: defaults, parents, mut self, types without content, large values, traits with arguments
+trait Named { fn name(self) -> str { "nobody" } }
+trait Shape: Named {
+    fn area(self) -> int
+    fn grow(mut self, k: int)
+    fn label(self) -> str { f"{self.name()} of {self.area()}" }
+    fn double(self) -> int { self.area() * 2 }
+}
+struct Sq { a: int }
+struct Dot { }
+struct Poly { xs: List<int>, title: str }
+impl Named for Sq { fn name(self) -> str { "square" } }
+impl Named for Dot { }
+impl Named for Poly { fn name(self) -> str { self.title } }
+impl Shape for Sq {
+    fn area(self) -> int { self.a * self.a }
+    fn grow(mut self, k: int) { self.a += k }
+    fn double(self) -> int { 1000 + self.area() }
+}
+impl Shape for Dot {
+    fn area(self) -> int { 0 }
+    fn grow(mut self, k: int) { }
+}
+impl Shape for Poly {
+    fn area(self) -> int { self.xs.sum() }
+    fn grow(mut self, k: int) { self.xs.push(k); self.title = "grown" }
+    fn label(self) -> str { "poly!" }
+}
+fn all(xs: [dyn Shape]) {
+    for x in xs { print(f"{x.name()} {x.area()} {x.label()} {x.double()}") }
+}
+fn main() {
+    mut xs = List<dyn Shape>()
+    xs.push(Sq(3))
+    xs.push(Dot())
+    xs.push(Poly([1, 2, 3], "p"))
+    all(xs)
+    mut ys = xs
+    for i in 0..ys.len() { ys[i].grow(10) }
+    all(ys)
+    all(xs)
+    mut one: dyn Shape = Sq(1)
+    let two = one
+    one.grow(1)
+    print(f"{one.area()} {two.area()}")
+    one = Poly([5], "x")
+    print(one.label())
+    let o: (dyn Shape)? = Some(one)
+    if let Some(s) = o { print(s.area()) }
+}

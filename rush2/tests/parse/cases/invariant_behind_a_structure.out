@@ -1,0 +1,101 @@
+struct Ring
+  invariant
+    binary <=
+      int 0
+      field head
+        name self
+  invariant
+    binary <
+      field head
+        name self
+      field size
+        name self
+  field head
+    type: type
+      name int
+  field size
+    type: type
+      name int
+struct Two
+  invariant
+    binary <=
+      name a
+      name b
+  field a
+    type: type
+      name int
+  field b
+    type: type
+      name int
+fn main
+  body: block
+    let
+      bind r
+      value: call
+        name Ring
+        arg: arg head
+          int 1
+        arg: arg size
+          int 3
+    let
+      bind t
+      value: call
+        name Two
+        arg: arg a
+          int 1
+        arg: arg b
+          int 2
+    value: call
+      name print
+      arg: arg
+        binary +
+          field head
+            name r
+          field b
+            name t
+---- messages
+note[N560]: the invariant of a structure stands between its braces, behind the fields (invariant_behind_a_structure.rush:8:1, 12:1)
+---- repaired
+//! spec: 1.4 invariant lines behind the closing brace of a structure stand between its braces, fields without self
+//! expect:
+//! | 3
+struct Ring {
+    head: int
+    size: int
+    invariant 0 <= head
+    invariant head < size
+}
+
+
+struct Two { a: int, b: int
+    invariant a <= b
+}
+
+
+fn main() {
+    let r = Ring(head: 1, size: 3)
+    let t = Two(a: 1, b: 2)
+    print(r.head + t.b)
+}
+---- formatted
+//! spec: 1.4 invariant lines behind the closing brace of a structure stand between its braces, fields without self
+//! expect:
+//! | 3
+struct Ring {
+    head: int
+    size: int
+    invariant 0 <= head
+    invariant head < size
+}
+
+struct Two {
+    a: int
+    b: int
+    invariant a <= b
+}
+
+fn main() {
+    let r = Ring(head: 1, size: 3)
+    let t = Two(a: 1, b: 2)
+    print(r.head + t.b)
+}

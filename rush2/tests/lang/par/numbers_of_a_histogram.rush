@@ -1,0 +1,8 @@
+//! spec: 5.2 h[e] += v counts into an outer run of integers
+//! expect:
+//! | [3, 3, 2, 2]
+fn main() {
+    mut h = [0; 4]
+    par for x in 0..10 { h[x % 4] += 1 }
+    print(h)
+}

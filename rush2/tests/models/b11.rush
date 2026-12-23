@@ -1,0 +1,61 @@
+struct View { x_min: f64, x_max: f64, y_min: f64, y_max: f64 }
+
+fn escape(cx: f64, cy: f64, limit: int) -> int
+requires limit >= 0
+ensures result >= 0 && result <= limit
+{
+    mut x = 0.0
+    mut y = 0.0
+    mut n = 0
+    while n < limit && x * x + y * y <= 4.0 {
+        let next = x * x - y * y + cx
+        y = 2.0 * x * y + cy
+        x = next
+        n += 1
+    }
+    n
+}
+
+fn mandelbrot(view: View, width: int, height: int, limit: int) -> Tensor<i32, [_, _]>
+requires width > 0 && height > 0
+{
+    mut counts = Tensor<i32, [_, _]>.zeros([height, width])
+    let dx = (view.x_max - view.x_min) / f64(width)
+    let dy = (view.y_max - view.y_min) / f64(height)
+    par for (y, x) in (0..height, 0..width) {
+        let cx = view.x_min + (f64(x) + 0.5) * dx
+        let cy = view.y_min + (f64(y) + 0.5) * dy
+        counts[y, x] = i32(escape(cx, cy, limit))
+    }
+    counts
+}
+
+fn histogram(counts: Tensor<i32, [_, _]>, width: int, height: int, limit: int, bins: int) -> List<int> {
+    mut result = List<int>()
+    for _ in 0..bins { result.push(0) }
+    for y in 0..height {
+        for x in 0..width {
+            let bin = int(counts[y, x]) * bins / (limit + 1)
+            result[bin] += 1
+        }
+    }
+    result
+}
+
+fn main() {
+    let view = View(x_min: -2.0, x_max: 0.6, y_min: -1.2, y_max: 1.2)
+    let width = 640
+    let height = 480
+    let limit = 255
+    let bins = 16
+    let counts = mandelbrot(view, width, height, limit)
+    let hist = histogram(counts, width, height, limit, bins)
+    let peak = hist.max() ?? 1
+    for (i, n) in hist.enumerate() {
+        let lo = (i * (limit + 1) + bins - 1) / bins
+        mut bar = ""
+        for _ in 0..n * 50 / peak { bar += "#" }
+        print(f"{lo:>4}+ {n:>8} {bar}")
+    }
+    assert hist.sum() == width * height, "every pixel is counted once"
+}

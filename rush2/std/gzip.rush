@@ -1,0 +1,75 @@
+//! gzip files (RFC 1952): deflate with a header in front, a sum and the length behind
+
+/// Packs `data` as a gzip file of one member, without a name and a time: ```gzip.compress(b"")[0..3] == [0x1f, 0x8b, 8]```
+@alias("write", "encode") pub fn compress(data: [u8]) -> List<u8> {
+    mut out: List<u8> = [0x1f, 0x8b, 8, 0, 0, 0, 0, 0, 0, 255]
+    deflate.deflate(data, mut out)
+    out.extend(checksum.crc32(data).to_le_bytes())
+    out.extend(u32.wrapping(data.len()).to_le_bytes())
+    out
+}
+
+/// What a gzip file holds. Several members one behind the other are joined, zeros behind the last one are allowed, everything else is an error;
+/// more than `max` bytes are `TooBig`: ```gzip.decompress(gzip.compress(b"abcabcabcabc"))? == b"abcabcabcabc"```
+@alias("read", "decode") pub fn decompress(data: [u8], max: int = 256 * MIB) -> List<u8> ! Error notrap {
+    attempt { read(data, max)? }
+}
+
+fn read(data: [u8], max: int) -> List<u8> ! Error {
+    mut out = List<u8>()
+    // The file says how long its content is; deflate makes at most 1032 bytes of one, so nobody gets much memory for a lie
+    if data.len() >= 18 { out.reserve(int(u32.from_le_bytes(data[data.len() - 4..])).min(max).min(1032 * data.len())) }
+    mut at = 0
+    loop {
+        let start = out.len()
+        at = inflate.inflate(data, header(data, at)?, mut out, max)?
+        if data.len() - at < 8 { return Err(CUT) }
+        if checksum.crc32(out[start..]) != u32.from_le_bytes(data[at..at + 4]) { return Err(Error("gzip: the sum of the data is wrong", Format)) }
+        if (out.len() - start) & 0xffff_ffff != u32.from_le_bytes(data[at + 4..at + 8]) { return Err(Error("gzip: the length of the data is wrong", Format)) }
+        at += 8
+        if data[at..].all(|b| b == 0) { return out }
+    }
+}
+
+const CUT = Error("gzip: the data ends too early", Format)
+
+/// The position behind the header that begins at `at`: ten bytes, then what their flags announce
+fn header(data: [u8], from: int) -> int ! Error {
+    if data.len() - from < 10 { return Err(CUT) }
+    let head = data[from..from + 10]
+    if head[0] != 0x1f || head[1] != 0x8b || head[2] != 8 || head[3] & 0xe0 != 0 { return Err(Error("gzip: this is no gzip file", Format)) }
+    let flags = head[3]
+    mut at = from + 10
+    if flags & 4 != 0 {
+        if data.len() - at < 2 { return Err(CUT) }
+        let n = int(u16.from_le_bytes(data[at..at + 2]))
+        if n > data.len() - at - 2 { return Err(CUT) }
+        at += 2 + n
+    }
+    for flag in [8, 16] {                                        // the name of the file and a comment, each with a zero behind
+        if flags & flag != 0 { at += 1 + (data[at..].position(|b| b == 0) ?? return Err(CUT)) }
+    }
+    if flags & 2 != 0 {
+        if data.len() - at < 2 { return Err(CUT) }
+        if checksum.crc32(data[from..at]) & 0xffff != u16.from_le_bytes(data[at..at + 2]) { return Err(Error("gzip: the sum of the header is wrong", Format)) }
+        at += 2
+    }
+    at
+}
+
+test "members, names and damage" {
+    let one = gzip.compress(b"first ")
+    mut two = one.copy()
+    two.extend(gzip.compress(b"second"))
+    two.extend(b"\0\0\0")
+    assert gzip.decompress(two)? == b"first second"
+    // From RFC 1952: a name, a comment and the sum of the header may stand in front of the data
+    mut head: List<u8> = [0x1f, 0x8b, 8, 0x1e, 0, 0, 0, 0, 0, 3, 2, 0, 65, 66, 110, 0, 99, 0]
+    head.extend(u16.wrapping(checksum.crc32(head)).to_le_bytes())
+    head.extend(one[10..])
+    assert gzip.decompress(head)? == b"first "
+    head[12] = 0
+    assert gzip.decompress(head) is Err(_)
+    for n in 0..one.len() { assert gzip.decompress(one[0..n]) is Err(_) }
+    assert gzip.decompress(one, max: 5).err().unwrap().kind == TooBig
+}

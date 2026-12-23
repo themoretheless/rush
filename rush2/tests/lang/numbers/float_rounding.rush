@@ -1,0 +1,14 @@
+//! spec: 2.1 round takes halves away from zero, round_ties_even to the even neighbour
+//! expect:
+//! | [3.0, 4.0, -3.0, 2.0, -3.0, 1.0, -0.0]
+//! | [2.0, 4.0, -2.0, 2.0, -3.0, 0.0, -0.0]
+//! | 0.0
+//! | true
+fn main() {
+    let xs = [2.5, 3.5, -2.5, 2.4, -2.6, 0.5, -0.4]
+    print(xs.map(|x| x.round()).collect())
+    print(xs.map(|x| x.round_ties_even()).collect())
+    print(0.49999999999999994.round())
+    let big = 4503599627370497.0
+    print(big.round() == big)
+}

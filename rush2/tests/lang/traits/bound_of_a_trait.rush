@@ -1,0 +1,12 @@
+//! spec: 1.2 trait NAME: bound
+//! expect:
+//! | I am Tom/Tom
+trait Named { fn name(self) -> str }
+trait Pet: Named { fn greet(self) -> str { f"I am {self.name()}" } }
+struct Cat { n: str }
+impl Named for Cat { fn name(self) -> str { self.n } }
+impl Pet for Cat {}
+fn show<T: Pet>(p: T) -> str { p.greet() + "/" + p.name() }
+fn main() {
+    print(show(Cat("Tom")))
+}

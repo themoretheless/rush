@@ -1,0 +1,63 @@
+struct Rng { s: u64 }
+impl Rng {
+    fn next(mut self, n: int) -> int { self.s = self.s *% 6364136223846793005 +% 1442695040888963407; int(self.s >> 33) % n }
+}
+struct Row { key: int, place: int, name: String }
+fn check_rows(rows: [Row], n: int) {
+    assert rows.len() == n
+    for i in 1..n { assert rows[i - 1].key < rows[i].key || (rows[i - 1].key == rows[i].key && rows[i - 1].place < rows[i].place) }
+    for r in rows { assert r.name == f"row {r.place}" }
+}
+fn main() {
+    mut r = Rng(11)
+    // Equal keys keep their order, elements that own memory stay whole
+    for n in [0, 1, 2, 19, 20, 21, 40, 77, 130, 300] {
+        mut rows = List<Row>()
+        for i in 0..n { rows.push(Row(key: r.next(12), place: i, name: f"row {i}")) }
+        mut a = rows.copy(); a.sort_by_key(|x| x.key); check_rows(a, n)
+        mut b = rows.copy(); b.sort_by(|x, y| x.key - y.key); check_rows(b, n)
+        mut c = rows.copy(); c.sort_by_key(|x| f"{x.key:02}"); check_rows(c, n)
+    }
+    print("rows ok")
+    // Runs that are there already
+    mut up = List<int>()
+    for i in 0..1000 { up.push(i) }
+    mut x = up.copy(); x.sort_by(|a, b| a < b); assert x == up
+    x.reverse(); x.sort_by(|a, b| a < b); assert x == up
+    x = up.copy(); x.push(5); x.push(3); x.sort_by(|a, b| a < b); assert x.len() == 1002 && x.is_sorted()
+    x = List(); for k in 0..7 { for i in 0..(100 * k + 3) { x.push(i * 7 + k) } }; let m = x.len(); x.sort_by(|a, b| a < b); assert x.len() == m && x.is_sorted()
+    print("runs ok")
+    // Answers that contradict each other: every element is there exactly once
+    for n in [5, 30, 64, 100, 333] {
+        mut t = List<String>()
+        for i in 0..n { t.push(f"{i:04}") }
+        mut u = t.copy()
+        u.sort_by(|a, b| r.next(2) == 0)
+        assert u.len() == n
+        u.sort()
+        assert u == t
+    }
+    print("lies ok")
+    // Floats
+    mut f = [2.5, f64.NAN, -0.0, 0.0, -1.0, f64.INFINITY, f64.from_bits(0xfff8_0000_0000_0001), -f64.INFINITY, 0.0, -0.0]
+    f.sort()
+    print(f)
+    assert u64.from_bits(f[9]) == 0xfff8_0000_0000_0001
+    mut g: List<f32> = List()
+    for _ in 0..500 { g.push(f32(r.next(1000) - 500) / 8) }
+    g.sort()
+    for i in 1..g.len() { assert g[i - 1] <= g[i] }
+    mut h = [(2.0, "b"), (f64.NAN, "c"), (2.0, "a"), (-1.0, "z")]
+    h.sort()
+    print(h)
+    mut w = ["pear", "apple", "fig", "apple pie", "", "zebra", "Äpfel", "fig"]
+    w.sort()
+    print(w)
+    mut cs: List<char> = "zażółć gęślą jaźń".chars().collect()
+    cs.sort()
+    print(cs)
+    print([3, 1, 2].sorted_by_key(|x| Reverse(x)))
+    print(["bb", "a", "ccc"].sorted_by_key(|s| -s.len()))
+    let bs = [true, false, true]
+    print(bs.sorted())
+}

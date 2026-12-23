@@ -1,0 +1,15 @@
+; misuse: reading 8 bytes at offset 24 of data @a with 24 bytes
+data @a align 8 zero 24
+func @main() -> (i64) {
+b0:
+  %1 = addr.i64 @a
+  jmp b1
+b1:
+  %2 = phi.i64 [b0 0] [b1 %4]
+  %3 = load.i64 %1[%2*8]
+  %4 = add.i64 %2, 1
+  %5 = icmp.le.i64 %4, 3
+  br %5, b1, b2
+b2:
+  ret %3
+}

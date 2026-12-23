@@ -1,0 +1,160 @@
+; Three loops with ways out to every level, continue among them
+; kernel @three_levels$gpu 50 1 1
+; buf o i64 50 zero
+; env 0 ptr o 0
+; env 8 i64 50
+func @three_levels$gpu(i64, i64, i64, i64) -> () {
+b0:
+  %0 = param.i64 0
+  %1 = param.i64 1
+  %2 = param.i64 2
+  %3 = param.i64 3
+  %4 = const.i64 0
+  %5 = const.i64 0
+  %6 = const.i64 9
+  jmp b1
+b1:
+  %7 = phi.i64 [b0 %4] [b3 %87]
+  %8 = phi.i64 [b0 %5] [b3 %90]
+  %9 = icmp.lt.i64 %8, %6
+  br %9, b2, b4
+b2:
+  %10 = const.i64 0
+  %11 = const.i64 9
+  jmp b5
+b3:
+  %87 = phi.i64 [b9 %12] [b8 %86]
+  %88 = phi.i64 [b9 %13] [b8 %83]
+  %89 = const.i64 1
+  %90 = add.i64 %88, %89
+  jmp b1
+b4:
+  %91 = phi.i64 [b1 %7] [b21 %36]
+  %92 = phi.i64 [b1 %8] [b21 %37]
+  %93 = load.i64 %3[8]
+  chkidx %0, %93, site 1
+  %94 = load.i64 %3[0]
+  store.i64 %91, %94[%0*8]
+  ret
+b5:
+  %12 = phi.i64 [b2 %7] [b7 %77]
+  %13 = phi.i64 [b2 %8] [b7 %78]
+  %14 = phi.i64 [b2 %10] [b7 %81]
+  %15 = icmp.lt.i64 %14, %11
+  br %15, b6, b8
+b6:
+  %16 = mul.i64 %8, %14
+  %17 = add.i64 %16, %0
+  %18 = const.i64 40
+  %19 = icmp.eq.i64 %17, %18
+  br %19, b9, b10
+b7:
+  %77 = phi.i64 [b16 %76]
+  %78 = phi.i64 [b16 %72]
+  %79 = phi.i64 [b16 %73]
+  %80 = const.i64 1
+  %81 = add.i64 %79, %80
+  jmp b5
+b8:
+  %82 = phi.i64 [b5 %12] [b25 %44]
+  %83 = phi.i64 [b5 %13] [b25 %45]
+  %84 = phi.i64 [b5 %14] [b25 %46]
+  %85 = const.i64 1
+  %86 = add.i64 %82, %85
+  jmp b3
+b9:
+  jmp b3
+b10:
+  jmp b11
+b11:
+  %20 = phi.i64 [b10 %12]
+  %21 = phi.i64 [b10 %13]
+  %22 = phi.i64 [b10 %14]
+  %23 = const.i64 9
+  jmp b13
+b13:
+  %24 = phi.i64 [b11 %20] [b15 %65]
+  %25 = phi.i64 [b11 %21] [b15 %66]
+  %26 = phi.i64 [b11 %22] [b15 %67]
+  %27 = phi.i64 [b11 %14] [b15 %70]
+  %28 = icmp.lt.i64 %27, %23
+  br %28, b14, b16
+b14:
+  %29 = const.i64 7
+  %30 = mul.i64 %27, %29
+  %31 = const.i64 5
+  %32 = srem.i64 %30, %31
+  %33 = const.i64 5
+  %34 = srem.i64 %0, %33
+  %35 = icmp.eq.i64 %32, %34
+  br %35, b17, b18
+b15:
+  %65 = phi.i64 [b17 %24] [b31 %64]
+  %66 = phi.i64 [b17 %25] [b31 %59]
+  %67 = phi.i64 [b17 %26] [b31 %60]
+  %68 = phi.i64 [b17 %27] [b31 %61]
+  %69 = const.i64 1
+  %70 = add.i64 %68, %69
+  jmp b13
+b16:
+  %71 = phi.i64 [b13 %24] [b29 %51]
+  %72 = phi.i64 [b13 %25] [b29 %52]
+  %73 = phi.i64 [b13 %26] [b29 %53]
+  %74 = phi.i64 [b13 %27] [b29 %54]
+  %75 = const.i64 3
+  %76 = xor.i64 %71, %75
+  jmp b7
+b17:
+  jmp b15
+b18:
+  jmp b19
+b19:
+  %36 = phi.i64 [b18 %24]
+  %37 = phi.i64 [b18 %25]
+  %38 = phi.i64 [b18 %26]
+  %39 = phi.i64 [b18 %27]
+  %40 = const.i64 97
+  %41 = srem.i64 %36, %40
+  %42 = const.i64 96
+  %43 = icmp.eq.i64 %41, %42
+  br %43, b21, b22
+b21:
+  jmp b4
+b22:
+  jmp b23
+b23:
+  %44 = phi.i64 [b22 %36]
+  %45 = phi.i64 [b22 %37]
+  %46 = phi.i64 [b22 %38]
+  %47 = phi.i64 [b22 %39]
+  %48 = add.i64 %27, %8
+  %49 = const.i64 12
+  %50 = icmp.eq.i64 %48, %49
+  br %50, b25, b26
+b25:
+  jmp b8
+b26:
+  jmp b27
+b27:
+  %51 = phi.i64 [b26 %44]
+  %52 = phi.i64 [b26 %45]
+  %53 = phi.i64 [b26 %46]
+  %54 = phi.i64 [b26 %47]
+  %55 = sub.i64 %27, %14
+  %56 = const.i64 5
+  %57 = icmp.gt.i64 %55, %56
+  br %57, b29, b30
+b29:
+  jmp b16
+b30:
+  jmp b31
+b31:
+  %58 = phi.i64 [b30 %51]
+  %59 = phi.i64 [b30 %52]
+  %60 = phi.i64 [b30 %53]
+  %61 = phi.i64 [b30 %54]
+  %62 = mul.i64 %27, %8
+  %63 = add.i64 %58, %62
+  %64 = add.i64 %63, %14
+  jmp b15
+}

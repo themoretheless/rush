@@ -1,0 +1,14 @@
+//! spec: 3.4 rule S: a loop goes over the pairs that the map had at its begin
+//! expect:
+//! | 3 11
+//! | 4 21
+fn main() {
+    mut m = Map<int, int>()
+    m[1] = 10
+    m[2] = 20
+    for (k, v) in m {
+        m[k + 2] = v + 1
+        m.remove(k)
+    }
+    for (k, v) in m { print(f"{k} {v}") }
+}

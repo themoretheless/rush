@@ -1,0 +1,188 @@
+fn main
+  flags script
+  body: block
+    do
+      call
+        name print
+        arg: arg
+          ftext
+            value
+              index
+                name m
+                at: str "k"
+            str " "
+            value
+              binary +
+                name a
+                name b
+              format align=2
+                width: int 6
+            str " "
+            value
+              index
+                name m
+                at: str "k"
+            str " "
+            value
+              str "#"
+              format align=2
+                width: int 3
+            str " "
+            value
+              name x
+              format echo
+            str " "
+            value
+              binary +
+                name x
+                int 1
+              format echo
+                digits: int 2
+            str " "
+            value
+              call
+                name g
+                arg: arg a
+                  int 1
+              format align=2
+                width: int 8
+                digits: int 3
+    do
+      call
+        name print
+        arg: arg
+          ftext
+            value
+              is
+                name name
+                pat: bind here
+            str " "
+            value
+              int 5
+    do
+      call
+        name print
+        arg: arg
+          ftext
+            str "a "
+            value
+              call
+                name foo
+                arg: arg
+                  name x
+            str " b"
+    do
+      call
+        name print
+        arg: arg
+          ftext
+            str "a "
+            value
+              name b
+    let
+      bind y
+      value: int 5
+    do
+      call
+        name print
+        arg: arg
+          ftext
+            value
+              name x
+              format align=2
+                width: int 8
+    do
+      call
+        name print
+        arg: arg
+          ftext
+            value
+              name x
+              format fill=34 align=3
+                width: int 9
+            str " "
+            value
+              field a
+                call
+                  name S
+                  arg: arg a
+                    int 1
+            str " "
+            value
+              name x
+              format
+                width: name w
+                digits: name p
+    do
+      call
+        name print
+        arg: arg
+          ftext
+            str "a "
+            value
+              name b
+            str "<0a>c "
+            value
+              binary +
+                name d
+                ftext
+                  value
+                    name e
+            str "<0a>"
+    value: call
+      name print
+      arg: arg
+        ftext
+          value
+            name x
+          str " {} "
+          value
+            name x
+            format
+              digits: int 1
+---- messages
+error[E0129]: this brace of an f-text is never closed
+  --> texts.rush:2:9
+2 | print(f"{name is here", 5)
+            ^
+  try F1: print(f"{name is here}", 5)
+error[E0112]: this `(` is never closed
+  --> texts.rush:3:15
+3 | print(f"a {foo(x} b")
+                  ^
+  3:17 `)` belongs here, as the next line shows
+  fix F2: print(f"a {foo(x)} b")
+error[E0129]: this brace of an f-text is never closed
+  --> texts.rush:4:11
+4 | print(f"a {b
+              ^
+  try F3: print(f"a {b}"
+error[E0129]: this brace of an f-text is never closed
+  --> texts.rush:6:9
+6 | print(f"{x:>8"); print(f"{x:"^9} {S { a: 1 }.a} {x:{w}.{p}}")
+            ^
+  try F4: print(f"{x:>8}"); print(f"{x:"^9} {S { a: 1 }.a} {x:{w}.{p}}")
+error[E0126]: this format does not exist: `%`
+  --> texts.rush:11:25
+11 | print(f"{x!r} {{}} {x:.1%}")
+                             ^
+  11:22 a format is [[fill]< > ^][+][#][0][width][,][.precision][x X b o e ?], for instance `:>8.2` or `:08x`
+  try F5: print(f"{x!r} {{}} {x:.1}")
+note[N508]: a value of a structure is written like a call: `S(a: 1, b: b)` (texts.rush:6:37)
+note[N536]: `{x!r}` is written `{x:?}` (texts.rush:11:11)
+---- repaired
+print(f"{m["k"]} {a + b:>6} {m[\"k\"]} {\"#\":>3} {x=} {x + 1 =:.2} {g(a: 1):>8.3}")
+print(f"{name is here", 5)
+print(f"a {foo(x)} b")
+print(f"a {b
+let y = 5
+print(f"{x:>8"); print(f"{x:"^9} {S(a: 1).a} {x:{w}.{p}}")
+print(f"""
+    a {b}
+    c {d + f"{e}"}
+    """)
+print(f"{x:?} {{}} {x:.1%}")
+2:9 E0129 this brace of an f-text is never closed
+4:11 E0129 this brace of an f-text is never closed
+6:9 E0129 this brace of an f-text is never closed
+11:25 E0126 this format does not exist: `%`

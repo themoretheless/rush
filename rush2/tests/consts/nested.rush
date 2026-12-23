@@ -1,0 +1,40 @@
+struct City { name: str, at: (f64, f64), tags: List<str> }
+enum Shape { Empty, Circle(f64), Rect(f64, f64), Named(str, int) }
+struct Tree { v: int, kids: List<Tree> }
+struct Node { v: int, next: Node? }
+fn chain(n: int) -> Node? { if n == 0 { None } else { Some(Node(v: n, next: chain(n - 1))) } }
+fn tree(d: int) -> Tree { if d == 0 { Tree(v: 0, kids: []) } else { Tree(v: d, kids: [tree(d - 1), tree(d - 1)]) } }
+const CITIES = [
+    City(name: "Oslo", at: (59.9, 10.7), tags: ["north", "sea"]),
+    City(name: "Rome", at: (41.9, 12.5), tags: []),
+]
+const SHAPES = [Shape.Empty, Shape.Circle(1.5), Shape.Rect(2.0, 3.0), Shape.Named("x", 7)]
+const TREE = tree(3)
+const CHAIN = chain(5)
+const GRID = [[1, 2, 3], [4, 5, 6]]
+const ONE: int? = Some(5)
+const NOTHING: str? = None
+const WORDS: [str] = ["a", "bc", "def"]
+const FIXED: [int; 4] = [1, 2, 3, 4]
+fn total(t: Tree) -> int { mut s = t.v; for k in t.kids { s += total(k) }; s }
+fn walk(n: Node?) -> int { match n { None => 0, Some(x) => x.v + walk(x.next) } }
+fn area(s: Shape) -> f64 { match s { Empty => 0.0, Circle(r) => r * r, Rect(a, b) => a * b, Named(t, n) => f64(t.len() + n) } }
+fn main() -> int {
+    for c in CITIES { out(c.name.len()); out(int(c.at.0)); out(c.tags.len()) }
+    out(CITIES[0].tags[1].len())
+    for s in SHAPES { out(int(area(s) * 10.0)) }
+    out(total(TREE))
+    out(walk(CHAIN))
+    out(GRID[1][2])
+    out(ONE ?? 0)
+    out(if NOTHING is None { 1 } else { 0 })
+    out(WORDS[2].len())
+    out(FIXED[0] + FIXED[3])
+    mut g = GRID
+    g[0][0] = 100
+    out(g[0][0] + GRID[0][0])
+    mut t = TREE
+    t.kids[0].v = 50
+    out(total(t) - total(TREE))
+    0
+}

@@ -1,0 +1,28 @@
+//! spec: 6.1, 6.4 every way to write the product of two matrices has the same bits: one chain for each element
+//! expect:
+//! | 0
+//! | 4603639334194774765
+//! | 4598596824006907475
+fn main() {
+    let (m, n, w) = (2, 70, 3)
+    let a[i in 0..m, k in 0..n] = 1.0 / f64(i + k + 1)
+    let b[k in 0..n, j in 0..w] = 1.0 / f64(2 * k + j + 3)
+    let c[i, j] = sum[k](a[i, k] * b[k, j])
+    mut p = [[0.0; 3], [0.0; 3]]
+    for i in 0..m { for j in 0..w { for k in 0..n { p[i][j] += a[i, k] * b[k, j] } } }
+    mut q = [[0.0; 3], [0.0; 3]]
+    for k in 0..n { for i in 0..m { for j in 0..w { q[i][j] += a[i, k] * b[k, j] } } }
+    mut differ = 0
+    for (i, j) in (0..m, 0..w) {
+        mut s = 0.0
+        for k in 0..n { s += a[i, k] * b[k, j] }
+        mut t = 0.0
+        strict for k in 0..n { t += a[i, k] * b[k, j] }
+        for x in [s, t, p[i][j], q[i][j]] {
+            if u64.from_bits(x) != u64.from_bits(c[i, j]) { differ += 1 }
+        }
+    }
+    print(differ)
+    print(u64.from_bits(c[0, 0]))
+    print(u64.from_bits(c[1, 2]))
+}

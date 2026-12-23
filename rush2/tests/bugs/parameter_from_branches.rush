@@ -1,0 +1,10 @@
+// 2.6: both arms of an `if` have a common type also when the value fills in a type parameter: T is f32 here, not f64
+// expected: 0.030000001 0.030000001 0.030000001
+fn add<T: Num>(x: T, c: T) -> T { x * 0.1 + c }
+fn chosen<T: Num>(x: T) -> T { add(x, if x > 1.0 { x } else { 0.0 }) }
+fn plain<T: Num>(x: T) -> T { add(x, 0.0) }
+fn main() {
+    let x: f32 = 0.3
+    let y = add(x, if x > 1.0 { x } else { 0.0 })
+    print(f"{plain(x)} {y} {chosen(x)}")
+}

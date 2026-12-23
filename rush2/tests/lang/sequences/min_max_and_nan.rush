@@ -1,0 +1,10 @@
+//! spec: 2.5 in min and max a number wins over NaN
+//! expect:
+//! | Some(1.0) Some(2.0) Some(1.0) Some(3.0)
+//! | true
+fn main() {
+    let zero = 0.0
+    let none = zero / zero
+    print(f"{[none, 2.0, 1.0].min()} {[2.0, none, 1.0].max()} {[1.0, none].min()} {[none, 3.0].max()}")
+    print([none, none].min().unwrap().is_nan())
+}

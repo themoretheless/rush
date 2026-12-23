@@ -1,0 +1,13 @@
+// A transaction inside of another one is taken back alone
+fn main() ! Error {
+    let db = sql.open(":memory:")?
+    db.execute("create table a (x int)")?
+    let r: int ! Error = db.transaction(|| {
+        db.execute("insert into a values (1)")?
+        let inner: int ! Error = db.transaction(|| { db.execute("insert into a values (2)")?; Err("inner") })
+        print(inner.is_ok())
+        db.execute("insert into a values (3)")
+    })
+    print(r.is_ok())
+    print(db.query<int>("select x from a")?)
+}

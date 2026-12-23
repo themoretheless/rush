@@ -1,0 +1,16 @@
+fn total(xs: List<int>) -> int {
+    mut sum = 0
+    par(gpu) for i in 0..xs.len() { sum += xs[i] }
+    sum
+}
+
+fn texts(n: int) -> List<int> {
+    mut out = [0; n]
+    par(gpu) for i in 0..n { out[i] = f"{i} is a number".len() }
+    out
+}
+
+fn main() {
+    print(total([1, 2, 3]))
+    print(texts(4)[3])
+}

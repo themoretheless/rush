@@ -1,0 +1,33 @@
+fn f
+  param b
+    type: type
+      name int
+  param not
+    type: type
+      name int
+  result: type
+    name bool
+  body: block
+    do
+      if
+        binary ==
+          name b
+          name not
+        then: block
+          return
+            bool 1
+    let
+      bind c
+      value: name not
+    return
+      binary >
+        name b
+        binary -
+          name not
+          int 1
+---- formatted
+fn f(b: int, not: int) -> bool {
+    if b == not { return true }
+    let c = not
+    return b > not - 1
+}

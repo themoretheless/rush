@@ -1,0 +1,21 @@
+//! spec: 1.2 impl: functions with self, mut self and without
+//! expect:
+//! | 7
+//! | 10
+//! | 0
+struct Counter { n: int = 0 }
+impl Counter {
+    fn new(n: int) -> Self { Counter(n: n) }
+    fn value(self) -> int { self.n }
+    fn add(mut self, k: int) -> int {
+        self.n += k
+        self.n
+    }
+}
+fn main() {
+    mut c = Counter.new(5)
+    print(c.add(2))
+    c.add(3)
+    print(c.value())
+    print(Counter().value())
+}

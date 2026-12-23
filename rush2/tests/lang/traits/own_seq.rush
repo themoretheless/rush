@@ -1,0 +1,19 @@
+//! spec: 2.5 Seq: a type with len and at is a sequence
+//! expect:
+//! | 0
+//! | 1
+//! | 4
+//! | 9
+//! | [1, 9]
+//! | 20
+struct Squares { n: int }
+impl Seq<int> for Squares {
+    fn len(self) -> int { self.n }
+    fn at(self, i: int) -> int { i * i }
+}
+fn main() {
+    let s = Squares(4)
+    for x in s { print(x) }
+    print(s.filter(|x| x % 2 == 1).collect())
+    print(s.enumerate().map(|(i, x)| i + x).sum())
+}

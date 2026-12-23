@@ -1,0 +1,422 @@
+//! The triangles of a mesh, sorted into boxes: which one does a ray hit first, is anything in the way, which one is nearest.
+//!
+//! Every inner node has four children with their boxes side by side in columns, so one operation on four lanes tests all of them. Queries
+//! need no memory and only read runs of plain elements; the tree is the same for any number of threads.
+
+/// The search tree of a mesh, `triangles` are the numbers of the faces in the mesh and `places` leads back: ```Bvh.build(geo.sphere(1)).raycast(Ray(Vec3(0, 0, 5), Vec3(0, 0, -1)))?.t.round() == 4```
+pub struct Bvh { nodes: List<Branch>, faces: List<Face>, triangles: List<u32>, places: List<u32> }
+
+/// A place on a triangle, the point a + (b - a) * u + (c - a) * v. `t` is its place on the ray, or its distance: ```Hit(1, 0, 0.5, 0).u == 0.5```
+pub struct Hit { pub t: f32, pub triangle: int, pub u: f32, pub v: f32 }
+
+/// Four children: boxes, and `count` faces from `first` on, or for a count of 0 the node `first`. A child that does not exist has an empty box
+struct Branch { x0: Vec4, y0: Vec4, z0: Vec4, x1: Vec4, y1: Vec4, z1: Vec4, first: [u32; 4], count: [u32; 4] }
+struct Face { a: Vec3, b: Vec3, c: Vec3 }
+/// A triangle on its way into the tree
+struct Item { low: Vec3, high: Vec3, id: u32 }
+/// Items from `from` to `to` and their box
+struct Bunch { from: int, to: int, box: Aabb }
+
+/// As many faces fit into a leaf
+const LEAF = 4
+/// From this depth on the items are halved, so 32 further levels are enough for all, and three children of every level may wait
+const DEEP = 20
+const WAITING = 160
+const BINS = 16
+/// Parts of this size are built by one task each
+const GROVE = 4096
+
+impl Bvh {
+    /// The tree of a mesh. Triangles with numbers that are not finite are left out: ```Bvh.build(geo.box(Vec3(2, 2, 2))).occluded(Ray(Vec3(0, 0, 5), Vec3(0, 0, -1)))```
+    @alias("new", "from_mesh") pub fn build(m: Mesh) -> Bvh {
+        mut items = List<Item>()
+        par for i in 0..m.triangles.len() {
+            let [a, b, c] = m.triangles[i]
+            let (p, q, r) = (m.positions[a], m.positions[b], m.positions[c])
+            if p.is_finite() && q.is_finite() && r.is_finite() { items.push(Item(p.min(q).min(r), p.max(q).max(r), i)) }
+        }
+        let whole = Bunch(0, items.len(), box_of(items))
+        // The upper part, until the bunches are small enough for one task. Their numbers stand behind those of the upper nodes for now
+        mut (nodes, jobs) = (List<Branch>(), List<Bunch>())
+        if items.len() > 0 { grow(mut nodes, mut items, whole, GROVE, 0, mut jobs) }
+        mut groves = List<(int, int)>()
+        mut (below, sorted) = (List<Branch>(), List<Item>())
+        par for j in jobs {
+            mut part: List<Item> = items[j.from..j.to]
+            mut own = List<Branch>()
+            mut none = List<Bunch>()
+            grow(mut own, mut part, Bunch(0, part.len(), j.box), LEAF, 0, mut none)
+            groves.push((own.len(), part.len()))
+            below.extend(own)
+            sorted.extend(part)
+        }
+        // From here on every part knows where it stands
+        let upper = nodes.len()
+        mut starts = List<(int, int)>()
+        mut (at, item) = (upper, 0)
+        for (n, k) in groves { starts.push((at, item)); at += n; item += k }
+        for n in mut nodes {
+            for k in 0..4 { if n.count[k] > 0 { n.first[k] = starts[int(n.first[k])].0; n.count[k] = 0 } }
+        }
+        mut g = 0
+        for i in 0..below.len() {
+            while upper + i >= starts[g].0 + groves[g].0 { g += 1 }
+            let (node, first) = starts[g]
+            let n = mut below[i]
+            for k in 0..4 { n.first[k] += if n.count[k] > 0 { first } else { node } }
+        }
+        nodes.extend(below)
+        mut faces = List<Face>()
+        par for t in sorted {
+            let [a, b, c] = m.triangles[t.id]
+            faces.push(Face(m.positions[a], m.positions[b], m.positions[c]))
+        }
+        mut places = [u32(0); m.triangles.len()]
+        for (i, t) in sorted.enumerate() { places[t.id] = i }
+        Bvh(nodes, faces, sorted.map(|t| t.id).collect(), places)
+    }
+
+    /// The nearest triangle on the ray, from both sides, also through edges and corners: ```Bvh.build(geo.plane(Vec2(2, 2))).raycast(Ray(Vec3(0, 3, 0), Vec3(0, -1, 0)))?.t == 3```
+    @alias("intersect", "hit", "cast_ray", "ray_closest") pub fn raycast(self, r: Ray) -> Hit? noalloc { self.trace(r, false) }
+    /// Whether anything is in the way, faster than `raycast`: ```!Bvh.build(geo.plane(Vec2(2, 2))).occluded(Ray(Vec3(0, 3, 0), Vec3(0, -1, 0), far: 2))```
+    @alias("blocked", "any_hit") pub fn occluded(self, r: Ray) -> bool noalloc { self.trace(r, true).is_some() }
+
+    fn trace(self, r: Ray, any: bool) -> Hit? noalloc {
+        if self.nodes.is_empty() || !(r.near <= r.far) { return None }
+        let view = View.of(r)
+        let back = Vec3(inverse(r.dir.x), inverse(r.dir.y), inverse(r.dir.z))
+        let (ox, oy, oz) = (Vec4.splat(r.origin.x), Vec4.splat(r.origin.y), Vec4.splat(r.origin.z))
+        let (bx, by, bz) = (Vec4.splat(back.x), Vec4.splat(back.y), Vec4.splat(back.z))
+        mut best: Hit? = None
+        mut far = r.far
+        mut waiting = [(u32(0), f32(0)); WAITING]
+        mut n = 1
+        waiting[0] = (0, -f32.INFINITY)
+        while n > 0 {
+            n -= 1
+            let (at, reached) = waiting[n]
+            if reached > far { continue }
+            let q = self.nodes[at]
+            let (x0, x1) = ((q.x0 - ox) * bx, (q.x1 - ox) * bx)
+            let (y0, y1) = ((q.y0 - oy) * by, (q.y1 - oy) * by)
+            let (z0, z1) = ((q.z0 - oz) * bz, (q.z1 - oz) * bz)
+            let enter = x0.min(x1).max(y0.min(y1)).max(z0.min(z1)).max(Vec4.splat(r.near))
+            // A little farther, so that rounding never loses a box
+            let leave = (x0.max(x1).min(y0.max(y1)).min(z0.max(z1)) * 1.0000004).min(Vec4.splat(far))
+            let first = n
+            for k in 0..4 {
+                if !(enter[k] <= leave[k]) || q.x0[k] > q.x1[k] { continue }
+                if q.count[k] == 0 {
+                    // The nearest one lies on top
+                    mut i = n
+                    while i > first && waiting[i - 1].1 < enter[k] { waiting[i] = waiting[i - 1]; i -= 1 }
+                    waiting[i] = (q.first[k], enter[k])
+                    n += 1
+                } else {
+                    for i in int(q.first[k])..int(q.first[k] + q.count[k]) {
+                        if let Some(h) = self.faces[i].meets(view, r.near, far) {
+                            far = h.t
+                            best = Some(Hit(h.t, int(self.triangles[i]), h.u, h.v))
+                            if any { return best }
+                        }
+                    }
+                }
+            }
+        }
+        best
+    }
+
+    /// The nearest place of all triangles, `None` when nothing is within the distance: ```Bvh.build(geo.plane(Vec2(2, 2))).closest_point(Vec3(0, 3, 0))?.t == 3```
+    @alias("nearest", "closest") pub fn closest_point(self, p: Vec3, within: f32 = f32.INFINITY) -> Hit? noalloc {
+        if self.nodes.is_empty() { return None }
+        let (px, py, pz) = (Vec4.splat(p.x), Vec4.splat(p.y), Vec4.splat(p.z))
+        mut best: Hit? = None
+        mut most = within * within
+        mut waiting = [(u32(0), f32(0)); WAITING]
+        mut n = 1
+        while n > 0 {
+            n -= 1
+            let (at, reached) = waiting[n]
+            if reached > most { continue }
+            let q = self.nodes[at]
+            let x = (q.x0 - px).max(px - q.x1).max(Vec4.ZERO)
+            let y = (q.y0 - py).max(py - q.y1).max(Vec4.ZERO)
+            let z = (q.z0 - pz).max(pz - q.z1).max(Vec4.ZERO)
+            let d = (x * x + y * y + z * z) * 0.9999996
+            let first = n
+            for k in 0..4 {
+                if !(d[k] <= most) || q.x0[k] > q.x1[k] { continue }
+                if q.count[k] == 0 {
+                    mut i = n
+                    while i > first && waiting[i - 1].1 < d[k] { waiting[i] = waiting[i - 1]; i -= 1 }
+                    waiting[i] = (q.first[k], d[k])
+                    n += 1
+                } else {
+                    for i in int(q.first[k])..int(q.first[k] + q.count[k]) {
+                        let (u, v) = self.faces[i].nearest(p)
+                        let far = (self.faces[i].at(u, v) - p).length_squared()
+                        if far < most || (best.is_none() && far <= most) {
+                            most = far
+                            best = Some(Hit(far.sqrt(), int(self.triangles[i]), u, v))
+                        }
+                    }
+                }
+            }
+        }
+        best
+    }
+
+    /// The place of a hit: ```Bvh.build(geo.plane(Vec2(2, 2))).point(Hit(1, 0, 0, 0)).y == 0```
+    pub fn point(self, h: Hit) -> Vec3 noalloc { self.faces[self.place(h.triangle)].at(h.u, h.v) }
+    /// The direction in front of the triangle of a hit: ```Bvh.build(geo.plane(Vec2(2, 2))).normal(Hit(1, 0, 0, 0)) == Vec3.Y```
+    pub fn normal(self, h: Hit) -> Vec3 noalloc {
+        let f = self.faces[self.place(h.triangle)]
+        (f.b - f.a).cross(f.c - f.a).normalize()
+    }
+
+    /// Adds all triangles that touch the box, in rising order: ```{ mut found = List<int>(); Bvh.build(geo.plane(Vec2(2, 2))).query(Aabb(-Vec3.ONE, Vec3.ONE), mut found); found == [0, 1] }```
+    @alias("query_aabb", "overlaps", "query_box") pub fn query(self, box: Aabb, mut out: List<int>) {
+        if self.nodes.is_empty() { return }
+        let start = out.len()
+        mut waiting = [u32(0); WAITING]
+        mut n = 1
+        while n > 0 {
+            n -= 1
+            let q = self.nodes[waiting[n]]
+            for k in 0..4 {
+                if !(q.x0[k] <= box.max.x && q.x1[k] >= box.min.x && q.y0[k] <= box.max.y && q.y1[k] >= box.min.y && q.z0[k] <= box.max.z && q.z1[k] >= box.min.z) { continue }
+                if q.count[k] == 0 { waiting[n] = q.first[k]; n += 1; continue }
+                for i in int(q.first[k])..int(q.first[k] + q.count[k]) { if self.faces[i].touches(box) { out.push(int(self.triangles[i])) } }
+            }
+        }
+        out[start..].sort()
+    }
+
+    /// The same triangles at other places, much faster than a new tree and good as long as neighbours stay neighbours: ```{ let m = geo.sphere(1); mut b = Bvh.build(m); b.refit(m.translate(Vec3(5, 0, 0))); b.occluded(Ray(Vec3(5, 0, 5), Vec3(0, 0, -1))) }```
+    @alias("update") pub fn refit(mut self, m: Mesh)
+        requires m.triangles.len() >= self.triangles.len()
+    {
+        for i in 0..self.faces.len() {
+            let [a, b, c] = m.triangles[self.triangles[i]]
+            self.faces[i] = Face(m.positions[a], m.positions[b], m.positions[c])
+        }
+        // Children stand behind their parents
+        for i in (0..self.nodes.len()).rev() {
+            for k in 0..4 {
+                let (first, count) = (int(self.nodes[i].first[k]), int(self.nodes[i].count[k]))
+                if self.nodes[i].x0[k] > self.nodes[i].x1[k] { continue }
+                let box = if count == 0 { self.nodes[first].box() } else { box_of_faces(self.faces[first..first + count]) }
+                self.nodes[i].put(k, box)
+            }
+        }
+    }
+
+    /// Where a triangle stands in the tree
+    fn place(self, triangle: int) -> int noalloc { int(self.places[triangle]) }
+}
+
+/// 1 / x that is never infinite: with a ray along a side of a box 0 * infinity would not be a number
+fn inverse(x: f32) -> f32 noalloc { 1 / if x.abs() < 1e-18 { f32(1e-18).copysign(x) } else { x } }
+
+impl Branch {
+    fn empty() -> Branch {
+        let (low, high) = (Vec4.splat(f32.INFINITY), Vec4.splat(-f32.INFINITY))
+        Branch(low, low, low, high, high, high, [0; 4], [0; 4])
+    }
+    fn put(mut self, k: int, b: Aabb) {
+        self.x0 = with(self.x0, k, b.min.x)
+        self.y0 = with(self.y0, k, b.min.y)
+        self.z0 = with(self.z0, k, b.min.z)
+        self.x1 = with(self.x1, k, b.max.x)
+        self.y1 = with(self.y1, k, b.max.y)
+        self.z1 = with(self.z1, k, b.max.z)
+    }
+    /// Around all children
+    fn box(self) -> Aabb {
+        mut b = Aabb()
+        for k in 0..4 { b = b.union(Aabb(Vec3(self.x0[k], self.y0[k], self.z0[k]), Vec3(self.x1[k], self.y1[k], self.z1[k]))) }
+        b
+    }
+}
+
+/// v with another number at place k
+fn with(v: Vec4, k: int, x: f32) -> Vec4 { match k { 0 => Vec4(..v, x: x), 1 => Vec4(..v, y: x), 2 => Vec4(..v, z: x), _ => Vec4(..v, w: x) } }
+
+impl Face {
+    fn at(self, u: f32, v: f32) -> Vec3 noalloc { self.a + (self.b - self.a) * u + (self.c - self.a) * v }
+
+    /// Seen along the ray the triangle is a triangle in the plane, with the ray at the origin. It is hit when the origin lies on the same side of
+    /// all three edges. The signs are exact and corners are moved in the same way in all triangles, so a ray cannot slip between two of them
+    fn meets(self, r: View, near: f32, far: f32) -> Hit? noalloc {
+        let (a, b, c) = (r.see(self.a), r.see(self.b), r.see(self.c))
+        let (wa, wb, wc) = (side(c, b), side(a, c), side(b, a))
+        if (wa < 0 || wb < 0 || wc < 0) && (wa > 0 || wb > 0 || wc > 0) { return None }
+        let sum = wa + wb + wc
+        if sum == 0 { return None }
+        let (u, v) = (wb / sum, wc / sum)
+        let t = a.z + (b.z - a.z) * u + (c.z - a.z) * v
+        if t >= near && t <= far { Some(Hit(t, 0, u, v)) } else { None }
+    }
+
+    /// u and v of the place that is nearest to p
+    fn nearest(self, p: Vec3) -> (f32, f32) noalloc {
+        let (ab, ac, ap) = (self.b - self.a, self.c - self.a, p - self.a)
+        let (d1, d2) = (ab.dot(ap), ac.dot(ap))
+        if d1 <= 0 && d2 <= 0 { return (0, 0) }
+        let bp = p - self.b
+        let (d3, d4) = (ab.dot(bp), ac.dot(bp))
+        if d3 >= 0 && d4 <= d3 { return (1, 0) }
+        let vc = d1 * d4 - d3 * d2
+        if vc <= 0 && d1 >= 0 && d3 <= 0 { return (d1 / (d1 - d3), 0) }
+        let cp = p - self.c
+        let (d5, d6) = (ab.dot(cp), ac.dot(cp))
+        if d6 >= 0 && d5 <= d6 { return (0, 1) }
+        let vb = d5 * d2 - d1 * d6
+        if vb <= 0 && d2 >= 0 && d6 <= 0 { return (0, d2 / (d2 - d6)) }
+        let va = d3 * d6 - d5 * d4
+        if va <= 0 && d4 >= d3 && d5 >= d6 {
+            let w = (d4 - d3) / ((d4 - d3) + (d5 - d6))
+            return (1 - w, w)
+        }
+        let sum = va + vb + vc
+        (vb / sum, vc / sum)
+    }
+
+    /// Whether the triangle and the box have a point in common: no axis of a side or of two edges separates them
+    fn touches(self, box: Aabb) -> bool noalloc {
+        let half = box.max * 0.5 - box.min * 0.5
+        let middle = box.min * 0.5 + box.max * 0.5
+        let (a, b, c) = (self.a - middle, self.b - middle, self.c - middle)
+        let apart = |axis: Vec3| {
+            let (x, y, z) = (axis.dot(a), axis.dot(b), axis.dot(c))
+            let r = axis.abs().dot(half) * 1.000001
+            x.min(y).min(z) > r || x.max(y).max(z) < -r
+        }
+        for u in [Vec3.X, Vec3.Y, Vec3.Z] {
+            if apart(u) || apart(u.cross(b - a)) || apart(u.cross(c - b)) || apart(u.cross(a - c)) { return false }
+        }
+        !apart((b - a).cross(c - a))
+    }
+}
+/// A ray that looks along its longest axis
+struct View { origin: Vec3, axis: int, shear: Vec3 }
+impl View {
+    fn of(r: Ray) -> View noalloc {
+        let a = r.dir.abs()
+        let axis = if a.x >= a.y && a.x >= a.z { 0 } else if a.y >= a.z { 1 } else { 2 }
+        let d = turn(r.dir, axis)
+        View(r.origin, axis, Vec3(d.x / d.z, d.y / d.z, 1 / d.z))
+    }
+    /// x and y beside the ray, z = place on the ray
+    fn see(self, p: Vec3) -> Vec3 noalloc {
+        let q = turn(p - self.origin, self.axis)
+        Vec3(q.x - self.shear.x * q.z, q.y - self.shear.y * q.z, q.z * self.shear.z)
+    }
+}
+/// The axis `last` becomes z
+fn turn(p: Vec3, last: int) -> Vec3 noalloc { match last { 0 => Vec3(p.y, p.z, p.x), 1 => Vec3(p.z, p.x, p.y), _ => p } }
+/// On which side of the edge from p to q the origin lies: p.x * q.y - p.y * q.x with the right sign, 0 only on the edge. What a product loses
+/// by rounding comes back from the fused multiply and subtract
+fn side(p: Vec3, q: Vec3) -> f32 noalloc {
+    let (m, n) = (p.x * q.y, p.y * q.x)
+    let (dm, dn) = (p.x * q.y - m, p.y * q.x - n)
+    (m - n) + (dm - dn)
+}
+
+fn box_of(items: [Item]) -> Aabb {
+    mut (low, high) = (Vec3.splat(f32.INFINITY), Vec3.splat(-f32.INFINITY))
+    for i in items { low = low.min(i.low); high = high.max(i.high) }
+    Aabb(low, high)
+}
+fn box_of_faces(faces: [Face]) -> Aabb {
+    mut b = Aabb()
+    for f in faces { b = b.union(Aabb.from_points([f.a, f.b, f.c])) }
+    b
+}
+
+/// Builds the nodes for a bunch, the root first. Bunches of up to `leaf` items become leaves; with `leaf` = GROVE they go to `jobs` and the count
+/// says which one
+fn grow(mut nodes: List<Branch>, mut items: [Item], whole: Bunch, leaf: int, depth: int, mut jobs: List<Bunch>) {
+    nodes.push(Branch.empty())
+    mut waiting = [(0, whole, depth)]
+    while let Some((at, bunch, deep)) = waiting.pop() {
+        mut parts = [bunch, bunch, bunch, bunch]
+        mut n = 1
+        while n < 4 {
+            // The part that costs most
+            mut worst = -1
+            mut cost: f32 = -1
+            for i in 0..n {
+                let size = parts[i].to - parts[i].from
+                let c = half_area(parts[i].box) * f32(size)
+                if size > leaf && c > cost { worst = i; cost = c }
+            }
+            if worst < 0 { break }
+            let (a, b) = split(mut items, parts[worst], deep >= DEEP)
+            parts[worst] = a
+            parts[n] = b
+            n += 1
+        }
+        for k in 0..n {
+            let p = parts[k]
+            nodes[at].put(k, p.box)
+            if p.to - p.from > leaf {
+                nodes[at].first[k] = nodes.len()
+                waiting.push((nodes.len(), p, deep + 1))
+                nodes.push(Branch.empty())
+            } else {
+                nodes[at].count[k] = p.to - p.from
+                nodes[at].first[k] = if leaf == GROVE { jobs.len() } else { p.from }
+                if leaf == GROVE { jobs.push(p) }
+            }
+        }
+    }
+}
+fn half_area(b: Aabb) -> f32 { let s = b.size(); s.x * s.y + s.y * s.z + s.z * s.x }
+
+/// Cuts a bunch in two at the best of up to 15 places on its longest axis: the fewest faces times the area of their box. The middles of the
+/// items decide
+fn split(mut items: [Item], b: Bunch, halve: bool) -> (Bunch, Bunch) {
+    let half = (b.from + b.to) / 2
+    let count = b.to - b.from
+    mut own = mut items[b.from..b.to]
+    // Twice the middles
+    mut (low, high) = (Vec3.splat(f32.INFINITY), Vec3.splat(-f32.INFINITY))
+    for i in own { let m = i.low + i.high; low = low.min(m); high = high.max(m) }
+    let size = high - low
+    let axis = if size.x >= size.y && size.x >= size.z { 0 } else if size.y >= size.z { 1 } else { 2 }
+    if halve || size[axis] <= 0 || !(size[axis] < f32.INFINITY) { return (Bunch(b.from, half, box_of(items[b.from..half])), Bunch(half, b.to, box_of(items[half..b.to]))) }
+    let bins = if count < 32 { 6 } else { BINS }
+    let per = ((f32(bins) - 0.0001) / size[axis]).min(1e30)
+    let zero = low[axis]
+    mut (l, h, n) = ([Vec3.splat(f32.INFINITY); BINS], [Vec3.splat(-f32.INFINITY); BINS], [0; BINS])
+    for i in own {
+        let bin = int((i.low[axis] + i.high[axis] - zero) * per)
+        l[bin] = l[bin].min(i.low)
+        h[bin] = h[bin].max(i.high)
+        n[bin] += 1
+    }
+    // Boxes and costs of the right parts from the end, then of the left parts from the start
+    mut right = [Aabb(); BINS]
+    mut last = bins - 1
+    mut box = Aabb()
+    while last > 0 {
+        box = Aabb(box.min.min(l[last]), box.max.max(h[last]))
+        right[last] = box
+        last -= 1
+    }
+    box = Aabb()
+    mut (seen, cost, cut, left) = (0, f32.INFINITY, 0, Aabb())
+    for k in 1..bins {
+        box = Aabb(box.min.min(l[k - 1]), box.max.max(h[k - 1]))
+        seen += n[k - 1]
+        if seen == 0 || seen == count { continue }
+        let c = half_area(box) * f32(seen) + half_area(right[k]) * f32(count - seen)
+        if c < cost { cost = c; cut = k; left = box }
+    }
+    mut j = 0
+    for i in 0..count {
+        if int((own[i].low[axis] + own[i].high[axis] - zero) * per) < cut { own.swap(i, j); j += 1 }
+    }
+    (Bunch(b.from, b.from + j, left), Bunch(b.from + j, b.to, right[cut]))
+}

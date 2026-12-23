@@ -1,0 +1,16 @@
+// Three ways out, one of them breaks the promise
+fn half(x: int) -> Result<int, str> { if x % 2 == 1 { return Err("odd") }; Ok(x / 2) }
+fn sum(x: int, y: int) -> Result<int, str>
+    ensures match result { Ok(z) => z > 0, Err(e) => e != "odd" }  //! fails
+{
+    let a = half(x)?
+    if a == 7 { return Ok(1) }
+    let b = half(y)?
+    Ok(a + b)
+}
+fn main() -> int {
+    out(sum(4, 6) ?? -1)  //> 5
+    out(sum(14, 5) ?? -1)  //> 1
+    out(sum(4, 5) ?? -1)
+    0
+}

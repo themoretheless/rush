@@ -1,0 +1,49 @@
+//! Runs
+impl<T> [T] {
+    pub fn is_empty(self) -> bool { true }
+    pub fn first(self) -> T? { None }
+    pub fn last(self) -> T? { None }
+    pub fn get(self, i: int) -> T? { None }
+    @alias("includes", "has") pub fn contains(self, v: T) -> bool { true }
+    pub fn starts_with(self, o: [T]) -> bool { true }
+    pub fn ends_with(self, o: [T]) -> bool { true }
+    pub fn split_at(self, i: int) -> ([T], [T]) { panic("") }
+    pub fn windows(self, n: int) -> Chain<[T]> { panic("") }
+    pub fn chunks(self, n: int) -> Chain<[T]> { panic("") }
+    @alias("chunks_exact", "as_chunks") pub fn array_chunks<n>(self) -> Chain<[T; n]> { panic("") }
+    @alias("chunks_remainder") pub fn remainder(self, n: int) -> [T] { panic("") }
+    pub fn simd_chunks<n>(self) -> Chain<simd<T, n>> { panic("") }
+    pub fn binary_search(self, v: T) -> int? { None }
+    @alias("bisect_left") pub fn lower_bound(self, v: T) -> int { 0 }
+    @alias("bisect_right") pub fn upper_bound(self, v: T) -> int { 0 }
+    pub fn partition_point(self, f: fn(T) -> bool) -> int { 0 }
+    pub fn is_sorted(self) -> bool { true }
+    pub fn dot(self, o: [T]) -> T { panic("") }
+    @alias("norm2", "l2_norm") pub fn norm(self) -> T { panic("") }
+    pub fn join(self, sep: str) -> String { panic("") }
+}
+pub struct Places<T> { xs: mut [T], n: int }
+impl<T> Iter<mut [T]> for Places<T> { fn next(mut self) -> (mut [T])? { None } }
+impl<T> mut [T] {
+    @alias("split_at_mut") pub fn split_at(mut self, i: int) -> (mut [T], mut [T]) { panic("") }
+    pub fn chunks(mut self, n: int) -> Places<T> { panic("") }
+    @alias("get_two_mut", "get_pair_mut", "get_two", "get_disjoint_mut") pub fn pair_mut(mut self, i: int, j: int) -> (mut T, mut T) { panic("") }
+    pub fn reverse(mut self) { }
+    @alias("rotate") pub fn rotate_left(mut self, n: int) { }
+    pub fn rotate_right(mut self, n: int) { }
+    pub fn fill(mut self, v: T) { }
+    pub fn copy_from(mut self, o: [T]) { }
+    pub fn swap(mut self, i: int, j: int) { }
+    pub fn sort(mut self) { }
+    pub fn sort_by<O: Order>(mut self, before: fn(T, T) -> O) { }
+    pub fn sort_by_key<K: Ord>(mut self, f: fn(T) -> K) { }
+}
+pub struct Pairs<K, V> { m: Map<K, V>, at: int }
+impl<K, V> Iter<(K, mut V)> for Pairs<K, V> { fn next(mut self) -> (K, mut V)? { None } }
+impl<K, V> Map<K, V> { pub fn iter_mut(mut self) -> Pairs<K, V> { panic("") } }
+impl<T> Iter<T> for Channel<T> { fn next(mut self) -> T? { None } }
+@lang("soa") pub struct Soa<T> { items: List<T> = [] }
+impl<T> Soa<T> { pub fn new() -> Soa<T> { Soa() } pub fn push(mut self, x: T) { } }
+impl<T> Index<int, T> for Soa<T> { fn index(self, k: int) -> T { panic("") } }
+impl<T> IndexMut<int, T> for Soa<T> { fn index_mut(mut self, k: int) -> mut T { panic("") } }
+impl<T> Seq<T> for Soa<T> { fn len(self) -> int { 0 } fn at(self, i: int) -> T { panic("") } }

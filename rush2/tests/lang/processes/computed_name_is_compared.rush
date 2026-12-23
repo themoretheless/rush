@@ -1,0 +1,11 @@
+//! spec: 5.1 a program whose name is computed is compared with the rights when it is started
+//! expect:
+//! | true
+//! allow: proc:echo
+fn main() {
+    let name = ["c", "at"].join("")
+    match proc.run(name, ["/dev/null"]) {
+        Ok(_) => print("ran")
+        Err(e) => print(e.kind == Denied)
+    }
+}

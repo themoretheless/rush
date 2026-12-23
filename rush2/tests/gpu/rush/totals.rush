@@ -1,0 +1,97 @@
+// Totals of all kinds: on the GPU, and by the plain loop, which says what is right (spec 6.1)
+fn bits(x: f32) -> int { int(u32.from_bits(x)) }
+
+struct All { s: f32, dot: f32, two: f32, p: f32, n: int, big: int, least: f32, most: int, or: int, x: int }
+
+fn light(xs: [f32], ys: [f32], k: [i32], gpu_too: bool) -> All {
+    let n = xs.len()
+    mut a = All(0.5, 1, 0, 1, 7, 0, 1e30, -5, 0, 0)
+    mut (s, dot, two, p) = (f32(0.5), f32(1), f32(0), f32(1))
+    mut (count, big, most, bor, x) = (7, 0, -5, 0, 0)
+    mut least: f32 = 1e30
+    if gpu_too {
+        par(gpu: always) for i in 0..n {
+            s += xs[i]
+            dot += xs[i] * ys[i]
+            two += xs[i]
+            two -= ys[i] * 0.5
+            p *= 1 + xs[i] * 0.0001
+            if xs[i] > 0.25 { count += 1 }
+            big += int(k[i]) * 1000003
+            least = least.min(ys[i])
+            most = most.max(int(k[i]))
+            bor |= int(k[i]) & 1023
+            x ^= int(k[i])
+        }
+    } else {
+        for i in 0..n {
+            s += xs[i]
+            dot += xs[i] * ys[i]
+            two += xs[i]
+            two -= ys[i] * 0.5
+            p *= 1 + xs[i] * 0.0001
+            if xs[i] > 0.25 { count += 1 }
+            big += int(k[i]) * 1000003
+            least = least.min(ys[i])
+            most = most.max(int(k[i]))
+            bor |= int(k[i]) & 1023
+            x ^= int(k[i])
+        }
+    }
+    a = All(s, dot, two, p, count, big, least, most, bor, x)
+    a
+}
+
+fn heavy(xs: [f32], n: int, mut out: [f32], gpu_too: bool) -> (f32, f32, int) {
+    mut (s, dot) = (f32(0), f32(0))
+    mut steps = 0
+    if gpu_too {
+        par(gpu: always) for i in 0..n {
+            mut v = xs[i]
+            mut k = 0
+            while v < 50 && k < 90 { v = v * 1.1 + 0.01; k += 1 }
+            out[i] = v
+            s += v
+            dot += v * xs[i]
+            steps += k
+        }
+    } else {
+        for i in 0..n {
+            mut v = xs[i]
+            mut k = 0
+            while v < 50 && k < 90 { v = v * 1.1 + 0.01; k += 1 }
+            out[i] = v
+            s += v
+            dot += v * xs[i]
+            steps += k
+        }
+    }
+    (s, dot, steps)
+}
+
+fn same(a: All, b: All) -> bool {
+    bits(a.s) == bits(b.s) && bits(a.dot) == bits(b.dot) && bits(a.two) == bits(b.two) && bits(a.p) == bits(b.p) && a.n == b.n && a.big == b.big
+        && bits(a.least) == bits(b.least) && a.most == b.most && a.or == b.or && a.x == b.x
+}
+
+fn main() {
+    mut wrong = 0
+    mut rng = Rng(seed: 5)
+    for n in [0, 1, 15, 16, 17, 100, 16383, 16384, 16385, 16400, 32768, 50000, 262144, 300001] {
+        mut xs: List<f32> = []
+        mut ys: List<f32> = []
+        mut k: List<i32> = []
+        for i in 0..n { xs.push(f32(rng.range(0..1000003)) / 1000003 - 0.3); ys.push(f32(rng.range(0..1000003)) / 1000003 * 100); k.push(i32(rng.range(-1000000..1000000))) }
+        if !same(light(xs, ys, k, true), light(xs, ys, k, false)) { wrong += 1; print(f"light {n}: {light(xs, ys, k, true)} {light(xs, ys, k, false)}") }
+        mut a: List<f32> = [0.0; n]
+        mut b: List<f32> = [0.0; n]
+        let (g, c) = (heavy(xs, n, mut a, true), heavy(xs, n, mut b, false))
+        if bits(g.0) != bits(c.0) || bits(g.1) != bits(c.1) || g.2 != c.2 || a != b { wrong += 1; print(f"heavy {n}: {g} {c}") }
+        // The elements themselves
+        mut (e, f) = (f32(0), f32(0))
+        par(gpu: always) for v in xs { e += v }
+        for v in xs { f += v }
+        if bits(e) != bits(f) { wrong += 1; print(f"elements {n}: {e} {f}") }
+    }
+    print(f"{wrong} wrong, {gpu.stats().launches} launches")
+}

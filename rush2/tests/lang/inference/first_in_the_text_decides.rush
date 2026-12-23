@@ -1,0 +1,9 @@
+//! spec: 2.6 the first float that meets the variable in the text decides its type, not what runs
+//! expect:
+//! | 0.10000000149011612
+fn pick(c: bool, a: f32) -> f64 {
+    mut s = 0.0
+    if c { s += a } else { s += 0.1 }
+    f64(s)
+}
+fn main() { print(pick(false, 0.5)) }

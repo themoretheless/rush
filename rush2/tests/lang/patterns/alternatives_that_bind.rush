@@ -1,0 +1,13 @@
+//! spec: 1.2 every alternative binds the same names
+//! expect:
+//! | 111
+enum Shape { Circle(r: int), Square(a: int), Rect(w: int, h: int) }
+fn width(s: Shape) -> int {
+    match s {
+        Circle(n) | Square(n) => n
+        Rect(w: n, h: _) => n
+    }
+}
+fn main() {
+    print(width(Circle(1)) + width(Square(10)) + width(Rect(100, 5)))
+}

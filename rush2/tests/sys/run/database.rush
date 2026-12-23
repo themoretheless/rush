@@ -1,0 +1,54 @@
+// Databases: values, structures, transactions inside of each other, mistakes, what a command may not do
+enum Kind { Plain, Loud }
+struct Tag { name: str, n: int }
+struct Note { id: int, text: str, done: bool, weight: f64?, data: List<u8>, tag: Tag?, kind: Kind, extra: int = 7 }
+
+fn said<T>(r: T ! Error) -> String { match r { Ok(_) => "ok", Err(e) => f"{e.kind} {e}" } }
+
+fn main() ! Error {
+    let path = f"{fs.temp_dir()?}/new/folder/a.db"
+    let db = sql.open(path)?
+    db.execute("""
+        create table note (id integer primary key, text text not null unique, done int, weight real, data blob, tag text, kind text);
+        create table line (note int references note(id), n int);   -- a comment; with a sign
+        """)?
+    let none: f64? = None
+    let (text, tag, kind) = ("O'Neil; drop table note -- \u{1f600}\0x", Tag("a\"b", 1), Kind.Loud)
+    print(db.execute(f"insert into note values ({1}, {text}, {true}, {none}, {b"\x00\xff"}, {json.stringify(tag)}, {f"{kind}"})")?)
+    print(db.execute(f"insert into note values ({int.MAX}, {"two"}, {false}, {1.0 / 3.0}, {b""}, null, 'Plain')")?)
+    let all = db.query<Note>("select * from note order by id")?
+    for n in all { print(f"{n.id} {n.text == text} {n.done} {n.weight} {n.data} {n.tag.map(|t| t.name)} {n.kind} {n.extra}") }
+    print(db.query_one<f64>("select weight from note where id > 1")? == Some(1.0 / 3.0))
+
+    print("-- mistakes")
+    print(said(db.execute(f"insert into note (id, text) values (5, {text})")))
+    print(said(db.execute("insert into line values (99, 1)")))
+    print(said(db.query<Note>("select id from note")))
+    print(said(db.query<int>("select id, text from note")))
+    print(said(db.query<int>("select text from note")))
+    print(said(db.execute(f"select '{text}'")))
+    print(said(db.execute("select ?")))
+    print(said(db.execute("selec 1")))
+    print(said(db.query<int>("select 1; select 2")))
+    print(said(db.query<int>("create table x (a)")))
+    print(said(db.query<int>("")))
+    print(said(db.execute("attach database '/etc/x.db' as other")))
+    print(said(db.execute(f"vacuum into {path + "2"}")))
+    print(said(db.execute("select load_extension('x')")))
+    print(said(sql.open("/etc/hosts")))
+    print(said(sql.open("")))
+
+    print("-- transactions")
+    let count = || db.query_one<int>("select count(*) from line")
+    let r: int ! Error = db.transaction(|| {
+        db.execute("insert into line values (1, 1)")?
+        db.execute("insert into line values (1, 3)")
+    })
+    print(f"{said(r)} {count()?}")
+    print(f"{said(db.transaction(|| { db.execute("delete from line")?; let xs = db.query<int>("select 1")?; Ok(xs[count()?.unwrap() + 5]) }))} {count()?}")
+    print(f"{said(db.transaction(|| { db.execute("insert into line values (1, 4)")?; db.execute("insert into line values (98, 4)") }))} {count()?}")
+    let other = sql.open(path)?
+    print(other.query<int>("select n from line order by n")?)
+    db.execute("vacuum")?
+    print("end")
+}

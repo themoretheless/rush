@@ -1,0 +1,29 @@
+//! spec: 6.1 a variable of a loop around, in the same bracket or a later one behind the counting variable, means the order of the rounds
+//! expect:
+//! | 0.0
+//! | 0.0
+//! | 0.0
+//! | [0.0]
+fn main() {
+    let big = 1e16
+    mut xs = [1.0; 64]
+    xs[0] = big
+    let rows = xs.map(|x| [x]).collect()
+    let n = [7].len()
+    for j in 0..n {
+        mut a = 0.0
+        for k in 0..64 { a += rows[k][j] }      // down one column after the other
+        print(a - big)
+        mut b = 0.0
+        for k in 0..64 { b += xs[k * n + j] }   // multiplied, and j is added
+        print(b - big)
+        mut c = 0.0
+        for k in 0..64 { c += xs[j + n * k] }
+        print(c - big)
+    }
+    print((0..1).map(|j| {
+        mut s = 0.0
+        for k in 0..64 { s += rows[k][j] }      // the variable of a closure around
+        s - big
+    }).collect())
+}

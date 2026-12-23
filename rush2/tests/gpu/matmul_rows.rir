@@ -1,0 +1,80 @@
+; Matrix product, one round for a row of the result
+; kernel @matmul_rows$gpu 17 1 1
+; buf a f32 323 rand 103 -8 8
+; env 0 ptr a 0
+; env 8 i64 323
+; buf b f32 437 rand 104 -8 8
+; env 16 ptr b 0
+; env 24 i64 437
+; buf c f32 391 zero
+; env 32 ptr c 0
+; env 40 i64 391
+; env 48 i64 19
+; env 56 i64 23
+func @matmul_rows$gpu(i64, i64, i64, i64) -> () {
+b0:
+  %0 = param.i64 0
+  %1 = param.i64 1
+  %2 = param.i64 2
+  %3 = param.i64 3
+  %4 = load.i64 %3[48]
+  %5 = load.i64 %3[56]
+  %6 = const.i64 0
+  jmp b1
+b1:
+  %7 = phi.i64 [b0 %6] [b3 %40]
+  %8 = icmp.lt.i64 %7, %4
+  br %8, b2, b4
+b2:
+  %9 = mul.i64 %0, %4
+  %10 = add.i64 %9, %7
+  %11 = load.i64 %3[8]
+  chkidx %10, %11, site 1
+  %12 = load.i64 %3[0]
+  %13 = load.f32 %12[%10*4]
+  %14 = const.i64 0
+  jmp b5
+b3:
+  %38 = phi.i64 [b8 %36]
+  %39 = const.i64 1
+  %40 = add.i64 %38, %39
+  jmp b1
+b4:
+  %41 = phi.i64 [b1 %7]
+  ret
+b5:
+  %15 = phi.i64 [b2 %7] [b7 %32]
+  %16 = phi.i64 [b2 %14] [b7 %35]
+  %17 = icmp.lt.i64 %16, %5
+  br %17, b6, b8
+b6:
+  %18 = mul.i64 %0, %5
+  %19 = add.i64 %18, %16
+  %20 = load.i64 %3[40]
+  chkidx %19, %20, site 2
+  %21 = load.i64 %3[32]
+  %22 = load.f32 %21[%19*4]
+  %23 = mul.i64 %7, %5
+  %24 = add.i64 %23, %16
+  %25 = load.i64 %3[24]
+  chkidx %24, %25, site 3
+  %26 = load.i64 %3[16]
+  %27 = load.f32 %26[%24*4]
+  %28 = fmul.f32 %13, %27
+  %29 = fadd.f32 %22, %28
+  %30 = mul.i64 %0, %5
+  %31 = add.i64 %30, %16
+  chkidx %31, %20, site 4
+  store.f32 %29, %21[%31*4]
+  jmp b7
+b7:
+  %32 = phi.i64 [b6 %15]
+  %33 = phi.i64 [b6 %16]
+  %34 = const.i64 1
+  %35 = add.i64 %33, %34
+  jmp b5
+b8:
+  %36 = phi.i64 [b5 %15]
+  %37 = phi.i64 [b5 %16]
+  jmp b3
+}

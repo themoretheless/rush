@@ -1,0 +1,140 @@
+//! Connections over TCP. Everything has a time limit, so a machine that says nothing holds no task for ever.
+
+const PATIENCE = 30_000_000_000          // of an accepted connection, nanoseconds
+const PIECE = 1 << 18
+
+/// A connection to another machine, a resource: it closes when its owner goes away.
+pub struct Socket { fd: SysFd, name: String, patience: int }
+
+/// A place where others can connect, a resource.
+pub struct Listener { fd: SysFd, name: String }
+
+/// Connects to a port of a machine. With `tls` the connection is protected and the system checks the certificate of the other side.
+/// `timeout` holds for connecting, and afterwards for each step of reading and writing.
+///
+/// ```
+/// let l = net.listen("127.0.0.1:0")?
+/// mut a = net.connect("127.0.0.1", l.port())?
+/// a.write(b"hello")?
+/// mut data = [u8(0); 100]
+/// assert l.accept()?.read(mut data)? == 5
+/// ```
+@alias("tcp_connect", "dial")
+@cold pub fn connect(host: str, port: int, tls: bool = false, timeout: Duration = Duration.from_secs(30)) -> Socket ! Error uses net(host, port) {
+    let deadline = time.limit(timeout)
+    let fd = if tls { door.connect_tls(host, port, deadline, "connect to")? } else { door.connect(host, port, deadline, "connect to")? }
+    Ok(Socket(fd, f"{host}:{port}", timeout.ns.max(0)))
+}
+
+/// Opens a port at which others can connect: `127.0.0.1:8080`, or `8080` alone for the same; `0.0.0.0:8080` lets other machines in. Port 0:
+/// the system chooses a free one.
+///
+/// ```
+/// let l = net.listen("127.0.0.1:0")?
+/// assert l.port() > 0
+/// ```
+@alias("tcp_listen", "bind")
+@cold pub fn listen(addr: str) -> Listener ! Error uses listen(addr) {
+    let (host, port) = place_of(addr)?
+    Ok(Listener(door.listen(host, port, "listen at")?, addr))
+}
+
+/// Host and port of an address to listen at
+@cold fn place_of(addr: str) -> (str, int) ! Error {
+    let (before, port) = addr.rsplit_once(":") ?? ("", addr)
+    let host = if before.is_empty() { "127.0.0.1" } else { before }
+    let n = int.parse(port) ?? -1
+    if n < 0 || n > 65535 || !port.bytes().all(|c| '0' <= c <= '9') {
+        return Err(sys.refuse(BadName, "listen at", addr, "the port is a number from 0 to 65535, as in 127.0.0.1:8080"))
+    }
+    Ok((host, n))
+}
+
+impl Show for Socket { fn show(self, mut w: String) { w += f"Socket({self.name})" } }
+impl Show for Listener { fn show(self, mut w: String) { w += f"Listener({self.name})" } }
+
+impl Listener {
+    /// Waits for the next connection. Give each one to a task of its own, then others need not wait.
+    ///
+    /// ```
+    /// let l = net.listen("127.0.0.1:0")?
+    /// let a = net.connect("127.0.0.1", l.port())?
+    /// let b = l.accept()?
+    /// ```
+    pub fn accept(self) -> Socket ! Error {
+        loop {
+            mut from = RawAddr()
+            let n = sys.net_accept(self.fd.n, mut from, sys.FOREVER)
+            // Somebody has hung up before it was their turn: nothing that concerns this program
+            if n == -53 || n == -54 { continue }
+            sys.done(n, "accept a connection at", self.name)?
+            return Ok(Socket(SysFd(n), f"{door.addr_text(from)}:{from.port}", PATIENCE))
+        }
+    }
+
+    /// The port it listens at, which the system has chosen for port 0.
+    ///
+    /// ```
+    /// assert net.listen("127.0.0.1:0")?.port() > 1023
+    /// ```
+    pub fn port(self) -> int {
+        mut a = RawAddr()
+        sys.net_local(self.fd.n, mut a)
+        a.port
+    }
+
+    /// Takes no more connections; the end of the variable does the same.
+    ///
+    /// ```
+    /// let l = net.listen("127.0.0.1:0")?
+    /// l.close()
+    /// ```
+    pub fn close(self) { self.fd.close() }
+}
+
+impl Socket {
+    /// Waits until something comes and gives how many bytes it has put into `into`, 0 when the other side has closed the connection.
+    ///
+    /// ```
+    /// let l = net.listen("127.0.0.1:0")?
+    /// let a = net.connect("127.0.0.1", l.port())?
+    /// let b = l.accept()?
+    /// b.write(b"hi")?
+    /// b.close()
+    /// mut data = [u8(0); 100]
+    /// assert a.read(mut data)? == 2 && data[..2] == b"hi" && a.read(mut data)? == 0
+    /// ```
+    @alias("recv", "receive")
+    pub fn read(self, mut into: [u8]) -> int ! Error {
+        let n = sys.io_fill(self.fd.n, mut into, sys.after(self.patience))
+        sys.done(n, "read from", self.name)?
+        Ok(n)
+    }
+
+    /// Writes everything, or gives an error; then nobody knows how much has arrived.
+    ///
+    /// ```
+    /// let l = net.listen("127.0.0.1:0")?
+    /// net.connect("127.0.0.1", l.port())?.write(b"hello")?
+    /// ```
+    @alias("send", "write_all")
+    pub fn write(self, data: [u8]) ! Error {
+        for part in data.chunks(PIECE) { sys.done(sys.io_write(self.fd.n, part, sys.after(self.patience)), "write to", self.name)? }
+    }
+
+    /// Ends the connection; the other side reads 0. The end of the variable does the same.
+    ///
+    /// ```
+    /// let l = net.listen("127.0.0.1:0")?
+    /// let a = net.connect("127.0.0.1", l.port())?
+    /// a.close()
+    /// mut data = [u8(0); 10]
+    /// assert l.accept()?.read(mut data)? == 0
+    /// ```
+    pub fn close(self) { self.fd.close() }
+}
+
+test "places to listen at" {
+    assert place_of("8080")? == ("127.0.0.1", 8080) && place_of(":80")? == ("127.0.0.1", 80) && place_of("[::1]:9")? == ("[::1]", 9)
+    for s in ["", "x", "localhost", "a:b", "1:65536", "1:-1", "1:+1", "1: 1", "1:1 "] { assert place_of(s) is Err(_) }
+}

@@ -1,0 +1,40 @@
+fn words(text: str) -> List<str> {
+    mut found = List<str>()
+    mut word = ""
+    for c in text.chars() {
+        if c.is_alphanumeric() {
+            word += c.to_lowercase()
+        } else if c != '\'' && !word.is_empty() {
+            found.push(word)
+            word = ""
+        }
+    }
+    if !word.is_empty() {
+        found.push(word)
+    }
+    found
+}
+
+fn top_words(text: str, limit: int = 10) -> List<(str, int)> {
+    mut counts = Map<str, int>()
+    for w in words(text) {
+        counts.entry(w, 0) += 1
+    }
+    mut ranked = List<(str, int)>()
+    for (word, n) in counts {
+        ranked.push((word, n))
+    }
+    ranked.sort_by_key(|(word, n)| (-n, word))
+    ranked.take(limit).collect()
+}
+
+fn main() {
+    let text = "The cat sat on the mat. The dog sat on the log!\nA cat, a dog, and THE end; don't stop."
+    for (word, n) in top_words(text) {
+        print(f"{word:<10} {n:>3}")
+    }
+}
+
+test "ties are alphabetical" {
+    assert top_words("b a, B A c") == [("a", 2), ("b", 2), ("c", 1)]
+}

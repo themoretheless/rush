@@ -1,0 +1,11 @@
+//! spec: 5.1 a host that is computed is compared with the rights when it is opened
+//! expect:
+//! | true
+//! allow: net:127.0.0.1:18433
+fn main() {
+    let host = ["example", "invalid"].join(".")
+    match net.connect(host, 18433) {
+        Ok(_) => print("connected")
+        Err(e) => print(e.kind == Denied)
+    }
+}

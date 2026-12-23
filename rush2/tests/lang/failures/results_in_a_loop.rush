@@ -1,0 +1,15 @@
+//! spec: 4.1 ? in a loop leaves the function
+//! expect:
+//! | Ok(6)
+//! | true
+//! | Ok(0)
+fn sum(texts: [str]) -> int ! Error {
+    mut s = 0
+    for t in texts { s += int.parse(t)? }
+    s
+}
+fn main() {
+    print(sum(["1", "2", "3"]))
+    print(sum(["1", "b", "3"]).is_err())
+    print(sum([]))
+}

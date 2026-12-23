@@ -1,0 +1,12 @@
+fn scale(x: int, by: int = 10) -> int { x * by }
+fn grow(mut xs: List<int>, n: int) { xs.push(n) }
+fn show<F>(f: F) -> int { fields_of<Args<F>>().len() }
+fn a() -> int { show(3) }
+fn b() -> int { show(|x: int| x + 1) }
+fn c() -> int { show(grow) }
+fn d(x: Args<grow>) -> int { 1 }
+fn e(x: Args<int>) -> int { 1 }
+fn g() -> int { scale(..Args<scale>(y: 3)) }
+fn h() -> int { let f = scale; show(f) }
+fn i(x: Args<i>) -> int { 1 }
+fn main() { }

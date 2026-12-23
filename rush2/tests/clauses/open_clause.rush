@@ -1,0 +1,17 @@
+// Clauses with a loop inside that nobody has proved are tested by `rush test` only, and nothing rests on them
+trait Size { fn size(self) -> int }
+impl Size for int { fn size(self) -> int { self } }
+struct Box1<T: Size> { x: T, room: int
+    invariant x.size() <= room
+}
+impl<T: Size> Box1<T> { fn put(mut self, x: T) { self.x = x } }
+fn biggest(xs: [int]) -> int
+    ensures forall x in xs: x <= result
+{ xs[0] }
+fn main() -> int {
+    mut b = Box1(3, 5)
+    b.put(6)
+    out(b.x)  //> 6
+    out(biggest([3, 4]))  //> 3
+    0
+}

@@ -1,0 +1,15 @@
+//! spec: 9 a String is a Writer: write, writeln and write_spaces append
+//! expect:
+//! | 12
+//! | ["n = 5!", "", "  x"]
+fn main() {
+    mut s = ""
+    s.write("n = ")
+    s.write(f"{5}")
+    s.writeln("!")
+    s.writeln()
+    s.write_spaces(2)
+    s.writeln("x")
+    print(s.len())
+    print(s.lines().collect())
+}

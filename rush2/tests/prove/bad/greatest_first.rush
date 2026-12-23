@@ -1,0 +1,11 @@
+//! Not every element is looked at
+fn greatest(xs: [int]) -> int
+    requires xs.len() > 0
+    ensures forall i in 0..xs.len(): xs[i] <= result    //~ open ensures
+{
+    mut best = xs[0]
+    for i in 1..xs.len() - 1
+        invariant forall k in 0..i: xs[k] <= best
+    { if xs[i] > best { best = xs[i] } }
+    best
+}

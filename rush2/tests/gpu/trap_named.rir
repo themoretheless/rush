@@ -1,0 +1,41 @@
+; Unreachable code that is reached, in a branch
+; kernel @trap_named$gpu 300 1 1
+; buf a i32 300 rand 97 0 40
+; env 0 ptr a 0
+; env 8 i64 300
+; buf o i32 300 zero
+; env 16 ptr o 0
+; env 24 i64 300
+func @trap_named$gpu(i64, i64, i64, i64) -> () {
+b0:
+  %0 = param.i64 0
+  %1 = param.i64 1
+  %2 = param.i64 2
+  %3 = param.i64 3
+  %4 = load.i64 %3[8]
+  chkidx %0, %4, site 1
+  %5 = load.i64 %3[0]
+  %6 = load.i32 %5[%0*4]
+  %7 = const.i64 11
+  %8 = icmp.eq.i64 %6, %7
+  br %8, b1, b2
+b1:
+  %9 = const.i64 100
+  %10 = icmp.gt.i64 %0, %9
+  br %10, b4, b5
+b2:
+  jmp b3
+b3:
+  %11 = load.i64 %3[24]
+  chkidx %0, %11, site 3
+  %12 = trunc.i32 %6
+  %13 = load.i64 %3[16]
+  store.i32 %12, %13[%0*4]
+  ret
+b4:
+  trap site 2
+b5:
+  jmp b6
+b6:
+  jmp b3
+}

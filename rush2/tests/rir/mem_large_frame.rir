@@ -1,0 +1,62 @@
+; frames whose slots lie far from the stack pointer, with values that live beside them
+; expect: 991234567
+func @far(i64) -> (i64) noinline {
+b0:
+  %0 = param.i64 0
+  %1 = slot.i64 8 align 8
+  %2 = slot.i64 5000 align 8
+  %3 = slot.i64 40000 align 16
+  %4 = slot.i64 300000 align 16
+  %5 = slot.i64 8 align 8
+  store.i64 %0, %1[0]
+  store.i64 1, %5[0]
+  store.i64 2, %2[4992]
+  store.i64 3, %3[39992]
+  store.i64 4, %4[299992]
+  store.i64 5, %4[0]
+  store.i64 6, %3[0]
+  store.i64 7, %2[0]
+  %6 = call.i64 @leaf(%4, %0)
+  %7 = load.i64 %1[0]
+  %8 = load.i64 %5[0]
+  %9 = load.i64 %2[4992]
+  %10 = load.i64 %3[39992]
+  %11 = load.i64 %4[299992]
+  %12 = load.i64 %4[0]
+  %13 = load.i64 %3[0]
+  %14 = load.i64 %2[0]
+  %15 = mul.i64 %6, 10
+  %16 = add.i64 %15, %7
+  %17 = mul.i64 %16, 10
+  %18 = add.i64 %17, %8
+  %19 = mul.i64 %18, 10
+  %20 = add.i64 %19, %9
+  %21 = mul.i64 %20, 10
+  %22 = add.i64 %21, %10
+  %23 = mul.i64 %22, 10
+  %24 = add.i64 %23, %11
+  %25 = mul.i64 %24, 10
+  %26 = add.i64 %25, %12
+  %27 = mul.i64 %26, 10
+  %28 = add.i64 %27, %13
+  %29 = mul.i64 %28, 10
+  %30 = add.i64 %29, %14
+  ret %30
+}
+func @leaf(i64, i64) -> (i64) noinline {
+b0:
+  %0 = param.i64 0
+  %1 = param.i64 1
+  %2 = slot.i64 70000 align 8
+  %3 = and.i64 %1, 7
+  store.i64 %1, %2[%3*8+65000]
+  %4 = load.i64 %2[%3*8+65000]
+  store.i64 %4, %0[150000]
+  %5 = load.i64 %0[150000]
+  ret %5
+}
+func @main() -> (i64) {
+b0:
+  %1 = call.i64 @far(9)
+  ret %1
+}

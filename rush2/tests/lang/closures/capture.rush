@@ -1,0 +1,19 @@
+//! spec: 2.4 closures use the variables of the function around them
+//! expect:
+//! | 11
+//! | 20
+//! | 15
+//! | 6
+fn apply(f: fn(int) -> int, x: int) -> int { f(x) }
+fn main() {
+    let k = 10
+    let add = |x| x + k
+    print(apply(add, 1))
+    print(apply(|x| x * k, 2))
+    print(add(5))
+    let f: fn(int) -> int = |x| {
+        let y = x * x
+        y - k
+    }
+    print(f(4))
+}

@@ -1,0 +1,25 @@
+//! spec: 9.3, 1.2 m.entry(k, d) is a place that can change
+//! expect:
+//! | to 2
+//! | be 2
+//! | or 1
+//! | not 1
+//! | 2 ["to", "be", "or"]
+//! | 3 ["not", "cat"]
+//! | Stat(count: 2, sum: 12) Stat(count: 1, sum: 1)
+struct Stat { count: int = 0, sum: int = 0 }
+fn main() {
+    mut words = Map<str, int>()
+    for w in "to be or not to be".split(" ") { words.entry(w, 0) += 1 }
+    for (k, v) in words { print(f"{k} {v}") }
+    mut by_size = Map<int, List<str>>()
+    for w in "to be not or cat".split(" ") { by_size.entry(w.len(), []).push(w) }
+    for (k, v) in by_size { print(f"{k} {v}") }
+    mut stats = Map<str, Stat>()
+    for (k, x) in [("a", 5), ("b", 1), ("a", 7)] {
+        let s = mut stats.entry(k, Stat())
+        s.count += 1
+        s.sum += x
+    }
+    print(f"{stats["a"]} {stats["b"]}")
+}

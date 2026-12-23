@@ -1,0 +1,9 @@
+//! spec: 6.1 integers: in every loop the total is exact; strict for is about floats
+//! expect:
+//! | 9223372036854775807
+fn main() {
+    let big = int.parse("9223372036854775807") ?? 0
+    mut a = 0
+    strict for x in [big, 1, -1] { a += x }
+    print(a)
+}

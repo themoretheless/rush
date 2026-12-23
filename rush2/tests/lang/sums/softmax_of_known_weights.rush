@@ -1,0 +1,16 @@
+//! spec: 6.4 softmax is exp(e - m) * (1 / sum); exp(0) is 1 and exp(-inf) is 0, so these results are exact
+//! expect:
+//! | 1.0
+//! | 0.33333334 0.33333334 0.33333334
+//! | 0.5 0.0 0.5
+fn main() {
+    let one: List<f32> = [-7.5]
+    let a[j] = softmax[j](one[j])
+    print(a[0])
+    let equal: List<f32> = [2, 2, 2]
+    let b[j] = softmax[j](equal[j])
+    print(f"{b[0]} {b[1]} {b[2]}")
+    let masked: List<f32> = [3, -f32.INFINITY, 3]
+    let c[j] = softmax[j](masked[j])
+    print(f"{c[0]} {c[1]} {c[2]}")
+}

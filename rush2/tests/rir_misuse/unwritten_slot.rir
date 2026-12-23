@@ -1,0 +1,9 @@
+; needs: strict
+; misuse: reading 8 bytes at offset 8 of slot %0 with 16 bytes, which were never written
+func @main() -> (i64) {
+b0:
+  %1 = slot.i64 16 align 8
+  store.i64 1, %1[0]
+  %2 = load.i64 %1[8]
+  ret %2
+}

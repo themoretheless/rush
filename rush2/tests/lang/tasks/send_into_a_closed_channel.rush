@@ -1,0 +1,11 @@
+//! spec: 5.3 send ends the task when the channel is closed (kind 8)
+//! expect:
+//! | Some(1)
+//! trap: contract at 10
+fn main() {
+    let ch = Channel<int>(4)
+    ch.send(1)
+    ch.close()
+    print(ch.recv())
+    ch.send(2)
+}

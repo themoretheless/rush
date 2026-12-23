@@ -1,0 +1,9 @@
+//! spec: 1.2 a break inside of a closure does not belong to the loop around the closure
+//! error: E0 at 6:13
+fn main() {
+    for i in 0..3 {
+        [1, 2].for_each(|x| {
+            break
+        })
+    }
+}

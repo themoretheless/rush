@@ -1,0 +1,15 @@
+//! spec: 6.4 permute gives the dimensions in the order of the list, reshape computes the one _
+//! expect:
+//! | [3, 2]
+//! | 3.0
+//! | [3, 2]
+//! | 5.0
+fn main() {
+    let a: Tensor<f32, [2, 3]> = Tensor.from([[1, 2, 3], [4, 5, 6]])
+    let p = a.permute([1, 0])
+    print(p.shape)
+    print(p[2, 0])
+    let r = a.reshape([3, _])
+    print(r.shape)
+    print(r[2, 0])
+}

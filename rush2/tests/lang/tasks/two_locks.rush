@@ -1,0 +1,12 @@
+//! spec: 5.3 sync.lock_both takes two
+//! expect:
+//! | 7 4
+fn main() {
+    let a = Mutex(10)
+    let b = Mutex(1)
+    sync.lock_both(a, b, |mut x, mut y| {
+        x -= 3
+        y += 3
+    })
+    print(f"{a.lock(|v| v)} {b.lock(|v| v)}")
+}

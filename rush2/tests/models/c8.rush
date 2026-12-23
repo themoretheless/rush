@@ -1,0 +1,71 @@
+enum Kind { Arrive, Finish(clerk: int) }
+
+struct Event { time: int, seq: int, customer: int, kind: Kind }
+
+struct Customer { arrive: int, service: int }
+
+fn free_clerk(free: [bool]) -> int? {
+    for k in 0..free.len() {
+        if free[k] { return Some(k) }
+    }
+    None
+}
+
+fn main() {
+    let customers = [
+        Customer(arrive: 0, service: 6),
+        Customer(arrive: 1, service: 4),
+        Customer(arrive: 2, service: 7),
+        Customer(arrive: 3, service: 2),
+        Customer(arrive: 5, service: 5),
+        Customer(arrive: 6, service: 3),
+        Customer(arrive: 6, service: 8),
+        Customer(arrive: 10, service: 4),
+    ]
+    let n = customers.len()
+    mut events = MinHeap<Event>()
+    mut seq = 0
+    for (i, c) in customers.enumerate() {
+        events.push(Event(time: c.arrive, seq: seq, customer: i, kind: Arrive))
+        seq += 1
+    }
+    mut free = [true; 2]
+    mut waiting = Deque<int>()
+    mut started = [0; n]
+    mut longest = 0
+    while let Some(ev) = events.pop() {
+        match ev.kind {
+            Arrive => {
+                if let Some(k) = free_clerk(free) {
+                    free[k] = false
+                    started[ev.customer] = ev.time
+                    let end = ev.time + customers[ev.customer].service
+                    events.push(Event(time: end, seq: seq, customer: ev.customer, kind: Finish(k)))
+                    seq += 1
+                } else {
+                    waiting.push_back(ev.customer)
+                    if waiting.len() > longest { longest = waiting.len() }
+                }
+            }
+            Finish(k) => {
+                if let Some(next) = waiting.pop_front() {
+                    started[next] = ev.time
+                    let end = ev.time + customers[next].service
+                    events.push(Event(time: end, seq: seq, customer: next, kind: Finish(k)))
+                    seq += 1
+                } else {
+                    free[k] = true
+                }
+            }
+        }
+    }
+    mut total = 0
+    for (i, c) in customers.enumerate() {
+        let wait = started[i] - c.arrive
+        print(f"customer {i}: arrived {c.arrive}, waited {wait}")
+        total += wait
+    }
+    let mean = f64(total) / f64(n)
+    print(f"mean waiting time {mean:.2}")
+    print(f"longest queue {longest}")
+}

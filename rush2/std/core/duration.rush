@@ -1,0 +1,159 @@
+//! `Duration`: a length of time in nanoseconds, up to 292 years. Sums that would be longer stay there.
+
+/// ```
+/// let d = Duration.from_secs(90) + Duration.from_millis(500)
+/// assert f"{d}" == "90.5s" && d.as_secs() == 90.5
+/// assert Duration.parse("1h30m")? == Duration.from_mins(90)
+/// ```
+pub struct Duration { ns: int }
+
+const SECOND = 1_000_000_000
+
+/// Nanoseconds from a number of units, rounded; what does not fit becomes the longest one
+fn scaled(x: f64, unit: f64) -> Duration { Duration(int.saturating((x * unit).round())) }
+
+impl Duration {
+    /// Longer than anything: a limit that never comes
+    const MAX: Duration = Duration(int.MAX)
+
+    /// ```
+    /// assert Duration.from_secs(0.25) == Duration.from_millis(250)
+    /// ```
+    @alias("seconds", "secs", "sec", "s", "from_secs_f64", "from_seconds")
+    pub fn from_secs(x: f64) -> Duration { scaled(x, 1e9) }
+
+    /// ```
+    /// assert Duration.from_millis(20).as_secs() == 0.02
+    /// ```
+    @alias("millis", "ms", "milliseconds", "from_ms")
+    pub fn from_millis(x: f64) -> Duration { scaled(x, 1e6) }
+
+    /// ```
+    /// assert Duration.from_micros(1.5).as_nanos() == 1500
+    /// ```
+    @alias("micros", "us", "microseconds")
+    pub fn from_micros(x: f64) -> Duration { scaled(x, 1e3) }
+
+    /// ```
+    /// assert Duration.from_nanos(1500).as_nanos() == 1500
+    /// ```
+    @alias("nanos", "ns", "nanoseconds")
+    pub fn from_nanos(x: int) -> Duration { Duration(x) }
+
+    /// ```
+    /// assert Duration.from_mins(2) == Duration.from_secs(120)
+    /// ```
+    @alias("minutes", "mins", "from_minutes")
+    pub fn from_mins(x: f64) -> Duration { scaled(x, 60e9) }
+
+    /// ```
+    /// assert Duration.from_hours(1) == Duration.from_mins(60)
+    /// ```
+    @alias("hours")
+    pub fn from_hours(x: f64) -> Duration { scaled(x, 3600e9) }
+
+    /// Days of 24 hours.
+    ///
+    /// ```
+    /// assert Duration.from_days(1) == Duration.from_hours(24)
+    /// ```
+    @alias("days")
+    pub fn from_days(x: f64) -> Duration { scaled(x, 86400e9) }
+
+    /// Reads numbers with units: `1.5s`, `250 ms`, `1h30m`, `2 days`. Units: ns us ms s m min h d days.
+    ///
+    /// ```
+    /// assert Duration.parse("250 ms")? == Duration.from_millis(250)
+    /// assert Duration.parse("5").is_err() && Duration.parse("").is_err()
+    /// ```
+    pub fn parse(text: str) -> Duration ! Error {
+        mut total = Duration(0)
+        mut rest = text.trim()
+        let minus = rest.starts_with("-")
+        if minus { rest = rest[1..] }
+        if rest.is_empty() { return Err(Error("a duration is written as 1.5s, 250ms or 1h30m", Format)) }
+        while !rest.is_empty() {
+            let digits = bytes_that(rest, |c| c.is_digit() || c == '.')
+            let after = rest[digits..].trim_start()
+            let letters = bytes_that(after, |c| c.is_alphabetic())
+            let unit = match after[..letters] {
+                "ns" => 1.0, "us" | "µs" => 1e3, "ms" => 1e6, "s" | "sec" | "secs" | "seconds" | "second" => 1e9, "m" | "min" | "mins" | "minutes" | "minute" => 60e9
+                "h" | "hours" | "hour" => 3600e9, "d" | "days" | "day" => 86400e9
+                _ => return Err(Error(f"`{text.slice(0, 100)}` is no duration: every number needs a unit, as in 1.5s, 250ms or 1h30m", Format))
+            }
+            let Ok(x) = f64.parse(rest[..digits]) else { return Err(Error(f"`{text.slice(0, 100)}` is no duration: a number is expected before the unit", Format)) }
+            total = total + scaled(x, unit)
+            rest = after[letters..].trim_start()
+        }
+        if minus { Duration(-total.ns) } else { total }
+    }
+
+    /// ```
+    /// assert Duration.from_millis(1500).as_secs() == 1.5
+    /// ```
+    @alias("as_secs_f64", "total_seconds", "in_seconds", "to_secs")
+    pub fn as_secs(self) -> f64 { f64(self.ns) / 1e9 }
+
+    /// ```
+    /// assert Duration.from_secs(2).as_millis() == 2000.0
+    /// ```
+    @alias("as_ms", "total_milliseconds", "to_millis")
+    pub fn as_millis(self) -> f64 { f64(self.ns) / 1e6 }
+
+    /// ```
+    /// assert Duration.from_millis(0.5).as_micros() == 500.0
+    /// ```
+    pub fn as_micros(self) -> f64 { f64(self.ns) / 1e3 }
+
+    /// ```
+    /// assert Duration.from_secs(1).as_nanos() == 1_000_000_000
+    /// ```
+    @alias("to_nanos")
+    pub fn as_nanos(self) -> int { self.ns }
+}
+
+/// Length of the part in front whose characters all fit
+fn bytes_that(s: str, fits: fn(char) -> bool) -> int {
+    mut n = 0
+    for c in s.chars() {
+        if !fits(c) { break }
+        n += c.len_utf8()
+    }
+    n
+}
+
+impl Add<Duration, Duration> for Duration { fn add(self, o: Duration) -> Duration { Duration(self.ns +| o.ns) } }
+impl Sub<Duration, Duration> for Duration { fn sub(self, o: Duration) -> Duration { Duration(self.ns -| o.ns) } }
+impl Mul<f64, Duration> for Duration { fn mul(self, k: f64) -> Duration { scaled(f64(self.ns), k) } }
+impl Div<f64, Duration> for Duration { fn div(self, k: f64) -> Duration { scaled(f64(self.ns), 1.0 / k) } }
+
+impl Show for Duration {
+    /// One unit and nothing rounded: `h` or `min` when their number is whole, otherwise the largest of `s ms us ns` in which the number is at
+    /// least 1 and has at most three digits behind the point: 2h, 90s, 1.5s, 250ms
+    fn show(self, mut w: String) {
+        let n = self.ns
+        if n == 0 { w += "0s"; return }
+        for (unit, name) in [(3600 * SECOND, "h"), (60 * SECOND, "min")] { if n % unit == 0 { w += f"{n / unit}{name}"; return } }
+        for (unit, name) in [(SECOND, "s"), (1_000_000, "ms"), (1000, "us")] {
+            if (n >= unit || n <= -unit) && n % (unit / 1000) == 0 {
+                if n < 0 { w += '-' }
+                w += f"{(n / unit).abs()}"
+                mut (part, wide) = ((n % unit / (unit / 1000)).abs(), 3)
+                while part != 0 && part % 10 == 0 { part = part / 10; wide -= 1 }
+                if part != 0 { w += f".{part:0{wide}}" }
+                w += name
+                return
+            }
+        }
+        w += f"{n}ns"
+    }
+}
+
+test "Duration: texts, ends of the range" {
+    for (n, s) in [(0, "0s"), (999, "999ns"), (1500, "1.5us"), (12_345_678, "12345.678us"), (90 * SECOND + 500_000_000, "90.5s"), (7500 * SECOND, "125min"), (-SECOND, "-1s"), (100 * 3600 * SECOND, "100h"), (-1_500_000, "-1.5ms"), (1_000_000_001, "1000000.001us"), (int.MAX, "9223372036854775.807us"), (int.MIN, "-9223372036854775.808us")] {
+        assert f"{Duration(n)}" == s && Duration.parse(s).is_ok()
+    }
+    assert Duration.from_days(1e9) == Duration.MAX && Duration.MAX + Duration(1) == Duration.MAX
+    assert Duration.from_secs(-3) * 2 == Duration.from_secs(-6) && Duration.from_secs(3) / 2 == Duration.from_millis(1500)
+    for bad in ["", "-", "5", "h", "5 parsecs", "1..5s", "5s x"] { assert Duration.parse(bad).is_err() }
+}

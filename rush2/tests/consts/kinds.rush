@@ -1,0 +1,39 @@
+// Every kind of value once as a constant and once made at run time: both print the same
+struct Small { a: u8, b: i16, c: bool, d: char }
+struct Big { a: int, b: f64, c: str, d: List<int>, e: (int, int), f: u32, g: i8, h: str?, i: f32, j: u64, k: bool }
+enum Mixed { None2, Num(int), Text(str), Pair(i32, f32), Both(str, List<int>), Flag(bool) }
+enum Large { Zero, Table([int; 5]), One(int), Named(str, [u8; 3]) }
+enum Plain { Red, Green, Blue }
+struct Holder { m: Mixed, l: Large, p: Plain, o: int?, r: int ! str }
+fn small(n: int) -> Small { Small(a: u8(200 + n), b: i16(-300 * n), c: n == 1, d: 'ж') }
+fn big(n: int) -> Big { Big(a: -n, b: 0.5 * f64(n), c: "big", d: [n, n + 1], e: (n, 2 * n), f: 4000000000, g: i8(-n), h: Some("opt"), i: 1.25, j: 1 << 63, k: true) }
+fn mixed(n: int) -> Mixed {
+    match n { 0 => Mixed.None2, 1 => Mixed.Num(-7), 2 => Mixed.Text("two"), 3 => Mixed.Pair(-3, 2.5), 4 => Mixed.Both("four", [4, 44]), _ => Mixed.Flag(true) }
+}
+fn large(n: int) -> Large { match n { 0 => Large.Zero, 1 => Large.Table([1, 2, 3, 4, n + 4]), 2 => Large.One(9), _ => Large.Named("x", [1, 2, 3]) } }
+fn holder(n: int) -> Holder { Holder(m: mixed(n), l: large(n), p: Plain.Blue, o: if n == 2 { None } else { Some(n) }, r: if n == 3 { Err("bad") } else { Ok(n) }) }
+const SMALL = small(1)
+const BIG = big(3)
+const MIXED = [mixed(0), mixed(1), mixed(2), mixed(3), mixed(4), mixed(5)]
+const LARGE = [large(0), large(1), large(2), large(3)]
+const HOLD = [holder(0), holder(1), holder(2), holder(3), holder(4)]
+fn show_mixed(m: Mixed) -> int {
+    match m { None2 => 0, Num(n) => n, Text(t) => t.len(), Pair(a, b) => int(a) * 10 + int(b * 2.0), Both(t, l) => t.len() + l[1], Flag(b) => if b { 1000 } else { 2000 } }
+}
+fn show_large(x: Large) -> int { match x { Zero => 0, Table(t) => t[0] + t[4] * 10, One(n) => n, Named(t, b) => t.len() * 100 + int(b[2]) } }
+fn show_big(b: Big) -> int {
+    b.a + int(b.b * 100.0) + b.c.len() + b.d[1] * 1000 + b.e.1 + int(b.f / 1000) + int(b.g) + (b.h ?? "").len() + int(b.i * 4.0) + int(b.j >> 60) + if b.k { 1 } else { 0 }
+}
+fn show_hold(h: Holder) -> int {
+    show_mixed(h.m) + show_large(h.l) + (h.o ?? 99) + (match h.r { Ok(n) => n * 3, Err(t) => t.len() * 7 }) + (match h.p { Red => 1, Green => 2, Blue => 3 })
+}
+fn main() -> int {
+    let s = small(1)
+    out(int(SMALL.a) + int(SMALL.b) + int(u32(SMALL.d)))
+    out(int(s.a) + int(s.b) + int(u32(s.d)))
+    out(show_big(BIG)); out(show_big(big(3)))
+    for i in 0..6 { out(show_mixed(MIXED[i])); out(show_mixed(mixed(i))) }
+    for i in 0..4 { out(show_large(LARGE[i])); out(show_large(large(i))) }
+    for i in 0..5 { out(show_hold(HOLD[i])); out(show_hold(holder(i))) }
+    0
+}

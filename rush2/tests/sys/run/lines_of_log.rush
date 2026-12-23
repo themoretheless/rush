@@ -1,0 +1,17 @@
+// Lines of a log for programs: fields, names, texts that try to look like another line. Values below the least kind are not written
+fn main() ! Error {
+    let port = 8080
+    log.info(f"started on {port}")
+    log.debug(f"not written {port}")
+    log.info("a constant text")
+    let name = "Ann \"A\"\n{\"level\":\"error\"}\t\\ \x01 \u{e9}\u{1f600}"
+    let (ratio, big) = (0.1, 1e300)
+    let none: int? = None
+    log.warn(f"{name} has {ratio} {none} {big} and {port} again {port}")
+    let (inf, letter) = (1.0 / 0.0, 'x')
+    log.error(f"{inf} {true} {letter}")
+    let (time, level, message) = (1, "x", Error("no way", NotFound))
+    log.info(f"{time}{level}{message}")
+    log.info(f"")
+    log.info(f"{port + 1} {name.len()}")
+}
