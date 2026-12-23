@@ -834,6 +834,23 @@ fn sm_icmp(mut m: Ir, mut o: Opt, v: int) -> int {
         return sm_set_cmp(m, o, v, if as_unsigned { cc + 4 } else { cc }, T_I32(), m.ins.a[a], m.ins.a[b])
     }
     if cc <= C_NE() {
+        // (x & M) == x / (x & M) != x where M = 2^k - 1 -> x <u M + 1 / x >u M
+        let is_and_l = oa == O_AND() && is_constant(m, m.ins.b[a]) && m.ins.a[a] == b
+        let is_and_r = ob == O_AND() && is_constant(m, m.ins.b[b]) && m.ins.a[b] == a
+        if is_and_l || is_and_r {
+            let and_v = if is_and_l { a } else { b }
+            let x = if is_and_l { b } else { a }
+            let raw = right_num(m, and_v)
+            let mask = if src == T_I32() { zx32(raw) } else { raw }
+            let full = if src == T_I32() { 4294967295 } else { 0 - 1 }
+            if mask > 0 && mask != full && (mask & (mask + 1)) == 0 {
+                if cc == C_EQ() {
+                    let lim = if src == T_I32() { sx32(mask + 1) } else { mask + 1 }
+                    return sm_set_cmp(m, o, v, C_ULT(), src, x, mk_const(m, o, src, lim))
+                }
+                return sm_set_cmp(m, o, v, C_UGT(), src, x, mk_const(m, o, src, mask))
+            }
+        }
         if is_opc(m, a, O_ADD()) && is_opc(m, b, O_ADD()) && (m.ins.b[a] == m.ins.b[b] || (one_use(o, a) && one_use(o, b))) {
             let c = mk_const(m, o, src, right_num(m, b) - right_num(m, a))
             return sm_set_cmp(m, o, v, cc, src, m.ins.a[a], mk2(m, o, O_ADD(), src, m.ins.a[b], c))

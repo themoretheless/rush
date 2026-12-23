@@ -145,19 +145,24 @@ fn sl_home(c: A64, v: int, m: Ir) -> int {
 
 // ---- facts about values ----------------------------------------------------------------------
 // Is the upper half of the register of this i32 zero? True for the result of every 32 bit instruction
-fn sl_zero_top(m: Ir, v: int, deep: int) -> bool {
+fn sl_zero_top_seen(m: Ir, v: int, deep: int, s0: int, s1: int, s2: int, s3: int) -> bool {
     let op = m.ins.op[v]
     if op == O_PARAM() || op == O_PROJ() || op == O_UNDEF() || (op >= O_CALL() && op <= O_CALLX()) { return false }
     if op == O_TRUNC() { return deep > 0 && sl_width(m, m.ins.a[v], deep - 1) <= 32 }
     if op == O_PHI() {
+        if v == s0 || v == s1 || v == s2 || v == s3 { return true }
         if deep == 0 || m.ins.b[v] > 4 { return false }
         mut i = 0
         while i < m.ins.b[v] {
-            if !sl_zero_top(m, use_at(m, v, i), deep - 1) { return false }
+            if !sl_zero_top_seen(m, use_at(m, v, i), deep - 1, v, s0, s1, s2) { return false }
             i += 1
         }
     }
     return true
+}
+
+fn sl_zero_top(m: Ir, v: int, deep: int) -> bool {
+    return sl_zero_top_seen(m, v, deep, 0 - 1, 0 - 1, 0 - 1, 0 - 1)
 }
 
 // Number of low bits that may be set, as far as it is known at a glance
@@ -520,11 +525,33 @@ fn shared_free(c: A64, m: Ir, u: int, v: int) -> bool {
     return true
 }
 
+// Checked u32 addition: adds w, w, #imm/w sets C=1 iff x + y >= 2^32.
+// Only used for O_CHK where the overflow branch traps immediately without reading the 64-bit result.
+fn shared_u32_code(m: Ir, u: int, v: int) -> int {
+    if m.ins.op[u] != O_ADD() || m.ins.ty[u] != T_I64() || (m.ins.k[v] >> 8) != T_I64() { return 0 - 1 }
+    if m.ins.a[v] != u || !is_const(m, m.ins.b[v]) { return 0 - 1 }
+    let cond = m.ins.k[v] & 255
+    let lim = const_of(m, m.ins.b[v])
+    let ok = ((cond == C_ULT() || cond == C_UGE()) && lim == 4294967296) || ((cond == C_ULE() || cond == C_UGT()) && lim == 4294967295)
+    if !ok { return 0 - 1 }
+    if sl_width(m, m.ins.a[u], 3) > 32 { return 0 - 1 }
+    let y = m.ins.b[u]
+    if is_const(m, y) {
+        let k = const_of(m, y)
+        if k <= 0 || !addi_fits(k) { return 0 - 1 }
+    } else if sl_width(m, y, 3) > 32 {
+        return 0 - 1
+    }
+    if cond == C_ULT() || cond == C_ULE() { return CC_LO() }
+    return CC_HS()
+}
+
 // Looks for such an instruction in front of the user of comparison v; it is then made
 // where the comparison would stand
 fn cmp_shared(mut c: A64, m: Ir, v: int) {
     c.cm.via = 0
     if m.ins.op[v] != O_ICMP() || c.v.uses[v] != 1 { return }
+    let is_chk = m.ins.op[c.sel.val] == O_CHK()
     mut u = m.ins.pv[c.sel.val]
     mut left = 24
     while u >= 0 && left > 0 {
@@ -540,6 +567,16 @@ fn cmp_shared(mut c: A64, m: Ir, v: int) {
                     }
                     return
                 }
+                if is_chk && op == O_ADD() {
+                    let cc32 = shared_u32_code(m, u, v)
+                    if cc32 >= 0 {
+                        if shared_free(c, m, u, v) {
+                            c.cm.via = 0 - 1 - u
+                            c.cm.cc = cc32
+                        }
+                        return
+                    }
+                }
             }
         }
         u = m.ins.pv[u]
@@ -548,8 +585,9 @@ fn cmp_shared(mut c: A64, m: Ir, v: int) {
 }
 
 fn em_shared(mut c: A64, m: Ir) {
-    let u = c.cm.via - 1
-    let sf = b2i(m.ins.ty[u] == T_I64())
+    let narrow = c.cm.via < 0
+    let u = if narrow { 0 - 1 - c.cm.via } else { c.cm.via - 1 }
+    let sf = if narrow { 0 } else { b2i(m.ins.ty[u] == T_I64()) }
     let op = if m.ins.op[u] == O_ADD() { 1 } else { 3 }
     let y = m.ins.b[u]
     c.v.mate[u] = DONE()
@@ -899,6 +937,17 @@ fn sl_branch_cm(mut c: A64, m: Ir, neg: int, k: int) -> int {
         let i = em(c, c.te.w ^ (neg << 24), RO_DR() + k, c.te.d, NONE(), NONE(), NONE())
         c.s.y[i] = 1
         return i
+    }
+    if c.cm.fp == 0 && c.cm.konst == 1 && !cmp_fits(c.cm.imm) {
+        let pow = if c.cm.cc == CC_LO() || c.cm.cc == CC_HS() { c.cm.imm } else if c.cm.cc == CC_LS() || c.cm.cc == CC_HI() { c.cm.imm + 1 } else { 0 }
+        if pow > 0 && (pow & (pow - 1)) == 0 && (c.cm.sf == 1 || pow < 4294967296) {
+            let code = logic_code(0 - pow, c.cm.sf)
+            if code >= 0 {
+                let i = em(c, enc_logi(3, c.cm.sf, code) + 31, RO_N() + RO_FSET() + k, NONE(), sl_reg(c, m, c.cm.a), NONE(), NONE())
+                c.s.x[i] = (if c.cm.cc == CC_LO() || c.cm.cc == CC_LS() { CC_EQ() } else { CC_NE() }) ^ neg
+                return i
+            }
+        }
     }
     let cc = c.cm.cc ^ neg
     cmp_word(c, m, CC_AL(), CC_AL())

@@ -581,7 +581,11 @@ fn lp_front_check(mut m: Ir, mut g: Cfg, r: int, v: int) -> bool {
     if op == O_CHK() {
         if m.ins.op[a] != O_ICMP() || (m.ins.k[a] >> 8) != T_I64() { return false }
         let cc = m.ins.k[a] & 255
-        if cc < C_LT() || cc > C_GE() { return false }
+        if cc == C_ULT() || cc == C_ULE() {
+            if lp_varies(g, m, r, m.ins.b[a]) { return false }
+            lp_range(m, g, m.ins.b[a], 0)
+            if lp_lo(g, m.ins.b[a]) < 0 { return false }
+        } else if cc < C_LT() || cc > C_GE() { return false }
         let x = lp_linear(m, g, r, m.ins.a[a], 0)
         let y = lp_linear(m, g, r, m.ins.b[a], 0)
         // Two linear sides whose order is right in the first and in the last round are in order in all others

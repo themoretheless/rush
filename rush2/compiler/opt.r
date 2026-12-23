@@ -15,7 +15,8 @@ struct Opt {
     left: int, last: int,               // passes that may still run, the last one that did
     early: Ints, hasty: bool,           // see "moments"; hasty = some access of the module may be executed early
     gv: Gvn, pr: Promo, fl: FlowWork, dead: Dead, ft: FactWork, cg: CallGraph, su: SumWork, cl: Classes,
-    vg: Cfg, vseen: Ints                // for the verifier
+    vg: Cfg, vseen: Ints,               // for the verifier
+    slp: SlpWork
 }
 
 fn opt_new() -> Opt {
@@ -24,7 +25,8 @@ fn opt_new() -> Opt {
         work: ints_new(1024), list: ints_new(1024), roots: ints_new(8), fp: i64_buf(8), dat_of: ints_new(256),
         at: 0, changed: 0, fresh: 0, known: ints_new(32), check: 0, left: 1 << 62, last: 0, early: ints_new(256), hasty: false,
         gv: gvn_new(), pr: promo_new(), fl: flow_new(), dead: dead_new(), ft: ft_new(), cg: calls_new(),
-        su: loop_sums_new(), cl: classes_new(), vg: cfg_new(), vseen: ints_new(64)
+        su: loop_sums_new(), cl: classes_new(), vg: cfg_new(), vseen: ints_new(64),
+        slp: slp_new()
     }
 }
 
@@ -367,6 +369,7 @@ fn P_SUMS() -> int { return 19 }
 fn P_LATE() -> int { return 22 }        // what may only be done when nothing follows (opt_late.r)
 fn P_FREE() -> int { return 24 }        // stores into free places are done without a question (opt_late.r)
 fn P_WORDS() -> int { return 23 }       // four bytes from a table become one write (opt_late.r)
+fn P_SLP() -> int { return 25 }         // 2-lane f64x2 / 4-lane f32x4 SLP vectorisation (opt_slp.r)
 
 fn pass_name(id: int) -> str {
     if id == P_CLEAN() { return "clean" }
@@ -392,6 +395,7 @@ fn pass_name(id: int) -> str {
     if id == P_LATE() { return "late" }
     if id == P_WORDS() { return "words" }
     if id == P_FREE() { return "free" }
+    if id == P_SLP() { return "slp" }
     return "none"
 }
 
@@ -441,6 +445,7 @@ fn pass_do(mut m: Ir, mut o: Opt, f: int, id: int) -> bool {
     if id == P_LATE() { return late(m, o) }
     if id == P_WORDS() { return early_words(m, o) }
     if id == P_FREE() { return late_stores(m, o) }
+    if id == P_SLP() { return opt_slp(m, o, f) }
     if id == P_LAYOUT() { layout(m, o, f) }
     return true
 }
@@ -532,6 +537,7 @@ fn opt_last(mut m: Ir, mut o: Opt, f: int) {
     }
     // PLACE FOR VECTORS: opt_vec.r. Nothing behind it may undo the shape of vector loops
     if pass(m, o, f, P_VECTORS()) { opt_tidy(m, o, f) }
+    if pass(m, o, f, P_SLP()) { opt_tidy(m, o, f) }
     if pass(m, o, f, P_SUMS()) { pass(m, o, f, P_DCE()) }
     if pass(m, o, f, P_FITS()) { opt_tidy(m, o, f) }
     pass(m, o, f, P_SINK())
