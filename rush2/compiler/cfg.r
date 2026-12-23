@@ -85,7 +85,7 @@ struct VecNow {
     ok: int,                            // mask: the checks of the turn in work that hold, -1 = there are none
     sticky: bool, keep: bool,           // needs the sticky flag; the last round is left to the loop
     last: int, wait: bool,              // LV_*: who does the rounds that do not fill a vector; all stores wait
-    ops: int, wide: int, why: int       // cost of a vector, vectors in a turn of the main loop, 0 or NO_*,
+    ops: int, wide: int, why: int,      // cost of a vector, vectors in a turn of the main loop, 0 or NO_*
     weave: bool,                        // two copies of a turn stand side by side
     pass: bool,                         // what a later copy reads does not come from an earlier copy of the same turn (ve_turn_apart)
     scalar: bool                        // turns of single rounds in plain registers, see vec_watch.r

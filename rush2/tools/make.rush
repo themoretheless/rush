@@ -1,7 +1,10 @@
 //! make.rush   unified Rush 2 build driver replacing make.sh, tools/parts.sh, tools/build*.sh, tools/values.sh, tools/self.sh.
 //!
 //! Commands:
-//!   rush (default) | rirc | opt | interp | prove | a64 | x64 | mcp | all
+//! On Windows `rush` is made by a rush.exe that is there already (RUSH_BIN, build/rush.exe): it compiles its own sources. The other tools
+//! come from the seed, which only runs on macOS.
+//!
+//!   rush (default) | rirc | opt | interp | prove | a64 | x64 | pe | mcp | all
 //!   runtime | library | library-folder DIR | home | snap | front-copy
 //!   values RUSH_BIN
 //!   self NEWFOLDER [rush|rirc|rushc]
@@ -13,6 +16,7 @@
 //!   PARTS     number of C chunks for sub2c.rush (default: 8 when >2 MB, else 1)
 //!   EXTRA     extra objects/assembly files for custom target
 //!   RUSH_BIN  rush executable used for pack and sub-scripts (default: build/rush, fallback build/rush0)
+//!   CLANG, AR the assembler and what makes archives (default: clang and ar; on Windows the ones of LLVM, also when they are not in PATH)
 //!   RUSH_STD  if set, pass --std RUSH_STD when invoking sub-scripts
 
 fn is_hex(c: u8) -> bool {
@@ -51,7 +55,9 @@ struct FileSets {
     lower: List<String>,
     opt: List<String>,
     a64: List<String>,
+    x64: List<String>,              // needs a64
     image: List<String>,
+    pe: List<String>,               // needs image
     back: List<String>,
     gpu: List<String>,
     prove: List<String>,
@@ -99,7 +105,14 @@ fn load_sets() -> FileSets ! Error {
     ])
     mut a64: List<String> = ["compiler/obj.r"]
     push_all(mut a64, c_glob("a64", ".r", ["a64load"])?)
+    let x64: List<String> = [
+        "compiler/x64enc.r", "compiler/x64mir.r", "compiler/x64sel.r", "compiler/x64int.r",
+        "compiler/x64mem.r", "compiler/x64flt.r", "compiler/x64vec.r", "compiler/x64fun.r",
+        "compiler/x64live.r", "compiler/x64ra.r", "compiler/x64mov.r", "compiler/x64frm.r",
+        "compiler/x64lay.r", "compiler/x64out.r", "compiler/x64emit.r", "compiler/x64.r"
+    ]
     let image: List<String> = ["compiler/image.r", "compiler/macho.r", "compiler/elf.r", "compiler/elf_names.r"]
+    let pe: List<String> = ["compiler/pe.r", "compiler/pe_names.r"]
     mut back = List<String>()
     push_all(mut back, opt)
     push_all(mut back, a64)
@@ -142,7 +155,7 @@ fn load_sets() -> FileSets ! Error {
         "compiler/change.r", "compiler/play.r", "compiler/playrun.r", "compiler/worker.r",
         "compiler/mcpmain.r"
     ]
-    Ok(FileSets(base, front, ir, memory, lower, opt, a64, image, back, gpu, prove, snap, whole, server))
+    Ok(FileSets(base, front, ir, memory, lower, opt, a64, x64, image, pe, back, gpu, prove, snap, whole, server))
 }
 
 fn is_newer(src: str, dst: str) -> bool ! Error {
@@ -175,10 +188,22 @@ fn run_checked(prog: str, args: [str], dir: str = ".", timeout: Duration? = None
 
 }
 
+/// clang, or ar. Windows has no ar, and LLVM is often installed there without being in PATH
+fn tool(name: str) -> String {
+    if let Some(p) = env.get(if name == "ar" { "AR" } else { "CLANG" }) {
+        if !p.is_empty() { return p }
+    }
+    if target.OS != "windows" { return name.to_string() }
+    let file = if name == "ar" { "llvm-ar" } else { name }
+    let there = f"C:/Program Files/LLVM/bin/{file}.exe"
+    if fs.is_file(there) { there } else { file.to_string() }
+}
+
 fn rush_bin_path() -> String {
     if let Some(p) = env.get("RUSH_BIN") {
         if !p.is_empty() { return p }
     }
+    if target.OS == "windows" { return "build/rush.exe" }
     if fs.is_file("build/rush") { return "build/rush" }
     if fs.is_file("build/rush0") { return "build/rush0" }
     "build/rush"
@@ -227,80 +252,100 @@ fn list_dir_names(dir: str, ext: str) -> List<String> ! Error {
     Ok(out)
 }
 
-fn runtime_objects() ! Error {
-    fs.create_dir("build/runtime")?
-    fs.create_dir("build/runtime_linux")?
-    fs.create_dir("build/host")?
-    let rt_s_files = list_dir_names("runtime/arm64", ".S")?
-    let rt_inc_files = list_dir_ext("runtime/arm64", ".inc")?
-    mut rt_new = false
-    for name in rt_s_files {
-        let stem = name[..name.len() - 2]
-        let src = f"runtime/arm64/{name}"
-        let dst = f"build/runtime/{stem}.o"
+/// Assembles what is newer than its object, and drops objects without a source: true when something changed.
+/// runtime/layout.inc and system.inc hold the records that all machines share.
+fn assemble(from: str, to: str, options: [str]) -> bool ! Error {
+    fs.create_dir(to)?
+    mut shared = list_dir_ext(from, ".inc")?
+    push_strs(mut shared, ["runtime/layout.inc", "runtime/system.inc"])
+    mut changed = false
+    for name in list_dir_names(from, ".S")? {
+        let src = f"{from}/{name}"
+        let dst = f"{to}/{name[..name.len() - 2]}.o"
         mut deps = List<String>()
         deps.push(src)
-        push_all(mut deps, rt_inc_files)
+        push_all(mut deps, shared)
         if any_newer(deps, dst)? {
-            run_checked("clang", ["-arch", "arm64", "-c", src, "-o", dst])?
-            rt_new = true
+            mut args = List<str>()
+            for o in options { args.push(o) }
+            for a in ["-c", src, "-o", dst] { args.push(a) }
+            run_checked(tool("clang"), args)?
+            changed = true
         }
     }
-    for name in list_dir_names("build/runtime", ".o")? {
-        let stem = name[..name.len() - 2]
-        if !fs.is_file(f"runtime/arm64/{stem}.S") {
-            fs.remove(f"build/runtime/{name}")?
-            rt_new = true
+    for name in list_dir_names(to, ".o")? {
+        if !fs.is_file(f"{from}/{name[..name.len() - 2]}.S") {
+            fs.remove(f"{to}/{name}")?
+            changed = true
         }
     }
-    mut rt_lnew = false
-    for name in rt_s_files {
-        let stem = name[..name.len() - 2]
-        let src = f"runtime/arm64/{name}"
-        let dst = f"build/runtime_linux/{stem}.o"
-        mut deps = List<String>()
-        deps.push(src)
-        push_all(mut deps, rt_inc_files)
-        if any_newer(deps, dst)? {
-            run_checked("clang", ["--target=aarch64-linux-gnu", "-c", src, "-o", dst])?
-            rt_lnew = true
-        }
+    Ok(changed)
+}
+
+/// An archive of ELF objects for programs of another system, without the table of symbols that only `ld` needs: true when it is new
+fn runtime_archive(from: str, name: str, target: str, more: [String] = []) -> bool ! Error {
+    let dir = f"build/{name}"
+    let archive = f"build/{name}.a"
+    let changed = assemble(from, dir, [f"--target={target}"])?
+    if !changed && !any_newer(more, archive)? { return Ok(false) }
+    if fs.exists(archive) { fs.remove(archive)? }
+    mut args: List<str> = ["rcS", archive]
+    for p in list_dir_ext(dir, ".o")? { args.push(p) }
+    for p in more { args.push(p) }
+    run_checked(tool("ar"), args)?
+    Ok(true)
+}
+
+/// Windows takes the objects as ELF too: pe.r reads them with the code for Linux
+fn windows_runtime() -> bool ! Error {
+    let target = "x86_64-linux-gnu"
+    let host = host_objects("build/host_x64", "x64", target)?
+    runtime_archive("runtime/x64", "runtime_windows", target, host)
+}
+
+/// What a compiler that has compiled itself takes from tools/host_*.S and tools/sha256_*.S. It is in the archive of the runtime: other programs
+/// do not name it and go without it
+fn host_objects(to: str, cpu: str, target: str) -> List<String> ! Error {
+    fs.create_dir(to)?
+    mut out = List<String>()
+    for stem in [f"host_{cpu}", f"sha256_{cpu}"] {
+        let src = f"tools/{stem}.S"
+        let dst = f"{to}/{stem}.o"
+        if is_newer(src, dst)? { run_checked(tool("clang"), [f"--target={target}", "-c", src, "-o", dst])? }
+        out.push(dst)
     }
-    for name in list_dir_names("build/runtime_linux", ".o")? {
-        let stem = name[..name.len() - 2]
-        if !fs.is_file(f"runtime/arm64/{stem}.S") {
-            fs.remove(f"build/runtime_linux/{name}")?
-            rt_lnew = true
-        }
-    }
-    if rt_lnew || !fs.is_file("build/runtime_linux.a") {
-        if fs.exists("build/runtime_linux.a") { fs.remove("build/runtime_linux.a")? }
-        mut ar_args: List<str> = ["rcS", "build/runtime_linux.a"]
-        for p in list_dir_ext("build/runtime_linux", ".o")? { ar_args.push(p) }
-        run_checked("ar", ar_args)?
+    Ok(out)
+}
+
+/// The archives of all three systems: build/runtime.a for macOS, runtime_linux.a, runtime_windows.a. True when one is new
+fn runtime_archives() -> bool ! Error {
+    let mac = "arm64-apple-macos14"
+    mut rt_new = assemble("runtime/arm64", "build/runtime", [f"--target={mac}"])?
+    if runtime_archive("runtime/arm64", "runtime_linux", "aarch64-linux-gnu")? { rt_new = true }
+    if windows_runtime()? { rt_new = true }
+    let host = host_objects("build/host", "arm64", mac)?
+    if rt_new || any_newer(host, "build/runtime.a")? {
         rt_new = true
-    }
-    for s in ["tools/host_arm64.S", "tools/sha256_arm64.S"] {
-        let base = path.file_name(s)
-        let stem = base[..base.len() - 2]
-        let dst = f"build/host/{stem}.o"
-        if is_newer(s, dst)? {
-            run_checked("clang", ["-arch", "arm64", "-c", s, "-o", dst])?
-            rt_new = true
-        }
-    }
-    if rt_new || !fs.is_file("build/runtime.a") || is_newer("tools/inside.S", "build/inside.o")? || !fs.is_file("build/inside.o") {
         if fs.exists("build/runtime.a") { fs.remove("build/runtime.a")? }
         mut ar_args: List<str> = ["rc", "build/runtime.a"]
         for p in list_dir_ext("build/runtime", ".o")? { ar_args.push(p) }
-        for p in list_dir_ext("build/host", ".o")? { ar_args.push(p) }
-        run_checked("ar", ar_args)?
+        for p in host { ar_args.push(p) }
+        run_checked(tool("ar"), ar_args)?
+    }
+    Ok(rt_new)
+}
+
+fn runtime_objects() ! Error {
+    let rt_new = runtime_archives()?
+    if rt_new || !fs.is_file("build/runtime.a") || is_newer("tools/inside.S", "build/inside.o")? || !fs.is_file("build/inside.o") {
         run_pack("lzfse", "build/runtime.a", "build/runtime.z")?
         run_pack("lzfse", "build/runtime_linux.a", "build/runtime_linux.z")?
-        run_checked("clang", [
+        run_pack("lzfse", "build/runtime_windows.a", "build/runtime_windows.z")?
+        run_checked(tool("clang"), [
             "-arch", "arm64",
             "-DRUNTIME=build/runtime.z",
             "-DRUNTIME_LINUX=build/runtime_linux.z",
+            "-DRUNTIME_WINDOWS=build/runtime_windows.z",
             "-c", "tools/inside.S", "-o", "build/inside.o"
         ])?
     }
@@ -354,7 +399,8 @@ fn walk_files_sorted(root: str, ext: str = "") -> List<String> ! Error {
     Ok(list)
 }
 
-fn library_object() ! Error {
+/// The library as one text, build/library.new
+fn library_text() ! Error {
     fs.create_dir("build")?
     library_folder("build/std")?
     let all = walk_files_sorted("build/std", ".rush")?
@@ -362,11 +408,15 @@ fn library_object() ! Error {
     for p in all {
         rels.push(p.strip_prefix("build/") ?? p)
     }
-    pack_text_bundle(rels, "build", "build/library.new")?
+    pack_text_bundle(rels, "build", "build/library.new")
+}
+
+fn library_object() ! Error {
+    library_text()?
     if !files_same("build/library.new", "build/library.txt")? || is_newer("tools/inside.S", "build/library.o")? || !fs.is_file("build/library.o") {
         fs.rename("build/library.new", "build/library.txt")?
         run_pack("lzfse", "build/library.txt", "build/library.z")?
-        run_checked("clang", ["-arch", "arm64", "-DLIBRARY=build/library.z", "-c", "tools/inside.S", "-o", "build/library.o"])?
+        run_checked(tool("clang"), ["-arch", "arm64", "-DLIBRARY=build/library.z", "-c", "tools/inside.S", "-o", "build/library.o"])?
     } else {
         fs.remove("build/library.new")?
     }
@@ -384,7 +434,7 @@ fn home_object() ! Error {
     if !files_same("build/home.new", "build/home.txt")? || is_newer("tools/inside.S", "build/home.o")? || !fs.is_file("build/home.o") {
         fs.rename("build/home.new", "build/home.txt")?
         run_pack("lzfse", "build/home.txt", "build/home.z")?
-        run_checked("clang", ["-arch", "arm64", "-DHOME=build/home.z", "-c", "tools/inside.S", "-o", "build/home.o"])?
+        run_checked(tool("clang"), ["-arch", "arm64", "-DHOME=build/home.z", "-c", "tools/inside.S", "-o", "build/home.o"])?
     } else {
         fs.remove("build/home.new")?
     }
@@ -413,7 +463,7 @@ fn front_copy() ! Error {
 fn server_files() ! Error {
     home_object()?
     front_copy()?
-    run_checked("clang", ["-arch", "arm64", "-c", "tools/cell_arm64.S", "-o", "build/cell.o"])
+    run_checked(tool("clang"), ["-arch", "arm64", "-c", "tools/cell_arm64.S", "-o", "build/cell.o"])
 }
 
 fn build_one_value(rush_bin: str, name: str, define: str, opt: str, algo: str) -> bool ! Error {
@@ -430,7 +480,7 @@ fn build_one_value(rush_bin: str, name: str, define: str, opt: str, algo: str) -
         let rb = rush_bin_path()
         let packer = if fs.is_file(rush_bin) { rush_bin } else { rb }
         run_checked(packer, ["pack", algo, bin_p, z_p])?
-        run_checked("clang", ["-arch", "arm64", f"-D{define}={z_p}", "-c", "tools/inside.S", "-o", o_p])?
+        run_checked(tool("clang"), ["-arch", "arm64", f"-D{define}={z_p}", "-c", "tools/inside.S", "-o", o_p])?
     } else {
         fs.remove(new_p)?
     }
@@ -504,7 +554,7 @@ fn build_target(out: str, files: [String], extra: [String], with_values: bool, n
     let all_s = f"{tmp}/all.s"
     fs.write_bytes(all_s, patch_seed_asm(r.stdout.bytes()))?
     let all_o = f"{tmp}/all.o"
-    run_checked("clang", ["-arch", "arm64", "-c", all_s, "-o", all_o])?
+    run_checked(tool("clang"), ["-arch", "arm64", "-c", all_s, "-o", all_o])?
 
     mut link_args: List<str> = ["-arch", "arm64", all_o, "tools/host_arm64.S", "tools/sha256_arm64.S"]
     for x in extra { link_args.push(x) }
@@ -513,7 +563,7 @@ fn build_target(out: str, files: [String], extra: [String], with_values: bool, n
     link_args.push("-lcompression")
     link_args.push("-o")
     link_args.push(out)
-    run_checked("clang", link_args)?
+    run_checked(tool("clang"), link_args)?
 
     if with_values {
         let more = build_values(out)?
@@ -526,7 +576,7 @@ fn build_target(out: str, files: [String], extra: [String], with_values: bool, n
             relink.push("-lcompression")
             relink.push("-o")
             relink.push(out)
-            run_checked("clang", relink)?
+            run_checked(tool("clang"), relink)?
         }
     }
 
@@ -566,7 +616,7 @@ fn build_target(out: str, files: [String], extra: [String], with_values: bool, n
             for x in extra { cmd.push(x) }
             cmd.push("-o")
             cmd.push(f"{out}.dbg")
-            run_checked("clang", cmd)?
+            run_checked(tool("clang"), cmd)?
         } else {
             mut objs = List<String>()
             for k in 0..parts_n {
@@ -577,7 +627,7 @@ fn build_target(out: str, files: [String], extra: [String], with_values: bool, n
                 cmd.push(cp)
                 cmd.push("-o")
                 cmd.push(op)
-                run_checked("clang", cmd)?
+                run_checked(tool("clang"), cmd)?
                 objs.push(op)
             }
             mut cmd = cflags
@@ -587,7 +637,7 @@ fn build_target(out: str, files: [String], extra: [String], with_values: bool, n
             for x in extra { cmd.push(x) }
             cmd.push("-o")
             cmd.push(f"{out}.dbg")
-            run_checked("clang", cmd)?
+            run_checked(tool("clang"), cmd)?
             let _ = proc.run("dsymutil", [f"{out}.dbg"], check: false)?
         }
     }
@@ -614,11 +664,14 @@ fn build_rush(sets: FileSets, nodbg: bool) ! Error {
     server_files()?
     mut files = List<String>()
     push_all(mut files, sets.whole)
+    push_all(mut files, sets.x64)
+    push_all(mut files, sets.pe)
     push_all(mut files, sets.server)
     files.push("compiler/probe0.r")
     push_all(mut files, sets.gpu)
     files.push("compiler/rush_kernel.r")
     files.push("compiler/rush_safety.r")
+    files.push("compiler/rush_windows.r")
     files.push("compiler/rush.r")
     mut extra = runtime_obj_list()?
     push_strs(mut extra, ["build/inside.o", "build/library.o", "build/home.o", "build/cell.o"])
@@ -680,21 +733,32 @@ fn build_a64(nodbg: bool) ! Error {
 }
 
 fn build_x64(sets: FileSets, nodbg: bool) ! Error {
-    run_checked("clang", ["-arch", "x86_64", "-O1", "-mavx2", "tests/x64/loader.c", "-o", "build/x64_loader"])?
+    run_checked(tool("clang"), ["-arch", "x86_64", "-O1", "-mavx2", "tests/x64/loader.c", "-o", "build/x64_loader"])?
     mut files = List<String>()
     push_all(mut files, sets.base)
     push_all(mut files, sets.ir)
     push_all(mut files, sets.opt)
     files.push("compiler/interp.r")
-    let names: [str] = [
-        "obj", "a64sum", "a64way", "a64pre", "a64enc", "a64mir", "a64cut", "a64sel", "a64int",
-        "a64mem", "a64flt", "a64fun", "a64live", "a64ra", "a64mov", "a64frm", "a64lay", "a64out",
-        "a64emit", "a64",
-        "x64enc", "x64mir", "x64sel", "x64int", "x64mem", "x64flt", "x64vec", "x64fun", "x64live",
-        "x64ra", "x64mov", "x64frm", "x64lay", "x64out", "x64emit", "x64", "tool_x64"
-    ]
-    for n in names { files.push(f"compiler/{n}.r") }
+    push_all(mut files, sets.a64)
+    push_all(mut files, sets.x64)
+    files.push("compiler/tool_x64.r")
     build_target("build/tool_x64", files, [], false, nodbg)
+}
+
+/// Programs for Windows from the text form of the IR, and the runtime they are linked with (build/runtime_windows.a)
+fn build_pe(sets: FileSets, nodbg: bool) ! Error {
+    _ = windows_runtime()?
+    mut files = List<String>()
+    push_all(mut files, sets.base)
+    push_all(mut files, sets.ir)
+    push_all(mut files, sets.opt)
+    files.push("compiler/interp.r")
+    push_all(mut files, sets.a64)
+    push_all(mut files, sets.x64)
+    push_all(mut files, sets.image)
+    push_all(mut files, sets.pe)
+    files.push("compiler/tool_pe.r")
+    build_target("build/pe", files, [], false, nodbg)
 }
 
 fn build_mcp(sets: FileSets, nodbg: bool) ! Error {
@@ -702,7 +766,7 @@ fn build_mcp(sets: FileSets, nodbg: bool) ! Error {
     library_object()?
     snap_source(sets)?
     front_copy()?
-    run_checked("clang", ["-arch", "arm64", "-c", "tools/cell_arm64.S", "-o", "build/cell.o"])?
+    run_checked(tool("clang"), ["-arch", "arm64", "-c", "tools/cell_arm64.S", "-o", "build/cell.o"])?
     mut files = List<String>()
     push_all(mut files, sets.whole)
     push_all(mut files, sets.server)
@@ -730,11 +794,13 @@ fn build_self(sets: FileSets, folder: str, kind: str) ! Error {
         push_all(mut files, sets.prove)
         push_all(mut files, sets.lower)
         push_all(mut files, sets.back)
+        push_all(mut files, sets.x64)
+        push_all(mut files, sets.pe)
         push_strs(mut files, ["compiler/schema.r", "compiler/rights.r"])
         push_all(mut files, sets.snap)
         files.push("compiler/job.r")
         push_all(mut files, sets.gpu)
-        push_strs(mut files, ["compiler/rush_kernel.r", "compiler/rush_safety.r", "compiler/rush.r"])
+        push_strs(mut files, ["compiler/self/alone.r", "compiler/rush_kernel.r", "compiler/rush_safety.r", "compiler/rush_windows.r", "compiler/rush.r"])
     } else if kind == "rirc" {
         push_all(mut files, sets.base)
         push_all(mut files, sets.ir)
@@ -753,21 +819,49 @@ fn build_self(sets: FileSets, folder: str, kind: str) ! Error {
         return Err(Error("make.rush self: rush, rirc or rushc", Format))
     }
     if kind != "rushc" {
-        runtime_objects()?
-        library_object()?
+        _ = runtime_archives()?
+        library_text()?
         let inside_dir = path.join(folder, "c/inside")
         fs.create_dir(inside_dir)?
-        fs.copy("build/runtime.a", path.join(inside_dir, "runtime.a"))?
-        fs.copy("build/library.txt", path.join(inside_dir, "library.txt"))?
-        if fs.is_file("build/values.bin") {
-            fs.copy("build/values.bin", path.join(inside_dir, "values.bin"))?
-        } else {
-            fs.write_text(path.join(inside_dir, "values.bin"), "")?
-        }
+        for name in ["runtime.a", "runtime_linux.a", "runtime_windows.a"] { fs.copy(f"build/{name}", path.join(inside_dir, name))? }
+        fs.rename("build/library.new", path.join(inside_dir, "library.txt"))?
+        // Computed by the compiler that comes out of this, see build_by_itself. It works without them, only slower
+        for name in ["values.bin", "tables.bin"] { fs.write_text(path.join(inside_dir, name), "")? }
     }
     mut args: List<str> = [path.join(folder, "c")]
     for f in files { args.push(f) }
     run_rush_tool("tools/self.rush", args)
+}
+
+/// build/rush.exe from the sources and the rush.exe that is there. The first one that comes out computes the constants and the tables of
+/// the library, which stand inside of the second one
+fn build_by_itself(sets: FileSets) ! Error {
+    let folder = "build/self"
+    if fs.exists(folder) { fs.remove(folder, all: true)? }
+    build_self(sets, folder, "rush")?
+    let first = "build/rush_first.exe"
+    let next = "build/rush_new.exe"
+    build_sources(rush_bin_path(), folder, first)?
+    // Of the library inside, without --std: the folder has one file more, host2.rush
+    for (option, name) in [("--constants", "values.bin"), ("--tables", "tables.bin")] {
+        run_checked(first, ["check", option, "-o", f"{folder}/c/inside/{name}"])?
+    }
+    build_sources(first, folder, next)?
+    fs.remove(first)?
+    // A program that runs, this one perhaps, can be renamed but not replaced
+    let old = "build/rush_old.exe"
+    if fs.exists(old) { fs.remove(old)? }
+    if fs.exists("build/rush.exe") { fs.rename("build/rush.exe", old)? }
+    fs.rename(next, "build/rush.exe")
+}
+
+fn build_sources(rush_bin: str, folder: str, out: str) ! Error {
+    let r = proc.run(rush_bin, ["build", "--std", f"{folder}/std", f"{folder}/c", "-o", out], check: false)?
+    if r.status != 0 {
+        eprint(r.stderr, end: "")
+        return Err(Error(f"{rush_bin} does not compile the compiler", Status(r.status)))
+    }
+
 }
 
 fn main() ! Error {
@@ -777,13 +871,14 @@ fn main() ! Error {
     let nodbg = nodbg_env()
     let sets = load_sets()?
     match cmd {
-        "rush" => build_rush(sets, nodbg)?
+        "rush" => if target.OS == "windows" { build_by_itself(sets)? } else { build_rush(sets, nodbg)? }
         "rirc" => build_rirc(sets, nodbg)?
         "opt" => build_opt(sets, nodbg)?
         "interp" => build_interp(nodbg)?
         "prove" => build_prove(sets, nodbg)?
         "a64" => build_a64(nodbg)?
         "x64" => build_x64(sets, nodbg)?
+        "pe" => build_pe(sets, nodbg)?
         "mcp" => build_mcp(sets, nodbg)?
         "all" => {
             build_rush(sets, nodbg)?
@@ -793,6 +888,7 @@ fn main() ! Error {
             build_prove(sets, nodbg)?
             build_a64(nodbg)?
             build_x64(sets, nodbg)?
+            build_pe(sets, nodbg)?
             build_mcp(sets, nodbg)?
         }
         "runtime" => runtime_objects()?

@@ -1,0 +1,19 @@
+//! spec: 8.6 sleeping takes as long as it says, not much longer, also for less than a millisecond and in many tasks at once
+//! expect:
+//! | true true
+//! | true true
+//! | true true
+fn main() {
+    let a = time.now()
+    time.sleep(Duration.from_millis(50))
+    let d = time.now() - a
+    print(f"{d >= Duration.from_millis(50)} {d < Duration.from_secs(5)}")
+    let b = time.now()
+    for _ in 0..20 { time.sleep(Duration.from_micros(300)) }
+    let e = time.now() - b
+    print(f"{e >= Duration.from_millis(6)} {e < Duration.from_secs(5)}")
+    let c = time.now()
+    scope { for _ in 0..100 { spawn { time.sleep(Duration.from_millis(100)) } } }
+    let f = time.now() - c
+    print(f"{f >= Duration.from_millis(100)} {f < Duration.from_secs(8)}")
+}

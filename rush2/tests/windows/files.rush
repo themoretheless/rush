@@ -1,0 +1,56 @@
+//! files and folders: names in every script, long lists, positions, and the errors
+//! stderr: note: fs.mmap read all of
+//! expect:
+//! | true true
+//! | один
+//! | два
+//! | три
+//! |
+//! | 23 true true false
+//! | 41 41
+//! | 1
+//! | 23 23
+//! | NotFound
+//! | NotEmpty
+//! | true
+//! | BadName BadName
+//! | false
+//! | 208890
+//! | line 19999
+//! | true true
+//! | false
+fn kind_of<T>(r: T ! Error) -> String { match r { Ok(_) => "no error", Err(e) => f"{e.kind}" } }
+
+fn main() ! Error {
+    let d = fs.temp_dir()?
+    print(f"{path.is_absolute(d)} {!d.contains("\\")}")
+    let p = f"{d}/a/Привет мир/x.txt"
+    fs.create_dir(path.parent(p))?
+    fs.write_text(p, "один\nдва\n")?
+    fs.append_text(p, "три\n")?
+    print(fs.read_text(p)?)
+    print(f"{fs.size(p)?} {fs.is_file(p)} {fs.is_dir(path.parent(p))} {fs.exists(f"{d}/no")}")
+    for i in 0..40 { fs.write_text(f"{d}/a/f{i}", f"{i}")? }
+    print(f"{fs.read_dir(f"{d}/a")?.len()} {fs.walk(d)?.len()}")
+    fs.rename(f"{d}/a/f1", f"{d}/a/f2")?              // takes the place of a file that is there
+    print(fs.read_text(f"{d}/a/f2")?)
+    fs.copy(p, f"{d}/copy")?
+    print(f"{fs.read_bytes(f"{d}/copy")?.len()} {fs.mmap(p)?.len()}")
+    print(kind_of(fs.read_text(f"{d}/none")))
+    print(kind_of(fs.remove(f"{d}/a")))
+    print(fs.read_text(f"{d}/a").is_err())
+    fs.write_text(f"{d}/x", "")?
+    print(f"{kind_of(fs.read_text(f"{d}/x:y"))} {kind_of(fs.write_text(f"{d}/x:y", "a"))}")     // would be a hidden stream of the file x
+    fs.remove(f"{d}/a", all: true)?
+    print(fs.exists(f"{d}/a"))
+    mut f = fs.create(f"{d}/big")?
+    for i in 0..20000 { f.write_bytes(f"line {i}\n".bytes()) }
+    f.close()?
+    print(fs.size(f"{d}/big")?)
+    mut last = ""
+    for l in fs.read_text(f"{d}/big")?.lines() { last = l.to_string() }
+    print(last)
+    print(f"{env.get("PATH").is_some()} {env.get("RUSH_THERE_IS_NO_SUCH_NAME").is_some() == false}")
+    fs.remove(d, all: true)?
+    print(fs.exists(d))
+}

@@ -1,0 +1,54 @@
+//! spec: 3.6, 6.1 lists grow, are changed, sorted, copied as values and searched; their memory lives in regions
+//! expect:
+//! | 1000 0 998001 332833500
+//! | [1, 2, 3, 4] [1, 2, 3]
+//! | [5, 4, 3, 1, 1]
+//! | [1, 1, 3, 4, 5]
+//! | Some(5) Some(1) 14
+//! | [30, 10] [10, 20, 30]
+//! | [1, 9, 3]
+//! | [[0, 0, 0], [0, 7, 0]]
+//! | Some(3) [1, 9] false
+//! | [(1, "tea"), (2, "milk")]
+//! | 499500
+fn doubled(xs: [int]) -> List<int> { xs.map(|x| x * 10).collect() }
+fn main() {
+    mut squares = List<int>()
+    for i in 0..1000 { squares.push(i * i) }
+    print(f"{squares.len()} {squares[0]} {squares[^1]} {squares.sum()}")
+    let a = [1, 2, 3]
+    mut b = a
+    b.push(4)
+    print(f"{b} {a}")
+    mut c = [3, 1, 4, 1, 5]
+    c.sort_by(|x, y| x > y)
+    print(c)
+    c.sort()
+    print(c)
+    print(f"{c.max()} {c.min()} {c.sum()}")
+    mut d = doubled([1, 2, 3])
+    let before = d.copy()
+    let _ = d.remove(1)
+    d.reverse()
+    print(f"{d} {before}")
+    mut e = [1, 2, 3]
+    e[1] = 9
+    print(e)
+    mut grid = List<List<int>>()
+    for _ in 0..2 { grid.push([0; 3]) }
+    grid[1][1] = 7
+    print(grid)
+    let last = e.pop()
+    print(f"{last} {e} {e.contains(3)}")
+    mut pairs = [(2, "milk"), (1, "tea")]
+    pairs.sort()
+    print(pairs)
+    mut sum = 0
+    // A list that is made anew in every round
+    for i in 0..1000 {
+        mut own = List<int>()
+        for k in 0..i % 7 + 1 { own.push(i) }
+        sum += own[0]
+    }
+    print(sum)
+}

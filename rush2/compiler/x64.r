@@ -46,6 +46,7 @@ fn x64_new(mut m: Ir) -> X64 {
 
 fn x64_module(mut m: Ir, mut o: Obj) {
     mut c = x64_new(m)
+    c.frame.below = b2i(!o.windows)
     let order = call_order(m)
     mut i = 0
     while i < order.n {

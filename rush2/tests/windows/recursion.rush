@@ -1,0 +1,25 @@
+//! recursion: many calls, deep calls, calls in a circle
+//! expect:
+//! | 832040
+//! | 125
+//! | 50005000
+//! | true false
+//! | 3628800
+fn fib(n: int) -> int { if n < 2 { n } else { fib(n - 1) + fib(n - 2) } }
+fn ackermann(m: int, n: int) -> int {
+    if m == 0 { return n + 1 }
+    if n == 0 { return ackermann(m - 1, 1) }
+    ackermann(m - 1, ackermann(m, n - 1))
+}
+fn total(xs: [int], at: int) -> int { if at == xs.len() { 0 } else { xs[at] + total(xs, at + 1) } }
+fn even(n: int) -> bool { if n == 0 { true } else { odd(n - 1) } }
+fn odd(n: int) -> bool { if n == 0 { false } else { even(n - 1) } }
+fn factorial(n: int) -> int { if n <= 1 { 1 } else { n * factorial(n - 1) } }
+fn main() {
+    print(fib(30))
+    print(ackermann(3, 4))
+    let xs: List<int> = (1..10001).collect()
+    print(total(xs, 0))
+    print(f"{even(5000)} {odd(5000)}")
+    print(factorial(10))
+}

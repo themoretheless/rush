@@ -1,0 +1,14 @@
+//! spec: 4.3 unwrap of None, and a key that is not in the map
+//! expect:
+//! | 2
+//! status: 101
+//! message:
+//! | error: there is no value
+//! |   --> missing.rush:13:11 in missing.main$1
+//! |    |  there is no value, it is None
+//! |   called from main at missing.rush:10:1
+fn main() {
+    let ages = {"ann": 2, "bob": 3}
+    print(ages.get("ann").unwrap())
+    print(ages.get("carl").unwrap())
+}

@@ -505,20 +505,20 @@ fn rewrite_texts(src: str, texts_set: Set<String>) -> String {
         ls = if le < b.len() { le + 1 } else { b.len() }
     }
     // 2. Replace io_arg(a)[b] -> str_at(io_arg(a), b)
-    loop {
-        let Some(pos) = fn_src.find("io_arg(") else { break }
+    mut seen = 0
+    while let Some(off) = fn_src[seen..].find("io_arg(") {
+        let pos = seen + off
         let fb = fn_src.bytes()
-        let prev_ok = pos == 0 || !is_w(fb[pos - 1])
-        if !prev_ok { break }
         mut close_p = pos + 7
+        seen = close_p
+        if pos > 0 && is_w(fb[pos - 1]) { continue }
         while close_p < fb.len() && is_w(fb[close_p]) { close_p += 1 }
         if close_p + 2 < fb.len() && fb[close_p] == ')' && fb[close_p + 1] == '[' {
             let close_b = close_bracket(fb, close_p + 1)
             let arg = fn_src[pos + 7..close_p]
             let idx = fn_src[close_p + 2..close_b]
             fn_src = f"{fn_src[..pos]}str_at(io_arg({arg}), {idx}){fn_src[close_b + 1..]}"
-        } else {
-            break
+            seen = pos + 14                      // behind the io_arg( that stands in str_at( now
         }
     }
     // 3. Replace n[...] -> str_at(n, ...) for each string var n

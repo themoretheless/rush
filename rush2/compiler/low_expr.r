@@ -476,8 +476,9 @@ fn cut_check(mut f: Front, mut g: Low, n: int, v: int, i: int, len: int) {
     let look = join_open(g, 0)
     edge_pair(g, icmp(g, C_ULT(), T_I64(), x, m), look, done)
     join_close(g, look)
-    let c = put_load(g, T_I64(), part(g, v, 0), x, 0, M_I8() + (hold_way(g, v) & 0))
-    must(g, icmp(g, C_GE(), T_I64(), c, num(g, 0 - 64)), site)
+    // The bytes inside of a character are 128 to 191. Not a comparison: the message would show the byte as a bound
+    let c = put_load(g, T_I64(), part(g, v, 0), x, 0, M_U8() + (hold_way(g, v) & 0))
+    must(g, iun(g, O_TRUNC(), T_I32(), iop(g, O_XOR(), T_I64(), iop(g, O_AND(), T_I64(), c, num(g, 192)), num(g, 128))), site)
     edge_to(g, done, no_val())
     join_close(g, done)
 }

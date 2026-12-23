@@ -1,0 +1,11 @@
+//! frames of more than a page: the stack grows by touching its next page, so none may be stepped over
+//! expect:
+//! | 5120000
+fn work(n: int) -> int {
+    mut room = [0; 2000]
+    for i in 0..2000 { room[i] = n }
+    if n == 0 { return room[1999] }
+    let below = work(n - 1)
+    below + room[n] * 0 + 51200
+}
+fn main() { print(work(100)) }

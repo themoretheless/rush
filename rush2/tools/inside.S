@@ -16,6 +16,9 @@ INSIDE rush_runtime, RUNTIME
 #ifdef RUNTIME_LINUX
 INSIDE rush_runtime_linux, RUNTIME_LINUX
 #endif
+#ifdef RUNTIME_WINDOWS
+INSIDE rush_runtime_windows, RUNTIME_WINDOWS
+#endif
 #ifdef VALUES
 INSIDE rush_values, VALUES
 #endif

@@ -30,6 +30,12 @@ fn host_copy(v: i64_buf) -> int { return asm(".word 0x0BAD0004", v, 0) }
 // 1 less, 2 greater, 3 not ordered); 52 f16 to f32, 53 f32 to f16; 54 calls a C function of one or two numbers
 fn host_float(v: i64_buf) -> int { return asm(".word 0x0BAD0005", v, 0) }
 
+// Does this compiler run on Windows? The seed does not
+fn host_windows() -> bool { return false }
+
+// The text of an f64 given by its bits, into a buffer of 64 bytes: its length, 0 = printf of C has to do it
+fn host_number(bits: int, to: u8_buf) -> int { return 0 }
+
 struct Host { args: i64_buf, name: Bytes }
 
 fn host_new() -> Host { return Host { args: i64_buf(16), name: bytes_new(64) } }

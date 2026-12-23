@@ -215,7 +215,7 @@ results, printed output and in whether it traps. Which of several failing checks
 
 ## 8. Programs that test the IR
 
-`tests/rir/*.rir` is the corpus; `tests/run_rir.sh TOOL...` runs it through one or more tools and compares. A tool is called as
+`tests/rir/*.rir` is the corpus; `tests/run_rir.rush TOOL...` runs it through one or more tools and compares. A tool is called as
 `TOOL run FILE`. It runs the function `main`, which has no parameters, and writes to standard output what the program prints, then one
 line `= VALUE` for each result: integers in decimal with their sign, `f32` and `f64` as 8 and 16 hexadecimal digits of their bits,
 `v` as 32 digits with the highest byte first. A failed check ends the output with the line `trap site N` instead, or `trap kind N` when
@@ -234,7 +234,7 @@ look at its bits.
 
 The interpreter (`tool_interp`) is the reference. With `--strict` it also refuses programs that read bytes nobody wrote or break a promise:
 `pure`, `reads`, `total`, `noret`, `ro`, `nt`, `tag`, `independent`. Programs for `tests/rir` pass it, and so should what an optimiser makes
-of them. `tools/rirgen.py` makes random programs that keep these rules, `tools/rirfuzz.py` runs them through several tools.
+of them. `tools/rirgen.rush` makes random programs that keep these rules, `tools/rirfuzz.rush` runs them through several tools.
 
 It counts steps: every instruction that it runs, and one more for each 16 bytes that `mcopy`, `mfill` or a region get. `--steps N` ends a program at a jump backwards
 or a call once N steps are over. A module may grow between two runs (constants, docs/consts.md): `vm_more` tells what was added, `vm_run_more` runs it, and only data

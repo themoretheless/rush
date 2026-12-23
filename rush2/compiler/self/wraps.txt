@@ -1,8 +1,8 @@
-# Sums of the compiler that leave 64 bits on purpose. An ordinary sum of Rush 2 stops the program there, so tools/self.py writes the
+# Sums of the compiler that leave 64 bits on purpose. An ordinary sum of Rush 2 stops the program there, so tools/self.rush writes the
 # wrapping one, + becomes +% and so on:   file | fn NAME...                 in the whole function
 #                                         file | in NAME                    between the parentheses of the calls of this function
 #                                         file | text | what it becomes     where the text stands, once;  all text  everywhere
-# Each place was looked at. They are found by a build of the compiler that names them (-DR_TELL in tools/sub2c.py) at work on all tests;
+# Each place was looked at. They are found by a build of the compiler that names them (-DR_TELL in tools/sub2c.rush) at work on all tests;
 # a place that is not in this list is a mistake that Rush 1 has hidden.
 
 # unsigned numbers of 64 bits, masks (1 << 63) - 1, halves of products
@@ -24,9 +24,26 @@ loop_facts.r | fn lp_add_wraps lp_sub_wraps lp_mul_wraps
 opt_facts.r | fn sum_wraps diff_wraps mul_wraps64
 
 # what a program computes when it asks for wrapping sums, in advance or in the interpreter
-opt_fold.r | fn fold_bin fold_fits fold_un
+opt_fold.r | fn fold_bin fold_div fold_shift fold_fits fold_un
 interp.r | fn vm_divide vm_int2 vm_fits
-interp.r | r[d] = a * b | r[d] = a *% b
+opt_facts.r | sum_wraps(lo, 0 - off) || sum_wraps(hi, 0 - off) | sum_wraps(lo, 0 -% off) || sum_wraps(hi, 0 -% off)
+opt_facts.r | lo - off < ft_min(ty) || hi - off > ft_max(ty) | lo -% off < ft_min(ty) || hi -% off > ft_max(ty)
+opt_class.r | t.lo = 0 - right_num(m, d) | t.lo = 0 -% right_num(m, d)
+opt_gvn.r | if op == O_ADD() { times } else { 0 - times } | if op == O_ADD() { times } else { 0 -% times }
+opt_sums.r | o.su.rest + m.ins.x[v] * times | o.su.rest +% m.ins.x[v] *% times
+opt_sums.r | if m.ins.op[v] == O_ADD() { times } else { 0 - times } | if m.ins.op[v] == O_ADD() { times } else { 0 -% times }
+opt_sums.r | at, v, 0 - times | at, v, 0 -% times
+opt_sums.r | m.ins.x[v] + o.su.rest | m.ins.x[v] +% o.su.rest
+loops.r | m.ins.x[b] + m.ins.x[m.ins.b[a]] | m.ins.x[b] +% m.ins.x[m.ins.b[a]]
+loops.r | lp_int(m, g, ty, 0 - x) | lp_int(m, g, ty, 0 -% x)
+loops.r | { 0 - m.ins.x[b] } | { 0 -% m.ins.x[b] }
+loops.r | { 0 - m.ins.x[m.ins.b[a]] } | { 0 -% m.ins.x[m.ins.b[a]] }
+a64sel.r | off = off + const_of(m, m.ins.b[r]) | off = off +% const_of(m, m.ins.b[r])
+low_ar.r | if neg { 0 - x } | if neg { 0 -% x }
+interp.r | fn vm_int1 vm_mask vm_mfill vm_lane vm_saturated vm_v_across vm_v_move vm_v_wide vm_v_width vm_v_dot
+interp.r | all a + b | a +% b
+interp.r | all a - b | a -% b
+interp.r | all a * b | a *% b
 opt_fold.r | a - udiv64(a, b) * b | a -% udiv64(a, b) *% b
 opt_gvn.r | o.gv.rest + m.ins.x[v] * times | o.gv.rest +% m.ins.x[v] *% times
 opt_simp.r | in mk_const
@@ -63,3 +80,37 @@ a64pre.r | all 0 - k | 0 -% k
 a64int.r | k == o + 1 | k == o +% 1
 a64int.r | k == (0 - 1) - o | k == (0 - 1) -% o
 a64emit.r | addi_fits(0 - low) | addi_fits(0 -% low)
+loop_facts.r | g.w.v.rows.d[x] * kx + g.w.v.rows.d[y] * ky | g.w.v.rows.d[x] *% kx +% g.w.v.rows.d[y] *% ky
+loop_facts.r | g.w.v.rows.d[x + 2 + 2 * i] * kx | g.w.v.rows.d[x + 2 + 2 * i] *% kx
+loop_facts.r | g.w.v.rows.d[y + 2 + 2 * i] * ky | g.w.v.rows.d[y + 2 + 2 * i] *% ky
+
+# x86-64: numbers of a division, numbers that fill every lane, a constant beside the least or greatest one
+x64int.r | fn xmagic_u xmagic_s xmagic_u63
+x64vec.r | fn xv_same
+x64sel.r | fn xc_adjust
+x64sel.r | off = off + const_of(m, m.ins.b[r]) | off = off +% const_of(m, m.ins.b[r])
+x64sel.r | all 0 - k | 0 -% k
+x64vec.r | xv_sign(shape) - 1 | xv_sign(shape) -% 1
+x64vec.r | if k < 0 { 0 - k } | if k < 0 { 0 -% k }
+x64int.r | if k < 0 { 0 - k } | if k < 0 { 0 -% k }
+x64int.r | xl_add_imm(c, m, d, sf, a, 0 - const_of(m, b)) | xl_add_imm(c, m, d, sf, a, 0 -% const_of(m, b))
+x64int.r | (k & (k + 1)) == 0 && xe_fits(k) | (k & (k +% 1)) == 0 && xe_fits(k)
+x64int.r | xl_and_imm(c, m, rest, sf, x, k - 1) | xl_and_imm(c, m, rest, sf, x, k -% 1)
+x64mem.r | & 255 } else { 0 }) * 0x0101010101010101 | & 255 } else { 0 }) *% 0x0101010101010101
+x64mem.r | c.at.off + (if m.ins.op[r] == O_ADD() { k } else { 0 - k }) | c.at.off +% (if m.ins.op[r] == O_ADD() { k } else { 0 -% k })
+x64mem.r | off + (if op == O_ADD() { by } else { 0 - by }) | off +% (if op == O_ADD() { by } else { 0 -% by })
+x64flt.r | bits * 0x100000001 | bits *% 0x100000001
+x64fun.r | all 0 - k | 0 -% k
+x64emit.r | let range = high - low | let range = high -% low
+x64emit.r | xe_fits(0 - low) | xe_fits(0 -% low)
+x64emit.r | c.ra.t.live.d[x - 1] & (0 - c.ra.t.live.d[x - 1]) | c.ra.t.live.d[x - 1] & (0 -% c.ra.t.live.d[x - 1])
+
+# sets and masks whose highest bit is bit 63
+flowset.r | fn bit_mask
+loop_facts.r |     return (1 << n) - 1 |     return (1 << n) -% 1
+opt_vec.r | all (1 << (w - 1)) - 1 | (1 << (w - 1)) -% 1
+interp.r | vm_blank_up(b * (w[0] & (0 - w[0]))) | vm_blank_up(b *% (w[0] & (0 -% w[0])))
+interp.r | vm_blank_up(a * (w[1] & (0 - w[1]))) | vm_blank_up(a *% (w[1] & (0 -% w[1])))
+snap.r | let far = hi - lo | let far = hi -% lo
+gpu_range.r | fn gn_adds gn_muls gn_row
+prove.r | let s = a + b | let s = a +% b

@@ -1,0 +1,22 @@
+//! spec: 4.1 the message names both bounds as they were, also where one of them is known while compiling
+//! expect:
+//! | slice bound 2 is outside 0..=1
+//! | slice bound 4 is outside 0..=3
+//! | slice bound 1 is outside 0..=0
+//! | slice bound 3 is outside 0..=2
+//! | slice bound out of range
+//! | slice bound out of range
+fn cut(xs: [int], a: int, b: int) -> int { xs[a..b].len() }
+fn failed(r: int ! Error) { match r { Ok(n) => print(f"no failure: {n}"), Err(e) => print(e) } }
+fn main() {
+    let xs = [1, 2, 3]
+    let two = int.parse("2") ?? 0
+    failed(attempt { xs[two..1].len() })
+    failed(attempt { xs[..two + 2].len() })
+    failed(attempt { xs[1..two - 2].len() })
+    failed(attempt { cut(xs, two + 1, two) })
+    // In the middle of a character: there is no number that tells it
+    let s = "日本語"
+    failed(attempt { s[two + 2..6].len() })
+    failed(attempt { s[3..two + 2].len() })
+}

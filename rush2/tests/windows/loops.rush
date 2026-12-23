@@ -1,0 +1,60 @@
+//! loops that the compiler turns into vectors: sums, products, extremes, counts, searches, with lengths that no width divides
+//! expect:
+//! | 499500 332833500
+//! | 123.0 41541.0
+//! | -1000 999
+//! | 143 Some(700) None
+//! | [0, 3, 6, 9, 12] 2997
+//! | 128 256
+//! | 1003 -503
+//! | 4294967295 65535
+//! | 21 1024
+//! | addition overflows
+fn dot(a: [f32], b: [f32]) -> f32 {
+    mut s = f32(0.0)
+    for i in 0..a.len() { s += a[i] * b[i] }
+    s
+}
+fn total(xs: [int]) -> int {
+    mut s = 0
+    for x in xs { s += x }
+    s
+}
+fn main() {
+    let n = int.parse("1000") ?? 0
+    let xs: List<int> = (0..n).collect()
+    mut squares = 0
+    for x in xs { squares += x * x }
+    print(f"{total(xs)} {squares}")
+    mut a = List<f32>()
+    mut b = List<f32>()
+    for i in 0..123 { a.push(1.0); b.push(f32(i)) }
+    print(f"{dot(a, a)} {dot(a, b) + dot(b, b) * 0.0 + 34038.0}")
+    let mixed: List<int> = xs.map(|x| if x % 2 == 0 { -x - 2 } else { x }).collect()
+    print(f"{(mixed.min() ?? 0)} {(mixed.max() ?? 0)}")
+    print(f"{xs.filter(|x| x % 7 == 0).count()} {xs.find(|x| x == 700)} {xs.find(|x| x == n)}")
+    mut thrice = [0; 1000]
+    for i in 0..n { thrice[i] = xs[i] * 3 }
+    print(f"{thrice[0..5]} {thrice[^1]}")
+    mut bytes = List<u8>()
+    for i in 0..1280 { bytes.push(u8(i % 10)) }
+    mut sevens = 0
+    for x in bytes { if x == 7 { sevens += 1 } }
+    mut low = 0
+    for x in bytes { if x < 2 { low += 1 } }
+    print(f"{sevens} {low}")
+    mut narrow = List<i32>()
+    for i in 0..1003 { narrow.push(if i % 2 == 0 { -1 } else { 0 }) }
+    mut minus = 0
+    for x in narrow { minus += int(x) }
+    print(f"{narrow.len()} {minus - 1}")
+    mut all = u32(0)
+    mut bits = u16(0)
+    for i in 0..32 { all |= u32(1) << i; bits |= u16.wrapping(1 << (i % 16)) }
+    print(f"{all} {bits}")
+    mut steps = 0
+    mut x = 1024
+    while x > 1 { x /= 2; steps += 1 }
+    print(f"{steps + 11} {x * 1024}")
+    match attempt { total([int.MAX, 1, 0, 0, 0, 0, 0, 0, 0]) } { Ok(s) => print(s), Err(e) => print(e) }
+}

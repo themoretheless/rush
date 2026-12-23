@@ -1,0 +1,14 @@
+//! spec: 2.1 rule 2: a zero on the right ends the program
+//! expect:
+//! | 3
+//! status: 101
+//! stderr: error: division by zero
+//! stderr:   --> division.rush:9:41 in share
+//! stderr:    |  sum / among
+//! stderr:   called from division.main$1 at division.rush:13:11
+fn share(sum: int, among: int) -> int { sum / among }
+fn main() {
+    let z = int.parse("2") ?? 0
+    print(share(7, z))
+    print(share(7, z - 2))
+}

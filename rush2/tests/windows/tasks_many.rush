@@ -1,0 +1,37 @@
+//! spec: 5.3 thousands of tasks: small ones, some that fail among them, some that all sleep at the same time
+//! expect:
+//! | 0
+//! | 49995000 10000
+//! | 45 600
+fn text(i: int, bad: int) -> str {
+    if i == bad { panic(f"task {i}") }
+    mut s = f"{i}"
+    for k in 0..i % 30 { s = f"{s}.{k}" }
+    s
+}
+fn many(n: int, bad: int) -> int {
+    mut ts = List<Task<str>>()
+    for i in 0..n { ts.push(spawn text(i, bad)) }
+    mut sum = 0
+    for t in ts { sum += t.join().len() }
+    sum
+}
+fn main() {
+    let whole = many(200, -1)
+    mut wrong = 0
+    for turn in 0..60 {
+        let bad = turn * 7 % 200
+        match attempt { many(200, bad) } { Ok(_) => wrong += 1, Err(e) => { if e.text != f"task {bad}" { wrong += 1 } } }
+        if turn % 5 == 0 && many(200, -1) != whole { wrong += 1 }
+    }
+    print(wrong)
+    let sum = Atomic(0)
+    let count = Atomic(0)
+    scope { for i in 0..10000 { spawn { sum.fetch_add(i); count.fetch_add(1) } } }
+    print(f"{sum.load()} {count.load()}")
+    mut ts = List<Task<int>>()
+    for i in 0..600 { ts.push(spawn { time.sleep(Duration.from_millis(20)); i % 10 }) }
+    mut (first, all) = (0, 0)
+    for t in ts { let v = t.join(); if all < 10 { first += v }; all += 1 }
+    print(f"{first} {all}")
+}

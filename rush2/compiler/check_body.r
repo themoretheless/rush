@@ -350,7 +350,7 @@ fn target_set(mut f: Front) {
             if pkg_of(f, d) == 1 && f.ix.nup.d[f.ix.nup.d[node]] <= 1 && name_is(f.nm, f.ix.nname.d[node], "target") {
                 let x = dec(f.ast, f.de.node.d[d], R_BODY())
                 if name_is(f.nm, f.de.name.d[d], "ARCH") { target_text(f, x, if (f.va.target & 1) == 1 { "x86_64" } else { "arm64" }) }
-                if name_is(f.nm, f.de.name.d[d], "OS") { target_text(f, x, if (f.va.target & 2) == 2 { "linux" } else { "macos" }) }
+                if name_is(f.nm, f.de.name.d[d], "OS") { target_text(f, x, if (f.va.target & 4) == 4 { "windows" } else if (f.va.target & 2) == 2 { "linux" } else { "macos" }) }
             }
         }
     }

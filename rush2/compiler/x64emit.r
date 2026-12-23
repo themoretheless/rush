@@ -535,11 +535,12 @@ fn xcheck_load(w: int, form: int) -> int {
     return XW_MOV() + (if form == L_X() { XW_W() } else { 0 })
 }
 
-fn xout_check(mut c: X64, i: int, gap: int) {
+fn xout_check(mut c: X64, m: Ir, i: int, gap: int) {
     let q = c.p.q[i]
     let f = c.p.f[i]
     let w = c.p.w[i]
     let s = xstub_new(c, c.q.site.d[q])
+    c.out.stub.d[s + XSTUB() - 1] = m.ins.pos[c.p.v[i]]
     let l = c.out.stub.d[s]
     if w == 0 {
         xout_jcc(c, c.p.c[i], l)
@@ -615,14 +616,14 @@ fn xout_stubs(mut c: X64) {
             else if r < 0 { xe_alu_imm(c.out.b, if how == 1 { XA_SUB() } else { XA_ADD() }, sf, d, x) }
             else { xe_rr(c.out.b, xw_alu(if how == 1 { XA_SUB() } else { XA_ADD() }, sf), d, 0, r) }
         }
-        xout_trap(c, i)
+        xout_trap(c, i, c.out.stub.d[i + XSTUB() - 1])
         i += XSTUB()
     }
 }
 
 // The end of a failed check. Without a frame record the runtime cannot find the caller by itself: a word on the
 // stack tells how far the return address is away, + 1 if the caller's rbp was saved next to it
-fn xout_trap(mut c: X64, i: int) {
+fn xout_trap(mut c: X64, i: int, pos: int) {
     if c.out.stub.d[i + 4] == 1 { xe_push_imm(c.out.b, c.out.stub.d[i + 5]) }
     put(c.out.b, 0xE8)
     xout_rel(c, c.out.b.n, R_CALL(), c.sel.nm_trap, 0)
@@ -633,6 +634,11 @@ fn xout_trap(mut c: X64, i: int) {
     ints_push(c.out.trap, c.out.stub.d[i + 2])
     ints_push(c.out.trap, c.out.stub.d[i + 3])
     ints_push(c.out.trap, c.out.stub.d[i + 4])
+    // The site tells where the check was written. When the code was expanded from a call, the row of the line tells the context as well
+    if pos_context(pos) == 0 { return }
+    ints_push(c.out.line, c.out.b.n)
+    ints_push(c.out.line, c.out.jump.n / XJUMP())
+    ints_push(c.out.line, pos)
 }
 
 // ---- switches ------------------------------------------------------------------------------------------------
@@ -787,7 +793,7 @@ fn xout_end(mut c: X64, m: Ir, i: int, b: int, gap: int, next: int) {
         xe_ret(c.out.b)
     } else if kind == XK_TRAP() {
         let s = xstub_new(c, c.q.site.d[c.p.q[i]])
-        xout_trap(c, s)
+        xout_trap(c, s, m.ins.pos[c.p.v[i]])
         c.out.stub.n = s
     } else {
         xe_ud2(c.out.b)
@@ -903,7 +909,7 @@ fn xout_ins(mut c: X64, m: Ir, i: int, s: int, b: int, gap: int) {
     else if kind == XK_LEA() { xout_lea(c, i, gap) }
     else if kind == XK_CALL() { xout_call(c, m, i, gap) }
     else if kind == XK_DEFS() { xout_defs(c, m, i, s, gap) }
-    else if kind == XK_CHK() { xout_check(c, i, gap) }
+    else if kind == XK_CHK() { xout_check(c, m, i, gap) }
     else if kind == XK_FIX() { xout_fix(c, i, gap) }
     else if kind == XK_BRX() {
         xout_plain(c, i, gap)

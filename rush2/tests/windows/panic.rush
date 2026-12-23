@@ -1,0 +1,17 @@
+//! spec: 4.1 panic(text) ends the program: status 101, the text is the message, what was printed comes out before
+//! expect:
+//! | before
+//! status: 101
+//! message:
+//! | error: no way out of 3, größer als €
+//! |   --> panic.rush:12:31 in stop
+//! |   in std/core/option.rush:91:44
+//! |   called from stop at panic.rush:12:31
+//! |   called from panic.main$1 at panic.rush:15:5
+//! |   called from main at panic.rush:13:1
+fn stop(k: int) { if k == 3 { panic(f"no way out of {k}, größer als €") } }
+fn main() {
+    print("before")
+    stop(int.parse("3") ?? 0)
+    print("after")
+}

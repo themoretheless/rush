@@ -437,16 +437,20 @@ fn run_cmd(cmd: str, target_path: str, limit: f64, mem_limit: str) -> RunOut ! E
         return Err("empty command")
     }
     mut args = List<str>()
-    args.push("LC_ALL=C.UTF-8")
-    args.push("TERM=dumb")
-    args.push("NO_COLOR=1")
-    args.push(f"RUSH_MEMORY_MB={mem_limit}")
-    for a in raw_args {
+    // Windows has no `env`: there the program is started with the variables of this one
+    let windows = target.OS == "windows"
+    if !windows {
+        args.push("LC_ALL=C.UTF-8")
+        args.push("TERM=dumb")
+        args.push("NO_COLOR=1")
+        args.push(f"RUSH_MEMORY_MB={mem_limit}")
+    }
+    for a in (if windows { raw_args[1..] } else { raw_args[..] }) {
         if a == "{}" { args.push(target_path) }
         else { args.push(a.replace("{}", target_path)) }
     }
     let dur = Duration.from_nanos(int(limit * 1e9))
-    match proc.run("/usr/bin/env", args, timeout: dur, check: false) {
+    match proc.run(if windows { raw_args[0] } else { "/usr/bin/env" }, args, timeout: dur, check: false) {
         Ok(r) => Ok(RunOut(timed_out: false, status: r.status, stdout: r.stdout, stderr: r.stderr)),
         Err(e) => {
             if e.kind == Timeout {

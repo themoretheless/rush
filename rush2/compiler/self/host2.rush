@@ -1,5 +1,5 @@
 //! What the compiler takes from Rush 1, written in Rush: buffers, texts as bytes, the arguments of the program, files, C functions.
-//! tools/self.py puts this file into the library in the place of host1.r when the compiler compiles itself.
+//! tools/self.rush puts this file into the library in the place of host1.r when the compiler compiles itself.
 //!
 //! A buffer is an address and a length, as in Rush 1: a copy shows the same elements. Its memory lives as long as the program.
 //! The `copy` of its own says that a buffer owns its elements: without it a structure with an address only lends what somebody else has
@@ -103,6 +103,17 @@ pub fn host_float(v: i64_buf) -> int { mut x = v ; rt_ext_0005(Ptr.of(mut x)) }
 /// Lets a buffer show other memory: v[0] = its address, v[1] = number of elements; what it showed before stands in v afterwards
 pub fn host_window(mut b: u8_buf, v: i64_buf) -> int { mut x = v ; rt_ext_0101(Ptr.of(mut b), Ptr.of(mut x)) }
 pub fn host_window_i(mut b: i64_buf, v: i64_buf) -> int { mut x = v ; rt_ext_0101(Ptr.of(mut b).cast<u8_buf>(), Ptr.of(mut x)) }
+
+/// Does this compiler run on Windows? Then programs run in a process of their own (compiler/rush_windows.r)
+pub fn host_windows() -> bool { target.OS == "windows" }
+/// The text of an f64 given by its bits, into a buffer of 64 bytes: its length, 0 = printf of C has to do it
+pub fn host_number(bits: int, to: u8_buf) -> int {
+    if !host_windows() { return 0 }
+    let s = f"{f64.from_bits(u64.wrapping(bits))}"
+    if s.len() > to.n { return 0 }
+    mem.copy(to.p, mem.ptr(s.bytes()), s.len())
+    s.len()
+}
 
 // ---- files and arguments ----------------------------------------------------------------------------------------------------
 @trusted("docs/system.md") @writes(to) extern fn rt_fd_read(fd: int, to: Ptr<u8>, n: int) -> int uses term

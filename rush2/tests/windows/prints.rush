@@ -1,0 +1,40 @@
+//! spec: 3.4 numbers, truth values, texts and values made of them, formats
+//! expect:
+//! | true false
+//! | x é 世 🦀
+//! | [1, 2, 3]
+//! | ["a", "b"]
+//! | (1, "two", 3.0)
+//! | Some(4) None
+//! | Point(x: 1, y: -2)
+//! | Rect(w: 2.0, h: 3.5) Empty
+//! | {"a": 1, "b": 2}
+//! | [    42] [42    ] [  42  ] [000042]
+//! | ff FF 0xff 101010 52
+//! | 1,234,567 +5
+//! | [  tea] [tea  ] [ tea ] [**tea**]
+//! | a	b\c"d"
+//! |
+//! | {braces}
+struct Point { x: int, y: int }
+enum Shape { Circle(r: f64), Rect(w: f64, h: f64), Empty }
+fn main() {
+    let k = int.parse("42") ?? 0
+    print(f"{k == 42} {k != 42}")
+    print(f"x é 世 {'🦀'}")
+    print([1, 2, 3])
+    print(["a", "b"])
+    print((1, "two", 3.0))
+    let none: int? = None
+    print(f"{Some(4)} {none}")
+    print(Point(x: 1, y: -2))
+    print(f"{Rect(w: 2.0, h: 3.5)} {Shape.Empty}")
+    print({"a": 1, "b": 2})
+    print(f"[{k:>6}] [{k:<6}] [{k:^6}] [{k:06}]")
+    print(f"{255:x} {255:X} {255:#x} {k:b} {k:o}")
+    print(f"{1234567:,} {5:+}")
+    print(f"[{"tea":>5}] [{"tea":<5}] [{"tea":^5}] [{"tea":*^7}]")
+    print("a\tb\\c\"d\"")
+    print("")
+    print("{braces}")
+}

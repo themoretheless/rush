@@ -128,8 +128,10 @@ fn xl_near_division(mut c: X64, m: Ir, v: int) {
     mut u = m.ins.pv[v]
     mut left = 16
     while u >= 0 && left > 0 {
-        if m.ins.op[u] == other && m.ins.a[u] == m.ins.a[v] && m.ins.b[u] == m.ins.b[v] && m.ins.ty[u] == m.ins.ty[v] && c.v.uses[u] > 0 && c.v.next[u] == 0 {
+        if m.ins.op[u] == other && m.ins.a[u] == m.ins.a[v] && m.ins.b[u] == m.ins.b[v] && m.ins.ty[u] == m.ins.ty[v] && c.v.uses[u] > 0 && c.v.next[u] == 0 && c.v.mate[u] == 0 {
+            // One partner each: the one above works for both, so it must not wait for another one itself
             c.v.mate[v] = u + 1
+            c.v.next[u] = v + 1
             return
         }
         u = m.ins.pv[u]

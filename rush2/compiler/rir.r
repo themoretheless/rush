@@ -709,6 +709,20 @@ fn site_is_total(m: Ir, site: int) -> bool {
     return m.sites.kind.d[site] >= 2 && m.sites.kind.d[site] <= 4
 }
 
+// The bounds of a part are checked as "a <= b", and that is how the message shows them. The optimiser writes this in other
+// ways when one side is a number: a < b + 1, b > a - 1, b != 0. Which way comparison c of such a site has:
+// (what is missing in the number on the right side + 1) * 2 + (1 = the sides were exchanged), 2 = it is as it was
+fn site_bound(m: Ir, c: int, site: int) -> int {
+    if site < 0 || site >= m.sites.kind.n || m.ins.op[c] != O_ICMP() { return 2 }
+    if m.sites.kind.d[site] != 10 { return 2 }
+    let cc = m.ins.k[c] & 255
+    let number = m.ins.op[m.ins.b[c]] == O_CONST()
+    if cc == C_ULT() && number { return 0 }
+    if cc == C_UGE() { return 3 }
+    if (cc == C_UGT() || cc == C_NE() && m.ins.x[m.ins.b[c]] == 0) && number { return 5 }
+    return 2
+}
+
 // Facts about blocks: 1 and 2 stand in loops.r, 4 = it hardly ever runs (opt_late.r)
 fn LF_RARE() -> int { return 4 }
 

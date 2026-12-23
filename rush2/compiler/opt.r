@@ -16,7 +16,8 @@ struct Opt {
     early: Ints, hasty: bool,           // see "moments"; hasty = some access of the module may be executed early
     gv: Gvn, pr: Promo, fl: FlowWork, dead: Dead, ft: FactWork, cg: CallGraph, su: SumWork, cl: Classes,
     vg: Cfg, vseen: Ints,               // for the verifier
-    slp: SlpWork
+    slp: SlpWork,
+    time: Ints                          // value to the time when it is ready, see late_sums; -1 between two calls
 }
 
 fn opt_new() -> Opt {
@@ -26,7 +27,7 @@ fn opt_new() -> Opt {
         at: 0, changed: 0, fresh: 0, known: ints_new(32), check: 0, left: 1 << 62, last: 0, early: ints_new(256), hasty: false,
         gv: gvn_new(), pr: promo_new(), fl: flow_new(), dead: dead_new(), ft: ft_new(), cg: calls_new(),
         su: loop_sums_new(), cl: classes_new(), vg: cfg_new(), vseen: ints_new(64),
-        slp: slp_new()
+        slp: slp_new(), time: ints_new(64)
     }
 }
 

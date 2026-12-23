@@ -9,7 +9,9 @@ code for both ways, so a program behaves the same.
 | `compiler/image.r` | sections and pieces, what is reached, layout, references, information block; programs in memory |
 | `compiler/macho.r` | object files, archives, libraries (read); programs and libraries (written) |
 | `compiler/elf.r`, `compiler/elf_names.r` | the same for Linux on ARM64: ELF files; versions of the names of glibc |
+| `compiler/pe.r`, `compiler/pe_names.r` | programs for Windows on x86-64: PE files; the functions of Windows and the libraries that export them |
 | `compiler/tool_image.r`, `compiler/objtext.r` | a tool for tests without a back end |
+| `compiler/tool_pe.r` | programs for Windows from the text form of the IR |
 | `compiler/tool_rir.r` | a tool for tests with the back end and the runtime |
 | `tools/sha256_arm64.S` | digests of pages with the SHA instructions |
 
@@ -64,8 +66,11 @@ linker of the system.
 
 **Linux (`l.opts.linux = true` directly after `link_new`; the object says `o.linux`).** A position independent program for `/lib/ld-linux-aarch64.so.1`, segments aligned to 64 KiB, nothing that
 can be written and executed, everything bound at the start and then read-only (RELRO), `DT_HASH`, a build id. Each name of glibc gets the version of its first appearance on ARM64 from `elf_names.r` (made by
-`tools/glibc_names.py` from glibc 2.28), and the library it stood in then, `libpthread.so.0` and `libdl.so.2` too: later versions of glibc keep these for old programs, so one file runs everywhere.
+`tools/glibc_names.rush` from glibc 2.28), and the library it stood in then, `libpthread.so.0` and `libdl.so.2` too: later versions of glibc keep these for old programs, so one file runs everywhere.
 A section of an object file is a piece. Thread variables become offsets from the thread pointer in programs. Missing: priorities of `.init_array.N`, exceptions of C++, copy relocations, thread variables in memory images.
+
+**Windows (`link_windows(l)` directly after `link_new`; the object says `o.x64` and `o.windows`; `pe_make(l, m, o, entry)` instead of `link_make`).** A position independent program for x86-64 with a list of the places that hold addresses, nothing that can be
+written and executed. Object files are ELF, assembled for `x86_64-linux-gnu`. A name `__imp_NAME` that nobody defines is the cell with the address of `NAME`; the library comes from `pe_names.r`. Only object files may name functions of Windows: for the program itself such a name is missing. The image takes at most 0x77000000 bytes in memory, more Windows 11 does not start. Missing: libraries, programs in memory, names of functions for debuggers.
 
 ## 4. Memory
 
@@ -95,10 +100,10 @@ Fewer references make loading faster: a back end can resolve calls to functions 
 
 ## 7. What is not there
 
-x86-64; `.tbd` files (a library must exist in the process or on the disk); re-exports of a library on the disk; debug information (DWARF) of object files; exceptions through functions that only DWARF describes; equal strings of several files are
+x86-64 for macOS and Linux; `.tbd` files (a library must exist in the process or on the disk); re-exports of a library on the disk; debug information (DWARF) of object files; exceptions through functions that only DWARF describes; equal strings of several files are
 kept several times; libraries an object file asks for by itself (`LC_LINKER_OPTION`) have to be named. Object files in a program in memory cannot have thread variables or Objective-C classes
 (an error), and exceptions cannot pass through them.
 
 ## 8. Tests
 
-`tests/image/run.sh` needs only the seed and clang, `tests/image/rir.sh` the back end and the runtime. Both run the tool the seed made and the one with bounds checks, and compare what they write byte by byte.
+`tests/image/run.rush` needs only the seed and clang, `tests/image/rir.rush` the back end and the runtime. Both run the tool the seed made and the one with bounds checks, and compare what they write byte by byte. Programs for Windows: docs/windows.md.

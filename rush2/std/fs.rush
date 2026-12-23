@@ -291,7 +291,7 @@ pub fn create_dir(path: str) ! Error uses fs.write(path) {
             Ok(false) => if !is_folder(p) { return Err(sys.refuse(Exists, "make the folder", p, "there is a file with this name")) }
             Err(e) => {
                 let up = path.parent(p)
-                if e.kind != NotFound || up.is_empty() || up == p || up == "/" { return Err(e) }
+                if e.kind != NotFound || up.is_empty() || up == p || path.is_absolute(up) && up == path.parent(up) { return Err(e) }
                 todo.push(up)
                 continue
             }

@@ -98,12 +98,12 @@ fn xrm_far(mut c: X64, kind: int, to: int, add: int) {
 fn xrm_frame(mut c: X64, off: int, index: int, scale: int) {
     let from = off + 8 - c.frame.size
     if c.frame.on == 1 && c.frame.record == 1 && c.frame.align == 16 && (xe_short(from) || !xe_short(off)) { xrm_mem(c, RBP(), index, scale, from) }
-    else { xrm_mem(c, RSP(), index, scale, off) }
+    else { xrm_mem(c, RSP(), index, scale, off + c.frame.moved) }
 }
 // The area with the arguments the caller put on the stack
 fn xrm_arg(mut c: X64, off: int) {
     if c.frame.on == 1 && c.frame.record == 1 { xrm_mem(c, RBP(), 0 - 1, 0, 16 + off) }
-    else { xrm_mem(c, RSP(), 0 - 1, 0, (if c.frame.on == 1 { c.frame.size } else { 0 }) + 8 + off) }
+    else { xrm_mem(c, RSP(), 0 - 1, 0, (if c.frame.on == 1 { c.frame.size } else { 0 }) + 8 + off + c.frame.moved) }
 }
 fn xrm_literal(mut c: X64, row: int) {
     ints_fill_up(c.out.litlab, c.lit.n / 4)
@@ -388,22 +388,31 @@ fn xout_through(mut c: X64, dst: int, src: int, ty: int) {
     }
 }
 
-// The first value of a circle of moves waits far below rsp; signal handlers leave 128 bytes alone
+// The first value of a circle of moves waits on the stack, whose end moves for as long as that takes: beyond what a
+// function without calls keeps below it. The flags stay
 fn xout_aside(mut c: X64, place: int, ty: int, back: bool) {
+    if !back { xout_stack(c, 0 - 128) }
     if place < PLACE() {
         let wide = place >= 32
-        xrm_mem(c, RSP(), 0 - 1, 0, 0 - 128)
+        xrm_mem(c, RSP(), 0 - 1, 0, 0)
         if back { xout_code(c, if wide { XW_MOVUPS() } else { XW_MOV() + XW_W() }, place, 0, 0) } else { xout_code(c, if wide { XW_MOVUPSS() } else { XW_MOVS() + XW_W() }, place, 0, 0) }
-        return
+    } else {
+        mut i = 0
+        while i < (if ty == T_V() { 2 } else { 1 }) {
+            if back { xrm_mem(c, RSP(), 0 - 1, 0, 8 * i) } else { xrm_frame(c, c.frame.base + c.frame.off.d[place - PLACE()] + 8 * i, 0 - 1, 0) }
+            xout_code(c, XW_PUSHM(), 0, 0, 0)
+            if back { xrm_frame(c, c.frame.base + c.frame.off.d[place - PLACE()] + 8 * i, 0 - 1, 0) } else { xrm_mem(c, RSP(), 0 - 1, 0, 8 * i) }
+            xout_code(c, XW_POPM(), 0, 0, 0)
+            i += 1
+        }
     }
-    mut i = 0
-    while i < (if ty == T_V() { 2 } else { 1 }) {
-        if back { xrm_mem(c, RSP(), 0 - 1, 0, 8 * i - 128) } else { xrm_frame(c, c.frame.base + c.frame.off.d[place - PLACE()] + 8 * i, 0 - 1, 0) }
-        xout_code(c, XW_PUSHM(), 0, 0, 0)
-        if back { xrm_frame(c, c.frame.base + c.frame.off.d[place - PLACE()] + 8 * i, 0 - 1, 0) } else { xrm_mem(c, RSP(), 0 - 1, 0, 8 * i - 128) }
-        xout_code(c, XW_POPM(), 0, 0, 0)
-        i += 1
-    }
+    if back { xout_stack(c, 128) }
+}
+
+fn xout_stack(mut c: X64, by: int) {
+    xrm_mem(c, RSP(), 0 - 1, 0, by)
+    xout_code(c, XW_LEA() + XW_W(), RSP(), 0, 0)
+    c.frame.moved -= by
 }
 
 // ---- jumps get their size ---------------------------------------------------------------------------------

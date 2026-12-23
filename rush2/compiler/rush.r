@@ -3,7 +3,8 @@
 //   rush FILE [ARGS]               compiles into memory and runs; `rush run FILE [ARGS]`, `rush run -e CODE`, `rush -` (standard input)
 //   rush check [FILE]              messages and notes; --json as data
 //   rush test [FILE] [NAME]        tests, each in a process of its own; NAME: those whose name contains it
-//   rush build FILE [-o OUT]       an executable
+//                                  On Windows both write an .exe into a private folder, start it and take it away again (rush_windows.r)
+//   rush build FILE [-o OUT]       an executable; --target linux-arm64, windows-x86_64: for another system
 //   rush fmt [FILE...]             canonical text; --show prints it, --check only says which files would change
 //   rush fix [FILE]                writes the certain repairs; --show prints the text
 //   rush asm [FILE] [NAME]         machine code with its places in the source; rush ir [FILE]: the program as RIR
@@ -53,7 +54,7 @@ struct Rush {
     rest: int,                                  // first argument of the program that runs
     allow: Ints,
     bare: bool,                         // --only-allow: not even the rights of a cell
-    target: int,                                // KT_* for `rush kernel`, TARGET_LINUX for `rush build`
+    target: int,                                // KT_* for `rush kernel`, TARGET_LINUX, TARGET_WINDOWS for `rush build`
     bad: int                                    // argument that nobody understands, -1 = none
 }
 
@@ -113,18 +114,27 @@ fn main() -> int {
     if !rush_options(r) { return rush_usage(r) }
     mut j = job_new()
     j.cases = r.cases
-    if r.target == TARGET_LINUX() {
-        if r.cmd == GO_RUN() || r.cmd == GO_TEST() {
+    // The system it is built for is this one unless --target names another
+    if host_windows() && r.cmd != GO_KERNEL() && r.target == KT_METAL() { r.target = TARGET_WINDOWS() }
+    if r.target == TARGET_LINUX() || r.target == TARGET_WINDOWS() {
+        if (r.cmd == GO_RUN() || r.cmd == GO_TEST()) && !(host_windows() && r.target == TARGET_WINDOWS()) {
             mut b = bytes_new(100)
-            put_str(b, "error: a program for Linux cannot run here; `rush build --target linux-arm64` makes it, check and asm know the target as well") ; put(b, 10)
+            put_str(b, if r.target == TARGET_WINDOWS() { "error: a program for Windows cannot run here; `rush build --target windows-x86_64` makes it, check knows the target as well" } else { "error: a program for Linux cannot run here; `rush build --target linux-arm64` makes it, check and asm know the target as well" })
+            put(b, 10)
             write_out(2, b)
             return 2
         }
-        j.target = 2
+        if r.cmd == GO_ASM() && r.target == TARGET_WINDOWS() {
+            mut b2 = bytes_new(100)
+            put_str(b2, "error: asm shows only code for ARM64") ; put(b2, 10)
+            write_out(2, b2)
+            return 2
+        }
+        j.target = if r.target == TARGET_WINDOWS() { 5 } else { 2 }
     }
     if r.seed >= 0 { j.seed = str_number(io_arg(r.seed)) }
     if r.cmd == GO_FMT() { return rush_fmt(r, j) }
-    if !job_library(j, arg_bytes(r.std), r.inner != 0 || r.all || j.target != 0) { return job_refused(j) }
+    if !job_library(j, arg_path(r.std), r.inner != 0 || r.all || j.target != (if host_windows() { 5 } else { 0 })) { return job_refused(j) }
     if (r.inner & 4) != 0 { return library_tables(r, j) }
     if (r.inner & 2) != 0 { return library_values(r, j) }
     if (r.inner & 1) != 0 { return library_check(r, j) }
@@ -157,6 +167,13 @@ fn main() -> int {
 fn arg_bytes(i: int) -> Bytes {
     mut b = bytes_new(64)
     if i >= 0 { put_str(b, io_arg(i)) }
+    return b
+}
+
+// The same for a path: a person on Windows may write it with `\`, everything here looks for `/`
+fn arg_path(i: int) -> Bytes {
+    mut b = arg_bytes(i)
+    if host_windows() { for k in irange(0, b.n) { if b.d[k] == 92 { b.d[k] = 47 } } }
     return b
 }
 
@@ -254,12 +271,14 @@ fn rush_options(mut r: Rush) -> bool {
 
 // Of --target: the system a program is built for, beside the languages of the GPUs
 fn TARGET_LINUX() -> int { return 100 }
+fn TARGET_WINDOWS() -> int { return 101 }
 
 fn target_of(s: str) -> int {
     if same_str(s, "metal") { return KT_METAL() }
     if same_str(s, "cuda") { return KT_CUDA() }
     if same_str(s, "rir") { return KT_RIR() }
     if same_str(s, "linux-arm64") { return TARGET_LINUX() }
+    if same_str(s, "windows-x86_64") { return TARGET_WINDOWS() }
     return 0
 }
 
@@ -308,7 +327,7 @@ fn rush_program(r: Rush, mut j: Job) -> bool {
         j.main = job_file(j, name, text)
         return true
     }
-    if r.files.n > 0 { return job_open(j, arg_bytes(r.files.d[0])) }
+    if r.files.n > 0 { return job_open(j, arg_path(r.files.d[0])) }
     if job_package(j, name) { j.dotr = job_dotr(j, copy_of(j.root)) ; return job_folder(j, copy_of(j.root), copy_of(j.root), 0) }
     j.msg.n = 0
     put_str(j.msg, "error: there is no rush.toml in this folder or above it; name a file")
@@ -524,7 +543,7 @@ fn rush_write(mut j: Job, path: Bytes, text: Bytes, mut said: Bytes, what: str) 
 fn rush_fmt(r: Rush, mut j: Job) -> int {
     if r.input || r.code >= 0 || r.files.n == 0 { if !rush_program(r, j) { return job_refused(j) } }
     for i in irange(0, r.files.n) {
-        let path = arg_bytes(r.files.d[i])
+        let path = arg_path(r.files.d[i])
         let kind = file_kind(j.h, path, j.info)
         if kind == 2 {
             mut d = copy_of(path)
@@ -613,7 +632,8 @@ fn rush_lower_with(r: Rush, mut j: Job, mut f: Front, mut g: Low, start: int, mu
     job_step(j, "lower, second")
     if good && f.dg.errors.n == 0 && r.cmd != GO_KERNEL() {
         mut notes = bytes_new(256)
-        gpu_starts(f, g.m, g.s.ext.tasks.gpu, g.s.ext.tasks.spans, notes, r.nogpu || r.interp)
+        // Programs for Windows have no way to a graphics card yet: their par(gpu) runs on the processor
+        gpu_starts(f, g.m, g.s.ext.tasks.gpu, g.s.ext.tasks.spans, notes, r.nogpu || r.interp || r.target == TARGET_WINDOWS())
         if notes.n > 0 { write_out(2, notes) }
         if g.s.ext.tasks.gpu.n > 0 { job_step(j, "kernels") }
     }
@@ -669,6 +689,12 @@ fn rush_run(r: Rush, mut j: Job) -> int {
         rush_times(r, j)
         return back_interp(vm, j.h, g.m, fun_find(g.m, entry))
     }
+    if host_windows() {
+        mut given = bytes_new(1024)
+        rush_rights(r, j, given)
+        if (r.safety & SF_SANDBOX()) != 0 { return rush_no_sandbox() }
+        return windows_run(r, j, g.m, entry, given)
+    }
     mut o = obj_new()
     if !back_code(g.m, o, r.level, r.verify) { rush_broken(g.m) ; return FAILED_COMPILER() }
     job_step(j, "machine code")
@@ -682,20 +708,23 @@ fn rush_run(r: Rush, mut j: Job) -> int {
     job_step(j, "load")
     rush_times(r, j)
     if (r.safety & SF_SANDBOX()) != 0 {
-        if !rush_os_sandbox(rt) {
-            mut se = bytes_new(160)
-            put_str(se, "error: --sandbox failed: cannot apply OS sandbox (already sandboxed or denied by kernel)") ; put(se, 10)
-            write_out(2, se)
-            return 2
-        }
+        if !rush_os_sandbox(rt) { return rush_no_sandbox() }
     }
     if host_named(j.h, "rt_memory_start") != 0 { host_c(j.h, "rt_memory_start", 0, 0, 0, 0) }
     return back_start(j.h, im)
 }
 
+fn rush_no_sandbox() -> int {
+    mut b = bytes_new(160)
+    put_str(b, if host_windows() { "error: --sandbox failed: there is none on Windows yet" } else { "error: --sandbox failed: cannot apply OS sandbox (already sandboxed or denied by kernel)" })
+    put(b, 10)
+    write_out(2, b)
+    return 2
+}
+
 // Compiled kernels are kept for the next run, in a folder that nobody else may touch: what lies there runs on the GPU
 fn kernels_folder(mut j: Job) {
-    let home = env_bytes(j.h, "HOME")
+    let home = home_of(j.h)
     if home.n == 0 || home.d[0] != 47 { return }
     mut path = bytes_new(home.n + 64)
     put_slice(path, home.d, 0, home.n)
@@ -736,7 +765,7 @@ fn real_path(mut h: Host, path: Bytes) -> Bytes {
     mut out = bytes_new(4096)
     mut whole = bytes_new(4096)
     if path.n == 0 { return out }
-    if path.d[0] != 47 {
+    if !path_whole(path) {
         whole.n = max2(0, host_c(h, "rt_here", host_addr(whole.d), 4096, 0, 0))
         put(whole, 47)
     }
@@ -763,6 +792,13 @@ fn env_bytes(mut h: Host, name: str) -> Bytes {
     return b
 }
 
+// The folder of the user
+fn home_of(mut h: Host) -> Bytes {
+    mut b = env_bytes(h, if host_windows() { "USERPROFILE" } else { "HOME" })
+    if host_windows() { for k in irange(0, b.n) { if b.d[k] == 92 { b.d[k] = 47 } } }
+    return b
+}
+
 fn put_fact(mut t: Bytes, word: str, value: Bytes) {
     if value.n == 0 { return }
     put_str(t, word)
@@ -773,7 +809,7 @@ fn put_fact(mut t: Bytes, word: str, value: Bytes) {
 
 // The rights of a program that a person starts: those of a cell and what --allow names (spec 5.1)
 fn rush_rights(r: Rush, mut j: Job, mut t: Bytes) {
-    mut p = RightPlaces { home: real_path(j.h, env_bytes(j.h, "HOME")), root: bytes_new(16), conf: bytes_new(16) }
+    mut p = RightPlaces { home: real_path(j.h, home_of(j.h)), root: bytes_new(16), conf: bytes_new(16) }
     mut dot = bytes_new(4)
     if j.root.n > 0 { put_slice(dot, j.root.d, 0, j.root.n) } else { put(dot, 46) }
     p.root = real_path(j.h, dot)
@@ -841,7 +877,8 @@ fn rush_output(r: Rush, mut j: Job) -> int {
     }
     mut o = obj_new()
     o.linux = r.target == TARGET_LINUX()
-    if !back_code(g.m, o, r.level, r.verify) { rush_broken(g.m) ; return FAILED_COMPILER() }
+    o.windows = r.target == TARGET_WINDOWS()
+    if !rush_code(r, g.m, o) { rush_broken(g.m) ; return FAILED_COMPILER() }
     job_step(j, "machine code")
     if r.cmd == GO_ASM() {
         for i in irange(0, o.funs.name.n) {
@@ -854,26 +891,45 @@ fn rush_output(r: Rush, mut j: Job) -> int {
         return 0
     }
     // The name without .rush or .r, in the working directory
-    mut out = arg_bytes(r.out)
+    mut out = arg_path(r.out)
     if out.n == 0 {
-        let whole = folder_of(arg_bytes(if r.files.n > 0 { r.files.d[0] } else { 0 - 1 }))
-        let path = arg_bytes(if r.files.n > 0 { r.files.d[0] } else { 0 - 1 })
+        let whole = folder_of(arg_path(if r.files.n > 0 { r.files.d[0] } else { 0 - 1 }))
+        let path = arg_path(if r.files.n > 0 { r.files.d[0] } else { 0 - 1 })
         put_slice(out, path.d, whole.n, path.n - whole.n)
         if ends_with(out, ".rush") { out.n -= 5 } else if ends_with(out, ".r") { out.n -= 2 }
         if out.n == 0 { put_str(out, "a.out") }
+        if o.windows { put_str(out, ".exe") }
     }
     mut l = link_new(j.h)
-    l.opts.linux = o.linux
-    link_file(l, back_runtime(j.h, o.linux), "the runtime", true)
+    if o.windows { link_windows(l) } else { l.opts.linux = o.linux }
+    let runtime = back_runtime(j.h, o.linux, o.windows)
+    if o.windows && runtime.n == 0 { j.msg.n = 0 ; put_str(j.msg, "error: this compiler was built without the runtime for Windows") ; return job_refused(j) }
+    link_file(l, runtime, "the runtime", true)
     let dir = folder_of(out)
     mut name = bytes_new(64)
     put_slice(name, out.d, dir.n, out.n - dir.n)
-    if !link_make(j.h, l, g.m, o, entry, name) { put(l.msg, 10) ; write_out(2, l.msg) ; return FAILED_COMPILER() }
+    let linked = if o.windows { pe_make(l, g.m, o, entry) } else { link_make(j.h, l, g.m, o, entry, name) }
+    if !linked { put(l.msg, 10) ; write_out(2, l.msg) ; return FAILED_COMPILER() }
     let how = file_write(j.h, out, l.out, 493)
     if how != 0 { job_fail(j, out, how) ; return job_refused(j) }
     job_step(j, "write")
     rush_times(r, j)
     return 0
+}
+
+// Machine code for the system of o. x86-64 has no instructions that load and store records
+fn rush_code(r: Rush, mut m: Ir, mut o: Obj) -> bool {
+    if !o.windows { return back_code(m, o, r.level, r.verify) }
+    o.x64 = true
+    if r.level >= 0 {
+        mut p = opt_new()
+        p.check = b2i(r.verify)
+        m.ops.flags[O_NO_RECORDS()] = 1
+        opt_run(m, p, r.level)
+        if m.bad != 0 { return false }
+    }
+    x64_module(m, o)
+    return m.bad == 0
 }
 
 // Does the name contain this text?
@@ -907,8 +963,17 @@ fn rush_test(r: Rush, mut j: Job) -> int {
         ints_push(funs, g.s.ist.name.d[x])
         ints_push(names, name)
     }
+    // Every test is a program of its own there
+    let own = host_windows()
+    if own && !r.interp {
+        mut given = bytes_new(1024)
+        rush_rights(r, j, given)
+        let rights = windows_rights(g.m, given)
+        for y in irange(0, funs.n) { funs.d[y] = windows_entry(g.m, funs.d[y], rights, given.n, r.threads) }
+    }
     mut o = obj_new()
-    if !r.interp { if !back_code(g.m, o, r.level, r.verify) { rush_broken(g.m) ; return FAILED_COMPILER() } }
+    o.windows = own
+    if !r.interp { if !rush_code(r, g.m, o) { rush_broken(g.m) ; return FAILED_COMPILER() } }
     job_step(j, "machine code")
     rush_times(r, j)
     mut good = 0
@@ -918,8 +983,8 @@ fn rush_test(r: Rush, mut j: Job) -> int {
         let last = min2(funs.n, first + r.jobs)
         mut pids = ints_new(16)
         for i in irange(first, last) {
-            let c = child_start(j.h)
-            if c.pid == 0 {
+            let c = if own && !r.interp { windows_test(j.h, g.m, o, funs.d[i], i) } else if own { Child { pid: 0, from: 0 - 1 } } else { child_start(j.h) }
+            if c.pid == 0 && !own {
                 let ended = test_run(r, j, g, o, funs.d[i])
                 child_exit(j.h, ended)
             }
@@ -929,8 +994,10 @@ fn rush_test(r: Rush, mut j: Job) -> int {
         for i2 in irange(first, last) {
             let c2 = Child { pid: pids.d[2 * (i2 - first)], from: pids.d[2 * (i2 - first) + 1] }
             mut said = bytes_new(1024)
-            child_read(j.h, c2, said)
-            let status = child_end(j.h, c2)
+            mut status = 0
+            if !own { child_read(j.h, c2, said) ; status = child_end(j.h, c2) }
+            else if r.interp { status = test_interp(r, j, g, funs.d[i2]) }
+            else { status = windows_ended(j.h, c2, said) }
             put_str(b, if status == 0 { "ok      " } else { "FAILED  " })
             put_name(b, f.nm, names.d[i2])
             put(b, 10)
@@ -950,14 +1017,17 @@ fn rush_test(r: Rush, mut j: Job) -> int {
     return b2i(good < funs.n)
 }
 
+// What it writes goes to our output at once when it does not run in a process of its own
+fn test_interp(r: Rush, mut j: Job, mut g: Low, fun: int) -> int {
+    mut vm = vm_new(g.m)
+    vm_strict(vm, g.m, true)
+    vm.steps = r.steps
+    return back_interp(vm, j.h, g.m, fun_find(g.m, fun))
+}
+
 fn test_run(r: Rush, mut j: Job, mut g: Low, o: Obj, fun: int) -> int {
     child_limit(j.h, 60)
-    if r.interp {
-        mut vm = vm_new(g.m)
-        vm_strict(vm, g.m, true)
-        vm.steps = r.steps
-        return back_interp(vm, j.h, g.m, fun_find(g.m, fun))
-    }
+    if r.interp { return test_interp(r, j, g, fun) }
     mut l = link_new(j.h)
     mut im = image_load(j.h, l, g.m, o, fun)
     if l.bad != 0 { put(l.msg, 10) ; write_out(2, l.msg) ; return FAILED_COMPILER() }

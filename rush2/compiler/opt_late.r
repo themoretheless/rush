@@ -259,23 +259,25 @@ fn late_sum(mut m: Ir, o: Opt, r: int, b: int, mut time: Ints, mut leaf: Ints, m
     return true
 }
 
-fn late_sums(mut m: Ir, o: Opt, b: int) -> bool {
+// `time` is as long as the module and -1 everywhere between two calls: one table (o.time) for all loops of all functions
+fn late_sums(mut m: Ir, o: Opt, b: int, mut time: Ints) -> bool {
     let t = m.blk.last[b]
     if m.ins.op[t] != O_BR() || (m.ins.b[t] != b && m.ins.c[t] != b) { return false }
-    mut time = ints_new(16)
-    ints_fill(time, m.ins.n, 0 - 1)
-    time.n = m.ins.n
+    ints_to(time, m.ins.n, 0 - 1)
+    mut timed = ints_new(16)
     mut leaf = ints_new(16)
     mut gone = ints_new(16)
     mut any = false
     mut v = m.blk.first[b]
     while v >= 0 {
         if v < time.n {
+            ints_push(timed, v)
             time.d[v] = late_wait(m, time, b, v)
             if m.ins.op[v] == O_ADD() && time.d[v] > 1 && m.ins.ty[v] <= T_I64() && !late_is_inner(m, o, v, b) { if late_sum(m, o, v, b, time, leaf, gone) { any = true } }
         }
         v = m.ins.nx[v]
     }
+    for i in irange(0, timed.n) { time.d[timed.d[i]] = 0 - 1 }
     return any
 }
 
@@ -808,7 +810,9 @@ fn late(mut m: Ir, mut o: Opt) -> bool {
         }
     }
     count_uses(m, o)
-    for i in irange(0, o.g.order.n) { if late_sums(m, o, o.g.order.d[i]) { any = true } }
+    mut time = o.time
+    for i in irange(0, o.g.order.n) { if late_sums(m, o, o.g.order.d[i], time) { any = true } }
+    o.time = time
     count_uses(m, o)
     for i in irange(0, o.g.order.n) { if late_split(m, o, o.g.order.d[i]) { any = true } }
     mut copies = ints_new(8)

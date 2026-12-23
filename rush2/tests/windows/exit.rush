@@ -1,0 +1,13 @@
+//! spec: 4.1 exit(status) ends the program at once, what was printed comes out
+//! expect:
+//! | 0
+//! | 1
+//! | 2
+//! status: 42
+fn stop(k: int) { if k == 2 { exit(k + 40) } }
+fn main() {
+    for i in 0..10 {
+        print(i)
+        stop(i)
+    }
+}

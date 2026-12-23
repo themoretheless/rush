@@ -42,7 +42,7 @@ struct DoorHeld { places: Places, process: bool, groups: List<List<List<u8>>> }
         mut here = ""
         sys.here(mut here)
         l.places.root = here.bytes()
-        l.places.home = sys.env_bytes("HOME") ?? b""
+        l.places.home = home_dir().bytes()
     }
     for bound in bounds {
         mut group = List<List<u8>>()
@@ -61,7 +61,7 @@ struct DoorHeld { places: Places, process: bool, groups: List<List<List<u8>>> }
     let text = str.from_utf8(right) ?? ""
     let Some((kind, what)) = text.split_once(":") else { return right }
     mut real = ""
-    if kind == "proc" && !what.starts_with("/") {
+    if kind == "proc" && !path.is_absolute(what) {
         return if sys.program_find(what, mut real) > 0 { f"proc:{real}".bytes() } else { right }
     }
     if kind != "fs.read" && kind != "fs.write" { return right }
@@ -216,20 +216,39 @@ struct DoorAnswer { fields: List<String>, fds: List<SysFd> }
 @cold fn natural(text: str, doing: str) -> String ! Error {
     if text.is_empty() { return Err(sys.refuse(BadName, doing, why: "the path is empty")) }
     if text.contains("\0") { return Err(sys.refuse(BadName, doing, text, "a path cannot contain a zero byte")) }
-    if text != "~" && !text.starts_with("~/") { return Ok(text) }
-    let home = sys.env_bytes("HOME").and_then(|h| str.from_utf8(h).ok()) ?? ""
+    let t = slashes(text)
+    if t != "~" && !t.starts_with("~/") { return Ok(t) }
+    let home = home_dir()
     if home.is_empty() { return Err(sys.refuse(NotFound, doing, text, "HOME is not set, so `~` means nothing")) }
-    Ok(home + text[1..])
+    Ok(home + t[1..])
+}
+
+/// People write `\` in paths of Windows, and so do its variables; the library has `/` only
+@cold fn slashes(text: str) -> String {
+    if const target.OS == "windows" { text.replace("\\", "/") } else { text }
+}
+
+@cold fn home_dir() -> String {
+    let own = sys.env_bytes("HOME").and_then(|h| str.from_utf8(h).ok()) ?? ""
+    if const target.OS == "windows" {
+        // Shells that come from other systems set HOME to something like /c/Users/me
+        if path.is_absolute(slashes(own)) && !own.starts_with("/") { return slashes(own) }
+        return slashes(sys.env_bytes("USERPROFILE").and_then(|h| str.from_utf8(h).ok()) ?? "")
+    }
+    own
 }
 
 /// From the root, without `.`, `..` and double slashes. `..` is taken back in the text; what is opened later is compared under
 /// the path the system reports
 @cold fn absolute(l: DoorHeld, text: str, doing: str) -> String ! Error {
     let home = str.from_utf8(l.places.home) ?? ""
-    let p = if !home.is_empty() && (text == "~" || text.starts_with("~/")) { home + text[1..] } else { natural(text, doing)? }
-    if p.starts_with("/") { return Ok(path.normalize(p)) }
+    let t = slashes(text)
+    let p = if !home.is_empty() && (t == "~" || t.starts_with("~/")) { home + t[1..] } else { natural(text, doing)? }
+    let from_drive = target.OS == "windows" && path.root(p) == 1
+    if path.is_absolute(p) && !from_drive { return Ok(path.normalize(p)) }
     mut here = ""
     sys.done(sys.here(mut here), doing, text)?
+    if from_drive { return Ok(path.normalize(f"{here[..path.root(here)]}{p}")) }
     Ok(path.normalize(f"{here}/{p}"))
 }
 
@@ -237,6 +256,8 @@ struct DoorAnswer { fields: List<String>, fds: List<SysFd> }
     mut out = ""
     if sys.real_path(p, mut out) < 0 { p } else { out }
 }
+
+@cold fn is_root(p: str) -> bool { path.root(p) == p.len() }
 
 /// A name in an open folder. What is done to it stays in this folder, whatever others do to the path meanwhile
 struct DoorSpot { folder: SysFd, name: String, path: String }
@@ -308,7 +329,7 @@ struct DoorSpot { folder: SysFd, name: String, path: String }
     mut at = led(l, kind, text, doing)?
     for _ in 0..8 {
         let s = spot(l, kind, at, doing, make: how & sys.CREATE != 0)?
-        let n = if s.path == "/" { sys.path_open(-1, "/", how) } else { sys.name_open(s.folder.n, s.name, how, 0o666) }
+        let n = if is_root(s.path) { sys.path_open(-1, s.path, how) } else { sys.name_open(s.folder.n, s.name, how, 0o666) }
         if n >= 0 {
             let fd = SysFd(n)
             // The disk may know the name with other letters
@@ -387,7 +408,7 @@ struct DoorSpot { folder: SysFd, name: String, path: String }
     mut at = if follow { led(l, "fs.read", text, doing)? } else { text }
     for _ in 0..8 {
         let s = spot(l, "fs.read", at, doing)?
-        let r = if s.path == "/" { sys.fd_info(s.folder.n, mut out) } else { sys.name_info(s.folder.n, s.name, mut out) }
+        let r = if is_root(s.path) { sys.fd_info(s.folder.n, mut out) } else { sys.name_info(s.folder.n, s.name, mut out) }
         sys.done(r, doing, text)?
         if out.kind != LINK || !follow { return Ok(out) }
         let to = real(s.path)
@@ -564,7 +585,7 @@ impl DoorFile {
         }
     }
     let s = spot(held(), "fs.write", text, doing)?
-    let r = if s.path == "/" || s.name.is_empty() || s.name == "." || s.name == ".." { -17 } else { sys.name_make(s.folder.n, s.name, 0o777) }
+    let r = if is_root(s.path) || s.name.is_empty() || s.name == "." || s.name == ".." { -17 } else { sys.name_make(s.folder.n, s.name, 0o777) }
     if r == -17 { return Ok(false) }
     sys.done(r, doing, text)?
     true
@@ -634,10 +655,10 @@ impl DoorFile {
 /// The path of a program that may be started. A name without `/` is looked for in PATH
 @cold fn program(name: str, doing: str) -> String ! Error {
     let l = held()
-    mut at = name
-    if name.contains("/") {
+    mut at = slashes(name)
+    if at.contains("/") {
         if !l.is_open() { at = absolute(l, name, doing)? }
-        else if !name.starts_with("/") {
+        else if !path.is_absolute(at) {
             mut here = ""
             sys.here(mut here)
             at = f"{here}/{natural(name, doing)?}"
@@ -698,7 +719,10 @@ struct DoorRunning { process: SysProcess, end: SysFd, ended: Mutex<int>, pipes: 
     Ok(DoorRunning(process, end, Mutex(-1), [input, output, errors]))
 }
 
-@cold fn not_program(doing: str, name: str) -> Error { sys.refuse(Denied, doing, name, "this file may not be executed", "`chmod +x` makes it a program") }
+@cold fn not_program(doing: str, name: str) -> Error {
+    let way = if target.OS == "windows" { "Windows starts files that end with .exe or .com" } else { "`chmod +x` makes it a program" }
+    sys.refuse(Denied, doing, name, "this file may not be executed", way)
+}
 
 @cold fn started(id: int, doing: str, name: str) -> SysProcess ! Error {
     if id == -13 { return Err(not_program(doing, name)) }

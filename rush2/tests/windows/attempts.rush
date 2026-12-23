@@ -1,0 +1,35 @@
+//! spec: 4.1 attempt catches failed checks, and the program goes on; needs rt_run and the texts of failures
+//! expect:
+//! | division by zero
+//! | addition overflows: 9223372036854775807 + 1
+//! | 305 does not fit the target type
+//! | assertion failed: no
+//! | lost
+//! | index 5 is outside 0..2
+//! | 42
+//! | 7 caught
+fn deep(n: int, what: int, zero: int, five: int) -> int {
+    if n > 0 { return deep(n - 1, what, zero, five) }
+    match what {
+        0 => 100 / zero
+        1 => int.MAX + (zero + 1)
+        2 => int(u8(five + 300))
+        3 => { assert zero == 1, "no"; 0 }
+        4 => { panic("lost") }
+        5 => [1, 2][five]
+        6 => 42
+        _ => unreachable()
+    }
+}
+fn main() {
+    let zero = int.parse("0") ?? 1
+    let five = int.parse("5") ?? 0
+    mut caught = 0
+    for what in 0..8 {
+        match attempt { deep(20, what, zero, five) } {
+            Ok(x) => print(x)
+            Err(e) => { if what < 7 { print(e) }; caught += 1 }
+        }
+    }
+    print(f"{caught} caught")
+}

@@ -197,8 +197,9 @@ fn xl_low(c: X64, m: Ir, v: int, bits: int) -> int {
         else if (op == O_ZEXT8() || op == O_SEXT8()) && bits <= 8 { r = m.ins.a[r] }
         else if (op == O_ZEXT16() || op == O_SEXT16()) && bits <= 16 { r = m.ins.a[r] }
         else if op == O_AND() && is_const(m, m.ins.b[r]) {
+            if bits > 32 { return r }
             let mask = (1 << bits) - 1
-            if bits > 32 || (const_of(m, m.ins.b[r]) & mask) != mask { return r }
+            if (const_of(m, m.ins.b[r]) & mask) != mask { return r }
             r = m.ins.a[r]
         }
         else { return r }

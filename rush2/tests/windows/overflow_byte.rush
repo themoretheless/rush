@@ -1,0 +1,16 @@
+//! spec: 2.1 bytes are widened for arithmetic, the result of -= goes back into the type and has to fit
+//! expect:
+//! | -1
+//! | 0
+//! status: 101
+//! stderr: does not fit the target type
+//! stderr: overflow_byte.rush:14:5 in overflow_byte.main$1
+fn main() {
+    let x = u8(int.parse("7") ?? 0)
+    print(x - 8)
+    mut y = x
+    y -= 7
+    print(y)
+    y -= 1
+    print(y)
+}

@@ -1,0 +1,16 @@
+//! spec: 3.6 reading a key that is not in the map ends the program
+//! expect:
+//! | 2
+//! status: 101
+//! message:
+//! | error: there is no entry for the key "carl"
+//! |   --> missing_key.rush:15:26 in missing_key.main$1
+//! |   in std/core/map.rush:229:84
+//! |   called from index at std/core/map.rush:221:70
+//! |   called from missing_key.main$1 at missing_key.rush:15:26
+//! |   called from main at missing_key.rush:12:1
+fn main() {
+    let ages = {"ann": 2, "bob": 3}
+    let who = ["ann", "carl"]
+    for w in who { print(ages[w]) }
+}

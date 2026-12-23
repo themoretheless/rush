@@ -35,9 +35,10 @@ fn ws_far(m: Ir, mut g: Cfg, v: int, k: int, deep: int) -> int {
     return a * b
 }
 
+// A phi is where the round begins: its values are those of the round before, and following them would never end
 fn ws_products(m: Ir, g: Cfg, v: int) -> int {
-    if !ve_inside(g, v) || n_uses(m, v) != 2 || m.ins.op[v] == O_LOAD() { return 0 }
-    return b2i(m.ins.op[v] == O_SMULT() || m.ins.op[v] == O_MUL()) + ws_products(m, g, m.ins.a[v]) + ws_products(m, g, m.ins.b[v])
+    if !ve_inside(g, v) || n_uses(m, v) != 2 || m.ins.op[v] == O_LOAD() || m.ins.op[v] == O_PHI() { return 0 }
+    return b2i(m.ins.op[v] == O_SMULT() || m.ins.op[v] == O_MUL()) + ws_products(m, g, use_at(m, v, 0)) + ws_products(m, g, use_at(m, v, 1))
 }
 
 // The parts of a sum, each with a register of its own

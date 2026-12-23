@@ -45,7 +45,7 @@ struct Diags { code: Ints, at: Ints, to: Ints, msg: Ints, msgn: Ints, want: Ints
                text: Bytes, cur: Ints, errors: Ints }
 
 struct Front { src: Source, nm: Names, ast: Ast, ty: Types, de: Decls, pa: Pars, lo: Locals, dg: Diags,
-               mods: Ints, modfile: Ints, lang: Ints, opt: Ints, names: Ints, shash: i64_buf, ix: Index, va: Values }
+               mods: Ints, modfile: Ints, lang: Ints, opt: Ints, names: Ints, shash: i64_buf, ix: NameIndex, va: Values }
 
 // What was computed while compiling (consts.r). A row is an expression with the types it was computed for. A blob is a value as bytes, with the places
 // of the addresses inside of it
@@ -61,7 +61,7 @@ struct Values { d: Ints, xt: Ints, node: Ints, env: Ints,    // rows: declaratio
                 tabs: Ints, tabby: Ints,                     // tables of dyn values; by blob: 1 = it leads to one (consts_dyn.r)
                 owed: Ints,                                  // rows of assertions `by exhaust` that wait
                 lens: Ints, lack: Ints, walk: int, lenient: int,        // lengths in types that are computed (consts_len.r)
-                target: int,                                 // the machine the program is built for: 0 arm64 with macos, + 1 x86_64, + 2 linux. The driver sets it
+                target: int,                                 // the machine the program is built for: 0 arm64 with macos, + 1 x86_64, + 2 linux, + 4 windows. The driver sets it
                 files: Ints,                                 // embedded files (consts_embed.r)
                 env0: Ints,                                  // surroundings of expressions (consts_expr.r)
                 kept: Bytes,                                 // values of the library's constants from the time when the compiler was built (consts_kept.r)
@@ -82,7 +82,7 @@ struct Search { trail: Ints, marks: Ints,                    // variables bound 
                 links: Ints }                                // who calls what: instance or -1, function, called function, its instance or -1, position
 
 // Tables of decl.r and infer.r
-struct Index { tab: Table,                                   // names, members, implementations; keys KT_*
+struct NameIndex { tab: Table,                                   // names, members, implementations; keys KT_*
                mnode: Ints, mpkg: Ints,                      // of a module: its node in the tree of names, its package (0 the program, 1 the library)
                nname: Ints, nup: Ints, nmod: Ints, npkg: Ints, // tree of module names: last part, node above, module or -1, package
                roots: Ints, native: Ints,                    // triples: beginning of file names that is not part of the module name, package, node; packages that may contain native code
@@ -219,8 +219,8 @@ fn table_new() -> Table {
     return Table { slots: i64_buf(4096), used: 0, ka: ints_new(2048), kb: ints_new(2048), val: ints_new(2048), next: ints_new(2048), last: ints_new(2048), k1: 1, k2: 3 }
 }
 
-fn index_new() -> Index {
-    return Index { tab: table_new(), mnode: ints_new(64), mpkg: ints_new(64),
+fn index_new() -> NameIndex {
+    return NameIndex { tab: table_new(), mnode: ints_new(64), mpkg: ints_new(64),
                    nname: ints_new(64), nup: ints_new(64), nmod: ints_new(64), npkg: ints_new(64), roots: ints_new(8), native: ints_new(4),
                    tests: ints_new(64), benches: ints_new(16), impls: ints_new(256), mdone: 0, idone: 0, env: 0, at: 0, guard: 0,
                    stk: ints_new(256), words: ints_new(256), near: ints_new(64), nears: 0, calm: Calm { first: ints_new(64), next: ints_new(64), mark: ints_new(64), done: 0, asks: 0, walk: ints_new(64), user: ints_new(16) },

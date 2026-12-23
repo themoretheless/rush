@@ -10,7 +10,7 @@ files -> lex, parse -> collect -> check bodies -> effects, memory (flow) -> obli
             └── certain repairs are applied to the text in memory, up to 8 rounds ──┘
 ```
 
-- Library: `std/` lies inside of the executable (one read-only block with an index); `--std DIR` reads it from a folder. Its declarations are collected at every start; signatures and bodies are read when something reaches them, so a mistake in a module refuses only programs that use the part with the mistake. `tests/std.sh` (`rush check --library --all`) reads everything; `tests/std.txt` holds the owner of each module and how many mistakes it may still have.
+- Library: `std/` lies inside of the executable (one read-only block with an index); `--std DIR` reads it from a folder. Its declarations are collected at every start; signatures and bodies are read when something reaches them, so a mistake in a module refuses only programs that use the part with the mistake. `tests/std.rush` (`rush check --library --all`) reads everything; `tests/std.txt` holds the owner of each module and how many mistakes it may still have.
 - A repair changes text in memory only. All positions in messages are translated back to the text of the author (table of edits per file). `rush fix` and `rush fmt` write files.
 - Only functions that something reaches are lowered: `main`, tests, benches, exported ones. An error in a function of the program is reported even when nobody calls it.
 - After an error in one function the others are still checked; nothing runs.
@@ -40,6 +40,10 @@ Under Rosetta `cpuid` does not tell the truth: measured on macOS 27.3, it announ
 
 **Linux on ARM64**: `rush build --target linux-arm64 FILE` writes a program for it on macOS; `check` and `asm` know the target too, `std.target` names it. It needs glibc 2.17 or later, a processor of ARMv8.2 with dot
 products and encryption (tested at the start, with a message), and Linux 5.3 for waiting for other programs. The compiler has the runtime for both systems inside (`build/runtime.a`, `build/runtime_linux.a`).
+
+**Windows on x86-64**: `rush build --target windows-x86_64 FILE` writes `FILE.exe` for it, without a C library; `check` knows the target too, `asm` does not. `std.target` names `"windows"` and `"x86_64"`. The runtime for it is `runtime/x64`
+(`build/runtime_windows.a`): output, texts, regions, failed checks and `attempt`, files, processes, tasks and locks. Network, the matrix product (`a @ b`), `sql`, `window` and the GPU are missing there: a program that reaches one of them is not linked, and the message names the
+missing routines; `par(gpu)` runs on the processor. The compiler itself runs on Windows too and has this target there without being asked. What works, what is missing, tests: docs/windows.md.
 
 ## 4. Goals
 

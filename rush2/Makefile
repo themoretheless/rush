@@ -19,19 +19,21 @@ RUSH0_FILES := \
 	compiler/low.r compiler/lay.r $(sort $(wildcard compiler/low_*.r)) $(sort $(wildcard compiler/consts*.r)) compiler/lower.r \
 	$(sort $(wildcard compiler/opt*.r)) compiler/loops.r compiler/loop_facts.r compiler/vec_code.r compiler/vec_loop.r compiler/vec_lanes.r compiler/vec_watch.r \
 	compiler/obj.r $(sort $(filter-out compiler/a64load.r,$(wildcard compiler/a64*.r))) \
-	compiler/image.r compiler/macho.r compiler/elf.r compiler/elf_names.r compiler/interp.r compiler/back.r \
+	compiler/x64enc.r compiler/x64mir.r compiler/x64sel.r compiler/x64int.r compiler/x64mem.r compiler/x64flt.r compiler/x64vec.r compiler/x64fun.r \
+	compiler/x64live.r compiler/x64ra.r compiler/x64mov.r compiler/x64frm.r compiler/x64lay.r compiler/x64out.r compiler/x64emit.r compiler/x64.r \
+	compiler/image.r compiler/macho.r compiler/elf.r compiler/elf_names.r compiler/pe.r compiler/pe_names.r compiler/interp.r compiler/back.r \
 	compiler/snap.r compiler/job.r \
 	compiler/schema.r compiler/rights.r compiler/rush0_stub.r \
 	compiler/gpu_common.r compiler/gpu_range.r compiler/gpu_narrow.r compiler/gpu_bound.r compiler/gpu_shape.r \
 	compiler/gpu_blob.r compiler/gpu_out.r compiler/gpu_start.r compiler/gpu_wait.r \
 	compiler/msl.r compiler/msl_expr.r compiler/msl_unit.r \
 	compiler/ptx.r compiler/ptx_ops.r compiler/ptx_flow.r compiler/ptx_unit.r \
-	compiler/rush_kernel.r compiler/rush_safety.r compiler/rush.r
+	compiler/rush_kernel.r compiler/rush_safety.r compiler/rush_windows.r compiler/rush.r
 
 RT_SRCS := $(sort $(wildcard runtime/arm64/*.S))
 RT_OBJS := $(patsubst runtime/arm64/%.S,build/runtime/%.o,$(RT_SRCS))
 
-.PHONY: all seed bootstrap rush rirc opt interp prove a64 x64 mcp bench clean
+.PHONY: all seed bootstrap rush rirc opt interp prove a64 x64 pe mcp bench clean
 
 rush:
 	@if [ -x build/rush ]; then \
@@ -41,7 +43,7 @@ rush:
 		RUSH1="$(RUSH1)" NODBG="$(NODBG)" RUSH_BIN=./build/rush0 RUSH_STD=std ./build/rush0 --std std $(RUSH_ALLOW) tools/make.rush rush; \
 	fi
 
-rirc opt interp prove a64 x64 mcp all:
+rirc opt interp prove a64 x64 pe mcp all:
 	@if [ -x build/rush ]; then \
 		RUSH1="$(RUSH1)" NODBG="$(NODBG)" ./build/rush $(RUSH_ALLOW) tools/make.rush $@; \
 	else \
@@ -64,7 +66,7 @@ build/seed/build/rush:
 
 bootstrap: build/rush0
 
-build/runtime/%.o: runtime/arm64/%.S $(wildcard runtime/arm64/*.inc)
+build/runtime/%.o: runtime/arm64/%.S $(wildcard runtime/arm64/*.inc) runtime/layout.inc runtime/system.inc
 	@mkdir -p build/runtime
 	clang -arch arm64 -c $< -o $@
 

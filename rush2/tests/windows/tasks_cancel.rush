@@ -1,0 +1,27 @@
+//! spec: 5.3 cancel and deadlines end what waits: sleeping, a channel, a scope with a time limit inside of another one
+//! expect:
+//! | 1
+//! | true
+//! | None
+//! | true
+//! | true
+//! | 3
+fn main() {
+    let begin = time.now()
+    let c = Channel<int>(1)
+    let t = spawn { time.sleep(Duration.from_secs(60)); 1 }
+    time.sleep(Duration.from_millis(5))
+    t.cancel()
+    print(t.join())
+    print((time.now() - begin) < Duration.from_secs(20))
+    let w = spawn c.recv()
+    time.sleep(Duration.from_millis(5))
+    w.cancel()
+    print(w.join())
+    let r2 = attempt { scope(timeout: Duration.from_millis(30)) { spawn c.recv(); spawn { time.sleep(Duration.from_secs(60)) } }; 2 }
+    print((time.now() - begin) < Duration.from_secs(20))
+    let r3 = attempt { scope(timeout: Duration.from_secs(60)) { scope(timeout: Duration.from_millis(20)) { spawn c.recv() } }; 3 }
+    print((time.now() - begin) < Duration.from_secs(20))
+    c.send(3)
+    print(c.recv() ?? 0)
+}

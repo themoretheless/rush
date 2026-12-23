@@ -488,12 +488,15 @@ fn xc_shared_code(m: Ir, u: int, v: int) -> int {
     }
     if op != O_ADD() && op != O_SUB() { return 0 - 1 }
     if a == x && k != 0 && is_const(m, b) {
-        // Adding -k is made as a subtraction of k
-        return if const_of(m, b) == (if op == O_SUB() { k } else { 0 - k }) { xc_of(cond) } else { 0 - 1 }
+        if const_of(m, b) != (if op == O_SUB() { k } else { 0 - k }) { return 0 - 1 }
+        // Adding -k is made as a subtraction of k. An addition of k carries exactly when x is not below -k
+        if op == O_SUB() || k < 0 || cond < C_ULT() { return xc_of(cond) }
+        return if cond == C_ULT() { XC_AE() } else if cond == C_UGE() { XC_B() } else { 0 - 1 }
     }
     if op == O_SUB() { return if a == x && b == y { xc_of(cond) } else { 0 - 1 } }
-    if a == u && (b == x || b == y) && (cond == C_ULT() || cond == C_UGE()) { return if cond == C_ULT() { XC_B() } else { XC_AE() } }
-    if b == u && (a == x || a == y) && (cond == C_UGT() || cond == C_ULE()) { return if cond == C_UGT() { XC_B() } else { XC_AE() } }
+    // The carry of adding -k is there exactly when the subtraction of k borrows nothing
+    if a == u && (b == x || b == y) && (cond == C_ULT() || cond == C_UGE()) { return if (cond == C_ULT()) == (k >= 0) { XC_B() } else { XC_AE() } }
+    if b == u && (a == x || a == y) && (cond == C_UGT() || cond == C_ULE()) { return if (cond == C_UGT()) == (k >= 0) { XC_B() } else { XC_AE() } }
     return 0 - 1
 }
 
@@ -909,7 +912,10 @@ fn xl_chk_one(mut c: X64, m: Ir, v: int, neg: int, site: int, first: bool) {
     let e = xl_branch(c, m, v, 1 - neg, XK_CHK(), first)
     c.s.q[e] = q
     let op = m.ins.op[cond_root(m, v)]
-    if (op == O_ICMP() || op == O_FCMP()) && c.s.w[e] != 0 && !site_is_total(m, site) { xchk_sides(c, q, c.ar.reg, xchk_form(c)) }
+    if (op == O_ICMP() || op == O_FCMP()) && c.s.w[e] != 0 && !site_is_total(m, site) {
+        xchk_sides(c, q, c.ar.reg, xchk_form(c))
+        check_bound(c.q, m, q, cond_root(m, v), site)
+    }
 }
 
 fn xl_chkidx(mut c: X64, m: Ir, i: int, n: int, site: int) {

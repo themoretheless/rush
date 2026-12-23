@@ -1,0 +1,51 @@
+//! structs, enums that contain themselves, traits, closures and generic functions
+//! expect:
+//! | 14.5
+//! | 27.0
+//! | [Person(name: "Ann", age: 31), Person(name: "Bob", age: 27)]
+//! | Bob Ann
+//! | [3, 4, 5]
+//! | square 9.0
+//! | circle 3.14
+//! | 9 z 2.5
+enum Expr { Num(f64), Add(Expr, Expr), Mul(Expr, Expr) }
+fn value(e: Expr) -> f64 {
+    match e { Num(x) => x, Add(a, b) => value(a) + value(b), Mul(a, b) => value(a) * value(b) }
+}
+struct Person { name: str, age: int }
+trait Shape {
+    fn name(self) -> str
+    fn area(self) -> f64
+}
+struct Square { side: f64 }
+struct Circle { r: f64 }
+impl Shape for Square {
+    fn name(self) -> str { "square" }
+    fn area(self) -> f64 { self.side * self.side }
+}
+impl Shape for Circle {
+    fn name(self) -> str { "circle" }
+    fn area(self) -> f64 { PI * self.r * self.r }
+}
+fn largest<T>(xs: [T], first: T) -> T {
+    mut best = first
+    for x in xs { if x > best { best = x } }
+    best
+}
+fn main() {
+    let e = Add(Num(2.5), Mul(Num(3.0), Num(4.0)))
+    print(value(e))
+    print(value(Mul(Add(Num(1.0), Num(2.0)), Num(9.0))))
+    mut people = [Person(name: "Ann", age: 30), Person(name: "Bob", age: 27)]
+    people[0].age += 1
+    print(people)
+    people.sort_by_key(|p| p.age)
+    print(people.map(|p| p.name).join(" "))
+    let more = int.parse("2") ?? 0
+    print([1, 2, 3].map(|x| x + more).collect())
+    mut all = List<dyn Shape>()
+    all.push(Square(side: 3.0))
+    all.push(Circle(r: 1.0))
+    for s in all { if s.name() == "circle" { print(f"{s.name()} {s.area():.2}") } else { print(f"{s.name()} {s.area()}") } }
+    print(f"{largest([4, 9, 2], 0)} {largest(["x", "z"], "a")} {largest([1.5, 2.5], 0.0)}")
+}

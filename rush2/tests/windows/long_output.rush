@@ -1,0 +1,15 @@
+//! more output than a buffer holds, then a failure: everything comes out, in its order
+//! ends:
+//! | 99998
+//! | 99999
+//! size: 588890
+//! status: 101
+//! message:
+//! | error: check failed
+//! |   --> long_output.rush:14:5 in long_output.main$1
+//! |    |  the end
+//! |   called from main at long_output.rush:12:1
+fn main() {
+    for i in 0..100000 { print(i) }
+    panic("the end")
+}

@@ -108,7 +108,7 @@ fn xv_above(mut c: X64, a: int, b: int) -> int {
 fn xv_trunc(mut c: X64, shape: int, a: int, b: int) -> int {
     if b >= 0 && shape == 2 { return xv(c, XW_SHUFPS(), a, b, 0x88) }
     let lo = if shape == 0 { 0x0E0C0A0806040200 } else if shape == 1 { 0x0D0C090805040100 } else { 0x0B0A090803020100 }
-    let t = xvl(c, lo, 0x8080808080808080)
+    let t = xvl(c, lo, 0 - 0x7F7F7F7F7F7F7F80)     // 0x80 in every byte
     let x = xv2(c, XI_SHUFB(), a, t)
     if b < 0 { return x }
     let y = xv2(c, XI_SHUFB(), b, t)

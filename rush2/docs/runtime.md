@@ -268,7 +268,7 @@ One source for macOS and Linux, both on ARM64. Files are written with the names 
 | `macos_sys.S`, `linux_sys.S` | the same below the system layer: files, queues, programs |
 
 Each of these is empty on the other system. Everywhere else: `ADDRESS reg, name`, `FETCH reg, page, name`, `ZEROS`, `SHARED_ZEROS`, `TEXTS`, `CONSTANTS`, `VARIABLES` instead of the spellings of one assembler; a macro argument
-with spaces stands in parentheses; an address has up to 48 bits (`ADDRESS_BITS`). `tests/linux/names.py` finds names of macOS that are left over.
+with spaces stands in parentheses; an address has up to 48 bits (`ADDRESS_BITS`). `tests/linux/names.rush` finds names of macOS that are left over.
 
 - **Numbers of errors are those of macOS everywhere.** `rt__errno` and `rt__error_own` translate; an error that macOS does not have is its number + 500.
 - Linux: futexes for sleeping and locks; the record of a thread is a thread variable (`rt__own`); a memory block is aligned by mapping more and cutting; signals from outside are blocked in workers but for those glibc needs.
@@ -276,3 +276,14 @@ with spaces stands in parentheses; an address has up to 48 bits (`ADDRESS_BITS`)
 - The number of threads is that of the cores this process may use, and not more than its container allows (`cpu.max`); the memory is that of the container.
 - Generated code for Linux stores nothing below `sp`, because handlers of signals write there, and passes arguments of variadic C functions in registers.
 - Kernels use instructions beyond ARMv8.2 only when `rk_features` found them; `PLAIN_CPU` builds the plain forms for a test on macOS.
+
+**Windows on x86-64** has a source of its own, `runtime/x64`, with the same contract. The records are shared: `runtime/layout.inc`. Arguments are in rdi rsi rdx rcx r8 r9, results in rax, as in compiled code (docs/x64.md); only `windows.S` and `windows_*.S` call functions of
+Windows, in their convention. Start: `rt_start(information block, entry)`, without the arguments of C. Network, kernels for matrices, `sql`, `window` and the GPU are missing there, and a program that asks for them is not linked (docs/windows.md).
+
+- There is no C library: `memmove` and `memset` (`copy.S`), `fmod` and `fmodf` for `%` of floats (`remainder.S`) belong to the runtime. The functions of `std.math` are written in Rush 2 and need nothing else.
+- Status: eight bits of what the program gives, as on the other systems; 101 after a failed check, 1 when the output could not be written, 141 without a message when nobody reads it any more, 134 after a fault of the runtime or on a processor
+  without x86-64-v3, the code of Windows (`0xC0000005`) after any other fault.
+- Whatever takes a lock or calls Windows touches 16 KB of the stack first (`PROBE`), so the stack ends in our own code, where `attempt` can catch it. A stack that still ends inside of Windows ends the process with the message and 101.
+- The word of a lock (`lock.S`) counts who waits, readers and writers, 10 bits each, because `WakeByAddress` does not say whether anybody was woken. So there are at most 900 threads beside the first. `tests/rt/lock_model.rush` is about the lock of ARM64 only.
+- The stack is there from the start (8 MB). Below it lies an area that nobody may touch; after an overflow the clean-up runs on a stack of its own.
+- A program may take three quarters of the memory of the machine, or as many megabytes as `RUSH_MEMORY_MB` says.

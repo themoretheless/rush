@@ -1,23 +1,25 @@
 // The frame of a function on x86-64.
 //
 // From rsp upwards: arguments for calls, places of values, slots of the program, saved registers, and in functions that call
-// something the record of rbp and the return address. A function without calls that needs only a few places uses the 128
-// bytes below rsp, which nobody else touches: the first eight stay free for a push, the last sixteen for circles of moves.
+// something the record of rbp and the return address. Where the system leaves the 128 bytes below rsp alone, a function without
+// calls that needs only a few places uses them: the first eight stay free for a push. Windows does not leave them alone.
 
 struct XFrame {
     width: Ints, off: Ints,             // places of values: bytes, offset from base
     calls: int, record: int, red: int,
     kept: int,                          // registers of the caller that are used here
     area: int, base: int,               // base: from rsp to the first place
+    below: int,                         // 1 = nobody else touches the 128 bytes below rsp
     lower: int,                         // what is taken from rsp behind the pushes
     size: int,                          // from rsp to the return address
     align: int,                         // more than 16: rsp itself is rounded down
     on: int,                            // while code is written: does the frame exist here?
+    moved: int,                         // while code is written: how much lower rsp is for a moment
     has: Ints                           // by block
 }
 
 fn xframe_new() -> XFrame {
-    return XFrame { width: ints_new(32), off: ints_new(32), calls: 0, record: 0, red: 0, kept: 0, area: 0, base: 0, lower: 0, size: 0, align: 16, on: 0, has: ints_new(64) }
+    return XFrame { width: ints_new(32), off: ints_new(32), calls: 0, record: 0, red: 0, kept: 0, area: 0, base: 0, below: 0, lower: 0, size: 0, align: 16, on: 0, moved: 0, has: ints_new(64) }
 }
 
 fn XKEPT() -> int { return 0xF028 }     // rbx rbp r12..r15
@@ -57,7 +59,7 @@ fn xframe_plan(mut c: X64) {
     }
     let room = round_up(at, 16)
     c.frame.record = b2i(c.frame.calls > 0 || c.frame.align > 16)
-    c.frame.red = b2i(c.frame.record == 0 && c.frame.kept == 0 && room > 0 && room <= 96)
+    c.frame.red = b2i(c.frame.below == 1 && c.frame.record == 0 && c.frame.kept == 0 && room > 0 && room <= 96)
     if c.frame.red == 1 {
         c.frame.base = 0 - 8 - room
         c.frame.lower = 0
