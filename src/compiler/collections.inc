@@ -17,3 +17,4 @@
     .incbin "std/collections/format.r"
     .incbin "std/collections/csv.r"
     .incbin "std/collections/cli_url.r"
+    .byte 10  // Preserve the blank separator before the next embedded module.
