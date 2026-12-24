@@ -4,7 +4,8 @@
 // [p] and one from [p + 16], the same sum of both, two stores. After the selection, before registers are given, this pass
 // joins such pairs. The first of a pair is the lower half of the ymm register, `lo` and `hi` below.
 //
-//   seeds      operations of a loop whose addresses are 16 bytes apart
+//   seeds      operations of a loop whose addresses are 16 bytes apart, and shuffles that take the same field out of
+//              records of three vectors which lie behind each other
 //   growth     from a pair to the operations that use both halves or make both operands, and to phis
 //   legal      the pair stands where the later one stood: nobody may need a half before, no access to memory may pass
 //              another one that could touch the same bytes
@@ -230,6 +231,11 @@ fn xy_are(c: X64, x: int, y: int) -> bool {
     return c.sel.y.upper.d[x - VIRT()] == y - VIRT() + 1
 }
 
+// Plain loads or stores of the same field of two records (xy_record_seeds): not one access, but one for each half of a register
+fn xy_is_split(c: X64, lo: int, hi: int) -> bool {
+    return (c.p.f[lo] & XR_MEM()) != 0 && (c.p.w[lo] == XW_MOVUPS() || c.p.w[lo] == XW_MOVUPSS()) && c.p.x[hi] - c.p.x[lo] == 48
+}
+
 fn xy_try(mut c: X64, lo: int, hi: int) -> bool {
     if lo == hi { return false }
     if c.sel.y.mate.d[lo] != 0 || c.sel.y.mate.d[hi] != 0 || c.sel.y.blk.d[lo] != c.sel.y.blk.d[hi] { return false }
@@ -241,7 +247,8 @@ fn xy_try(mut c: X64, lo: int, hi: int) -> bool {
     if step == 0 || xy_step(c, hi) == 0 { return false }
     let f = c.p.f[lo]
     if (f & XR_MEM()) != 0 {
-        if c.p.m[lo] != c.p.m[hi] || c.p.i[lo] != c.p.i[hi] || c.p.k[lo] != c.p.k[hi] || c.p.x[hi] - c.p.x[lo] != step { return false }
+        if c.p.m[lo] != c.p.m[hi] || c.p.i[lo] != c.p.i[hi] || c.p.k[lo] != c.p.k[hi] { return false }
+        if c.p.x[hi] - c.p.x[lo] != step && !(xy_is_split(c, lo, hi) && xy_moves(c, lo)) { return false }
     } else if (f & XR_M()) != 0 && (f & XR_N()) != 0 && ((c.p.w[lo] & 0x800000) != 0 || (xi_kind(f) == XK_FMA() && (c.p.q[lo] & 32) == 0)) {
         if !xy_are(c, c.p.n[lo], c.p.n[hi]) && (xy_are(c, c.p.n[lo], c.p.m[hi]) || xy_are(c, c.p.m[lo], c.p.n[hi])) {
             let t = c.p.n[hi]
@@ -425,10 +432,43 @@ fn xy_varies(c: X64, r: int, b: int) -> bool {
     return mb_in_loop(c.b, c.sel.y.defb.d[r - VIRT()], c.b.head.d[b])
 }
 
+// Is register y loaded from `by` bytes behind the place that x comes from?
+fn xy_loads_apart(c: X64, x: int, y: int, by: int) -> bool {
+    if x < VIRT() || y < VIRT() { return false }
+    let i = c.sel.y.def.d[x - VIRT()] - 1
+    let j = c.sel.y.def.d[y - VIRT()] - 1
+    if i < 0 || j < 0 { return false }
+    if c.p.w[i] != XW_MOVUPS() || c.p.w[j] != c.p.w[i] || (c.p.f[i] & XR_MEM()) == 0 || c.p.f[j] != c.p.f[i] { return false }
+    return c.p.m[j] == c.p.m[i] && c.p.i[j] == c.p.i[i] && c.p.k[j] == c.p.k[i] && c.p.x[j] == c.p.x[i] + by && xy_moves(c, i)
+}
+
+// Records of three lanes (xv_threes): the vectors that belong together are 48 bytes apart. They are loaded one by one and
+// put together, everything behind them is done for both
+fn xy_record_seeds(mut c: X64, from: int, end: int) {
+    mut i = from
+    while i < end {
+        let w = c.p.w[i]
+        if (w == XW_BLENDPS() || w == XW_BLENDPD() || w == XW_SHUFPD()) && (c.p.f[i] & XR_MEM()) == 0 && c.sel.y.mate.d[i] == 0 {
+            mut j = from
+            while j < end {
+                if j != i && c.p.w[j] == w && c.p.f[j] == c.p.f[i] && c.p.y[j] == c.p.y[i] && c.sel.y.mate.d[j] == 0 {
+                    if xy_loads_apart(c, c.p.n[i], c.p.n[j], 48) && xy_loads_apart(c, c.p.m[i], c.p.m[j], 48) {
+                        if xy_try(c, i, j) { xy_grow(c) }
+                        j = end
+                    }
+                }
+                j += 1
+            }
+        }
+        i += 1
+    }
+}
+
 fn xy_seeds(mut c: X64, b: int) {
     let from = c.sp.at.d[c.b.sp.d[b]]
     let end = xy_end(c, b)
     if end - from > 600 { return }
+    xy_record_seeds(c, from, end)
     mut i = from
     while i < end {
         if (c.p.f[i] & XR_MEM()) != 0 && c.sel.y.mate.d[i] == 0 {
@@ -609,6 +649,8 @@ fn xy_cost(c: X64, lo: int) -> int {
         if (f & XR_N()) != 0 { cost += xy_in_cost(c, c.p.n[lo], c.p.n[hi], freq) }
         if (f & (XR_M() + XR_MEM())) == XR_M() { cost += xy_in_cost(c, c.p.m[lo], c.p.m[hi], freq) }
         if (f & XR_A()) != 0 { cost += xy_in_cost(c, c.p.a[lo], c.p.a[hi], freq) }
+        // It takes as many instructions as before
+        if xy_is_split(c, lo, hi) { cost += freq }
     }
     let r = xy_result(c, hi)
     if cost < 0 || r < VIRT() { return cost }
@@ -789,11 +831,36 @@ fn xy_twice(mut c: X64, x: int) -> int {
     return d
 }
 
+// Two accesses at the place `at`: the lower half as 16 bytes, the upper one with vinsertf128 or vextractf128
+fn xy_join_split(mut c: X64, lo: int, hi: int, at: int) {
+    let f = c.p.f[lo]
+    let load = (f & XR_D()) != 0
+    let whole = if load { c.sel.y.whole.d[c.p.d[lo] - VIRT()] } else { xy_both(c, c.p.n[lo], c.p.n[hi], at) }
+    let low = if load { xnew_v(c) } else { whole }
+    let e = xi_add(c.s, c.p.w[lo], f, if load { low } else { NONE() }, if load { NONE() } else { low }, c.p.m[lo], NONE(), c.p.v[lo])
+    c.s.i[e] = c.p.i[lo]
+    c.s.k[e] = c.p.k[lo]
+    c.s.r[e] = c.p.r[lo]
+    c.s.x[e] = c.p.x[lo]
+    xy_before(c, at, e)
+    c.s.w[at] = if load { XW_INSERTF() } else { XW_EXTRACTF() }
+    c.s.f[at] = f + XR_IMM() + (if load { XR_N() } else { 0 })
+    c.s.n[at] = low
+    if load { c.s.d[at] = whole }
+    c.s.x[at] = c.p.x[hi]
+    c.s.y[at] = 1
+    c.s.f[min2(lo, hi)] = xk_of(XK_DEAD())
+}
+
 // The later instruction does the work of both, the earlier one is gone (its kind becomes XK_DEAD)
 fn xy_join(mut c: X64, lo: int) {
     let hi = c.sel.y.mate.d[lo] - 1
     let at = max2(lo, hi)
     let f = c.p.f[lo]
+    if xy_is_split(c, lo, hi) {
+        xy_join_split(c, lo, hi, at)
+        return
+    }
     if (f & XR_N()) != 0 { c.s.n[at] = xy_both(c, c.p.n[lo], c.p.n[hi], at) }
     if (f & XR_MEM()) != 0 { c.s.x[at] = c.p.x[lo] } else if (f & XR_M()) != 0 { c.s.m[at] = xy_both(c, c.p.m[lo], c.p.m[hi], at) }
     if (f & XR_A()) != 0 { c.s.a[at] = xy_both(c, c.p.a[lo], c.p.a[hi], at) }

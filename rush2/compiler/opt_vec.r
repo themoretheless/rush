@@ -655,7 +655,7 @@ fn ve_access(m: Ir, mut g: Cfg, r: int, v: int) -> bool {
     if lp_row_step(m, g, r, row) == 0 { return false }
     let step = g.w.v.step
     let size = lp_mem_size(f)
-    let records = (step == 3 * size || step == 4 * size) && m.ops.flags[O_NO_RECORDS()] == 0
+    let records = (step == 3 * size || step == 4 * size) && (size >= 4 || m.ops.flags[O_NO_RECORDS()] == 0)
     // A smaller number in a record of larger ones: ve_narrow looks at it when all accesses are known
     let part = size < ve_unit(step) && f <= M_I32() && m.ins.op[v] == O_LOAD() && m.ops.flags[O_NO_RECORDS()] == 0
     if step != size && step != 0 - size && step != 2 * size && step != 0 && !records && !part && !g.w.x.now.scalar { return false }
@@ -1694,7 +1694,9 @@ fn vec_try(mut m: Ir, mut g: Cfg, r: int) -> int {
         let next = copies * 2
         // Enough work for a turn, and enough separate sums for their latency of about 3 cycles
         let busy = ops * copies >= 16 && (sums == 0 || time * copies >= 1260)
-        if busy || fixed + own * next + come > 30 || ops * next > 80 || (next == 8 && sums == 0) { break }
+        // The back end for x86-64 joins two copies to vectors of 256 bits
+        let joined = next == 2 && m.ops.flags[O_NO_RECORDS()] != 0
+        if (busy && !joined) || fixed + own * next + come > 30 || ops * next > (if joined { 160 } else { 80 }) || (next == 8 && sums == 0) { break }
         if g.w.v.most / next < 2 * g.w.x.now.rounds || next * g.w.x.now.rounds > min2(g.w.x.now.apart, g.w.x.now.limit) { break }
         copies = next
     }

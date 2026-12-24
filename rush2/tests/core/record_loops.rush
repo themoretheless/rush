@@ -1,0 +1,154 @@
+// Loops over records of three and four numbers: every length around the size of a round, against the same loop one step
+// at a time
+struct V3 { x: f32, y: f32, z: f32 }
+struct D3 { x: f64, y: f64, z: f64 }
+struct I3 { x: i32, y: i32, z: i32 }
+struct N3 { x: int, y: int, z: int }
+struct V4 { x: f32, y: f32, z: f32, w: f32 }
+
+fn step(n: int) -> int { if n > 1000 { print("never") } ; n }
+
+fn turn(mut o: [V3], a: [V3], c: f32) {
+    for i in 0..a.len() {
+        let p = a[i]
+        let x = p.x * c - p.y
+        let y = p.y * c + p.z
+        let z = p.z * c + p.x
+        let n = (x * x + y * y + z * z).sqrt()
+        o[i] = if n < 9.0 { V3(x: 0.0, y: 1.0, z: 2.0) } else { V3(x: x / n, y: y / n, z: z / n) }
+    }
+}
+fn turn_slowly(mut o: [V3], a: [V3], c: f32) {
+    for j in 0..a.len() {
+        let i = step(j)
+        let p = a[i]
+        let x = p.x * c - p.y
+        let y = p.y * c + p.z
+        let z = p.z * c + p.x
+        let n = (x * x + y * y + z * z).sqrt()
+        o[i] = if n < 9.0 { V3(x: 0.0, y: 1.0, z: 2.0) } else { V3(x: x / n, y: y / n, z: z / n) }
+    }
+}
+
+fn mix(mut o: [D3], a: [D3], c: f64) { for i in 0..a.len() { o[i] = D3(x: a[i].z * c, y: a[i].x + c, z: a[i].y - a[i].x) } }
+fn mix_slowly(mut o: [D3], a: [D3], c: f64) {
+    for j in 0..a.len() {
+        let i = step(j)
+        o[i] = D3(x: a[i].z * c, y: a[i].x + c, z: a[i].y - a[i].x)
+    }
+}
+
+// In place; what is read one and more records ahead has not been written yet
+fn ahead(mut a: [I3]) {
+    for i in 0..a.len() - 1 {
+        let q = a[i + 1]
+        a[i] = I3(x: q.y ^ a[i].x, y: q.z +% 5, z: q.x *% 3)
+    }
+}
+fn ahead_slowly(mut a: [I3]) {
+    for j in 0..a.len() - 1 {
+        let i = step(j)
+        let q = a[i + 1]
+        a[i] = I3(x: q.y ^ a[i].x, y: q.z +% 5, z: q.x *% 3)
+    }
+}
+// Read from records that were written five rounds before
+fn behind(mut a: [I3]) {
+    for i in 5..a.len() {
+        let q = a[i - 5]
+        a[i] = I3(x: q.y +% a[i].x, y: q.z ^ a[i].y, z: q.x -% a[i].z)
+    }
+}
+fn behind_slowly(mut a: [I3]) {
+    for j in 5..a.len() {
+        let i = step(j)
+        let q = a[i - 5]
+        a[i] = I3(x: q.y +% a[i].x, y: q.z ^ a[i].y, z: q.x -% a[i].z)
+    }
+}
+
+fn turned(mut a: [N3]) { for i in 0..a.len() { a[i] = N3(x: a[i].y, y: a[i].z, z: a[i].x +% a[i].y) } }
+fn turned_slowly(mut a: [N3]) {
+    for j in 0..a.len() {
+        let i = step(j)
+        a[i] = N3(x: a[i].y, y: a[i].z, z: a[i].x +% a[i].y)
+    }
+}
+
+fn four(mut o: [V4], a: [V4], c: f32) {
+    for i in 0..a.len() { o[i] = V4(x: a[i].w * c, y: a[i].x - a[i].y, z: a[i].y / c, w: a[i].z + a[i].x) }
+}
+fn four_slowly(mut o: [V4], a: [V4], c: f32) {
+    for j in 0..a.len() {
+        let i = step(j)
+        o[i] = V4(x: a[i].w * c, y: a[i].x - a[i].y, z: a[i].y / c, w: a[i].z + a[i].x)
+    }
+}
+
+// Only some fields: the others stay
+fn part(mut a: [V3], b: [f32]) {
+    for i in 0..a.len() {
+        a[i].x = a[i].z * b[i]
+        a[i].z = b[i]
+    }
+}
+fn part_slowly(mut a: [V3], b: [f32]) {
+    for j in 0..a.len() {
+        let i = step(j)
+        a[i].x = a[i].z * b[i]
+        a[i].z = b[i]
+    }
+}
+
+fn main() {
+    mut x: u64 = 7
+    mut bad = 0
+    for n in 1..70 {
+        mut v = List<V3>()
+        mut d = List<D3>()
+        mut k = List<I3>()
+        mut l = List<N3>()
+        mut w = List<V4>()
+        mut b = List<f32>()
+        for _ in 0..n {
+            mut r = [0, 0, 0, 0]
+            for j in 0..4 {
+                x = x *% 6364136223846793005 +% 1442695040888963407
+                r[j] = int(x >> 50) - 8000
+            }
+            v.push(V3(x: f32(r[0]) / 64.0, y: f32(r[1]) / 64.0, z: f32(r[2]) / 64.0))
+            d.push(D3(x: f64(r[1]) / 64.0, y: f64(r[2]) / 64.0, z: f64(r[3]) / 64.0))
+            k.push(I3(x: i32(r[0]), y: i32(r[1]), z: i32(r[3])))
+            l.push(N3(x: r[0], y: r[2], z: r[3]))
+            w.push(V4(x: f32(r[0]) / 64.0, y: f32(r[1]) / 64.0, z: f32(r[2]) / 64.0, w: f32(r[3]) / 64.0))
+            b.push(f32(r[3]) / 8.0)
+        }
+        mut v1 = v ; mut v2 = v
+        turn(mut v1, v, 1.5)
+        turn_slowly(mut v2, v, 1.5)
+        for i in 0..n { if v1[i].x != v2[i].x || v1[i].y != v2[i].y || v1[i].z != v2[i].z { bad += 1 ; print(f"turn {n} {i}") } }
+        part(mut v1, b)
+        part_slowly(mut v2, b)
+        for i in 0..n { if v1[i].x != v2[i].x || v1[i].y != v2[i].y || v1[i].z != v2[i].z { bad += 1 ; print(f"part {n} {i}") } }
+        mut d1 = d ; mut d2 = d
+        mix(mut d1, d, 0.75)
+        mix_slowly(mut d2, d, 0.75)
+        for i in 0..n { if d1[i].x != d2[i].x || d1[i].y != d2[i].y || d1[i].z != d2[i].z { bad += 1 ; print(f"mix {n} {i}") } }
+        mut k1 = k ; mut k2 = k
+        ahead(mut k1)
+        ahead_slowly(mut k2)
+        for i in 0..n { if k1[i].x != k2[i].x || k1[i].y != k2[i].y || k1[i].z != k2[i].z { bad += 1 ; print(f"ahead {n} {i}") } }
+        behind(mut k1)
+        behind_slowly(mut k2)
+        for i in 0..n { if k1[i].x != k2[i].x || k1[i].y != k2[i].y || k1[i].z != k2[i].z { bad += 1 ; print(f"behind {n} {i}") } }
+        mut l1 = l ; mut l2 = l
+        turned(mut l1)
+        turned_slowly(mut l2)
+        for i in 0..n { if l1[i].x != l2[i].x || l1[i].y != l2[i].y || l1[i].z != l2[i].z { bad += 1 ; print(f"turned {n} {i}") } }
+        mut w1 = w ; mut w2 = w
+        four(mut w1, w, 1.25)
+        four_slowly(mut w2, w, 1.25)
+        for i in 0..n { if w1[i].x != w2[i].x || w1[i].y != w2[i].y || w1[i].z != w2[i].z || w1[i].w != w2[i].w { bad += 1 ; print(f"four {n} {i}") } }
+    }
+    print(if bad == 0 { "ok" } else { "wrong" })
+}

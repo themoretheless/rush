@@ -633,10 +633,60 @@ fn xv_record_table(mut c: X64, shape: int, n: int, j: int, k: int, apart: bool) 
     return xvl(c, lo, hi)
 }
 
+// Records of three lanes with 4 bytes. Taken from the registers they lie in without leaving their places, the lanes of a field
+// are complete and only in the wrong order: two blends and a shuffle, which is its own way back
+fn xv_threes(mut c: X64, apart: bool) {
+    mut from = 0
+    if !apart {
+        // First every field in the order its lanes have in memory
+        from = 3
+        for k in irange(0, 3) { ints_push(c.work, xv(c, XW_PSHUFD(), NONE(), c.work.d[k], xv_three_order(k))) }
+    }
+    for k in irange(0, 3) {
+        mut mask1 = 0
+        mut mask2 = 0
+        for lane in irange(0, 4) {
+            // Lane of register j holds field (4 * j + lane) % 3: which register has field k here, or which field stands here in register k
+            let whose = if apart { (k - lane + 6) % 3 } else { (4 * k + lane) % 3 }
+            if whose == 1 { mask1 += 1 << lane }
+            if whose == 2 { mask2 += 1 << lane }
+        }
+        let x = xv(c, XW_BLENDPS(), c.work.d[from], c.work.d[from + 1], mask1)
+        let y = xv(c, XW_BLENDPS(), x, c.work.d[from + 2], mask2)
+        ints_push(c.work, if apart { xv(c, XW_PSHUFD(), NONE(), y, xv_three_order(k)) } else { y })
+    }
+    if !apart { for k in irange(0, 3) { c.work.d[3 + k] = c.work.d[6 + k] } }
+}
+fn xv_three_order(k: int) -> int { return if k == 0 { 0x6C } else if k == 1 { 0xB1 } else { 0xC6 } }
+
+// The same for 8 bytes: a0 b0, c0 a1, b1 c1
+fn xv_threes_wide(mut c: X64, apart: bool) {
+    let x = c.work.d[0]
+    let y = c.work.d[1]
+    let z = c.work.d[2]
+    if apart {
+        ints_push(c.work, xv(c, XW_BLENDPD(), x, y, 2))
+        ints_push(c.work, xv(c, XW_SHUFPD(), x, z, 1))
+        ints_push(c.work, xv(c, XW_BLENDPD(), y, z, 2))
+        return
+    }
+    ints_push(c.work, xv2(c, xv_zip(0, 3), x, y))
+    ints_push(c.work, xv(c, XW_BLENDPD(), z, x, 2))
+    ints_push(c.work, xv2(c, xv_zip(1, 3), y, z))
+}
+
 // Out of the registers `from` on in c.work, n of them, come n others behind them
 fn xv_records(mut c: X64, shape: int, n: int, apart: bool) {
     let w0 = c.work.d[0]
     let w1 = c.work.d[1]
+    if n == 3 && shape == 2 {
+        xv_threes(c, apart)
+        return
+    }
+    if n == 3 && shape == 3 {
+        xv_threes_wide(c, apart)
+        return
+    }
     if n == 3 {
         mut k = 0
         while k < 3 {

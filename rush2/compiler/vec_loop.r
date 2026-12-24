@@ -890,8 +890,10 @@ fn vc_weave(mut m: Ir, mut g: Cfg, b: int, front: int, half: int, end: int) {
             if u >= 0 { if lp_known(g, u) { to = max2(to, lp_got(g, u)) } }
         }
         // Only a plain read, and only when no earlier copy of this turn writes what it reads. Nobody has looked at what an earlier copy reads and a
-        // later one writes, so stores stay behind all reads
-        if (flags & OF_READ()) != 0 && (op != O_LOAD() || !g.w.x.now.pass) { to = max2(to, stores) }
+        // later one writes, so stores stay behind all reads. The load of a record may read a field that an earlier copy writes, but then nobody
+        // uses it. Only for x86-64, where it has been tried
+        let plain = op == O_LOAD() || (op == O_LOADN() && m.ops.flags[O_NO_RECORDS()] != 0)
+        if (flags & OF_READ()) != 0 && (!plain || !g.w.x.now.pass) { to = max2(to, stores) }
         if (flags & OF_WRITE()) != 0 { to = max2(to, access) }
         while at < n && (at < to || m.ins.op[an] == O_PROJ()) {
             at += 1
