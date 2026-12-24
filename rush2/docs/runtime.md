@@ -52,7 +52,7 @@ Chunks stay warm: a reset or freed chunk goes to the cache of the thread, never 
 
 Chunks come from a cache of the thread (last freed first), then from a shared pool, then from the system. Blocks of
 1 MiB aligned to 1 MiB are the unit taken from the system, so `address & ~(1 MiB - 1)` finds the header of the block of any
-small chunk; larger chunks have a block of their own, also aligned to 1 MiB. The header keeps a word for the GPU library
+small chunk; larger chunks have a block of their own, also aligned to 1 MiB. On x86-64 a piece of 128 KiB or more does not begin right behind the header (docs/x64.md, "Where large arrays begin"). The header keeps a word for the GPU library
 (the object that makes the block visible to the GPU). Memory is kept while the process runs, up to a limit; above it is
 returned to the system. A limit for the whole process can be set (`rt_memory_limit(bytes)`).
 

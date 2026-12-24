@@ -28,6 +28,11 @@
 #include "rt.inc"
 
 #define SIZE_LIMIT_BITS 47              // larger requests cannot be met and could overflow
+#define SPREAD_LEAST 0x20000            // pieces from here on begin at another place in a page than the one before
+#define SPREAD_STEP 2496                // so far on, modulo a page: a multiple of 64, the golden section of a page
+#define SPREAD_MASK 0xFC0
+
+ZEROS Lspread, 4, 2
 
 // The record is empty from now on. Changes rax
 .macro CLEAR_REGION region
@@ -70,6 +75,8 @@ FUNC rt_region_more
     or rax, [rdi + REGION_TOTAL]        // twice as much as the region has, but enough for the size
     // rax = the size that decides, r11 = record of the thread
 Lmore_rank:
+    cmp rsi, SPREAD_LEAST
+    jae Lmore_slow
     mov rcx, rax
     shr rcx, 20
     jnz Lmore_slow_16
@@ -217,6 +224,7 @@ INNER rt__region_take
 #define TAKE_RANK 0                     // while a chunk is looked for: bytes it needs
 #define TAKE_END 8
 #define TAKE_ADDRESS 16
+#define TAKE_SPREAD 24                  // how far behind the header a large piece begins
     mov rax, rsi
     or rax, rdx
     shr rax, SIZE_LIMIT_BITS
@@ -243,7 +251,18 @@ INNER rt__region_take
     ja 2f
     mov [rbx + REGION_CUR], rdx
     jmp 9f
-2:  lea r15, [r12 + r13 - 16]           // enough for the size and any address the chunk may have
+    // Two arrays of the same size would begin at the same place of a page. A loop that reads one and writes the other then
+    // waits for stores it has nothing to do with: a program loses up to a quarter
+2:  xor eax, eax
+    cmp r12, SPREAD_LEAST
+    jb 1f
+    cmp r13, 64
+    ja 1f
+    mov eax, SPREAD_STEP
+    lock xadd [rip + Lspread], eax
+    and eax, SPREAD_MASK
+1:  mov [rsp + TAKE_SPREAD], rax
+    lea r15, [r12 + r13 - 16]           // enough for the size and any address the chunk may have
     lea rcx, [r15 + CHUNK_SLACK - 1]
     mov rax, rcx
     shr rax, 20
@@ -280,6 +299,11 @@ INNER rt__region_take
     neg rcx
     lea rax, [r15 + r13 + CHUNK_HEAD - 1]
     and rax, rcx
+    mov rcx, [rsp + TAKE_SPREAD]
+    add rcx, rax
+    lea rdx, [rcx + r12]
+    cmp rdx, [rsp + TAKE_END]
+    cmovbe rax, rcx                     // if there is room for it
     mov [rsp + TAKE_ADDRESS], rax
     add r12, rax                        // what is free behind it
     mov rcx, [rbx + REGION_CHUNK]
@@ -316,6 +340,7 @@ INNER rt__region_take
     // A chunk of its own, which is never the current one: when the piece comes back, the chunk can go
 3:  mov rdi, r14
     mov rsi, r15
+    add rsi, [rsp + TAKE_SPREAD]
     call rt__large_take
     test rax, rax
     jz 9f
@@ -326,6 +351,7 @@ INNER rt__region_take
     neg rcx
     lea rax, [r15 + r13 + CHUNK_HEAD - 1]
     and rax, rcx
+    add rax, [rsp + TAKE_SPREAD]
     mov [rsp + TAKE_ADDRESS], rax
     sub rax, r15
     add eax, BLOCK_HEAD
