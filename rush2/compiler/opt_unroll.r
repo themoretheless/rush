@@ -930,6 +930,8 @@ fn un_loop(mut m: Ir, mut g: Cfg, r: int) -> bool {
     let h = g.w.t.head.d[r]
     if pre < 0 || g.w.t.latch.d[r] < 0 { return false }
     if lp_latch_cond(m, g, r) < 0 || !lp_ends(m, g, r) || lp_size(g, m, r) > 60 { return false }
+    // Several ways out: the text decides, mostly after a few rounds. On x86-64 the way into the turns costs more than they save
+    if m.ops.flags[O_NO_RECORDS()] != 0 && !lp_one_exit(g, m, r) { return false }
     lp_close(m, g, r)
     lp_count_uses(m, g)
     if !un_measure(m, g, r) { return false }

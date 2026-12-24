@@ -883,8 +883,60 @@ fn late_lane_tests(mut m: Ir, o: Opt) -> bool {
     return any
 }
 
+// ---- a set of characters that a branch asks for --------------------------------------------------------------------------------
+// d < n && (set >> d) & 1 with d = x - lo (opt_class.r) becomes x < lo + n && (set << lo >> x) & 1 when that still has 64 bits: no subtraction.
+// When only a branch asks, the bit becomes a truth value of its own. Then x86-64 takes the two apart, a comparison and `bt` with a jump each: most
+// characters are too large for the set of white space, and the shift is not done for them. Only for x86-64.
+fn late_set(mut m: Ir, v: int, branch: bool) -> bool {
+    if m.ins.op[v] != O_AND() || m.ins.ty[v] != T_I32() { return false }
+    let first = m.ins.op[m.ins.a[v]] == O_ICMP()
+    let within = if first { m.ins.a[v] } else { m.ins.b[v] }
+    let bit = if first { m.ins.b[v] } else { m.ins.a[v] }
+    if m.ins.op[within] != O_ICMP() || m.ins.op[bit] != O_TRUNC() { return false }
+    let shifted = m.ins.a[bit]
+    let d = m.ins.a[within]
+    if m.ins.k[within] != bor(C_ULT(), T_I64() << 8) || !is_constant(m, m.ins.b[within]) { return false }
+    if m.ins.op[shifted] != O_SHR() || m.ins.ty[shifted] != T_I64() || m.ins.b[shifted] != d || !is_constant(m, m.ins.a[shifted]) { return false }
+    let n = m.ins.x[m.ins.b[within]]
+    if n <= 0 || n > 64 { return false }
+    mut any = false
+    m.pos = m.ins.pos[v]
+    if is_opc(m, d, O_ADD()) {
+        let lo = 0 - m.ins.x[m.ins.b[d]]
+        if lo > 0 && lo < 64 && lo + n <= 64 {
+            let x = m.ins.a[d]
+            let set = put_number(m, v, T_I64(), (m.ins.x[m.ins.a[shifted]] & low_mask(n)) << lo)
+            let end = put_number(m, v, T_I64(), lo + n)
+            let below = put_in(m, v, O_ICMP(), T_I32(), x, end, 0, m.ins.k[within])
+            let moved = put_in(m, v, O_TRUNC(), T_I32(), put_in(m, v, O_SHR(), T_I64(), set, x, 0, 0), 0 - 1, 0, 0)
+            m.ins.a[v] = below
+            m.ins.b[v] = moved
+            any = true
+        }
+    }
+    if !branch { return any }
+    let left = m.ins.op[m.ins.a[v]] == O_ICMP()
+    let one = put_in(m, v, O_AND(), T_I32(), if left { m.ins.b[v] } else { m.ins.a[v] }, put_number(m, v, T_I32(), 1), 0, 0)
+    if left { m.ins.b[v] = one } else { m.ins.a[v] = one }
+    return true
+}
+
+fn late_sets(mut m: Ir, mut o: Opt) -> bool {
+    mut any = false
+    count_uses(m, o)
+    for i in irange(0, o.g.order.n) {
+        let b = o.g.order.d[i]
+        let end = m.blk.last[b]
+        mut c = if m.ins.op[end] == O_BR() { m.ins.a[end] } else { 0 - 1 }
+        while c >= 0 && is_opc(m, max2(c, 0), O_XOR()) && one_use(o, c) { c = m.ins.a[c] }
+        if c >= 0 { if one_use(o, c) { if late_set(m, c, true) { any = true } } }
+    }
+    return any
+}
+
 fn late(mut m: Ir, mut o: Opt) -> bool {
     mut any = false
+    if m.ops.flags[O_NO_RECORDS()] != 0 { if late_sets(m, o) { any = true } }
     if m.ops.flags[O_NO_RECORDS()] != 0 { if late_lane_tests(m, o) { any = true } }
     mut at = ints_new(8)
     gv_open_slots(m, o)
