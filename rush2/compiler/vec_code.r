@@ -769,7 +769,7 @@ fn vc_number(mut m: Ir, mut g: Cfg, v: int, j: int) -> int {
         let all = if w == 64 { 0 - 1 } else { (1 << w) - 1 }
         if (m.ins.x[b] & all) == all { return x }
     }
-    if op == O_MUL() && w == 64 { return vc_times(m, g, x, m.ins.x[b]) }
+    if op == O_MUL() && w == 64 && ve_few_ones(m, b) { return vc_times(m, g, x, m.ins.x[b]) }
     let y = vc_reg(m, g, b, w, j)
     if op >= O_SMIN() && op <= O_UMAX() { return vc_extreme(m, g, op, ve_signed(m, g, a, w) && ve_signed(m, g, b, w), w, x, y) }
     if op == O_ADD() || op == O_SADDT() {

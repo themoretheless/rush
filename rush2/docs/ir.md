@@ -101,7 +101,7 @@ Vectors (`%r = op.v.SHAPE ...`):
 | `vsplat` | from `i32` or `i64` (low bits) for 16b 8h 4s, `i64` for 2d, `f32` for 4s, `f64` for 2d |
 | `vext.TY.SHAPE %v, LANE` | TY `i32` or `i64` (zero extended), `f32` for 4s, `f64` for 2d; lanes count from 0, the lowest bytes |
 | `vins.v.SHAPE %v, %scalar, LANE` | the scalar as for `vsplat` |
-| `vadd vsub vmul vmla vand vor vxor vnot vneg vabs vbsl` | `vmla` = a*b+c; `vmul`, `vmla` not for 2d; `vbsl %mask, %set, %clear` |
+| `vadd vsub vmul vmla vand vor vxor vnot vneg vabs vbsl` | `vmla` = a*b+c; `vmla` not for 2d, `vmul` for 2d only on x86-64 (see `ve_wide_products` in `compiler/opt_vec.r`); `vbsl %mask, %set, %clear` |
 | `vshl vshr vsar %v, COUNT` | COUNT is a number from 0 to the width of a lane - 1 |
 | `vcmeq vcmgt vcmge vcmhi vcmhs` | lanes of ones or zeros; hi, hs are unsigned |
 | `vsmin vsmax vumin vumax` | not for 2d |

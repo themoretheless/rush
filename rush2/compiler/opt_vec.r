@@ -995,6 +995,10 @@ fn ve_risky(m: Ir, mut g: Cfg, v: int) -> bool {
     return true
 }
 
+// Lanes of 64 bits have a product where the back end makes it out of products of 32 bits: x86-64, four lanes at a time
+fn ve_wide_products(m: Ir) -> bool { return m.ops.flags[O_NO_RECORDS()] != 0 }
+// A constant by which shifts and sums multiply
+fn ve_few_ones(m: Ir, b: int) -> bool { return lp_is_const(m, b) && m.ins.x[b] != 0 && ve_ones(m.ins.x[b]) <= 3 }
 fn ve_ones(x: int) -> int {
     mut n = 0
     mut i = 0
@@ -1091,6 +1095,22 @@ fn ve_shift_lane(m: Ir, mut g: Cfg, v: int, keep: int) -> int {
 // Is the shift of the restored number the shift the operation means?
 fn ve_shift_exact(m: Ir, mut g: Cfg, v: int) -> bool { return m.ins.op[v] == O_SAR() || ve_plain(m, g, m.ins.a[v], 64) }
 
+// Do all operations that read v work in lanes of 64 bits? A shifted number of 64 bits stays there then: made narrow it would be made wide again.
+// Those that read stand behind v, so their lanes are known
+fn ve_only_wide(m: Ir, mut g: Cfg, v: int) -> bool {
+    mut i = 0
+    while i < g.w.x.list.n {
+        let u = g.w.x.list.d[i]
+        i += 1
+        mut reads = false
+        for k in irange(0, n_uses(m, u)) { if use_at(m, u, k) == v { reads = true } }
+        if !reads { continue }
+        if m.ins.op[u] == O_STORE() { if lp_mem_size(lp_mem_fmt(m, u)) != 8 { return false } }
+        else if g.w.x.kind.d[u] != VK_INT() || g.w.x.wide.d[u] != 64 || m.ins.op[u] == O_PHI() || m.ins.op[u] == O_POPCNT() { return false }
+    }
+    return true
+}
+
 // Lanes of v and what it wants from its operands; false when there is no vector code for it
 fn ve_width_int(m: Ir, mut g: Cfg, v: int) -> bool {
     let op = m.ins.op[v]
@@ -1103,6 +1123,7 @@ fn ve_width_int(m: Ir, mut g: Cfg, v: int) -> bool {
     }
     if op == O_SHR() || op == O_SAR() {
         if !lp_is_const(m, b) { return false }
+        if w < 64 && ve_wide_products(m) && ve_shift_lane(m, g, v, w) == 64 && ve_shift_lane(m, g, v, 64) == 64 && ve_only_wide(m, g, v) { w = 64 }
         ve_want(m, g, a, ve_shift_lane(m, g, v, w))
     } else if op == O_SHL() {
         if !lp_is_const(m, b) { return false }
@@ -1110,7 +1131,7 @@ fn ve_width_int(m: Ir, mut g: Cfg, v: int) -> bool {
     } else if op == O_AND() && lp_is_const(m, b) && m.ins.x[b] >= 0 {
         ve_want(m, g, a, min2(w, max2(ve_bits(m.ins.x[b]), 1)))
     } else if op == O_ADD() || op == O_SUB() || op == O_AND() || op == O_OR() || op == O_XOR() || op == O_NEG() || op == O_NOT() || op == O_MUL() {
-        if op == O_MUL() && w == 64 { if !lp_is_const(m, b) { return false } ; if ve_ones(m.ins.x[b]) > 3 || m.ins.x[b] == 0 { return false } }
+        if op == O_MUL() && w == 64 && !ve_wide_products(m) && !ve_few_ones(m, b) { return false }
         ve_want(m, g, a, w)
         ve_want(m, g, b, w)
     } else if op >= O_SMIN() && op <= O_UMAX() {
@@ -1569,6 +1590,7 @@ fn vec_scalar_time(m: Ir, mut g: Cfg, r: int) -> int {
     mut floats = 0
     mut loads = 0
     mut stores = 0
+    mut products = 0
     mut i = 0
     while i < g.w.x.list.n {
         let v = g.w.x.list.d[i]
@@ -1583,6 +1605,7 @@ fn vec_scalar_time(m: Ir, mut g: Cfg, r: int) -> int {
         else if op == O_POPCNT() { floats += 4 }
         else if op >= O_FADD() && op <= O_BITS() || op == O_FCMP() { floats += vec_weight(op) }
         else if g.w.x.need.d[v] > 0 && !(op >= O_SEXT() && op <= O_TRUNC()) { ints += 1 }
+        if ve_is_wide_product(m, g, v) { products += 1 }
         i += 1
     }
     // Exact totals are off the list too: sum, comparison, sign, carry and two more sums
@@ -1600,8 +1623,11 @@ fn vec_scalar_time(m: Ir, mut g: Cfg, r: int) -> int {
     let all = ints + floats + loads + stores + g.w.t.count.d[r]
     // One jump is taken in a cycle; with a condition inside it is the one back and every second time that around the condition
     let jumps = if g.w.t.count.d[r] > 2 { 630 } else { 0 }
-    return max2(max2(max2(max2(floats * 105, ints * 60), max2(loads * 140, stores * 210)), all * 42), jumps)
+    return max2(max2(max2(max2(floats * 105, ints * 60), max2(loads * 140, stores * 210)), all * 42), max2(jumps, products * 420))
 }
+
+// x86-64 begins one product of whole numbers in a cycle
+fn ve_is_wide_product(m: Ir, g: Cfg, v: int) -> bool { return m.ins.op[v] == O_MUL() && g.w.x.need.d[v] > 0 && g.w.x.wide.d[v] == 64 && ve_wide_products(m) && !ve_few_ones(m, m.ins.b[v]) }
 
 // What vec_measure counts, places in g.w.p
 fn PM_TIME() -> int { return 0 }
@@ -1661,7 +1687,7 @@ fn vec_measure_block(m: Ir, mut g: Cfg, b: int) {
                 g.w.p.d[PM_STORES()] += m.ins.b[v] - 1
                 g.w.p.d[PM_OPS()] += m.ins.b[v] - 1
             } else if op == O_PROJ() { }
-            else if op == O_STORE() { g.w.p.d[PM_STORES()] += 1 } else if op == O_LOAD() { g.w.p.d[PM_LOADS()] += 1 } else { g.w.p.d[PM_OPS()] += vec_weight(op) }
+            else if op == O_STORE() { g.w.p.d[PM_STORES()] += 1 } else if op == O_LOAD() { g.w.p.d[PM_LOADS()] += 1 } else { g.w.p.d[PM_OPS()] += if op == O_VMUL() && m.ins.k[v] == VC_2D() { 4 } else { vec_weight(op) } }
             let n = n_uses(m, v)
             mut i = 0
             while i < n {
@@ -1685,7 +1711,10 @@ fn vec_try(mut m: Ir, mut g: Cfg, r: int) -> int {
     let sums = g.w.x.acc.n / 2
     g.w.x.blocks.n = kept
     let ops = g.w.x.now.ops
-    let time = g.w.p.d[PM_TIME()]
+    mut products = 0
+    for i in irange(0, g.w.x.list.n) { if ve_is_wide_product(m, g, g.w.x.list.d[i]) { products += 1 } }
+    // Wide products count as four operations; they are eight, but two copies become one
+    let time = if products > 0 { vec_time((g.w.p.d[PM_OPS()] + 4 * products) / 2, g.w.p.d[PM_LOADS()], g.w.p.d[PM_STORES()]) } else { g.w.p.d[PM_TIME()] }
     if ops == 0 || time * 10 > vec_scalar_time(m, g, r) * g.w.x.now.rounds * 9 { return 0 }
     g.w.x.now.last = vec_last(m, g)
     let fixed = g.w.p.d[PM_FIXED()] - own + if g.w.x.now.last == LV_AHEAD() { g.w.p.d[PM_STORES()] } else { 0 }
@@ -1693,7 +1722,8 @@ fn vec_try(mut m: Ir, mut g: Cfg, r: int) -> int {
     if fixed + own + come > 40 { return 0 }
     mut slow = false
     for i in irange(0, g.w.x.list.n) { if vec_weight(m.ins.op[g.w.x.list.d[i]]) > 1 && g.w.x.need.d[g.w.x.list.d[i]] > 0 { slow = true } }
-    g.w.x.now.weave = slow
+    g.w.x.now.long = products >= 2
+    g.w.x.now.weave = slow || g.w.x.now.long
     if vl_any(g) { return vl_copies(g, fixed, own, come) }
     mut copies = 1
     while copies < 8 {
@@ -1701,11 +1731,14 @@ fn vec_try(mut m: Ir, mut g: Cfg, r: int) -> int {
         // Enough work for a turn, and enough separate sums for their latency of about 3 cycles
         let busy = ops * copies >= 16 && (sums == 0 || time * copies >= 1260)
         // The back end for x86-64 joins two copies to vectors of 256 bits
-        let joined = next == 2 && m.ops.flags[O_NO_RECORDS()] != 0
-        if (busy && !joined) || fixed + own * next + come > 30 || ops * next > (if joined { 160 } else { 80 }) || (next == 8 && sums == 0) { break }
+        // A chain of wide products waits longer than it computes: two such vectors overlap
+        let joined = m.ops.flags[O_NO_RECORDS()] != 0 && (next == 2 || (next == 4 && products >= 2))
+        if (busy && !joined) || fixed + own * next + come > 30 || ops * next > (if joined { if next == 4 { 320 } else { 160 } } else { 80 }) || (next == 8 && sums == 0) { break }
         if g.w.v.most / next < 2 * g.w.x.now.rounds || next * g.w.x.now.rounds > min2(g.w.x.now.apart, g.w.x.now.limit) { break }
         copies = next
     }
+    // Two lanes are no faster than two products of plain registers
+    if copies == 1 && products > 0 { return 0 }
     // Slow operations overlap when copies stand side by side, and neighbours in memory are read and written by one instruction
     if copies > 1 && g.w.x.bad.n == 0 {
         g.w.x.now.pass = ve_turn_apart(m, g) >= copies * g.w.x.now.rounds

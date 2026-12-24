@@ -162,6 +162,23 @@ fn xv_mul(mut c: X64, shape: int, a: int, b: int) -> int {
     return xv2(c, XI_OR(), low, odd)
 }
 
+// Lanes of 64 bits: the product of the lower halves, and 2^32 times the two products of a lower and an upper half.
+// v is the second factor; the halves of a constant are constants
+fn xv_mul_wide(mut c: X64, m: Ir, a: int, b: int, v: int) -> int {
+    let r = sl_root(m, v)
+    mut low = b
+    mut high = 0
+    if m.ins.op[r] == O_VSPLAT() && is_const(m, m.ins.a[r]) && m.ins.k[r] == 3 {
+        let x = const_of(m, m.ins.a[r])
+        low = xvs_reg(c, 3, x)
+        high = xvs_reg(c, 3, (x >> 32) & 0xFFFFFFFF)
+    } else {
+        high = xvshift(c, 3, 2, b, 32)
+    }
+    let cross = xv2(c, xv_add(3), xv2(c, XI_MULUDQ(), a, high), xv2(c, XI_MULUDQ(), xvshift(c, 3, 2, a, 32), low))
+    return xv2(c, xv_add(3), xv2(c, XI_MULUDQ(), a, low), xvshift(c, 3, 6, cross, 32))
+}
+
 fn xv_compare(mut c: X64, op: int, shape: int, a: int, b: int) -> int {
     if op == O_VCMEQ() { return xv2(c, xv_eq(shape), a, b) }
     if op == O_VCMGT() { return xv2(c, xv_gt(shape), a, b) }
@@ -831,7 +848,7 @@ fn xl_vsimple(mut c: X64, m: Ir, v: int, d: int) -> bool {
     else if op == O_VAND() { w = XI_AND() }
     else if op == O_VOR() { w = XI_OR() }
     else if op == O_VXOR() { w = XI_XOR() }
-    else if op == O_VMUL() && shape > 0 { w = if shape == 1 { XI_MULW() } else { XI_MULD() } }
+    else if op == O_VMUL() && (shape == 1 || shape == 2) { w = if shape == 1 { XI_MULW() } else { XI_MULD() } }
     else if op == O_VCMEQ() { w = xv_eq(shape) }
     else if op >= O_VSMIN() && op <= O_VUMAX() { w = xv_mm(op - O_VSMIN(), shape) }
     if w != 0 {
@@ -873,7 +890,8 @@ fn xl_vmany(mut c: X64, m: Ir, v: int, d: int) {
     let b = if m.ins.b[v] >= 0 { xl_reg(c, m, m.ins.b[v]) } else { NONE() }
     let e = if m.ins.c[v] >= 0 { xl_reg(c, m, m.ins.c[v]) } else { NONE() }
     mut r = 0
-    if op == O_VMUL() { r = xv_mul(c, shape, a, b) }
+    if op == O_VMUL() && shape == 3 { r = xv_mul_wide(c, m, a, b, m.ins.b[v]) }
+    else if op == O_VMUL() { r = xv_mul(c, shape, a, b) }
     else if op == O_VMLA() { r = xv2(c, xv_add(shape), e, xv_mul(c, shape, a, b)) }
     else if op == O_VNOT() { r = xv_not(c, a) }
     else if op == O_VBSL() {

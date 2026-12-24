@@ -2672,7 +2672,8 @@ fn vm_shapes(op: int) -> int {
     if op == O_VTBL() || op == O_VCNT() || op == O_VEXTQ() { return 1 }
     if op == O_VSDOT() || op == O_VUDOT() || op == O_VFEXT() || op == O_VFCUT() { return 4 }
     if op >= O_VFADD() && op <= O_VFTOUI() { return 12 }
-    if op == O_VMUL() || op == O_VMLA() || op == O_VREV() { return 7 }
+    if op == O_VMUL() { return 15 }
+    if op == O_VMLA() || op == O_VREV() { return 7 }
     if op >= O_VSMIN() && op <= O_VUMAX() || op >= O_VSMINV() && op <= O_VUMAXV() { return 7 }
     if op >= O_VSXTL() && op <= O_VSHRN() || op >= O_VSQXTN() && op <= O_VSQXTUN() || op >= O_VSMULL() { return 7 }
     return 15
