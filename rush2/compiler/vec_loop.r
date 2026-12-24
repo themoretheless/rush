@@ -144,6 +144,7 @@ fn vc_sum_tests(mut m: Ir, mut g: Cfg, at: int, x: int, e: int, back: bool) {
 
 // Set bits of wide numbers that are only added up: it does not matter which byte of the sum counts which number, so the counts of the bytes
 // of up to eight registers are added as they are, at most 64 in a byte, in place of being joined within each number and made narrow.
+// x86-64 joins neighbours to 256 bits (x64pair.r), so there neighbours go into sums that are neighbours, too, and meet as late as they can.
 // Register j of the bytes that stand for the values of a, or -1
 fn vc_sum_ones(mut m: Ir, mut g: Cfg, a: int, j: int) -> int {
     mut z = a
@@ -153,10 +154,19 @@ fn vc_sum_ones(mut m: Ir, mut g: Cfg, a: int, j: int) -> int {
     if w != 16 && w != 32 && w != 64 { return 0 - 1 }
     mut n = w / 8
     let at = vc_new(g, n)
-    for i in irange(0, n) { g.w.x.parts.d[at + i] = vc_op1(m, g, O_VCNT(), VC_16B(), vc_reg(m, g, m.ins.a[z], w, j * n + i)) }
+    let apart = m.ops.flags[O_NO_RECORDS()] != 0
+    let two = apart && vc_count(g, 8) % 2 == 0
+    for i in irange(0, n) {
+        let k = if two { (j - j % 2) * n + 2 * i + j % 2 } else { j * n + i }
+        g.w.x.parts.d[at + i] = vc_op1(m, g, O_VCNT(), VC_16B(), vc_reg(m, g, m.ins.a[z], w, k))
+    }
     while n > 1 {
         n = n / 2
-        for i in irange(0, n) { g.w.x.parts.d[at + i] = vc_op2(m, g, O_VADD(), VC_16B(), g.w.x.parts.d[at + 2 * i], g.w.x.parts.d[at + 2 * i + 1]) }
+        for i in irange(0, n) {
+            let x = if apart { at + i } else { at + 2 * i }
+            let y = if apart { x + n } else { x + 1 }
+            g.w.x.parts.d[at + i] = vc_op2(m, g, O_VADD(), VC_16B(), g.w.x.parts.d[x], g.w.x.parts.d[y])
+        }
     }
     return g.w.x.parts.d[at]
 }

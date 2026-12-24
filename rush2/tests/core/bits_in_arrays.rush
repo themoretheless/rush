@@ -1,0 +1,45 @@
+// Set bits of whole arrays, numbers of every width and arrays of every length around the turns of the loops, also when all bits
+// are set: no byte in between may overflow
+fn ones64(a: [u64]) -> int { a.map(|x| x.count_ones()).sum() }
+fn ones_int(a: [int]) -> int { mut s = 0 ; for x in a { s += x.count_ones() } ; s }
+fn ones32(a: [u32]) -> int { a.map(|x| x.count_ones()).sum() }
+fn ones16(a: [u16]) -> int { a.map(|x| x.count_ones()).sum() }
+fn ones8(a: [u8]) -> int { a.map(|x| x.count_ones()).sum() }
+fn both(a: [u64], b: [u64]) -> int requires a.len() == b.len() { mut s = 0 ; for i in 0..a.len() { s += (a[i] ^ b[i]).count_ones() } ; s }
+fn small(a: [u32]) -> u32 { mut s: u32 = 0 ; for x in a { s = s +% u32(x.count_ones()) } ; s }
+
+fn slow(z: u64) -> int { mut n = 0 ; mut x = z ; while x != 0 { n += int(x & 1) ; x = x >> 1 } ; n }
+
+fn main() {
+    mut bad = 0
+    mut z: u64 = 7
+    for n in 0..140 {
+        for full in [false, true] {
+            mut a = List<u64>()
+            mut b = List<u64>()
+            mut i = List<int>()
+            mut w = List<u32>()
+            mut h = List<u16>()
+            mut c = List<u8>()
+            mut want = [0; 5]
+            for _ in 0..n {
+                z = z *% 6364136223846793005 +% 1442695040888963407
+                let x = if full { u64.MAX } else { z ^ (z >> 29) }
+                let y = if full { 0 } else { z >> 7 }
+                a.push(x) ; b.push(y) ; i.push(int.wrapping(x)) ; w.push(u32.wrapping(x)) ; h.push(u16.wrapping(x)) ; c.push(u8.wrapping(x))
+                want[0] += slow(x)
+                want[1] += slow(x & 0xffff_ffff)
+                want[2] += slow(x & 0xffff)
+                want[3] += slow(x & 0xff)
+                want[4] += slow(x ^ y)
+            }
+            if ones64(a) != want[0] || ones_int(i) != want[0] || ones32(w) != want[1] || int(small(w)) != want[1] || ones16(h) != want[2] || ones8(c) != want[3] || both(a, b) != want[4] {
+                bad += 1
+                print(f"{n} {full}")
+            }
+        }
+    }
+    let long = [u64.MAX; 100000]
+    print(ones64(long))
+    print(if bad == 0 { "ok" } else { "wrong" })
+}
