@@ -252,6 +252,7 @@ fn O_VSADALP() -> int { return 250 }    // k = shape of b; a + the sums of neigh
 fn O_VUADALP() -> int { return 251 }
 fn O_LOADN() -> int { return 252 }     // a = address, x = 2, 3 or 4: records of x lanes in a row, k = shape; the result is their first lanes, proj 1.. the others. k may have MF_ANY
 fn O_STOREN() -> int { return 253 }    // a = place in pool, b = number of operands: the address, then 2 to 4 vectors; k = shape
+fn O_VMULW() -> int { return 254 }     // k = 2d; products of the lower 32 bits of the lanes, taken as numbers without a sign. x86-64 only
 fn O_NO_RECORDS() -> int { return 255 } // no operation: flags of this row that are not 0 say that the processor has no loadn and storen: they become shuffles, too many of them for numbers of 1 or 2 bytes
 fn O_LAST() -> int { return 256 }
 
@@ -568,6 +569,7 @@ fn ops_vector(mut m: Ir) {
     op_def(m, O_VUADALP(), "vuadalp", 2, 64)
     op_def(m, O_LOADN(), "loadn", 1, 202)
     op_def(m, O_STOREN(), "storen", 4, 82)
+    op_def(m, O_VMULW(), "vmulw", 2, 65)
 }
 
 fn dat_new() -> Dat { return Dat { name: ints_new(64), align: ints_new(64), start: ints_new(64), size: ints_new(64), mode: ints_new(64), rel: ints_new(64), nrel: ints_new(64) } }

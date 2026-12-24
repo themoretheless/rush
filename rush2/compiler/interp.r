@@ -1210,7 +1210,7 @@ fn vm_v_lanes(mut l: VmLanes, op: int, k: int, x: int) {
     let n = 16 >> k
     mut i = 0
     while i < n {
-        if op >= O_VSQADD() { l.d[i] = vm_saturated(l, op, k, l.a[i], l.b[i]) }
+        if op >= O_VSQADD() && op != O_VMULW() { l.d[i] = vm_saturated(l, op, k, l.a[i], l.b[i]) }
         else if op == O_VMLA() { l.d[i] = l.a[i] * l.b[i] + l.c[i] }
         else { l.d[i] = vm_lane(op, k, x, l.a[i], l.b[i]) }
         i += 1
@@ -1222,6 +1222,7 @@ fn vm_lane(op: int, k: int, x: int, a: int, b: int) -> int {
     if op == O_VADD() { return a + b }
     if op == O_VSUB() { return a - b }
     if op == O_VMUL() { return a * b }
+    if op == O_VMULW() { return (a & vm_mask(32)) * (b & vm_mask(32)) }
     if op == O_VSHL() { return a << x }
     if op == O_VSHR() { return vm_lsr(a & vm_mask(8 << k), x) }
     if op == O_VSAR() { return a >> x }
@@ -1678,7 +1679,7 @@ fn vm_blank_vector(mut s: VmRun, r: i64_buf, c: VmCode, m: Ir, v: int) -> int {
         else if op == O_VTBL() { vm_blank_table(s, r, s.fp + c.place.d[m.ins.b[v]], m, v) }
         else if op <= O_VINS() || (op >= O_VSHL() && op <= O_VSAR()) || (op >= O_VZIP1() && op <= O_VREV()) || (op >= O_VEXTQ() && op <= O_VSHRN()) { vm_vector(s.l, s.op, m, v) }
         else { vm_blank_lanes(s.l, s.op, m, v) }
-        if op >= O_VSQADD() && bor(s.l.w[6], s.l.w[7]) != 0 { s.blank.full = s.blank.last }
+        if op >= O_VSQADD() && op != O_VMULW() && bor(s.l.w[6], s.l.w[7]) != 0 { s.blank.full = s.blank.last }
     }
     vm_set_blank(s.blank, s.fp + c.place.d[v], s.l.w[6])
     if m.ins.ty[v] == T_V() { vm_set_blank(s.blank, s.fp + c.place.d[v] + 1, s.l.w[7]) }
@@ -2673,6 +2674,7 @@ fn vm_shapes(op: int) -> int {
     if op == O_VSDOT() || op == O_VUDOT() || op == O_VFEXT() || op == O_VFCUT() { return 4 }
     if op >= O_VFADD() && op <= O_VFTOUI() { return 12 }
     if op == O_VMUL() { return 15 }
+    if op == O_VMULW() { return 8 }
     if op == O_VMLA() || op == O_VREV() { return 7 }
     if op >= O_VSMIN() && op <= O_VUMAX() || op >= O_VSMINV() && op <= O_VUMAXV() { return 7 }
     if op >= O_VSXTL() && op <= O_VSHRN() || op >= O_VSQXTN() && op <= O_VSQXTUN() || op >= O_VSMULL() { return 7 }
@@ -2688,7 +2690,7 @@ fn vm_check_vector(m: Ir, v: int) -> bool {
     if op == O_QCGET() { return ty == T_I32() }
     if op == O_LOADN() { return ty == T_V() && k >= 0 && (k & (0 - 1 - MF_ANY())) <= 3 && x >= 2 && x <= 4 }
     if op == O_STOREN() { return ty == T_NONE() && k >= 0 && k <= 3 && m.ins.b[v] >= 3 && m.ins.b[v] <= 5 }
-    if op > O_VSQXTUN() && op < O_VSMULL() || op > O_VUADALP() || k < 0 || k > 3 { return false }
+    if op > O_VSQXTUN() && op < O_VSMULL() || op > O_VUADALP() && op != O_VMULW() || k < 0 || k > 3 { return false }
     let bits = 8 << k
     if ((vm_shapes(op) >> k) & 1) == 0 { return false }
     if op == O_VSPLAT() { return ty == T_V() && vm_check_lane(k, vm_type_of(m, m.ins.a[v])) }

@@ -841,6 +841,45 @@ fn xl_srem_pow(mut c: X64, m: Ir, d: int, sf: int, x: int, up: int) {
 }
 
 // ---- division by anything ---------------------------------------------------------------------------------------
+// Is x not 0 whenever the program goes from block `from` to block `to`? Then a branch on the way there has asked
+fn xl_edge_sure(c: X64, m: Ir, x: int, first: int, target: int) -> bool {
+    if is_const(m, x) { return const_of(m, x) != 0 }
+    let r = sl_root(m, x)
+    mut from = first
+    mut to = target
+    for i in irange(0, 8) {
+        let t = m.blk.last[from]
+        if m.ins.op[t] == O_BR() && m.ins.b[t] != m.ins.c[t] {
+            let q = m.ins.a[t]
+            if m.ins.op[q] == O_ICMP() && is_const(m, m.ins.b[q]) {
+                let cond = m.ins.k[q] & 255
+                if const_of(m, m.ins.b[q]) == 0 && sl_root(m, m.ins.a[q]) == r && m.ins.ty[m.ins.a[q]] == m.ins.ty[x] {
+                    if (cond == C_NE() && m.ins.b[t] == to) || (cond == C_EQ() && m.ins.c[t] == to) { return true }
+                }
+            }
+        }
+        if n_preds(c.g, from) != 1 { return false }
+        to = from
+        from = pred_at(c.g, from, 0)
+    }
+    return false
+}
+
+// Is v below 2^32 as a number without a sign? A phi is if all its values are, provided that it was before: p, q and s are phis taken for granted
+fn xl_low(m: Ir, v: int, p: int, q: int, s: int, deep: int) -> bool {
+    let r = sl_root(m, v)
+    if r == p || r == q || r == s { return true }
+    if deep == 0 || m.ins.ty[r] != T_I64() { return false }
+    if m.ins.op[r] == O_CONST() { return m.ins.x[r] >= 0 && m.ins.x[r] < (1 << 32) }
+    if sl_width(m, r, 3) <= 32 { return true }
+    let op = m.ins.op[r]
+    if op == O_UREM() || op == O_UDIV() { return xl_low(m, m.ins.a[r], p, q, s, deep - 1) }
+    if op == O_SREM() || op == O_SDIV() { return xl_low(m, m.ins.a[r], p, q, s, deep - 1) && xl_low(m, m.ins.b[r], p, q, s, deep - 1) }
+    if op != O_PHI() || s >= 0 || m.ins.b[r] > 4 { return false }
+    for i in irange(0, m.ins.b[r]) { if !xl_low(m, use_at(m, r, i), r, p, q, deep - 1) { return false } }
+    return true
+}
+
 // What earlier checks say about the divisor: XF_SURE = it is not 0, 16 = it is not -1
 fn xl_divisor(c: X64, m: Ir, y: int) -> int {
     let r = sl_root(m, y)
@@ -851,8 +890,15 @@ fn xl_divisor(c: X64, m: Ir, y: int) -> int {
     while left > 0 {
         while v < 0 && left > 0 {
             // The only way into this block is another one: what holds there still holds
-            if n_preds(c.g, b) != 1 { return sure }
+            if n_preds(c.g, b) != 1 {
+                // The lower half of a number can be 0 when the number is not
+                if m.ins.op[r] != O_PHI() || m.ins.blk[r] != b || m.ins.ty[r] != m.ins.ty[y] { return sure }
+                for i in irange(0, m.ins.b[r]) { if !xl_edge_sure(c, m, use_at(m, r, i), m.pool.d[m.ins.a[r] + 2 * i], b) { return sure } }
+                return bor(sure, XF_SURE())
+            }
+            let to = b
             b = pred_at(c.g, b, 0)
+            if xl_edge_sure(c, m, y, b, to) { sure = bor(sure, XF_SURE()) }
             v = m.blk.last[b]
             left -= 1
         }
@@ -860,7 +906,7 @@ fn xl_divisor(c: X64, m: Ir, y: int) -> int {
         if m.ins.op[v] == O_CHK() {
             let q = m.ins.a[v]
             if m.ins.op[q] == O_ICMP() && (m.ins.k[q] & 255) == C_NE() && is_const(m, m.ins.b[q]) {
-                if sl_root(m, m.ins.a[q]) == r {
+                if sl_root(m, m.ins.a[q]) == r && m.ins.ty[m.ins.a[q]] == m.ins.ty[y] {
                     let k = const_of(m, m.ins.b[q])
                     if k == 0 { sure = bor(sure, XF_SURE()) }
                     if k == 0 - 1 { sure = bor(sure, 16) }
@@ -873,7 +919,11 @@ fn xl_divisor(c: X64, m: Ir, y: int) -> int {
     return sure
 }
 
-fn xl_div_regs(mut c: X64, m: Ir, uns: bool, sf: int, quot: int, rest: int, x: int, y: int) {
+fn xl_div_regs(mut c: X64, m: Ir, unsigned: bool, wide: int, quot: int, rest: int, x: int, y: int) {
+    // Small numbers without a sign divide faster in 32 bits
+    let low = wide == 1 && xl_low(m, x, 0 - 1, 0 - 1, 0 - 1, 6) && xl_low(m, y, 0 - 1, 0 - 1, 0 - 1, 6)
+    let uns = unsigned || low
+    let sf = if low { 0 } else { wide }
     let ty = T_I32() + sf
     let out = c.l.dst.n
     if quot != 0 { move_add(c.l, quot, RAX(), T_I64()) }

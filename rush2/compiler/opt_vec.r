@@ -1519,7 +1519,28 @@ fn vec_apart(mut m: Ir, mut g: Cfg, a: int, b: int) -> int {
     let two = vec_ends(m, g, vec_bound(m, g, b, true), vec_bound(m, g, a, false))
     if lp_is_const(m, one) { if m.ins.x[one] != 0 { return one } ; return two }
     if lp_is_const(m, two) { if m.ins.x[two] != 0 { return two } ; return one }
+    // AArch64 asks for two conditions with one jump, x86-64 has to put them into registers
+    if ve_wide_products(m) { return vec_gap(m, g, a, b) }
     return lp_put(m, g, ins_free(m, O_OR(), T_I32(), one, two, 0 - 1, 0, 0))
+}
+
+// The same with one comparison: a begins D bytes behind b, and they have A and B bytes. Then D is at least B or at most -A, so D - B, as a number
+// without a sign, is at most -(A + B). In loops inside loops D is often the same for every row, and the outer loop asks only once
+fn vec_gap(mut m: Ir, mut g: Cfg, a: int, b: int) -> int {
+    let x = vec_bound(m, g, a, false)
+    let y = vec_bound(m, g, b, false)
+    let way = lp_row_mix(g, lp_row(m, g, x, false, 0), 1, lp_row(m, g, y, false, 0), 0 - 1)
+    let gap = if way >= 0 { lp_make(m, g, way) } else { lp_sub(m, g, x, y) }
+    let long = vec_bytes(m, g, b)
+    let both = lp_add(m, g, vec_bytes(m, g, a), long)
+    return lp_cmp(m, g, C_ULE(), lp_sub(m, g, gap, long), lp_sub(m, g, lp_int(m, g, T_I64(), 0), both))
+}
+
+// Bytes from the first one to the last one that a group touches in all rounds
+fn vec_bytes(mut m: Ir, mut g: Cfg, at: int) -> int {
+    let step = g.w.x.grp.d[at + GR_STEP()]
+    let far = lp_muli(m, g, lp_addi(m, g, g.w.x.now.trip, 0 - 1), if step < 0 { 0 - step } else { step })
+    return lp_addi(m, g, far, g.w.x.grp.d[at + GR_HIGH()] - g.w.x.grp.d[at + GR_LOW()])
 }
 
 // x <= y for two addresses. Addresses of one object do not wrap, so their difference tells it when it is known

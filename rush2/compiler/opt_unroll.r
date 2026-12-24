@@ -19,7 +19,7 @@ fn un_latency(op: int) -> int {
     if op == O_FDIV() { return 10 }
     if op == O_FSQRT() { return 13 }
     if op >= O_FMUL() && op <= O_BITS() { return 3 }
-    if op >= O_VSPLAT() && op <= O_VSQXTUN() || op >= O_VSMULL() && op <= O_VUADALP() { return 2 }
+    if op >= O_VSPLAT() && op <= O_VSQXTUN() || op >= O_VSMULL() && op <= O_VUADALP() || op == O_VMULW() { return 2 }
     if op == O_CONST() || op == O_SEXT() || op == O_ZEXT() || op == O_TRUNC() { return 0 }
     return 1
 }

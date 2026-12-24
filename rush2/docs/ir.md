@@ -255,6 +255,8 @@ Done, with all of these parts for ARM64: `qcget.i32`, `vsmull vumull.v.SHAPE %a,
 lower or, with 1, the upper half, twice as wide) and `vsadalp vuadalp.v.SHAPE %acc, %v` (SHAPE 16b, 8h or 4s is the shape of `v`; the sums of
 neighbours, twice as wide, are added to `acc` and wrap). x86-64 has them too.
 
+`vmulw.v.2d %a, %b`: products of the lower 32 bits of the lanes, taken as numbers without a sign (`vpmuludq`). x86-64 only.
+
 Records of 2 to 4 lanes in a row (`ld2` .. `st4`), SHAPE 16b, 8h, 4s or 2d, no alignment needed:
 
     %2 = loadn.v.4s %address, 3        ; 48 bytes: the first number of each of four records

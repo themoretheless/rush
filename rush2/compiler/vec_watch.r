@@ -3,6 +3,9 @@
 // between 0 and 2^k, and then neither a step of a term nor the sum of the rounds since the last look can have left 64 bits (ws_far). Otherwise
 // nothing of it counts and the loop itself does these rounds again: it finds the first step that fails, or a total beyond 64 bits.
 //
+// x86-64 multiplies the lower halves of lanes of 64 bits, and when k <= 32 there is nothing in the upper ones. So two rounds stand in a vector
+// there (now.twin), if every product is made of loads, sums and products that are never negative and below 2^32 (ws_low).
+//
 // It uses the frame of the vector loops with vectors of one round. g.w.x.alt: k, the number of registers for the gathered bits, then rows
 // (what is added, 1 or -1, place in acc); rows with 0 are values that do not change in the loop and have to be small as well.
 
@@ -39,6 +42,29 @@ fn ws_far(m: Ir, mut g: Cfg, v: int, k: int, deep: int) -> int {
 fn ws_products(m: Ir, g: Cfg, v: int) -> int {
     if !ve_inside(g, v) || n_uses(m, v) != 2 || m.ins.op[v] == O_LOAD() || m.ins.op[v] == O_PHI() { return 0 }
     return b2i(m.ins.op[v] == O_SMULT() || m.ins.op[v] == O_MUL()) + ws_products(m, g, use_at(m, v, 0)) + ws_products(m, g, use_at(m, v, 1))
+}
+
+// Is v between 0 and 2^32 when everything that is watched is below 2^k?
+fn ws_low(m: Ir, mut g: Cfg, v: int, k: int) -> bool {
+    if lp_is_const(m, v) { return m.ins.x[v] >= 0 && m.ins.x[v] < (1 << 32) }
+    if m.ins.ty[v] != T_I64() || k > 32 { return false }
+    if !ve_inside(g, v) { return true }
+    let op = m.ins.op[v]
+    if op == O_LOAD() { return lp_mem_fmt(m, v) == M_I64() }
+    if op != O_ADD() && op != O_SADDT() && op != O_MUL() && op != O_SMULT() { return false }
+    let far = ws_far(m, g, v, k, 0)
+    return far > 0 && far < (1 << 32) && ws_low(m, g, m.ins.a[v], k) && ws_low(m, g, m.ins.b[v], k)
+}
+
+// Can v be made in vectors of two rounds?
+fn ws_twin(m: Ir, mut g: Cfg, v: int, k: int) -> bool {
+    if !ve_inside(g, v) { return m.ins.ty[v] == T_I64() }
+    let op = m.ins.op[v]
+    if op == O_LOAD() { return lp_mem_fmt(m, v) == M_I64() }
+    let times = op == O_MUL() || op == O_SMULT()
+    if !times && op != O_ADD() && op != O_SADDT() && op != O_SUB() && op != O_SSUBT() { return false }
+    if times { if !ws_low(m, g, m.ins.a[v], k) || !ws_low(m, g, m.ins.b[v], k) { return false } }
+    return ws_twin(m, g, m.ins.a[v], k) && ws_twin(m, g, m.ins.b[v], k)
 }
 
 // The parts of a sum, each with a register of its own
@@ -145,18 +171,32 @@ fn ws_plan(mut m: Ir, mut g: Cfg, r: int) -> bool {
         i += GR_ROW()
     }
     ve_outs(m, g, r)
+    g.w.x.now.twin = 0
+    if ve_wide_products(m) { if ws_twin(m, g, x, k) {
+        g.w.x.now.twin = 2
+        for q in irange(0, g.w.x.list.n) {
+            let v = g.w.x.list.d[q]
+            if m.ins.op[v] == O_LOAD() { if ws_step(g, v) != 8 { g.w.x.now.twin = 1 } }
+        }
+    } }
     return true
 }
+fn ws_step(g: Cfg, v: int) -> int { return g.w.x.grp.d[g.w.x.mem.d[g.w.x.row.d[v] + MM_GROUP()] + GR_STEP()] }
 
 // Up to four independent accumulators per term to avoid serial dependency chains
 fn ws_sets(m: Ir, g: Cfg, i: int) -> int {
-    return min2(g.w.x.now.copies, 4)
+    return if g.w.x.now.twin == 0 { min2(g.w.x.now.copies, 4) } else { ws_vectors(g) }
+}
+// The same for vectors of two rounds. Neighbours in memory become vectors of 256 bits, then two of these overlap
+fn ws_vectors(g: Cfg) -> int {
+    let few = g.w.x.alt.n <= 2 + 2 * WS_ROW()
+    return min2(max2(g.w.x.now.copies / 2, 1), if g.w.x.now.twin == 2 && few { 4 } else { 2 })
 }
 
 fn ws_register(mut m: Ir, mut g: Cfg, first: int) {
     mut p = first
     if g.w.x.now.head != g.w.x.now.enter {
-        p = lp_phi(m, g.w.x.now.head, T_I64())
+        p = lp_phi(m, g.w.x.now.head, m.ins.ty[first])
         lp_phi_add(m, p, g.w.x.now.enter, first)
     }
     ints_push(g.w.x.acc, p)
@@ -166,7 +206,7 @@ fn ws_register(mut m: Ir, mut g: Cfg, first: int) {
 fn ws_open(mut m: Ir, mut g: Cfg) {
     // In front of the loop: where the registers begin
     lp_at_end(g, m, g.w.x.now.enter)
-    let zero = lp_int(m, g, T_I64(), 0)
+    mut zero = lp_int(m, g, T_I64(), 0)
     g.w.x.acc.n = 0
     // What does not change in the loop is looked at with the rest
     mut seen = zero
@@ -175,8 +215,13 @@ fn ws_open(mut m: Ir, mut g: Cfg) {
         if g.w.x.alt.d[i + 1] == 0 { seen = if seen == zero { g.w.x.alt.d[i] } else { lp_bin(m, g, O_OR(), T_I64(), seen, g.w.x.alt.d[i]) } }
         i += WS_ROW()
     }
+    if g.w.x.now.twin != 0 {
+        let none = vc_same(m, g, 0, 64)
+        seen = if seen == zero { none } else { vc_op1(m, g, O_VSPLAT(), VC_2D(), seen) }
+        zero = none
+    }
     lp_at_end(g, m, g.w.x.now.block)
-    g.w.x.alt.d[1] = min2(g.w.x.now.copies, 2)
+    g.w.x.alt.d[1] = if g.w.x.now.twin != 0 { ws_vectors(g) } else { min2(g.w.x.now.copies, 2) }
     for j in irange(0, g.w.x.alt.d[1]) { ws_register(m, g, if j == 0 { seen } else { zero }) }
     i = 2
     while i < g.w.x.alt.n {
@@ -216,7 +261,65 @@ fn ws_make(mut m: Ir, mut g: Cfg, v: int) -> int {
     return x
 }
 
+// The same for the round of this copy and the next one, in a vector
+fn ws_both(mut m: Ir, mut g: Cfg, v: int) -> int {
+    if lp_is_const(m, v) { return vc_same(m, g, m.ins.x[v], 64) }
+    if !ve_inside(g, v) { return vc_splat(m, g, v, 64) }
+    mut i = 0
+    while i < g.w.s.n {
+        if g.w.s.d[i] == v { return g.w.s.d[i + 1] }
+        i += 2
+    }
+    let op = m.ins.op[v]
+    m.pos = m.ins.pos[v]
+    mut x = 0
+    if op == O_LOAD() {
+        let row = g.w.x.row.d[v]
+        let at = g.w.x.mem.d[row + MM_GROUP()]
+        let step = g.w.x.grp.d[at + GR_STEP()]
+        if step == 8 { x = vc_get(m, g, v, at, vc_place(g, row, 0)) }
+        else {
+            let first = ws_number(m, g, v, g.w.x.mem.d[row + MM_OFF()] + step * g.w.x.now.copy)
+            let second = ws_number(m, g, v, g.w.x.mem.d[row + MM_OFF()] + step * (g.w.x.now.copy + 1))
+            x = vc_op(m, g, O_VINS(), VC_2D(), vc_op1(m, g, O_VSPLAT(), VC_2D(), first), second, 0 - 1, 1)
+        }
+        ints_push(g.w.z, x)
+    } else {
+        let a = ws_both(m, g, m.ins.a[v])
+        let b = ws_both(m, g, m.ins.b[v])
+        let how = if op == O_MUL() || op == O_SMULT() { O_VMULW() } else if op == O_ADD() || op == O_SADDT() { O_VADD() } else { O_VSUB() }
+        x = vc_op2(m, g, how, VC_2D(), a, b)
+    }
+    ints_push(g.w.s, v)
+    ints_push(g.w.s, x)
+    return x
+}
+// One of them, loaded into a register for vectors
+fn ws_number(mut m: Ir, mut g: Cfg, v: int, off: int) -> int {
+    let p = vc_pointer(m, g, g.w.x.mem.d[g.w.x.row.d[v] + MM_GROUP()])
+    return lp_put(m, g, ins_free(m, O_LOAD(), T_F64(), p, 0 - 1, 0 - 1, off, (m.ins.k[v] & (0 - 256)) + M_F64()))
+}
+
+fn ws_twins(mut m: Ir, mut g: Cfg) {
+    if (g.w.x.now.copy & 1) != 0 { return }
+    g.w.s.n = 0
+    g.w.z.n = 0
+    let turn = g.w.x.now.copy / 2 % ws_vectors(g)
+    mut i = 2
+    while i < g.w.x.alt.n {
+        let sign = g.w.x.alt.d[i + 1]
+        if sign != 0 {
+            let y = ws_both(m, g, g.w.x.alt.d[i])
+            let at = g.w.x.alt.d[i + 2] + 2 * turn
+            g.w.x.acc.d[at] = vc_op2(m, g, if sign > 0 { O_VADD() } else { O_VSUB() }, VC_2D(), g.w.x.acc.d[at], y)
+        }
+        i += WS_ROW()
+    }
+    for q in irange(0, g.w.z.n) { g.w.x.acc.d[2 * turn] = vc_op2(m, g, O_VOR(), VC_16B(), g.w.x.acc.d[2 * turn], g.w.z.d[q]) }
+}
+
 fn ws_copy(mut m: Ir, mut g: Cfg) {
+    if g.w.x.now.twin != 0 { ws_twins(m, g) ; return }
     g.w.s.n = 0
     g.w.z.n = 0
     mut i = 2
@@ -238,10 +341,21 @@ fn ws_copy(mut m: Ir, mut g: Cfg) {
 
 // The rounds since the last look go into both halves of the total; the answer says that they do not count
 fn ws_sums(mut m: Ir, mut g: Cfg, side: int) -> int {
+    let twin = g.w.x.now.twin != 0
     mut seen = g.w.x.acc.d[side]
-    if g.w.x.alt.d[1] > 1 { seen = lp_bin(m, g, O_OR(), T_I64(), seen, g.w.x.acc.d[2 + side]) }
+    for i in irange(1, g.w.x.alt.d[1]) {
+        let y = g.w.x.acc.d[2 * i + side]
+        seen = if twin { vc_op2(m, g, O_VOR(), VC_16B(), seen, y) } else { lp_bin(m, g, O_OR(), T_I64(), seen, y) }
+    }
     mut x = g.w.x.acc.d[2 * g.w.x.alt.d[1] + side]
-    for i in irange(g.w.x.alt.d[1] + 1, g.w.x.acc.n / 2) { x = lp_add(m, g, x, g.w.x.acc.d[2 * i + side]) }
+    for i in irange(g.w.x.alt.d[1] + 1, g.w.x.acc.n / 2) {
+        let y = g.w.x.acc.d[2 * i + side]
+        x = if twin { vc_op2(m, g, O_VADD(), VC_2D(), x, y) } else { lp_add(m, g, x, y) }
+    }
+    if twin {
+        seen = lp_bin(m, g, O_OR(), T_I64(), vc_scalar(m, g, O_VEXT(), T_I64(), 64, seen, 0), vc_scalar(m, g, O_VEXT(), T_I64(), 64, seen, 1))
+        x = vc_scalar(m, g, O_VADDV(), T_I64(), 64, x, 0)
+    }
     let up = lp_bin(m, g, O_SAR(), T_I64(), x, lp_int(m, g, T_I64(), 63))
     let lo = lp_add(m, g, g.w.x.red.d[RD_NOW()], x)
     g.w.x.red.d[RD_NOW()] = lo

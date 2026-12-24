@@ -586,6 +586,11 @@ fn xl_insert(mut c: X64, m: Ir, d: int, shape: int, a: int, b: int, lane: int) {
         let s = xl_look(c, m, a)
         if s >= 0 {
             if m.ins.op[s] == O_VSPLAT() && m.ins.k[s] == 3 && m.ins.ty[m.ins.a[s]] == T_F64() {
+                // vmovhpd takes the second one from memory
+                if xl_load_of(c, m, b, 8) >= 0 {
+                    xl_ftwo(c, m, xw_int(0x116), d, 8, m.ins.a[s], b)
+                    return
+                }
                 let first = xl_reg(c, m, m.ins.a[s])
                 xem(c, xw_int(0x16C), XR_DNM(), d, first, xl_reg(c, m, b), NONE())
                 return
@@ -860,6 +865,7 @@ fn xl_vsimple(mut c: X64, m: Ir, v: int, d: int) -> bool {
     else if op == O_VOR() { w = XI_OR() }
     else if op == O_VXOR() { w = XI_XOR() }
     else if op == O_VMUL() && (shape == 1 || shape == 2) { w = if shape == 1 { XI_MULW() } else { XI_MULD() } }
+    else if op == O_VMULW() { w = XI_MULUDQ() }
     else if op == O_VCMEQ() { w = xv_eq(shape) }
     else if op >= O_VSMIN() && op <= O_VUMAX() { w = xv_mm(op - O_VSMIN(), shape) }
     if w != 0 {
