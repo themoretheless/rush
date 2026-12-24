@@ -37,7 +37,7 @@ fn xra_orders(mut c: X64) {
     }
     ints_push(c.ra.count, if record { 14 } else { 15 })
     mut kind = 1
-    while kind < 3 {
+    while kind < 4 {
         ints_fill_up(c.ra.order, kind * 64)
         i = 0
         while i < 16 {
@@ -47,7 +47,7 @@ fn xra_orders(mut c: X64) {
         ints_push(c.ra.count, 16)
         kind += 1
     }
-    ints_fill_up(c.ra.order, 192)
+    ints_fill_up(c.ra.order, 256)
 }
 
 fn xspan_freq(c: X64, s: int) -> int { return c.b.freq.d[c.sp.block.d[s]] }

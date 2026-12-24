@@ -82,8 +82,9 @@ fn xlv_call(mut c: X64, i: int, s: int, gap: int, freq: int) {
         }
         j += 1
     }
-    let clob = c.c.clob.d[row]
-    mut left = clob
+    // No ymm register is kept, not even by those who keep the xmm registers
+    let all = c.sel.wide == 1 && xi_kind(c.p.f[i]) == XK_CALL()
+    mut left = if all { bor(c.c.clob.d[row], 0xFFFF << 32) } else { c.c.clob.d[row] }
     while left != 0 {
         xfix_add(c, ctz64(left), s, gap << 3)
         left = left & (left - 1)

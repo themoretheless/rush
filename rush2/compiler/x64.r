@@ -23,7 +23,7 @@ fn x64_new(mut m: Ir) -> X64 {
         cm: XCmp { a: 0, b: 0, sf: 0, cc: 0, konst: 0, imm: 0, orig: 0, fp: 0, flip: 0, via: 0 },
         mg: Magic { mul: 0, shift: 0, more: 0 },
         lit: ints_new(64), work: ints_new(1024), sink: ints_new(16), near: ints_new(128), ploc: ints_new(16), chain: ints_new(64), hold: ints_new(256),
-        sel: XSel { fun: 0, cur: 0, val: 0, home: 0, lo: 0, term: 0, calls: 0, nm_trap: trap, nm_move: move, nm_set: set, last: 0, qc: 0, wide: 0, clob: ints_new(64), here: ints_new(64) },
+        sel: XSel { fun: 0, cur: 0, val: 0, home: 0, lo: 0, term: 0, calls: 0, nm_trap: trap, nm_move: move, nm_set: set, last: 0, qc: 0, wide: 0, clob: ints_new(64), here: ints_new(64), y: xpair_new() },
         frame: xframe_new(), ra: ra_new(), out: xout_new(),
         lv: Live { lin: ints_new(64), lout: ints_new(64), lref: ints_new(64), mark: ints_new(64), held: 0 - 1, phiat: ints_new(64), argat: ints_new(64) },
         bo: Bounds { next: ints_new(64), dst: ints_new(64), src: ints_new(64), ty: ints_new(64), start: ints_new(64), ends: ints_new(64), early: ints_new(64) },
@@ -54,6 +54,7 @@ fn x64_module(mut m: Ir, mut o: Obj) {
         c.frame.width.n = 0
         c.frame.off.n = 0
         xl_function(c, m, f)
+        xpair_function(c, m)
         xra_function(c)
         xout_function(c, m, o, f)
         i += 1

@@ -36,7 +36,7 @@ fn xframe_plan(mut c: X64) {
     }
     // Large places first, then small ones, then what the program asked for
     mut at = 0
-    mut size = 16
+    mut size = 32
     while size >= 8 {
         i = 0
         while i < c.frame.width.n {
@@ -98,7 +98,7 @@ fn xframe_blocks(mut c: X64) {
 // ---- in which blocks -----------------------------------------------------------------------
 fn xframe_slot(mut c: X64, kind: int) -> int {
     ints_push(c.frame.off, 0)
-    return ints_push(c.frame.width, if kind == 2 { 16 } else { 8 })
+    return ints_push(c.frame.width, if kind == 3 { 32 } else if kind == 2 { 16 } else { 8 })
 }
 
 fn xframe_used(c: X64) -> int {

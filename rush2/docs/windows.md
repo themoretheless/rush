@@ -56,7 +56,7 @@ A program that reaches one of these is not linked; the message names the missing
 - `sql`, `window`, the graphics card
 - calls of C functions from IR written by hand (`sin`, `exp` ...); only `memmove`, `memset`, `fmod`, `fmodf` are there
 
-Not made either: libraries (`.dll`), running in memory, names of functions for debuggers, vectors of 256 bits.
+Not made either: libraries (`.dll`), running in memory, names of functions for debuggers.
 
 Known faults of messages:
 
@@ -79,7 +79,7 @@ On Windows 11, with a `rush.exe` that compiled itself:
 | `tests/windows` | 56 of 56 at level 1 |
 | `tests/lang` | 1114 of 1150; 2 where the specification is open |
 | `rush test` of every module of the library | all but `http`, `http/wire`, `tensor` |
-| `tests/core` | as expected, 30 with the same text; 4 end with a failed check that is meant, or with `exit` |
+| `tests/core` | as expected, 31 with the same text; 4 end with a failed check that is meant, or with `exit` |
 | `tests/rir` against the interpreter, by the back end alone | 487 of 488 at raw, 0 and 1; `call_math` calls functions of C |
 | the 12 programs with tasks, 400 runs each at levels 0 and 1 | all right |
 

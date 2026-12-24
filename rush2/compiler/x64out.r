@@ -211,7 +211,7 @@ fn xrg_store(mut c: X64, v: int) -> int {
 fn xout_after(mut c: X64, m: Ir, v: int, gap: int) {
     if v < VIRT() { return }
     let p = xrg_store(c, v)
-    if p >= 0 { xout_move(c, m, p, xrg(c, v, gap << 3), kind_type(c.t.kind.d[v - VIRT()])) }
+    if p >= 0 { xout_move(c, m, p, xrg(c, v, gap << 3), xkind_type(c.t.kind.d[v - VIRT()])) }
 }
 
 // ---- constants ---------------------------------------------------------------------------------
@@ -264,10 +264,15 @@ fn xout_address(mut c: X64, r: int, name: int) {
 }
 
 // ---- moves -----------------------------------------------------------------------------------------
-fn xout_copy(mut c: X64, dst: int, src: int) {
+fn xw_vload(ty: int) -> int { return if ty == TY_WIDE() { XW_MOVUPS() + XW_L() } else { xw_load(type_format(ty), 0) } }
+fn xw_vstore(ty: int) -> int { return if ty == TY_WIDE() { XW_MOVUPSS() + XW_L() } else { xw_store(type_format(ty)) } }
+// Eight bytes at a time
+fn xout_words(ty: int) -> int { return if ty == TY_WIDE() { 4 } else if ty == T_V() { 2 } else { 1 } }
+
+fn xout_copy(mut c: X64, dst: int, src: int, ty: int) {
     if dst == src { return }
     if dst < 32 && src < 32 { xe_mov(c.out.b, 1, dst, src) }
-    else if dst >= 32 && src >= 32 { xe_rr(c.out.b, XW_MOVAPS(), dst & 15, 0, src & 15) }
+    else if dst >= 32 && src >= 32 { xe_rr(c.out.b, XW_MOVAPS() + b2i(ty == TY_WIDE()) * XW_L(), dst & 15, 0, src & 15) }
     else if dst < 32 { xe_rr(c.out.b, xw_movdr(1), src & 15, 0, dst) }
     else { xe_rr(c.out.b, xw_movd(1), dst & 15, 0, src) }
 }
@@ -283,16 +288,16 @@ fn xrm_source(mut c: X64, src: int, more: int) {
 fn xout_move(mut c: X64, m: Ir, dst: int, src: int, ty: int) {
     if dst >= 0 && dst < PLACE() {
         if src < 0 { xout_const(c, m, dst, 0 - 2 - src) }
-        else if src < PLACE() { xout_copy(c, dst, src) }
+        else if src < PLACE() { xout_copy(c, dst, src, ty) }
         else {
             xrm_place(c, src)
-            xout_code(c, xw_load(type_format(ty), 0), dst, 0, 0)
+            xout_code(c, xw_vload(ty), dst, 0, 0)
         }
         return
     }
     if src >= 0 && src < PLACE() {
         xrm_target(c, dst, 0)
-        xout_code(c, xw_store(type_format(ty)), src, 0, 0)
+        xout_code(c, xw_vstore(ty), src, 0, 0)
         return
     }
     if src < 0 {
@@ -360,26 +365,28 @@ fn xout_number(mut c: X64, dst: int, x: int, ty: int) {
         xrm_target(c, dst, 4)
         xout_code(c, XW_MOV_IMM(), 0, 0, x >> 32)
     }
-    if ty == T_V() {
-        xrm_target(c, dst, 8)
+    mut i = 1
+    while i < xout_words(ty) {
+        xrm_target(c, dst, 8 * i)
         xout_code(c, XW_MOV_IMM() + XW_W(), 0, 0, 0)
+        i += 1
     }
 }
 
 // From memory to memory: through a register nobody needs, or over the stack
 fn xout_through(mut c: X64, dst: int, src: int, ty: int) {
-    let wide = ty == T_V()
+    let wide = xout_words(ty) > 1
     let t = xpar_spare(c, if wide { 2 } else { 0 })
     if t >= 0 {
         let small = ty == T_I32() || ty == T_F32()
         xrm_source(c, src, 0)
-        xout_code(c, if wide { XW_MOVUPS() } else { XW_MOV() + b2i(!small) * XW_W() }, t, 0, 0)
+        xout_code(c, if wide { xw_vload(ty) } else { XW_MOV() + b2i(!small) * XW_W() }, t, 0, 0)
         xrm_target(c, dst, 0)
-        xout_code(c, if wide { XW_MOVUPSS() } else { XW_MOVS() + b2i(!small) * XW_W() }, t, 0, 0)
+        xout_code(c, if wide { xw_vstore(ty) } else { XW_MOVS() + b2i(!small) * XW_W() }, t, 0, 0)
         return
     }
     mut i = 0
-    while i < (if wide { 2 } else { 1 }) {
+    while i < xout_words(ty) {
         xrm_source(c, src, 8 * i)
         xout_code(c, XW_PUSHM(), 0, 0, 0)
         xrm_target(c, dst, 8 * i)
@@ -394,11 +401,12 @@ fn xout_aside(mut c: X64, place: int, ty: int, back: bool) {
     if !back { xout_stack(c, 0 - 128) }
     if place < PLACE() {
         let wide = place >= 32
+        let more = b2i(ty == TY_WIDE()) * XW_L()
         xrm_mem(c, RSP(), 0 - 1, 0, 0)
-        if back { xout_code(c, if wide { XW_MOVUPS() } else { XW_MOV() + XW_W() }, place, 0, 0) } else { xout_code(c, if wide { XW_MOVUPSS() } else { XW_MOVS() + XW_W() }, place, 0, 0) }
+        if back { xout_code(c, if wide { XW_MOVUPS() + more } else { XW_MOV() + XW_W() }, place, 0, 0) } else { xout_code(c, if wide { XW_MOVUPSS() + more } else { XW_MOVS() + XW_W() }, place, 0, 0) }
     } else {
         mut i = 0
-        while i < (if ty == T_V() { 2 } else { 1 }) {
+        while i < xout_words(ty) {
             if back { xrm_mem(c, RSP(), 0 - 1, 0, 8 * i) } else { xrm_frame(c, c.frame.base + c.frame.off.d[place - PLACE()] + 8 * i, 0 - 1, 0) }
             xout_code(c, XW_PUSHM(), 0, 0, 0)
             if back { xrm_frame(c, c.frame.base + c.frame.off.d[place - PLACE()] + 8 * i, 0 - 1, 0) } else { xrm_mem(c, RSP(), 0 - 1, 0, 8 * i) }

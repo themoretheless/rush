@@ -1,0 +1,90 @@
+// Loops whose operations stand in pairs, which the x86-64 back end joins to 256 bits: every length around the size of
+// a round, against the same loop one step at a time
+fn step(n: int) -> int { if n > 1000 { print("never") } ; n }
+
+fn stencil(mut o: [f64], a: [f64], b: [f64], c: f64) {
+    for i in 1..a.len() - 1 { o[i] = (b[i] + a[i] + a[i - 1] + a[i + 1]) * c }
+}
+
+// In place, one and more elements ahead: what is read has not been written yet
+fn ahead(mut a: [i32]) { for i in 0..a.len() - 1 { a[i] = a[i + 1] *% 3 +% 1 } }
+fn behind(mut a: [i32]) { for i in 5..a.len() { a[i] = a[i - 5] ^ a[i] } }
+
+fn least(a: [f32], b: [f32]) -> f32 {
+    mut m = f32(1e9)
+    for i in 0..a.len() { m = min(m, a[i] * b[i]) }
+    m
+}
+
+// More sums than registers, and a call between the rounds
+fn sums(a: [int], b: [int]) -> int {
+    mut s0 = 0 ; mut s1 = 1 ; mut s2 = 2 ; mut s3 = 3 ; mut s4 = 4 ; mut s5 = 5 ; mut s6 = 6 ; mut s7 = 7
+    for k in 0..3 {
+        for i in 0..a.len() {
+            s0 = s0 +% a[i]
+            s1 = s1 +% (a[i] ^ b[i])
+            s2 = s2 +% (a[i] & b[i])
+            s3 = s3 -% b[i]
+            s4 = s4 +% (a[i] << 3)
+            s5 = s5 ^ (a[i] +% b[i])
+            s6 = s6 +% (if a[i] > b[i] { a[i] } else { b[i] })
+            s7 = s7 +% (if b[i] > 0 { 1 } else { 0 })
+        }
+        s0 = s0 +% step(k)
+    }
+    s0 ^ s1 *% 3 ^ s2 *% 5 ^ s3 *% 7 ^ s4 *% 11 ^ s5 *% 13 ^ s6 *% 17 ^ s7 *% 19
+}
+
+fn sums_slowly(a: [int], b: [int]) -> int {
+    mut s = [0, 1, 2, 3, 4, 5, 6, 7]
+    for k in 0..3 {
+        for i in 0..a.len() {
+            let (x, y) = (a[step(i)], b[i])
+            s[0] = s[0] +% x
+            s[1] = s[1] +% (x ^ y)
+            s[2] = s[2] +% (x & y)
+            s[3] = s[3] -% y
+            s[4] = s[4] +% (x << 3)
+            s[5] = s[5] ^ (x +% y)
+            s[6] = s[6] +% (if x > y { x } else { y })
+            s[7] = s[7] +% (if y > 0 { 1 } else { 0 })
+        }
+        s[0] = s[0] +% k
+    }
+    s[0] ^ s[1] *% 3 ^ s[2] *% 5 ^ s[3] *% 7 ^ s[4] *% 11 ^ s[5] *% 13 ^ s[6] *% 17 ^ s[7] *% 19
+}
+
+fn main() {
+    mut x: u64 = 7
+    for n in 2..150 {
+        mut a = List<int>()
+        mut b = List<int>()
+        for _ in 0..n {
+            x = x *% 6364136223846793005 +% 1442695040888963407
+            a.push(int(x >> 40) - 8000000)
+            x = x *% 6364136223846793005 +% 1442695040888963407
+            b.push(int(x >> 44) - 500000)
+        }
+        assert sums(a, b) == sums_slowly(a, b)
+
+        let (fa, fb) = (a.map(|v| f64(v) / 8.0).collect(), b.map(|v| f64(v) / 4.0).collect())
+        mut o = a.map(|_| 0.0).collect()
+        stencil(mut o, fa, fb, 0.25)
+        for i in 1..n - 1 { assert o[step(i)] == (fb[i] + fa[i] + fa[i - 1] + fa[i + 1]) * 0.25 }
+
+        mut p = a.map(|v| i32(v)).collect()
+        mut q = p
+        ahead(mut p)
+        for i in 0..n - 1 { q[i] = q[step(i) + 1] *% 3 +% 1 }
+        assert p == q
+        behind(mut p)
+        for i in 5..n { q[i] = q[step(i) - 5] ^ q[i] }
+        assert p == q
+
+        let (ga, gb) = (a.map(|v| f32(v) / 64.0).collect(), b.map(|v| f32(v) / 1024.0).collect())
+        mut m = f32(1e9)
+        for i in 0..n { m = min(m, ga[step(i)] * gb[i]) }
+        assert least(ga, gb) == m
+    }
+    print("ok")
+}

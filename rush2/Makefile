@@ -19,7 +19,7 @@ RUSH0_FILES := \
 	compiler/low.r compiler/lay.r $(sort $(wildcard compiler/low_*.r)) $(sort $(wildcard compiler/consts*.r)) compiler/lower.r \
 	$(sort $(wildcard compiler/opt*.r)) compiler/loops.r compiler/loop_facts.r compiler/vec_code.r compiler/vec_loop.r compiler/vec_lanes.r compiler/vec_watch.r \
 	compiler/obj.r $(sort $(filter-out compiler/a64load.r,$(wildcard compiler/a64*.r))) \
-	compiler/x64enc.r compiler/x64mir.r compiler/x64sel.r compiler/x64int.r compiler/x64mem.r compiler/x64flt.r compiler/x64vec.r compiler/x64fun.r \
+	compiler/x64enc.r compiler/x64mir.r compiler/x64sel.r compiler/x64int.r compiler/x64mem.r compiler/x64flt.r compiler/x64vec.r compiler/x64fun.r compiler/x64pair.r \
 	compiler/x64live.r compiler/x64ra.r compiler/x64mov.r compiler/x64frm.r compiler/x64lay.r compiler/x64out.r compiler/x64emit.r compiler/x64.r \
 	compiler/image.r compiler/macho.r compiler/elf.r compiler/elf_names.r compiler/pe.r compiler/pe_names.r compiler/interp.r compiler/back.r \
 	compiler/snap.r compiler/job.r \

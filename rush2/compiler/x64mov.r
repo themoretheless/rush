@@ -39,7 +39,7 @@ fn xbound_needed(c: X64, w: int, dst: int, src: int) -> bool {
 
 fn xbound_web(mut c: X64, w: int) {
     xweb_hold(c, w)
-    let ty = kind_type(c.t.kind.d[w])
+    let ty = xkind_type(c.t.kind.d[w])
     mut a = c.ra.w.first.d[w]
     while a != 0 {
         let i = a - 1
@@ -69,7 +69,7 @@ fn xbound_phis(mut c: X64, b: int) {
     let end = i + c.b.phn.d[b]
     while i < end {
         let dst = xat_place(c, c.lv.phiat.d[i])
-        let ty = kind_type(c.t.kind.d[c.h.reg.d[i] - VIRT()])
+        let ty = xkind_type(c.t.kind.d[c.h.reg.d[i] - VIRT()])
         mut j = 0
         while j < c.b.pn.d[b] {
             let row = c.h.at.d[i] + j

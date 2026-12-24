@@ -32,7 +32,7 @@ fn xout_field(mut c: X64, i: int, gap: int, which: int) -> int {
     return xrg(c, c.p.d[i], gap << 3)
 }
 
-fn xout_vcopy(mut c: X64, d: int, n: int) { if d != n { xe_rr(c.out.b, XW_MOVAPS(), d & 15, 0, n & 15) } }
+fn xout_vcopy(mut c: X64, d: int, n: int, more: int) { if d != n { xe_rr(c.out.b, XW_MOVAPS() + more, d & 15, 0, n & 15) } }
 
 // The instruction w of row i. An operation that overwrites its first operand gets it into place before
 fn xout_plain(mut c: X64, i: int, gap: int) {
@@ -164,13 +164,13 @@ fn xout_cmov(mut c: X64, i: int, gap: int) {
     let over = xout_label_new(c)
     if rm_is_d && d != n {
         xout_jcc(c, cc, over)
-        xout_vcopy(c, d, n)
+        xout_vcopy(c, d, n, 0)
         xout_label_here(c, over)
         return
     }
-    xout_vcopy(c, d, n)
+    xout_vcopy(c, d, n, 0)
     xout_jcc(c, cc ^ 1, over)
-    if c.out.kind == 0 { xout_vcopy(c, d, c.out.rm) } else { xout_code(c, if form == 4 { XW_MOVUPS() } else { xw_fload(form - 2) }, d, 0, 0) }
+    if c.out.kind == 0 { xout_vcopy(c, d, c.out.rm, 0) } else { xout_code(c, if form == 4 { XW_MOVUPS() } else { xw_fload(form - 2) }, d, 0, 0) }
     xout_label_here(c, over)
 }
 
@@ -196,7 +196,7 @@ fn xout_fma(mut c: X64, i: int, gap: int) {
             xout_code(c, xw_fma(2, op, ty, vec) + more, d, n, 0)
             return
         }
-        xout_vcopy(c, d, n)
+        xout_vcopy(c, d, n, more)
         xout_code(c, xw_fma(1, op, ty, vec) + more, d, a, 0)
         return
     }
@@ -206,7 +206,7 @@ fn xout_fma(mut c: X64, i: int, gap: int) {
         xrm_reg(c, n)
         xout_code(c, xw_fma(0, op, ty, vec) + more, d, a, 0)
     } else {
-        xout_vcopy(c, d, a)
+        xout_vcopy(c, d, a, more)
         xout_code(c, xw_fma(2, op, ty, vec) + more, d, n, 0)
     }
 }
@@ -232,6 +232,8 @@ fn xout_made(mut c: X64, m: Ir, i: int, kind: int, gap: int) {
 
 fn xout_call(mut c: X64, m: Ir, i: int, gap: int) {
     let name = c.c.name.d[c.p.q[i]]
+    // Code that knows nothing of ymm registers is slow while something stands in their upper halves
+    if c.sel.wide == 1 { xe_vzeroupper(c.out.b) }
     if name < 0 {
         xe_rr(c.out.b, XW_CALLM(), 0, 0, xrg(c, c.p.n[i], gap << 2))
     } else {
@@ -263,7 +265,7 @@ fn xout_defs(mut c: X64, m: Ir, i: int, s: int, gap: int) {
     let end = j + c.p.y[i]
     while j < end {
         let v = c.l.dst.d[j]
-        let ty = kind_type(c.t.kind.d[v - VIRT()])
+        let ty = xkind_type(c.t.kind.d[v - VIRT()])
         let to = xrg_place(c, v, gap << 3)
         xpar_add(c, to, c.l.src.d[j], ty)
         if to < PLACE() {
@@ -489,10 +491,10 @@ fn xout_cold_float(mut c: X64, q: int, back: int, d: int, n: int, x: int, a: int
         let first = xout_label_new(c)
         xe_rr(c.out.b, xw_ucomi(ty), x, 0, x)
         xout_jcc(c, XC_P(), first)
-        xout_vcopy(c, d, x)
+        xout_vcopy(c, d, x, 0)
         xout_jump(c, back)
         xout_label_here(c, first)
-        xout_vcopy(c, d, n)
+        xout_vcopy(c, d, n, 0)
     }
 }
 
@@ -790,6 +792,7 @@ fn xout_end(mut c: X64, m: Ir, i: int, b: int, gap: int, next: int) {
         xpar_around(c, c.b.sp.d[b] + c.b.spn.d[b] - 1, gap * 15, c.b.sp.d[b] + c.b.spn.d[b] - 1, gap)
         xpar_run(c, m)
         if c.frame.on == 1 { xframe_remove(c) }
+        if c.sel.wide == 1 { xe_vzeroupper(c.out.b) }
         xe_ret(c.out.b)
     } else if kind == XK_TRAP() {
         let s = xstub_new(c, c.q.site.d[c.p.q[i]])
@@ -868,7 +871,7 @@ fn xout_loads(mut c: X64, m: Ir, gap: int) {
     while i < c.out.load.n {
         if c.out.load.d[i] == gap << 1 {
             let p = c.ra.t.piece.d[c.out.load.d[i + 1]]
-            xout_move(c, m, c.ra.p.reg.d[p], xat_place(c, c.out.load.d[i + 2]), kind_type(c.t.kind.d[c.ra.p.web.d[p]]))
+            xout_move(c, m, c.ra.p.reg.d[p], xat_place(c, c.out.load.d[i + 2]), xkind_type(c.t.kind.d[c.ra.p.web.d[p]]))
         }
         i += 3
     }
@@ -892,7 +895,7 @@ fn xout_ins(mut c: X64, m: Ir, i: int, s: int, b: int, gap: int) {
     if c.out.load.n > 0 { xout_loads(c, m, gap) }
     if kind == XK_OP() { xout_plain(c, i, gap) }
     else if kind == XK_COPY() {
-        let ty = kind_type(c.t.kind.d[c.p.d[i] - VIRT()])
+        let ty = xkind_type(c.t.kind.d[c.p.d[i] - VIRT()])
         let to = xrg_place(c, c.p.d[i], gap << 3)
         let from = xrg_place(c, c.p.n[i], gap)
         xpar_around(c, s, gap * 15, s, gap)
