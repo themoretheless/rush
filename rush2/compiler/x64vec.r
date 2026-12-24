@@ -581,6 +581,17 @@ fn xl_lane(mut c: X64, m: Ir, d: int, shape: int, ty: int, a: int, lane: int) {
 }
 
 fn xl_insert(mut c: X64, m: Ir, d: int, shape: int, a: int, b: int, lane: int) {
+    if shape == 3 && lane == 1 && m.ins.ty[b] == T_F64() {
+        // Two numbers become a vector: the first one need not be in both lanes before
+        let s = xl_look(c, m, a)
+        if s >= 0 {
+            if m.ins.op[s] == O_VSPLAT() && m.ins.k[s] == 3 && m.ins.ty[m.ins.a[s]] == T_F64() {
+                let first = xl_reg(c, m, m.ins.a[s])
+                xem(c, xw_int(0x16C), XR_DNM(), d, first, xl_reg(c, m, b), NONE())
+                return
+            }
+        }
+    }
     let n = xl_reg(c, m, a)
     let x = xl_reg(c, m, b)
     mut w = XW_PINSRB()

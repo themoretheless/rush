@@ -5,7 +5,8 @@
 // joins such pairs. The first of a pair is the lower half of the ymm register, `lo` and `hi` below.
 //
 //   seeds      operations of a loop whose addresses are 16 bytes apart, and shuffles that take the same field out of
-//              records of three vectors which lie behind each other
+//              records of three vectors which lie behind each other; then phis of a loop that stand side by side
+//              (opt_fields.r)
 //   growth     from a pair to the operations that use both halves or make both operands, and to phis
 //   legal      the pair stands where the later one stood: nobody may need a half before, no access to memory may pass
 //              another one that could touch the same bytes
@@ -494,6 +495,18 @@ fn xy_seeds(mut c: X64, b: int) {
     }
 }
 
+// Phis of the loop at b that nothing has joined so far
+fn xy_phi_seeds(mut c: X64, b: int) {
+    if c.b.head.d[b] != b { return }
+    let from = c.b.phat.d[b]
+    for p in irange(from, from + c.b.phn.d[b] - 1) {
+        if c.sel.y.mate.d[c.p.cnt + p] == 0 && c.sel.y.mate.d[c.p.cnt + p + 1] == 0 {
+            xy_try_phis(c, p, p + 1)
+            xy_grow(c)
+        }
+    }
+}
+
 // ---- legal ------------------------------------------------------------------------------------------------------
 // Where instruction i stands afterwards
 fn xy_place(c: X64, i: int) -> int { return if c.sel.y.mate.d[i] == 0 { i } else { max2(i, c.sel.y.mate.d[i] - 1) } }
@@ -573,6 +586,22 @@ fn xy_out_cost(c: X64, r: int, freq: int) -> int {
     return if c.sel.y.lower.d[r - VIRT()] != 0 { freq } else { 0 }
 }
 
+// Is x a number in both lanes which only pairs read, in both halves? Then it is made for four lanes at once
+fn xy_all_lanes(c: X64, x: int) -> bool {
+    let i = c.sel.y.def.d[x - VIRT()] - 1
+    if i < 0 { return false }
+    if xi_kind(c.p.f[i]) != XK_OP() || c.p.w[i] != XW_MOVDDUP() || c.sel.y.mate.d[i] != 0 { return false }
+    mut u = c.sel.y.use.d[x - VIRT()]
+    while u != 0 {
+        let j = c.sel.y.who.d[u - 1]
+        u = c.sel.y.unx.d[u - 1]
+        if j < 0 { return false }
+        if c.sel.y.mate.d[j] == 0 { return false }
+        if xy_reads(c, j, x) != xy_reads(c, c.sel.y.mate.d[j] - 1, x) { return false }
+    }
+    return true
+}
+
 fn xy_paired(c: X64, r: int) -> bool { return c.sel.y.upper.d[r - VIRT()] != 0 || c.sel.y.lower.d[r - VIRT()] != 0 }
 
 // The operands x and y of a pair
@@ -580,6 +609,7 @@ fn xy_in_cost(c: X64, x: int, y: int, freq: int) -> int {
     if xy_are(c, x, y) { return 0 }
     if x < VIRT() || y < VIRT() { return 4 * freq }
     if x == y {
+        if xy_all_lanes(c, x) { return 0 }
         if !xy_paired(c, x) { return min2(freq, c.b.freq.d[c.sel.y.defb.d[x - VIRT()]]) }
     }
     return freq + xy_out_cost(c, x, freq) + xy_out_cost(c, y, freq)
@@ -791,7 +821,7 @@ fn xy_both(mut c: X64, x: int, y: int, at: int) -> int {
     if xy_are(c, x, y) { return c.sel.y.whole.d[x - VIRT()] }
     if x == y {
         let v = x - VIRT()
-        if !xy_paired(c, x) && xy_freq(c, at) >= c.b.freq.d[c.sel.y.defb.d[v]] {
+        if !xy_paired(c, x) && (xy_freq(c, at) >= c.b.freq.d[c.sel.y.defb.d[v]] || xy_all_lanes(c, x)) {
             if c.sel.y.twice.d[v] == 0 { c.sel.y.twice.d[v] = xy_twice(c, x) + 1 }
             return c.sel.y.twice.d[v] - 1
         }
@@ -809,6 +839,16 @@ fn xy_twice(mut c: X64, x: int) -> int {
     let d = vreg_new(c.t, 3)
     let i = c.sel.y.def.d[v] - 1
     let at = if i >= 0 { i + 1 } else { c.sp.at.d[c.b.sp.d[c.sel.y.defb.d[v]]] }
+    if xy_all_lanes(c, x) {
+        let e = xi_add(c.s, XW_BROADCASTSD(), c.s.f[i], d, NONE(), c.s.m[i], NONE(), c.p.v[i])
+        c.s.i[e] = c.s.i[i]
+        c.s.k[e] = c.s.k[i]
+        c.s.x[e] = c.s.x[i]
+        c.s.r[e] = c.s.r[i]
+        xy_before(c, at, e)
+        c.s.f[i] = xk_of(XK_DEAD())
+        return d
+    }
     if i >= 0 {
         if xi_kind(c.p.f[i]) == XK_FLT() {
             // An operation on 128 bits clears the upper half
@@ -1081,6 +1121,11 @@ fn xpair_function(mut c: X64, m: Ir) {
     b = 0
     while b < c.b.nrir {
         if c.b.head.d[b] >= 0 { xy_seeds(c, b) }
+        b += 1
+    }
+    b = 0
+    while b < c.b.nrir {
+        if c.b.head.d[b] >= 0 { xy_phi_seeds(c, b) }
         b += 1
     }
     if xy_settle(c, m) == 0 { return }
