@@ -278,7 +278,7 @@ with spaces stands in parentheses; an address has up to 48 bits (`ADDRESS_BITS`)
 - Kernels use instructions beyond ARMv8.2 only when `rk_features` found them; `PLAIN_CPU` builds the plain forms for a test on macOS.
 
 **Windows on x86-64** has a source of its own, `runtime/x64`, with the same contract. The records are shared: `runtime/layout.inc`. Arguments are in rdi rsi rdx rcx r8 r9, results in rax, as in compiled code (docs/x64.md); only `windows.S` and `windows_*.S` call functions of
-Windows, in their convention. Start: `rt_start(information block, entry)`, without the arguments of C. Network, kernels for matrices, `sql`, `window` and the GPU are missing there, and a program that asks for them is not linked (docs/windows.md).
+Windows, in their convention. Start: `rt_start(information block, entry)`, without the arguments of C. Network, `sql`, `window` and the GPU are missing there, and a program that asks for them is not linked (docs/windows.md).
 
 - There is no C library: `memmove` and `memset` (`copy.S`), `fmod` and `fmodf` for `%` of floats (`remainder.S`) belong to the runtime. The functions of `std.math` are written in Rush 2 and need nothing else.
 - Status: eight bits of what the program gives, as on the other systems; 101 after a failed check, 1 when the output could not be written, 141 without a message when nobody reads it any more, 134 after a fault of the runtime or on a processor

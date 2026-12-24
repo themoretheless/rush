@@ -52,7 +52,6 @@ What differs from the other systems:
 A program that reaches one of these is not linked; the message names the missing routines.
 
 - network: `net`, `http` (also reading its messages, `rt_head_fields`), TLS
-- the matrix product `a @ b` and `matmul`, and with it most of `std/tensor`
 - `sql`, `window`, the graphics card
 - calls of C functions from IR written by hand (`sin`, `exp` ...); only `memmove`, `memset`, `fmod`, `fmodf` are there
 
@@ -77,15 +76,15 @@ On Windows 11, with a `rush.exe` that compiled itself:
 | --- | --- |
 | a compiler made by this one | the same, byte for byte |
 | `tests/windows` | 56 of 56 at level 1 |
-| `tests/lang` | 1114 of 1150; 2 where the specification is open |
-| `rush test` of every module of the library | all but `http`, `http/wire`, `tensor` |
-| `tests/core` | as expected, 31 with the same text; 4 end with a failed check that is meant, or with `exit` |
+| `tests/lang` | 1117 of 1150; 2 where the specification is open |
+| `rush test` of every module of the library | all but `http`, `http/wire` |
+| `tests/core` | as expected, 44 with the same text; 4 end with a failed check that is meant, or with `exit` |
 | `tests/rir` against the interpreter, by the back end alone | 487 of 488 at raw, 0 and 1; `call_math` calls functions of C |
 | the 12 programs with tasks, 400 runs each at levels 0 and 1 | all right |
 
-The 34 of `tests/lang`:
+The 31 of `tests/lang`:
 
-- 9 need the network, 3 the matrix product, and `gpu/rounds_that_do_not_end` expects the limit of a graphics card.
+- 9 need the network, and `gpu/rounds_that_do_not_end` expects the limit of a graphics card.
 - 2 are about `echo`, for which Windows has no program; the one of Git was found, which expands `*` itself.
 - 19 look independent of Windows, but only two were compared with a front end built another way (`foreign/character_tests`, `contracts/decreases_of_a_recursion`): repairs to a spelling the compiler does not write (`foreign`, `lexical/type_name_small`), notes that
   do not come (N1, N2, N3), packages with dependencies, and `decreases` of a recursion, which is not tested at run time; at level 1 that recursion becomes a loop without an end.

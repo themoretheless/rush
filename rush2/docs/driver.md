@@ -42,7 +42,7 @@ Under Rosetta `cpuid` does not tell the truth: measured on macOS 27.3, it announ
 products and encryption (tested at the start, with a message), and Linux 5.3 for waiting for other programs. The compiler has the runtime for both systems inside (`build/runtime.a`, `build/runtime_linux.a`).
 
 **Windows on x86-64**: `rush build --target windows-x86_64 FILE` writes `FILE.exe` for it, without a C library; `check` knows the target too, `asm` does not. `std.target` names `"windows"` and `"x86_64"`. The runtime for it is `runtime/x64`
-(`build/runtime_windows.a`): output, texts, regions, failed checks and `attempt`, files, processes, tasks and locks. Network, the matrix product (`a @ b`), `sql`, `window` and the GPU are missing there: a program that reaches one of them is not linked, and the message names the
+(`build/runtime_windows.a`): output, texts, regions, failed checks and `attempt`, files, processes, tasks and locks. Network, `sql`, `window` and the GPU are missing there: a program that reaches one of them is not linked, and the message names the
 missing routines; `par(gpu)` runs on the processor. The compiler itself runs on Windows too and has this target there without being asked. What works, what is missing, tests: docs/windows.md.
 
 ## 4. Goals
