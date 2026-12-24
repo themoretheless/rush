@@ -297,7 +297,7 @@ fn vc_judge(mut m: Ir, mut g: Cfg, copies: int) {
 
 // Registers a reduction uses for one vector
 fn vc_red_count(m: Ir, mut g: Cfg, at: int) -> int {
-    if vp_is(g, at) { return vp_count(g, at) }
+    if vp_is(g, at) { return vp_count(m, g, at) }
     let lane = g.w.x.red.d[at + RD_LANE()]
     if g.w.x.red.d[at + RD_OP()] != O_ADD() { return vc_count(g, lane) }
     mut n = 1
@@ -515,6 +515,7 @@ fn vc_unless(mut m: Ir, mut g: Cfg, bad: int) {
 fn vc_body(mut m: Ir, mut g: Cfg, copies: int, to: int, once: bool) {
     let from = g.w.x.now.block
     g.w.x.now.enter = from
+    g.w.x.now.to = to
     g.w.x.now.copies = copies
     if !once {
         let b = vc_block(m, g)

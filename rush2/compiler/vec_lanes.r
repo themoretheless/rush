@@ -228,6 +228,9 @@ fn vl_copies(g: Cfg, fixed: int, own: int, come: int) -> int {
 // The loop itself adds x to 128 bits: lo2 = lo + x, hi2 = hi + (x >> 63) + (lo2 < x). In vectors the lanes are plain sums of 64 bits that set the
 // sticky flag when one of them leaves its range. Behind the vector loop they are joined without loss; when the flag is set, nothing of it
 // counts and the loop itself does these rounds again.
+// x86-64 has no such sum, and testing every lane costs four times the addition. There two sums are kept: of t = x + 2^63, taken as a number
+// without a sign, and of the upper halves of t. For up to 2^32 rounds the second one, H, holds every bit, and all t together are H * 2^32 + E
+// with 0 <= E < 2^64: E is what the first one differs from H * 2^32 by. Nothing is tested, and no round is done again.
 fn RM_PAIR() -> int { return 3 }        // mode of the two reductions, that of lo first
 
 // Do lo and hi, two phis of the header, make such a total? Then their steps leave the list and both become reductions
@@ -345,7 +348,23 @@ fn vp_any(g: Cfg) -> bool {
     while at < g.w.x.red.n { if vp_is(g, at) { return true } ; at += RD_ROW() }
     return false
 }
-fn vp_count(g: Cfg, at: int) -> int { return if vp_first(g, at) { vc_count(g, vp_lane(g, at)) } else { 0 } }
+fn vp_count(m: Ir, mut g: Cfg, at: int) -> int { return if vp_first(g, at) || vp_halves(m, g, at) { vc_count(g, vp_lane(g, at)) } else { 0 } }
+
+// Are the upper halves summed on their own, in the registers of the row of hi?
+fn vp_halves(m: Ir, mut g: Cfg, at: int) -> bool { return m.ops.flags[O_NO_RECORDS()] != 0 && !vp_little(g, at) && !vp_calm(m, g, at) }
+fn VP_HALVES() -> int { return 1 << 32 }  // rounds for which they are enough
+fn vp_limit(m: Ir, mut g: Cfg) {
+    mut at = 0
+    while at < g.w.x.red.n {
+        if vp_is(g, at) { if vp_halves(m, g, at) { g.w.x.now.limit = min2(g.w.x.now.limit, VP_HALVES()) } }
+        at += RD_ROW()
+    }
+}
+// Has the total terms below zero?
+fn vp_signed(m: Ir, mut g: Cfg, at: int) -> bool {
+    lp_range(m, g, g.w.x.red.d[at + RD_MASKED()], 0)
+    return lp_lo(g, g.w.x.red.d[at + RD_MASKED()]) < 0
+}
 
 fn vp_want(m: Ir, mut g: Cfg) {
     mut at = 0
@@ -386,7 +405,13 @@ fn vp_copy(mut m: Ir, mut g: Cfg) {
                 let y = vc_reg(m, g, g.w.x.red.d[at + RD_MASKED()], 64, j)
                 let old = g.w.x.acc.d[i]
                 let pairs = m.ins.op[y] == O_VUADALP() || m.ins.op[y] == O_VSADALP()
-                if !vp_calm(m, g, at) { g.w.x.acc.d[i] = vc_op2(m, g, O_VSQADD(), vc_shape(64), old, y) }
+                if vp_halves(m, g, at) {
+                    let up = vc_acc(g, at + RD_ROW(), j)
+                    let t = if vp_signed(m, g, at) { vc_op2(m, g, O_VXOR(), VC_16B(), y, vc_same(m, g, LP_MIN(), 64)) } else { y }
+                    g.w.x.acc.d[i] = vc_op2(m, g, O_VADD(), vc_shape(64), old, t)
+                    g.w.x.acc.d[up] = vc_op2(m, g, O_VADD(), vc_shape(64), g.w.x.acc.d[up], vc_op(m, g, O_VSHR(), vc_shape(64), t, 0 - 1, 0 - 1, 32))
+                }
+                else if !vp_calm(m, g, at) { g.w.x.acc.d[i] = vc_op2(m, g, O_VSQADD(), vc_shape(64), old, y) }
                 // Sums of neighbours that were made from nothing go into the total at once
                 else if pairs && m.ins.k[y] == VC_4S() && vp_is_zero(m, m.ins.a[y]) { g.w.x.acc.d[i] = vc_op2(m, g, m.ins.op[y], VC_4S(), old, m.ins.b[y]) }
                 else { g.w.x.acc.d[i] = vc_op2(m, g, O_VADD(), vc_shape(64), old, y) }
@@ -400,6 +425,7 @@ fn vp_copy(mut m: Ir, mut g: Cfg) {
 // The lanes behind the vector loop added to both halves in RD_NOW. The halves of all lanes are summed on their own: that never leaves 64 bits.
 // The answer is the condition under which nothing of it counts
 fn vp_sums(mut m: Ir, mut g: Cfg, at: int, copies: int, side: int) -> int {
+    if vp_halves(m, g, at) { return vp_sums_halves(m, g, at, copies, side) }
     let n = g.w.x.red.d[at + RD_COUNT()] * copies
     let from = g.w.x.red.d[at + RD_ACC()] + side
     let bad = if vp_calm(m, g, at) { lp_int(m, g, T_I32(), 0) } else { lp_put(m, g, ins_free(m, O_QCGET(), T_I32(), 0 - 1, 0 - 1, 0 - 1, 0, 0)) }
@@ -418,10 +444,37 @@ fn vp_sums(mut m: Ir, mut g: Cfg, at: int, copies: int, side: int) -> int {
     let half = lp_int(m, g, T_I64(), 32)
     let x = lp_add(m, g, l, lp_bin(m, g, O_SHL(), T_I64(), h, half))
     let up = lp_add(m, g, lp_bin(m, g, O_SAR(), T_I64(), h, half), vp_carry(m, g, x, l))
+    vp_add(m, g, at, x, up)
+    return bad
+}
+
+// The total of the t is low + 2^64 * up; every round has added 2^63 too much
+fn vp_sums_halves(mut m: Ir, mut g: Cfg, at: int, copies: int, side: int) -> int {
+    let n = g.w.x.red.d[at + RD_COUNT()] * copies
+    let half = lp_int(m, g, T_I64(), 32)
+    mut low = vp_all(m, g, g.w.x.red.d[at + RD_ACC()] + side, n)
+    let h = vp_all(m, g, g.w.x.red.d[at + RD_ROW() + RD_ACC()] + side, n)
+    mut up = lp_add(m, g, lp_bin(m, g, O_SHR(), T_I64(), h, half), vp_carry(m, g, low, lp_bin(m, g, O_SHL(), T_I64(), h, half)))
+    if vp_signed(m, g, at) {
+        let rounds = lp_sub(m, g, g.w.x.now.to, g.w.x.now.done)
+        let more = lp_bin(m, g, O_SHL(), T_I64(), rounds, lp_int(m, g, T_I64(), 63))
+        up = lp_sub(m, g, lp_sub(m, g, up, lp_bin(m, g, O_SHR(), T_I64(), rounds, lp_int(m, g, T_I64(), 1))), vp_carry(m, g, low, more))
+        low = lp_sub(m, g, low, more)
+    }
+    vp_add(m, g, at, low, up)
+    return lp_int(m, g, T_I32(), 0)
+}
+// The lanes of n registers in one number
+fn vp_all(mut m: Ir, mut g: Cfg, from: int, n: int) -> int {
+    mut x = g.w.x.acc.d[from]
+    for i in irange(1, n) { x = vc_op2(m, g, O_VADD(), vc_shape(64), x, g.w.x.acc.d[from + 2 * i]) }
+    return vc_scalar(m, g, O_VADDV(), T_I64(), 64, x, 0)
+}
+// x + 2^64 * up goes into both halves in RD_NOW
+fn vp_add(mut m: Ir, mut g: Cfg, at: int, x: int, up: int) {
     let lo = lp_add(m, g, g.w.x.red.d[at + RD_NOW()], x)
     g.w.x.red.d[at + RD_NOW()] = lo
     let hi = at + RD_ROW() + RD_NOW()
     g.w.x.red.d[hi] = lp_add(m, g, lp_add(m, g, g.w.x.red.d[hi], up), vp_carry(m, g, lo, x))
-    return bad
 }
 fn vp_carry(mut m: Ir, mut g: Cfg, sum: int, part: int) -> int { return lp_un(m, g, O_ZEXT(), T_I64(), lp_cmp(m, g, C_ULT(), sum, part)) }

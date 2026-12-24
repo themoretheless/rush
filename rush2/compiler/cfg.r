@@ -81,6 +81,7 @@ struct VecNow {
     head: int, latch: int, block: int,  // first and last block of the vector loop, block in work
     rest: int,                          // block in front of the loop itself, for the rounds that are left
     trip: int, done: int, total: int,   // rounds of the loop, done so far, for the vector loops
+    to: int,                            // the round behind the last one of a vector loop
     place: int, round: int,             // number of the first round of a vector loop, and of a turn when it is needed
     ok: int,                            // mask: the checks of the turn in work that hold, -1 = there are none
     sticky: bool, keep: bool,           // needs the sticky flag; the last round is left to the loop
@@ -96,7 +97,7 @@ fn vec_work_new() -> VecWork {
         tick: 1, mark: ints_new(64), kind: ints_new(64), need: ints_new(64), wide: ints_new(64), row: ints_new(64), uses: ints_new(64), htick: 1, have: ints_new(64), hmark: ints_new(64),
         alt: ints_new(64), parts: ints_new(64), fix: ints_new(64), list: ints_new(64), red: ints_new(64), mem: ints_new(64), grp: ints_new(64), lim: ints_new(64), near: ints_new(64),
         bad: ints_new(16), fits: ints_new(16), guard: ints_new(64), gd: ints_new(64), acc: ints_new(64), ivs: ints_new(16), blocks: ints_new(16), ring: ints_new(16), late: ints_new(64), last: ints_new(64), notes: ints_new(64),
-        now: VecNow { r: 0, rounds: 0, copies: 0, copy: 0, most: 0, apart: 0, limit: 0, front: 0 - 1, enter: 0 - 1, head: 0 - 1, latch: 0 - 1, block: 0 - 1, rest: 0 - 1, trip: 0 - 1, done: 0 - 1, total: 0 - 1, place: 0 - 1, round: 0 - 1, ok: 0 - 1, sticky: false, keep: false, last: 0, wait: false, ops: 0, wide: 0, why: 0, weave: false, pass: false, scalar: false }
+        now: VecNow { r: 0, rounds: 0, copies: 0, copy: 0, most: 0, apart: 0, limit: 0, front: 0 - 1, enter: 0 - 1, head: 0 - 1, latch: 0 - 1, block: 0 - 1, rest: 0 - 1, trip: 0 - 1, done: 0 - 1, total: 0 - 1, to: 0 - 1, place: 0 - 1, round: 0 - 1, ok: 0 - 1, sticky: false, keep: false, last: 0, wait: false, ops: 0, wide: 0, why: 0, weave: false, pass: false, scalar: false }
     }
 }
 

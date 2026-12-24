@@ -1564,7 +1564,7 @@ fn vec_weight(op: int) -> int {
 }
 
 // The time one round of the loop itself takes at least
-fn vec_scalar_time(m: Ir, g: Cfg, r: int) -> int {
+fn vec_scalar_time(m: Ir, mut g: Cfg, r: int) -> int {
     mut ints = 0
     mut floats = 0
     mut loads = 0
@@ -1584,6 +1584,12 @@ fn vec_scalar_time(m: Ir, g: Cfg, r: int) -> int {
         else if op >= O_FADD() && op <= O_BITS() || op == O_FCMP() { floats += vec_weight(op) }
         else if g.w.x.need.d[v] > 0 && !(op >= O_SEXT() && op <= O_TRUNC()) { ints += 1 }
         i += 1
+    }
+    // Exact totals are off the list too: sum, comparison, sign, carry and two more sums
+    i = 0
+    while i < g.w.x.red.n {
+        if vp_is(g, i) { if vp_first(g, i) && vp_halves(m, g, i) { ints += 6 } }
+        i += RD_ROW()
     }
     // Sums in 32 lanes are off the list: a load, the sum and a store
     let rings = g.w.x.ring.n / RG_ROW()
@@ -1872,6 +1878,7 @@ fn vec_loop(mut m: Ir, mut g: Cfg, r: int) -> bool {
     if !g.w.v.exact { g.w.x.now.keep = true }
     let rounds = g.w.x.now.rounds
     if g.w.v.most < rounds { return ve_no(g, NO_ROUNDS()) }
+    if !g.w.x.now.scalar { vp_limit(m, g) }
     g.w.x.blocks.n = 0
     g.w.x.fix.n = 0
     g.w.x.now.front = pre

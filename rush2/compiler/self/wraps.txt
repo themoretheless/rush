@@ -83,6 +83,7 @@ a64emit.r | addi_fits(0 - low) | addi_fits(0 -% low)
 loop_facts.r | g.w.v.rows.d[x] * kx + g.w.v.rows.d[y] * ky | g.w.v.rows.d[x] *% kx +% g.w.v.rows.d[y] *% ky
 loop_facts.r | g.w.v.rows.d[x + 2 + 2 * i] * kx | g.w.v.rows.d[x + 2 + 2 * i] *% kx
 loop_facts.r | g.w.v.rows.d[y + 2 + 2 * i] * ky | g.w.v.rows.d[y + 2 + 2 * i] *% ky
+loop_facts.r | g.w.v.rows.d[at + 2 + 2 * i] += k | g.w.v.rows.d[at + 2 + 2 * i] = g.w.v.rows.d[at + 2 + 2 * i] +% k
 
 # x86-64: numbers of a division, numbers that fill every lane, a constant beside the least or greatest one
 x64int.r | fn xmagic_u xmagic_s xmagic_u63
@@ -114,3 +115,12 @@ interp.r | vm_blank_up(a * (w[1] & (0 - w[1]))) | vm_blank_up(a *% (w[1] & (0 -%
 snap.r | let far = hi - lo | let far = hi -% lo
 gpu_range.r | fn gn_adds gn_muls gn_row
 prove.r | let s = a + b | let s = a +% b
+
+# counters in lanes: a step like that of i << 62 leaves 64 bits after a few rounds, as the lanes do
+vec_code.r | step * i) & mask | step *% i) & mask
+vec_code.r | step * (i + 64 / w) | step *% (i + 64 / w)
+vec_code.r | let each = 128 / w * step | let each = 128 / w *% step
+vec_code.r | let far = nth * each | let far = nth *% each
+vec_code.r | vc_same(m, g, 4 * each, w) | vc_same(m, g, 4 *% each, w)
+vec_code.r | nth % 4 * each | nth % 4 *% each
+vec_loop.r | n * g.w.x.ivs.d[i + 3] | n *% g.w.x.ivs.d[i + 3]

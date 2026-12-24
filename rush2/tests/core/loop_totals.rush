@@ -1,0 +1,110 @@
+// Totals of numbers of 64 bits whose parts leave 64 bits on the way: every length around the size of a round, and data that ends at both
+// limits of int and one step behind them. The reference keeps the halves of every number apart
+fn wanted(start: int, xs: [int]) -> str {
+    mut up = start >> 32
+    mut low = start & 0xffffffff
+    for x in xs {
+        up += x >> 32
+        low += x & 0xffffffff
+    }
+    up += low >> 32
+    if up < -2147483648 || up > 2147483647 { return "none" }
+    f"{(up << 32) | (low & 0xffffffff)}"
+}
+
+fn plain(start: int, xs: [int]) -> int { mut s = start ; for x in xs { s += x } ; s }
+fn less(start: int, xs: [int]) -> int { mut s = start ; for x in xs { s -= x } ; s }
+fn above(start: int, xs: [int]) -> int { mut s = start ; for x in xs { if x > 1000 { s += x } } ; s }
+fn unsigned(start: int, xs: [int]) -> int { mut s = start ; for x in xs { s += x & int.MAX } ; s }
+fn mixed(start: int, xs: [int]) -> int { mut s = start ; for i in 0..xs.len() { s += xs[i] ^ (i << 62) } ; s }
+// A counter whose lanes leave 64 bits after two rounds
+fn steps(xs: [int]) -> List<int> {
+    mut o = xs
+    mut s = 1
+    for i in 0..xs.len() { o[i] = xs[i] ^ s ; s = s +% 4611686018427387904 }
+    o
+}
+fn twice(xs: [int]) -> List<int> {
+    mut o = xs
+    for i in 0..xs.len() { o[i] = ((i << 62) -% xs[i]) +% (i << 62) }
+    o
+}
+fn kept(start: int, xs: [int]) -> int {
+    mut o = xs
+    mut s = start
+    for i in 0..xs.len() { let y = xs[i] ^ 5 ; o[i] = y ; s += y }
+    for i in 0..xs.len() { if o[i] != xs[i] ^ 5 { print("a number was lost") } }
+    s
+}
+fn both(start: int, xs: [int]) -> str {
+    mut s = start
+    mut t = 0
+    for x in xs { s += x ; t += x >> 1 }
+    f"{s} {t}"
+}
+fn rows(start: int, xs: [int]) -> int {
+    mut s = start
+    for k in 0..3 { for x in xs { s += x ^ k } }
+    s
+}
+
+fn said(r: int ! Error) -> str { match r { Ok(n) => f"{n}", Err(_) => "none" } }
+
+fn main() {
+    mut bad = 0
+    mut fits = 0
+    mut fails = 0
+    mut z: u64 = 7
+    for n in [0, 1, 2, 3, 4, 5, 7, 8, 9, 15, 16, 17, 23, 31, 32, 33, 47, 63, 64, 65, 100, 1027] {
+        for kind in 0..10 {
+            mut xs = List<int>()
+            for i in 0..n {
+                z = z *% 6364136223846793005 +% 1442695040888963407
+                let r = int.wrapping(z ^ (z >> 29))
+                xs.push(match kind {
+                    0 => r
+                    1 => r >> 20
+                    2 => if i % 2 == 0 { int.MAX } else { int.MIN }
+                    3 => if i % 2 == 0 { int.MIN } else { int.MAX }
+                    4 => int.MAX / n +% (if i < int.MAX % n { 1 } else { 0 })
+                    5 => int.MAX / n +% (if i <= int.MAX % n { 1 } else { 0 })
+                    6 => int.MIN / n -% (if i < -(int.MIN % n) { 1 } else { 0 })
+                    7 => int.MIN / n -% (if i <= -(int.MIN % n) { 1 } else { 0 })
+                    8 => if i == n / 2 { int.MIN } else { 4294967295 }
+                    _ => if i % 8 < 4 { int.MAX } else { -int.MAX }
+                })
+            }
+            let far = steps(xs)
+            let two = twice(xs)
+            for i in 0..n { if far[i] != xs[i] ^ (1 | (i << 62)) { bad += 1 ; print(f"steps {n} {kind} {i}") } }
+            for i in 0..n { if two[i] != (i << 63) -% xs[i] { bad += 1 ; print(f"twice {n} {kind} {i}") } }
+            for start in [0, 1, -1, int.MAX, int.MIN] {
+                mut m = List<int>()
+                mut three = List<int>()
+                for k in 0..3 { for x in xs { three.push(x ^ k) } }
+                for i in 0..n { m.push(xs[i] ^ (i << 62)) }
+                let want = [
+                    wanted(start, xs), wanted(start, xs.map(|x| if x > 1000 { x } else { 0 }).collect()), wanted(start, xs.map(|x| x & int.MAX).collect()),
+                    wanted(start, m), wanted(start, xs.map(|x| x ^ 5).collect()), wanted(start, three)
+                ]
+                let got = [
+                    said(attempt { plain(start, xs) }), said(attempt { above(start, xs) }), said(attempt { unsigned(start, xs) }),
+                    said(attempt { mixed(start, xs) }), said(attempt { kept(start, xs) }), said(attempt { rows(start, xs) })
+                ]
+                for k in 0..want.len() {
+                    if want[k] == "none" { fails += 1 } else { fits += 1 }
+                    if want[k] != got[k] { bad += 1 ; if bad < 9 { print(f"{n} {kind} {start} loop {k}: {got[k]}, not {want[k]}") } }
+                }
+                let half = wanted(0, xs.map(|x| x >> 1).collect())
+                let pair = match attempt { both(start, xs) } { Ok(s) => s, Err(_) => "none" }
+                if pair != (if want[0] == "none" || half == "none" { "none" } else { f"{want[0]} {half}" }) { bad += 1 ; print(f"both {n} {kind} {start}") }
+                // Minus the numbers, where all of them have a counterpart
+                if kind != 0 && !xs.contains(int.MIN) && start != int.MIN {
+                    if said(attempt { less(start, xs) }) != wanted(start, xs.map(|x| -x).collect()) { bad += 1 ; print(f"less {n} {kind} {start}") }
+                }
+            }
+        }
+    }
+    print(f"{fits} fit, {fails} do not")
+    print(if bad == 0 { "ok" } else { "wrong" })
+}
