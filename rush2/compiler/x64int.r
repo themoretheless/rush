@@ -383,12 +383,30 @@ fn xl_one_bit(mut c: X64, m: Ir, d: int, sf: int, op: int, a: int, b: int) -> bo
     return true
 }
 
+// (x >> n) & ((1 << w) - 1) in a loop that needs x again: one instruction with a number from a register, not a copy, a shift and a mask
+fn xl_field(mut c: X64, m: Ir, d: int, sf: int, a: int, value: int) -> bool {
+    if c.sel.home == c.sel.cur { return false }
+    let r = xl_look(c, m, a)
+    if r < 0 { return false }
+    let n = shift_of(m, r, O_SHR(), T_I32() + sf)
+    let mask = if sf == 0 { zext32(value) } else { value }
+    if mask <= 0 || mask >= 1 << 62 { return false }
+    let w = log2_of(mask + 1)
+    if n <= 0 || w <= 0 || n + w >= 32 + 32 * sf { return false }
+    if c.v.uses[sl_root(m, m.ins.a[r])] < 2 { return false }
+    let by = xl_const(c, KC_INT(), n + (w << 8), 0, 0, xl_near(c))
+    xl_arg(c, m, m.ins.a[r], 4 + 4 * sf)
+    xem_arg(c, XW_BEXTR() + (sf << 12) + XP_DN(), XR_DN() + XR_FSET(), d, by, NONE())
+    return true
+}
+
 // op: 0 = and, 1 = or, 2 = xor
 fn xl_logic(mut c: X64, m: Ir, d: int, sf: int, op: int, x: int, y: int) {
     let swap = is_const(m, x) && !is_const(m, y)
     let a = if swap { y } else { x }
     let b = if swap { x } else { y }
     if is_const(m, b) {
+        if op == 0 { if xl_field(c, m, d, sf, a, const_of(m, b)) { return } }
         if op == 0 { xl_and_imm(c, m, d, sf, a, const_of(m, b)) } else { xl_or_imm(c, m, d, sf, op, a, const_of(m, b)) }
         return
     }

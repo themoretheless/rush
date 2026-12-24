@@ -161,6 +161,15 @@ fn xconst_close(mut c: X64) {
     }
 }
 
+// The way into the innermost loop: an address that would live through the whole function finds no register where it is needed
+fn xl_near(c: X64) -> int {
+    if c.sel.home == c.sel.cur { return c.sel.cur }
+    let h = c.b.head.d[c.sel.cur]
+    if h < 0 { return c.sel.home }
+    let p = c.b.before.d[h]
+    return if c.b.freq.d[p] < c.b.freq.d[c.sel.cur] { p } else { c.sel.home }
+}
+
 // The cheapest block for something that needs nothing but the value v (or -1: nothing at all)
 fn xl_home(c: X64, v: int, m: Ir) -> int {
     mut best = c.sel.cur
@@ -237,7 +246,7 @@ fn xl_reg(mut c: X64, m: Ir, v: int) -> int {
         if ty <= T_I64() { return xl_int(c, 0, 1) }
         return xl_const(c, KC_FLT(), 0, ty - T_F32(), kind_of_type(ty), c.sel.home)
     }
-    if op == O_ADDR() { return xl_const(c, KC_ADDR(), m.ins.x[r], 0, 0, c.sel.home) }
+    if op == O_ADDR() { return xl_const(c, KC_ADDR(), m.ins.x[r], 0, 0, xl_near(c)) }
     if op == O_PARAM() {
         let at = c.ploc.d[m.ins.x[r]]
         if at < 0 { return xl_const(c, KC_ARG(), 0 - 2 - at, ty, kind_of_type(ty), c.sel.home) }
