@@ -133,13 +133,15 @@ fn un_sum(m: Ir, mut g: Cfg, r: int, p: int, alone: bool) -> bool {
 }
 
 // A running sum: phi p becomes p + x, and others look at it in every round. In a turn each round adds the sum of the
-// addends so far to the phi of the turn, so the turns wait for each other once and not in every round
+// addends so far to the phi of the turn, so the turns wait for each other once and not in every round.
+// Not on x86-64 for operations of one cycle: a round has no less than one store, and the sums of a turn cost more than the wait
 fn un_running(m: Ir, mut g: Cfg, r: int, p: int) -> bool {
     if m.ins.ty[p] > T_I64() { return false }
     let latch = g.w.t.latch.d[r]
     let v = lp_phi_of(m, p, latch)
     let op = m.ins.op[v]
     let checked = op == O_SADDT() && m.ins.ty[p] == T_I64()
+    if m.ops.flags[O_NO_RECORDS()] != 0 && un_latency(op) == 1 { return false }
     if (!un_is_free(op) && !checked) || !lp_varies(g, m, r, v) || !dominates(g, m.ins.blk[v], latch) { return false }
     let x = if m.ins.a[v] == p { m.ins.b[v] } else { m.ins.a[v] }
     if x == p || (m.ins.a[v] != p && m.ins.b[v] != p) { return false }
@@ -282,7 +284,7 @@ fn un_phis(m: Ir, mut g: Cfg, r: int) {
 }
 
 // Time of one round in units of 1/420 cycle when a turn has n rounds; `saved` checks are gone
-fn un_time(g: Cfg, r: int, n: int, saved: int) -> int {
+fn un_time(m: Ir, g: Cfg, r: int, n: int, saved: int) -> int {
     let joined = un_is_joined(g, n)
     let early = if joined { g.w.x.bad.n - g.w.p.d[UM_AHEAD()] } else { 0 }
     let checks = g.w.p.d[UM_CHECKS()] - saved
@@ -292,20 +294,22 @@ fn un_time(g: Cfg, r: int, n: int, saved: int) -> int {
     let loads = g.w.p.d[UM_LOADS()] * 140 - if joined { g.w.p.d[UM_PAIRS()] * 70 } else { 0 }
     let work = max2(g.w.p.d[UM_FLOATS()] * 105, max2(loads, g.w.p.d[UM_STORES()] * 210))
     let chain = max2(g.w.p.d[UM_CHAIN()], if n > 1 { 0 } else { g.w.p.d[UM_SUMS()] })
+    // On x86-64 the jump back delays the chain a little: a round of one cycle took 1.15 to 1.25 alone, 1.03 to 1.05 in a turn of two, 1.0 in one of four
+    let back = if m.ops.flags[O_NO_RECORDS()] != 0 { 100 / n } else { 0 }
     // One jump that is taken per turn, every other branch inside a round, and the jumps of checks that never happen
     let jumps = (420 + (210 * (g.w.t.count.d[r] - 1) + 168 * (checks - early)) * n) / n
-    return max2(max2(max2(work, ints * 60), max2(chain * 420, jumps)), (all * 42 * n + shared * 42) / n)
+    return max2(max2(max2(work, ints * 60), max2(chain * 420 + back, jumps)), (all * 42 * n + shared * 42) / n)
 }
 
 // Rounds in a turn, 0 = the loop stays as it is
 fn un_copies(m: Ir, mut g: Cfg, r: int) -> int {
     let size = lp_size(g, m, r)
-    let now = un_time(g, r, 1, 0)
+    let now = un_time(m, g, r, 1, 0)
     mut best = 1
-    mut least = un_time(g, r, 1, g.w.x.lim.n)
+    mut least = un_time(m, g, r, 1, g.w.x.lim.n)
     mut n = 2
     while n <= 8 && size * n <= 64 && (g.w.p.d[UM_AHEAD()] == 0 || un_is_joined(g, n)) {
-        let t = un_time(g, r, n, g.w.x.lim.n)
+        let t = un_time(m, g, r, n, g.w.x.lim.n)
         if t * 20 <= least * 19 {
             best = n
             least = t
