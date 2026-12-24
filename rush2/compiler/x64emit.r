@@ -1122,7 +1122,7 @@ fn xout_function(mut c: X64, m: Ir, mut o: Obj, f: int) {
     xout_bytes(c, m)
     xout_sizes(c)
     xout_clobbers(c, f)
-    while (o.text.n & 15) != 0 { put(o.text, 0xCC) }
+    while (o.text.n & 63) != 0 { put(o.text, 0xCC) }
     let start = o.text.n
     xout_join(c, o)
     let size = o.text.n - start

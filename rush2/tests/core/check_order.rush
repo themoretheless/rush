@@ -1,0 +1,41 @@
+// Checks of a loop stand behind the arithmetic that the next round waits for, and what a check computes may be used by it.
+fn chain(start: int) -> int {
+    mut x = start
+    mut steps = 0
+    while x != 1 {
+        x = if x % 2 == 0 { x / 2 } else { 3 * x + 1 }
+        steps += 1
+    }
+    steps
+}
+
+// A sum that is checked and used by the arithmetic behind it, next to one that is not
+fn mix(xs: [int], k: int) -> (int, int, int) {
+    mut (a, b, c) = (k, 1, 0)
+    for x in xs {
+        a = (a >> 1) + x
+        b = (b ^ a) & 0xffff_ffff
+        c += b % 7
+        a = if a % 3 == 0 { a / 3 } else { a - x * 2 }
+    }
+    (a, b, c)
+}
+
+// Two checked chains side by side, up to the last round that fits
+fn first(n: int) -> (int, int) {
+    mut (slow, fast) = (1, 1)
+    for i in 0..n {
+        slow += slow / 2 + i
+        fast = (fast * 3) ^ (i & 1)
+    }
+    (slow, fast)
+}
+
+fn main() {
+    mut total = 0
+    for n in 1..3000 { total += chain(n) }
+    print(f"{total} {chain(27)} {chain(837799)}")
+    let xs = (0..500).map(|i| i * 7919 % 1009 - 300).collect()
+    print(f"{mix(xs, 5)} {mix(xs, -(1 << 40))} {mix(xs, int.MAX)}")
+    print(first(39))
+}

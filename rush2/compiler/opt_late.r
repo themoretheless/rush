@@ -8,6 +8,36 @@ fn late_far(m: Ir, c: int) -> bool {
     return m.ins.op[b] == O_CONST() && lsr(m.ins.x[b], 32) != 0
 }
 
+// The branch t of block b leaves for something rare when condition c holds. The arithmetic at the start of the usual way `no` that waits for no check
+// goes in front of the comparison (see late_order)
+fn late_before(mut m: Ir, o: Opt, b: int, t: int, c: int, no: int) {
+    if n_preds(o.g, no) != 1 || o.g.depth.d[no] != o.g.depth.d[b] { return }
+    mut run = ints_new(64)
+    mut back = ints_new(64)
+    mut v = m.blk.first[no]
+    while v >= 0 && run.n < 40 {
+        if !late_plain(m, v) && !late_checks(m, v) { break }
+        ints_push(run, v)
+        v = m.ins.nx[v]
+    }
+    if late_behind(m, o, run, back) != 0 { return }
+    for i in irange(0, run.n) {
+        if back.d[i] == 0 {
+            ins_unlink(m, run.d[i])
+            ins_link_before(m, run.d[i], t)
+        }
+    }
+    let sum = m.ins.a[c]
+    if m.ins.op[sum] == O_ADD() && m.ins.blk[sum] == b && one_use(o, sum) {
+        ins_unlink(m, sum)
+        ins_link_before(m, sum, t)
+    }
+    if m.ins.blk[c] == b && one_use(o, c) {
+        ins_unlink(m, c)
+        ins_link_before(m, c, t)
+    }
+}
+
 fn late_split(mut m: Ir, mut o: Opt, b: int) -> bool {
     let t = m.blk.last[b]
     if m.ins.op[t] != O_BR() || o.g.depth.d[b] == 0 { return false }
@@ -36,6 +66,7 @@ fn late_split(mut m: Ir, mut o: Opt, b: int) -> bool {
         v = m.ins.nx[v]
     }
     ins_remove(m, both)
+    if m.ops.flags[O_NO_RECORDS()] != 0 { late_before(m, o, b, t, first, no) }
     return true
 }
 
@@ -934,6 +965,91 @@ fn late_sets(mut m: Ir, mut o: Opt) -> bool {
     return any
 }
 
+// ---- checks behind the work ---------------------------------------------------------------------------------------------------
+// x = if x % 2 == 0 { x / 2 } else { 3 * x + 1 } ; steps += 1     A check in a loop always holds, but its comparison takes the place of the operations
+// the next round waits for: a round of three cycles took three or four, and which one it was depended on the address of the loop. So the checks of a
+// block and what only they need go behind the arithmetic that nothing holds back. They keep their order, and nothing that touches memory, may fail
+// or is a call changes its place. Only for x86-64.
+fn late_plain(m: Ir, v: int) -> bool {
+    let op = m.ins.op[v]
+    if op == O_CONST() { return true }
+    if op == O_PHI() || op >= O_SDIV() && op <= O_UREM() { return false }
+    return m.ops.shape[op] <= 3 && (m.ops.flags[op] == 0 || m.ops.flags[op] == 1)
+}
+
+fn late_checks(m: Ir, v: int) -> bool {
+    let op = m.ins.op[v]
+    return op == O_CHK() || op == O_CHKIDX() || op >= O_SADDT() && op <= O_UMULT()
+}
+
+fn late_asks(m: Ir, u: int, v: int) -> bool { return m.ins.a[u] == v || m.ins.b[u] == v || m.ins.c[u] == v }
+
+// The operations from the one behind the last check that has to stay up to `end`: which of them go behind the others? `run` holds them in order, `back` is 1 for those
+fn late_behind(m: Ir, o: Opt, run: Ints, mut back: Ints) -> int {
+    back.n = 0
+    for i in irange(0, run.n) { ints_push(back, 0) }
+    mut i = run.n - 1
+    while i >= 0 {
+        let v = run.d[i]
+        mut uses = 0
+        mut stays = false
+        for j in irange(i + 1, run.n) {
+            let u = run.d[j]
+            if late_asks(m, u, v) {
+                uses += b2i(m.ins.a[u] == v) + b2i(m.ins.b[u] == v) + b2i(m.ins.c[u] == v)
+                if back.d[j] == 0 { stays = true }
+            }
+        }
+        if late_checks(m, v) {
+            if stays { return i + 1 }
+            back.d[i] = 1
+        } else if !stays && uses > 0 && uses == o.uses.d[v] { back.d[i] = 1 }
+        i -= 1
+    }
+    return 0
+}
+
+fn late_reorder(mut m: Ir, o: Opt, run: Ints, mut back: Ints, end: int) -> bool {
+    if run.n < 3 { return false }
+    let from = late_behind(m, o, run, back)
+    mut last = run.n - 1
+    while last >= from && (back.d[last] == 1 || m.ins.op[run.d[last]] == O_CONST()) { last -= 1 }
+    mut any = false
+    for i in irange(from, last) {
+        if back.d[i] == 1 && late_checks(m, run.d[i]) { any = true }
+    }
+    if !any { return false }
+    for i in irange(from, run.n) {
+        if back.d[i] == 1 {
+            let v = run.d[i]
+            ins_unlink(m, v)
+            ins_link_before(m, v, end)
+        }
+    }
+    return true
+}
+
+fn late_order(mut m: Ir, mut o: Opt) -> bool {
+    mut any = false
+    mut run = ints_new(64)
+    mut back = ints_new(64)
+    count_uses(m, o)
+    for i in irange(0, o.g.order.n) {
+        let b = o.g.order.d[i]
+        if o.g.depth.d[b] == 0 { continue }
+        run.n = 0
+        mut v = m.blk.first[b]
+        while v >= 0 {
+            if run.n < 40 && (late_plain(m, v) || late_checks(m, v)) { ints_push(run, v) } else {
+                if late_reorder(m, o, run, back, v) { any = true }
+                run.n = 0
+            }
+            v = m.ins.nx[v]
+        }
+    }
+    return any
+}
+
 fn late(mut m: Ir, mut o: Opt) -> bool {
     mut any = false
     if m.ops.flags[O_NO_RECORDS()] != 0 { if late_sets(m, o) { any = true } }
@@ -977,5 +1093,6 @@ fn late(mut m: Ir, mut o: Opt) -> bool {
         }
     }
     for i in irange(0, copies.n) { if late_mcopy_one(m, copies.d[i]) { any = true } }
+    if m.ops.flags[O_NO_RECORDS()] != 0 { if late_order(m, o) { any = true } }
     return any
 }
