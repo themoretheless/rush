@@ -1,5 +1,6 @@
-// Totals of numbers of 64 bits whose parts leave 64 bits on the way: every length around the size of a round, and data that ends at both
-// limits of int and one step behind them. The reference keeps the halves of every number apart
+// Totals of numbers of 64 bits whose parts leave 64 bits on the way: every length around the size of a round, around the
+// blocks of 16384 rounds after which x86-64 adds up, and data that ends at both limits of int and one step behind them.
+// The reference keeps the halves of every number apart
 fn wanted(start: int, xs: [int]) -> str {
     mut up = start >> 32
     mut low = start & 0xffffffff
@@ -55,8 +56,8 @@ fn main() {
     mut fits = 0
     mut fails = 0
     mut z: u64 = 7
-    for n in [0, 1, 2, 3, 4, 5, 7, 8, 9, 15, 16, 17, 23, 31, 32, 33, 47, 63, 64, 65, 100, 1027] {
-        for kind in 0..10 {
+    for n in [0, 1, 2, 3, 4, 5, 7, 8, 9, 15, 16, 17, 23, 31, 32, 33, 47, 63, 64, 65, 100, 1027, 16383, 16384, 16399, 16400, 40007, 140001] {
+        for kind in 0..13 {
             mut xs = List<int>()
             for i in 0..n {
                 z = z *% 6364136223846793005 +% 1442695040888963407
@@ -71,7 +72,11 @@ fn main() {
                     6 => int.MIN / n -% (if i < -(int.MIN % n) { 1 } else { 0 })
                     7 => int.MIN / n -% (if i <= -(int.MIN % n) { 1 } else { 0 })
                     8 => if i == n / 2 { int.MIN } else { 4294967295 }
-                    _ => if i % 8 < 4 { int.MAX } else { -int.MAX }
+                    9 => if i % 8 < 4 { int.MAX } else { -int.MAX }
+                    // Far outside of 64 bits in the middle, and halves whose lower bits are all set
+                    10 => if i < n / 2 { int.MAX } else { -int.MAX }
+                    11 => if i < n / 2 { int.MIN } else { int.MAX }
+                    _ => if i % 2 == 0 { -0x7fff_8000_0001 } else { 0x7fff_7fff_ffff }
                 })
             }
             let far = steps(xs)

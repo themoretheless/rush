@@ -1725,6 +1725,7 @@ fn vec_try(mut m: Ir, mut g: Cfg, r: int) -> int {
     g.w.x.now.long = products >= 2
     g.w.x.now.weave = slow || g.w.x.now.long
     if vl_any(g) { return vl_copies(g, fixed, own, come) }
+    let total = g.w.x.red.n == 2 * RD_ROW() && vp_is(g, 0) && vp_halves(m, g, 0) && ops <= 8
     mut copies = 1
     while copies < 8 {
         let next = copies * 2
@@ -1732,7 +1733,8 @@ fn vec_try(mut m: Ir, mut g: Cfg, r: int) -> int {
         let busy = ops * copies >= 16 && (sums == 0 || time * copies >= 1260)
         // The back end for x86-64 joins two copies to vectors of 256 bits
         // A chain of wide products waits longer than it computes: two such vectors overlap
-        let joined = m.ops.flags[O_NO_RECORDS()] != 0 && (next == 2 || (next == 4 && products >= 2))
+        // A total of integers alone waits for memory: four such vectors have the fewest instructions around it
+        let joined = m.ops.flags[O_NO_RECORDS()] != 0 && (next == 2 || (next == 4 && products >= 2) || (next == 8 && total))
         if (busy && !joined) || fixed + own * next + come > 30 || ops * next > (if joined { if next == 4 { 320 } else { 160 } } else { 80 }) || (next == 8 && sums == 0) { break }
         if g.w.v.most / next < 2 * g.w.x.now.rounds || next * g.w.x.now.rounds > min2(g.w.x.now.apart, g.w.x.now.limit) { break }
         copies = next

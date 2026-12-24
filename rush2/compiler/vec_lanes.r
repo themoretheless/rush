@@ -228,9 +228,12 @@ fn vl_copies(g: Cfg, fixed: int, own: int, come: int) -> int {
 // The loop itself adds x to 128 bits: lo2 = lo + x, hi2 = hi + (x >> 63) + (lo2 < x). In vectors the lanes are plain sums of 64 bits that set the
 // sticky flag when one of them leaves its range. Behind the vector loop they are joined without loss; when the flag is set, nothing of it
 // counts and the loop itself does these rounds again.
-// x86-64 has no such sum, and testing every lane costs four times the addition. There two sums are kept: of t = x + 2^63, taken as a number
-// without a sign, and of the upper halves of t. For up to 2^32 rounds the second one, H, holds every bit, and all t together are H * 2^32 + E
-// with 0 <= E < 2^64: E is what the first one differs from H * 2^32 by. Nothing is tested, and no round is done again.
+// x86-64 has no such sum, and testing every lane costs four times the addition. There two sums are kept: L of x, modulo 2^64, and H, which says
+// about how large the whole is. L is what the whole differs from H by. Nothing is tested, and no round is done again.
+//   x >= 0: H is the sum of x >> 32. For up to 2^32 rounds it holds every bit, and the whole is H * 2^32 + E with 0 <= E < 2^64
+//   other x: H is the sum of x with both of its 32-bit halves shifted right by 15, the sign too, taken as one number again. For each round
+//   H * 2^15 differs from x by less than 2^47 + 2^32, so for up to 2^14 rounds the whole is H * 2^15 + E with -2^62 < E < 2^62; and H stays
+//   below 2^62 + 2^46
 fn RM_PAIR() -> int { return 3 }        // mode of the two reductions, that of lo first
 
 // Do lo and hi, two phis of the header, make such a total? Then their steps leave the list and both become reductions
@@ -353,10 +356,12 @@ fn vp_count(m: Ir, mut g: Cfg, at: int) -> int { return if vp_first(g, at) || vp
 // Are the upper halves summed on their own, in the registers of the row of hi?
 fn vp_halves(m: Ir, mut g: Cfg, at: int) -> bool { return m.ops.flags[O_NO_RECORDS()] != 0 && !vp_little(g, at) && !vp_calm(m, g, at) }
 fn VP_HALVES() -> int { return 1 << 32 }  // rounds for which they are enough
+fn VP_SHIFTED() -> int { return 1 << 14 } // the same with a sign
+fn VP_SHIFT() -> int { return 15 }
 fn vp_limit(m: Ir, mut g: Cfg) {
     mut at = 0
     while at < g.w.x.red.n {
-        if vp_is(g, at) { if vp_halves(m, g, at) { g.w.x.now.limit = min2(g.w.x.now.limit, VP_HALVES()) } }
+        if vp_is(g, at) { if vp_halves(m, g, at) { g.w.x.now.limit = min2(g.w.x.now.limit, if vp_signed(m, g, at) { VP_SHIFTED() } else { VP_HALVES() }) } }
         at += RD_ROW()
     }
 }
@@ -407,9 +412,9 @@ fn vp_copy(mut m: Ir, mut g: Cfg) {
                 let pairs = m.ins.op[y] == O_VUADALP() || m.ins.op[y] == O_VSADALP()
                 if vp_halves(m, g, at) {
                     let up = vc_acc(g, at + RD_ROW(), j)
-                    let t = if vp_signed(m, g, at) { vc_op2(m, g, O_VXOR(), VC_16B(), y, vc_same(m, g, LP_MIN(), 64)) } else { y }
-                    g.w.x.acc.d[i] = vc_op2(m, g, O_VADD(), vc_shape(64), old, t)
-                    g.w.x.acc.d[up] = vc_op2(m, g, O_VADD(), vc_shape(64), g.w.x.acc.d[up], vc_op(m, g, O_VSHR(), vc_shape(64), t, 0 - 1, 0 - 1, 32))
+                    let part = if vp_signed(m, g, at) { vc_op(m, g, O_VSAR(), VC_4S(), y, 0 - 1, 0 - 1, VP_SHIFT()) } else { vc_op(m, g, O_VSHR(), vc_shape(64), y, 0 - 1, 0 - 1, 32) }
+                    g.w.x.acc.d[i] = vc_op2(m, g, O_VADD(), vc_shape(64), old, y)
+                    g.w.x.acc.d[up] = vc_op2(m, g, O_VADD(), vc_shape(64), g.w.x.acc.d[up], part)
                 }
                 else if !vp_calm(m, g, at) { g.w.x.acc.d[i] = vc_op2(m, g, O_VSQADD(), vc_shape(64), old, y) }
                 // Sums of neighbours that were made from nothing go into the total at once
@@ -448,20 +453,18 @@ fn vp_sums(mut m: Ir, mut g: Cfg, at: int, copies: int, side: int) -> int {
     return bad
 }
 
-// The total of the t is low + 2^64 * up; every round has added 2^63 too much
+// The whole is low + 2^64 * up
 fn vp_sums_halves(mut m: Ir, mut g: Cfg, at: int, copies: int, side: int) -> int {
     let n = g.w.x.red.d[at + RD_COUNT()] * copies
-    let half = lp_int(m, g, T_I64(), 32)
-    mut low = vp_all(m, g, g.w.x.red.d[at + RD_ACC()] + side, n)
+    let low = vp_all(m, g, g.w.x.red.d[at + RD_ACC()] + side, n)
     let h = vp_all(m, g, g.w.x.red.d[at + RD_ROW() + RD_ACC()] + side, n)
-    mut up = lp_add(m, g, lp_bin(m, g, O_SHR(), T_I64(), h, half), vp_carry(m, g, low, lp_bin(m, g, O_SHL(), T_I64(), h, half)))
-    if vp_signed(m, g, at) {
-        let rounds = lp_sub(m, g, g.w.x.now.to, g.w.x.now.done)
-        let more = lp_bin(m, g, O_SHL(), T_I64(), rounds, lp_int(m, g, T_I64(), 63))
-        up = lp_sub(m, g, lp_sub(m, g, up, lp_bin(m, g, O_SHR(), T_I64(), rounds, lp_int(m, g, T_I64(), 1))), vp_carry(m, g, low, more))
-        low = lp_sub(m, g, low, more)
-    }
-    vp_add(m, g, at, low, up)
+    let signed = vp_signed(m, g, at)
+    let shift = if signed { VP_SHIFT() } else { 32 }
+    // H * 2^shift in 128 bits, and what is missing to low
+    let near = lp_bin(m, g, O_SHL(), T_I64(), h, lp_int(m, g, T_I64(), shift))
+    mut up = lp_bin(m, g, if signed { O_SAR() } else { O_SHR() }, T_I64(), h, lp_int(m, g, T_I64(), 64 - shift))
+    if signed { up = lp_add(m, g, up, lp_bin(m, g, O_SAR(), T_I64(), lp_sub(m, g, low, near), lp_int(m, g, T_I64(), 63))) }
+    vp_add(m, g, at, low, lp_add(m, g, up, vp_carry(m, g, low, near)))
     return lp_int(m, g, T_I32(), 0)
 }
 // The lanes of n registers in one number
