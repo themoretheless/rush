@@ -536,6 +536,7 @@ fn vc_body(mut m: Ir, mut g: Cfg, copies: int, to: int, once: bool) {
     g.w.x.now.head = g.w.x.now.block
     g.w.x.now.round = if once || g.w.x.bad.n == 0 { 0 - 1 } else { vc_round(m, g) }
     g.w.x.now.ok = 0 - 1
+    g.w.x.now.along = 0 - 1
     g.w.x.late.n = 0
     mut i = 0
     while i < g.w.x.grp.n {
@@ -611,8 +612,19 @@ fn vc_turn(mut m: Ir, mut g: Cfg, n: int, to: int) {
     let from = g.w.x.now.enter
     g.w.x.now.latch = b
     mut on = 0 - 1
+    if g.w.x.now.along >= 0 {
+        let step = g.w.x.grp.d[GR_STEP()]
+        let next = lp_addi(m, g, g.w.x.now.along, n * step)
+        lp_phi_add(m, g.w.x.now.along, b, next)
+        if g.w.x.now.round < 0 {
+            lp_at_end(g, m, from)
+            let end = lp_muli(m, g, to, step)
+            lp_at_end(g, m, b)
+            on = lp_cmp(m, g, C_NE(), next, end)
+        }
+    }
     mut i = 0
-    while i < g.w.x.grp.n {
+    while i < g.w.x.grp.n && g.w.x.now.along < 0 {
         let p = g.w.x.grp.d[i + GR_PTR()]
         let step = g.w.x.grp.d[i + GR_STEP()]
         if p >= 0 && step != 0 {
@@ -865,6 +877,120 @@ fn vc_tail(mut m: Ir, mut g: Cfg) {
     g.w.x.now.done = total
     vc_back_together(m, g, j)
     g.w.x.now.done = total
+}
+
+// ---- vectors of 256 bits on x86-64 ----------------------------------------------------------------------------------------
+// May a turn of two vectors do rounds again? Then one turn does what is left of the main loop, and one in front of it lets the loop begin where
+// its stores do not cross a border of 32 bytes
+fn vc_may_repeat(m: Ir, mut g: Cfg, copies: int) -> bool {
+    return copies == 2 && !g.w.x.now.scalar && !vl_any(g) && m.ops.flags[O_NO_RECORDS()] != 0 && g.w.x.now.last == LV_AGAIN() && g.w.x.red.n == 0 && g.w.x.bad.n == 0 && g.w.x.now.limit >= g.w.v.most
+}
+
+// The row in mem of a store that writes the 32 bytes of a turn without a gap, or -1 also when the turn has more to do than to wait for memory
+fn vc_even_store(m: Ir, mut g: Cfg) -> int {
+    if g.w.x.now.ops > 16 { return 0 - 1 }
+    mut i = 0
+    while i < g.w.x.mem.n {
+        let step = g.w.x.grp.d[g.w.x.mem.d[i + MM_GROUP()] + GR_STEP()]
+        if m.ins.op[g.w.x.mem.d[i]] == O_STORE() && step == g.w.x.mem.d[i + MM_SIZE()] && step * g.w.x.now.rounds == 16 { return i }
+        i += MM_ROW()
+    }
+    return 0 - 1
+}
+
+// So many turns have to be there for one that is done in front of them: 128 rounds of 8 bytes
+fn VC_LONG() -> int { return 32 }
+
+fn vc_first_of(mut m: Ir, mut g: Cfg, i: int) -> int { return lp_addi(m, g, vc_base(m, g, g.w.x.mem.d[i + MM_GROUP()]), g.w.x.mem.d[i + MM_OFF()]) }
+
+// Is it worth while to begin at a border? The loop has to be long, and what is read alone from its array has to lie at a border when the store does:
+// otherwise loads cross borders in place of the store. An array that is read at several places crosses them anyway
+fn vc_even_when(mut m: Ir, mut g: Cfg, i: int, n: int) -> int {
+    let long = lp_cmp(m, g, C_UGE(), g.w.x.now.total, lp_int(m, g, T_I64(), VC_LONG() * n))
+    if lp_const_is(m, long, 0) { return long }
+    let to = vc_first_of(m, g, i)
+    mut off = 0 - 1
+    mut j = 0
+    while j < g.w.x.mem.n {
+        if m.ins.op[g.w.x.mem.d[j]] == O_LOAD() && g.w.x.grp.d[g.w.x.mem.d[j + MM_GROUP()] + GR_LOADS()] == 1 {
+            let way = lp_bin(m, g, O_XOR(), T_I64(), vc_first_of(m, g, j), to)
+            off = if off < 0 { way } else { lp_bin(m, g, O_OR(), T_I64(), off, way) }
+        }
+        j += MM_ROW()
+    }
+    if off < 0 { return long }
+    let zero = lp_int(m, g, T_I64(), 0)
+    return lp_both(m, g, long, lp_cmp(m, g, C_EQ(), lp_bin(m, g, O_AND(), T_I64(), off, lp_int(m, g, T_I64(), 31)), zero))
+}
+
+// A turn from the first round on, and the loop goes on at the first border of 32 bytes behind the first store: 1 round further at least, a turn at most
+fn vc_even(mut m: Ir, mut g: Cfg, i: int, copies: int) {
+    let from = g.w.x.now.block
+    let start = g.w.x.now.done
+    let n = copies * g.w.x.now.rounds
+    let long = vc_even_when(m, g, i, n)
+    if lp_const_is(m, long, 0) { return }
+    let a = vc_block(m, g)
+    vc_stand(m, g, a)
+    g.w.x.now.place = start
+    vc_body(m, g, copies, g.w.x.now.total, true)
+    if g.w.x.now.why != 0 { return }
+    let over = lp_divide(m, g, lp_bin(m, g, O_AND(), T_I64(), vc_first_of(m, g, i), lp_int(m, g, T_I64(), 31)), lp_int(m, g, T_I64(), g.w.x.mem.d[i + MM_SIZE()]))
+    let done = lp_sub(m, g, lp_int(m, g, T_I64(), n), over)
+    let end = g.w.x.now.block
+    let j = vc_block(m, g)
+    lp_branch(m, from, long, a, j)
+    vc_go(m, end, j)
+    let d = lp_phi(m, j, T_I64())
+    lp_phi_add(m, d, from, start)
+    lp_phi_add(m, d, end, done)
+    g.w.x.now.done = d
+    vc_stand(m, g, j)
+}
+
+// The last `copies` vectors once more, or for the first time, in a block of its own; then on to j
+fn vc_repeat(mut m: Ir, mut g: Cfg, copies: int, j: int) -> int {
+    let b = vc_block(m, g)
+    vc_stand(m, g, b)
+    g.w.x.now.place = lp_addi(m, g, g.w.x.now.total, 0 - copies * g.w.x.now.rounds)
+    vc_body(m, g, copies, g.w.x.now.total, true)
+    if g.w.x.now.why == 0 { vc_go(m, g.w.x.now.block, j) }
+    return b
+}
+
+// All rounds: in turns of two vectors when there is at least one, otherwise in two vectors that may overlap
+fn vc_turns(mut m: Ir, mut g: Cfg, copies: int) {
+    let from = g.w.x.now.block
+    let total = g.w.x.now.total
+    let start = g.w.x.now.done
+    let some = lp_cmp(m, g, C_UGE(), total, lp_int(m, g, T_I64(), copies * g.w.x.now.rounds))
+    let j = vc_block(m, g)
+    let a = vc_block(m, g)
+    vc_stand(m, g, a)
+    let i = vc_even_store(m, g)
+    if i >= 0 { vc_even(m, g, i, copies) }
+    if g.w.x.now.why == 0 { vc_stage(m, g, copies, false) }
+    if g.w.x.now.why != 0 { return }
+    let end = g.w.x.now.block
+    let left = lp_cmp(m, g, C_NE(), g.w.x.now.done, total)
+    let one = vc_repeat(m, g, copies, j)
+    if g.w.x.now.why != 0 { return }
+    lp_branch(m, end, left, one, j)
+    let few = vc_block(m, g)
+    vc_stand(m, g, few)
+    g.w.x.now.place = start
+    vc_body(m, g, 1, total, true)
+    if g.w.x.now.why != 0 { return }
+    let more = vc_repeat(m, g, 1, j)
+    if g.w.x.now.why != 0 { return }
+    vc_go(m, few, more)
+    lp_branch(m, from, some, a, few)
+    // The join stands behind everything that leads to it
+    mut k = 0
+    for x in irange(0, g.w.x.blocks.n) { if g.w.x.blocks.d[x] != j { g.w.x.blocks.d[k] = g.w.x.blocks.d[x] ; k += 1 } }
+    g.w.x.blocks.d[k] = j
+    g.w.x.now.done = total
+    vc_stand(m, g, j)
 }
 
 // Processors have fewer units for divisions and roots than for the rest, and give an instruction its unit early: when all of one vector stands in

@@ -343,6 +343,18 @@ fn vc_base(mut m: Ir, mut g: Cfg, at: int) -> int {
     return v
 }
 
+// Three pointers and more that move alike take a register each and one more for what they start from. On x86-64 an address adds a counter for nothing
+fn vc_one_counter(m: Ir, g: Cfg) -> bool {
+    if m.ops.flags[O_NO_RECORDS()] == 0 || g.w.x.grp.n < 3 * GR_ROW() { return false }
+    let step = g.w.x.grp.d[GR_STEP()]
+    mut i = 0
+    while i < g.w.x.grp.n {
+        if g.w.x.grp.d[i + GR_STEP()] != step { return false }
+        i += GR_ROW()
+    }
+    return step != 0
+}
+
 // The address of the group in the first round of this turn of the vector loop
 fn vc_pointer(mut m: Ir, mut g: Cfg, at: int) -> int {
     if g.w.x.grp.d[at + GR_PTR()] >= 0 { return g.w.x.grp.d[at + GR_PTR()] }
@@ -350,6 +362,20 @@ fn vc_pointer(mut m: Ir, mut g: Cfg, at: int) -> int {
     let from = g.w.x.now.enter
     let base = vc_base(m, g, at)
     lp_at_end(g, m, from)
+    if g.w.x.now.head != from && vc_one_counter(m, g) {
+        let h = g.w.x.now.head
+        if g.w.x.now.along < 0 {
+            let far = lp_muli(m, g, g.w.x.now.place, g.w.x.grp.d[at + GR_STEP()])
+            g.w.x.now.along = lp_phi(m, h, T_I64())
+            lp_phi_add(m, g.w.x.now.along, from, far)
+        }
+        g.w.at = m.blk.first[h]
+        while lp_is_phi(m, g.w.at) { g.w.at = m.ins.nx[g.w.at] }
+        let p = lp_add(m, g, base, g.w.x.now.along)
+        g.w.at = back
+        g.w.x.grp.d[at + GR_PTR()] = p
+        return p
+    }
     let first = lp_add(m, g, base, lp_muli(m, g, g.w.x.now.place, g.w.x.grp.d[at + GR_STEP()]))
     g.w.at = back
     mut p = first

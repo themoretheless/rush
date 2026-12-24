@@ -91,6 +91,7 @@ struct VecNow {
     long: bool,                         // wide products follow each other: pairs of copies stand side by side, too
     pass: bool,                         // what a later copy reads does not come from an earlier copy of the same turn (ve_turn_apart)
     scalar: bool,                       // turns of single rounds in plain registers, see vec_watch.r
+    along: int,                         // bytes from the first round to the one in work when all pointers share a counter, or -1
     twin: int                           // two of these rounds in a vector: 0 = no, 1 = yes, 2 = all of it lies in a row in memory
 }
 
@@ -99,7 +100,7 @@ fn vec_work_new() -> VecWork {
         tick: 1, mark: ints_new(64), kind: ints_new(64), need: ints_new(64), wide: ints_new(64), row: ints_new(64), uses: ints_new(64), htick: 1, have: ints_new(64), hmark: ints_new(64),
         alt: ints_new(64), parts: ints_new(64), fix: ints_new(64), list: ints_new(64), red: ints_new(64), mem: ints_new(64), grp: ints_new(64), lim: ints_new(64), near: ints_new(64),
         bad: ints_new(16), fits: ints_new(16), guard: ints_new(64), gd: ints_new(64), acc: ints_new(64), ivs: ints_new(16), blocks: ints_new(16), ring: ints_new(16), late: ints_new(64), last: ints_new(64), notes: ints_new(64),
-        now: VecNow { r: 0, rounds: 0, copies: 0, copy: 0, most: 0, apart: 0, limit: 0, front: 0 - 1, enter: 0 - 1, head: 0 - 1, latch: 0 - 1, block: 0 - 1, rest: 0 - 1, trip: 0 - 1, done: 0 - 1, total: 0 - 1, to: 0 - 1, place: 0 - 1, round: 0 - 1, ok: 0 - 1, sticky: false, keep: false, last: 0, wait: false, ops: 0, wide: 0, why: 0, weave: false, long: false, pass: false, scalar: false, twin: 0 }
+        now: VecNow { r: 0, rounds: 0, copies: 0, copy: 0, most: 0, apart: 0, limit: 0, front: 0 - 1, enter: 0 - 1, head: 0 - 1, latch: 0 - 1, block: 0 - 1, rest: 0 - 1, trip: 0 - 1, done: 0 - 1, total: 0 - 1, to: 0 - 1, place: 0 - 1, round: 0 - 1, ok: 0 - 1, sticky: false, keep: false, last: 0, wait: false, ops: 0, wide: 0, why: 0, weave: false, long: false, pass: false, scalar: false, along: 0 - 1, twin: 0 }
     }
 }
 

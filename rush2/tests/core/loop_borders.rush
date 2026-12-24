@@ -1,0 +1,81 @@
+// Loops that write one array and read others: every length around the turns of a vector loop and every place in a block of 32 bytes for what is
+// written, with what is read at the same place and at another one. The operations are there because loops with fewer have turns of 64 bytes. Nothing in front of the range and nothing behind it may change.
+fn mixed(x: f64, y: f64) -> f64 { (((x * 2.0 + y) * 0.5 - y) * 4.0 + x) * 0.25 }
+fn mixed32(x: f32, y: f32) -> f32 { (((x * 2.0 + y) * 0.5 - y) * 4.0 + x) * 0.25 }
+fn bits(x: int, y: int) -> int { ((((x ^ y) +% y) << 2) ^ x) -% (y >> 1) +% (x & 12) }
+fn small_bits(x: u8, y: u8) -> u8 { ((((x ^ y) +% y) & 0x3f) ^ x) -% (y & 7) +% (x & 12) }
+
+fn add(mut to: [f64], a: [f64], b: [f64]) { for i in 0..to.len() { to[i] = mixed(a[i], b[i]) } }
+fn near(mut to: [f64], a: [f64]) { for i in 0..to.len() { to[i] = mixed(a[i], a[i + 2]) } }
+fn small(mut to: [f32], a: [f32], b: [f32]) { for i in 0..to.len() { to[i] = mixed32(a[i], b[i]) } }
+fn whole(mut to: [int], a: [int], b: [int]) { for i in 0..to.len() { to[i] = bits(a[i], b[i]) +% i } }
+fn bytes(mut to: [u8], a: [u8], b: [u8]) { for i in 0..to.len() { to[i] = small_bits(a[i], b[i]) } }
+fn two(mut to: [int], mut also: [int], a: [int]) { for i in 0..to.len() { let x = bits(a[i], 3) ; to[i] = x ; also[i] = x ^ 5 } }
+fn fill(mut to: [int]) { for i in 0..to.len() { to[i] = 77 } }
+fn back(mut to: [int], a: [int]) { let n = to.len() ; for i in 0..n { to[n - 1 - i] = bits(a[n - 1 - i], 1) } }
+
+fn step<n>(src: Tensor<f64, [n, n]>, mut dst: Tensor<f64, [n, n]>) {
+    for i in 1..n - 1 {
+        for j in 1..n - 1 {
+            dst[i, j] = (src[i - 1, j] + src[i + 1, j] + src[i, j - 1] + src[i, j + 1]) * 0.25
+        }
+    }
+}
+
+fn grid(n: int) -> int ! Error {
+    let a = Tensor.from((0..n * n).map(|i| f64(i * 7919 % 1009)).collect(), [n, n])
+    mut b = a
+    step(a, mut b)
+    mut bad = 0
+    for i in 0..n {
+        for j in 0..n {
+            let edge = i == 0 || j == 0 || i == n - 1 || j == n - 1
+            let want = if edge { a[i, j] } else { (a[i - 1, j] + a[i + 1, j] + a[i, j - 1] + a[i, j + 1]) * 0.25 }
+            if b[i, j] != want { bad += 1 }
+        }
+    }
+    Ok(bad)
+}
+
+fn main() ! Error {
+    let size = 1200
+    let a: List<f64> = (0..size).map(|i| f64(i * 7919 % 1009)).collect()
+    let b: List<f64> = (0..size).map(|i| f64(i * 31 % 257)).collect()
+    let c: List<f32> = (0..size).map(|i| f32(i * 7919 % 1009)).collect()
+    let d: List<f32> = (0..size).map(|i| f32(i * 31 % 257)).collect()
+    let p: List<int> = (0..size).map(|i| i * 7919 % 1009).collect()
+    let q: List<int> = (0..size).map(|i| i * 31 % 257).collect()
+    let s: List<u8> = (0..size).map(|i| u8(i * 7919 % 251)).collect()
+    let t: List<u8> = (0..size).map(|i| u8(i * 31 % 241)).collect()
+    mut bad = [0; 9]
+    for n in [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 15, 16, 17, 126, 127, 128, 129, 130, 131, 132, 133, 255, 256, 257, 258, 259, 1023, 1024, 1025, 1055, 1061] {
+        for at in 1..34 {
+            for off in [at, at + 1, 6] {
+                mut x: List<f64> = (0..size).map(|i| -1.0).collect()
+                add(mut x[at..at + n], a[at..at + n], b[off..off + n])
+                for i in 0..size { if x[i] != (if i >= at && i < at + n { mixed(a[i], b[off + i - at]) } else { -1.0 }) { bad[0] += 1 } }
+                near(mut x[at..at + n], a[off..off + n + 2])
+                for i in 0..size { if x[i] != (if i >= at && i < at + n { mixed(a[off + i - at], a[off + i - at + 2]) } else { -1.0 }) { bad[1] += 1 } }
+                mut y: List<f32> = (0..size).map(|i| f32(-1.0)).collect()
+                small(mut y[at..at + n], c[at..at + n], d[off..off + n])
+                for i in 0..size { if y[i] != (if i >= at && i < at + n { mixed32(c[i], d[off + i - at]) } else { f32(-1.0) }) { bad[2] += 1 } }
+                mut z: List<int> = (0..size).map(|i| -1).collect()
+                mut w: List<int> = (0..size).map(|i| -1).collect()
+                whole(mut z[at..at + n], p[at..at + n], q[off..off + n])
+                for i in 0..size { if z[i] != (if i >= at && i < at + n { bits(p[i], q[off + i - at]) +% (i - at) } else { -1 }) { bad[3] += 1 } }
+                two(mut z[at..at + n], mut w[off..off + n], p[off..off + n])
+                for i in 0..size { if z[i] != (if i >= at && i < at + n { bits(p[off + i - at], 3) } else { -1 }) { bad[4] += 1 } }
+                for i in 0..size { if w[i] != (if i >= off && i < off + n { bits(p[i], 3) ^ 5 } else { -1 }) { bad[4] += 1 } }
+                back(mut z[at..at + n], p[off..off + n])
+                for i in 0..size { if z[i] != (if i >= at && i < at + n { bits(p[off + i - at], 1) } else { -1 }) { bad[5] += 1 } }
+                fill(mut z[at..at + n])
+                for i in 0..size { if z[i] != (if i >= at && i < at + n { 77 } else { -1 }) { bad[6] += 1 } }
+                mut v: List<u8> = (0..size).map(|i| u8(255)).collect()
+                bytes(mut v[at..at + n], s[at..at + n], t[off..off + n])
+                for i in 0..size { if v[i] != (if i >= at && i < at + n { small_bits(s[i], t[off + i - at]) } else { u8(255) }) { bad[7] += 1 } }
+            }
+        }
+    }
+    for n in [3, 4, 5, 6, 7, 8, 9, 10, 12, 33, 129, 130, 131, 132, 133] { bad[8] += grid(n)? }
+    print(bad)
+}

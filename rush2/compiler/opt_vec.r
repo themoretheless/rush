@@ -1960,7 +1960,9 @@ fn vec_loop(mut m: Ir, mut g: Cfg, r: int) -> bool {
     if g.w.x.now.sticky || (vp_any(g) && !g.w.x.now.scalar) { lp_put(m, g, ins_free(m, O_QCCLR(), T_NONE(), 0 - 1, 0 - 1, 0 - 1, 0, 0)) }
     if g.w.x.now.last == LV_AHEAD() { vc_ahead(m, g) }
     let parts = g.w.x.now.limit < g.w.v.most
-    if copies > 1 {
+    if vc_may_repeat(m, g, copies) {
+        vc_turns(m, g, copies)
+    } else if copies > 1 {
         vc_stage_if(m, g, lp_cmp(m, g, C_UGE(), g.w.x.now.total, lp_int(m, g, T_I64(), rounds * copies)), copies, parts)
         if g.w.x.now.why != 0 { return false }
         if !vl_any(g) && !g.w.x.now.scalar {
@@ -1970,7 +1972,7 @@ fn vec_loop(mut m: Ir, mut g: Cfg, r: int) -> bool {
     } else {
         vc_stage(m, g, 1, parts)
     }
-    if g.w.x.now.why == 0 && g.w.x.now.last != LV_LOOP() { vc_tail(m, g) }
+    if g.w.x.now.why == 0 && g.w.x.now.last != LV_LOOP() && g.w.x.now.done != g.w.x.now.total { vc_tail(m, g) }
     if g.w.x.now.why != 0 { return false }
     vec_finish(m, g, r)
     vec_connect(m, g, r, ok)
