@@ -554,7 +554,7 @@ fn opt_last(mut m: Ir, mut o: Opt, f: int) {
         if !pass(m, o, f, P_FREE()) { break }
         turns += 1
     }
-    pass(m, o, f, P_LATE())
+    if pass(m, o, f, P_LATE()) { if m.ops.flags[O_NO_RECORDS()] != 0 { pass(m, o, f, P_DCE()) } }
     pass(m, o, f, P_LAYOUT())
 }
 

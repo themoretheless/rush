@@ -787,8 +787,105 @@ fn late_sink_slot_stores(mut m: Ir, mut o: Opt) -> bool {
     return any
 }
 
+// ---- lanes of one vector that are tested one after the other ------------------------------------------------------------------
+// if p.x < 0 || p.x > 1 { .. } ; if p.y < 0 || p.y > 1 { .. }     where x and y are lanes of one vector: both comparisons are done for all lanes
+// where the first test stands, and every test asks only its lane of the mask. Four comparisons and four jumps become two of each. Only for x86-64:
+// there every comparison of floats has a jump of its own. The numbers compared with are constants, so nothing has to be put into lanes in the loop.
+
+// The comparison c = lane < number (or > <= >=): rows (vector, shape, lane, condition with the lane on the left, number) in `row` from `at`
+fn late_lane(m: Ir, c: int, mut row: Ints, at: int) -> bool {
+    if m.ins.op[c] != O_FCMP() { return false }
+    let turned = is_constant(m, m.ins.a[c])
+    let x = if turned { m.ins.b[c] } else { m.ins.a[c] }
+    let k = if turned { m.ins.a[c] } else { m.ins.b[c] }
+    mut cond = m.ins.k[c] & 255
+    if m.ins.op[x] != O_VEXT() || !is_constant(m, k) || cond < C_LT() || cond > C_GE() { return false }
+    if turned { cond = if cond == C_LT() { C_GT() } else if cond == C_GT() { C_LT() } else if cond == C_LE() { C_GE() } else { C_LE() } }
+    row.d[at] = m.ins.a[x]
+    row.d[at + 1] = m.ins.k[x]
+    row.d[at + 2] = m.ins.x[x]
+    row.d[at + 3] = cond
+    row.d[at + 4] = k
+    return true
+}
+
+// Both comparisons of v: the row of late_lane, then condition and number of the second one
+fn late_two(m: Ir, v: int, mut row: Ints, at: int) -> bool {
+    if (m.ins.op[v] != O_OR() && m.ins.op[v] != O_AND()) || m.ins.ty[v] != T_I32() { return false }
+    if !late_lane(m, m.ins.a[v], row, 14) || !late_lane(m, m.ins.b[v], row, 19) { return false }
+    if row.d[14] != row.d[19] || row.d[15] != row.d[20] || row.d[16] != row.d[21] { return false }
+    for i in irange(0, 5) { row.d[at + i] = row.d[14 + i] }
+    row.d[at + 5] = row.d[22]
+    row.d[at + 6] = row.d[23]
+    return true
+}
+
+fn late_same_number(m: Ir, a: int, b: int) -> bool { return a == b || (m.ins.op[a] == m.ins.op[b] && m.ins.ty[a] == m.ins.ty[b] && m.ins.x[a] == m.ins.x[b]) }
+
+// The mask of one comparison for all lanes, in front of `at`
+fn late_mask(mut m: Ir, at: int, x: int, shape: int, cond: int, k: int) -> int {
+    let y = put_in(m, at, O_VSPLAT(), T_V(), k, 0 - 1, 0, shape)
+    let code = if cond == C_LT() || cond == C_GT() { O_VFCMGT() } else { O_VFCMGE() }
+    if cond == C_LT() || cond == C_LE() { return put_in(m, at, code, T_V(), y, x, 0, shape) }
+    return put_in(m, at, code, T_V(), x, y, 0, shape)
+}
+
+fn late_ask(mut m: Ir, v: int, mask: int, shape: int, lane: int) {
+    let ty = if shape == 3 { T_I64() } else { T_I32() }
+    let bits = put_in(m, v, O_VEXT(), ty, mask, 0 - 1, lane, shape)
+    let zero = put_number(m, v, ty, 0)
+    m.ins.op[v] = O_ICMP()
+    m.ins.a[v] = bits
+    m.ins.b[v] = zero
+    m.ins.k[v] = bor(C_NE(), ty << 8)
+}
+
+fn late_lane_tests(mut m: Ir, o: Opt) -> bool {
+    mut any = false
+    mut found = ints_new(8)
+    mut row = ints_new(32)
+    ints_fill(row, 24, 0)
+    for i in irange(0, o.g.order.n) {
+        let b = o.g.order.d[i]
+        mut v = if o.g.depth.d[b] > 0 { m.blk.first[b] } else { 0 - 1 }
+        while v >= 0 {
+            if late_two(m, v, row, 0) { ints_push(found, v) }
+            v = m.ins.nx[v]
+        }
+    }
+    for i in irange(0, found.n) {
+        let v = found.d[i]
+        if v < 0 { continue }
+        if !late_two(m, v, row, 0) { continue }
+        mut mask = 0 - 1
+        for j in irange(i + 1, found.n) {
+            let u = found.d[j]
+            if u < 0 { continue }
+            if m.ins.op[u] != m.ins.op[v] || !late_two(m, u, row, 7) || !dominates(o.g, m.ins.blk[v], m.ins.blk[u]) { continue }
+            if row.d[7] != row.d[0] || row.d[8] != row.d[1] || row.d[9] == row.d[2] || row.d[10] != row.d[3] || row.d[12] != row.d[5] { continue }
+            if !late_same_number(m, row.d[11], row.d[4]) || !late_same_number(m, row.d[13], row.d[6]) { continue }
+            m.pos = m.ins.pos[v]
+            if mask < 0 {
+                let one = late_mask(m, v, row.d[0], row.d[1], row.d[3], row.d[4])
+                let two = late_mask(m, v, row.d[0], row.d[1], row.d[5], row.d[6])
+                mask = put_in(m, v, if m.ins.op[v] == O_OR() { O_VOR() } else { O_VAND() }, T_V(), one, two, 0, 0)
+            }
+            m.pos = m.ins.pos[u]
+            late_ask(m, u, mask, row.d[1], row.d[9])
+            found.d[j] = 0 - 1
+        }
+        if mask >= 0 {
+            m.pos = m.ins.pos[v]
+            late_ask(m, v, mask, row.d[1], row.d[2])
+            any = true
+        }
+    }
+    return any
+}
+
 fn late(mut m: Ir, mut o: Opt) -> bool {
     mut any = false
+    if m.ops.flags[O_NO_RECORDS()] != 0 { if late_lane_tests(m, o) { any = true } }
     mut at = ints_new(8)
     gv_open_slots(m, o)
     if late_sink_slot_stores(m, o) { any = true }

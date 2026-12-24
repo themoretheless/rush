@@ -1,0 +1,79 @@
+// Neighbouring fields that are moved together and tested one after the other: the tests may be done for all fields at once, but each one has
+// to see its own field, also with numbers on the borders, infinities and NaN, which is neither inside nor outside
+struct Ball {
+    x: f64
+    y: f64
+    vx: f64
+    vy: f64
+    out: int = 0
+    in: int = 0
+    odd: int = 0
+}
+struct Dot {
+    x: f32
+    y: f32
+    z: f32
+    w: f32
+    a: f32
+    b: f32
+    c: f32
+    d: f32
+    out: int = 0
+}
+
+fn or_step(mut ps: [Ball], dt: f64) {
+    for p in mut ps {
+        p.x += p.vx * dt
+        p.y += p.vy * dt
+        if p.x < 0.0 || p.x > 1.0 { p.vx = -p.vx ; p.out += 1 }
+        if p.y < 0.0 || p.y > 1.0 { p.vy = -p.vy ; p.out += 100 }
+    }
+}
+fn and_step(mut ps: [Ball], dt: f64) {
+    for p in mut ps {
+        p.x += p.vx * dt
+        p.y += p.vy * dt
+        if p.x >= 0.0 && 1.0 >= p.x { p.in += 1 }
+        if p.y >= 0.0 && 1.0 >= p.y { p.in += 100 }
+    }
+}
+// The numbers differ, the order of the comparisons differs, and the second test stands under the first one
+fn odd_step(mut ps: [Ball], dt: f64) {
+    for p in mut ps {
+        p.x += p.vx * dt
+        p.y += p.vy * dt
+        if p.x < 0.0 || p.x > 1.0 { if p.y < 0.0 || p.y > 1.0 { p.odd += 1 } }
+        if p.y < 0.25 || p.y > 1.0 { p.odd += 100 }
+        if p.x > 1.0 || p.x < 0.0 { p.odd += 10000 }
+    }
+}
+fn dots(mut ps: [Dot], dt: f32) {
+    for p in mut ps {
+        p.x += p.a * dt
+        p.y += p.b * dt
+        p.z += p.c * dt
+        p.w += p.d * dt
+        if p.x <= 0.0 || p.x > 1.0 { p.a = -p.a ; p.out += 1 }
+        if p.y <= 0.0 || p.y > 1.0 { p.b = -p.b ; p.out += 100 }
+        if p.z <= 0.0 || p.z > 1.0 { p.c = -p.c ; p.out += 10000 }
+        if p.w <= 0.0 || p.w > 1.0 { p.d = -p.d ; p.out += 1000000 }
+    }
+}
+
+fn main() {
+    let inf = 1e308 * 10.0
+    let some = [0.0, 1.0, -0.0, 0.5, -0.001, 1.001, inf, -inf, inf - inf, 0.25]
+    mut ps = List<Ball>()
+    mut ds = List<Dot>()
+    for x in some { for y in some {
+        ps.push(Ball(x: x, y: y, vx: 0.0, vy: 0.0))
+        ps.push(Ball(x: x, y: y, vx: 0.75, vy: -0.5))
+        ds.push(Dot(x: f32(x), y: f32(y), z: f32(y), w: f32(x), a: 0.5, b: -0.25, c: 0.0, d: -1.0))
+    } }
+    for _ in 0..9 { or_step(mut ps, 0.125) ; and_step(mut ps, 0.0625) ; odd_step(mut ps, 0.03125) ; dots(mut ds, 0.125) }
+    mut h = 0
+    for p in ps { h = (h * 31 + p.out * 7 + p.in * 3 + p.odd) % 1000000007 }
+    for d in ds { h = (h * 31 + d.out) % 1000000007 }
+    print(h)
+    for i in [0, 21, 45, 88, 133, 177] { print(f"{ps[i].out} {ps[i].in} {ps[i].odd} {ds[i / 2].out}") }
+}
