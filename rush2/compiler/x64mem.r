@@ -254,6 +254,64 @@ fn xl_update(mut c: X64, m: Ir, v: int, log: int) -> bool {
     return true
 }
 
+// a[i] = a[i] + y with a check, also minus. The memory has its new value when the check fails: the cold end takes
+// it back, so that whoever catches the failure finds the old one
+fn xl_update_checked(mut c: X64, m: Ir, v: int, log: int) -> bool {
+    let r = m.ins.c[v]
+    let op = m.ins.op[r]
+    if op != O_SADDT() && op != O_SSUBT() && op != O_UADDT() && op != O_USUBT() { return false }
+    if log < 2 || m.ins.ty[r] != T_I32() + log - 2 || c.v.uses[r] != 1 || c.v.vr[r] != 0 || m.ins.blk[r] != m.ins.blk[v] { return false }
+    // The check moves down to the store: nothing that does something may stand between them
+    mut w = m.ins.pv[v]
+    while w != r {
+        if w < 0 || (op_flags(m, w) & OF_KEEP()) != 0 { return false }
+        w = m.ins.pv[w]
+    }
+    let sub = op == O_SSUBT() || op == O_USUBT()
+    mut y = 0 - 1
+    mut old = 2
+    let la = xl_load_of(c, m, m.ins.a[r], 1 << log)
+    if la >= 0 { if xl_same_place(m, la, v) { y = m.ins.b[r] } }
+    if y < 0 && !sub {
+        let lb = xl_load_of(c, m, m.ins.b[r], 1 << log)
+        if lb >= 0 { if xl_same_place(m, lb, v) { y = m.ins.a[r] } }
+        old = 1
+    }
+    if y < 0 { return false }
+    let code = if sub { XA_SUB() } else { XA_ADD() }
+    let form = if log == 3 { L_X() } else { L_W() }
+    let q = xchk_new(c, m.ins.x[r])
+    let f = XR_FSET() + xk_of(XK_CHK())
+    let k = if is_const(m, y) { const_of(m, y) } else { 0 }
+    let number = is_const(m, y) && xe_fits(k)
+    mut e = 0
+    if number {
+        xl_addr_of(c, m, v)
+        e = xem_mem(c, xw_alu_memi(code, log, k), f + XR_IMM(), NONE(), NONE(), NONE())
+        c.s.y[e] = k
+    } else {
+        let n = xl_reg(c, m, y)
+        xl_addr_of(c, m, v)
+        e = xem_mem(c, xw_alu_mem(code, log) + XP_N(), f + XR_N(), NONE(), n, NONE())
+    }
+    // Sides of the message: 1 register, 2 memory, 3 number
+    let other = if number { 3 } else { 1 }
+    let other_form = if number { L_CONST() } else { form }
+    c.q.lside.d[q] = if old == 2 { 2 } else { other }
+    c.q.lform.d[q] = if old == 2 { form } else { other_form }
+    c.q.lval.d[q] = k
+    c.q.rside.d[q] = if old == 2 { other } else { 2 }
+    c.q.rform.d[q] = if old == 2 { other_form } else { form }
+    c.q.rval.d[q] = k
+    c.q.undo.d[q] = if sub { 6 } else { 5 }
+    c.s.c[e] = if op == O_UADDT() || op == O_USUBT() { XC_B() } else { XC_O() }
+    c.s.q[e] = q
+    // The line of the failure is that of the operation
+    c.s.v[e] = r
+    c.v.mate[r] = DONE()
+    return true
+}
+
 fn xl_store_as(mut c: X64, m: Ir, v: int, f: int, n: int) {
     xl_addr_of(c, m, v)
     xem_mem(c, xw_store(f), XR_N(), NONE(), n, NONE())
@@ -270,7 +328,7 @@ fn xl_store(mut c: X64, m: Ir, v: int) {
     let log = mem_log(f)
     let val = m.ins.c[v]
     if f <= M_I64() {
-        if xl_update(c, m, v, log) { return }
+        if xl_update(c, m, v, log) || xl_update_checked(c, m, v, log) { return }
         let low = if f == M_I64() { val } else { xl_low(c, m, val, 8 << log) }
         if is_const(m, low) {
             let k = const_of(m, low)

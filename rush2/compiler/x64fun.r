@@ -203,7 +203,10 @@ fn xl_ins(mut c: X64, m: Ir, v: int) {
         if xsink_place(c, m, v, d) { return }
     }
     if op <= O_TRUNC() { xl_integer(c, m, v, d) }
-    else if op <= O_UMULT() { xl_checked(c, m, v, d) }
+    else if op <= O_UMULT() {
+        // Part of the store already
+        if c.v.mate[v] != DONE() { xl_checked(c, m, v, d) }
+    }
     else if op <= O_FNMA() { xl_float(c, m, v, d) }
     else if op <= O_BITS() { xl_convert(c, m, v, d) }
     else if op <= O_FCMP() { xl_bool(c, m, v, d) }

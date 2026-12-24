@@ -281,6 +281,31 @@ fn un_phis(m: Ir, mut g: Cfg, r: int) {
         }
         p = m.ins.nx[p]
     }
+    // Measured on x86-64: a byte took 1.43 cycles in a round of its own, 0.98 in a turn of two, 0.88 in one of four, 0.87 in one of eight
+    if m.ops.flags[O_NO_RECORDS()] != 0 && un_counts(m, g, r) { g.w.p.d[UM_CHAIN()] = max2(g.w.p.d[UM_CHAIN()], 1) }
+}
+
+// Does the loop count in places that come from memory, as h[a[i]] += 1? The next round may meet the same place
+fn un_counts(m: Ir, mut g: Cfg, r: int) -> bool {
+    mut i = 0
+    while i < g.w.t.count.d[r] {
+        mut v = m.blk.first[lp_block(g.w.t, r, i)]
+        while v >= 0 {
+            if m.ins.op[v] == O_STORE() {
+                let x = m.ins.c[v]
+                if n_uses(m, x) == 2 && lp_varies(g, m, r, x) {
+                    let u = m.ins.a[x]
+                    mut at = m.ins.b[v]
+                    if at < 0 { at = m.ins.a[v] }
+                    while m.ins.op[at] >= O_SEXT() && m.ins.op[at] <= O_TRUNC() { at = m.ins.a[at] }
+                    if m.ins.op[u] == O_LOAD() && m.ins.op[at] == O_LOAD() && m.ins.a[u] == m.ins.a[v] && m.ins.b[u] == m.ins.b[v] && m.ins.x[u] == m.ins.x[v] && lp_varies(g, m, r, at) { return true }
+                }
+            }
+            v = m.ins.nx[v]
+        }
+        i += 1
+    }
+    return false
 }
 
 // Time of one round in units of 1/420 cycle when a turn has n rounds; `saved` checks are gone

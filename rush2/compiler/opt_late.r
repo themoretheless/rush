@@ -796,7 +796,8 @@ fn late(mut m: Ir, mut o: Opt) -> bool {
         let b = o.g.order.d[i]
         if o.g.depth.d[b] > 0 {
             if late_words(m, o, b, at) { any = true }
-            if late_pair_loads(m, o, b) { any = true }
+            // x86-64 takes a byte apart no cheaper than it loads one
+            if m.ops.flags[O_NO_RECORDS()] == 0 { if late_pair_loads(m, o, b) { any = true } }
         }
     }
     for i in irange(0, o.g.order.n) { if late_memory(m, o, o.g.order.d[i]) { any = true } }

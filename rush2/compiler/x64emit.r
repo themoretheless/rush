@@ -575,7 +575,12 @@ fn xout_check(mut c: X64, m: Ir, i: int, gap: int) {
         if rs == 2 { right = form + (t << 8) }
     }
     let how = c.q.undo.d[q]
-    if how > 0 && d >= 0 && (d == n || d == r) {
+    if how >= 5 {
+        // The memory has the result already
+        c.out.stub.d[s + 6] = how
+        c.out.stub.d[s + 8] = n
+        c.out.stub.d[s + 9] = c.p.y[i] * 2 + ((w >> 12) & 1)
+    } else if how > 0 && d >= 0 && (d == n || d == r) {
         // The result has taken the register of an operand
         if how == 3 || (d == n && d == r) {
             if (ls == 1 && d == n) || (ls == 2 && d == r) { left = L_NONE() }
@@ -597,6 +602,7 @@ fn xout_stubs(mut c: X64) {
     mut i = 0
     while i < c.out.stub.n {
         xout_label_here(c, c.out.stub.d[i])
+        let how = c.out.stub.d[i + 6]
         if c.out.stub.d[i + 10] != 0 {
             c.out.kind = c.out.stub.d[i + 12]
             c.out.am.base = c.out.stub.d[i + 13]
@@ -606,10 +612,16 @@ fn xout_stubs(mut c: X64) {
             c.out.am.rip = b2i(c.out.kind > 1)
             c.out.to = c.out.stub.d[i + 17]
             c.out.add = c.out.stub.d[i + 18]
+            if how >= 5 {
+                let back = if how == 5 { XA_SUB() } else { XA_ADD() }
+                let n = c.out.stub.d[i + 8]
+                let x = c.out.stub.d[i + 9] >> 1
+                let log = 2 + (c.out.stub.d[i + 9] & 1)
+                if n >= 0 { xout_code(c, xw_alu_mem(back, log), n, 0, 0) } else { xout_code(c, xw_alu_memi(back, log, x), 0, 0, x) }
+            }
             xout_code(c, c.out.stub.d[i + 10], c.out.stub.d[i + 11], 0, 0)
         }
-        let how = c.out.stub.d[i + 6]
-        if how != 0 {
+        if how > 0 && how < 5 {
             let d = c.out.stub.d[i + 7]
             let r = c.out.stub.d[i + 8]
             let x = c.out.stub.d[i + 9] >> 1
