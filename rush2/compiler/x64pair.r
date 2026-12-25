@@ -76,7 +76,8 @@ fn xy_step(c: X64, i: int) -> int {
     let f = c.p.f[i]
     let kind = xi_kind(f)
     let mem = (f & XR_MEM()) != 0
-    if mem && (c.p.k[i] >> 4) != AS_REG() { return 0 }
+    // Of what lies in a slot only the stores: a load of 32 bytes would wait when the two halves have just been written
+    if mem && (c.p.k[i] >> 4) != AS_REG() && ((c.p.k[i] >> 4) != AS_SLOT() || (f & XR_D()) != 0 || kind != XK_OP()) { return 0 }
     if (f & XR_D()) != 0 {
         if !xy_vec(c, c.p.d[i]) || c.p.d[i] == c.sel.qc { return 0 }
     }
@@ -248,7 +249,7 @@ fn xy_try(mut c: X64, lo: int, hi: int) -> bool {
     if step == 0 || xy_step(c, hi) == 0 { return false }
     let f = c.p.f[lo]
     if (f & XR_MEM()) != 0 {
-        if c.p.m[lo] != c.p.m[hi] || c.p.i[lo] != c.p.i[hi] || c.p.k[lo] != c.p.k[hi] { return false }
+        if c.p.m[lo] != c.p.m[hi] || c.p.i[lo] != c.p.i[hi] || c.p.k[lo] != c.p.k[hi] || c.p.r[lo] != c.p.r[hi] { return false }
         if c.p.x[hi] - c.p.x[lo] != step && !(xy_is_split(c, lo, hi) && xy_moves(c, lo)) { return false }
     } else if (f & XR_M()) != 0 && (f & XR_N()) != 0 && ((c.p.w[lo] & 0x800000) != 0 || (xi_kind(f) == XK_FMA() && (c.p.q[lo] & 32) == 0)) {
         if !xy_are(c, c.p.n[lo], c.p.n[hi]) && (xy_are(c, c.p.n[lo], c.p.m[hi]) || xy_are(c, c.p.m[lo], c.p.n[hi])) {
@@ -419,7 +420,7 @@ fn xy_grow(mut c: X64) {
 fn xy_beside(c: X64, i: int, by: int, from: int, end: int) -> int {
     mut j = from
     while j < end {
-        if c.sel.y.mate.d[j] == 0 && c.p.w[j] == c.p.w[i] && c.p.f[j] == c.p.f[i] && c.p.m[j] == c.p.m[i] && c.p.i[j] == c.p.i[i] && c.p.k[j] == c.p.k[i] && c.p.x[j] == c.p.x[i] + by { return j }
+        if c.sel.y.mate.d[j] == 0 && c.p.w[j] == c.p.w[i] && c.p.f[j] == c.p.f[i] && c.p.m[j] == c.p.m[i] && c.p.i[j] == c.p.i[i] && c.p.k[j] == c.p.k[i] && c.p.r[j] == c.p.r[i] && c.p.x[j] == c.p.x[i] + by { return j }
         j += 1
     }
     return 0 - 1
@@ -475,7 +476,8 @@ fn xy_seeds(mut c: X64, b: int) {
         if (c.p.f[i] & XR_MEM()) != 0 && c.sel.y.mate.d[i] == 0 {
             let step = xy_step(c, i)
             if step != 0 {
-                if xy_moves(c, i) {
+                // A store may stand still: whoever reads a part of it gets it from there
+                if xy_moves(c, i) || xy_touches(c, i) == 2 {
                     // Pairs are counted from the lowest address
                     mut lo = i
                     mut left = 32
@@ -914,10 +916,44 @@ fn xy_join(mut c: X64, lo: int) {
     c.s.f[min2(lo, hi)] = xk_of(XK_DEAD())
 }
 
+// Is instruction j a test whether any bit of low | high is set, where both are the halves of one register? The answer is the `or`, which
+// nobody else reads, or -1
+fn xy_any(c: X64, j: int) -> int {
+    let r = c.p.n[j]
+    if c.p.w[j] != XW_PTEST() || (c.p.f[j] & (XR_N() + XR_M() + XR_MEM())) != XR_N() + XR_M() || c.p.m[j] != r || r < VIRT() { return 0 - 1 }
+    let i = c.sel.y.def.d[r - VIRT()] - 1
+    if i < 0 || c.sel.y.mate.d[i] != 0 || c.sel.y.blk.d[i] != c.sel.y.blk.d[j] { return 0 - 1 }
+    if c.p.w[i] != xw_int(XI_OR()) || (c.p.f[i] & (XR_N() + XR_M() + XR_MEM())) != XR_N() + XR_M() { return 0 - 1 }
+    if !xy_are(c, c.p.n[i], c.p.m[i]) && !xy_are(c, c.p.m[i], c.p.n[i]) { return 0 - 1 }
+    mut u = c.sel.y.use.d[r - VIRT()]
+    while u != 0 {
+        if c.sel.y.who.d[u - 1] != j { return 0 - 1 }
+        u = c.sel.y.unx.d[u - 1]
+    }
+    return i
+}
+
 // An instruction that is no part of a pair reads halves
 fn xy_single(mut c: X64, i: int) {
     let f = c.p.f[i]
     let kind = xi_kind(f)
+    let any = xy_any(c, i)
+    if any >= 0 {
+        // The whole register is asked at once
+        let v = c.p.n[any] - VIRT()
+        let whole = if c.sel.y.upper.d[v] != 0 { c.sel.y.whole.d[v] } else { c.sel.y.whole.d[c.sel.y.lower.d[v] - 1] }
+        c.s.n[i] = whole
+        c.s.m[i] = whole
+        c.s.w[i] = c.p.w[i] + XW_L()
+        return
+    }
+    if c.p.w[i] == xw_int(XI_OR()) && (f & XR_D()) != 0 {
+        let u = if c.p.d[i] >= VIRT() { c.sel.y.use.d[c.p.d[i] - VIRT()] } else { 0 }
+        if u != 0 {
+            let j = c.sel.y.who.d[u - 1]
+            if j >= 0 { if xy_any(c, j) == i { c.s.f[i] = xk_of(XK_DEAD()) ; return } }
+        }
+    }
     if kind == XK_CALL() || kind == XK_FIX() || kind == XK_LOOP() {
         let row = c.p.q[i]
         let from = c.c.list.d[row]

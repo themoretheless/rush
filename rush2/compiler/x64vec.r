@@ -624,6 +624,7 @@ fn xl_is_mask_of(m: Ir, v: int, left: int) -> bool {
     let op = m.ins.op[r]
     if op == O_VAND() || op == O_VOR() || op == O_VXOR() { return left > 0 && xl_is_mask_of(m, m.ins.a[r], left - 1) && xl_is_mask_of(m, m.ins.b[r], left - 1) }
     if op == O_VNOT() { return left > 0 && xl_is_mask_of(m, m.ins.a[r], left - 1) }
+    if op == O_VXTN() { return left > 0 && xl_is_mask_of(m, m.ins.a[r], left - 1) && (m.ins.b[r] < 0 || xl_is_mask_of(m, m.ins.b[r], left - 1)) }
     return (op >= O_VCMEQ() && op <= O_VCMHS()) || (op >= O_VFCMEQ() && op <= O_VFCMGE())
 }
 
@@ -933,6 +934,10 @@ fn xl_vmany(mut c: X64, m: Ir, v: int, d: int) {
         // The upper half
         if op == O_VUXTL() { r = xv2(c, xv_zip(1, shape), a, xl_literal(c, 0, 0)) }
         else { r = xv1(c, 0x220 + (if shape == 0 { 0 } else if shape == 1 { 3 } else { 5 }), xv(c, XW_PSHUFD(), NONE(), a, 0xEE)) }
+    }
+    else if op == O_VXTN() && shape < 2 && xl_is_mask(m, m.ins.a[v]) && (b < 0 || xl_is_mask(m, m.ins.b[v])) {
+        // All ones and 0 survive saturation
+        r = xv2(c, if shape == 0 { XI_PACKSSWB() } else { XI_PACKSSDW() }, a, if b >= 0 { b } else { xl_literal(c, 0, 0) })
     }
     else if op == O_VXTN() { r = xv_trunc(c, shape, a, b) }
     else if op == O_VSHRN() { r = xv_trunc(c, shape, xvshift(c, shape + 1, 2, a, x), NONE()) }

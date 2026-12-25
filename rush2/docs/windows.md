@@ -78,7 +78,7 @@ On Windows 11, with a `rush.exe` that compiled itself:
 | `tests/windows` | 57 of 57 at level 1 |
 | `tests/lang` | 1117 of 1150; 2 where the specification is open |
 | `rush test` of every module of the library | all but `http`, `http/wire` |
-| `tests/core` | as expected, 45 with the same text; 4 end with a failed check that is meant, or with `exit` |
+| `tests/core` | as expected, 46 with the same text; 4 end with a failed check that is meant, or with `exit` |
 | `tests/rir` against the interpreter, by the back end alone | 487 of 488 at raw, 0 and 1; `call_math` calls functions of C |
 | the 12 programs with tasks, 400 runs each at levels 0 and 1 | all right |
 

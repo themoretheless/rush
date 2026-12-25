@@ -1,0 +1,243 @@
+// Loops over the lanes of a mask do only the rounds of the lanes that are set, in their order, for every mask there is.
+
+/// Enough work that the loop is not written out lane by lane
+fn mix(mut seen: [int], at: int, x: int)
+    requires seen.len() == 16
+{
+    seen[at & 15] += x
+    seen[at +% 5 & 15] += x *% 3
+    seen[at *% 7 & 15] += x ^ at
+    seen[x & 15] += at
+    seen[x >> 4 & 15] += at *% x
+    seen[x *% 11 >> 2 & 15] += 1
+}
+
+/// Which lanes the bits of `set` name: their numbers one behind the other, how many there are, and where the first loop is left
+@inline(never) fn f_lanes(a: [f64], limit: f64, stop: int, mut seen: [int]) -> (int, int, int)
+    requires seen.len() == 16
+{
+    mut order = 0
+    mut n = 0
+    mut last = -1
+    for i in (0..a.len()).step_by(8) {
+        let m = f64x8.load(a, i) >= f64x8.splat(limit)
+        if !m.any() { continue }
+        for l in 0..8 {
+            if m[l] {
+                order = order *% 9 +% l + 1
+                n += 1
+                mix(mut seen, n, order)
+            }
+        }
+        for l in 0..8 {
+            if m[l] {
+                last = i + l
+                mix(mut seen, l + 3, last)
+                if l == stop { break }
+            }
+        }
+    }
+    (order, n, last)
+}
+fn f_all() -> int {
+    mut wrong = 0
+    for set in 0..256 {
+        let a = (0..8).map(|l| if (set >> l) & 1 != 0 { f64(7) } else { f64(2) }).collect()
+        for stop in [-1, 0, 4, 7] {
+            mut order = 0
+            mut n = 0
+            mut last = -1
+            mut open = true
+            mut want = (0..16).map(|_| 0).collect()
+            mut late = (0..16).map(|_| 0).collect()
+            mut seen = (0..16).map(|_| 0).collect()
+            for l in 0..8 {
+                if (set >> l) & 1 == 0 { continue }
+                order = order *% 9 +% l + 1
+                n += 1
+                mix(mut want, n, order)
+                if open {
+                    last = l
+                    mix(mut late, l + 3, l)
+                }
+                if l == stop { open = false }
+            }
+            for i in 0..16 { want[i] += late[i] }
+            if f_lanes(a, 5, stop, mut seen) != (order, n, last) || seen != want { wrong += 1 }
+        }
+    }
+    wrong
+}
+
+/// Which lanes the bits of `set` name: their numbers one behind the other, how many there are, and where the first loop is left
+@inline(never) fn g_lanes(a: [f64], limit: f64, stop: int, mut seen: [int]) -> (int, int, int)
+    requires seen.len() == 16
+{
+    mut order = 0
+    mut n = 0
+    mut last = -1
+    for i in (0..a.len()).step_by(4) {
+        let m = f64x4.load(a, i) >= f64x4.splat(limit)
+        if !m.any() { continue }
+        for l in 0..4 {
+            if m[l] {
+                order = order *% 9 +% l + 1
+                n += 1
+                mix(mut seen, n, order)
+            }
+        }
+        for l in 0..4 {
+            if m[l] {
+                last = i + l
+                mix(mut seen, l + 3, last)
+                if l == stop { break }
+            }
+        }
+    }
+    (order, n, last)
+}
+fn g_all() -> int {
+    mut wrong = 0
+    for set in 0..16 {
+        let a = (0..4).map(|l| if (set >> l) & 1 != 0 { f64(7) } else { f64(2) }).collect()
+        for stop in [-1, 0, 2, 3] {
+            mut order = 0
+            mut n = 0
+            mut last = -1
+            mut open = true
+            mut want = (0..16).map(|_| 0).collect()
+            mut late = (0..16).map(|_| 0).collect()
+            mut seen = (0..16).map(|_| 0).collect()
+            for l in 0..4 {
+                if (set >> l) & 1 == 0 { continue }
+                order = order *% 9 +% l + 1
+                n += 1
+                mix(mut want, n, order)
+                if open {
+                    last = l
+                    mix(mut late, l + 3, l)
+                }
+                if l == stop { open = false }
+            }
+            for i in 0..16 { want[i] += late[i] }
+            if g_lanes(a, 5, stop, mut seen) != (order, n, last) || seen != want { wrong += 1 }
+        }
+    }
+    wrong
+}
+
+/// Which lanes the bits of `set` name: their numbers one behind the other, how many there are, and where the first loop is left
+@inline(never) fn h_lanes(a: [f32], limit: f32, stop: int, mut seen: [int]) -> (int, int, int)
+    requires seen.len() == 16
+{
+    mut order = 0
+    mut n = 0
+    mut last = -1
+    for i in (0..a.len()).step_by(8) {
+        let m = f32x8.load(a, i) >= f32x8.splat(limit)
+        if !m.any() { continue }
+        for l in 0..8 {
+            if m[l] {
+                order = order *% 9 +% l + 1
+                n += 1
+                mix(mut seen, n, order)
+            }
+        }
+        for l in 0..8 {
+            if m[l] {
+                last = i + l
+                mix(mut seen, l + 3, last)
+                if l == stop { break }
+            }
+        }
+    }
+    (order, n, last)
+}
+fn h_all() -> int {
+    mut wrong = 0
+    for set in 0..256 {
+        let a = (0..8).map(|l| if (set >> l) & 1 != 0 { f32(7) } else { f32(2) }).collect()
+        for stop in [-1, 0, 4, 7] {
+            mut order = 0
+            mut n = 0
+            mut last = -1
+            mut open = true
+            mut want = (0..16).map(|_| 0).collect()
+            mut late = (0..16).map(|_| 0).collect()
+            mut seen = (0..16).map(|_| 0).collect()
+            for l in 0..8 {
+                if (set >> l) & 1 == 0 { continue }
+                order = order *% 9 +% l + 1
+                n += 1
+                mix(mut want, n, order)
+                if open {
+                    last = l
+                    mix(mut late, l + 3, l)
+                }
+                if l == stop { open = false }
+            }
+            for i in 0..16 { want[i] += late[i] }
+            if h_lanes(a, 5, stop, mut seen) != (order, n, last) || seen != want { wrong += 1 }
+        }
+    }
+    wrong
+}
+
+/// Which lanes the bits of `set` name: their numbers one behind the other, how many there are, and where the first loop is left
+@inline(never) fn b_lanes(a: [u8], limit: u8, stop: int, mut seen: [int]) -> (int, int, int)
+    requires seen.len() == 16
+{
+    mut order = 0
+    mut n = 0
+    mut last = -1
+    for i in (0..a.len()).step_by(8) {
+        let m = u8x8.load(a, i) >= u8x8.splat(limit)
+        if !m.any() { continue }
+        for l in 0..8 {
+            if m[l] {
+                order = order *% 9 +% l + 1
+                n += 1
+                mix(mut seen, n, order)
+            }
+        }
+        for l in 0..8 {
+            if m[l] {
+                last = i + l
+                mix(mut seen, l + 3, last)
+                if l == stop { break }
+            }
+        }
+    }
+    (order, n, last)
+}
+fn b_all() -> int {
+    mut wrong = 0
+    for set in 0..256 {
+        let a = (0..8).map(|l| if (set >> l) & 1 != 0 { u8(7) } else { u8(2) }).collect()
+        for stop in [-1, 0, 4, 7] {
+            mut order = 0
+            mut n = 0
+            mut last = -1
+            mut open = true
+            mut want = (0..16).map(|_| 0).collect()
+            mut late = (0..16).map(|_| 0).collect()
+            mut seen = (0..16).map(|_| 0).collect()
+            for l in 0..8 {
+                if (set >> l) & 1 == 0 { continue }
+                order = order *% 9 +% l + 1
+                n += 1
+                mix(mut want, n, order)
+                if open {
+                    last = l
+                    mix(mut late, l + 3, l)
+                }
+                if l == stop { open = false }
+            }
+            for i in 0..16 { want[i] += late[i] }
+            if b_lanes(a, 5, stop, mut seen) != (order, n, last) || seen != want { wrong += 1 }
+        }
+    }
+    wrong
+}
+
+fn main() { print(f"{f_all()} {g_all()} {h_all()} {b_all()} wrong") }

@@ -1057,6 +1057,7 @@ fn late(mut m: Ir, mut o: Opt) -> bool {
     mut at = ints_new(8)
     gv_open_slots(m, o)
     if late_sink_slot_stores(m, o) { any = true }
+    if m.ops.flags[O_NO_RECORDS()] != 0 { if skip_lanes(m, o) { any = true } }
     for i in irange(0, o.g.order.n) {
         let b = o.g.order.d[i]
         if o.g.depth.d[b] > 0 {

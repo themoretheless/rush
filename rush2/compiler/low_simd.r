@@ -172,13 +172,17 @@ fn mask_any(mut g: Low, v: int, n: int, all: bool) -> int {
             if size > 1 {
                 let bytes = n * size
                 let regs = regs_of(bytes)
+                // Every second one first, then both halves: neighbours become one register of 256 bits on x86-64
                 mut x = 0 - 1
+                mut odd = 0 - 1
                 for j in irange(0, regs) {
                     mut y = g.s.ext.lanes.pool.d[at + 1 + j]
                     let used = mask_used(g, bytes, j)
                     if used >= 0 { y = if all { vec_both(g, O_VOR(), y, vec_op(g, O_VNOT(), 0, used, 0 - 1, 0 - 1, 0)) } else { vec_both(g, O_VAND(), y, used) } }
-                    x = if x == 0 - 1 { y } else { vec_both(g, if all { O_VAND() } else { O_VOR() }, x, y) }
+                    if (j & 1) == 0 { x = if x == 0 - 1 { y } else { vec_both(g, if all { O_VAND() } else { O_VOR() }, x, y) } }
+                    else { odd = if odd == 0 - 1 { y } else { vec_both(g, if all { O_VAND() } else { O_VOR() }, odd, y) } }
                 }
+                if odd != 0 - 1 { x = vec_both(g, if all { O_VAND() } else { O_VOR() }, x, odd) }
                 if g.dead == 1 { return 0 - 1 }
                 let z = emit(g.m, if all { O_VUMINV() } else { O_VUMAXV() }, T_I32(), real(g, x), 0 - 1, 0 - 1, 0, if all { 0 } else { 2 })
                 return icmp(g, C_NE(), T_I32(), z, kst(g, T_I32(), 0))

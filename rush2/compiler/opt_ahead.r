@@ -317,3 +317,153 @@ fn ahead(mut m: Ir, mut o: Opt) -> bool {
     }
     return o.changed != start
 }
+
+// ---- lanes that a mask leaves out --------------------------------------------------------------------------------------------
+//
+//     for l in 0..8 { if mask[l] { .. } }
+//
+// Most lanes do nothing, but each of them is asked and the machine guesses the answer. The mask as one number, a byte for each lane, tells
+// the next lane that has something to do: ctz(mask) / 8. Then its lowest bit is cleared, and the loop ends with the last one:
+//
+//     while mask != 0 { l = ctz(mask) >> 3 ; mask = mask & (mask - 1) ; .. }
+
+// Blocks of the loop with this head and this last block, in o.list
+fn sk_blocks(m: Ir, mut o: Opt, head: int, latch: int) {
+    o.list.n = 0
+    ints_push(o.list, head)
+    if latch != head { ints_push(o.list, latch) }
+    mut i = 1
+    while i < o.list.n {
+        for k in irange(0, n_preds(o.g, o.list.d[i])) { sk_add(o, pred_at(o.g, o.list.d[i], k)) }
+        i += 1
+    }
+}
+fn sk_add(mut o: Opt, b: int) { if !sk_in(o, b) { ints_push(o.list, b) } }
+fn sk_in(o: Opt, b: int) -> bool {
+    for i in irange(0, o.list.n) { if o.list.d[i] == b { return true } }
+    return false
+}
+
+fn sk_loop(mut m: Ir, mut o: Opt, head: int) -> bool {
+    let t = m.blk.last[head]
+    if m.ins.op[t] != O_BR() || n_preds(o.g, head) != 2 || !has_phis(m, head) { return false }
+    // The last block does nothing but count, and lanes that are left out go straight to it
+    let latch = m.ins.c[t]
+    if latch == head || m.ins.b[t] == latch { return false }
+    if pred_at(o.g, head, 0) != latch && pred_at(o.g, head, 1) != latch { return false }
+    let pre = pred_at(o.g, head, 0) + pred_at(o.g, head, 1) - latch
+    let u = m.blk.last[latch]
+    if m.ins.op[u] != O_BR() || m.ins.b[u] != head || m.ins.c[u] == head { return false }
+    let c = m.ins.a[u]
+    if m.ins.op[c] != O_ICMP() || m.ins.blk[c] != latch || !is_constant(m, m.ins.b[c]) { return false }
+    let k = m.ins.k[c] & 255
+    if k != C_LT() && k != C_NE() && k != C_ULT() { return false }
+    let n = right_num(m, c)
+    let next = m.ins.a[c]
+    if n < 2 || n > 8 || m.ins.op[next] != O_ADD() || m.ins.blk[next] != latch || !is_constant(m, m.ins.b[next]) || right_num(m, next) != 1 { return false }
+    let l = m.ins.a[next]
+    if m.ins.op[l] != O_PHI() || m.ins.ty[l] != T_I64() || m.ins.blk[l] != head || phi_on(m, l, latch) != next { return false }
+    let first = phi_on(m, l, pre)
+    if m.ins.op[first] != O_CONST() || m.ins.x[first] != 0 { return false }
+    // The head: phis, the mask into its place, the byte of this lane out of it
+    let bit = m.ins.a[t]
+    if m.ins.op[bit] != O_AND() || m.ins.blk[bit] != head || !is_constant(m, m.ins.b[bit]) || right_num(m, bit) != 1 { return false }
+    let load = m.ins.a[bit]
+    if m.ins.op[load] != O_LOAD() || m.ins.blk[load] != head || (m.ins.k[load] & 255) != M_U8() || m.ins.b[load] != l { return false }
+    let slot = m.ins.a[load]
+    if m.ins.op[slot] != O_SLOT() { return false }
+    mut store = 0 - 1
+    mut v = m.blk.first[head]
+    while v != t {
+        let op = m.ins.op[v]
+        if op == O_STORE() {
+            if store >= 0 || m.ins.a[v] != slot || m.ins.b[v] >= 0 || m.ins.x[v] != m.ins.x[load] || (m.ins.k[v] & 15) != M_V() { return false }
+            store = v
+        } else if v == load { if store < 0 { return false } }
+        else if op != O_PHI() && op != O_CONST() && v != bit { return false }
+        v = m.ins.nx[v]
+    }
+    if store < 0 { return false }
+    let mask = m.ins.c[store]
+    v = m.blk.first[latch]
+    while v != u {
+        let op = m.ins.op[v]
+        if op != O_PHI() && op != O_CONST() && v != next && v != c { return false }
+        v = m.ins.nx[v]
+    }
+    // What the loop hands on is the same behind a lane that is left out
+    v = m.blk.first[head]
+    while m.ins.op[v] == O_PHI() {
+        let w = phi_on(m, v, latch)
+        if v != l && w != v {
+            if m.ins.op[w] != O_PHI() || m.ins.blk[w] != latch { return false }
+            if phi_on(m, w, head) != v { return false }
+        }
+        v = m.ins.nx[v]
+    }
+    sk_blocks(m, o, head, latch)
+    if sk_in(o, m.ins.blk[mask]) { return false }
+    // The number of the lane is asked for in the loop only, and what is behind it only by the loop itself
+    o.fl.listed = false
+    users_want(o, m)
+    mut e = o.fl.uhead.d[l]
+    while e >= 0 {
+        let w = o.fl.uwho.d[e]
+        if !sk_in(o, m.ins.blk[w]) || (m.ins.blk[w] == latch && w != next) || (m.ins.blk[w] == head && w != load) { return false }
+        e = o.fl.unext.d[e]
+    }
+    for q in irange(0, 2) {
+        e = o.fl.uhead.d[if q == 0 { next } else { bit }]
+        while e >= 0 {
+            let w = o.fl.uwho.d[e]
+            if w != l && w != c && w != t { return false }
+            e = o.fl.unext.d[e]
+        }
+    }
+    e = o.fl.uhead.d[load]
+    while e >= 0 {
+        if o.fl.uwho.d[e] != bit { return false }
+        e = o.fl.unext.d[e]
+    }
+    mut others = 0
+    e = o.fl.uhead.d[slot]
+    while e >= 0 {
+        if o.fl.uwho.d[e] != load && o.fl.uwho.d[e] != store { others += 1 }
+        e = o.fl.unext.d[e]
+    }
+    let end = m.blk.last[pre]
+    let ones = (0x0101010101010101 >> (64 - 8 * n))
+    let low = put_in(m, end, O_VEXT(), T_I64(), mask, 0 - 1, 0, 3)
+    let start = put_in(m, end, O_AND(), T_I64(), low, put_number(m, end, T_I64(), ones), 0, 0)
+    let less = put_in(m, c, O_ADD(), T_I64(), 0 - 1, put_number(m, c, T_I64(), 0 - 1), 0, 0)
+    let rest = put_in(m, c, O_AND(), T_I64(), 0 - 1, less, 0, 0)
+    let at = m.pool.n
+    ints_push(m.pool, pre)
+    ints_push(m.pool, start)
+    ints_push(m.pool, latch)
+    ints_push(m.pool, rest)
+    let left = put_in(m, m.blk.first[head], O_PHI(), T_I64(), at, 2, 0, 0)
+    m.ins.a[less] = left
+    m.ins.a[rest] = left
+    let lane = put_in(m, load, O_SHR(), T_I64(), put_in(m, load, O_CTZ(), T_I64(), left, 0 - 1, 0, 0), put_number(m, load, T_I64(), 3), 0, 0)
+    e = o.fl.uhead.d[l]
+    while e >= 0 {
+        let w = o.fl.uwho.d[e]
+        for i in irange(0, n_uses(m, w)) { if w != next && w != load && use_at(m, w, i) == l { set_use(m, w, i, lane) } }
+        e = o.fl.unext.d[e]
+    }
+    m.ins.a[t] = put_in(m, t, O_ICMP(), T_I32(), left, put_number(m, t, T_I64(), 0), 0, C_NE() + (T_I64() << 8))
+    m.ins.a[u] = put_in(m, u, O_ICMP(), T_I32(), rest, put_number(m, u, T_I64(), 0), 0, C_NE() + (T_I64() << 8))
+    if others == 0 { ins_remove(m, load) ; ins_remove(m, bit) ; ins_remove(m, store) }
+    o.fl.listed = false
+    return true
+}
+
+fn skip_lanes(mut m: Ir, mut o: Opt) -> bool {
+    mut any = false
+    for i in irange(0, o.g.order.n) {
+        let b = o.g.order.d[i]
+        if o.g.header.d[b] == b { if sk_loop(m, o, b) { any = true } }
+    }
+    return any
+}

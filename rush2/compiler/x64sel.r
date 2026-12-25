@@ -632,6 +632,12 @@ fn xc_number(mut c: X64, m: Ir, f: int) -> int {
     let a = c.cm.a
     let sf = c.cm.sf
     mut k = c.cm.imm
+    if k == 0 && sf == 0 && (c.cm.cc == XC_E() || c.cm.cc == XC_NE()) && m.ins.op[a] == O_VUMAXV() && c.v.uses[a] <= 1 && xi_kind(f) != XK_CHK() {
+        // Is any bit of the vector set?
+        let x = xl_reg(c, m, m.ins.a[a])
+        c.ar.reg = 17
+        return xem(c, XW_PTEST(), f + XR_N() + XR_M(), NONE(), x, x, NONE())
+    }
     mut cc = c.cm.cc
     if k == 1 && (cc == XC_L() || cc == XC_GE() || cc == XC_B() || cc == XC_AE()) {
         k = 0
