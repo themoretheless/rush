@@ -411,6 +411,50 @@ fn xl_store_lane(mut c: X64, m: Ir, v: int, log: int, r: int) {
 }
 
 // ---- atomic operations ---------------------------------------------------------------------------
+// All atomic operations have one order. The processor keeps it by itself but for one case: a store waits in the core while a load
+// behind it is done already. xchg empties the core of its stores and takes about 20 cycles, mov takes one.
+//
+// So atomic store v may be a mov when every way from it comes to another atomic store or exchange before it comes to an atomic load or
+// leaves the function: that one empties the core, or is a mov itself because the same holds for it. A failed check ends in rt_trapped,
+// which has a fence. A way that never ends has no load either
+fn xl_is_followed(m: Ir, v: int) -> bool {
+    mut list = ints_new(16)
+    mut i = 0 - 1
+    mut s = m.ins.nx[v]
+    mut b = m.ins.blk[v]
+    while true {
+        mut on = true
+        while s >= 0 && on {
+            let op = m.ins.op[s]
+            if op == O_ALOAD() || (op >= O_CALL() && op <= O_CALLX()) || op == O_RET() { return false }
+            on = op < O_ASTORE() || op > O_FENCE()
+            s = m.ins.nx[s]
+        }
+        mut j = 0
+        while on && j < n_succ(m, b) {
+            let to = succ_at(m, b, j)
+            if !xl_has_block(list, to) { ints_push(list, to) }
+            j += 1
+        }
+        if list.n > FOLLOW_BLOCKS() { return false }
+        i += 1
+        if i == list.n { return true }
+        b = list.d[i]
+        s = m.blk.first[b]
+    }
+    return false
+}
+fn FOLLOW_BLOCKS() -> int { return 64 }
+
+fn xl_has_block(list: Ints, b: int) -> bool {
+    mut i = 0
+    while i < list.n {
+        if list.d[i] == b { return true }
+        i += 1
+    }
+    return false
+}
+
 fn xl_atomic(mut c: X64, m: Ir, v: int) {
     let op = m.ins.op[v]
     if op == O_FENCE() {
@@ -429,6 +473,12 @@ fn xl_atomic(mut c: X64, m: Ir, v: int) {
     }
     if op == O_ACAS() {
         xl_cas(c, m, v, sf, want)
+        return
+    }
+    if op == O_ASTORE() && xl_is_followed(m, v) {
+        let n = xl_reg(c, m, b)
+        xl_addr(c, m, a, 0 - 1, 0, 0)
+        xem_mem(c, xw_store(if sf == 1 { M_I64() } else { M_I32() }), XR_N(), NONE(), n, NONE())
         return
     }
     if op == O_ASTORE() || op == O_ASWAP() || (op == O_AADD() && want != 0) {

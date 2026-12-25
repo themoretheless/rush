@@ -27,6 +27,7 @@
 // the caller was saved right below that address
 FUNC rt_trapped
     sub rsp, CONTEXT_BYTES
+    mfence                              // atomic stores in front of a check may still wait in the core (xl_is_followed)
     mov [rsp + CONTEXT_R], rax
     mov [rsp + CONTEXT_R + 8], rcx
     mov [rsp + CONTEXT_R + 16], rdx
