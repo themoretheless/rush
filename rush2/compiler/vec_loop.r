@@ -478,6 +478,18 @@ fn vc_settle(mut m: Ir, mut g: Cfg) {
     mut i = 0
     while i + 1 < g.w.x.list.n && !ve_risky(m, g, g.w.x.list.d[i]) { i += 1 }
     m.pos = m.ins.pos[g.w.x.list.d[i]]
+    if ve_flagged(m) {
+        mut at = ve_real(g)
+        while at < g.w.x.red.n {
+            let x = g.w.x.red.d[at + RD_NOW()]
+            let any = lp_bin(m, g, O_OR(), T_I64(), vc_scalar(m, g, O_VEXT(), T_I64(), 64, x, 0), vc_scalar(m, g, O_VEXT(), T_I64(), 64, x, 1))
+            let signs = if g.w.x.red.d[at + RD_LANE()] == 64 { any } else { lp_bin(m, g, O_AND(), T_I64(), any, lp_int(m, g, T_I64(), 0 - 0x7FFFFFFF80000000)) }
+            let fine = if g.w.x.red.d[at + RD_LANE()] == 64 { lp_cmp(m, g, C_GE(), signs, lp_int(m, g, T_I64(), 0)) } else { lp_cmp(m, g, C_EQ(), signs, lp_int(m, g, T_I64(), 0)) }
+            lp_put(m, g, ins_free(m, O_CHK(), T_NONE(), fine, 0 - 1, 0 - 1, m.ins.x[g.w.x.list.d[i]], 0))
+            at += RD_ROW()
+        }
+        return
+    }
     lp_put(m, g, ins_free(m, O_CHKQC(), T_NONE(), 0 - 1, 0 - 1, 0 - 1, m.ins.x[g.w.x.list.d[i]], 0))
 }
 
@@ -879,11 +891,28 @@ fn vc_tail(mut m: Ir, mut g: Cfg) {
     g.w.x.now.done = total
 }
 
+// The state of the rows of ve_flags: kept, taken again, and joined at the beginning of block j
+fn vc_now(g: Cfg) -> Ints {
+    mut s = ints_new(4)
+    mut at = 0
+    while at < g.w.x.red.n { ints_push(s, g.w.x.red.d[at + RD_NOW()]) ; at += RD_ROW() }
+    return s
+}
+fn vc_now_set(mut g: Cfg, s: Ints) { for i in irange(0, s.n) { g.w.x.red.d[i * RD_ROW() + RD_NOW()] = s.d[i] } }
+fn vc_now_phis(mut m: Ir, mut g: Cfg, j: int, from: int, s: Ints) {
+    for i in irange(0, s.n) {
+        let p = lp_phi(m, j, T_V())
+        lp_phi_add(m, p, from, s.d[i])
+        g.w.x.red.d[i * RD_ROW() + RD_NOW()] = p
+    }
+}
+fn vc_now_add(mut m: Ir, phis: Ints, from: int, s: Ints) { for i in irange(0, s.n) { lp_phi_add(m, phis.d[i], from, s.d[i]) } }
+
 // ---- vectors of 256 bits on x86-64 ----------------------------------------------------------------------------------------
 // May a turn of two vectors do rounds again? Then one turn does what is left of the main loop, and one in front of it lets the loop begin where
 // its stores do not cross a border of 32 bytes
 fn vc_may_repeat(m: Ir, mut g: Cfg, copies: int) -> bool {
-    return copies == 2 && !g.w.x.now.scalar && !vl_any(g) && m.ops.flags[O_NO_RECORDS()] != 0 && g.w.x.now.last == LV_AGAIN() && g.w.x.red.n == 0 && g.w.x.bad.n == 0 && g.w.x.now.limit >= g.w.v.most
+    return copies == 2 && !g.w.x.now.scalar && !vl_any(g) && m.ops.flags[O_NO_RECORDS()] != 0 && g.w.x.now.last == LV_AGAIN() && ve_real(g) == 0 && g.w.x.bad.n == 0 && g.w.x.now.limit >= g.w.v.most
 }
 
 // The row in mem of a store that writes the 32 bytes of a turn without a gap, or -1 also when the turn has more to do than to wait for memory
@@ -932,6 +961,7 @@ fn vc_even(mut m: Ir, mut g: Cfg, i: int, copies: int) {
     if lp_const_is(m, long, 0) { return }
     let a = vc_block(m, g)
     vc_stand(m, g, a)
+    let before = vc_now(g)
     g.w.x.now.place = start
     vc_body(m, g, copies, g.w.x.now.total, true)
     if g.w.x.now.why != 0 { return }
@@ -944,6 +974,9 @@ fn vc_even(mut m: Ir, mut g: Cfg, i: int, copies: int) {
     let d = lp_phi(m, j, T_I64())
     lp_phi_add(m, d, from, start)
     lp_phi_add(m, d, end, done)
+    let after = vc_now(g)
+    vc_now_phis(m, g, j, from, before)
+    vc_now_add(m, vc_now(g), end, after)
     g.w.x.now.done = d
     vc_stand(m, g, j)
 }
@@ -963,6 +996,7 @@ fn vc_turns(mut m: Ir, mut g: Cfg, copies: int) {
     let from = g.w.x.now.block
     let total = g.w.x.now.total
     let start = g.w.x.now.done
+    let before = vc_now(g)
     let some = lp_cmp(m, g, C_UGE(), total, lp_int(m, g, T_I64(), copies * g.w.x.now.rounds))
     let j = vc_block(m, g)
     let a = vc_block(m, g)
@@ -973,9 +1007,13 @@ fn vc_turns(mut m: Ir, mut g: Cfg, copies: int) {
     if g.w.x.now.why != 0 { return }
     let end = g.w.x.now.block
     let left = lp_cmp(m, g, C_NE(), g.w.x.now.done, total)
+    let whole = vc_now(g)
     let one = vc_repeat(m, g, copies, j)
     if g.w.x.now.why != 0 { return }
+    let one_end = g.w.x.now.block
+    let again = vc_now(g)
     lp_branch(m, end, left, one, j)
+    vc_now_set(g, before)
     let few = vc_block(m, g)
     vc_stand(m, g, few)
     g.w.x.now.place = start
@@ -984,6 +1022,10 @@ fn vc_turns(mut m: Ir, mut g: Cfg, copies: int) {
     let more = vc_repeat(m, g, 1, j)
     if g.w.x.now.why != 0 { return }
     vc_go(m, few, more)
+    let short = vc_now(g)
+    vc_now_phis(m, g, j, end, whole)
+    vc_now_add(m, vc_now(g), one_end, again)
+    vc_now_add(m, vc_now(g), g.w.x.now.block, short)
     lp_branch(m, from, some, a, few)
     // The join stands behind everything that leads to it
     mut k = 0
@@ -1032,12 +1074,12 @@ fn vc_weave(mut m: Ir, mut g: Cfg, b: int, front: int, half: int, end: int) {
             let u = use_at(m, v, i)
             if u >= 0 { if lp_known(g, u) { to = max2(to, lp_got(g, u)) } }
         }
-        // Only a plain read, and only when no earlier copy of this turn writes what it reads. Nobody has looked at what an earlier copy reads and a
-        // later one writes, so stores stay behind all reads. The load of a record may read a field that an earlier copy writes, but then nobody
+        // Only a plain read, and only when no earlier copy of this turn writes what it reads. A store passes the first
+        // copy only when it does not write what that one touches either, otherwise it stays behind all of it. The load of a record may read a field that an earlier copy writes, but then nobody
         // uses it. Only for x86-64, where it has been tried
         let plain = op == O_LOAD() || (op == O_LOADN() && m.ops.flags[O_NO_RECORDS()] != 0)
-        if (flags & OF_READ()) != 0 && (!plain || !g.w.x.now.pass) { to = max2(to, stores) }
-        if (flags & OF_WRITE()) != 0 { to = max2(to, access) }
+        if (flags & OF_READ()) != 0 && (!plain || g.w.x.now.pass == 0) { to = max2(to, stores) }
+        if (flags & OF_WRITE()) != 0 && (op != O_STORE() || g.w.x.now.pass < 2) { to = max2(to, access) }
         while at < n && (at < to || m.ins.op[an] == O_PROJ()) {
             at += 1
             an = m.ins.nx[an]

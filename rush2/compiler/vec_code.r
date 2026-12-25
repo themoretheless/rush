@@ -732,8 +732,58 @@ fn vc_join(mut m: Ir, mut g: Cfg, v: int) -> int {
     return to
 }
 
+// Is v a truth value of the loop that stands as a number? Its lanes are 0 and -1 as a mask, so x + v is x - mask
+fn vc_is_mask(g: Cfg, v: int) -> bool { return ve_inside(g, v) && g.w.x.kind.d[v] == VK_BIT() }
+
+fn vc_clear(mut m: Ir, mut g: Cfg, x: int, y: int) -> int { return vc_op(m, g, O_VBSL(), VC_16B(), x, vc_same(m, g, 0, 64), y, 0) }
+
+// 1 = never negative, -1 = never positive, 0 = not known
+fn vc_sign(m: Ir, mut g: Cfg, v: int) -> int {
+    lp_range(m, g, v, 0)
+    return if lp_lo(g, v) >= 0 { 1 } else if lp_hi(g, v) <= 0 { 0 - 1 } else { 0 }
+}
+
+// The same for x86-64, which has no sum with saturation for these lanes: the plain sum r of x and y, and in the sign of every lane
+// whether it is wrong. The signs of all rounds are joined in a row of the reductions (ve_flags) and tested behind the loop
+fn vc_flagged(mut m: Ir, mut g: Cfg, v: int, j: int) -> int {
+    let op = m.ins.op[v]
+    let w = g.w.x.wide.d[v]
+    let s = vc_shape(w)
+    let e = g.w.x.guard.d[m.ins.blk[v]]
+    let less = op == O_SSUBT() || op == O_USUBT()
+    let a = vc_reg(m, g, m.ins.a[v], w, j)
+    let mask = vc_is_mask(g, m.ins.b[v])
+    mut b = if mask { vc_mask(m, g, m.ins.b[v], w, j) } else { vc_reg(m, g, m.ins.b[v], w, j) }
+    if e >= 0 { b = vc_op2(m, g, O_VAND(), VC_16B(), b, vc_guard(m, g, e, w, j)) }
+    let r = vc_op2(m, g, if less == mask { O_VADD() } else { O_VSUB() }, s, a, b)
+    let sa = vc_sign(m, g, m.ins.a[v])
+    let sb = if mask { 1 } else { vc_sign(m, g, m.ins.b[v]) }
+    mut bad = 0
+    mut extra = 2
+    if op == O_UADDT() || op == O_USUBT() {
+        if mask { b = vc_op2(m, g, O_VAND(), VC_16B(), b, vc_same(m, g, 1, w)) }
+        extra = 5
+        if less { bad = vc_op2(m, g, O_VOR(), VC_16B(), vc_clear(m, g, a, b), vc_clear(m, g, vc_op2(m, g, O_VXOR(), VC_16B(), a, b), r)) }
+        else { bad = vc_op2(m, g, O_VOR(), VC_16B(), vc_op2(m, g, O_VAND(), VC_16B(), a, b), vc_clear(m, g, r, vc_op2(m, g, O_VOR(), VC_16B(), a, b))) }
+    }
+    else if sb != 0 { bad = if (sb > 0) != less { vc_clear(m, g, a, r) } else { vc_clear(m, g, r, a) } }
+    else if sa > 0 { bad = if less { vc_op2(m, g, O_VAND(), VC_16B(), b, r) } else { vc_clear(m, g, b, r) } }
+    else if sa < 0 && !less { bad = vc_clear(m, g, r, b) }
+    else {
+        extra = 4
+        bad = vc_op2(m, g, O_VAND(), VC_16B(), vc_op2(m, g, O_VXOR(), VC_16B(), a, r), vc_op2(m, g, O_VXOR(), VC_16B(), if less { a } else { r }, b))
+    }
+    mut at = 0
+    while !(ve_is_flag(g, at) && g.w.x.red.d[at + RD_LANE()] == w) { at += RD_ROW() }
+    g.w.x.red.d[at + RD_MASKED()] += extra
+    let to = vc_acc(g, at, j)
+    g.w.x.acc.d[to] = vc_op2(m, g, O_VOR(), VC_16B(), g.w.x.acc.d[to], bad)
+    return r
+}
+
 // Additions that must not leave their type; a round that does not do it adds zero
 fn vc_checked(mut m: Ir, mut g: Cfg, v: int, j: int) -> int {
+    if ve_flagged(m) { return vc_flagged(m, g, v, j) }
     let op = m.ins.op[v]
     let w = g.w.x.wide.d[v]
     let e = g.w.x.guard.d[m.ins.blk[v]]

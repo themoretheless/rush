@@ -943,6 +943,26 @@ fn ve_turn_apart(m: Ir, mut g: Cfg) -> int {
     return least
 }
 
+// Does no store write what one of the n - 1 rounds before it reads or writes? Only for x86-64, and only for arrays without fields
+fn ve_stores_apart(m: Ir, mut g: Cfg, n: int) -> bool {
+    if m.ops.flags[O_NO_RECORDS()] == 0 { return false }
+    for a in irange(0, g.w.x.mem.n / MM_ROW()) {
+        let i = a * MM_ROW()
+        if m.ins.op[g.w.x.mem.d[i]] != O_STORE() { continue }
+        let step = g.w.x.grp.d[g.w.x.mem.d[i + MM_GROUP()] + GR_STEP()]
+        for b in irange(0, g.w.x.mem.n / MM_ROW()) {
+            let j = b * MM_ROW()
+            if g.w.x.mem.d[j + MM_GROUP()] != g.w.x.mem.d[i + MM_GROUP()] { continue }
+            if step != g.w.x.mem.d[j + MM_SIZE()] && step != 0 - g.w.x.mem.d[j + MM_SIZE()] { return false }
+            for t in irange(1, n) {
+                let d = g.w.x.mem.d[i + MM_OFF()] - g.w.x.mem.d[j + MM_OFF()] + t * step
+                if d < g.w.x.mem.d[j + MM_SIZE()] && 0 - d < g.w.x.mem.d[i + MM_SIZE()] { return false }
+            }
+        }
+    }
+    return true
+}
+
 // With checks in the loop all loads of a turn stand in front of all its stores: the number of rounds for
 // which that changes nothing
 fn ve_apart(m: Ir, mut g: Cfg, free: bool) {
@@ -993,6 +1013,35 @@ fn ve_risky(m: Ir, mut g: Cfg, v: int) -> bool {
         p = m.ins.nx[p]
     }
     return true
+}
+
+// x86-64 has no sticky flag. The signs of sums that left their type are gathered in rows of the reductions, one for lanes of 64 bits and
+// one for 32: rows without a phi. RD_MASKED counts the instructions for it, which vec_try leaves out like the ones the flag costs elsewhere
+fn ve_flagged(m: Ir) -> bool { return m.ops.flags[O_NO_RECORDS()] != 0 }
+fn ve_is_flag(g: Cfg, at: int) -> bool { return g.w.x.red.d[at + RD_PHI()] < 0 }
+fn ve_flags(mut m: Ir, mut g: Cfg) {
+    mut w = 32
+    while w <= 64 {
+        mut some = false
+        for i in irange(0, g.w.x.list.n) { if ve_risky(m, g, g.w.x.list.d[i]) { if g.w.x.wide.d[g.w.x.list.d[i]] == w { some = true } } }
+        if some {
+            let at = g.w.x.red.n
+            for i in irange(0, RD_ROW()) { ints_push(g.w.x.red, 0) }
+            g.w.x.red.d[at + RD_PHI()] = 0 - 1
+            g.w.x.red.d[at + RD_OP()] = O_OR()
+            g.w.x.red.d[at + RD_LANE()] = w
+            g.w.x.red.d[at + RD_MODE()] = RM_LANES()
+            g.w.x.red.d[at + RD_CHECK()] = 0 - 1
+            g.w.x.red.d[at + RD_START()] = 0 - 1
+        }
+        w = w * 2
+    }
+}
+// Bytes of the rows of real reductions, which stand in front of these
+fn ve_real(g: Cfg) -> int {
+    mut n = g.w.x.red.n
+    while n > 0 && ve_is_flag(g, max2(n - RD_ROW(), 0)) { n -= RD_ROW() }
+    return n
 }
 
 // Lanes of 64 bits have a product where the back end makes it out of products of 32 bits: x86-64, four lanes at a time
@@ -1420,6 +1469,7 @@ fn vec_plan(mut m: Ir, mut g: Cfg, r: int) -> bool {
     if g.w.x.now.sticky && ve_leaves(g) { return ve_no(g, NO_EXITS()) }
     // A turn that is left in the middle would have to look at the flag there, and nobody else may set it
     if vp_any(g) && (g.w.x.now.sticky || g.w.x.bad.n > 0) { return ve_no(g, NO_WATCH()) }
+    if g.w.x.now.sticky && ve_flagged(m) { ve_flags(m, g) }
     ve_outs(m, g, r)
     return ve_rounds(m, g, r)
 }
@@ -1729,7 +1779,15 @@ fn vec_try(mut m: Ir, mut g: Cfg, r: int) -> int {
     if g.w.x.now.why != 0 { return 0 }
     vec_measure(m, g)
     let own = (g.w.x.acc.n / 2) + g.w.x.ivs.n / IV_ROW()
-    let sums = g.w.x.acc.n / 2
+    mut sums = g.w.x.acc.n / 2
+    mut flag = ve_real(g)
+    while flag < g.w.x.red.n {
+        sums -= g.w.x.red.d[flag + RD_COUNT()]
+        g.w.p.d[PM_OPS()] -= g.w.x.red.d[flag + RD_MASKED()]
+        g.w.x.now.ops -= g.w.x.red.d[flag + RD_MASKED()]
+        flag += RD_ROW()
+    }
+    g.w.p.d[PM_TIME()] = vec_time(g.w.p.d[PM_OPS()], g.w.p.d[PM_LOADS()], g.w.p.d[PM_STORES()])
     g.w.x.blocks.n = kept
     let ops = g.w.x.now.ops
     mut products = 0
@@ -1763,8 +1821,8 @@ fn vec_try(mut m: Ir, mut g: Cfg, r: int) -> int {
     if copies == 1 && products > 0 { return 0 }
     // Slow operations overlap when copies stand side by side, and neighbours in memory are read and written by one instruction
     if copies > 1 && g.w.x.bad.n == 0 {
-        g.w.x.now.pass = ve_turn_apart(m, g) >= copies * g.w.x.now.rounds
-        if g.w.x.now.pass { g.w.x.now.weave = max2(g.w.x.now.weave, 1) }
+        g.w.x.now.pass = if ve_turn_apart(m, g) < copies * g.w.x.now.rounds { 0 } else if ve_stores_apart(m, g, copies * g.w.x.now.rounds) { 2 } else { 1 }
+        if g.w.x.now.pass != 0 { g.w.x.now.weave = max2(g.w.x.now.weave, 1) }
     }
     return copies
 }
@@ -1847,7 +1905,7 @@ fn vec_last(m: Ir, mut g: Cfg) -> int {
         i += MM_ROW()
     }
     if meets == 0 && !sums { return LV_AGAIN() }
-    if meets == 1 && g.w.x.red.n == 0 && g.w.x.bad.n == 0 { return LV_AHEAD() }
+    if meets == 1 && ve_real(g) == 0 && g.w.x.bad.n == 0 { return LV_AHEAD() }
     return if g.w.x.now.rounds >= 4 && !pairs { LV_MASKED() } else { LV_LOOP() }
 }
 
@@ -1925,7 +1983,7 @@ fn vec_loop(mut m: Ir, mut g: Cfg, r: int) -> bool {
             return false
         }
     }
-    g.w.x.now.pass = false
+    g.w.x.now.pass = 0
     let pre = g.w.t.pre.d[r]
     lp_at_end(g, m, pre)
     m.pos = m.ins.pos[m.blk.last[g.w.t.latch.d[r]]]
@@ -1956,7 +2014,7 @@ fn vec_loop(mut m: Ir, mut g: Cfg, r: int) -> bool {
     vc_rest(m, g)
     vc_begin(m, g)
     vc_stand(m, g, g.w.x.now.front)
-    if g.w.x.now.sticky || (vp_any(g) && !g.w.x.now.scalar) { lp_put(m, g, ins_free(m, O_QCCLR(), T_NONE(), 0 - 1, 0 - 1, 0 - 1, 0, 0)) }
+    if (g.w.x.now.sticky && !ve_flagged(m)) || (vp_any(g) && !g.w.x.now.scalar) { lp_put(m, g, ins_free(m, O_QCCLR(), T_NONE(), 0 - 1, 0 - 1, 0 - 1, 0, 0)) }
     if g.w.x.now.last == LV_AHEAD() { vc_ahead(m, g) }
     let parts = g.w.x.now.limit < g.w.v.most
     if vc_may_repeat(m, g, copies) {

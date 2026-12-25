@@ -618,8 +618,12 @@ fn xl_insert(mut c: X64, m: Ir, d: int, shape: int, a: int, b: int, lane: int) {
 }
 
 // Are the lanes of v all ones or all zeros?
-fn xl_is_mask(m: Ir, v: int) -> bool {
-    let op = m.ins.op[sl_root(m, v)]
+fn xl_is_mask(m: Ir, v: int) -> bool { return xl_is_mask_of(m, v, 4) }
+fn xl_is_mask_of(m: Ir, v: int, left: int) -> bool {
+    let r = sl_root(m, v)
+    let op = m.ins.op[r]
+    if op == O_VAND() || op == O_VOR() || op == O_VXOR() { return left > 0 && xl_is_mask_of(m, m.ins.a[r], left - 1) && xl_is_mask_of(m, m.ins.b[r], left - 1) }
+    if op == O_VNOT() { return left > 0 && xl_is_mask_of(m, m.ins.a[r], left - 1) }
     return (op >= O_VCMEQ() && op <= O_VCMHS()) || (op >= O_VFCMEQ() && op <= O_VFCMGE())
 }
 
@@ -912,7 +916,8 @@ fn xl_vmany(mut c: X64, m: Ir, v: int, d: int) {
     else if op == O_VMLA() { r = xv2(c, xv_add(shape), e, xv_mul(c, shape, a, b)) }
     else if op == O_VNOT() { r = xv_not(c, a) }
     else if op == O_VBSL() {
-        if xl_is_mask(m, m.ins.a[v]) { r = xvblend(c, XW_BLENDB(), e, b, a) }
+        if xl_is_zero(m, m.ins.b[v]) { r = xv2(c, XI_ANDN(), a, e) }
+        else if xl_is_mask(m, m.ins.a[v]) { r = xvblend(c, XW_BLENDB(), e, b, a) }
         else { r = xv2(c, XI_OR(), xv2(c, XI_AND(), a, b), xv2(c, XI_ANDN(), a, e)) }
     }
     else if op >= O_VSHL() && op <= O_VSAR() { r = xv_shifted(c, op, shape, a, x & ((8 << shape) - 1)) }
