@@ -1743,8 +1743,7 @@ fn vec_try(mut m: Ir, mut g: Cfg, r: int) -> int {
     if fixed + own + come > 40 { return 0 }
     mut slow = false
     for i in irange(0, g.w.x.list.n) { if vec_weight(m.ins.op[g.w.x.list.d[i]]) > 1 && g.w.x.need.d[g.w.x.list.d[i]] > 0 { slow = true } }
-    g.w.x.now.long = products >= 2
-    g.w.x.now.weave = slow || g.w.x.now.long
+    g.w.x.now.weave = if products >= 2 { 2 } else { b2i(slow) }
     if vl_any(g) { return vl_copies(g, fixed, own, come) }
     let total = g.w.x.red.n == 2 * RD_ROW() && vp_is(g, 0) && vp_halves(m, g, 0) && ops <= 8
     mut copies = 1
@@ -1765,7 +1764,7 @@ fn vec_try(mut m: Ir, mut g: Cfg, r: int) -> int {
     // Slow operations overlap when copies stand side by side, and neighbours in memory are read and written by one instruction
     if copies > 1 && g.w.x.bad.n == 0 {
         g.w.x.now.pass = ve_turn_apart(m, g) >= copies * g.w.x.now.rounds
-        if g.w.x.now.pass { g.w.x.now.weave = true }
+        if g.w.x.now.pass { g.w.x.now.weave = max2(g.w.x.now.weave, 1) }
     }
     return copies
 }

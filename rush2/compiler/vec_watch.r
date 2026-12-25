@@ -110,8 +110,7 @@ fn ws_plan(mut m: Ir, mut g: Cfg, r: int) -> bool {
     g.w.x.now.keep = false
     g.w.x.now.most = 16
     g.w.x.now.why = 0
-    g.w.x.now.weave = false
-    g.w.x.now.long = false
+    g.w.x.now.weave = 0
     g.w.x.now.apart = 128
     g.w.x.now.rounds = 1
     g.w.x.now.last = LV_LOOP()

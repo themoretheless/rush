@@ -426,7 +426,10 @@ fn split_after(mut m: Ir, v: int) -> int {
 }
 
 // The body of g takes the place of call v in function f
-fn in_expand(mut m: Ir, mut o: Opt, f: int, v: int, g: int) {
+fn in_expand(mut m: Ir, mut o: Opt, f: int, v: int, g: int) { in_put(m, o, f, v, g, m.fun.first[g]) }
+
+// The same with the body that begins with block `first`
+fn in_put(mut m: Ir, mut o: Opt, f: int, v: int, g: int, first: int) {
     m.curfn = f
     let b = m.ins.blk[v]
     let rest = split_after(m, v)
@@ -439,7 +442,7 @@ fn in_expand(mut m: Ir, mut o: Opt, f: int, v: int, g: int) {
     // Rows first, operands later: a phi may name a value that comes further down
     ints_to(o.fl.value, m.blk.n, 0)
     mut at = b
-    mut q = m.fun.first[g]
+    mut q = first
     while q >= 0 {
         let n = blk_new(m)
         blk_place_after(m, n, at)
@@ -448,7 +451,7 @@ fn in_expand(mut m: Ir, mut o: Opt, f: int, v: int, g: int) {
         o.fl.value.d[q] = n
         q = m.blk.nx[q]
     }
-    q = m.fun.first[g]
+    q = first
     while q >= 0 {
         in_copy_block(m, o, f, v, q, base)
         q = m.blk.nx[q]
@@ -467,7 +470,7 @@ fn in_expand(mut m: Ir, mut o: Opt, f: int, v: int, g: int) {
     in_results(m, o, v, g, rest)
     m.cur = b
     ins_remove(m, v)
-    ir_jmp(m, o.fl.value.d[m.fun.first[g]])
+    ir_jmp(m, o.fl.value.d[first])
     o.cg.uses.d[g] -= 1
 }
 
@@ -579,4 +582,110 @@ fn in_results(mut m: Ir, mut o: Opt, v: int, g: int, rest: int) {
     }
     known_early(o, m, v)
     if nrets > 0 { m.ins.fwd[v] = o.list.d[0] }
+}
+
+// ---- a function in its own body --------------------------------------------------------------------------
+// A function that calls itself in two places and more spends most of its time with entering and leaving:
+// half of the activations of a binary tree are leaves. Its body is put in place of its own calls, a few levels deep.
+fn DEEP_LEVELS() -> int { return 3 }
+fn DEEP_SIZE() -> int { return 240 }    // a function does not grow beyond this
+
+// Levels that pay for function f, 0 = none
+fn deep_levels(mut m: Ir, mut o: Opt, f: int) -> int {
+    if m.ops.flags[O_NO_RECORDS()] == 0 || o.cg.loops.d[f] == 0 || (m.fun.attr[f] & A_NOINLINE()) != 0 { return 0 }
+    // Every activation would pay for the slots of all levels
+    if o.cg.room.d[f] > 0 { return 0 }
+    mark_cold(m, o)
+    mut sites = 0
+    mut i = 0
+    while i < o.g.order.n {
+        let b = o.g.order.d[i]
+        // A call at the end becomes a loop, which is better
+        if last_call(m, f, b) >= 0 { return 0 }
+        mut v = m.blk.first[b]
+        while v >= 0 {
+            if m.ins.op[v] == O_SLOT() { return 0 }
+            if called_fun(m, v) == f {
+                if o.fl.value.d[b] == 1 || o.g.depth.d[b] > 0 || !in_fits(m, v, f) || (m.ins.k[v] & (A_NORET() + A_COLD())) != 0 { return 0 }
+                sites += 1
+            }
+            v = m.ins.nx[v]
+        }
+        i += 1
+    }
+    if sites < 2 { return 0 }
+    mut levels = 0
+    mut row = sites
+    mut bodies = 1 + sites
+    while levels < DEEP_LEVELS() && bodies * o.cg.size.d[f] <= DEEP_SIZE() {
+        levels += 1
+        row *= sites
+        bodies += row
+    }
+    // One level gains less than the loop that the last call may become
+    return if levels < 2 { 0 } else { levels }
+}
+
+fn deepen(mut m: Ir, mut o: Opt, f: int) -> bool {
+    let levels = deep_levels(m, o, f)
+    if levels == 0 { return false }
+    m.curfn = f
+    gather_projs(m, f)
+    let body = deep_body(m, o, f)
+    for level in irange(0, levels) {
+        o.cg.todo.n = 0
+        mut b = m.fun.first[f]
+        while b >= 0 {
+            mut v = m.blk.first[b]
+            while v >= 0 {
+                if called_fun(m, v) == f { ints_push(o.cg.todo, v) }
+                v = m.ins.nx[v]
+            }
+            b = m.blk.nx[b]
+        }
+        // The last call of a block first, as in inline_calls
+        mut i = o.cg.todo.n - 1
+        while i >= 0 {
+            in_put(m, o, f, o.cg.todo.d[i], f, body)
+            i -= 1
+        }
+        in_settle(m, o, f)
+    }
+    o.changed += 1
+    return true
+}
+
+// A copy of the blocks of f that belongs to no function: what is put in place while f itself grows
+fn deep_body(mut m: Ir, mut o: Opt, f: int) -> int {
+    let old = m.blk.n
+    ints_to(o.fl.value, old, 0)
+    mut q = m.fun.first[f]
+    while q >= 0 {
+        let n = blk_new(m)
+        m.blk.facts[n] = m.blk.facts[q]
+        m.blk.fun[n] = f
+        if n > old { m.blk.nx[n - 1] = n }
+        o.fl.value.d[q] = n
+        q = m.blk.nx[q]
+    }
+    q = m.fun.first[f]
+    while q >= 0 {
+        mut w = m.blk.first[q]
+        while w >= 0 {
+            let c = copy_ins(m, w)
+            ints_to(o.fl.map, m.ins.n + 1, 0 - 1)
+            o.fl.map.d[w] = c
+            ins_link_last(m, c, o.fl.value.d[q])
+            w = m.ins.nx[w]
+        }
+        q = m.blk.nx[q]
+    }
+    for n in irange(old, m.blk.n) {
+        mut w = m.blk.first[n]
+        while w >= 0 {
+            in_translate(m, o, w)
+            w = m.ins.nx[w]
+        }
+    }
+    return old
 }

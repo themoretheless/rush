@@ -1,0 +1,71 @@
+// Functions that call themselves in two places and more: their bodies are put in place of their own calls, a few levels deep.
+// Results, the order of what they do and the ends of the recursion have to stay what they were.
+struct Node { value: int, left: int, right: int }
+
+fn fib(n: int) -> int { if n < 2 { n } else { fib(n - 1) + fib(n - 2) } }
+
+fn calls(n: int) -> int { if n < 2 { 1 } else { calls(n - 1) + calls(n - 2) + 1 } }
+
+// Three calls, and arguments that change places
+fn moves(n: int, from: int, to: int, by: int) -> int {
+    if n == 0 { 0 } else { moves(n - 1, from, by, to) * 3 +% moves(n - 1, by, to, from) *% 5 +% (from * 7 + to * 11 + by) }
+}
+
+fn three(n: int) -> int { if n < 3 { n * n + 1 } else { three(n - 1) - three(n - 2) + three(n - 3) } }
+
+// Two results
+fn both(n: int) -> (int, int) {
+    if n <= 0 { return (1, n) }
+    let (a, b) = both(n - 1)
+    let (c, d) = both(n - 3)
+    (a + d, b - c)
+}
+
+// One call or the other
+fn path(n: int, k: int) -> int {
+    if n <= 1 { return k }
+    if n % 2 == 0 { return path(n / 2, k + 1) ^ 3 }
+    path(3 * n + 1, k + 1) - 1
+}
+
+// What is done has an order
+fn order(n: int, mut out: List<int>) {
+    if n < 0 { return }
+    order(n - 2, mut out)
+    out.push(n)
+    order(n - 1, mut out)
+    out.push(-n)
+}
+
+fn wave(x: f64, n: int) -> f64 { if n == 0 { x } else { wave(x * 0.5, n - 1) - wave(x + 1.0, n - 1) * 0.25 } }
+
+fn total(nodes: [Node], at: int) -> int {
+    if at < 0 { return 0 }
+    let n = nodes[at]
+    n.value + 2 * total(nodes, n.left) - total(nodes, n.right)
+}
+
+fn depth(nodes: [Node], at: int) -> int {
+    if at < 0 { 0 } else { max(depth(nodes, nodes[at].left), depth(nodes, nodes[at].right)) + 1 }
+}
+
+// The greatest sums that fit
+fn grows(n: int, x: int) -> int { if n == 0 { x } else { grows(n - 1, x) + grows(n - 1, x) } }
+
+fn main() {
+    for n in -2..12 { print(f"{fib(n)} {calls(n)} {moves(max(n, 0), 1, 2, 3)} {three(n)} {both(n)} {wave(1.0, max(n, 0))}") }
+    print(f"{fib(25)} {calls(25)} {three(21)} {path(27, 0)} {path(97, 5)}")
+    for n in 0..5 {
+        mut out: List<int> = []
+        order(n, mut out)
+        print(out)
+    }
+    mut nodes: List<Node> = []
+    for i in 0..100 { nodes.push(Node(value: i * i, left: if 2 * i + 1 < 100 { 2 * i + 1 } else { -1 }, right: if 2 * i + 2 < 100 { 2 * i + 2 } else { -1 })) }
+    print(f"{total(nodes, 0)} {depth(nodes, 0)}")
+    // A tree that is a list
+    mut line: List<Node> = []
+    for i in 0..1000 { line.push(Node(value: i, left: -1, right: i - 1)) }
+    print(f"{total(line, 999) % 1000} {depth(line, 999)}")
+    print(f"{grows(9, int.MAX >> 9)} {grows(9, int.MIN >> 9)}")
+}

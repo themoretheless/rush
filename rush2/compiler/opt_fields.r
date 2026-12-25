@@ -145,7 +145,7 @@ fn fd_gain(m: Ir, mut w: FieldWork) -> int {
 
 // ---- vectors ----------------------------------------------------------------------------------------------
 // Number x in all lanes, for instruction `at`
-fn fd_all(mut m: Ir, mut w: FieldWork, x: int, at: int) -> int {
+fn fd_whole(mut m: Ir, mut w: FieldWork, x: int, at: int) -> int {
     for i in irange(0, w.from.n) { if w.from.d[i] == x { return w.all.d[i] } }
     let v = put_in(m, if fd_inside(m, w, x) { at } else { m.blk.last[w.pre] }, O_VSPLAT(), T_V(), x, 0 - 1, 0, VC_2D())
     ints_push(w.from, x)
@@ -160,7 +160,7 @@ fn fd_two(mut m: Ir, x: int, y: int, at: int) -> int {
 
 // The operands x, y, z as vectors: half 0 or 1
 fn fd_vec(mut m: Ir, mut w: FieldWork, x: int, y: int, z: int, half: int, at: int) -> int {
-    if x == y && y == z { return fd_all(m, w, x, at) }
+    if x == y && y == z { return fd_whole(m, w, x, at) }
     let g = w.of.d[x]
     if g != 0 { return if half == 0 { w.v0.d[g / 4] } else { w.v1.d[g / 4] } }
     return if half == 0 { fd_two(m, x, y, m.blk.last[w.pre]) } else { fd_two(m, z, z, m.blk.last[w.pre]) }
@@ -366,12 +366,12 @@ fn fd_both(m: Ir, w: FieldWork, x: int, y: int, depth: int) -> bool {
 
 // The numbers x and y as a vector for instruction `at`. Without `make` it only lists in v0 what would become part of a vector, and in ext what would be
 // taken as a single number
-fn fd_pair(mut m: Ir, mut w: FieldWork, x: int, y: int, at: int, depth: int, make: bool) -> int {
+fn fd_twins(mut m: Ir, mut w: FieldWork, x: int, y: int, at: int, depth: int, make: bool) -> int {
     for i in irange(0, w.from.n) { if w.from.d[i] == x && w.l1.d[i] == y { return w.all.d[i] } }
     mut v = 0 - 1
     if fd_both(m, w, x, y, depth) {
-        let a = fd_pair(m, w, m.ins.a[x], m.ins.a[y], at, depth - 1, make)
-        let b = if m.ins.op[x] == O_FSQRT() { 0 - 1 } else { fd_pair(m, w, m.ins.b[x], m.ins.b[y], at, depth - 1, make) }
+        let a = fd_twins(m, w, m.ins.a[x], m.ins.a[y], at, depth - 1, make)
+        let b = if m.ins.op[x] == O_FSQRT() { 0 - 1 } else { fd_twins(m, w, m.ins.b[x], m.ins.b[y], at, depth - 1, make) }
         if make {
             m.pos = m.ins.pos[x]
             v = put_in(m, at, slp_vec_op(m.ins.op[x]), T_V(), a, b, 0, VC_2D())
@@ -395,7 +395,7 @@ fn fd_pairs(mut m: Ir, mut w: FieldWork, a: int, b: int, make: bool) {
     w.all.n = 0
     w.v0.n = 0
     w.ext.n = 0
-    fd_pair(m, w, a, b, a, 3, make)
+    fd_twins(m, w, a, b, a, 3, make)
 }
 
 // Does somebody read a part of the vectors before a, where they will stand? of: 1 = moves in front of a, 2 = part of a vector

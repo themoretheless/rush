@@ -866,17 +866,17 @@ fn xl_edge_sure(c: X64, m: Ir, x: int, first: int, target: int) -> bool {
 }
 
 // Is v below 2^32 as a number without a sign? A phi is if all its values are, provided that it was before: p, q and s are phis taken for granted
-fn xl_low(m: Ir, v: int, p: int, q: int, s: int, deep: int) -> bool {
+fn xl_small(m: Ir, v: int, p: int, q: int, s: int, deep: int) -> bool {
     let r = sl_root(m, v)
     if r == p || r == q || r == s { return true }
     if deep == 0 || m.ins.ty[r] != T_I64() { return false }
     if m.ins.op[r] == O_CONST() { return m.ins.x[r] >= 0 && m.ins.x[r] < (1 << 32) }
     if sl_width(m, r, 3) <= 32 { return true }
     let op = m.ins.op[r]
-    if op == O_UREM() || op == O_UDIV() { return xl_low(m, m.ins.a[r], p, q, s, deep - 1) }
-    if op == O_SREM() || op == O_SDIV() { return xl_low(m, m.ins.a[r], p, q, s, deep - 1) && xl_low(m, m.ins.b[r], p, q, s, deep - 1) }
+    if op == O_UREM() || op == O_UDIV() { return xl_small(m, m.ins.a[r], p, q, s, deep - 1) }
+    if op == O_SREM() || op == O_SDIV() { return xl_small(m, m.ins.a[r], p, q, s, deep - 1) && xl_small(m, m.ins.b[r], p, q, s, deep - 1) }
     if op != O_PHI() || s >= 0 || m.ins.b[r] > 4 { return false }
-    for i in irange(0, m.ins.b[r]) { if !xl_low(m, use_at(m, r, i), r, p, q, deep - 1) { return false } }
+    for i in irange(0, m.ins.b[r]) { if !xl_small(m, use_at(m, r, i), r, p, q, deep - 1) { return false } }
     return true
 }
 
@@ -921,7 +921,7 @@ fn xl_divisor(c: X64, m: Ir, y: int) -> int {
 
 fn xl_div_regs(mut c: X64, m: Ir, unsigned: bool, wide: int, quot: int, rest: int, x: int, y: int) {
     // Small numbers without a sign divide faster in 32 bits
-    let low = wide == 1 && xl_low(m, x, 0 - 1, 0 - 1, 0 - 1, 6) && xl_low(m, y, 0 - 1, 0 - 1, 0 - 1, 6)
+    let low = wide == 1 && xl_small(m, x, 0 - 1, 0 - 1, 0 - 1, 6) && xl_small(m, y, 0 - 1, 0 - 1, 0 - 1, 6)
     let uns = unsigned || low
     let sf = if low { 0 } else { wide }
     let ty = T_I32() + sf

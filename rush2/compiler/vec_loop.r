@@ -556,9 +556,9 @@ fn vc_body(mut m: Ir, mut g: Cfg, copies: int, to: int, once: bool) {
     }
     if g.w.x.now.why != 0 { return }
     ints_push(ends, m.ins.pv[m.blk.last[body]])
-    if g.w.x.now.weave && copies > 1 && g.w.x.bad.n == 0 && g.w.x.now.block == body {
+    if g.w.x.now.weave > 0 && copies > 1 && g.w.x.bad.n == 0 && g.w.x.now.block == body {
         lp_copies(g, m)
-        let third = if copies == 4 && g.w.x.now.long { m.ins.nx[ends.d[2]] } else { 0 - 1 }
+        let third = if copies == 4 && g.w.x.now.weave == 2 { m.ins.nx[ends.d[2]] } else { 0 - 1 }
         for q in irange(0, copies / 2) { vc_weave(m, g, body, ends.d[2 * q], ends.d[2 * q + 1], ends.d[2 * q + 2]) }
         lp_copies(g, m)
         // Two copies become one vector on x86-64, so long chains overlap when pairs stand side by side, too
