@@ -1,0 +1,49 @@
+// A counter that is only wanted as a float: the vector loop counts in floats as long as all of them are exact, below 2^52, and the loop itself
+// does the work beyond. What the loops give has to be what one round after the other gives.
+@inline(never) fn fill(mut o: [f64], s: int) { for i in 0..o.len() { o[i] = f64(s + i) } }
+@inline(never) fn count(mut o: [f64], s: int) {
+    mut k = s
+    for i in 0..o.len() {
+        o[i] = f64(k) * 0.5
+        k += 3
+    }
+}
+@inline(never) fn down(mut o: [f64], s: int) {
+    mut k = s
+    for i in 0..o.len() {
+        o[i] = f64(k) - f64(i)
+        k -= 1
+    }
+}
+@inline(never) fn total(a: [f64], s: int) -> f64 {
+    mut t = 0.0
+    for i in 0..a.len() { t += a[i] / (f64(s + i) + 0.5) }
+    t
+}
+@inline(never) fn one(x: int) -> f64 { f64(x) }
+
+/// The same total by its definition: up to 15 numbers one after the other, more in 32 lanes
+fn by_hand(a: [f64], s: int) -> f64 {
+    mut l = [0.0; 32]
+    for i in 0..a.len() { l[if a.len() < 16 { 0 } else { i & 31 }] += a[i] / (one(s + i) + 0.5) }
+    if a.len() < 16 { l[0] } else { l.sum() }
+}
+
+fn main() {
+    let e = 1 << 52
+    mut wrong = 0
+    for n in [1, 2, 3, 4, 5, 7, 8, 9, 15, 16, 17, 31, 32, 33, 64, 67, 100] {
+        for s in [0, 1, -3, 1000, e - n * 3, e - n, e - n + 1, e - 1, e, 2 * e - n / 2, 2 * e + 1, 1 << 61, -e, -e - 1, 3 * n - e, 1 - 2 * e, -(1 << 61)] {
+            mut o = (0..n).map(|_| 0.0).collect()
+            fill(mut o, s)
+            for i in 0..n { if o[i] != one(s + i) { wrong += 1 } }
+            count(mut o, s)
+            for i in 0..n { if o[i] != one(s + 3 * i) * 0.5 { wrong += 1 } }
+            down(mut o, s)
+            for i in 0..n { if o[i] != one(s - i) - one(i) { wrong += 1 } }
+            let a = (0..n).map(|i| f64(i * 37 % 11) - 4.0).collect()
+            if total(a, s) != by_hand(a, s) { wrong += 1 }
+        }
+    }
+    print(f"{wrong} wrong")
+}

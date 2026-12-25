@@ -2000,6 +2000,7 @@ fn vec_loop(mut m: Ir, mut g: Cfg, r: int) -> bool {
     mut ok = vec_limits(m, g, r)
     ok = lp_both(m, g, ok, lp_cmp(m, g, C_UGE(), g.w.x.now.total, lp_int(m, g, T_I64(), rounds)))
     if g.w.x.fits.n > 0 { ok = lp_both(m, g, ok, vec_fit(m, g)) }
+    ok = vc_float_fits(m, g, r, ok)
     mut i = 0
     while i < g.w.x.near.n {
         ok = lp_both(m, g, ok, vec_apart(m, g, g.w.x.near.d[i], g.w.x.near.d[i + 1]))

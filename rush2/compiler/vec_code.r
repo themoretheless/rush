@@ -332,6 +332,99 @@ fn vc_counter_new(mut m: Ir, mut g: Cfg, v: int, w: int, step: int) -> int {
     return p
 }
 
+// f64(j) of a counter of 64 bits: x86-64 has no instruction for the lanes, so the counter itself is one of floats. Every number up to 2^53 is
+// exact as a float; vec_loop asks in front of the loop whether the counter stays below 2^52 (vc_float_fits)
+fn VC_FLOATS() -> int { return 1 << 52 }
+fn vc_is_float_counter(m: Ir, g: Cfg, v: int) -> bool {
+    if !ve_flagged(m) || g.w.x.now.scalar || m.ins.op[v] != O_SITOF() || m.ins.ty[v] != T_F64() { return false }
+    let a = m.ins.a[v]
+    return ve_kind(g, a) == VK_IV() && m.ins.ty[a] == T_I64()
+}
+
+fn vc_float_of(mut m: Ir, g: Cfg, x: int) -> int { return lp_put(m, g, ins_free(m, O_SITOF(), T_F64(), x, 0 - 1, 0 - 1, 0, T_I64())) }
+fn vc_same_float(mut m: Ir, mut g: Cfg, x: int) -> int {
+    let c = vc_int(m, g, T_I64(), x)
+    // Kept under the number itself, with a width that no vector has
+    mut i = 0
+    while i < g.w.x.fix.n {
+        if g.w.x.fix.d[i] == c && g.w.x.fix.d[i + 1] == 63 { return g.w.x.fix.d[i + 2] }
+        i += 3
+    }
+    let back = g.w.at
+    lp_at_end(g, m, g.w.x.now.front)
+    let s = vc_op1(m, g, O_VSPLAT(), VC_2D(), vc_float_of(m, g, c))
+    g.w.at = back
+    vc_fix(g, c, 63, s)
+    return s
+}
+
+// Vector j of the counter v as floats. Even and odd vectors of a turn have a phi each, so that both become one register of 256 bits. Rows of ivs
+// with 65 and 66 in place of the bits: (counter, 65 or 66, phi, step, vector now, its number)
+fn vc_float_counter(mut m: Ir, mut g: Cfg, v: int, j: int) -> int {
+    lp_iv(m, g, g.w.x.now.r, v)
+    let step = g.w.v.step
+    let nth = g.w.x.now.copy * vc_count(g, 64) + j
+    let odd = nth & 1
+    mut i = 0
+    while i < g.w.x.ivs.n && !(g.w.x.ivs.d[i] == v && g.w.x.ivs.d[i + 1] == 65 + odd) { i += IV_ROW() }
+    if i == g.w.x.ivs.n {
+        let back = g.w.at
+        let from = g.w.x.now.enter
+        lp_at_end(g, m, g.w.x.now.front)
+        let near = vc_op1(m, g, O_VSPLAT(), VC_2D(), vc_float_of(m, g, lp_int(m, g, T_I64(), 0)))
+        let steps = vc_op(m, g, O_VINS(), VC_2D(), near, vc_float_of(m, g, lp_int(m, g, T_I64(), step)), 0 - 1, 1)
+        lp_at_end(g, m, from)
+        let start = lp_phi_of(m, v, g.w.t.pre.d[g.w.x.now.r])
+        let here = lp_addi(m, g, lp_add(m, g, start, lp_muli(m, g, g.w.x.now.place, step)), 2 * odd * step)
+        mut p = vc_op2(m, g, O_VFADD(), VC_2D(), vc_op1(m, g, O_VSPLAT(), VC_2D(), vc_float_of(m, g, here)), steps)
+        g.w.at = back
+        if g.w.x.now.head != from {
+            let first = p
+            p = lp_phi(m, g.w.x.now.head, T_V())
+            lp_phi_add(m, p, from, first)
+        }
+        ints_push(g.w.x.ivs, v)
+        ints_push(g.w.x.ivs, 65 + odd)
+        ints_push(g.w.x.ivs, p)
+        ints_push(g.w.x.ivs, step)
+        ints_push(g.w.x.ivs, p)
+        ints_push(g.w.x.ivs, odd)
+    }
+    while g.w.x.ivs.d[i + 5] < nth {
+        g.w.x.ivs.d[i + 4] = vc_op2(m, g, O_VFADD(), VC_2D(), g.w.x.ivs.d[i + 4], vc_same_float(m, g, 4 * step))
+        g.w.x.ivs.d[i + 5] += 2
+    }
+    return g.w.x.ivs.d[i + 4]
+}
+
+// The counter one turn of n rounds further
+fn vc_float_next(mut m: Ir, mut g: Cfg, i: int, n: int) -> int {
+    let odd = g.w.x.ivs.d[i + 1] - 65
+    let left = n - 2 * (g.w.x.ivs.d[i + 5] - odd)
+    return vc_op2(m, g, O_VFADD(), VC_2D(), g.w.x.ivs.d[i + 4], vc_same_float(m, g, left * g.w.x.ivs.d[i + 3]))
+}
+
+// Whether all counters that become floats stay between -2^52 and 2^52, joined with ok
+fn vc_float_fits(mut m: Ir, mut g: Cfg, r: int, ok0: int) -> int {
+    mut ok = ok0
+    mut last = 0 - 1
+    for i in irange(0, g.w.x.list.n) {
+        let v = g.w.x.list.d[i]
+        if !vc_is_float_counter(m, g, v) { continue }
+        let a = m.ins.a[v]
+        if a == last { continue }
+        last = a
+        lp_iv(m, g, r, a)
+        let step = g.w.v.step
+        let start = lp_addi(m, g, lp_phi_of(m, a, g.w.t.pre.d[r]), VC_FLOATS())
+        let end = lp_add(m, g, start, lp_muli(m, g, g.w.x.now.trip, step))
+        let most = lp_int(m, g, T_I64(), 2 * VC_FLOATS())
+        ok = lp_both(m, g, ok, lp_cmp(m, g, C_ULE(), start, most))
+        ok = lp_both(m, g, ok, lp_cmp(m, g, C_ULE(), end, most))
+    }
+    return ok
+}
+
 // ---- memory -----------------------------------------------------------------------------------------------------
 fn vc_base(mut m: Ir, mut g: Cfg, at: int) -> int {
     if g.w.x.grp.d[at + GR_BASE()] >= 0 { return g.w.x.grp.d[at + GR_BASE()] }
@@ -906,6 +999,7 @@ fn vc_float(mut m: Ir, mut g: Cfg, v: int, j: int) -> int {
         let low = vc_reg(m, g, a, 64, 2 * j)
         return vc_op2(m, g, O_VFCUT(), VC_4S(), low, vc_reg(m, g, a, 64, 2 * j + 1))
     }
+    if vc_is_float_counter(m, g, v) { return vc_float_counter(m, g, a, j) }
     let x = vc_reg(m, g, a, w, j)
     if op == O_BITS() { return x }
     if op == O_SITOF() { return vc_op1(m, g, if w == 32 && !ve_signed(m, g, a, 32) { O_VUITOF() } else { O_VSITOF() }, s, x) }
