@@ -2059,5 +2059,11 @@ fn vec_opt(mut m: Ir, mut g: Cfg, f: int) -> bool {
     lp_sweep(m, g, f)
     lp_tidy(m, g, f)
     lp_canon(m, g, f)
+    if tw_loops(m, g, f) {
+        any = true
+        lp_sweep(m, g, f)
+        lp_tidy(m, g, f)
+        lp_canon(m, g, f)
+    }
     return any
 }

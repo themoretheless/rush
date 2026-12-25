@@ -23,6 +23,7 @@ fn LD_VECTOR() -> int { return 9 }
 fn LD_UNROLL() -> int { return 10 }
 fn LD_POINTER() -> int { return 11 }
 fn LD_TURN() -> int { return 12 }
+fn LD_TWIN() -> int { return 13 }
 fn LD_LAST() -> int { return 16 }
 
 fn lp_did(mut g: Cfg, what: int) {
