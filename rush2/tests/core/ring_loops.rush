@@ -1,0 +1,60 @@
+// Loops whose variables hand their values on: a turn of as many rounds as variables needs no moves (compiler/opt_unroll.r).
+// All numbers of rounds around a turn, sums that may fail, values that leave the loop in the middle, and loops with another way out.
+
+fn mix(start: [u32; 8], w: [u32], n: int) -> [u32; 8] {
+    mut [a, b, c, d, e, f, g, h] = start
+    for i in 0..n {
+        let t = h +% (e.rotate_right(6) ^ e.rotate_right(11)) +% ((e & f) ^ (~e & g)) +% w[i]
+        let u = a.rotate_right(2) +% ((a & b) ^ (a & c) ^ (b & c))
+        (h, g, f, e, d, c, b, a) = (g, f, e, d +% t, c, b, a, t +% u)
+    }
+    [a, b, c, d, e, f, g, h]
+}
+
+fn five(n: int, step: int) -> int {
+    mut (a, b, c, d, e) = (1, 2, 3, 4, 5)
+    mut i = 0
+    while i < n {
+        (e, d, c, b, a) = (d, c, b, a, e + b + step)
+        i += 1
+    }
+    a ^ b << 1 ^ c << 2 ^ d << 3 ^ e << 4
+}
+
+fn until(xs: [int], stop: int) -> (int, int, int) {
+    mut (a, b, c, d, e, f) = (0, 0, 0, 0, 0, 0)
+    mut n = 0
+    for x in xs {
+        if x == stop { break }
+        if x & 3 == 1 { n += e; continue }
+        (f, e, d, c, b, a) = (e, d, c, b, a, x +% f)
+        n += 1
+    }
+    (n, a ^ b ^ c, d +% 3 * e +% 5 * f)
+}
+
+fn turned(n: int) -> int {
+    mut (a, b, c, d, e) = (1, 20, 300, 4000, 50000)
+    for i in 0..n { (a, b, c, d, e) = (b, c, d, e, a) }
+    a + 2 * b + 3 * c + 5 * d + 7 * e
+}
+
+// A check that depends on itself some rounds ago
+fn bytes(seed: int, k: int) -> int {
+    mut (v0, v1, v2, v3, v4) = (u8.wrapping(seed), u8.wrapping(seed), u8.wrapping(seed), u8.wrapping(seed >> 3), u8.wrapping(seed >> 3))
+    for i in 0..k { (v0, v1, v2, v3, v4) = (v4, v0, v1, (v0 ^ v2) + u8.wrapping(i), v3) }
+    int(v0) + 1000 * int(v1) + 1000000 * int(v2) + 1000000000 * int(v3)
+}
+
+fn main() {
+    let w = (0..64).map(|i| u32.wrapping(i * 0x9e37_79b1)).collect()
+    let start: [u32; 8] = [1, 2, 3, 4, 5, 6, 7, 8]
+    for n in [0, 1, 2, 7, 8, 9, 15, 16, 17, 31, 63, 64] { print(f"{n}: {mix(start, w, n)}") }
+    for n in 0..20 { print(f"{n}: {five(n, 1)} {turned(n)}") }
+    let xs = (0..40).map(|i| i * i % 37).collect()
+    for stop in [0, 1, 4, 9, 16, 25, 36, 12, 27, 7, -1] { print(f"{stop}: {until(xs, stop)}") }
+    for k in [1, 4, 5, 8, 9, 16, 17] { print(f"{k}: {bytes(1, k)} {bytes(7, k)} {bytes(60, k.min(4))}") }
+    print(attempt { five(40, 1 << 60) }.is_err())
+    print(attempt { mix(start, w, 65)[0] }.is_err())
+    print(attempt { bytes(60, 8) }.is_err())
+}

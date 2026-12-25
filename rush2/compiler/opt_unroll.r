@@ -326,9 +326,30 @@ fn un_time(m: Ir, g: Cfg, r: int, n: int, saved: int) -> int {
     return max2(max2(max2(work, ints * 60), max2(chain * 420 + back, jumps)), (all * 42 * n + shared * 42) / n)
 }
 
+// Variables that hand their values on, as in (c, b, a) = (b, a, x): each of them costs a move in every round. In a turn of as many rounds
+// as there are variables every value stays in its register until it is not needed any more.
+// Rounds of a turn that leaves out such moves, 0 = there are too few of them. Only x86-64, where it was measured
+fn un_ring(m: Ir, g: Cfg, r: int, size: int) -> int {
+    if m.ops.flags[O_NO_RECORDS()] == 0 { return 0 }
+    mut n = 0
+    mut p = m.blk.first[g.w.t.head.d[r]]
+    while lp_is_phi(m, p) {
+        let next = lp_phi_of(m, p, g.w.t.latch.d[r])
+        if next != p && m.ins.op[next] == O_PHI() && m.ins.blk[next] == g.w.t.head.d[r] { n += 1 }
+        p = m.ins.nx[p]
+    }
+    if n < 4 { return 0 }
+    let rounds = if n > 4 { 8 } else { 4 }
+    return if size * rounds <= UN_RING() { rounds } else { 0 }
+}
+
+fn UN_RING() -> int { return 480 }      // most instructions of such a turn
+
 // Rounds in a turn, 0 = the loop stays as it is
 fn un_copies(m: Ir, mut g: Cfg, r: int) -> int {
     let size = lp_size(g, m, r)
+    let ring = un_ring(m, g, r, size)
+    if ring > 0 && g.w.p.d[UM_AHEAD()] == 0 { return ring }
     let now = un_time(m, g, r, 1, 0)
     mut best = 1
     mut least = un_time(m, g, r, 1, g.w.x.lim.n)
@@ -469,7 +490,8 @@ fn un_knows(m: Ir, mut g: Cfg, r: int, v: int, deep: int) -> bool {
         if !un_knows(m, g, r, use_at(m, v, i), deep + 1) { return false }
         i += 1
     }
-    ints_push(g.w.x.list, v)
+    // The way through a phi may have come back to v and left it here, with its operands in front of it
+    if !lp_has(g.w.x.list, v) { ints_push(g.w.x.list, v) }
     return true
 }
 

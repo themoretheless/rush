@@ -575,7 +575,20 @@ fn xout_check(mut c: X64, m: Ir, i: int, gap: int) {
         if rs == 2 { right = form + (t << 8) }
     }
     let how = c.q.undo.d[q]
-    if how >= 5 {
+    if c.out.stub.d[s + 10] != 0 && d >= 0 && (d == c.out.am.base || d == c.out.am.index) {
+        // The result has taken a register of the address: the number cannot be loaded again. A sum less the other operand is the number
+        c.out.stub.d[s + 10] = 0
+        mut form = L_NONE()
+        if how == 1 && n >= 0 && n != d {
+            form = (if ls == 2 { c.q.lform.d[q] } else { c.q.rform.d[q] }) + (d << 8)
+            c.out.stub.d[s + 6] = how
+            c.out.stub.d[s + 7] = d
+            c.out.stub.d[s + 8] = n
+            c.out.stub.d[s + 9] = c.p.y[i] * 2 + ((w >> 12) & 1)
+        }
+        if ls == 2 { left = form } else if n == d { left = L_NONE() }
+        if rs == 2 { right = form } else if n == d { right = L_NONE() }
+    } else if how >= 5 {
         // The memory has the result already
         c.out.stub.d[s + 6] = how
         c.out.stub.d[s + 8] = n

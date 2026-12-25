@@ -75,7 +75,7 @@ On Windows 11, with a `rush.exe` that compiled itself:
 | what | result |
 | --- | --- |
 | a compiler made by this one | the same, byte for byte |
-| `tests/windows` | 56 of 56 at level 1 |
+| `tests/windows` | 57 of 57 at level 1 |
 | `tests/lang` | 1117 of 1150; 2 where the specification is open |
 | `rush test` of every module of the library | all but `http`, `http/wire` |
 | `tests/core` | as expected, 44 with the same text; 4 end with a failed check that is meant, or with `exit` |

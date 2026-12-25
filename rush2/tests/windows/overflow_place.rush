@@ -1,0 +1,28 @@
+//! spec: 4.3 the sum takes the register that held the place of a number: the message names both numbers all the same
+//! expect:
+//! | 5
+//! status: 101
+//! message:
+//! | error: addition overflows: 5000000000000000000 + 5000000000000000000
+//! |   --> overflow_place.rush:17:17 in walk
+//! |    |  b + xs[k & 3]
+//! |    = b = 5000000000000000000
+//! |   called from overflow_place.main$1 at overflow_place.rush:27:11
+//! |   called from main at overflow_place.rush:23:1
+@inline(never) fn walk(xs: [int], n: int, seed: int) -> int {
+    mut b = seed
+    mut t = 0
+    for i in 0..n {
+        let k = i *% 7 >> 1
+        let v = b + xs[k & 3]
+        t = t ^ v ^ b
+        b = b ^ i
+    }
+    t
+}
+fn main() {
+    let xs = [5, -7, 9, 5000000000000000000]
+    let k = env.args().len()
+    print(walk(xs, 1 + k, 5000000000000000000))
+    print(walk(xs, 2 + k, 5000000000000000000))
+}
