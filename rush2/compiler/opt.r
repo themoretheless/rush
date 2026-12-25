@@ -373,6 +373,7 @@ fn P_WORDS() -> int { return 23 }       // four bytes from a table become one wr
 fn P_SLP() -> int { return 25 }         // 2-lane f64x2 / 4-lane f32x4 SLP vectorisation (opt_slp.r)
 fn P_FIELDS() -> int { return 26 }      // x, y, z of a point in registers become vectors, slow operations go in twos (opt_fields.r)
 fn P_DEEP() -> int { return 27 }        // a function in place of its own calls, a few levels (opt_inline.r)
+fn P_AHEAD() -> int { return 28 }       // a round takes the next one along when it knows its way (opt_ahead.r)
 
 fn pass_name(id: int) -> str {
     if id == P_CLEAN() { return "clean" }
@@ -401,6 +402,7 @@ fn pass_name(id: int) -> str {
     if id == P_SLP() { return "slp" }
     if id == P_FIELDS() { return "fields" }
     if id == P_DEEP() { return "deep" }
+    if id == P_AHEAD() { return "ahead" }
     return "none"
 }
 
@@ -453,6 +455,7 @@ fn pass_do(mut m: Ir, mut o: Opt, f: int, id: int) -> bool {
     if id == P_SLP() { return opt_slp(m, o, f) }
     if id == P_FIELDS() { return opt_fields(m, o, f) }
     if id == P_DEEP() { return deepen(m, o, f) }
+    if id == P_AHEAD() { return ahead(m, o) }
     if id == P_LAYOUT() { layout(m, o, f) }
     return true
 }
@@ -548,6 +551,7 @@ fn opt_last(mut m: Ir, mut o: Opt, f: int) {
     if pass(m, o, f, P_SLP()) { opt_tidy(m, o, f) }
     if pass(m, o, f, P_FIELDS()) { opt_tidy(m, o, f) }
     if pass(m, o, f, P_SUMS()) { pass(m, o, f, P_DCE()) }
+    if pass(m, o, f, P_AHEAD()) { opt_tidy(m, o, f) }
     if pass(m, o, f, P_FITS()) { opt_tidy(m, o, f) }
     pass(m, o, f, P_SINK())
     if pass(m, o, f, P_RETURNS()) {
