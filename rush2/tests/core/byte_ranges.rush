@@ -1,0 +1,93 @@
+// A byte less the first one of a range wraps: what lies below comes out large, so one comparison asks both ends. For every byte there is.
+@inline(never) fn digits(b: [u8]) -> (int, int) {
+    mut v = 0
+    mut n = 0
+    for c in b {
+        let d = c -% '0'
+        if d > 9 { break }
+        v = v *% 10 +% int(d)
+        n += 1
+    }
+    (v, n)
+}
+@inline(never) fn letters(b: [u8]) -> int {
+    mut h = 0
+    for c in b {
+        let d = c -% 'a'
+        if d < 26 { h = h *% 31 +% int(d) } else { h = h *% 7 }
+    }
+    h
+}
+/// The range ends at 255: from 200 on
+@inline(never) fn high(b: [u8]) -> int {
+    mut h = 0
+    for c in b {
+        let d = c -% 200
+        if d <= 55 { h = h *% 31 +% int(d) } else { h = h *% 7 }
+    }
+    h
+}
+/// The range goes round: 250 to 255 and 0 to 14
+@inline(never) fn round(b: [u8]) -> int {
+    mut h = 0
+    for c in b {
+        let d = c -% 250
+        if d <= 20 { h = h *% 31 +% int(d) } else { h = h *% 7 }
+    }
+    h
+}
+/// What lies outside is wanted, too
+@inline(never) fn both(b: [u8]) -> int {
+    mut h = 0
+    for c in b {
+        let d = c -% '0'
+        h = if d <= 9 { h *% 31 +% int(d) } else { (h ^ int(d)) *% 5 }
+    }
+    h
+}
+/// The lowest number has no counterpart
+@inline(never) fn turned(minus: [bool], x: [int]) -> int
+    requires minus.len() == x.len()
+{
+    mut sum = 0
+    for i in 0..x.len() { sum +%= if minus[i] { -x[i] } else { x[i] } }
+    sum
+}
+
+fn within(c: int, first: int, last: int) -> int? { if first <= c <= last { Some(c - first) } else { None } }
+
+fn main() {
+    mut wrong = 0
+    for p in 0..256 {
+        for q in 0..256 {
+            let b = [u8(p), u8(q)]
+            mut want = (0, 0)
+            if let Some(d) = within(p, 48, 57) {
+                want = (d, 1)
+                if let Some(e) = within(q, 48, 57) { want = (d * 10 + e, 2) }
+            }
+            if digits(b) != want { wrong += 1 }
+            let step = |h: int, d: int?| match d {
+                Some(x) => h *% 31 +% x
+                None => h *% 7
+            }
+            if letters(b) != step(step(0, within(p, 97, 122)), within(q, 97, 122)) { wrong += 1 }
+            if high(b) != step(step(0, within(p, 200, 255)), within(q, 200, 255)) { wrong += 1 }
+            let far = |c: int| if c >= 250 { Some(c - 250) } else if c <= 14 { Some(c + 6) } else { None }
+            if round(b) != step(step(0, far(p)), far(q)) { wrong += 1 }
+            let mixed = |h: int, c: int| match within(c, 48, 57) {
+                Some(x) => h *% 31 +% x
+                None => (h ^ (c + 208 & 255)) *% 5
+            }
+            if both(b) != mixed(mixed(0, p), q) { wrong += 1 }
+        }
+    }
+    print(f"{wrong} wrong")
+    print(turned([true, false, true], [5, int.MIN, -7]))
+    for minus in [false, true] {
+        match attempt { turned([true, minus], [1, int.MIN]) } {
+            Ok(x) => print(x)
+            Err(_) => print("stopped")
+        }
+    }
+}

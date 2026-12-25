@@ -816,6 +816,27 @@ fn xc_leaves(mut c: X64, m: Ir, v: int, neg: int, all: int, top: bool, deep: int
     ints_push(c.near, neg)
 }
 
+// `minus && x == int.MIN`: the lowest number hardly ever comes, a sign every second time. The machine guesses the question that is asked first
+fn xc_rare_first(mut c: X64, m: Ir) {
+    mut i = 2
+    while i < c.near.n {
+        let r = cond_root(m, c.near.d[i])
+        if m.ins.op[r] == O_ICMP() && is_const(m, m.ins.b[r]) {
+            let k = m.ins.k[r] & 255
+            let least = const_of(m, m.ins.b[r]) == (if m.ins.ty[m.ins.a[r]] == T_I64() { 1 << 63 } else { 0 - (1 << 31) })
+            if least && (k == C_EQ() || k == C_NE()) {
+                let neg = c.near.d[i + 1]
+                c.near.d[i] = c.near.d[0]
+                c.near.d[i + 1] = c.near.d[1]
+                c.near.d[0] = r
+                c.near.d[1] = neg
+                return
+            }
+        }
+        i += 2
+    }
+}
+
 // Is condition v better taken apart: 1 = all of c.near, 0 = any of it, -1 = no
 fn xc_parts(mut c: X64, m: Ir, v: int) -> int {
     let r = cond_root(m, v)
@@ -831,6 +852,7 @@ fn xc_parts(mut c: X64, m: Ir, v: int) -> int {
     c.near.n = 0
     xc_leaves(c, m, r, 0, all, true, 5)
     if c.near.n < 4 || c.near.n > 12 { return 0 - 1 }
+    xc_rare_first(c, m)
     // Truth values that are there already are joined with one instruction
     mut i = 0
     while i < c.near.n {

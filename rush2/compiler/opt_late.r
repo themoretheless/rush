@@ -965,6 +965,76 @@ fn late_sets(mut m: Ir, mut o: Opt) -> bool {
     return any
 }
 
+// ---- a byte in a range ------------------------------------------------------------------------------------------------------
+// let d = c -% '0' ; if d > 9 { break } ; v = v * 10 + d     A byte wraps, so d is (c - 48) & 255. Without the mask a character below '0' is a very
+// large number without a sign, which is outside as well, and inside there is nothing to cut off.
+
+// Is v between 0 and 255 whatever happens?
+fn late_small_byte(m: Ir, v: int, deep: int) -> bool {
+    let op = m.ins.op[v]
+    if op == O_LOAD() { return (m.ins.k[v] & 15) == M_U8() }
+    if op == O_ZEXT8() { return true }
+    if is_opc(m, v, O_AND()) { return right_num(m, v) >= 0 && right_num(m, v) <= 255 }
+    return deep > 0 && (op == O_ZEXT() || op == O_TRUNC()) && late_small_byte(m, m.ins.a[v], deep - 1)
+}
+
+fn late_range(mut m: Ir, mut o: Opt, b: int) -> bool {
+    let t = m.blk.last[b]
+    if m.ins.op[t] != O_BR() { return false }
+    let c = m.ins.a[t]
+    if m.ins.op[c] != O_ICMP() || !is_constant(m, m.ins.b[c]) || !one_use(o, c) { return false }
+    let d = m.ins.a[c]
+    if !is_opc(m, d, O_AND()) { return false }
+    let below = m.ins.a[d]
+    if right_num(m, d) != 255 || !is_opc(m, below, O_ADD()) { return false }
+    let first = 0 - right_num(m, below)
+    if first < 1 || first > 255 || !late_small_byte(m, m.ins.a[below], 2) { return false }
+    // Inside is 0 ..= most
+    let k = m.ins.k[c] & 255
+    let less = k == C_LT() || k == C_ULT() || k == C_GE() || k == C_UGE()
+    if !less && k != C_LE() && k != C_ULE() && k != C_GT() && k != C_UGT() { return false }
+    let yes = k == C_LT() || k == C_ULT() || k == C_LE() || k == C_ULE()
+    let most = right_num(m, c) - b2i(less)
+    if most < 0 || most + first > 255 || m.ins.b[t] == m.ins.c[t] { return false }
+    let arm = if yes { m.ins.b[t] } else { m.ins.c[t] }
+    // Everybody else who wants d has to stand inside
+    users_want(o, m)
+    let alone = n_preds(o.g, arm) == 1
+    mut e = o.fl.uhead.d[d]
+    while e >= 0 {
+        let w = o.fl.uwho.d[e]
+        e = o.fl.unext.d[e]
+        if w == c { continue }
+        if !alone { return false }
+        if m.ins.op[w] != O_PHI() {
+            if !dominates(o.g, arm, m.ins.blk[w]) { return false }
+            continue
+        }
+        for i in irange(0, m.ins.b[w]) {
+            if use_at(m, w, i) == d && !dominates(o.g, arm, m.pool.d[m.ins.a[w] + 2 * i]) { return false }
+        }
+    }
+    e = o.fl.uhead.d[d]
+    while e >= 0 {
+        let w = o.fl.uwho.d[e]
+        e = o.fl.unext.d[e]
+        for i in irange(0, n_uses(m, w)) { if use_at(m, w, i) == d { set_use(m, w, i, below) } }
+    }
+    m.ins.b[c] = put_number(m, c, m.ins.ty[d], most)
+    m.ins.k[c] = (if yes { C_ULE() } else { C_UGT() }) + (m.ins.k[c] & (0 - 256))
+    o.fl.listed = false
+    return true
+}
+
+fn late_ranges(mut m: Ir, mut o: Opt) -> bool {
+    mut any = false
+    count_uses(m, o)
+    o.fl.listed = false
+    for i in irange(0, o.g.order.n) { if late_range(m, o, o.g.order.d[i]) { any = true ; count_uses(m, o) } }
+    o.fl.listed = false
+    return any
+}
+
 // ---- checks behind the work ---------------------------------------------------------------------------------------------------
 // x = if x % 2 == 0 { x / 2 } else { 3 * x + 1 } ; steps += 1     A check in a loop always holds, but its comparison takes the place of the operations
 // the next round waits for: a round of three cycles took three or four, and which one it was depended on the address of the loop. So the checks of a
@@ -1054,6 +1124,7 @@ fn late(mut m: Ir, mut o: Opt) -> bool {
     mut any = false
     if m.ops.flags[O_NO_RECORDS()] != 0 { if late_sets(m, o) { any = true } }
     if m.ops.flags[O_NO_RECORDS()] != 0 { if late_lane_tests(m, o) { any = true } }
+    if m.ops.flags[O_NO_RECORDS()] != 0 { if late_ranges(m, o) { any = true } }
     mut at = ints_new(8)
     gv_open_slots(m, o)
     if late_sink_slot_stores(m, o) { any = true }
