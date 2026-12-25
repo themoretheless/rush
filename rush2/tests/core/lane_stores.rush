@@ -1,0 +1,96 @@
+// A sum in lanes in a loop that stores as well: the loads of a turn may pass its stores only when they read other places.
+
+fn apart(x: [f32], mut out: [f32]) -> f32
+    requires x.len() == out.len()
+{
+    mut sum: f32 = 0.0
+    for i in 0..x.len() {
+        out[i] = (x[i] - 1.0).exp()
+        sum += out[i]
+    }
+    sum
+}
+
+// Reads what a later round writes
+fn from_behind(mut a: [f64]) -> f64 {
+    mut sum = 0.0
+    for i in 0..a.len() - 1 {
+        a[i] = a[i + 1] * 0.5 + 1.0
+        sum += a[i]
+    }
+    sum
+}
+
+// Reads what the round before wrote
+fn from_before(mut a: [f64]) -> f64 {
+    mut sum = 0.0
+    for i in 1..a.len() {
+        a[i] = a[i - 1] * 0.5 + a[i]
+        sum += a[i]
+    }
+    sum
+}
+
+// Reads what a round of the same turn wrote, sixteen rounds before
+fn from_far(mut a: [f64]) -> f64 {
+    mut sum = 0.0
+    for i in 16..a.len() {
+        a[i] = a[i - 16] * 0.5 + 1.0
+        sum += a[i]
+    }
+    sum
+}
+
+// The second store writes over the first one of the next round
+fn twice(mut a: [f64], x: [f64]) -> f64
+    requires x.len() == a.len()
+{
+    mut sum = 0.0
+    for i in 0..a.len() - 1 {
+        a[i] = x[i] + 1.0
+        a[i + 1] = x[i] * 2.0
+        sum += x[i] * x[i + 1]
+    }
+    sum
+}
+
+fn numbers(n: int) -> List<f64> { (0..n).map(|i| f64(i * 37 % 64) / 8.0).collect() }
+
+fn total(a: [f64]) -> f64 {
+    mut t = 0.0
+    mut i = 0
+    while i < a.len() {
+        t = t * 0.75 + a[i]
+        i += 1
+    }
+    t
+}
+
+fn main() {
+    for n in [1, 2, 17, 31, 32, 33, 64, 65, 100, 1000] {
+        let x = (0..n).map(|i| f32(i * 37 % 64) / 32.0).collect()
+        mut out: List<f32> = [0.0; n]
+        let s = apart(x, mut out)
+        mut most: f32 = 0.0
+        mut own = 0.0
+        mut i = 0
+        while i < n {
+            most = most.max((out[i] - (x[i] - 1.0).exp()).abs())
+            own += f64(out[i])
+            i += 1
+        }
+        print(f"{n}: {most < 0.00001} {(f64(s) - own).abs() < own * 0.0001}")
+        mut a = numbers(n)
+        let p = from_behind(mut a)
+        print(f"  {int(p * 1000.0)} {int(total(a) * 1000.0)}")
+        a = numbers(n)
+        let q = from_before(mut a)
+        print(f"  {int(q * 1000.0)} {int(total(a) * 1000.0)}")
+        a = numbers(n)
+        let r = if n > 16 { from_far(mut a) } else { 0.0 }
+        print(f"  {int(r * 1000.0)} {int(total(a) * 1000.0)}")
+        a = numbers(n)
+        let t = twice(mut a, numbers(n))
+        print(f"  {int(t * 1000.0)} {int(total(a) * 1000.0)}")
+    }
+}

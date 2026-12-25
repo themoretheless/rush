@@ -1802,7 +1802,11 @@ fn vec_try(mut m: Ir, mut g: Cfg, r: int) -> int {
     mut slow = false
     for i in irange(0, g.w.x.list.n) { if vec_weight(m.ins.op[g.w.x.list.d[i]]) > 1 && g.w.x.need.d[g.w.x.list.d[i]] > 0 { slow = true } }
     g.w.x.now.weave = if products >= 2 { 2 } else { b2i(slow) }
-    if vl_any(g) { return vl_copies(g, fixed, own, come) }
+    if vl_any(g) {
+        let lanes = vl_copies(g, fixed, own, come)
+        if m.ops.flags[O_NO_RECORDS()] != 0 { ve_pass(m, g, lanes) }
+        return lanes
+    }
     let total = g.w.x.red.n == 2 * RD_ROW() && vp_is(g, 0) && vp_halves(m, g, 0) && ops <= 8
     mut copies = 1
     while copies < 8 {
@@ -1819,12 +1823,16 @@ fn vec_try(mut m: Ir, mut g: Cfg, r: int) -> int {
     }
     // Two lanes are no faster than two products of plain registers
     if copies == 1 && products > 0 { return 0 }
-    // Slow operations overlap when copies stand side by side, and neighbours in memory are read and written by one instruction
-    if copies > 1 && g.w.x.bad.n == 0 {
-        g.w.x.now.pass = if ve_turn_apart(m, g) < copies * g.w.x.now.rounds { 0 } else if ve_stores_apart(m, g, copies * g.w.x.now.rounds) { 2 } else { 1 }
-        if g.w.x.now.pass != 0 { g.w.x.now.weave = max2(g.w.x.now.weave, 1) }
-    }
+    ve_pass(m, g, copies)
     return copies
+}
+
+// Slow operations overlap when copies stand side by side, and neighbours in memory are read and written by one instruction
+fn ve_pass(m: Ir, mut g: Cfg, copies: int) {
+    if copies < 2 || g.w.x.bad.n > 0 { return }
+    let n = copies * g.w.x.now.rounds
+    g.w.x.now.pass = if ve_turn_apart(m, g) < n { 0 } else if ve_stores_apart(m, g, n) { 2 } else { 1 }
+    if g.w.x.now.pass != 0 { g.w.x.now.weave = max2(g.w.x.now.weave, 1) }
 }
 
 // The state in front of the first vector loop
