@@ -2104,7 +2104,7 @@ fn vec_opt(mut m: Ir, mut g: Cfg, f: int) -> bool {
     lp_doubt(m, g)
     lp_canon(m, g, f)
     g.w.grown = 0
-    mut any = false
+    mut any = hc_loops(m, g, f)
     mut r = g.w.t.n - 1
     while r >= 0 {
         let head = g.w.t.head.d[r]

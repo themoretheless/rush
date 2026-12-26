@@ -37,6 +37,7 @@ fn did_name(i: int) -> str {
     if i == LD_POINTER() { return "pointers" }
     if i == LD_TURN() { return "checks for a whole turn" }
     if i == LD_TWIN() { return "two rounds side by side" }
+    if i == LD_COUNTS() { return "bytes counted in tables" }
     return "other"
 }
 
