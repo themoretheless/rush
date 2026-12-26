@@ -40,12 +40,17 @@ fn quick_sort<T: Int>(p: Ptr<T>, n: int) {
     let down = p.load(1) < p.load(0)
     mut m = 2
     while m < n && (p.load(m) < p.load(m -% 1)) == down { m = m +% 1 }
-    if m < n { quick_part(p, n, 2 * n.ilog2(), None) } else if down { mem.mrun(p, n).reverse() }
+    if m < n {
+        if n <= 32 { small_sort(p, n); return }
+        mut room: [T; 80] = [T.MAX; 80]
+        quick_part(p, n, 2 * n.ilog2(), None, Ptr.of(mut room[0]))
+    } else if down { mem.mrun(p, n).reverse() }
 }
-fn quick_part<T: Int>(p: Ptr<T>, n: int, tries: int, below: T?) {
+/// `room` has 80 places, for all small parts of one sort: 48 for up to 32 elements and what fills them up, 32 to merge into
+fn quick_part<T: Int>(p: Ptr<T>, n: int, tries: int, below: T?, room: Ptr<T>) {
     mut (p, n, tries, below) = (p, n, tries, below)
     while n > 32 {
-        if n >= DIGITS && digits_help(p, n) { digit_sort(p, n, tries); return }
+        if n >= DIGITS && digits_help(p, n) { digit_sort(p, n, tries, room); return }
         if tries == 0 {
             for i in (0..n / 2).rev() { sink(p, i, n, |a: T, b: T| b < a) }
             for i in (1..n).rev() { mem.exchange(p, 0, i); sink(p, 0, i, |a: T, b: T| b < a) }
@@ -56,10 +61,13 @@ fn quick_part<T: Int>(p: Ptr<T>, n: int, tries: int, below: T?) {
         // Nothing here is below the pivot of the part in front. When this one is equal to it, all its equals go to the front and are done
         let again = below == Some(pivot)
         let m = if again { split(p, n, |x: T| x <= pivot) } else { split(p, n, |x: T| x < pivot) }
-        if !again { quick_part(p, m, tries, below) }
+        if !again { quick_part(p, m, tries, below, room) }
         (p, n, below) = (p.add(m), n -% m, Some(pivot))
     }
-    small_sort(p, n)
+    if n < 2 { return }
+    mem.copy(room, p, n)
+    for i in 0..16 { room.store(n +% i, T.MAX) }
+    sort_few(p, n, room, room.add(48))
 }
 /// What 64 elements say: a pivot does better when the run is nearly sorted, and when many elements have the same digit, as floats around zero have
 fn digits_help<T: Int>(p: Ptr<T>, n: int) -> bool {
@@ -72,7 +80,7 @@ fn digits_help<T: Int>(p: Ptr<T>, n: int) -> bool {
     }
     if falls < 8 { return false }
     let shift = (T.BITS - 4 - (most -% least).leading_zeros()).max(0)
-    mut counts = [0; 16]
+    mut counts: [int; 16] = [0; 16]
     let c = Ptr.of(mut counts[0])
     mut many = 0
     for i in 0..64 {
@@ -86,15 +94,15 @@ fn digits_help<T: Int>(p: Ptr<T>, n: int) -> bool {
 const DIGITS: int = 1500
 /// Radix sort in place: the elements go to one of 256 parts by the eight highest bits in which the numbers from the least to the greatest differ, and
 /// each part is sorted on its own
-fn digit_sort<T: Int>(p: Ptr<T>, n: int, tries: int) {
+fn digit_sort<T: Int>(p: Ptr<T>, n: int, tries: int, room: Ptr<T>) {
     mut (least, most) = (p.load(0), p.load(0))
     for i in 0..n { let x = p.load(i); least = least.min(x); most = most.max(x) }
     // For signed numbers the difference may not fit: its bits are right, and so are the eight that are cut out
     let bits = T.BITS - (most -% least).leading_zeros()
     if bits == 0 { return }
     let shift = (bits - 8).max(0)
-    mut (starts, places, ends, open) = ([0; 256], [0; 256], [0; 256], [0; 256])
-    let (starts, places, ends, open) = (Ptr.of(mut starts[0]), Ptr.of(mut places[0]), Ptr.of(mut ends[0]), Ptr.of(mut open[0]))
+    mut tables: [[int; 256]; 4] = [[0; 256]; 4]
+    let (starts, places, ends, open) = (Ptr.of(mut tables[0][0]), Ptr.of(mut tables[1][0]), Ptr.of(mut tables[2][0]), Ptr.of(mut tables[3][0]))
     for i in 0..n { let d = digit(p.load(i), least, shift); ends.store(d, ends.load(d) +% 1) }
     mut (at, left) = (0, 0)
     for d in 0..256 {
@@ -128,7 +136,7 @@ fn digit_sort<T: Int>(p: Ptr<T>, n: int, tries: int) {
     for d in 0..256 {
         let from = starts.load(d)
         let m = ends.load(d) -% from
-        if m > 1 { quick_part(p.add(from), m, tries, None) }
+        if m > 1 { quick_part(p.add(from), m, tries, None, room) }
     }
 }
 @inline fn digit<T: Int>(x: T, least: T, shift: int) -> int { int(u8.wrapping((x -% least) >> shift)) }
@@ -152,11 +160,16 @@ fn split<T>(p: Ptr<T>, n: int, front: fn(T) -> bool) -> int {
     p.store(m, first)
     m +% int(front(first))
 }
-/// Up to 32 elements: groups of eight, filled up with the greatest number, and one or two rounds of merging
+/// Up to 32 elements. An array with its length in the type stands in the frame, one without is a list and would be taken from the region every time
 fn small_sort<T: Int>(p: Ptr<T>, n: int) {
-    mut (a, b) = ([T.MAX; 32], [T.MAX; 32])
-    let (a, b) = (Ptr.of(mut a[0]), Ptr.of(mut b[0]))
+    mut one: [T; 32] = [T.MAX; 32]
+    mut two: [T; 32] = [T.MAX; 32]
+    let (a, b) = (Ptr.of(mut one[0]), Ptr.of(mut two[0]))
     mem.copy(a, p, n)
+    sort_few(p, n, a, b)
+}
+/// The same with the elements in a, filled up with the greatest number to 8, 16 or 32: groups of eight and one or two rounds of merging. b has room for 32
+fn sort_few<T: Int>(p: Ptr<T>, n: int, a: Ptr<T>, b: Ptr<T>) {
     for i in 0..(n + 7) / 8 { sort_eight(a.add(i *% 8)) }
     if n <= 8 { mem.copy(p, a, n); return }
     merge_ends(a, b, 8)
@@ -175,18 +188,19 @@ fn sort_eight<T: Int>(p: Ptr<T>) {
     (b, c) = two(b, c); (d, e) = two(d, e); (f, g) = two(f, g)
     p.store(0, a); p.store(1, b); p.store(2, c); p.store(3, d); p.store(4, e); p.store(5, f); p.store(6, g); p.store(7, h)
 }
-/// Two sorted runs of k elements side by side become one, from both ends at once: no end has to be tested
+/// Two sorted runs of k elements side by side become one, from both ends at once: no end has to be tested. After i steps l + r is k + i in front
+/// and x + y is 3k - 2 - i behind, so one position of each pair is counted
 fn merge_ends<T: Int>(a: Ptr<T>, to: Ptr<T>, k: int) {
-    mut (l, r, x, y) = (0, k, k -% 1, 2 *% k -% 1)
+    mut (l, y) = (0, 2 *% k -% 1)
     for i in 0..k {
+        let r = k +% i -% l
         let (u, v) = (a.load(l), a.load(r))
-        let right = v < u
-        to.store(i, if right { v } else { u })
-        (l, r) = (l +% int(!right), r +% int(right))
+        to.store(i, if v < u { v } else { u })
+        l = l +% int(u <= v)
+        let x = 3 *% k -% 2 -% i -% y
         let (u, v) = (a.load(x), a.load(y))
-        let left = v < u
-        to.store(2 *% k -% 1 -% i, if left { u } else { v })
-        (x, y) = (x -% int(left), y -% int(!left))
+        to.store(2 *% k -% 1 -% i, if v < u { u } else { v })
+        y = y -% int(u <= v)
     }
 }
 /// The bits of floats as numbers in the total order, and back
@@ -204,7 +218,7 @@ fn nan_last<T>(p: Ptr<T>, n: int) -> int {
 }
 /// Elements of one byte: counted and written anew
 fn count_sort(p: Ptr<u8>, n: int, flip: int) {
-    mut counts = [0; 256]
+    mut counts: [int; 256] = [0; 256]
     for i in 0..n { counts[p.load(i)] += 1 }
     mut at = 0
     for i in 0..256 { let x = i ^ flip; mem.fill(p.add(at), x, counts[x]); at = at +% counts[x] }
@@ -229,7 +243,10 @@ fn no_runs<T>(p: Ptr<T>, n: int, before: fn(T, T) -> bool) -> bool {
 /// pivot waits behind the elements. Whatever `before` answers, every element is written exactly once, and after too many bad pivots the runs are merged
 fn stable_quick<T>(p: Ptr<T>, q: Ptr<T>, n: int, tries: int, before: fn(T, T) -> bool) {
     // Parts that wait: begin, number, tries, whether the pivot in front of it stands at its end in q
-    mut (starts, counts, left, top) = ([0; 64], [0; 64], [0; 64], 0)
+    mut starts: [int; 64] = [0; 64]
+    mut counts: [int; 64] = [0; 64]
+    mut left: [int; 64] = [0; 64]
+    mut top = 0
     mut (at, n, tries) = (0, n, tries)
     loop {
         if n > 32 && tries > 0 {
@@ -279,7 +296,10 @@ fn merge_runs<T>(p: Ptr<T>, q: Ptr<T>, n: int, before: fn(T, T) -> bool) {
     mut (at, len, over) = (0, run_at(p, n, before), false)
     if len == n { return }
     // Runs that wait: where each begins, whether it lies in the second place, and the depth of its merge with the one behind it
-    mut (start, away, depth, top) = ([0; 64], [false; 64], [0; 64], 0)
+    mut start: [int; 64] = [0; 64]
+    mut away: [bool; 64] = [false; 64]
+    mut depth: [int; 64] = [0; 64]
+    mut top = 0
     loop {
         let next = at + len
         let more = if next < n { run_at(p.add(next), n - next, before) } else { 0 }
