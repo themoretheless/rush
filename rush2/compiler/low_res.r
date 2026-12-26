@@ -337,6 +337,28 @@ fn atomic_new(mut f: Front, mut g: Low, v: int, ty: int) -> int {
     return b
 }
 
+// n values of type ty are made one after the other. When they are atomic numbers their cells lie side by side: tasks that go through them
+// again and again (a ring) pay for each gap between two chunks. The room is taken as one piece and given back at once, so the region goes
+// on there. A row with more than CELLS_MOST bytes takes the chunks as they come: nobody goes round in it from the inner caches
+fn CELLS_MOST() -> int { return 1 << 18 }
+fn cells_room(mut f: Front, mut g: Low, ty: int, n: int) {
+    if g.dead == 1 || lay_seal(f, ty) != SB_NUMBER() || g.s.ext.consts.run == 1 { return }
+    let r = region_task(g)
+    let bytes = iop(g, O_MUL(), T_I64(), real(g, n), num(g, 16))
+    let to = iop(g, O_ADD(), T_I64(), put_load(g, T_I64(), r, 0 - 1, 0, M_I64()), bytes)
+    let done = join_open(g, 0)
+    let full = join_open(g, 0)
+    let some = join_open(g, 0)
+    edge_pair(g, icmp(g, C_ULT(), T_I64(), to, put_load(g, T_I64(), r, 0 - 1, 8, M_I64())), done, full)
+    join_close(g, full)
+    edge_pair(g, icmp(g, C_ULT(), T_I64(), iop(g, O_SUB(), T_I64(), bytes, num(g, 1)), num(g, CELLS_MOST())), some, done)
+    join_close(g, some)
+    let p = rt_call3(g, "rt_region_more", T_I64(), r, bytes, num(g, 16))
+    rt_call3(g, "rt_region_give", T_NONE(), r, p, bytes)
+    edge_to(g, done, no_val())
+    join_close(g, done)
+}
+
 fn prim_atomic(mut f: Front, mut g: Low, b: int, cell: int, ty: int, c: int, rty: int) -> int {
     if lay_parts(g, row(f, g, ty)) == 0 { return if b == B_A_CAS() { val1(g, truth(g, true)) } else { no_val() } }
     let rt = number_rty(f, g, ty)

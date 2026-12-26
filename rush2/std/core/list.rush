@@ -112,6 +112,7 @@ impl<T> Gather<T> for List<T> {
         if I.places() == 2 {
             let n = it.room()
             out.reserve(n)
+            mem.cells<T>(n)
             for i in 0..n { if let Some(x) = it.pick(i) { out.ptr.store(i, x) } else { mem.stop(9, "an Iter with places() == 2 has no empty place") } }
             out.len = n
         } else { for x in it { out.push(x) } }
