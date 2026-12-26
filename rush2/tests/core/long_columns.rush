@@ -1,0 +1,35 @@
+// Structures in columns with lengths around those where the columns get another distance: what is put in comes out again
+struct Row { a: f64, b: int, c: u8, d: i32, e: bool }
+
+fn row(i: int) -> Row { Row(a: i * 0.5, b: i * 7 - 3, c: u8(i % 251), d: i32(i - 900), e: i % 3 == 0) }
+
+fn wrong(rows: Soa<Row>, first: int, n: int) -> int {
+    mut bad = if rows.len() == n { 0 } else { 1 }
+    for i in 0..rows.len() { if rows[i] != row(first + i) { bad += 1 } }
+    let (a, b, c) = (rows.a, rows.b, rows.c)
+    for i in 0..b.len() { if b[i] != (first + i) * 7 - 3 || a[i] != (first + i) * 0.5 || int(c[i]) != (first + i) % 251 { bad += 1 } }
+    bad
+}
+
+fn main() {
+    mut bad = 0
+    for n in [0, 1, 63, 64, 65, 447, 448, 449, 511, 512, 513, 575, 576, 577, 1024, 1151, 1152, 1217, 2048, 4097, 20000] {
+        // One after the other, with room from the beginning, and from a run
+        mut pushed = Soa<Row>()
+        for i in 0..n { pushed.push(row(i)) }
+        mut ready = Soa<Row>.with_capacity(n)
+        for i in 0..n { ready.push(row(i)) }
+        mut from = Soa.from((0..n).map(|i| row(i)).collect())
+        bad += wrong(pushed, 0, n) + wrong(ready, 0, n) + wrong(from, 0, n)
+        // They grow, change and shrink
+        for i in n..n + 700 { from.push(row(i)) }
+        bad += wrong(from, 0, n + 700)
+        from.remove(0)
+        from.insert(0, row(0))
+        for p in mut from { p.b += 7; p.a += 0.5; p.c = u8((int(p.c) + 1) % 251); p.d += i32(1); p.e = (p.b + 3) / 7 % 3 == 0 }
+        bad += wrong(from, 1, n + 700)
+        from.truncate(n / 2)
+        bad += wrong(from, 1, n / 2)
+    }
+    print(bad)
+}

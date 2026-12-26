@@ -64,9 +64,11 @@ impl<T> Soa<T> {
 
     @inline fn put(mut self, i: int, v: T) { mem.c_store<T>(self.ptr, self.cap, i, v) }
     @inline fn inside(self, i: int) -> int { if u64.from_bits(i) >= u64.from_bits(self.len) { outside(i, self.len) }; i }
-    /// Columns of a multiple of 64 elements, so every column begins at a multiple of 64 bytes from the first one
+    /// Columns of a multiple of 64 elements, so every column begins at a multiple of 64 bytes from the first one. In long ones it is an odd
+    /// multiple: 8 columns of 8 bytes then begin at 8 places of a page, and a load is not taken for one of what was just stored in another
     @cold fn grow(mut self, more: int) {
-        let want = (self.len +% mem.fit<T>(more)).max(self.cap *% 2).max(64) +% 63 & -64
+        let least = (self.len +% mem.fit<T>(more)).max(self.cap *% 2).max(64) +% 63 & -64
+        let want = if least < 512 { least } else { least | 64 }
         let home = mem.region_of(mut self)
         let p: Ptr<u8> = mem.alloc(home.0, mem.fit<u8>(want * mem.c_size<T>()))
         for i in 0..self.len { mem.c_store<T>(p, want, i, mem.c_load<T>(self.ptr, self.cap, i)) }
