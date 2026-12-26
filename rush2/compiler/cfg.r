@@ -70,7 +70,7 @@ struct VecWork {
     acc: Ints, ivs: Ints, blocks: Ints, // registers of the reductions, counters held in vectors, blocks made
     ring: Ints,                         // 32 lanes in memory that rounds are added to in turn, see vec_lanes.r
     late: Ints, last: Ints,             // stores that wait for the checks of their turn, and for the end of the vector loops
-    ones: Ints,                         // counted bits of a copy that wait for the next one, see vc_share_ones
+    ones: Ints,                         // rows (key, n, n registers): what a copy leaves for a later one of the same turn, see vc_keep
     notes: Ints,                        // rows (function, source position, NO_*, rounds in a vector, vectors in a turn)
     now: VecNow
 }

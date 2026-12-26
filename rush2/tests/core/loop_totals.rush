@@ -57,7 +57,7 @@ fn main() {
     mut fails = 0
     mut z: u64 = 7
     for n in [0, 1, 2, 3, 4, 5, 7, 8, 9, 15, 16, 17, 23, 31, 32, 33, 47, 63, 64, 65, 100, 1027, 16383, 16384, 16399, 16400, 40007, 140001] {
-        for kind in 0..13 {
+        for kind in 0..14 {
             mut xs = List<int>()
             for i in 0..n {
                 z = z *% 6364136223846793005 +% 1442695040888963407
@@ -76,6 +76,8 @@ fn main() {
                     // Far outside of 64 bits in the middle, and halves whose lower bits are all set
                     10 => if i < n / 2 { int.MAX } else { -int.MAX }
                     11 => if i < n / 2 { int.MIN } else { int.MAX }
+                    // All 47 bits that x >> 47 leaves out are set
+                    12 => if i % 2 == 0 { -1 } else { (1 << 47) - 1 }
                     _ => if i % 2 == 0 { -0x7fff_8000_0001 } else { 0x7fff_7fff_ffff }
                 })
             }

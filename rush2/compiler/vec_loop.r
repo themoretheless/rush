@@ -178,6 +178,23 @@ fn vc_sum_ones(mut m: Ir, mut g: Cfg, a: int, j: int) -> int {
     return g.w.x.parts.d[at]
 }
 
+// Registers for a later copy of the turn, under a number: n of them from parts
+fn vc_keep(mut g: Cfg, key: int, from: int, n: int) {
+    ints_push(g.w.x.ones, key)
+    ints_push(g.w.x.ones, n)
+    for i in irange(0, n) { ints_push(g.w.x.ones, g.w.x.parts.d[from + i]) }
+}
+// Where the latest ones with this number stand in ones
+fn vc_kept(g: Cfg, key: int) -> int {
+    mut at = 0 - 1
+    mut k = 0
+    while k < g.w.x.ones.n {
+        if g.w.x.ones.d[k] == key { at = k + 2 }
+        k += 2 + g.w.x.ones.d[k + 1]
+    }
+    return at
+}
+
 // With one register of bytes in a copy the neighbours are both its own, and its sum would end in halves of 128 bits. Two copies share
 // their registers then: the first keeps its counts, the second adds all with an even number and all with an odd one.
 // -1 = no, -2 = the next copy does it, otherwise the place of both sums, one for the copy before and one for this one
@@ -190,14 +207,11 @@ fn vc_share_ones(mut m: Ir, mut g: Cfg, a: int) -> int {
     let at = vc_new(g, 2 * n)
     for i in irange(0, n) { g.w.x.parts.d[at + n + i] = vc_op1(m, g, O_VCNT(), VC_16B(), vc_reg(m, g, m.ins.a[z], w, i)) }
     if g.w.x.now.copy % 2 == 0 {
-        ints_push(g.w.x.ones, z)
-        ints_push(g.w.x.ones, n)
-        for i in irange(0, n) { ints_push(g.w.x.ones, g.w.x.parts.d[at + n + i]) }
+        vc_keep(g, z, at + n, n)
         return 0 - 2
     }
-    mut k = 0
-    while g.w.x.ones.d[k] != z { k += 2 + g.w.x.ones.d[k + 1] }
-    for i in irange(0, n) { g.w.x.parts.d[at + i] = g.w.x.ones.d[k + 2 + i] }
+    let k = vc_kept(g, z)
+    for i in irange(0, n) { g.w.x.parts.d[at + i] = g.w.x.ones.d[k + i] }
     mut i = 2
     while i < 2 * n {
         g.w.x.parts.d[at + i % 2] = vc_op2(m, g, O_VADD(), VC_16B(), g.w.x.parts.d[at + i % 2], g.w.x.parts.d[at + i])
@@ -636,7 +650,7 @@ fn vc_copy(mut m: Ir, mut g: Cfg) {
     g.w.x.htick += 1
     g.w.x.alt.n = 0
     g.w.x.parts.n = 0
-    if g.w.x.now.copy % 2 == 0 { g.w.x.ones.n = 0 }
+    if g.w.x.now.copy == 0 { g.w.x.ones.n = 0 }
     mut i = 0
     while i < g.w.x.list.n && g.w.x.now.why == 0 {
         vc_value(m, g, g.w.x.list.d[i])

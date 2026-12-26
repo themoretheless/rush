@@ -358,6 +358,24 @@ fn vp_halves(m: Ir, mut g: Cfg, at: int) -> bool { return m.ops.flags[O_NO_RECOR
 fn VP_HALVES() -> int { return 1 << 32 }  // rounds for which they are enough
 fn VP_SHIFTED() -> int { return 1 << 14 } // the same with a sign
 fn VP_SHIFT() -> int { return 15 }
+// Numbers with a sign, four or eight registers in a turn: registers q and q + 2 (of four, so that two pairs of neighbours meet) put the upper
+// halves of their numbers into one register, and x >> 47 is summed in lanes of 32 bits
+fn VP_PACKED() -> int { return 47 }
+fn vp_packed(m: Ir, mut g: Cfg, at: int, copies: int) -> bool { return copies * vc_count(g, 64) % 4 == 0 && vp_halves(m, g, at) && vp_signed(m, g, at) }
+// Adds the upper halves of y, the numbers of register j of the copy in work
+fn vp_pack(mut m: Ir, mut g: Cfg, at: int, j: int, y: int) {
+    let q = g.w.x.now.copy * vc_count(g, 64) + j
+    if q % 4 < 2 {
+        let place = vc_new(g, 1)
+        g.w.x.parts.d[place] = y
+        vc_keep(g, 0 - 1 - (at * 64 + q), place, 1)
+        return
+    }
+    let x = g.w.x.ones.d[vc_kept(g, 0 - 1 - (at * 64 + q - 2))]
+    let up = vc_acc(g, at + RD_ROW(), j)
+    let part = vc_op(m, g, O_VSAR(), VC_4S(), vc_op2(m, g, O_VUZP2(), VC_4S(), x, y), 0 - 1, 0 - 1, VP_SHIFT())
+    g.w.x.acc.d[up] = vc_op2(m, g, O_VADD(), VC_4S(), g.w.x.acc.d[up], part)
+}
 fn vp_limit(m: Ir, mut g: Cfg) {
     mut at = 0
     while at < g.w.x.red.n {
@@ -419,10 +437,13 @@ fn vp_copy(mut m: Ir, mut g: Cfg) {
                 let old = g.w.x.acc.d[i]
                 let pairs = m.ins.op[y] == O_VUADALP() || m.ins.op[y] == O_VSADALP()
                 if vp_halves(m, g, at) {
-                    let up = vc_acc(g, at + RD_ROW(), j)
-                    let part = if vp_signed(m, g, at) { vc_op(m, g, O_VSAR(), VC_4S(), y, 0 - 1, 0 - 1, VP_SHIFT()) } else { vc_op(m, g, O_VSHR(), vc_shape(64), y, 0 - 1, 0 - 1, 32) }
                     g.w.x.acc.d[i] = vc_op2(m, g, O_VADD(), vc_shape(64), old, y)
-                    g.w.x.acc.d[up] = vc_op2(m, g, O_VADD(), vc_shape(64), g.w.x.acc.d[up], part)
+                    if vp_packed(m, g, at, g.w.x.now.copies) { vp_pack(m, g, at, j, y) }
+                    else {
+                        let up = vc_acc(g, at + RD_ROW(), j)
+                        let part = if vp_signed(m, g, at) { vc_op(m, g, O_VSAR(), VC_4S(), y, 0 - 1, 0 - 1, VP_SHIFT()) } else { vc_op(m, g, O_VSHR(), vc_shape(64), y, 0 - 1, 0 - 1, 32) }
+                        g.w.x.acc.d[up] = vc_op2(m, g, O_VADD(), vc_shape(64), g.w.x.acc.d[up], part)
+                    }
                 }
                 else if !vp_calm(m, g, at) { g.w.x.acc.d[i] = vc_op2(m, g, O_VSQADD(), vc_shape(64), old, y) }
                 // Sums of neighbours that were made from nothing go into the total at once
@@ -465,6 +486,10 @@ fn vp_sums(mut m: Ir, mut g: Cfg, at: int, copies: int, side: int) -> int {
 fn vp_sums_halves(mut m: Ir, mut g: Cfg, at: int, copies: int, side: int) -> int {
     let n = g.w.x.red.d[at + RD_COUNT()] * copies
     let low = vp_all(m, g, g.w.x.red.d[at + RD_ACC()] + side, n)
+    if vp_packed(m, g, at, copies) {
+        vp_sums_packed(m, g, at, low, g.w.x.red.d[at + RD_ROW() + RD_ACC()] + side, n)
+        return lp_int(m, g, T_I32(), 0)
+    }
     let h = vp_all(m, g, g.w.x.red.d[at + RD_ROW() + RD_ACC()] + side, n)
     let signed = vp_signed(m, g, at)
     let shift = if signed { VP_SHIFT() } else { 32 }
@@ -474,6 +499,18 @@ fn vp_sums_halves(mut m: Ir, mut g: Cfg, at: int, copies: int, side: int) -> int
     if signed { up = lp_add(m, g, up, lp_bin(m, g, O_SAR(), T_I64(), lp_sub(m, g, low, near), lp_int(m, g, T_I64(), 63))) }
     vp_add(m, g, at, low, lp_add(m, g, up, vp_carry(m, g, low, near)))
     return lp_int(m, g, T_I32(), 0)
+}
+// The same after vp_pack. What x >> 47 leaves out is never below zero and less than 2^47, so the whole is H * 2^47 + E with 0 <= E < 2^61.
+// 2^14 numbers of at most 2^16 fit into 32 bits, all lanes together
+fn vp_sums_packed(mut m: Ir, mut g: Cfg, at: int, low: int, from: int, n: int) {
+    mut x = 0 - 1
+    for q in irange(0, n) {
+        if q % 4 >= 2 { x = if x < 0 { g.w.x.acc.d[from + 2 * q] } else { vc_op2(m, g, O_VADD(), VC_4S(), x, g.w.x.acc.d[from + 2 * q]) } }
+    }
+    let h = lp_un(m, g, O_SEXT(), T_I64(), vc_scalar(m, g, O_VADDV(), T_I32(), 32, x, 0))
+    let near = lp_bin(m, g, O_SHL(), T_I64(), h, lp_int(m, g, T_I64(), VP_PACKED()))
+    let up = lp_bin(m, g, O_SAR(), T_I64(), h, lp_int(m, g, T_I64(), 64 - VP_PACKED()))
+    vp_add(m, g, at, low, lp_add(m, g, up, vp_carry(m, g, low, near)))
 }
 // The lanes of n registers in one number
 fn vp_all(mut m: Ir, mut g: Cfg, from: int, n: int) -> int {
