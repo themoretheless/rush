@@ -396,7 +396,15 @@ fn vp_copy(mut m: Ir, mut g: Cfg) {
     while at < g.w.x.red.n && g.w.x.now.why == 0 {
         if vp_is(g, at) && vp_first(g, at) {
             mut j = 0
-            while vp_little(g, at) && j < vc_count(g, 8) {
+            let both = if vp_little(g, at) { vc_share_ones(m, g, g.w.x.red.d[at + RD_MASKED()]) } else { 0 - 1 }
+            let c = g.w.x.now.copy
+            for i in irange(0, if both < 0 { 0 } else { 2 }) {
+                g.w.x.now.copy = c - 1 + i
+                let four = vc_op(m, g, O_VUDOT(), VC_4S(), g.w.x.parts.d[both + i], vc_same(m, g, 1, 8), vc_same(m, g, 0, 32), 0)
+                g.w.x.acc.d[vc_acc(g, at, 0)] = vc_op2(m, g, O_VUADALP(), VC_4S(), g.w.x.acc.d[vc_acc(g, at, 0)], four)
+            }
+            g.w.x.now.copy = c
+            while both == 0 - 1 && vp_little(g, at) && j < vc_count(g, 8) {
                 let i = vc_acc(g, at, j)
                 let x = g.w.x.red.d[at + RD_MASKED()]
                 mut p = vc_sum_ones(m, g, x, j)

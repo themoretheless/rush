@@ -70,6 +70,7 @@ struct VecWork {
     acc: Ints, ivs: Ints, blocks: Ints, // registers of the reductions, counters held in vectors, blocks made
     ring: Ints,                         // 32 lanes in memory that rounds are added to in turn, see vec_lanes.r
     late: Ints, last: Ints,             // stores that wait for the checks of their turn, and for the end of the vector loops
+    ones: Ints,                         // counted bits of a copy that wait for the next one, see vc_share_ones
     notes: Ints,                        // rows (function, source position, NO_*, rounds in a vector, vectors in a turn)
     now: VecNow
 }
@@ -99,7 +100,7 @@ fn vec_work_new() -> VecWork {
     return VecWork {
         tick: 1, mark: ints_new(64), kind: ints_new(64), need: ints_new(64), wide: ints_new(64), row: ints_new(64), uses: ints_new(64), htick: 1, have: ints_new(64), hmark: ints_new(64),
         alt: ints_new(64), parts: ints_new(64), fix: ints_new(64), list: ints_new(64), red: ints_new(64), mem: ints_new(64), grp: ints_new(64), lim: ints_new(64), near: ints_new(64),
-        bad: ints_new(16), fits: ints_new(16), guard: ints_new(64), gd: ints_new(64), acc: ints_new(64), ivs: ints_new(16), blocks: ints_new(16), ring: ints_new(16), late: ints_new(64), last: ints_new(64), notes: ints_new(64),
+        bad: ints_new(16), fits: ints_new(16), guard: ints_new(64), gd: ints_new(64), acc: ints_new(64), ivs: ints_new(16), blocks: ints_new(16), ring: ints_new(16), late: ints_new(64), last: ints_new(64), ones: ints_new(16), notes: ints_new(64),
         now: VecNow { r: 0, rounds: 0, copies: 0, copy: 0, most: 0, apart: 0, limit: 0, front: 0 - 1, enter: 0 - 1, head: 0 - 1, latch: 0 - 1, block: 0 - 1, rest: 0 - 1, trip: 0 - 1, done: 0 - 1, total: 0 - 1, to: 0 - 1, place: 0 - 1, round: 0 - 1, ok: 0 - 1, sticky: false, keep: false, last: 0, wait: false, ops: 0, wide: 0, why: 0, weave: 0, pass: 0, scalar: false, along: 0 - 1, twin: 0 }
     }
 }

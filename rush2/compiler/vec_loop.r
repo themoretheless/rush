@@ -142,16 +142,23 @@ fn vc_sum_tests(mut m: Ir, mut g: Cfg, at: int, x: int, e: int, back: bool) {
     }
 }
 
+// The value whose bits a counts, or -1
+fn vc_ones_of(m: Ir, mut g: Cfg, a: int) -> int {
+    mut z = a
+    while m.ins.op[z] >= O_SEXT8() && m.ins.op[z] <= O_TRUNC() && ve_inside(g, z) { z = m.ins.a[z] }
+    if m.ins.op[z] != O_POPCNT() || !ve_inside(g, z) { return 0 - 1 }
+    let w = g.w.x.wide.d[z]
+    return if w == 16 || w == 32 || w == 64 { z } else { 0 - 1 }
+}
+
 // Set bits of wide numbers that are only added up: it does not matter which byte of the sum counts which number, so the counts of the bytes
 // of up to eight registers are added as they are, at most 64 in a byte, in place of being joined within each number and made narrow.
 // x86-64 joins neighbours to 256 bits (x64pair.r), so there neighbours go into sums that are neighbours, too, and meet as late as they can.
 // Register j of the bytes that stand for the values of a, or -1
 fn vc_sum_ones(mut m: Ir, mut g: Cfg, a: int, j: int) -> int {
-    mut z = a
-    while m.ins.op[z] >= O_SEXT8() && m.ins.op[z] <= O_TRUNC() && ve_inside(g, z) { z = m.ins.a[z] }
-    if m.ins.op[z] != O_POPCNT() || !ve_inside(g, z) { return 0 - 1 }
+    let z = vc_ones_of(m, g, a)
+    if z < 0 { return 0 - 1 }
     let w = g.w.x.wide.d[z]
-    if w != 16 && w != 32 && w != 64 { return 0 - 1 }
     mut n = w / 8
     let at = vc_new(g, n)
     let apart = m.ops.flags[O_NO_RECORDS()] != 0
@@ -171,6 +178,34 @@ fn vc_sum_ones(mut m: Ir, mut g: Cfg, a: int, j: int) -> int {
     return g.w.x.parts.d[at]
 }
 
+// With one register of bytes in a copy the neighbours are both its own, and its sum would end in halves of 128 bits. Two copies share
+// their registers then: the first keeps its counts, the second adds all with an even number and all with an odd one.
+// -1 = no, -2 = the next copy does it, otherwise the place of both sums, one for the copy before and one for this one
+fn vc_share_ones(mut m: Ir, mut g: Cfg, a: int) -> int {
+    if m.ops.flags[O_NO_RECORDS()] == 0 || vc_count(g, 8) != 1 || g.w.x.now.copies % 2 != 0 { return 0 - 1 }
+    let z = vc_ones_of(m, g, a)
+    if z < 0 { return 0 - 1 }
+    let w = g.w.x.wide.d[z]
+    let n = w / 8
+    let at = vc_new(g, 2 * n)
+    for i in irange(0, n) { g.w.x.parts.d[at + n + i] = vc_op1(m, g, O_VCNT(), VC_16B(), vc_reg(m, g, m.ins.a[z], w, i)) }
+    if g.w.x.now.copy % 2 == 0 {
+        ints_push(g.w.x.ones, z)
+        ints_push(g.w.x.ones, n)
+        for i in irange(0, n) { ints_push(g.w.x.ones, g.w.x.parts.d[at + n + i]) }
+        return 0 - 2
+    }
+    mut k = 0
+    while g.w.x.ones.d[k] != z { k += 2 + g.w.x.ones.d[k + 1] }
+    for i in irange(0, n) { g.w.x.parts.d[at + i] = g.w.x.ones.d[k + 2 + i] }
+    mut i = 2
+    while i < 2 * n {
+        g.w.x.parts.d[at + i % 2] = vc_op2(m, g, O_VADD(), VC_16B(), g.w.x.parts.d[at + i % 2], g.w.x.parts.d[at + i])
+        i += 1
+    }
+    return at
+}
+
 // Bytes, or products of bytes, four of them into a lane of 32 bits
 fn vc_sum_bytes(mut m: Ir, mut g: Cfg, at: int, x: int, e: int, back: bool, product: bool) {
     let a = if product { m.ins.a[x] } else { x }
@@ -178,6 +213,16 @@ fn vc_sum_bytes(mut m: Ir, mut g: Cfg, at: int, x: int, e: int, back: bool, prod
     let signed = if product { ve_signed(m, g, a, 8) && ve_signed(m, g, b, 8) } else { ve_signed(m, g, a, 8) }
     let code = if signed { O_VSDOT() } else { O_VUDOT() }
     let n = vc_count(g, 8)
+    let both = if product || e >= 0 || back { 0 - 1 } else { vc_share_ones(m, g, a) }
+    if both != 0 - 1 {
+        let c = g.w.x.now.copy
+        for i in irange(0, if both < 0 { 0 } else { 2 }) {
+            g.w.x.now.copy = c - 1 + i
+            vc_acc_put(m, g, at, 0, vc_op(m, g, O_VUDOT(), VC_4S(), g.w.x.parts.d[both + i], vc_same(m, g, 1, 8), g.w.x.acc.d[vc_acc(g, at, 0)], 0))
+        }
+        g.w.x.now.copy = c
+        return
+    }
     mut j = 0
     while j < n {
         mut p = if product || e >= 0 { 0 - 1 } else { vc_sum_ones(m, g, a, j) }
@@ -591,6 +636,7 @@ fn vc_copy(mut m: Ir, mut g: Cfg) {
     g.w.x.htick += 1
     g.w.x.alt.n = 0
     g.w.x.parts.n = 0
+    if g.w.x.now.copy % 2 == 0 { g.w.x.ones.n = 0 }
     mut i = 0
     while i < g.w.x.list.n && g.w.x.now.why == 0 {
         vc_value(m, g, g.w.x.list.d[i])

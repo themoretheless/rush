@@ -8,6 +8,22 @@ fn ones8(a: [u8]) -> int { a.map(|x| x.count_ones()).sum() }
 fn both(a: [u64], b: [u64]) -> int requires a.len() == b.len() { mut s = 0 ; for i in 0..a.len() { s += (a[i] ^ b[i]).count_ones() } ; s }
 fn small(a: [u32]) -> u32 { mut s: u32 = 0 ; for x in a { s = s +% u32(x.count_ones()) } ; s }
 
+// Several counts in one loop: of the same numbers, of others and into another total
+fn twice(a: [u64], b: [u64]) -> (int, int) requires a.len() == b.len() {
+    mut s = 0
+    mut t = 0
+    for i in 0..a.len() {
+        s += a[i].count_ones()
+        s += b[i].count_ones()
+        s += a[i].count_ones()
+        t = t +% (a[i] & b[i]).count_ones()
+    }
+    (s, t)
+}
+fn mixed(a: [u32], b: [u16]) -> int requires a.len() == b.len() { mut s = 0 ; for i in 0..a.len() { s += a[i].count_ones() ; s += b[i].count_ones() } ; s }
+// The numbers are changed on the way
+fn turned(mut a: [u64]) -> int { mut s = 0 ; for i in 0..a.len() { s += a[i].count_ones() ; a[i] = ~a[i] } ; s }
+
 fn slow(z: u64) -> int { mut n = 0 ; mut x = z ; while x != 0 { n += int(x & 1) ; x = x >> 1 } ; n }
 
 fn main() {
@@ -21,7 +37,7 @@ fn main() {
             mut w = List<u32>()
             mut h = List<u16>()
             mut c = List<u8>()
-            mut want = [0; 5]
+            mut want = [0; 6]
             for _ in 0..n {
                 z = z *% 6364136223846793005 +% 1442695040888963407
                 let x = if full { u64.MAX } else { z ^ (z >> 29) }
@@ -32,10 +48,16 @@ fn main() {
                 want[2] += slow(x & 0xffff)
                 want[3] += slow(x & 0xff)
                 want[4] += slow(x ^ y)
+                want[5] += slow(x & y)
             }
             if ones64(a) != want[0] || ones_int(i) != want[0] || ones32(w) != want[1] || int(small(w)) != want[1] || ones16(h) != want[2] || ones8(c) != want[3] || both(a, b) != want[4] {
                 bad += 1
                 print(f"{n} {full}")
+            }
+            let (s, t) = twice(a, b)
+            if s != 2 * want[0] + ones64(b) || t != want[5] || mixed(w, h) != want[1] + want[2] || turned(mut a) != want[0] || ones64(a) != 64 * n - want[0] {
+                bad += 1
+                print(f"several {n} {full}")
             }
         }
     }
