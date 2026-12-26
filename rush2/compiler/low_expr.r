@@ -835,14 +835,15 @@ fn list_repeat(mut f: Front, mut g: Low, n: int, to: int) -> int {
     if g.dead == 1 { return val_new(g, 3) }
     mem_count(f, g, count, g.l.r.size.d[er], n)
     let x = mem_temp(f, g, to, n)
-    let p = mem_array(f, g, mem_new_region(g, x, 0, n), count, g.l.r.size.d[er])
+    let room = if is_kst(g, count) && mem_bits(f, g, e) == 0 { mem_list_room(g, x, cval(g, count) * g.l.r.size.d[er], n) } else { mem_new_region(g, x, 0, n) }
+    let p = if room < 0 - 1 { 0 - 2 - room } else { mem_array(f, g, room, count, g.l.r.size.d[er]) }
     let seen = val2(g, p, count)
     hold_set(g, seen, x, mt_field(g.t, 0, 0), MF_LOOK())
     fill_with(f, g, seen, v, e, n)
     let r = val_new(g, 3)
     part_set(g, r, 0, p)
     part_set(g, r, 1, count)
-    part_set(g, r, 2, count)
+    part_set(g, r, 2, if room < 0 - 1 { num(g, 0) } else { count })
     hold_set(g, r, x, 0, 0)
     return r
 }

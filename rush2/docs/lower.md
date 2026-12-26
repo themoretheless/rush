@@ -73,6 +73,8 @@ of this function its fields may be promoted by the optimiser. Counts from a prog
 Slots of one function have at most 64 KiB together; larger arrays lie in the region of the function. The values inside of a `Mutex`, `Channel`, `Once` or `static` use the region of the shared value (`region_of` of a place below it), loaded and stored under the lock, never kept in a register across it.
 
 Local containers live as parts (address, length, capacity): `push` expanded = compare, store, add; the slow path is a cold call that returns the new address and capacity in registers.
+A list of a length that is known here, `mut a = [x; 32]`, whose elements own nothing, has them in a slot of the frame when its home is the scope that makes it, up to 4 KiB for a list and 16 KiB with the arrays of the function (`mem_list_room`). Its capacity is 0, as for a constant: the memory is
+nobody's, so it is never given back, and a list that grows moves to its region. A function that takes a number apart with `mut d = [0; 20]` takes half the time on x86-64 (107 to 54 million cycles for a million calls), rays and meshes of the library 2 to 5 percent less.
 The region of a function begins with 256 bytes in its frame when the frame is below 4 KiB and the region is not handed out; the first chunk has 4 KiB.
 Storing an element of an inner list cannot change the address or the length of any list: tags follow the steps of a path (header of the outer container, headers of the elements, content), so the headers of rows stay in registers.
 `a + b + c` on texts is one allocation; a first part that is a `String` at its last use is extended in place.

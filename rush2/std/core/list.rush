@@ -98,7 +98,7 @@ impl<T> List<T> {
     }
     /// The elements from i on become a list of their own
     fn cut(mut self, i: int) -> List<T> {
-        mut out = List<T>.with_capacity(self.cap)
+        mut out = List<T>.with_capacity(self.cap.max(self.len -% i))       // a constant has capacity 0
         for k in i..self.len { out.ptr.store(k -% i, self.ptr.take(k)) }
         (out.len, self.len) = (self.len - i, i)
         mem.touch(mut self)

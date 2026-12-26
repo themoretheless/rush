@@ -456,6 +456,23 @@ fn mem_new_region(mut g: Low, x: int, path: int, n: int) -> int {
     return region_part(g, mt_region(g.t, s))
 }
 
+// The same for a list of `bytes` bytes, known here, whose elements own nothing. In the region of the present scope a slot of the frame will do, as for
+// arrays (mem_block): 0 - 2 - its address. Such a list has capacity 0, like a constant: the memory is nobody's, and when it grows it moves to the region
+fn LIST_SLOT_MOST() -> int { return 4096 }
+fn mem_list_room(mut g: Low, x: int, bytes: int, n: int) -> int {
+    if g.dead == 1 { return 0 - 1 }
+    if x < 0 { return region_task(g) }
+    mem_at(g)
+    let s = mt_new(g.t, x, 0, n)
+    if g.t.pass == 1 { return region_task(g) }
+    let r = mt_region(g.t, s)
+    if g.s.me.safe == 0 && g.s.me.over < 0 && r >= 0 && r == g.t.here && bytes > 0 && bytes <= LIST_SLOT_MOST() && g.s.me.frame + bytes <= 4 * LIST_SLOT_MOST() {
+        g.s.me.frame += lay_up(bytes, 16)
+        return 0 - 2 - slot_new(g, max2(bytes, 8), 16)
+    }
+    return region_part(g, r)
+}
+
 // The elements of the run or array v become those of the new list x: decision point, -1 = nothing to decide
 fn mem_elems(mut f: Front, mut g: Low, x: int, v: int, ty: int, e: int, n: int) -> int {
     if holder(g, v) < 0 || g.dead == 1 { return 0 - 1 }
