@@ -1,0 +1,44 @@
+// Rounds of a loop with steps: n > 0 ? (n - 1 >> 3) + 1 : 0. What the arms of a selection can be follows from its condition.
+struct P { x: f64, y: f64 }
+
+fn eights(s: Soa<P>) -> f64
+    requires s.len() % 8 == 0
+{
+    mut best = f64.INFINITY
+    for i in (0..s.len()).step_by(8) {
+        let v = f64x8.load(s.x, i)
+        if !(v >= 2.0).any() { continue }
+        for l in 0..8 { if v[l] >= 2.0 && v[l] < best { best = v[l] } }
+    }
+    best
+}
+
+// Lanes in front of the end only: the last load begins where eight are left
+fn loose(s: [int], from: int, to: int, step: int) -> int {
+    mut sum = 0
+    for i in (from..to).step_by(step) { sum = sum *% 31 +% s[i] }
+    sum
+}
+
+@inline(never) fn above(n: int) -> int { if n > 0 { ((n - 1) >> 3) + 1 } else { 0 } }
+@inline(never) fn below(n: int) -> int { if n < 0 { 7 } else { (n >> 1) *% 8 } }
+@inline(never) fn other(n: int) -> int { if 0 >= n { n } else { (n - 1) *% 4 } }
+@inline(never) fn capped(n: int) -> int { if n > 100 { 100 } else if n < -100 { -100 } else { n * 3 } }
+@inline(never) fn small(n: i32) -> i32 { if n >= 5 { (n - 5) / 2 } else { n - 6 } }
+@inline(never) fn turns(n: int) -> int {
+    mut at = 0
+    for i in 0..above(n) { at = at ^ (i << 3) }
+    at
+}
+
+fn main() {
+    for n in [0, 8, 16, 40] {
+        mut s = Soa<P>()
+        for i in 0..n { s.push(P(f64((i * 7 + 3) % 23), 0)) }
+        print(eights(s))
+    }
+    let xs = (0..50).map(|i| i * i).collect()
+    for n in 0..10 { print(f"{loose(xs, 0, n, 8)} {loose(xs, n, 50, 8)} {loose(xs, n, 50 - n, 3)} {turns(n * 5 - 9)}") }
+    for n in [int.MIN, -101, -9, -1, 0, 1, 7, 8, 9, 100, 101, int.MAX] { print(f"{above(n)} {below(n)} {other(n)} {capped(n)}") }
+    for n in [i32(-2147483000), -1, 4, 5, 6, i32.MAX] { print(small(n)) }
+}

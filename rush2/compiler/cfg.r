@@ -36,6 +36,7 @@ struct LoopFacts {
     exa: Ints, emark: Ints,             // the same without overflow on the way
     rows: Ints,                         // linear forms
     checks: Ints, extents: Ints,        // the first checks of the function and its statements about memory
+    arm: Ints,                          // ranges kept while an arm of a selection is worked out again
     skip: int,                          // the block in work, whose own checks do not count, -1 = none
     live: Ints, use: Ints,
     step: int, stepv: int,              // answers of the last question, see loop_facts.r
@@ -109,7 +110,7 @@ fn loop_work_new() -> LoopWork {
         c: LoopCopy { val: ints_new(64), mark: ints_new(64), blk: ints_new(64), bmark: ints_new(64), tick: 1 },
         v: LoopFacts {
             tick: 1, lo: ints_new(64), hi: ints_new(64), rmark: ints_new(64), lin: ints_new(64), lmark: ints_new(64), exa: ints_new(64), emark: ints_new(64),
-            rows: ints_new(64), checks: ints_new(16), extents: ints_new(16), skip: 0 - 1, live: ints_new(64), use: ints_new(64), step: 0, stepv: 0 - 1, far: 0, trip: 0 - 1, most: 0, exact: false, turns: 0 - 1
+            rows: ints_new(64), checks: ints_new(16), extents: ints_new(16), arm: ints_new(16), skip: 0 - 1, live: ints_new(64), use: ints_new(64), step: 0, stepv: 0 - 1, far: 0, trip: 0 - 1, most: 0, exact: false, turns: 0 - 1
         },
         at: 0 - 1, grown: 0,
         p: ints_new(64), q: ints_new(64), s: ints_new(64), z: ints_new(64),

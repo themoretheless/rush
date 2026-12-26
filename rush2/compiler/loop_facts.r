@@ -176,7 +176,8 @@ fn lp_range(m: Ir, mut g: Cfg, v: int, deep: int) {
         let b = m.ins.c[v]
         lp_range(m, g, a, deep + 1)
         lp_range(m, g, b, deep + 1)
-        lp_set_range(g, v, min2(lp_lo(g, a), lp_lo(g, b)), max2(lp_hi(g, a), lp_hi(g, b)))
+        lp_join_arm(m, g, v, a, true)
+        lp_join_arm(m, g, v, b, false)
     } else if op >= O_NEG() && op <= O_TRUNC() {
         lp_range(m, g, m.ins.a[v], deep + 1)
         lp_range_un(m, g, v)
@@ -185,6 +186,77 @@ fn lp_range(m: Ir, mut g: Cfg, v: int, deep: int) {
         lp_range(m, g, m.ins.b[v], deep + 1)
         lp_range_bin(m, g, v)
     }
+}
+
+// Adds the range of one arm to the range of selection v (the first arm is its start). The arm counts only when the condition is as `truth`
+// says: in `n > 0 ? (n - 1 >> 3) + 1 : 0`, the rounds of a loop with steps of 8, n - 1 is not negative. So the steps with a constant that
+// lead from a compared value to the arm are worked out once more with what the comparison says, and their own ranges are put back
+fn lp_join_arm(m: Ir, mut g: Cfg, v: int, arm: int, truth: bool) {
+    mut lo = lp_lo(g, arm)
+    mut hi = lp_hi(g, arm)
+    let c = m.ins.a[v]
+    if m.ins.op[c] == O_ICMP() {
+        let k = m.ins.k[c] & 255
+        let cc = if truth { k } else { lp_not(k) }
+        if cc >= C_LT() && cc <= C_GE() {
+            mut side = 0
+            while side < 2 {
+                let x = if side == 0 { m.ins.a[c] } else { m.ins.b[c] }
+                let y = if side == 0 { m.ins.b[c] } else { m.ins.a[c] }
+                let how = if side == 0 { cc } else { lp_swap(cc) }
+                // Ranges of the constant and of the compared value are asked for only when the arm rests on the value
+                if !lp_is_const(m, x) && lp_arm_rests(m, g, arm, x) {
+                    lp_range(m, g, y, 20)
+                    let low = lp_lo(g, x)
+                    let high = lp_hi(g, x)
+                    if how == C_GT() || how == C_GE() {
+                        lp_narrow(g, x, lp_add_sat(lp_lo(g, y), b2i(how == C_GT())), LP_MAX())
+                    } else {
+                        lp_narrow(g, x, LP_MIN(), lp_sub_sat(lp_hi(g, y), b2i(how == C_LT())))
+                    }
+                    lp_arm_again(m, g, arm, x)
+                    if max2(lo, lp_lo(g, arm)) <= min2(hi, lp_hi(g, arm)) {
+                        lo = max2(lo, lp_lo(g, arm))
+                        hi = min2(hi, lp_hi(g, arm))
+                    }
+                    lp_arm_put_back(m, g, arm, x)
+                    lp_set_range(g, x, low, high)
+                }
+                side += 1
+            }
+        }
+    }
+    if truth { lp_set_range(g, v, lo, hi) } else { lp_set_range(g, v, min2(lp_lo(g, v), lo), max2(lp_hi(g, v), hi)) }
+}
+
+// Is v made from x in at most four steps with constants?
+fn lp_arm_rests(m: Ir, g: Cfg, v: int, x: int) -> bool {
+    mut at = v
+    mut i = 0
+    while i < 5 {
+        if at == x { return g.w.v.rmark.d[x] == g.w.v.tick }
+        let op = m.ins.op[at]
+        if op < O_ADD() || op > O_UMAX() || !lp_is_const(m, m.ins.b[at]) { return false }
+        at = m.ins.a[at]
+        i += 1
+    }
+    return false
+}
+
+// The ranges of the steps from x to v, from what is known of x now. The old ones are kept in g.w.v.arm, the last step first
+fn lp_arm_again(m: Ir, mut g: Cfg, v: int, x: int) {
+    if v == x { return }
+    ints_push(g.w.v.arm, lp_lo(g, v))
+    ints_push(g.w.v.arm, lp_hi(g, v))
+    lp_arm_again(m, g, m.ins.a[v], x)
+    lp_range_bin(m, g, v)
+}
+
+fn lp_arm_put_back(m: Ir, mut g: Cfg, v: int, x: int) {
+    if v == x { return }
+    lp_arm_put_back(m, g, m.ins.a[v], x)
+    g.w.v.arm.n -= 2
+    lp_set_range(g, v, g.w.v.arm.d[g.w.v.arm.n], g.w.v.arm.d[g.w.v.arm.n + 1])
 }
 
 fn lp_range_load(m: Ir, mut g: Cfg, v: int) {
