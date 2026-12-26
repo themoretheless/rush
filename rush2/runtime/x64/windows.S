@@ -534,19 +534,98 @@ INNER rt__end
 
 // ---- random numbers and clocks -------------------------------------------------------------------------------
 
-// rdi = address, rsi = bytes: from the system -> eax = 0, 1 = it gave none
+// The library with ProcessPrng is a file that the system opens and maps, which is a fifth of what the start and the end of a small
+// process cost. Few programs ask for random numbers, so it is loaded when the first one does.
+#define LOAD_FROM_SYSTEM 0x800          // LOAD_LIBRARY_SEARCH_SYSTEM32: from nowhere else
+#define LOAD_STACK 0x10000              // what loading may need of the stack, with room to spare
+
+ZEROS Lprng, 8, 3                       // address of ProcessPrng, 0 = not asked for yet
+
+TEXTS
+    .p2align 1
+Lprng_file:
+    .irpc c, bcryptprimitives.dll
+    .ascii "\c\0"
+    .endr
+    .short 0
+Lprng_name:
+    .asciz "ProcessPrng"
+
+// rdi = address, rsi = bytes: from the system -> eax = 0, 1 = it gave none. No lock may be held: the stack can end here
 INNER rt__entropy
-    ENTER
+    mov rax, [rip + Lprng]
+    test rax, rax
+    jz 2f
+1:  ENTER
     sub rsp, 32
     mov rcx, rdi
     mov rdx, rsi
-    WIN ProcessPrng
+    call rax
     xor ecx, ecx
     test eax, eax
     sete cl
     mov eax, ecx
     leave
     ret
+2:  mov eax, PAGE_BYTES                 // as PROBE
+3:  mov rcx, rsp
+    sub rcx, rax
+    cmp byte ptr [rcx], 0
+    add eax, PAGE_BYTES
+    cmp eax, LOAD_STACK
+    jbe 3b
+    ENTER
+    push rdi
+    push rsi
+    sub rsp, 32
+    lea rcx, [rip + Lprng_file]
+    xor edx, edx
+    mov r8d, LOAD_FROM_SYSTEM
+    WIN LoadLibraryExW
+    test rax, rax
+    jz 4f
+    mov rcx, rax
+    lea rdx, [rip + Lprng_name]
+    WIN GetProcAddress
+4:  mov rdi, [rbp - 8]
+    mov rsi, [rbp - 16]
+    leave
+    test rax, rax
+    jz 5f
+    mov [rip + Lprng], rax              // two threads that come here at once find the same address
+    jmp 1b
+5:  mov eax, 1
+    ret
+
+#define HAS_RDRAND (1 << 30)
+#define SEED_TRIES 16
+
+// rdi = address of 8 bytes for the secret of the process -> eax = 0, 1 = there is nothing to make it from. The processor gives them, so
+// that no library is needed for it; one that has no such instruction, or answers with zeros or ones only (some did after a sleep), is
+// not believed, and the system is asked
+INNER rt__seed
+    push rbx
+    mov eax, 1
+    cpuid
+    pop rbx
+    test ecx, HAS_RDRAND
+    jz Lseed_system
+    mov ecx, SEED_TRIES
+1:  rdrand rax
+    jnc 2f
+    lea rdx, [rax + 1]
+    cmp rdx, 1
+    ja 3f
+2:  dec ecx
+    jnz 1b
+    jmp Lseed_system
+3:  mov [rdi], rax
+    xor eax, eax
+    ret
+
+LOCAL Lseed_system
+    mov esi, 8
+    jmp rt__entropy
 
 ZEROS Lfrequency, 8, 3                  // of the counter, per second
 

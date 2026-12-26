@@ -52,8 +52,7 @@ INNER rt__fatal
 INNER rt__setup
     ENTER
     lea rdi, [rip + rt__secret]
-    mov esi, 8
-    call rt__entropy
+    call rt__seed
     test eax, eax
     jnz 8f
     call rt__machine_facts
