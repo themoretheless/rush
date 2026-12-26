@@ -423,13 +423,14 @@ fn vc_open(mut m: Ir, mut g: Cfg, copies: int) {
     vl_open(m, g, copies)
 }
 
-// The n registers of g.w.p joined into one
+// The n registers of g.w.p joined into one. On x86-64 neighbours are halves of 256 bits and meet last
 fn vc_all(mut m: Ir, mut g: Cfg, at: int) -> int {
     mut n = g.w.p.n
     while n > 1 {
+        let apart = m.ops.flags[O_NO_RECORDS()] != 0 && n % 2 == 0
         mut i = 0
         while i < n / 2 {
-            g.w.p.d[i] = vc_merge(m, g, at, g.w.p.d[2 * i], g.w.p.d[2 * i + 1])
+            g.w.p.d[i] = if apart { vc_merge(m, g, at, g.w.p.d[i], g.w.p.d[i + n / 2]) } else { vc_merge(m, g, at, g.w.p.d[2 * i], g.w.p.d[2 * i + 1]) }
             i += 1
         }
         if (n & 1) != 0 { g.w.p.d[i] = g.w.p.d[n - 1] }

@@ -1,0 +1,54 @@
+// The least and the largest number of an array: every length around the turns of the loops, each place in it, and the limits of the types.
+fn ends(a: [int]) -> (int, int) {
+    mut lo = int.MAX
+    mut hi = int.MIN
+    for x in a { lo = lo.min(x) ; hi = hi.max(x) }
+    (lo, hi)
+}
+fn least(a: [int]) -> int { mut lo = int.MAX ; for x in a { if x < lo { lo = x } } ; lo }
+fn largest(a: [u64]) -> u64 { mut hi: u64 = 0 ; for x in a { hi = hi.max(x) } ; hi }
+fn narrow(a: [i32]) -> (i32, i32) {
+    mut lo = i32.MAX
+    mut hi = i32.MIN
+    for x in a { lo = lo.min(x) ; hi = hi.max(x) }
+    (lo, hi)
+}
+// Three ends and a start that wins
+fn from(a: [int], start: int) -> int {
+    mut x = start
+    mut y = start
+    mut z = start
+    for v in a { x = x.max(v) ; y = y.min(v) ; z = z.max(v ^ 1) }
+    x ^ y ^ z
+}
+
+fn main() {
+    mut bad = 0
+    mut sum = 0
+    for n in 1..100 {
+        for at in 0..n {
+            mut a = (0..n).map(|i| (i * 37) % 101).collect()
+            mut u = a.map(|x| u64(x)).collect()
+            mut w = a.map(|x| i32(x)).collect()
+            let other = (at + n / 2) % n
+            a[at] = int.MAX
+            u[at] = u64.MAX - 1
+            w[at] = i32.MAX
+            if other != at { a[other] = int.MIN ; w[other] = i32.MIN }
+            let low = if other != at { int.MIN } else { int.MAX }
+            let (lo, hi) = ends(a)
+            let (l, h) = narrow(w)
+            if lo != low || hi != int.MAX || least(a) != low || largest(u) != u64.MAX - 1 || h != i32.MAX || (l == i32.MIN) != (other != at) {
+                bad += 1
+                print(f"{n} {at}")
+            }
+            // Without the limits: sorted numbers know their ends
+            a[at] = 500
+            a[other] = -500
+            sum = sum *% 31 +% from(a, 7) +% from(a, 1000) +% from(a, -1000)
+        }
+    }
+    print(ends([]))
+    print(sum)
+    print(if bad == 0 { "ok" } else { "wrong" })
+}

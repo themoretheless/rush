@@ -1808,6 +1808,7 @@ fn vec_try(mut m: Ir, mut g: Cfg, r: int) -> int {
         return lanes
     }
     let total = g.w.x.red.n == 2 * RD_ROW() && vp_is(g, 0) && vp_halves(m, g, 0) && ops <= 8
+    let ends = ops <= 8 && ve_only_ends(g)
     mut copies = 1
     while copies < 8 {
         let next = copies * 2
@@ -1816,7 +1817,8 @@ fn vec_try(mut m: Ir, mut g: Cfg, r: int) -> int {
         // The back end for x86-64 joins two copies to vectors of 256 bits
         // A chain of wide products waits longer than it computes: two such vectors overlap
         // A total of integers alone waits for memory: four such vectors have the fewest instructions around it
-        let joined = m.ops.flags[O_NO_RECORDS()] != 0 && (next == 2 || (next == 4 && products >= 2) || (next == 8 && total))
+        // The smallest and the largest number take two instructions that wait for each other
+        let joined = m.ops.flags[O_NO_RECORDS()] != 0 && (next == 2 || (next == 4 && products >= 2) || (next == 8 && (total || ends)))
         if (busy && !joined) || fixed + own * next + come > 30 || ops * next > (if joined { if next == 4 { 320 } else { 160 } } else { 80 }) || (next == 8 && sums == 0) { break }
         if g.w.v.most / next < 2 * g.w.x.now.rounds || next * g.w.x.now.rounds > min2(g.w.x.now.apart, g.w.x.now.limit) { break }
         copies = next
@@ -1825,6 +1827,17 @@ fn vec_try(mut m: Ir, mut g: Cfg, r: int) -> int {
     if copies == 1 && products > 0 { return 0 }
     ve_pass(m, g, copies)
     return copies
+}
+
+// Is all that the loop does to look for the least or the largest number of 64 bits? AVX2 compares and selects for that
+fn ve_only_ends(g: Cfg) -> bool {
+    mut at = 0
+    while at < g.w.x.red.n {
+        let op = g.w.x.red.d[at + RD_OP()]
+        if op < O_SMIN() || op > O_UMAX() || g.w.x.red.d[at + RD_LANE()] != 64 { return false }
+        at += RD_ROW()
+    }
+    return g.w.x.red.n > 0
 }
 
 // Slow operations overlap when copies stand side by side, and neighbours in memory are read and written by one instruction
