@@ -292,6 +292,8 @@ fn in_wanted(m: Ir, o: Opt, f: int, v: int, g: int, level: int) -> bool {
     if size <= IN_SMALL() { return true }
     let b = m.ins.blk[v]
     if o.fl.value.d[b] == 1 { return false }
+    // A field travels through both in registers (opt_carry.r), and f runs again and again without a loop
+    if level == 2 && o.cg.loops.d[f] == 1 && o.cg.loops.d[g] == 0 && o.cg.redo.d[g] == 1 && size <= IN_KEEN() { return true }
     if o.cg.uses.d[g] == 1 && o.cg.taken.d[g] == 0 && (attr & A_EXPORT()) == 0 && size <= IN_ONLY() { return true }
     if o.g.depth.d[b] > 0 && size <= IN_LOOP() { return true }
     return size <= IN_KEEN() && in_gains(m, o, v, g)

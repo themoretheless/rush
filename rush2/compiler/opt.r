@@ -375,6 +375,8 @@ fn P_FIELDS() -> int { return 26 }      // x, y, z of a point in registers becom
 fn P_DEEP() -> int { return 27 }        // a function in place of its own calls, a few levels (opt_inline.r)
 fn P_AHEAD() -> int { return 28 }       // a round takes the next one along when it knows its way (opt_ahead.r)
 
+fn P_CARRIED() -> int { return 29 }     // functions that share a field in registers come together (opt_carry.r)
+
 fn pass_name(id: int) -> str {
     if id == P_CLEAN() { return "clean" }
     if id == P_PROMOTE() { return "promote" }
@@ -390,7 +392,7 @@ fn pass_name(id: int) -> str {
     if id == P_SINK() { return "sink" }
     if id == P_FACTS() { return "facts" }
     if id == P_CALLS() { return "calls" }
-    if id == P_INLINE() || id == P_MUST() { return "inline" }
+    if id == P_INLINE() || id == P_MUST() || id == P_CARRIED() { return "inline" }
     if id == P_LOOPS() { return "loops" }
     if id == P_VECTORS() { return "vectors" }
     if id == P_SUMS() { return "sums" }
@@ -443,6 +445,7 @@ fn pass_do(mut m: Ir, mut o: Opt, f: int, id: int) -> bool {
     if id == P_FACTS() { return facts(m, o) }
     if id == P_CALLS() { return tail_loop(m, o, f) }
     if id == P_INLINE() || id == P_MUST() { return inline_calls(m, o, f, b2i(id == P_INLINE())) }
+    if id == P_CARRIED() { return inline_calls(m, o, f, 2) }
     if id == P_LOOPS() { return loop_opt(m, o.g, f) }
     if id == P_VECTORS() { return vec_opt(m, o.g, f) }
     if id == P_SINK() { return sink(m, o) }
@@ -570,6 +573,24 @@ fn opt_last(mut m: Ir, mut o: Opt, f: int) {
     pass(m, o, f, P_LAYOUT())
 }
 
+// Functions that o.cg.redo marks, callees first; carried: because of fields that travel with the calls
+fn opt_again(mut m: Ir, mut o: Opt, carried: bool) {
+    mut i = 0
+    while i < o.cg.order.n {
+        let f = o.cg.order.d[i]
+        if o.cg.redo.d[f] == 1 {
+            o.fresh = 0
+            ints_fill(o.known, 32, 0)
+            opt_tidy(m, o, f)
+            if carried { if pass(m, o, f, P_CARRIED()) { opt_tidy(m, o, f) } }
+            opt_scalar(m, o, f)
+            opt_judge(m, o, f)
+        }
+        i += 1
+    }
+    drop_unused(m, o)
+}
+
 fn opt_run(mut m: Ir, mut o: Opt, level: int) {
     dat_index(o, m)
     find_hasty(m, o)
@@ -593,21 +614,8 @@ fn opt_run(mut m: Ir, mut o: Opt, level: int) {
     }
     drop_unused(m, o)
     if level == 0 || m.bad != 0 { return }
-    if o.left > 0 { if signatures(m, o) {
-        i = 0
-        while i < o.cg.order.n {
-            let f = o.cg.order.d[i]
-            if o.cg.redo.d[f] == 1 {
-                o.fresh = 0
-                ints_fill(o.known, 32, 0)
-                opt_tidy(m, o, f)
-                opt_scalar(m, o, f)
-                opt_judge(m, o, f)
-            }
-            i += 1
-        }
-        drop_unused(m, o)
-    } }
+    if o.left > 0 { if signatures(m, o) { opt_again(m, o, false) } }
+    if o.left > 0 { if carry(m, o) { opt_again(m, o, true) } }
     i = 0
     while i < o.cg.order.n {
         ints_fill(o.known, 32, 0)
