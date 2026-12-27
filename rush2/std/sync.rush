@@ -1,6 +1,18 @@
 //! What tasks share is a `Mutex`, `Atomic`, `Channel` or `Once`. Here is what works on two of them, and what a loop does that waits for one.
 
 @trusted("docs/runtime.md") extern fn rt_spin() uses none
+@trusted("docs/runtime.md") @reads(at) extern fn rt_wait(at: Ptr<u32>, expected: u32, ns: int) -> int uses waits
+@trusted("docs/runtime.md") extern fn rt_wake(at: Ptr<u32>, all: int) uses shared
+@builtin("a_ptr") extern fn a_ptr<T>(a: Atomic<T>) -> Ptr<T>
+
+/// Waits until `a` differs from `expected` or `timeout_ns` expires (-1 = forever).
+pub fn atomic_wait(a: Atomic<u32>, expected: u32, timeout_ns: int = -1) -> int uses shared, waits {
+    rt_wait(a_ptr(a), expected, timeout_ns)
+}
+/// Wakes one or all tasks waiting on `a`.
+pub fn atomic_wake(a: Atomic<u32>, all: bool = true) uses shared {
+    rt_wake(a_ptr(a), if all { 1 } else { 0 })
+}
 
 /// Calls f with the values of both while nobody else has one of them. It is the only way to hold two: they are taken in an order that is
 /// the same for everybody, so nobody waits for ever.

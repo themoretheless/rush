@@ -160,7 +160,7 @@ fn rs_loop(mut m: Ir, mut g: Cfg, r: int) {
     let old = if same { hc_phi(m, look, T_V(), fill, x2) } else { 0 - 1 }
     mut x_last = old
     m.cur = look
-    let pairs = ints_new(8)
+    mut pairs = ints_new(8)
     mut even = 0 - 1
     mut odd = 0 - 1
     for k in irange(0, RS_TURN() / 2) {

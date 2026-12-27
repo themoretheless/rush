@@ -627,6 +627,36 @@ fn rush_lower_with(r: Rush, mut j: Job, mut f: Front, mut g: Low, start: int, mu
         // wrong code
         if w.er.n > 0 { if flow_say(f, g.t, w) > 0 { flow_stop(f, g.t, w) } }
         good = f.dg.errors.n == 0
+        if good && !r.copies && !blind && w.cp.n > 0 {
+            let mark = diags_mark(f)
+            flow_say_copies(f, g.t, w)
+            if f.dg.code.n > mark && !r.json {
+                say_end(f)
+                mut notes = bytes_new(4096)
+                let col = b2i(host_c(j.h, "rt_fd_is_term", 2, 0, 0, 0) == 1)
+                mut shown_cp = 0
+                for k in irange(mark, f.dg.code.n) {
+                    if !diag_note(f, k) { continue }
+                    if shown_cp == MOST_SHOWN() { break }
+                    shown_cp += 1
+                    paint(notes, col, 34)
+                    put_str(notes, "note[")
+                    put_code(notes, f.dg.code.d[k])
+                    put_str(notes, "]")
+                    paint(notes, col, 0)
+                    put_str(notes, ": ")
+                    shown(notes, f.dg.text.d, f.dg.msg.d[k], f.dg.msg.d[k] + f.dg.msgn.d[k], MOST_TEXT(), 0)
+                    put_str(notes, " (")
+                    put_place(notes, f, f.dg.at.d[k], 0 - 1)
+                    put_str(notes, ")")
+                    put(notes, 10)
+                }
+                let total_cp = f.dg.code.n - mark
+                if total_cp > shown_cp { put_str(notes, "and ") ; put_int(notes, total_cp - shown_cp) ; put_str(notes, " more notes") ; put(notes, 10) }
+                write_out(2, notes)
+            }
+            diags_drop(f, mark)
+        }
         if good { good = lower_second(f, g, e, b2i(blind)) }
         if good && !r.copies && g.s.me.lost == 1 { say_copied(f, g) }
     }

@@ -44,7 +44,7 @@ fn job_new() -> Job {
 fn path_whole(p: Bytes) -> bool {
     if p.n > 0 { if p.d[0] == 47 { return true } }
     if !host_windows() || p.n < 2 { return false }
-    return p.d[1] == 58 && ((p.d[0] | 32) >= 97 && (p.d[0] | 32) <= 122)
+    return p.d[1] == 58 && (bor(p.d[0], 32) >= 97 && bor(p.d[0], 32) <= 122)
 }
 
 // ---- files of the system ------------------------------------------------------------------------------------------------------

@@ -317,7 +317,7 @@ fn sy_same(mut m: Ir, shape: int, x: int) -> int { return sy_op(m, O_VSPLAT(), s
 
 // Which byte goes where: up to four bytes for each lane, 255 = none
 fn sy_shuffle(mut m: Ir, c: Symbols, step: int) -> int {
-    let half = ints_new(2)
+    mut half = ints_new(2)
     for h in irange(0, 2) {
         mut x = 0 - 1
         for q in irange(0, 2) {
@@ -394,13 +394,13 @@ fn sy_loop(mut m: Ir, mut g: Cfg, r: int) {
     let rounds = ir_bin(m, O_AND(), ty, ir_bin(m, O_ADD(), ty, trip, ir_const(m, ty, 0 - spare)), ir_const(m, ty, 0 - SY_TURN()))
     let order = sy_shuffle(m, c, step)
     let parts = sy_parts(c)
-    let table = ints_new(4)
-    let below = ints_new(4)
+    mut table = ints_new(4)
+    mut below = ints_new(4)
     for i in irange(0, parts) {
         ints_push(table, ir_load(m, T_V(), c.table, 0 - 1, 16 * i, M_V() + c.flags))
         ints_push(below, if i == 0 { 0 - 1 } else { sy_same(m, 0, 16 * i) })
     }
-    let masks = ints_new(4)
+    mut masks = ints_new(4)
     for i in irange(0, 4) { ints_push(masks, sy_same(m, 2, lp_wrap(T_I32(), c.mask.d[i] << (8 * i)))) }
     let zero = ir_const(m, ty, 0)
     ir_jmp(m, turn)
@@ -409,7 +409,7 @@ fn sy_loop(mut m: Ir, mut g: Cfg, r: int) {
     let i = hc_phi(m, turn, ty, front, zero)
     let p = hc_phi(m, turn, ty, front, from)
     m.cur = turn
-    let words = ints_new(4)
+    mut words = ints_new(4)
     for h in irange(0, 2) {
         let x = ir_load(m, T_V(), p, 0 - 1, 4 * step * h, bor(M_V() + (lp_mem_tag(m, c.from) << 16) + (m.ins.k[c.from] & MF_RO()), MF_ANY()))
         let v = sy_op(m, O_VTBL(), 0, x, order, 0)

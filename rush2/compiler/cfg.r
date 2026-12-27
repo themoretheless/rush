@@ -51,6 +51,7 @@ struct LoopWork {
     a: Ints, b: Ints, e: Ints, h: Ints,
     done: Ints,                         // heads of loops where nothing is left to do
     did: Ints,                          // how often each change was made, LD_*, for tests and reports
+    within: bool,                       // something inside asks for the sum of a chain so far
     x: VecWork
 }
 // Plan of the vectoriser, see opt_vec.r
@@ -87,7 +88,6 @@ struct VecNow {
     place: int, round: int,             // number of the first round of a vector loop, and of a turn when it is needed
     ok: int,                            // mask: the checks of the turn in work that hold, -1 = there are none
     sticky: bool, keep: bool,           // needs the sticky flag; the last round is left to the loop
-    within: bool,                       // something inside asks for the sum of a chain so far
     last: int, wait: bool,              // LV_*: who does the rounds that do not fill a vector; all stores wait
     ops: int, wide: int, why: int,      // cost of a vector, vectors in a turn of the main loop, 0 or NO_*
     weave: int,                         // 1 = two copies of a turn stand side by side, 2 = pairs of copies, too: wide products follow each other
@@ -102,7 +102,7 @@ fn vec_work_new() -> VecWork {
         tick: 1, mark: ints_new(64), kind: ints_new(64), need: ints_new(64), wide: ints_new(64), row: ints_new(64), uses: ints_new(64), htick: 1, have: ints_new(64), hmark: ints_new(64),
         alt: ints_new(64), parts: ints_new(64), fix: ints_new(64), list: ints_new(64), red: ints_new(64), mem: ints_new(64), grp: ints_new(64), lim: ints_new(64), near: ints_new(64),
         bad: ints_new(16), fits: ints_new(16), guard: ints_new(64), gd: ints_new(64), acc: ints_new(64), ivs: ints_new(16), blocks: ints_new(16), ring: ints_new(16), late: ints_new(64), last: ints_new(64), ones: ints_new(16), notes: ints_new(64),
-        now: VecNow { r: 0, rounds: 0, copies: 0, copy: 0, most: 0, apart: 0, limit: 0, front: 0 - 1, enter: 0 - 1, head: 0 - 1, latch: 0 - 1, block: 0 - 1, rest: 0 - 1, trip: 0 - 1, done: 0 - 1, total: 0 - 1, to: 0 - 1, place: 0 - 1, round: 0 - 1, ok: 0 - 1, sticky: false, keep: false, within: false, last: 0, wait: false, ops: 0, wide: 0, why: 0, weave: 0, pass: 0, scalar: false, along: 0 - 1, twin: 0 }
+        now: VecNow { r: 0, rounds: 0, copies: 0, copy: 0, most: 0, apart: 0, limit: 0, front: 0 - 1, enter: 0 - 1, head: 0 - 1, latch: 0 - 1, block: 0 - 1, rest: 0 - 1, trip: 0 - 1, done: 0 - 1, total: 0 - 1, to: 0 - 1, place: 0 - 1, round: 0 - 1, ok: 0 - 1, sticky: false, keep: false, last: 0, wait: false, ops: 0, wide: 0, why: 0, weave: 0, pass: 0, scalar: false, along: 0 - 1, twin: 0 }
     }
 }
 
@@ -117,6 +117,7 @@ fn loop_work_new() -> LoopWork {
         at: 0 - 1, grown: 0,
         p: ints_new(64), q: ints_new(64), s: ints_new(64), z: ints_new(64),
         a: ints_new(64), b: ints_new(64), e: ints_new(64), h: ints_new(64), did: ints_new(32), done: ints_new(64),
+        within: false,
         x: vec_work_new()
     }
 }
