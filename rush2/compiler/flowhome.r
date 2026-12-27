@@ -313,13 +313,14 @@ fn fl_same(t: Mt, mut f: FlState, g: int) -> int {
 // The two sides of get g cannot live in one region: a copy. What a callee does cannot be a copy: then the get behind it, or the one that
 // brought the argument
 fn fl_ways(t: Mt, mut f: FlState, g: int, tr: int) -> int {
+    let ev = f.op.ev.d[f.gt.op.d[g]]
     if fl_can(f, g) {
-        fl_copy(f, g, if tr == TR_VV() { MH_DEEP() } else { MH_COPY() })
+        fl_copy_why(f, g, if tr == TR_VV() { MH_DEEP() } else { MH_COPY() }, FC_HOME(), ev)
         return 1
     }
     if (f.gt.f.d[g] & FG_RES()) != 0 && fl_free(t, f, g) {
         // The entry of a resource can move to another region; memory it comes with is copied
-        if (f.gt.f.d[g] & FG_MIX()) != 0 { fl_copy(f, g, MH_DEEP()) }
+        if (f.gt.f.d[g] & FG_MIX()) != 0 { fl_copy_why(f, g, MH_DEEP(), FC_HOME(), ev) }
         return 0
     }
     let v = f.nd.v.d[f.gt.d.d[g]]
@@ -329,7 +330,7 @@ fn fl_ways(t: Mt, mut f: FlState, g: int, tr: int) -> int {
         for i in irange(f.nd.a0.d[root], f.nd.a0.d[f.nd.end.d[root]]) {
             let h = f.gt.bya.d[i]
             if fl_can(f, h) && f.gt.m.d[h] != MH_DEEP() {
-                fl_copy(f, h, MH_DEEP())
+                fl_copy_why(f, h, MH_DEEP(), FC_HOME(), ev)
                 return 1
             }
         }
@@ -340,7 +341,7 @@ fn fl_ways(t: Mt, mut f: FlState, g: int, tr: int) -> int {
             let h2 = f.gt.byc.d[i]
             let how = if tr_from(tr) == 1 { MH_COPY() } else { MH_DEEP() }
             if fl_can(f, h2) && f.gt.m.d[h2] < how {
-                fl_copy(f, h2, how)
+                fl_copy_why(f, h2, how, FC_HOME(), ev)
                 return 1
             }
         }
@@ -415,7 +416,7 @@ fn fl_homes(t: Mt, mut f: FlState) -> int {
             let need = fl_home(f, v, tr_to(tr))
             if fl_outer(t, f, fl_home(f, f.nd.v.d[f.gt.s.d[g]], tr_from(tr)), need) { continue }
             if fl_grows(t, f, g, tr, need) {
-                fl_copy(f, g, if tr == TR_VV() { MH_DEEP() } else { MH_COPY() })
+                fl_copy_why(f, g, if tr == TR_VV() { MH_DEEP() } else { MH_COPY() }, FC_SOFT(), f.op.ev.d[f.gt.op.d[g]])
                 done = 1
             }
         }

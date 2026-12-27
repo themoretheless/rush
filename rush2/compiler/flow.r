@@ -572,6 +572,16 @@ fn fl_one(mut t: Mt, mut f: FlState, inst: int) -> int {
         i += 4
     }
     f.er.n = keep
+    mut keep_cp = 0
+    mut ci = 0
+    while ci < f.cp.n {
+        if f.cp.d[ci + 1] != inst {
+            for j in irange(0, 5) { f.cp.d[keep_cp + j] = f.cp.d[ci + j] }
+            keep_cp += 5
+        }
+        ci += 5
+    }
+    f.cp.n = keep_cp
     fl_build(t, f, inst)
     if f.coarse == 0 {
         if fl_off(f, FL_COPIES()) && (t.iv.flags.d[inst] & MI_MOVES()) == 0 { fl_taken(t, f) }
@@ -579,6 +589,19 @@ fn fl_one(mut t: Mt, mut f: FlState, inst: int) -> int {
         fl_answers(t, f)
         fl_summary(t, f)
     } else { fl_coarse(t, f) }
+    if !fl_off(f, FL_COPIES()) {
+        if f.coarse != 0 {
+            ints_push(f.cp, FC_COARSE()) ; ints_push(f.cp, inst) ; ints_push(f.cp, 0 - 1) ; ints_push(f.cp, 0 - 1) ; ints_push(f.cp, 0)
+        } else {
+            for g in irange(0, f.gt.d.n) {
+                if f.gt.m.d[g] != 0 && f.gt.pt.d[g] >= 0 && f.gt.wk.d[g] != 0 {
+                    let gev = f.op.ev.d[f.gt.op.d[g]]
+                    let fl = b2i(f.gt.m.d[g] == MH_DEEP()) + 2 * f.closed + 4 * b2i(f.gt.dep.d[g] > 0) + 8 * b2i((t.iv.flags.d[inst] & MI_ONCE()) != 0)
+                    ints_push(f.cp, f.gt.wk.d[g]) ; ints_push(f.cp, inst) ; ints_push(f.cp, gev) ; ints_push(f.cp, f.gt.we.d[g]) ; ints_push(f.cp, fl)
+                }
+            }
+        }
+    }
     if !fl_off(f, FX_EXCL()) { fl_exclusive(t, f) }
     t.iv.state.d[inst] = 2
     return f.news

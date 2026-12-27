@@ -117,11 +117,13 @@ fn fl_walk(mut t: Mt, mut f: FlState, o0: int, r0: int, l0: int, strict: int) ->
     return 0 - 1
 }
 
-fn fl_copy(mut f: FlState, g: int, how: int) {
+fn fl_copy_why(mut f: FlState, g: int, how: int, kind: int, cause: int) {
     if f.gt.m.d[g] >= how { return }
     f.gt.m.d[g] = how
+    if f.gt.wk.d[g] == 0 && kind != 0 { f.gt.wk.d[g] = kind ; f.gt.we.d[g] = cause }
     f.version += 1
 }
+fn fl_copy(mut f: FlState, g: int, how: int) { fl_copy_why(f, g, how, 0, 0 - 1) }
 fn fl_can(f: FlState, g: int) -> bool { return f.gt.pt.d[g] >= 0 && (f.gt.f.d[g] & FG_RES()) == 0 }
 
 // What a copy costs: first how often it happens, then its size: a structure of which only a part is wanted, a text
@@ -137,7 +139,7 @@ fn fl_need(mut t: Mt, mut f: FlState, o: int) -> int {
         if f.gt.m.d[me] != 0 || (f.gt.f.d[me] & (TR_OO() + TR_VO())) == 0 { return 0 }
         if !fl_free(t, f, me) {
             if fl_can(f, me) {
-                fl_copy(f, me, MH_COPY())
+                fl_copy_why(f, me, MH_COPY(), FC_NEED(), f.op.ev.d[o])
                 return 1
             }
             // A resource cannot be copied. A read parameter that is not used again is handed over by its owner
@@ -179,7 +181,7 @@ fn fl_need(mut t: Mt, mut f: FlState, o: int) -> int {
     }
     if me >= 0 { if fl_can(f, me) && fl_cost(f, me, 0) <= cost { best = me } }
     if best < 0 { return if row < 0 { fl_all(f) } else { 0 } }
-    fl_copy(f, best, MH_COPY())
+    fl_copy_why(f, best, MH_COPY(), FC_NEED(), f.op.ev.d[o])
     return 1
 }
 
@@ -342,7 +344,7 @@ fn fl_seen(mut t: Mt, mut f: FlState, o: int, r: int, l: int, buffer: int) -> in
 
 // ---- rules S and V ------------------------------------------------------------------------------------------------------------------------------
 // One get between the alias and row h of the holders becomes a copy: the cheapest, the last one among equals
-fn fl_break(mut f: FlState, h: int) -> int {
+fn fl_break(mut f: FlState, h: int, kind: int, cause: int) -> int {
     mut best = 0 - 1
     mut how = 0
     mut cost = 1000000000
@@ -359,7 +361,7 @@ fn fl_break(mut f: FlState, h: int) -> int {
         i = b
     }
     if best < 0 { return 0 }
-    fl_copy(f, best, how)
+    fl_copy_why(f, best, how, kind, cause)
     return 1
 }
 
@@ -457,6 +459,7 @@ fn fl_change(mut t: Mt, mut f: FlState, o: int) -> int {
     mut twice = b2i(k == FO_APPEND() && (f.op.f.d[o] & (FF_LATE() + FF_KEPT())) == FF_LATE() && !fl_off(f, FX_GROW()))
     mut done = 0
     f.rw.two.n = 0
+    let ck = if k == FO_RET() { FC_SELF() } else { FC_CHANGE() }
     while true {
         f.rw.raw = 1
         let h = fl_seen(t, f, o, r, l, twice)
@@ -470,13 +473,13 @@ fn fl_change(mut t: Mt, mut f: FlState, o: int) -> int {
             let g = f.rw.x.d[0]
             if g < 0 { return bor(done, fl_all(f)) }
             if !fl_can(f, g) { return bor(done, fl_all(f)) }
-            fl_copy(f, g, MH_COPY())
+            fl_copy_why(f, g, MH_COPY(), ck, f.op.ev.d[o])
             f.rw.two.n = 0
             done = 1
             continue
         }
         if k != FO_RET() { if fl_two(t, f, f.ho.g.d[h], o, r, l) { ints_push(f.rw.two, h) ; continue } }
-        if fl_break(f, h) == 0 {
+        if fl_break(f, h, ck, f.op.ev.d[o]) == 0 {
             fl_error(f, 1, f.op.ev.d[o], f.op.ev.d[f.gt.op.d[f.ho.g.d[h]]])
             return done
         }
@@ -602,7 +605,7 @@ fn fl_result(mut t: Mt, mut f: FlState, o: int) -> int {
         }
         if hit == 0 - 1 { return done }
         if hit == 0 - 2 { return bor(done, fl_all(f)) }
-        if fl_break(f, hit) == 0 {
+        if fl_break(f, hit, FC_SELF(), f.op.ev.d[o]) == 0 {
             // Then what leads to the result is copied
             mut b = i - 1
             while b >= 0 {
@@ -614,7 +617,7 @@ fn fl_result(mut t: Mt, mut f: FlState, o: int) -> int {
                 fl_error(f, 1, f.op.ev.d[o], f.op.ev.d[f.gt.op.d[f.ho.g.d[hit]]])
                 return done
             }
-            fl_copy(f, f.rw.g.d[b], if f.rw.y.d[b] == 2 { MH_DEEP() } else { MH_COPY() })
+            fl_copy_why(f, f.rw.g.d[b], if f.rw.y.d[b] == 2 { MH_DEEP() } else { MH_COPY() }, FC_SELF(), f.op.ev.d[o])
         }
         done = 1
     }
@@ -626,7 +629,7 @@ fn fl_all(mut f: FlState) -> int {
     mut some = 0
     for g in irange(0, f.gt.d.n) {
         if fl_can(f, g) && f.gt.m.d[g] != MH_DEEP() {
-            fl_copy(f, g, MH_DEEP())
+            fl_copy_why(f, g, MH_DEEP(), FC_COMPLEX(), 0 - 1)
             some = 1
         }
     }

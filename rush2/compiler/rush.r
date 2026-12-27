@@ -408,6 +408,7 @@ fn memory_check(r: Rush, mut j: Job, mut f: Front) {
         mut w = flow_make()
         flow_solve(g.t, w)
         if w.er.n > 0 { flow_say(f, g.t, w) }
+        if f.dg.errors.n == 0 && w.cp.n > 0 { flow_say_copies(f, g.t, w) }
     }
     job_step(j, "memory")
     say_end(f)

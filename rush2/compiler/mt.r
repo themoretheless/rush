@@ -138,6 +138,7 @@ fn MI_CLOSED() -> int { return 1 }     // its callers know only its type: it kee
 fn MI_MOVES() -> int { return 4 }      // the `copy` somebody wrote for a type: also when everything is copied it moves what it makes, otherwise it would call itself
 fn MI_ONCE() -> int { return 8 }       // the body of a started task: it runs once and owns what it gets along, which lies in the region of the task
 fn MI_EXTERN() -> int { return 2 }     // there is no body: the facts are given
+fn MI_DYN() -> int { return 16 }       // dynamic call stub (dyn Trait / dyn fn)
 
 // ---- creation -------------------------------------------------------------------------------------------------------------
 fn mt_make() -> Mt {
@@ -718,6 +719,7 @@ fn mt_moves(mut t: Mt, inst: int) {
     t.iv.flags.d[inst] = bor(t.iv.flags.d[inst], MI_MOVES())
 }
 fn mt_open(mut t: Mt, inst: int, i: int, bits: int, is_mut: int) {
+    t.iv.flags.d[inst] = bor(t.iv.flags.d[inst], MI_DYN())
     if i < 0 {
         mt_fact(t, inst, MU_FRESH(), 0, 0, 0, 0, 0)
         return

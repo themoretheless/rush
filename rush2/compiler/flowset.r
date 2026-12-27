@@ -11,9 +11,10 @@ struct FlOps { k: Ints, n: Ints, g: Ints, f: Ints, ev: Ints, sc: Ints, b: Ints, 
 // Gets: destination and source (places, later nodes), flags, op, decision point or -1, depth of loops, decision (MH_*),
 // 1 = the source is dead afterwards, position in the order of destinations and of sources, and back; position among the FG_EACH gets;
 // gets that take from what this one brought: first and number in fl.li; marks of searches; rows of its holders and the version they belong to;
-// 1 = waits in the list of gets that are rather copied than allowed to keep memory alive; 1 = marks its source as empty
+// 1 = waits in the list of gets that are rather copied than allowed to keep memory alive; 1 = marks its source as empty;
+// wk, we: reason kind (FC_*) and causing trace event index for the first copy decision on this get
 struct FlGets { d: Ints, s: Ints, f: Ints, op: Ints, pt: Ints, dep: Ints, m: Ints, dead: Ints, c: Ints, a: Ints, byc: Ints, bya: Ints, e: Ints, sf: Ints, sn: Ints,
-                vis: Ints, vp: Ints, hf: Ints, hn: Ints, hv: Ints, soft: Ints, clr: Ints }
+                vis: Ints, vp: Ints, hf: Ints, hn: Ints, hv: Ints, soft: Ints, clr: Ints, wk: Ints, we: Ints }
 
 // Variables: kind, scope, root node or -1, homes of what it owns and of what its views refer to, 1 = both must be the same, 1 = read parameter
 // that is taken, 1 = waits in the list of fl_homes, block of the declaration, memory made for it here or in a callee (1 owned, 2 seen), mark of a search
@@ -42,6 +43,7 @@ struct FlState {
     cl: Ints,                                                               // calls: call, event, variable of the raw result or -1, get of the result or -1, first decision point
     inst: int, vn: int, version: int, coarse: int, off: int, rounds: int, npar: int, closed: int, news: int,
     er: Ints,                                                               // errors: kind, instance, event, event
+    cp: Ints,                                                               // copies: kind, instance, get event, cause event, flags
     big: int
 }
 
@@ -123,6 +125,16 @@ fn FX_STAY() -> int { return 1 << 38 }     // ... as long as nothing left the on
 fn FX_GIVEN() -> int { return 1 << 36 }    // the region of a taken argument is the one it is taken to
 fn FL_PLAIN() -> int { return 1 << 37 }    // no rule: who uses the answers cannot mark what has moved away (mt_clear), so it is not given back
 fn FL_COPIES() -> int { return 1 << 38 }   // no rule: every value that is taken is a deep copy; the analysis only says in which region it lies
+
+// Reasons for a copy decision (stored in FlGets.wk / FlState.cp)
+fn FC_NEED() -> int { return 1 }       // Rule M: value needed/owned while still used later
+fn FC_CHANGE() -> int { return 2 }     // Rule S: source place changed while alias still read
+fn FC_SELF() -> int { return 3 }       // Rule V: value/result cannot hold view of memory it owns
+fn FC_HOME() -> int { return 4 }       // Region / lock / task / closed boundary
+fn FC_SOFT() -> int { return 5 }       // Short-lived region soft copy in fl_homes / fl_grows
+fn FC_COMPLEX() -> int { return 6 }    // Solver fallback fl_all
+fn FC_COARSE() -> int { return 7 }     // Whole-instance coarse fallback f.coarse == 1
+
 fn fl_off(f: FlState, rule: int) -> bool { return (f.off & rule) != 0 }
 
 // ---- creation -----------------------------------------------------------------------------------------------------------------------
@@ -137,13 +149,13 @@ fn flow_make() -> FlState {
         ho: FlHold { g: ints_new(e), form: ints_new(e), path: ints_new(e), low: ints_new(e), up: ints_new(e), at: ints_new(e), addr: ints_new(e) },
         li: ints_new(e), sn: ints_new(e), need: ints_new(256), chg: ints_new(256), mine: ints_new(16), so: ints_new(64), mk: ints_new(64),
         fa: ints_new(64), ar: ints_new(16), ov: ints_new(16), st: ints_new(256), cl: ints_new(256),
-        inst: 0, vn: 0, version: 1, coarse: 0, off: 0, rounds: 0, npar: 0, closed: 0, news: 0, er: ints_new(64), big: 0
+        inst: 0, vn: 0, version: 1, coarse: 0, off: 0, rounds: 0, npar: 0, closed: 0, news: 0, er: ints_new(64), cp: ints_new(64), big: 0
     }
 }
 fn fl_gets() -> FlGets {
     let e = 1024
     return FlGets { d: ints_new(e), s: ints_new(e), f: ints_new(e), op: ints_new(e), pt: ints_new(e), dep: ints_new(e), m: ints_new(e), dead: ints_new(e), c: ints_new(e), a: ints_new(e),
-                    byc: ints_new(e), bya: ints_new(e), e: ints_new(e), sf: ints_new(e), sn: ints_new(e), vis: ints_new(e), vp: ints_new(e), hf: ints_new(e), hn: ints_new(e), hv: ints_new(e), soft: ints_new(e), clr: ints_new(e) }
+                    byc: ints_new(e), bya: ints_new(e), e: ints_new(e), sf: ints_new(e), sn: ints_new(e), vis: ints_new(e), vp: ints_new(e), hf: ints_new(e), hn: ints_new(e), hv: ints_new(e), soft: ints_new(e), clr: ints_new(e), wk: ints_new(e), we: ints_new(e) }
 }
 
 fn fl_clear(mut f: FlState) {
@@ -151,6 +163,7 @@ fn fl_clear(mut f: FlState) {
     f.op.bf.n = 0 ; f.op.bn.n = 0 ; f.op.lf.n = 0 ; f.op.ln.n = 0 ; f.op.snap.n = 0
     f.gt.d.n = 0 ; f.gt.s.n = 0 ; f.gt.f.n = 0 ; f.gt.op.n = 0 ; f.gt.pt.n = 0 ; f.gt.dep.n = 0 ; f.gt.m.n = 0 ; f.gt.dead.n = 0
     f.gt.vis.n = 0 ; f.gt.vp.n = 0 ; f.gt.hf.n = 0 ; f.gt.hn.n = 0 ; f.gt.hv.n = 0 ; f.gt.sf.n = 0 ; f.gt.sn.n = 0 ; f.gt.e.n = 0 ; f.gt.soft.n = 0 ; f.gt.clr.n = 0
+    f.gt.wk.n = 0 ; f.gt.we.n = 0
     f.vr.k.n = 0 ; f.vr.sc.n = 0 ; f.vr.root.n = 0 ; f.vr.o.n = 0 ; f.vr.v.n = 0 ; f.vr.eq.n = 0 ; f.vr.own.n = 0 ; f.vr.def.n = 0 ; f.vr.mark.n = 0 ; f.vr.cell.n = 0
     f.bk.first.n = 0 ; f.bk.n.n = 0 ; f.bk.order.n = 0
     f.li.n = 0 ; f.sn.n = 0 ; f.need.n = 0 ; f.chg.n = 0 ; f.mine.n = 0 ; f.so.n = 0 ; f.cl.n = 0 ; f.ov.n = 0
@@ -241,6 +254,7 @@ fn fl_get(mut t: Mt, mut f: FlState, to: int, from: int, flags: int, pt: int, e:
     ints_push(f.gt.dep, 0) ; ints_push(f.gt.m, 0) ; ints_push(f.gt.dead, 0) ; ints_push(f.gt.vis, 0) ; ints_push(f.gt.vp, 0)
     ints_push(f.gt.hf, 0) ; ints_push(f.gt.hn, 0) ; ints_push(f.gt.hv, 0) ; ints_push(f.gt.sf, 0) ; ints_push(f.gt.sn, 0) ; ints_push(f.gt.e, 0 - 1)
     ints_push(f.gt.soft, 0) ; ints_push(f.gt.clr, 0)
+    ints_push(f.gt.wk, 0) ; ints_push(f.gt.we, 0 - 1)
     let g = f.gt.d.n - 1
     f.op.g.d[o] = g
     return g

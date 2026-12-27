@@ -1,0 +1,86 @@
+//! copy_notes.rush: verifies N101..N107 copy-avoidance notes emitted by `rush check` (text and --json).
+
+fn check(ok: bool, msg: str, bad: int) -> int {
+    if !ok {
+        eprint("FAIL: " + msg)
+        return bad + 1
+    }
+    bad
+}
+
+fn has_copy_note(s: str) -> bool {
+    s.contains("N101") || s.contains("N102") || s.contains("N103") ||
+    s.contains("N104") || s.contains("N105") || s.contains("N106") || s.contains("N107")
+}
+
+fn main() ! Error {
+    let root = env.current_dir()
+    let rush = path.join(root, "build/rush")
+    let tmp = fs.temp_dir()?
+    mut ok = 0
+    mut bad = 0
+
+    // 1. Zero-copy function -> no N10x notes
+    let p_zero = path.join(tmp, "cn_zero.rush")
+    fs.write_text(p_zero, "fn sum(xs: [f64]) -> f64 {\n    mut s = 0.0\n    for x in xs { s += x }\n    s\n}\nfn main() { print(sum([1.0, 2.0, 3.0])) }\n")?
+    let r_zero = proc.run(rush, ["check", p_zero], dir: tmp, check: false)?
+    let out_zero = r_zero.stdout + r_zero.stderr
+    bad = check(r_zero.status == 0 && !has_copy_note(out_zero), f"zero-copy should emit no N10x: {out_zero}", bad)
+    if r_zero.status == 0 && !has_copy_note(out_zero) { ok += 1 }
+
+    // 2. Rule S (N101): slice read after mutation -> N101 with cause line in text and --json
+    let p_rs = path.join(tmp, "cn_rule_s.rush")
+    fs.write_text(p_rs, "fn main() {\n    mut xs = [5, 6, 7, 8]\n    let head = xs[..2]\n    xs[0] = 50\n    print(head)\n}\n")?
+    let r_rs = proc.run(rush, ["check", p_rs], dir: tmp, check: false)?
+    let out_rs = r_rs.stdout + r_rs.stderr
+    bad = check(r_rs.status == 0 && out_rs.contains("note[N101]") && out_rs.contains("line 4"), f"rule S text expected N101 line 4: {out_rs}", bad)
+    if r_rs.status == 0 && out_rs.contains("note[N101]") && out_rs.contains("line 4") { ok += 1 }
+
+    let r_rsj = proc.run(rush, ["check", "--json", p_rs], dir: tmp, check: false)?
+    let out_rsj = r_rsj.stdout + r_rsj.stderr
+    bad = check(r_rsj.status == 0 && out_rsj.contains("\"code\":\"N101\"") && out_rsj.contains("changed here"), f"rule S json expected N101 why: {out_rsj}", bad)
+    if r_rsj.status == 0 && out_rsj.contains("\"code\":\"N101\"") && out_rsj.contains("changed here") { ok += 1 }
+
+    // 3. Rule S fixed: reading slice before mutation -> no N10x notes
+    let p_rsc = path.join(tmp, "cn_rule_s_clean.rush")
+    fs.write_text(p_rsc, "fn main() {\n    mut xs = [5, 6, 7, 8]\n    let head = xs[..2]\n    print(head)\n    xs[0] = 50\n}\n")?
+    let r_rsc = proc.run(rush, ["check", p_rsc], dir: tmp, check: false)?
+    let out_rsc = r_rsc.stdout + r_rsc.stderr
+    bad = check(r_rsc.status == 0 && !has_copy_note(out_rsc), f"rule S clean should emit no N10x: {out_rsc}", bad)
+    if r_rsc.status == 0 && !has_copy_note(out_rsc) { ok += 1 }
+
+    // 4. Rule S on owned container (Team) -> N101
+    let p_tm = path.join(tmp, "cn_team.rush")
+    fs.write_text(p_tm, "struct Team { names: List<str> }\nfn main() {\n    mut a = [\"Ann\", \"Bob\"]\n    let one = Team(names: a)\n    a[0] = \"Zoe\"\n    let two = Team(names: a)\n    print(one.names)\n    print(two.names)\n}\n")?
+    let r_tm = proc.run(rush, ["check", p_tm], dir: tmp, check: false)?
+    let out_tm = r_tm.stdout + r_tm.stderr
+    bad = check(r_tm.status == 0 && out_tm.contains("note[N101]"), f"team mutation expected N101: {out_tm}", bad)
+    if r_tm.status == 0 && out_tm.contains("note[N101]") { ok += 1 }
+
+    // 5. Rule V (N103): struct holding view of memory it owns
+    let p_rv = path.join(tmp, "cn_rule_v.rush")
+    fs.write_text(p_rv, "struct Doc { text: String, word: str }\nfn make_doc() -> Doc {\n    mut text = String()\n    text += \"hello world\"\n    let w = text[..5]\n    Doc(text: text, word: w)\n}\nfn main() { print(make_doc().word) }\n")?
+    let r_rv = proc.run(rush, ["check", p_rv], dir: tmp, check: false)?
+    let out_rv = r_rv.stdout + r_rv.stderr
+    bad = check(r_rv.status == 0 && out_rv.contains("note[N103]"), f"rule V expected N103: {out_rv}", bad)
+    if r_rv.status == 0 && out_rv.contains("note[N103]") { ok += 1 }
+
+    // 6. Lock boundary (N105): copying into Mutex
+    let p_lk = path.join(tmp, "cn_lock.rush")
+    fs.write_text(p_lk, "fn main() {\n    let m = Mutex(List<int>())\n    mut data = [1, 2, 3]\n    m.lock(|mut v| { v = data })\n    print(data)\n}\n")?
+    let r_lk = proc.run(rush, ["check", p_lk], dir: tmp, check: false)?
+    let out_lk = r_lk.stdout + r_lk.stderr
+    bad = check(r_lk.status == 0 && out_lk.contains("note[N105]") && out_lk.contains("task/lock boundary"), f"lock copy expected N105: {out_lk}", bad)
+    if r_lk.status == 0 && out_lk.contains("note[N105]") && out_lk.contains("task/lock boundary") { ok += 1 }
+
+    // 7. Soft copy (N106): returning small slice of local String
+    let p_sf = path.join(tmp, "cn_soft.rush")
+    fs.write_text(p_sf, "fn first_word() -> str {\n    mut big = String()\n    big += \"hello world from rush\"\n    big[..5]\n}\nfn main() { print(first_word()) }\n")?
+    let r_sf = proc.run(rush, ["check", p_sf], dir: tmp, check: false)?
+    let out_sf = r_sf.stdout + r_sf.stderr
+    bad = check(r_sf.status == 0 && out_sf.contains("note[N106]"), f"soft copy expected N106: {out_sf}", bad)
+    if r_sf.status == 0 && out_sf.contains("note[N106]") { ok += 1 }
+
+    print(f"copy_notes: {ok} passed, {bad} failed")
+    if bad > 0 { exit(1) }
+}

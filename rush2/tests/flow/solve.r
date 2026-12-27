@@ -30,6 +30,7 @@ fn main() -> int {
         }
         f.off = off.d[0]
         f.er.n = 0
+        f.cp.n = 0
         flow_solve(t, f)
         if show { mtx_show(o, t, f) ; put_str(o, "---") ; put(o, 10) } else {
             mtx_answers(o, t)

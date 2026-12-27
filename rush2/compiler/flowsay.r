@@ -171,3 +171,136 @@ fn flow_stop(mut f: Front, t: Mt, w: FlState) {
         e += 4
     }
 }
+
+// ---- copy-avoidance notes (N101..N107) ------------------------------------------------------------------------------------------
+// Bounds-checked variable name for place `a`, 0 = none
+fn fs_name_safe(t: Mt, inst: int, a: int) -> int {
+    if a < 0 { return 0 }
+    let v = place_var(a)
+    if v < 0 || v >= t.iv.vn.d[inst] { return 0 }
+    return t.va.name.d[t.iv.vfirst.d[inst] + v]
+}
+
+fn fs_is_dyn_ev(t: Mt, e: int) -> bool {
+    if e < 0 { return false }
+    if (t.ev.op.d[e] & 255) != ME_CALL() { return false }
+    let c = t.ev.pt.d[e]
+    if c < 0 || c >= t.ca.to.n { return false }
+    let to = t.ca.to.d[c]
+    if to < 0 || to >= t.iv.flags.n { return false }
+    return (t.iv.flags.d[to] & MI_DYN()) != 0
+}
+
+fn fs_in_lock(t: Mt, inst: int, e: int) -> bool {
+    if e < 0 { return false }
+    if (t.ev.op.d[e] & 255) == ME_CALL() && (((t.ev.op.d[e] >> 8) & 65535) & MF_TASK()) != 0 { return true }
+    mut s = t.ev.pl.d[e] >> 32
+    let base = t.iv.sfirst.d[inst]
+    while s > 0 {
+        let sk = t.sc.kind.d[base + s]
+        if sk == MS_LOCK() || sk == MS_TASK() { return true }
+        s = t.sc.up.d[base + s]
+    }
+    return false
+}
+
+fn fs_has_copy_note(f: Front, n: int) -> bool {
+    let at = f.ast.at.d[n]
+    for i in irange(0, f.dg.code.n) {
+        let c = f.dg.code.d[i]
+        if c >= 1101 && c <= 1107 && f.dg.at.d[i] == at { return true }
+    }
+    return false
+}
+
+fn fs_copy_src_name(t: Mt, inst: int, gev: int) -> int {
+    if gev < 0 { return 0 }
+    let k = t.ev.op.d[gev] & 255
+    if k == ME_GET() { return fs_name_safe(t, inst, t.ev.b.d[gev]) }
+    return 0
+}
+
+fn flow_say_copies(mut f: Front, t: Mt, w: FlState) {
+    mut i = 0
+    while i < w.cp.n {
+        let kind = w.cp.d[i]
+        let inst = w.cp.d[i + 1]
+        let gev = w.cp.d[i + 2]
+        let cev = w.cp.d[i + 3]
+        let fl = w.cp.d[i + 4]
+        i += 5
+        if kind == FC_COARSE() {
+            let node = t.iv.node.d[inst]
+            if node <= 0 || !fs_own(f, node) || fs_has_copy_note(f, node) { continue }
+            err_at(f, 1107, node)
+            say(f, "copied by solver fallback — split the function so memory analysis can eliminate copies")
+            continue
+        }
+        mut n = if gev >= 0 { fs_out(f, t, gev) } else { 0 }
+        if n == 0 && cev >= 0 { n = fs_out(f, t, cev) }
+        if n == 0 || fs_has_copy_note(f, n) { continue }
+        let is_dyn = ((fl & 2) != 0 && (fl & 8) == 0) || fs_is_dyn_ev(t, gev) || fs_is_dyn_ev(t, cev)
+        mut code = 1105
+        if is_dyn && kind != FC_SOFT() && kind != FC_COMPLEX() { code = 1104 }
+        else if kind == FC_CHANGE() { code = 1101 }
+        else if kind == FC_NEED() { code = if fs_in_lock(t, inst, gev) || fs_in_lock(t, inst, cev) { 1105 } else { 1102 } }
+        else if kind == FC_SELF() { code = 1103 }
+        else if kind == FC_HOME() { code = 1105 }
+        else if kind == FC_SOFT() { code = 1106 }
+        else if kind == FC_COMPLEX() { code = 1107 }
+        let in_loop = (fl & 4) != 0
+        let name = fs_copy_src_name(t, inst, gev)
+        mut cause_node = 0
+        mut later = 0
+        if code == 1101 {
+            if cev >= 0 { cause_node = fs_out(f, t, cev) }
+        } else if code == 1102 {
+            if gev >= 0 && (t.ev.op.d[gev] & 255) == ME_GET() {
+                later = fs_later(f, t, inst, gev)
+                cause_node = later
+            }
+            if cause_node == 0 && cev >= 0 { cause_node = fs_out(f, t, cev) }
+        } else {
+            if cev >= 0 { cause_node = fs_out(f, t, cev) }
+        }
+        let has_cause = cause_node > 0 && cause_node != n
+        let d = err_at(f, code, n)
+        if name != 0 { tell_name(f, name) } else { say(f, "this value") }
+        say(f, if in_loop { " is copied in loop" } else { " is copied" })
+        if code == 1101 {
+            say(f, " because its source changes")
+            if has_cause { say(f, " at line ") ; say_int(f, line_of(f, f.ast.at.d[cause_node])) }
+            say(f, ": finish reading it before the change, or use `mut` / `split_at` to avoid the copy")
+        } else if code == 1102 {
+            if later > 0 {
+                say(f, " because it is used again")
+                if has_cause { say(f, " at line ") ; say_int(f, line_of(f, f.ast.at.d[cause_node])) }
+                say(f, ": make this the last use to move it, or pass a view (`[T]` / `str`)")
+            } else if gev >= 0 && fs_loops(t, inst, gev) {
+                say(f, ": pass a view (`[T]` / `str`) or mutate in place with `mut`")
+            } else {
+                say(f, ": make this the last use to move it, or pass a view (`[T]` / `str`)")
+            }
+        } else if code == 1103 {
+            say(f, ": a value cannot hold a view of memory it owns — store a view (`str` / `[T]`) or indices instead")
+        } else if code == 1104 {
+            say(f, " at a `dyn` boundary — use a generic (`<T: Trait>` / `fn(...)`) or `enum` to avoid the copy")
+        } else if code == 1105 {
+            if (fl & 8) != 0 || fs_in_lock(t, inst, gev) || fs_in_lock(t, inst, cev) {
+                say(f, " across a task/lock boundary")
+            } else {
+                say(f, " because its region ends earlier — allocate in an outer scope or pass `mut out`")
+            }
+        } else if code == 1106 {
+            say(f, " to avoid keeping a larger local or loop region alive (use `mut` / pre-allocated buffer if hot)")
+        } else {
+            say(f, " by solver fallback — split the function so memory analysis can eliminate copies")
+        }
+        if has_cause {
+            why_node(f, d, cause_node)
+            if code == 1101 { say(f, "changed here") }
+            else if code == 1102 { say(f, "used again here") }
+            else { say(f, "caused here") }
+        }
+    }
+}
