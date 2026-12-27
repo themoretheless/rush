@@ -142,3 +142,83 @@ fn pass_on(mut out: List<u8>, mut errors: List<u8>) {
     out.clear()
     errors.clear()
 }
+
+/// A program started with interactive stdin/stdout pipes. Closes/kills on drop.
+pub struct PipedChild { running: DoorRunning }
+
+pub fn spawn_piped(program: str, args: [str] = [], dir: str = ".") -> PipedChild ! Error uses proc(program) {
+    let running = door.start(program, args, dir, true, "start")?
+    if running.pipes.len() < 2 {
+        sys.proc_signal(running.process.id, KILLED)
+        return Err(sys.refuse(Other, "start", program, "interactive pipes unavailable"))
+    }
+    Ok(PipedChild(running))
+}
+
+impl PipedChild {
+    pub fn write_stdin(self, data: [u8], timeout_ms: int = 10000) ! Error {
+        if self.running.pipes.is_empty() { return Err(sys.refuse(Other, "write stdin", "", "pipe closed")) }
+        let fd = self.running.pipes[0].n
+        let deadline = time.limit(Duration.from_millis(timeout_ms.max(0)))
+        mut left = data
+        while !left.is_empty() {
+            let went = sys.io_put(fd, left)
+            if went > 0 {
+                left = left[went..]
+            } else if went == -35 {
+                let r = sys.fd_ready(fd, sys.READY_WRITE, deadline)
+                if r < 0 { return Err(sys.fault(r, "write stdin", "")) }
+            } else if went == -4 {
+                continue
+            } else {
+                return Err(sys.fault(went, "write stdin", ""))
+            }
+        }
+        Ok(())
+    }
+
+    /// Reads up to `most` bytes from stdout within `timeout_ms` ms.
+    /// Returns `-1` on timeout, `0` on EOF, or positive bytes appended to `out`.
+    pub fn read_stdout_timeout(self, mut out: List<u8>, most: int, timeout_ms: int) -> int ! Error {
+        if self.running.pipes.len() < 2 { return Ok(0) }
+        let fd = self.running.pipes[1].n
+        let deadline = time.limit(Duration.from_millis(timeout_ms.max(0)))
+        let q = sys.queue_new()
+        if q < 0 { return Err(sys.fault(q, "read stdout", "")) }
+        let qfd = SysFd(q)
+        let _ = qfd
+        sys.queue_watch(q, fd, sys.READY_READ, 1)
+        mut events = List<SysEvent>()
+        let h = sys.queue_wait(q, mut events, deadline)
+        if h == -60 { return Ok(-1) }
+        if h < 0 { return Err(sys.fault(h, "read stdout", "")) }
+        let got = sys.io_read(fd, mut out, most, deadline)
+        if got == -60 { return Ok(-1) }
+        if got < 0 { return Err(sys.fault(got, "read stdout", "")) }
+        Ok(got)
+    }
+
+    pub fn is_alive(self) -> bool {
+        let q = sys.queue_new()
+        if q < 0 { return false }
+        let qfd = SysFd(q)
+        let _ = qfd
+        sys.queue_watch(q, self.running.end.n, sys.READY_READ, 1)
+        mut events = List<SysEvent>()
+        let h = sys.queue_wait(q, mut events, time.limit(Duration.from_millis(0)))
+        h == -60 || (h >= 0 && events.is_empty())
+    }
+
+    pub fn close_stdin(self) {
+        if !self.running.pipes.is_empty() { self.running.pipes[0].close() }
+    }
+
+    pub fn kill(self) { sys.proc_signal(self.running.process.id, KILLED) }
+
+    pub fn wait(self) -> int ! Error {
+        for p in self.running.pipes { p.close() }
+        let code = self.running.wait(sys.FOREVER)
+        sys.done(code, "wait for a program")?
+        Ok(status_of(code))
+    }
+}

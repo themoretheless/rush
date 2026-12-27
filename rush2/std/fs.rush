@@ -178,6 +178,33 @@ pub fn is_file(path: str) -> bool uses fs.read(path) { kind_at(path, "fs.is_file
 @alias("isdir")
 pub fn is_dir(path: str) -> bool uses fs.read(path) { kind_at(path, "fs.is_dir") == door.FOLDER }
 
+/// Is there a symbolic link with this name (without following it)?
+pub fn is_symlink(path: str) -> bool uses fs.read(path) {
+    match door.info(path, false, "look at") {
+        Ok(i) => i.kind == door.LINK
+        Err(_) => false
+    }
+}
+
+/// Resolves symbolic links and returns the canonical absolute path of an existing file or directory.
+pub fn canonicalize(path: str) -> String ! Error uses fs.read(path) {
+    let fd = door.open_read(path, false, "canonicalize")?
+    mut out = ""
+    sys.done(sys.fd_path(fd.n, mut out), "canonicalize", path)?
+    Ok(out)
+}
+
+/// POSIX permission mode bits of an existing file or directory.
+pub fn file_mode(path: str) -> int ! Error uses fs.read(path) {
+    Ok(door.info(path, true, "look at")?.mode)
+}
+
+/// Device and inode identity `(device, inode)` of an existing file or directory.
+pub fn file_id(path: str) -> (int, int) ! Error uses fs.read(path) {
+    let i = door.info(path, true, "look at")?
+    Ok((i.device, i.id))
+}
+
 fn kind_at(path: str, who: str) -> int {
     match door.info(path, true, "look at") {
         Ok(i) => i.kind
@@ -418,6 +445,9 @@ pub fn open(path: str) -> File ! Error uses fs.read(path) { file_of(door.open_re
 @alias("create_file")
 pub fn create(path: str) -> File ! Error uses fs.write(path) { file_of(door.open_write(path, "w", "write")?, 1 << 16, path) }
 
+/// Opens a file for reading and writing without emptying it, creating it if it does not exist.
+pub fn open_rw(path: str) -> File ! Error uses fs.read(path), fs.write(path) { file_of(door.open_write(path, "rw", "open")?, 0, path) }
+
 fn file_of(fd: SysFd, room: int, path: str) -> File ! Error {
     let s = sys.stream_new(fd.n, room)
     sys.done(s, "open", path)?
@@ -465,6 +495,49 @@ impl File {
     pub fn seek(mut self, at: int) ! Error {
         sys.done(sys.stream_flush(self.stream), "write", self.path)?
         sys.done(sys.fd_seek(sys.stream_fd(self.stream), at, 0), "seek in", self.path)?
+    }
+
+    /// Reads bytes starting at `at` without changing the file position; gives the number of bytes read, 0 at the end.
+    pub fn read_at(self, at: int, mut into: [u8]) -> int ! Error {
+        sys.done(sys.stream_flush(self.stream), "write", self.path)?
+        let n = sys.fd_fill_at(sys.stream_fd(self.stream), mut into, at)
+        sys.done(n, "read", self.path)?
+        Ok(n)
+    }
+
+    /// Writes bytes starting at `at` without changing the file position; gives the number of bytes written.
+    pub fn write_at(mut self, at: int, data: [u8]) -> int ! Error {
+        sys.done(sys.stream_flush(self.stream), "write", self.path)?
+        let n = sys.fd_write_at(sys.stream_fd(self.stream), data, at)
+        sys.done(n, "write", self.path)?
+        Ok(n)
+    }
+
+    /// Flushes buffered writes and syncs file contents to disk.
+    pub fn sync(mut self) ! Error {
+        sys.done(sys.stream_flush(self.stream), "write", self.path)?
+        sys.done(sys.fd_sync(sys.stream_fd(self.stream), 0), "sync", self.path)?
+    }
+
+    /// Resizes the file to `size` bytes.
+    pub fn truncate(mut self, size: int) ! Error {
+        sys.done(sys.stream_flush(self.stream), "write", self.path)?
+        sys.done(sys.fd_cut(sys.stream_fd(self.stream), size), "truncate", self.path)?
+    }
+
+    /// Acquires a non-blocking exclusive advisory lock on this file.
+    pub fn try_lock_exclusive(mut self) -> bool {
+        sys.fd_flock(sys.stream_fd(self.stream), 6) == 0
+    }
+
+    /// Acquires a non-blocking shared advisory lock on this file.
+    pub fn try_lock_shared(mut self) -> bool {
+        sys.fd_flock(sys.stream_fd(self.stream), 5) == 0
+    }
+
+    /// Releases an advisory lock held on this file.
+    pub fn unlock(mut self) {
+        let _ = sys.fd_flock(sys.stream_fd(self.stream), 8)
     }
 
     /// Number of bytes that the file has now.

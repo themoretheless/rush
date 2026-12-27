@@ -183,6 +183,7 @@ const FOREVER = int.MAX
 @trusted("docs/system.md") extern fn rt_fd_seek(fd: int, at: int, from: int) -> int uses none
 @trusted("docs/system.md") extern fn rt_fd_cut(fd: int, size: int) -> int uses none
 @trusted("docs/system.md") extern fn rt_fd_sync(fd: int, how: int) -> int uses none
+@trusted("POSIX flock") extern fn flock(fd: i32, op: i32) -> i32 uses none
 @trusted("docs/system.md") extern fn rt_fd_mode(fd: int, bits: int) -> int uses none
 @trusted("docs/system.md") @writes(out) extern fn rt_fd_info(fd: int, out: Ptr<RawInfo>) -> int uses none
 @trusted("docs/system.md") @writes(out) extern fn rt_fd_path(fd: int, out: Ptr<u8>, room: int) -> int uses none
@@ -202,11 +203,13 @@ fn fd_read_at(fd: int, mut out: List<u8>, most: int, at: int) -> int {
 }
 /// Fills a run from the front. 0 = the end
 fn fd_fill(fd: int, mut into: [u8]) -> int { if into.is_empty() { 0 } else { rt_fd_read(fd, Ptr.of(mut into[0]), into.len()) } }
+fn fd_fill_at(fd: int, mut into: [u8], at: int) -> int { if into.is_empty() { 0 } else { rt_fd_read_at(fd, Ptr.of(mut into[0]), into.len(), at) } }
 fn fd_write(fd: int, data: [u8]) -> int { rt_fd_write(fd, mem.ptr(data), data.len()) }
 fn fd_write_at(fd: int, data: [u8], at: int) -> int { rt_fd_write_at(fd, mem.ptr(data), data.len(), at) }
 fn fd_seek(fd: int, at: int, from: int) -> int { rt_fd_seek(fd, at, from) }
 fn fd_cut(fd: int, size: int) -> int { rt_fd_cut(fd, size) }
 fn fd_sync(fd: int, how: int) -> int { rt_fd_sync(fd, how) }
+fn fd_flock(fd: int, op: int) -> int { int(flock(i32(fd), i32(op))) }
 fn fd_mode(fd: int, bits: int) -> int { rt_fd_mode(fd, bits) }
 fn fd_is_term(fd: int) -> bool { rt_fd_is_term(fd) == 1 }
 fn fd_limit(n: int) -> int { rt_fd_limit(n) }
@@ -665,6 +668,62 @@ fn sql_bytes(function: int, at: int, i: int, n: int) -> List<u8> {
 }
 @trusted("docs/system.md") extern fn rt_scope_number(scope: Ptr<u64>) -> int uses none
 fn scope_inside(scope: int) -> bool { rt_scope_inside(scope) == 1 }
+
+// ---- OpenSSL 3 TLS -------------------------------------------------------------------------------------------------------------------------------
+
+@resource("rt_ssl_free_ssl") struct SysSsl { at: int }
+
+@trusted("docs/system.md") extern fn rt_ssl_load() -> int uses none
+@trusted("docs/system.md") extern fn rt_ssl(function: int, a: int, b: int, c: int, d: int) -> int uses none
+@trusted("docs/system.md") @reads(s) extern fn rt_ssl_cstr(function: int, a0: int, s: Ptr<u8>, a2: int) -> int uses none
+@trusted("docs/system.md") @reads(host) extern fn rt_ssl_sni(ssl: int, host: Ptr<u8>) -> int uses none
+@trusted("docs/system.md") @writes(to) extern fn rt_ssl_read(ssl: int, to: Ptr<u8>, n: int) -> int uses none
+@trusted("docs/system.md") @reads(from) extern fn rt_ssl_write(ssl: int, from: Ptr<u8>, n: int) -> int uses none
+@trusted("docs/system.md") extern fn rt_ssl_wait(fd: int, want_write: int, deadline: int) -> int uses none
+@trusted("docs/system.md") extern fn rt_ssl_free_ctx(ctx: int) -> int uses none
+
+fn ssl_load() -> int { rt_ssl_load() }
+fn ssl_call(function: int, a: int = 0, b: int = 0, c: int = 0, d: int = 0) -> int { rt_ssl(function, a, b, c, d) }
+fn ssl_cstr(function: int, a0: int, s: str, a2: int = 0) -> int {
+    let z = s + "\0"
+    rt_ssl_cstr(function, a0, mem.text_ptr(z), a2)
+}
+fn ssl_sni(ssl: int, host: str) -> int {
+    let z = host + "\0"
+    rt_ssl_sni(ssl, mem.text_ptr(z))
+}
+fn ssl_read(ssl: int, mut into: [u8]) -> int {
+    if into.is_empty() { 0 } else { rt_ssl_read(ssl, Ptr.of(mut into[0]), into.len()) }
+}
+fn ssl_write(ssl: int, data: [u8]) -> int {
+    if data.is_empty() { 0 } else { rt_ssl_write(ssl, mem.ptr(data), data.len()) }
+}
+fn ssl_wait(fd: int, want_write: int, deadline: int) -> int { rt_ssl_wait(fd, want_write, deadline) }
+fn ssl_free_ctx(ctx: int) { rt_ssl_free_ctx(ctx) }
+
+// ---- ONNX Runtime C API v24 ----------------------------------------------------------------------------------------------------------------------
+
+@trusted("docs/system.md") @reads(path) extern fn rt_ort_open(path: Ptr<u8>, cpu_threads: int, output_index: int) -> int uses fs.read
+@trusted("docs/system.md") @writes(out) extern fn rt_ort_name(handle: int, index: int, out: Ptr<u8>, room: int) -> int uses none
+@trusted("docs/system.md") @reads(inputs) @writes(out) extern fn rt_ort_run(handle: int, rows: int, tokens: int, inputs: Ptr<i64>, inputs_len: int, out: Ptr<u8>, out_len: int) -> int uses none
+@trusted("docs/system.md") extern fn rt_ort_close(handle: int) -> int uses none
+
+fn ort_open(path: str, threads: int, output_index: int) -> int {
+    if path.is_empty() || path.contains("\0") { return -22 }
+    let z = path + "\0"
+    rt_ort_open(mem.text_ptr(z), threads, output_index)
+}
+fn ort_name(handle: int, index: int) -> String {
+    mut area = [u8(0); 256]
+    let n = rt_ort_name(handle, index, Ptr.of(mut area[0]), 256)
+    if n <= 0 { return "" }
+    str.from_utf8_lossy(area[..n.min(256)])
+}
+fn ort_run(handle: int, rows: int, tokens: int, inputs: [i64], mut out: [u8]) -> int {
+    if inputs.is_empty() || out.is_empty() { return -22 }
+    rt_ort_run(handle, rows, tokens, mem.ptr(inputs), inputs.len(), Ptr.of(mut out[0]), out.len())
+}
+fn ort_close(handle: int) -> int { rt_ort_close(handle) }
 
 // ---- other programs ------------------------------------------------------------------------------------------------------------------------------
 

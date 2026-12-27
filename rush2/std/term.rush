@@ -54,6 +54,18 @@ pub fn read_all() -> String ! Error {
     }
 }
 
+/// Everything that standard input still has, as raw bytes.
+pub fn read_all_bytes() -> List<u8> ! Error {
+    let (data, over) = AHEAD.lock(|mut a| a.rest())
+    sys.done(over, "read standard input")?
+    Ok(data)
+}
+
+/// One line from standard input as raw bytes, without trailing `\n` or `\r\n`.
+pub fn read_line_bytes() -> List<u8>? {
+    AHEAD.lock(|mut a| a.line_bytes())
+}
+
 /// Columns of the terminal that the output goes to, None when there is none.
 ///
 /// ```
@@ -105,6 +117,27 @@ impl Ahead {
                 let line = line_of(self.data[self.at..])
                 self.at = self.data.len()
                 return Some(line)
+            }
+        }
+    }
+
+    fn line_bytes(mut self) -> List<u8>? {
+        mut seen = 0
+        loop {
+            let part = self.data[self.at..]
+            if let Some(i) = part[seen..].position(|c| c == '\n') {
+                let n = seen + i
+                self.at += n + 1
+                let raw = if n > 0 && part[n - 1] == '\r' { part[..n - 1] } else { part[..n] }
+                return Some(List.from(raw))
+            }
+            seen = part.len()
+            if seen >= LONGEST || !self.more() {
+                if seen == 0 { return None }
+                let raw = if part.ends_with(b"\r") { part[..^1] } else { part }
+                let out = List.from(raw)
+                self.at = self.data.len()
+                return Some(out)
             }
         }
     }

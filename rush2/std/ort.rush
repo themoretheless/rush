@@ -1,0 +1,22 @@
+//! Local ONNX Runtime C API v24 inference sessions loaded on demand.
+
+/// Opens an ONNX model file for CPU inference. Returns a positive handle, or a negative errno.
+@cold pub fn open(path: str, threads: int = 1, output_index: int = 0) -> int uses fs.read {
+    sys.ort_open(path, threads, output_index)
+}
+
+/// Returns the `index`-th input tensor name for `handle`, or `""` if invalid/out of range.
+pub fn name(handle: int, index: int) -> String {
+    sys.ort_name(handle, index)
+}
+
+/// Runs inference on contiguous rank-2 `[rows, tokens]` INT64 input tensors in `name` order.
+/// Returns `2 * channels + tokenwise` (0 or 1), or a negative errno (`-34` if `out` is too small).
+pub fn run(handle: int, rows: int, tokens: int, inputs: [i64], mut out: [u8]) -> int {
+    sys.ort_run(handle, rows, tokens, inputs, mut out)
+}
+
+/// Releases an ONNX Runtime session handle. Returns 0 on success or -22 if invalid.
+pub fn close(handle: int) -> int {
+    sys.ort_close(handle)
+}

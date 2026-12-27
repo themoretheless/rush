@@ -3,8 +3,138 @@
 const PATIENCE = 30_000_000_000          // of an accepted connection, nanoseconds
 const PIECE = 1 << 18
 
+// OpenSSL 3 dispatch indices (runtime/arm64/ssl.S)
+const SSL_FN_SERVER_METHOD = 0
+const SSL_FN_CLIENT_METHOD = 1
+const SSL_FN_CTX_NEW = 2
+const SSL_FN_CTX_CTRL = 3
+const SSL_FN_CTX_CERT_CHAIN = 4
+const SSL_FN_CTX_PRIV_KEY = 5
+const SSL_FN_CTX_CHECK_KEY = 6
+const SSL_FN_CTX_SET_VERIFY = 7
+const SSL_FN_CTX_LOAD_VERIFY = 8
+const SSL_FN_CTX_DEFAULT_VERIFY = 9
+const SSL_FN_NEW = 11
+const SSL_FN_SET_FD = 13
+const SSL_FN_SET1_HOST = 14
+const SSL_FN_GET0_PARAM = 15
+const SSL_FN_PARAM_SET_IP = 16
+const SSL_FN_SET_ACCEPT = 17
+const SSL_FN_SET_CONNECT = 18
+const SSL_FN_HANDSHAKE = 19
+const SSL_FN_GET_ERROR = 24
+const SSL_FN_ERR_CLEAR = 26
+
+const SSL_CTRL_MODE = 33
+const SSL_MODE_FLAGS = 7                 // ENABLE_PARTIAL_WRITE | ACCEPT_MOVING_WRITE_BUFFER | AUTO_RETRY
+const SSL_CTRL_SET_MIN_PROTO = 123
+const TLS1_2_VERSION = 0x0303
+const SSL_FILETYPE_PEM = 1
+const SSL_VERIFY_NONE = 0
+const SSL_VERIFY_PEER = 1
+const SSL_ERROR_WANT_READ = 2
+const SSL_ERROR_WANT_WRITE = 3
+const SSL_ERROR_SYSCALL = 5
+const SSL_ERROR_ZERO_RETURN = 6
+
+/// Reusable OpenSSL 3 TLS context configuration.
+pub struct TlsConfig { pub ctx: int, pub insecure: bool }
+
+impl TlsConfig {
+    pub fn close(self) {
+        if self.ctx != 0 { sys.ssl_free_ctx(self.ctx) }
+    }
+}
+
+fn is_ip_literal(host: str) -> bool {
+    if host.is_empty() { return false }
+    if host.contains(":") { return true }
+    host.bytes().all(|c| ('0' <= c <= '9') || c == '.')
+}
+
+fn strip_ipv6_brackets(host: str) -> str {
+    if host.len() >= 2 && host.starts_with("[") && host.ends_with("]") {
+        host[1..host.len() - 1]
+    } else {
+        host
+    }
+}
+
+fn ssl_drive_handshake(ssl: int, fd: int, deadline: int, name: str) ! Error {
+    loop {
+        let _ = sys.ssl_call(SSL_FN_ERR_CLEAR)
+        let r = sys.ssl_call(SSL_FN_HANDSHAKE, ssl)
+        if r == 1 { return Ok(()) }
+        let err = sys.ssl_call(SSL_FN_GET_ERROR, ssl, r)
+        if err == SSL_ERROR_WANT_READ || err == SSL_ERROR_WANT_WRITE {
+            let w = sys.ssl_wait(fd, if err == SSL_ERROR_WANT_WRITE { 1 } else { 0 }, deadline)
+            if w < 0 { return Err(sys.fault(w, "TLS handshake with", name)) }
+            continue
+        }
+        return Err(sys.refuse(NotTrusted, "TLS handshake with", name))
+    }
+}
+
+/// Loads a server TLS certificate chain and private key (PEM) into an OpenSSL 3 context.
+@cold pub fn tls_server_config(cert: str, key: str) -> TlsConfig ! Error uses fs.read {
+    if cert.is_empty() || key.is_empty() || cert.contains("\0") || key.contains("\0") {
+        return Err(sys.refuse(BadName, "load TLS certificate", cert, "certificate and key paths must be non-empty"))
+    }
+    let loaded = sys.ssl_load()
+    if loaded < 0 { return Err(sys.fault(loaded, "load OpenSSL")) }
+    let meth = sys.ssl_call(SSL_FN_SERVER_METHOD)
+    if meth == 0 { return Err(sys.refuse(Other, "create TLS server method")) }
+    let ctx = sys.ssl_call(SSL_FN_CTX_NEW, meth)
+    if ctx == 0 { return Err(sys.refuse(Other, "create TLS server context")) }
+    let _ = sys.ssl_call(SSL_FN_CTX_CTRL, ctx, SSL_CTRL_SET_MIN_PROTO, TLS1_2_VERSION, 0)
+    let _ = sys.ssl_call(SSL_FN_CTX_CTRL, ctx, SSL_CTRL_MODE, SSL_MODE_FLAGS, 0)
+    if sys.ssl_cstr(SSL_FN_CTX_CERT_CHAIN, ctx, cert, 0) != 1 {
+        sys.ssl_free_ctx(ctx)
+        return Err(sys.refuse(Format, "load TLS certificate", cert))
+    }
+    if sys.ssl_cstr(SSL_FN_CTX_PRIV_KEY, ctx, key, SSL_FILETYPE_PEM) != 1 {
+        sys.ssl_free_ctx(ctx)
+        return Err(sys.refuse(Format, "load TLS private key", key))
+    }
+    if sys.ssl_call(SSL_FN_CTX_CHECK_KEY, ctx) != 1 {
+        sys.ssl_free_ctx(ctx)
+        return Err(sys.refuse(Format, "verify TLS private key", key, "key does not match certificate"))
+    }
+    Ok(TlsConfig(ctx, false))
+}
+
+/// Creates a client TLS context using an optional CA bundle or `insecure` mode.
+@cold pub fn tls_client_config(ca: str = "", insecure: bool = false) -> TlsConfig ! Error uses fs.read {
+    if ca.contains("\0") {
+        return Err(sys.refuse(BadName, "load TLS CA bundle", ca))
+    }
+    let loaded = sys.ssl_load()
+    if loaded < 0 { return Err(sys.fault(loaded, "load OpenSSL")) }
+    let meth = sys.ssl_call(SSL_FN_CLIENT_METHOD)
+    if meth == 0 { return Err(sys.refuse(Other, "create TLS client method")) }
+    let ctx = sys.ssl_call(SSL_FN_CTX_NEW, meth)
+    if ctx == 0 { return Err(sys.refuse(Other, "create TLS client context")) }
+    let _ = sys.ssl_call(SSL_FN_CTX_CTRL, ctx, SSL_CTRL_SET_MIN_PROTO, TLS1_2_VERSION, 0)
+    let _ = sys.ssl_call(SSL_FN_CTX_CTRL, ctx, SSL_CTRL_MODE, SSL_MODE_FLAGS, 0)
+    if insecure {
+        let _ = sys.ssl_call(SSL_FN_CTX_SET_VERIFY, ctx, SSL_VERIFY_NONE, 0)
+    } else {
+        let _ = sys.ssl_call(SSL_FN_CTX_SET_VERIFY, ctx, SSL_VERIFY_PEER, 0)
+        if !ca.is_empty() {
+            if sys.ssl_cstr(SSL_FN_CTX_LOAD_VERIFY, ctx, ca, 0) != 1 {
+                sys.ssl_free_ctx(ctx)
+                return Err(sys.refuse(NotFound, "load TLS CA bundle", ca))
+            }
+        } else if sys.ssl_call(SSL_FN_CTX_DEFAULT_VERIFY, ctx) != 1 {
+            sys.ssl_free_ctx(ctx)
+            return Err(sys.refuse(Other, "load default TLS trust store"))
+        }
+    }
+    Ok(TlsConfig(ctx, insecure))
+}
+
 /// A connection to another machine, a resource: it closes when its owner goes away.
-pub struct Socket { fd: SysFd, name: String, patience: int }
+pub struct Socket { ssl: SysSsl, fd: SysFd, name: String, patience: int }
 
 /// A place where others can connect, a resource.
 pub struct Listener { fd: SysFd, name: String }
@@ -23,7 +153,48 @@ pub struct Listener { fd: SysFd, name: String }
 @cold pub fn connect(host: str, port: int, tls: bool = false, timeout: Duration = Duration.from_secs(30)) -> Socket ! Error uses net(host, port) {
     let deadline = time.limit(timeout)
     let fd = if tls { door.connect_tls(host, port, deadline, "connect to")? } else { door.connect(host, port, deadline, "connect to")? }
-    Ok(Socket(fd, f"{host}:{port}", timeout.ns.max(0)))
+    Ok(Socket(SysSsl(0), fd, f"{host}:{port}", timeout.ns.max(0)))
+}
+
+/// Connects to a port over OpenSSL 3 TLS using `cfg` and optional SNI/verification host `sni`.
+@cold pub fn connect_tls_cfg(host: str, port: int, cfg: TlsConfig, sni: str = "", timeout: Duration = Duration.from_secs(30)) -> Socket ! Error uses net(host, port) {
+    if cfg.ctx == 0 {
+        return Err(sys.refuse(Other, "connect to", f"{host}:{port}", "TLS context is not initialized"))
+    }
+    let deadline = time.limit(timeout)
+    let fd = door.connect(host, port, deadline, "connect to")?
+    let name = f"{host}:{port}"
+    let ssl = sys.ssl_call(SSL_FN_NEW, cfg.ctx)
+    if ssl == 0 {
+        return Err(sys.refuse(Other, "create TLS session for", name))
+    }
+    let owner = SysSsl(ssl)
+    if sys.ssl_call(SSL_FN_SET_FD, ssl, fd.n) != 1 {
+        return Err(sys.refuse(Other, "attach TLS socket for", name))
+    }
+    let _ = sys.ssl_call(SSL_FN_SET_CONNECT, ssl)
+    let verify_raw = if sni.is_empty() { host } else { sni }
+    let verify_host = strip_ipv6_brackets(verify_raw)
+    if verify_host.contains("\0") {
+        return Err(sys.refuse(BadName, "connect to", name, "invalid TLS host name"))
+    }
+    if is_ip_literal(verify_host) {
+        if !cfg.insecure {
+            let param = sys.ssl_call(SSL_FN_GET0_PARAM, ssl)
+            if param == 0 || sys.ssl_cstr(SSL_FN_PARAM_SET_IP, param, verify_host, 0) != 1 {
+                return Err(sys.refuse(NotTrusted, "TLS verify IP for", name))
+            }
+        }
+    } else {
+        if sys.ssl_sni(ssl, verify_host) != 1 {
+            return Err(sys.refuse(Other, "set TLS SNI for", name))
+        }
+        if !cfg.insecure && sys.ssl_cstr(SSL_FN_SET1_HOST, ssl, verify_host, 0) != 1 {
+            return Err(sys.refuse(NotTrusted, "TLS verify host for", name))
+        }
+    }
+    ssl_drive_handshake(ssl, fd.n, deadline, name)?
+    Ok(Socket(owner, fd, name, timeout.ns.max(0)))
 }
 
 /// Opens a port at which others can connect: `127.0.0.1:8080`, or `8080` alone for the same; `0.0.0.0:8080` lets other machines in. Port 0:
@@ -68,7 +239,7 @@ impl Listener {
             // Somebody has hung up before it was their turn: nothing that concerns this program
             if n == -53 || n == -54 { continue }
             sys.done(n, "accept a connection at", self.name)?
-            return Ok(Socket(SysFd(n), f"{door.addr_text(from)}:{from.port}", PATIENCE))
+            return Ok(Socket(SysSsl(0), SysFd(n), f"{door.addr_text(from)}:{from.port}", PATIENCE))
         }
     }
 
@@ -93,6 +264,24 @@ impl Listener {
 }
 
 impl Socket {
+    /// Upgrades an accepted TCP connection to server-side OpenSSL 3 TLS.
+    pub fn handshake_server(mut self, cfg: TlsConfig, timeout: Duration = Duration.from_secs(30)) ! Error {
+        if cfg.ctx == 0 {
+            return Err(sys.refuse(Other, "TLS handshake with", self.name, "TLS context is not initialized"))
+        }
+        let ssl = sys.ssl_call(SSL_FN_NEW, cfg.ctx)
+        if ssl == 0 {
+            return Err(sys.refuse(Other, "create TLS session for", self.name))
+        }
+        let owner = SysSsl(ssl)
+        if sys.ssl_call(SSL_FN_SET_FD, ssl, self.fd.n) != 1 {
+            return Err(sys.refuse(Other, "attach TLS socket for", self.name))
+        }
+        let _ = sys.ssl_call(SSL_FN_SET_ACCEPT, ssl)
+        ssl_drive_handshake(ssl, self.fd.n, time.limit(timeout), self.name)?
+        self.ssl = owner
+    }
+
     /// Waits until something comes and gives how many bytes it has put into `into`, 0 when the other side has closed the connection.
     ///
     /// ```
@@ -106,9 +295,28 @@ impl Socket {
     /// ```
     @alias("recv", "receive")
     pub fn read(self, mut into: [u8]) -> int ! Error {
-        let n = sys.io_fill(self.fd.n, mut into, sys.after(self.patience))
-        sys.done(n, "read from", self.name)?
-        Ok(n)
+        if self.ssl.at == 0 {
+            let n = sys.io_fill(self.fd.n, mut into, sys.after(self.patience))
+            sys.done(n, "read from", self.name)?
+            return Ok(n)
+        }
+        if into.is_empty() { return Ok(0) }
+        let deadline = sys.after(self.patience)
+        loop {
+            let _ = sys.ssl_call(SSL_FN_ERR_CLEAR)
+            let r = sys.ssl_read(self.ssl.at, mut into)
+            if r > 0 { return Ok(r) }
+            let err = sys.ssl_call(SSL_FN_GET_ERROR, self.ssl.at, r)
+            if err == SSL_ERROR_ZERO_RETURN || (err == SSL_ERROR_SYSCALL && r == 0) {
+                return Ok(0)
+            }
+            if err == SSL_ERROR_WANT_READ || err == SSL_ERROR_WANT_WRITE {
+                let w = sys.ssl_wait(self.fd.n, if err == SSL_ERROR_WANT_WRITE { 1 } else { 0 }, deadline)
+                if w < 0 { return Err(sys.fault(w, "read from", self.name)) }
+                continue
+            }
+            return Err(sys.refuse(Closed, "read from", self.name))
+        }
     }
 
     /// Writes everything, or gives an error; then nobody knows how much has arrived.
@@ -119,7 +327,28 @@ impl Socket {
     /// ```
     @alias("send", "write_all")
     pub fn write(self, data: [u8]) ! Error {
-        for part in data.chunks(PIECE) { sys.done(sys.io_write(self.fd.n, part, sys.after(self.patience)), "write to", self.name)? }
+        if self.ssl.at == 0 {
+            for part in data.chunks(PIECE) { sys.done(sys.io_write(self.fd.n, part, sys.after(self.patience)), "write to", self.name)? }
+            return Ok(())
+        }
+        for part in data.chunks(PIECE) {
+            mut off = 0
+            while off < part.len() {
+                let _ = sys.ssl_call(SSL_FN_ERR_CLEAR)
+                let r = sys.ssl_write(self.ssl.at, part[off..part.len()])
+                if r > 0 {
+                    off += r
+                    continue
+                }
+                let err = sys.ssl_call(SSL_FN_GET_ERROR, self.ssl.at, r)
+                if err == SSL_ERROR_WANT_READ || err == SSL_ERROR_WANT_WRITE {
+                    let w = sys.ssl_wait(self.fd.n, if err == SSL_ERROR_WANT_WRITE { 1 } else { 0 }, sys.after(self.patience))
+                    if w < 0 { return Err(sys.fault(w, "write to", self.name)) }
+                    continue
+                }
+                return Err(sys.refuse(Closed, "write to", self.name))
+            }
+        }
     }
 
     /// Ends the connection; the other side reads 0. The end of the variable does the same.
@@ -131,7 +360,7 @@ impl Socket {
     /// mut data = [u8(0); 10]
     /// assert l.accept()?.read(mut data)? == 0
     /// ```
-    pub fn close(self) { self.fd.close() }
+    pub fn close(self) { self.ssl.close(); self.fd.close() }
 }
 
 test "places to listen at" {
