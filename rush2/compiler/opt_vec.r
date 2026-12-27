@@ -1062,6 +1062,8 @@ fn ve_ones(x: int) -> int {
 fn ve_want(m: Ir, mut g: Cfg, v: int, bits: int) {
     if !ve_inside(g, v) { return }
     let k = g.w.x.kind.d[v]
+    // The row of a chain stands there, and lanes do not know what it is after each round
+    if k == VK_RED() { g.w.x.now.within = true ; return }
     if k == VK_BIT() { g.w.x.need.d[v] = 1 }
     else if k == VK_FLT() { g.w.x.need.d[v] = bits }
     else { g.w.x.need.d[v] = max2(g.w.x.need.d[v], min2(bits, ve_tells(m, g, v))) }
@@ -1305,7 +1307,7 @@ fn ve_widths(m: Ir, mut g: Cfg) -> bool {
         }
         i -= 1
     }
-    return true
+    return !g.w.x.now.within
 }
 
 // ---- the plan ----------------------------------------------------------------------------------------------------------
@@ -1441,6 +1443,7 @@ fn vec_plan(mut m: Ir, mut g: Cfg, r: int) -> bool {
     if lp_size(g, m, r) > 200 { return ve_no(g, NO_SIZE()) }
     g.w.x.now.r = r
     g.w.x.now.sticky = false
+    g.w.x.now.within = false
     g.w.x.now.keep = false
     g.w.x.now.most = 16
     g.w.x.now.limit = LP_MAX()
