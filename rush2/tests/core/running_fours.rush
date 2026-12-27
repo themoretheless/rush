@@ -1,0 +1,105 @@
+// Running sums that are made four at a time: lengths on both sides of the one from which that pays, parts of lists, sums in place, lists
+// that overlap, and numbers that are too large for it at every place
+fn step(n: int) -> int { if n > 100000 { print("never") } ; n }
+
+fn sums(a: [int], mut o: [int], from: int) requires a.len() == o.len() { mut s = from ; for i in 0..a.len() { s += a[i] ; o[i] = s } }
+fn natural(a: [u64], mut o: [u64], from: u64) requires a.len() == o.len() { mut s = from ; for i in 0..a.len() { s += a[i] ; o[i] = s } }
+fn wraps(a: [int], mut o: [int], from: int) requires a.len() == o.len() { mut s = from ; for i in 0..a.len() { s = s +% a[i] ; o[i] = s } }
+fn inside(mut o: [int], from: int) { mut s = from ; for i in 0..o.len() { s += o[i] ; o[i] = s } }
+fn wraps_inside(mut o: [int], from: int) { mut s = from ; for i in 0..o.len() { s = s +% o[i] ; o[i] = s } }
+fn ahead(mut o: [int], by: int) { mut s = 0 ; for i in 0..o.len() - by { s = s +% o[i] ; o[i + by] = s } }
+fn behind(mut o: [int], by: int) { mut s = 0 ; for i in 0..o.len() - by { s = s +% o[i + by] ; o[i] = s } }
+fn middle(a: [int], mut o: [int], from: int, end: int) requires a.len() == o.len() && 0 <= from && end <= a.len() { mut s = 0 ; for i in from..end { s += a[i] ; o[i] = s } }
+
+fn summed(a: [int], from: int) -> List<int> { mut o = [77; a.len()] ; sums(a, mut o, from) ; o }
+fn natural_summed(a: [u64]) -> List<u64> { mut o: List<u64> = [77; a.len()] ; natural(a, mut o, 0) ; o }
+fn inside_summed(a: [int], from: int) -> List<int> { mut c = a ; inside(mut c, from) ; c }
+
+/// The same one by one: the sums so far and whether all of them fit
+fn slow(a: [int], mut o: [int], from: int) -> bool requires a.len() == o.len() {
+    mut s = from
+    for j in 0..a.len() {
+        let i = step(j)
+        let n = s +% a[i]
+        if (a[i] >= 0) != (n >= s) { return false }
+        s = n
+        o[i] = s
+    }
+    true
+}
+
+fn main() {
+    mut z: u64 = 7
+    mut bad = 0
+    for n in [1, 2, 39, 40, 41, 42, 43, 44, 45, 52, 53, 54, 55, 56, 57, 58, 59, 60, 61, 62, 68, 69, 70, 84, 85, 86, 200, 1001] {
+        for shift in [0, 1, 7, 8, 9, 10, 11, 12, 20, 40] {
+            mut a = List<int>()
+            for _ in 0..n {
+                z = z *% 6364136223846793005 +% 1442695040888963407
+                a.push(int.wrapping(z ^ (z >> 31)) >> shift)
+            }
+            for from in [0, -5, 1 << 61, -(1 << 61), (1 << 61) - 1, int.MAX, int.MIN] {
+                mut want = [77; n]
+                let fits = slow(a, mut want, from)
+                let right = match attempt { summed(a, from) } { Ok(o) => fits && o == want, Err(_) => !fits }
+                if !right { bad += 1 ; print(f"sums {n} {shift} {from}") }
+                let same = match attempt { inside_summed(a, from) } { Ok(c) => fits && c == want, Err(_) => !fits }
+                if !same { bad += 1 ; print(f"inside {n} {shift} {from}") }
+                mut w = [0; n]
+                wraps(a, mut w, from)
+                mut v = a
+                wraps_inside(mut v, from)
+                if w != v || (fits && w != want) { bad += 1 ; print(f"wraps {n} {shift} {from}") }
+            }
+            // Lists that overlap
+            for by in [1, 2, 3, 4, 5, 15, 16, 17] {
+                if by < n {
+                    mut x = a
+                    mut y = a
+                    ahead(mut x, by)
+                    mut s = 0
+                    for j in 0..n - by { let i = step(j) ; s = s +% y[i] ; y[i + by] = s }
+                    if x != y { bad += 1 ; print(f"ahead {n} {shift} {by}") }
+                    x = a
+                    y = a
+                    behind(mut x, by)
+                    s = 0
+                    for j in 0..n - by { let i = step(j) ; s = s +% y[i + by] ; y[i] = s }
+                    if x != y { bad += 1 ; print(f"behind {n} {shift} {by}") }
+                }
+            }
+        }
+    }
+    // One large number at every place, and sums that reach the end of the type there and nowhere else
+    let n = 97
+    for k in 0..n {
+        for large in [1 << 53, 1 << 54, 1 << 55, 1 << 60, int.MAX - k, int.MAX - k + min(k, 1)] {
+            for sign in [1, -1] {
+                mut a = [sign; n]
+                a[k] = sign * large
+                if k + 1 < n { a[k + 1] = -sign }
+                mut want = [77; n]
+                let fits = slow(a, mut want, 0)
+                let right = match attempt { summed(a, 0) } { Ok(o) => fits && o == want, Err(_) => !fits }
+                if !right { bad += 1 ; print(f"large {k} {large} {sign}") }
+            }
+        }
+        // The same without a sign: the last sum that fits is the largest number
+        for spare in [0, 1] {
+            mut a: List<u64> = [1; n]
+            a[k] = u64.MAX - u64(n) + 1 + u64(spare)
+            let right = match attempt { natural_summed(a) } { Ok(o) => spare == 0 && o[n - 1] == u64.MAX && (k == 0 || o[k - 1] == u64(k)), Err(_) => spare == 1 }
+            if !right { bad += 1 ; print(f"natural {k} {spare}") }
+        }
+    }
+    for from in 0..9 {
+        for end in [from, from + 39, from + 40, from + 41, from + 60, from + 88] {
+            let a = (0..n).map(|i| i * i - 500).collect()
+            mut o = [77; n]
+            middle(a, mut o, from, end)
+            mut s = 0
+            for j in 0..n { let i = step(j) ; if i >= from && i < end { s += a[i] ; if o[i] != s { bad += 1 } } else if o[i] != 77 { bad += 1 } }
+        }
+    }
+    print(if bad == 0 { "ok" } else { "wrong" })
+}

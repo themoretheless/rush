@@ -38,10 +38,15 @@ const ROUNDS_512: [u64; 80] = [
     0x4cc5_d4be_cb3e_42b6, 0x597f_299c_fc65_7e2a, 0x5fcb_6fab_3ad6_faec, 0x6c44_198c_4a47_5817]
 
 // The same with the instructions for them; the definitions below say what they compute, and are used for constants as well
-@trusted("runtime/arm64/kernels_sha.S") @reads(p) @writes(state) extern fn rk_sha256_blocks(state: Ptr<u32>, p: Ptr<u8>, blocks: int) uses none
+@trusted("runtime/arm64/kernels_sha.S, runtime/x64/sha.S") @reads(p) @writes(state) extern fn rk_sha256_blocks(state: Ptr<u32>, p: Ptr<u8>, blocks: int) uses none
 @trusted("runtime/arm64/kernels_sha.S") @reads(p) @writes(state) extern fn rk_sha512_blocks(state: Ptr<u64>, p: Ptr<u8>, blocks: int) uses none
+// Some processors of x86-64 have none for SHA-256; those for SHA-512 are not used there
+@trusted("runtime/x64/sha.S") extern fn rk_sha256_ready() -> int uses none
 fn blocks_256(mut state: [u32; 8], data: [u8]) noalloc {
     if const target.ARCH == "arm64" { if !mem.computing() { rk_sha256_blocks(mem.ptr(state), mem.ptr(data), data.len() / 64); return } }
+    if const target.ARCH == "x86_64" {
+        if !mem.computing() && rk_sha256_ready() == 1 { rk_sha256_blocks(mem.ptr(state), mem.ptr(data), data.len() / 64); return }
+    }
     plain_256(mut state, data)
 }
 fn blocks_512(mut state: [u64; 8], data: [u8]) noalloc {
@@ -160,4 +165,22 @@ test "the instructions compute what the definitions say" {
     blocks_512(mut c, data)
     plain_512(mut d, data)
     assert c == d
+}
+
+test "messages of every length around the borders of blocks" {
+    let data = (0..300).map(|i| u8.wrapping(i * 37 + (i >> 4))).collect()
+    for n in 0..200 {
+        // The message with its end, written out, by the definition alone
+        mut whole = data[n % 7..n % 7 + n]
+        whole.push(0x80)
+        while whole.len() & 63 != 56 { whole.push(0) }
+        whole.extend(u64(8 * n).to_be_bytes())
+        mut state: [u32; 8] = START_256
+        plain_256(mut state, whole)
+        mut h = Sha256()
+        h.update(data[n % 7..n % 7 + n / 3])
+        h.update(data[n % 7 + n / 3..n % 7 + n])
+        let out = h.finish()
+        for i in 0..8 { assert out[4 * i..4 * i + 4] == state[i].to_be_bytes() }
+    }
 }

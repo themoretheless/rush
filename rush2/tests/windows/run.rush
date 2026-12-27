@@ -1,0 +1,137 @@
+//! run.rush [--exe DIR] [--with CMD] [NAME...]: programs for Windows on x86-64: each file of this folder is built,
+//! run, and has to write and end as the comments at its top say. NAME: only those whose names contain it.
+//!   --exe DIR   the programs are there already, as DIR/NAME.exe
+//!   --with CMD  what starts them where Windows does not run, for example wine
+//! On another system without --with they are only built.
+//!
+//! What a file says at its top:
+//!   //! expect:       and lines `//! | …`: the whole standard output
+//!   //! ends:         the same for its last lines, `//! size: N`: how many bytes there are
+//!   //! message:      and lines `//! | …`: the whole standard error; without it and without `stderr:` nothing is written there
+//!   //! stderr: TEXT  a piece of the standard error, for messages whose numbers depend on the machine or the optimiser
+//!   //! status: N     the exit status, otherwise 0
+//!   //! argument: itself   the program gets its own path as its argument
+
+struct Wanted {
+    out: List<String>?,
+    ends: List<String>?,
+    message: List<String>?,
+    size: int = -1,
+    pieces: List<String>,
+    status: int = 0,
+    itself: bool = false,
+}
+
+fn wanted(text: str) -> Wanted ! Error {
+    mut w = Wanted(out: None, ends: None, message: None, pieces: [])
+    mut part = ""
+    mut lines = List<String>()
+    for l in text.split('\n') {
+        if !l.starts_with("//!") { break }
+        let t = l.strip_prefix("//! ") ?? ""
+        if t.starts_with("|") {
+            lines.push(t.strip_prefix("| ") ?? "")
+            continue
+        }
+        w = with_part(w, part, lines)
+        lines = []
+        part = ""
+        if t == "expect:" || t == "ends:" || t == "message:" { part = t }
+        else if let Some(n) = t.strip_prefix("status: ") { w.status = int.parse(n)? }
+        else if let Some(n) = t.strip_prefix("size: ") { w.size = int.parse(n)? }
+        else if t == "argument: itself" { w.itself = true }
+        else if let Some(s) = t.strip_prefix("stderr: ") { w.pieces.push(s) }
+    }
+    Ok(with_part(w, part, lines))
+}
+
+fn with_part(before: Wanted, part: str, lines: List<String>) -> Wanted {
+    mut w = before
+    match part {
+        "expect:" => { w.out = Some(lines) }
+        "ends:" => { w.ends = Some(lines) }
+        "message:" => { w.message = Some(lines) }
+        _ => {}
+    }
+    w
+}
+
+fn whole(lines: [String]) -> String {
+    mut s = ""
+    for l in lines { s += l; s += "\n" }
+    s
+}
+
+/// What is wrong, nothing when all is right
+fn judge(w: Wanted, out: str, err: str, status: int) -> List<String> {
+    mut bad = List<String>()
+    if let Some(o) = w.out { if out != whole(o) { bad.push(f"output:\n{out}") } }
+    if let Some(e) = w.ends { if !out.ends_with(whole(e)) { bad.push("the end of the output") } }
+    if w.size >= 0 && out.len() != w.size { bad.push(f"{out.len()} bytes of output, expected {w.size}") }
+    if let Some(m) = w.message { if err != whole(m) { bad.push(f"standard error:\n{err}") } }
+    else if w.pieces.is_empty() && !err.is_empty() { bad.push(f"standard error:\n{err}") }
+    for p in w.pieces { if !err.contains(p) { bad.push(f"standard error does not say {p:?}:\n{err}") } }
+    if status != w.status { bad.push(f"status {status}, expected {w.status}") }
+    bad
+}
+
+fn find_root() -> String {
+    mut d = env.current_dir()
+    for _ in 0..10 {
+        if fs.is_dir(path.join(d, "tests/windows")) { return d }
+        let p = path.parent(d)
+        if p == d || p.is_empty() { break }
+        d = p
+    }
+    env.current_dir()
+}
+
+fn main() ! Error {
+    let root = find_root()
+    let here = path.join(root, "tests/windows")
+    mut exe_dir = path.join(root, "build/windows")
+    mut built = false
+    mut with = ""
+    mut names = List<String>()
+    let args = env.args()
+    mut i = 0
+    while i < args.len() {
+        if args[i] == "--exe" && i + 1 < args.len() { exe_dir = path.join(env.current_dir(), args[i + 1]); built = true; i += 1 }
+        else if args[i] == "--with" && i + 1 < args.len() { with = args[i + 1]; i += 1 }
+        else { names.push(args[i]) }
+        i += 1
+    }
+    let runs = target.OS == "windows" || !with.is_empty()
+    if !built { fs.create_dir(exe_dir)? }
+    mut entries = fs.read_dir(here)?
+    entries.sort_by(|a, b| a.name < b.name)
+    mut ok = 0
+    mut failed = 0
+    for e in entries {
+        if e.is_dir || !e.name.ends_with(".rush") || e.name == "run.rush" { continue }
+        let name = e.name[..e.name.len() - 5]
+        if !names.is_empty() && !names.iter().any(|n| name.contains(n)) { continue }
+        let exe = path.join(exe_dir, f"{name}.exe")
+        mut bad = List<String>()
+        if !built {
+            let b = proc.run(path.join(root, if target.OS == "windows" { "build/rush.exe" } else { "build/rush" }), ["build", e.name, "--target", "windows-x86_64", "-o", exe], dir: here, check: false)?
+            if b.status != 0 { bad.push(f"not built, status {b.status}:\n{b.stderr}") }
+        } else if !fs.is_file(exe) { bad.push(f"there is no {exe}") }
+        if bad.is_empty() && runs {
+            let w = wanted(fs.read_text(e.path)?)?
+            let cmd = if with.is_empty() { exe } else { with }
+            mut own = List<str>()
+            if !with.is_empty() { own.push(exe) }
+            if w.itself { own.push(exe) }
+            match proc.run(cmd, own, dir: here, timeout: Duration.from_secs(60), check: false) {
+                Ok(r) => { bad = judge(w, r.stdout, r.stderr, r.status) }
+                Err(x) => bad.push(f"{x}")
+            }
+        }
+        if bad.is_empty() { ok += 1; continue }
+        failed += 1
+        print(f"FAILED {name}: {bad.join("\n")}")
+    }
+    print(f"windows: {ok} {if runs { "passed" } else { "built, not run: this is not Windows" }}, {failed} failed")
+    if failed != 0 { exit(1) }
+}

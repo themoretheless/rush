@@ -9,7 +9,7 @@
 //          and moved as the analysis answers
 //      -c  without the analysis: deep copies in the region of the task
 //      -M  the traces and answers of the memory analysis; -N  the same when everything is copied
-//      -x, -l  std.target names x86_64, linux; the code is not made for them here
+//      -x, -l, -w  std.target names x86_64, linux, windows; the code is not made for them here
 //      -s  code that runs while compiling is watched: memory that is read has to be written before
 // Files whose names begin with std/ are the library. Exit status: 0, 1 = errors of the program, 70 = a mistake of the compiler.
 
@@ -124,6 +124,7 @@ fn main() -> int {
         if io_arg(first)[1] == 115 { strict = 1 }
         if io_arg(first)[1] == 120 { arch = 1 }
         if io_arg(first)[1] == 108 { os = 1 }
+        if io_arg(first)[1] == 119 { os = 2 }
         if io_arg(first)[1] == 112 { proofs = 1 }
         if io_arg(first)[1] == 80 { proofs = 2 }
         first += 1

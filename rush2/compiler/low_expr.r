@@ -476,8 +476,9 @@ fn cut_check(mut f: Front, mut g: Low, n: int, v: int, i: int, len: int) {
     let look = join_open(g, 0)
     edge_pair(g, icmp(g, C_ULT(), T_I64(), x, m), look, done)
     join_close(g, look)
-    let c = put_load(g, T_I64(), part(g, v, 0), x, 0, M_I8() + (hold_way(g, v) & 0))
-    must(g, icmp(g, C_GE(), T_I64(), c, num(g, 0 - 64)), site)
+    // The bytes inside of a character are 128 to 191. Not a comparison: the message would show the byte as a bound
+    let c = put_load(g, T_I64(), part(g, v, 0), x, 0, M_U8() + (hold_way(g, v) & 0))
+    must(g, iun(g, O_TRUNC(), T_I32(), iop(g, O_XOR(), T_I64(), iop(g, O_AND(), T_I64(), c, num(g, 192)), num(g, 128))), site)
     edge_to(g, done, no_val())
     join_close(g, done)
 }
@@ -834,14 +835,15 @@ fn list_repeat(mut f: Front, mut g: Low, n: int, to: int) -> int {
     if g.dead == 1 { return val_new(g, 3) }
     mem_count(f, g, count, g.l.r.size.d[er], n)
     let x = mem_temp(f, g, to, n)
-    let p = mem_array(f, g, mem_new_region(g, x, 0, n), count, g.l.r.size.d[er])
+    let room = if is_kst(g, count) && mem_bits(f, g, e) == 0 { mem_list_room(g, x, cval(g, count) * g.l.r.size.d[er], n) } else { mem_new_region(g, x, 0, n) }
+    let p = if room < 0 - 1 { 0 - 2 - room } else { mem_array(f, g, room, count, g.l.r.size.d[er]) }
     let seen = val2(g, p, count)
     hold_set(g, seen, x, mt_field(g.t, 0, 0), MF_LOOK())
     fill_with(f, g, seen, v, e, n)
     let r = val_new(g, 3)
     part_set(g, r, 0, p)
     part_set(g, r, 1, count)
-    part_set(g, r, 2, count)
+    part_set(g, r, 2, if room < 0 - 1 { num(g, 0) } else { count })
     hold_set(g, r, x, 0, 0)
     return r
 }

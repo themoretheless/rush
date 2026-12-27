@@ -1,0 +1,17 @@
+//! spec: 2.1, 9.1 a sum that does not fit ends the program with place, values and callers
+//! expect:
+//! | 9223372036854775807
+//! status: 101
+//! message:
+//! | error: addition overflows: 9223372036854775807 + 1
+//! |   --> overflow_add.rush:12:49 in more
+//! |    |  a + b
+//! |    = a = 9223372036854775807, b = 1
+//! |   called from overflow_add.main$1 at overflow_add.rush:16:11
+//! |   called from main at overflow_add.rush:13:1
+@inline(never) fn more(a: int, b: int) -> int { a + b }
+fn main() {
+    let big = int.parse("9223372036854775806") ?? 0
+    print(more(big, 1))
+    print(more(big + 1, 1))
+}

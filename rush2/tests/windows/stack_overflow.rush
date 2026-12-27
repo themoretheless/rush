@@ -1,0 +1,15 @@
+//! spec: 9.1 recursion without an end: status 101 and a message, kind 14; how many callers there are depends on the machine
+//! expect:
+//! | start
+//! status: 101
+//! stderr: error: stack overflow
+//! stderr: stack_overflow.rush:
+//! stderr: more callers
+//! stderr: called from stack_overflow.main$1 at stack_overflow.rush:13:11
+fn deep(n: int, xs: [int]) -> int { deep(n + 1, xs) + xs[n % xs.len()] + 1 }
+fn main() {
+    print("start")
+    let k = int.parse("0") ?? 0
+    print(deep(k, [1, 2, 3]))
+    print("not reached")
+}

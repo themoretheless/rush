@@ -1,0 +1,70 @@
+// Loops where one arm decides what the next round does: that arm does both rounds (compiler/opt_ahead.r).
+// Counts, values of the last round and effects have to be those of single rounds.
+
+fn chain(start: int) -> int {
+    mut x = start
+    mut steps = 0
+    while x != 1 {
+        x = if x % 2 == 0 { x / 2 } else { 3 * x + 1 }
+        steps += 1
+    }
+    steps
+}
+
+/// The number in front of the last one, a mixture of all counts, the largest number.
+fn kept(start: int) -> (int, int, int) {
+    mut x = start
+    mut old = 0
+    mut n = 0
+    mut mix = 0
+    mut most = start
+    while x != 1 {
+        old = x
+        if x & 1 != 0 {
+            x = 3 * x + 1
+            most = max(most, x)
+        } else {
+            x = x / 2
+        }
+        n = n +% 1
+        mix = mix *% 31 +% n
+    }
+    (old, mix, most)
+}
+
+/// Rounds with an effect in the arm that is not repeated, and 3 * x - 1 with negative numbers.
+fn odd_ones(start: int, mut out: List<int>) -> int {
+    mut x = start
+    mut n = 0
+    while x != -1 {
+        if x % 2 == 0 { x = x / 2 } else { out.push(x) ; x = 3 * x - 1 }
+        n += 2
+    }
+    n
+}
+
+/// The count begins close to the largest number.
+fn late(start: int, from: int) -> int {
+    mut x = start
+    mut n = from
+    while x != 1 {
+        x = if x % 2 == 0 { x / 2 } else { 3 * x + 1 }
+        n += 1
+    }
+    n
+}
+
+fn main() {
+    mut total = 0
+    for x in 1..2000 { total = total *% 7 +% chain(x) }
+    print(f"{chain(1)} {chain(2)} {chain(3)} {chain(27)} {chain(837799)} {total}")
+    for x in [1, 2, 3, 7, 27, 97] {
+        let (old, mix, most) = kept(x)
+        print(f"{x}: {old} {mix} {most}")
+    }
+    mut out: List<int> = []
+    print(odd_ones(-7, mut out))
+    print(out)
+    print(late(3, 9223372036854775807 - 7) == 9223372036854775807)
+    print(late(3, -5))
+}

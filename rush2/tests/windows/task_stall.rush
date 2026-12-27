@@ -1,0 +1,15 @@
+//! spec: 5.3 when every task waits for another one the program ends with a message instead of hanging
+//! expect:
+//! | start
+//! status: 101
+//! stderr: error: every task waits for another one, nobody can go on
+//! stderr: task 1 waits
+//! stderr: waits
+//! stderr: task_stall.rush:
+fn main() {
+    let c = Channel<int>(1)
+    print("start")
+    let t = spawn c.recv() ?? 0
+    time.sleep(Duration.from_millis(50))
+    print(t.join())
+}

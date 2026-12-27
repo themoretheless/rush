@@ -161,6 +161,15 @@ fn xconst_close(mut c: X64) {
     }
 }
 
+// The way into the innermost loop: an address that would live through the whole function finds no register where it is needed
+fn xl_near(c: X64) -> int {
+    if c.sel.home == c.sel.cur { return c.sel.cur }
+    let h = c.b.head.d[c.sel.cur]
+    if h < 0 { return c.sel.home }
+    let p = c.b.before.d[h]
+    return if c.b.freq.d[p] < c.b.freq.d[c.sel.cur] { p } else { c.sel.home }
+}
+
 // The cheapest block for something that needs nothing but the value v (or -1: nothing at all)
 fn xl_home(c: X64, v: int, m: Ir) -> int {
     mut best = c.sel.cur
@@ -237,7 +246,7 @@ fn xl_reg(mut c: X64, m: Ir, v: int) -> int {
         if ty <= T_I64() { return xl_int(c, 0, 1) }
         return xl_const(c, KC_FLT(), 0, ty - T_F32(), kind_of_type(ty), c.sel.home)
     }
-    if op == O_ADDR() { return xl_const(c, KC_ADDR(), m.ins.x[r], 0, 0, c.sel.home) }
+    if op == O_ADDR() { return xl_const(c, KC_ADDR(), m.ins.x[r], 0, 0, xl_near(c)) }
     if op == O_PARAM() {
         let at = c.ploc.d[m.ins.x[r]]
         if at < 0 { return xl_const(c, KC_ARG(), 0 - 2 - at, ty, kind_of_type(ty), c.sel.home) }
@@ -488,12 +497,15 @@ fn xc_shared_code(m: Ir, u: int, v: int) -> int {
     }
     if op != O_ADD() && op != O_SUB() { return 0 - 1 }
     if a == x && k != 0 && is_const(m, b) {
-        // Adding -k is made as a subtraction of k
-        return if const_of(m, b) == (if op == O_SUB() { k } else { 0 - k }) { xc_of(cond) } else { 0 - 1 }
+        if const_of(m, b) != (if op == O_SUB() { k } else { 0 - k }) { return 0 - 1 }
+        // Adding -k is made as a subtraction of k. An addition of k carries exactly when x is not below -k
+        if op == O_SUB() || k < 0 || cond < C_ULT() { return xc_of(cond) }
+        return if cond == C_ULT() { XC_AE() } else if cond == C_UGE() { XC_B() } else { 0 - 1 }
     }
     if op == O_SUB() { return if a == x && b == y { xc_of(cond) } else { 0 - 1 } }
-    if a == u && (b == x || b == y) && (cond == C_ULT() || cond == C_UGE()) { return if cond == C_ULT() { XC_B() } else { XC_AE() } }
-    if b == u && (a == x || a == y) && (cond == C_UGT() || cond == C_ULE()) { return if cond == C_UGT() { XC_B() } else { XC_AE() } }
+    // The carry of adding -k is there exactly when the subtraction of k borrows nothing
+    if a == u && (b == x || b == y) && (cond == C_ULT() || cond == C_UGE()) { return if (cond == C_ULT()) == (k >= 0) { XC_B() } else { XC_AE() } }
+    if b == u && (a == x || a == y) && (cond == C_UGT() || cond == C_ULE()) { return if (cond == C_UGT()) == (k >= 0) { XC_B() } else { XC_AE() } }
     return 0 - 1
 }
 
@@ -620,6 +632,12 @@ fn xc_number(mut c: X64, m: Ir, f: int) -> int {
     let a = c.cm.a
     let sf = c.cm.sf
     mut k = c.cm.imm
+    if k == 0 && sf == 0 && (c.cm.cc == XC_E() || c.cm.cc == XC_NE()) && m.ins.op[a] == O_VUMAXV() && c.v.uses[a] <= 1 && xi_kind(f) != XK_CHK() {
+        // Is any bit of the vector set?
+        let x = xl_reg(c, m, m.ins.a[a])
+        c.ar.reg = 17
+        return xem(c, XW_PTEST(), f + XR_N() + XR_M(), NONE(), x, x, NONE())
+    }
     mut cc = c.cm.cc
     if k == 1 && (cc == XC_L() || cc == XC_GE() || cc == XC_B() || cc == XC_AE()) {
         k = 0
@@ -798,6 +816,27 @@ fn xc_leaves(mut c: X64, m: Ir, v: int, neg: int, all: int, top: bool, deep: int
     ints_push(c.near, neg)
 }
 
+// `minus && x == int.MIN`: the lowest number hardly ever comes, a sign every second time. The machine guesses the question that is asked first
+fn xc_rare_first(mut c: X64, m: Ir) {
+    mut i = 2
+    while i < c.near.n {
+        let r = cond_root(m, c.near.d[i])
+        if m.ins.op[r] == O_ICMP() && is_const(m, m.ins.b[r]) {
+            let k = m.ins.k[r] & 255
+            let least = const_of(m, m.ins.b[r]) == (if m.ins.ty[m.ins.a[r]] == T_I64() { 1 << 63 } else { 0 - (1 << 31) })
+            if least && (k == C_EQ() || k == C_NE()) {
+                let neg = c.near.d[i + 1]
+                c.near.d[i] = c.near.d[0]
+                c.near.d[i + 1] = c.near.d[1]
+                c.near.d[0] = r
+                c.near.d[1] = neg
+                return
+            }
+        }
+        i += 2
+    }
+}
+
 // Is condition v better taken apart: 1 = all of c.near, 0 = any of it, -1 = no
 fn xc_parts(mut c: X64, m: Ir, v: int) -> int {
     let r = cond_root(m, v)
@@ -813,6 +852,7 @@ fn xc_parts(mut c: X64, m: Ir, v: int) -> int {
     c.near.n = 0
     xc_leaves(c, m, r, 0, all, true, 5)
     if c.near.n < 4 || c.near.n > 12 { return 0 - 1 }
+    xc_rare_first(c, m)
     // Truth values that are there already are joined with one instruction
     mut i = 0
     while i < c.near.n {
@@ -909,7 +949,10 @@ fn xl_chk_one(mut c: X64, m: Ir, v: int, neg: int, site: int, first: bool) {
     let e = xl_branch(c, m, v, 1 - neg, XK_CHK(), first)
     c.s.q[e] = q
     let op = m.ins.op[cond_root(m, v)]
-    if (op == O_ICMP() || op == O_FCMP()) && c.s.w[e] != 0 && !site_is_total(m, site) { xchk_sides(c, q, c.ar.reg, xchk_form(c)) }
+    if (op == O_ICMP() || op == O_FCMP()) && c.s.w[e] != 0 && !site_is_total(m, site) {
+        xchk_sides(c, q, c.ar.reg, xchk_form(c))
+        check_bound(c.q, m, q, cond_root(m, v), site)
+    }
 }
 
 fn xl_chkidx(mut c: X64, m: Ir, i: int, n: int, site: int) {

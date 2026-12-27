@@ -1,0 +1,29 @@
+//! spec: 6.1 large pieces and very many small ones; a loop gives back what its rounds took
+//! expect:
+//! | 25000000 24999999
+//! | 312499987500000
+//! | 100000 588890
+//! | 409600000
+//! | 1048576 97
+fn main() {
+    mut big = List<int>.with_capacity(25000000)
+    for i in 0..25000000 { big.push(i) }
+    print(f"{big.len()} {big[^1]}")
+    print(big.sum())
+    mut words = List<String>()
+    for i in 0..100000 { words.push(f"w{i}") }
+    mut bytes = 0
+    for w in words { bytes += w.len() }
+    print(f"{words.len()} {bytes}")
+    // 400 rounds of 1 MB: together more than what one round may keep
+    mut all = 0
+    for i in 0..400 {
+        let room = [u8(i % 256); 1024000]
+        all += room.len()
+        assert room[1023999] == u8(i % 256)
+    }
+    print(all)
+    mut text = "a"
+    for _ in 0..20 { text += text.copy() }
+    print(f"{text.len()} {text.byte_at(1048575)}")
+}

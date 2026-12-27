@@ -142,23 +142,82 @@ fn vc_sum_tests(mut m: Ir, mut g: Cfg, at: int, x: int, e: int, back: bool) {
     }
 }
 
-// Set bits of wide numbers that are only added up: it does not matter which byte of the sum counts which number, so the counts of the bytes
-// of up to eight registers are added as they are, at most 64 in a byte, in place of being joined within each number and made narrow.
-// Register j of the bytes that stand for the values of a, or -1
-fn vc_sum_ones(mut m: Ir, mut g: Cfg, a: int, j: int) -> int {
+// The value whose bits a counts, or -1
+fn vc_ones_of(m: Ir, mut g: Cfg, a: int) -> int {
     mut z = a
     while m.ins.op[z] >= O_SEXT8() && m.ins.op[z] <= O_TRUNC() && ve_inside(g, z) { z = m.ins.a[z] }
     if m.ins.op[z] != O_POPCNT() || !ve_inside(g, z) { return 0 - 1 }
     let w = g.w.x.wide.d[z]
-    if w != 16 && w != 32 && w != 64 { return 0 - 1 }
+    return if w == 16 || w == 32 || w == 64 { z } else { 0 - 1 }
+}
+
+// Set bits of wide numbers that are only added up: it does not matter which byte of the sum counts which number, so the counts of the bytes
+// of up to eight registers are added as they are, at most 64 in a byte, in place of being joined within each number and made narrow.
+// x86-64 joins neighbours to 256 bits (x64pair.r), so there neighbours go into sums that are neighbours, too, and meet as late as they can.
+// Register j of the bytes that stand for the values of a, or -1
+fn vc_sum_ones(mut m: Ir, mut g: Cfg, a: int, j: int) -> int {
+    let z = vc_ones_of(m, g, a)
+    if z < 0 { return 0 - 1 }
+    let w = g.w.x.wide.d[z]
     mut n = w / 8
     let at = vc_new(g, n)
-    for i in irange(0, n) { g.w.x.parts.d[at + i] = vc_op1(m, g, O_VCNT(), VC_16B(), vc_reg(m, g, m.ins.a[z], w, j * n + i)) }
+    let apart = m.ops.flags[O_NO_RECORDS()] != 0
+    let two = apart && vc_count(g, 8) % 2 == 0
+    for i in irange(0, n) {
+        let k = if two { (j - j % 2) * n + 2 * i + j % 2 } else { j * n + i }
+        g.w.x.parts.d[at + i] = vc_op1(m, g, O_VCNT(), VC_16B(), vc_reg(m, g, m.ins.a[z], w, k))
+    }
     while n > 1 {
         n = n / 2
-        for i in irange(0, n) { g.w.x.parts.d[at + i] = vc_op2(m, g, O_VADD(), VC_16B(), g.w.x.parts.d[at + 2 * i], g.w.x.parts.d[at + 2 * i + 1]) }
+        for i in irange(0, n) {
+            let x = if apart { at + i } else { at + 2 * i }
+            let y = if apart { x + n } else { x + 1 }
+            g.w.x.parts.d[at + i] = vc_op2(m, g, O_VADD(), VC_16B(), g.w.x.parts.d[x], g.w.x.parts.d[y])
+        }
     }
     return g.w.x.parts.d[at]
+}
+
+// Registers for a later copy of the turn, under a number: n of them from parts
+fn vc_keep(mut g: Cfg, key: int, from: int, n: int) {
+    ints_push(g.w.x.ones, key)
+    ints_push(g.w.x.ones, n)
+    for i in irange(0, n) { ints_push(g.w.x.ones, g.w.x.parts.d[from + i]) }
+}
+// Where the latest ones with this number stand in ones
+fn vc_kept(g: Cfg, key: int) -> int {
+    mut at = 0 - 1
+    mut k = 0
+    while k < g.w.x.ones.n {
+        if g.w.x.ones.d[k] == key { at = k + 2 }
+        k += 2 + g.w.x.ones.d[k + 1]
+    }
+    return at
+}
+
+// With one register of bytes in a copy the neighbours are both its own, and its sum would end in halves of 128 bits. Two copies share
+// their registers then: the first keeps its counts, the second adds all with an even number and all with an odd one.
+// -1 = no, -2 = the next copy does it, otherwise the place of both sums, one for the copy before and one for this one
+fn vc_share_ones(mut m: Ir, mut g: Cfg, a: int) -> int {
+    if m.ops.flags[O_NO_RECORDS()] == 0 || vc_count(g, 8) != 1 || g.w.x.now.copies % 2 != 0 { return 0 - 1 }
+    let z = vc_ones_of(m, g, a)
+    if z < 0 { return 0 - 1 }
+    let w = g.w.x.wide.d[z]
+    let n = w / 8
+    let at = vc_new(g, 2 * n)
+    for i in irange(0, n) { g.w.x.parts.d[at + n + i] = vc_op1(m, g, O_VCNT(), VC_16B(), vc_reg(m, g, m.ins.a[z], w, i)) }
+    if g.w.x.now.copy % 2 == 0 {
+        vc_keep(g, z, at + n, n)
+        return 0 - 2
+    }
+    let k = vc_kept(g, z)
+    for i in irange(0, n) { g.w.x.parts.d[at + i] = g.w.x.ones.d[k + i] }
+    mut i = 2
+    while i < 2 * n {
+        g.w.x.parts.d[at + i % 2] = vc_op2(m, g, O_VADD(), VC_16B(), g.w.x.parts.d[at + i % 2], g.w.x.parts.d[at + i])
+        i += 1
+    }
+    return at
 }
 
 // Bytes, or products of bytes, four of them into a lane of 32 bits
@@ -168,6 +227,16 @@ fn vc_sum_bytes(mut m: Ir, mut g: Cfg, at: int, x: int, e: int, back: bool, prod
     let signed = if product { ve_signed(m, g, a, 8) && ve_signed(m, g, b, 8) } else { ve_signed(m, g, a, 8) }
     let code = if signed { O_VSDOT() } else { O_VUDOT() }
     let n = vc_count(g, 8)
+    let both = if product || e >= 0 || back { 0 - 1 } else { vc_share_ones(m, g, a) }
+    if both != 0 - 1 {
+        let c = g.w.x.now.copy
+        for i in irange(0, if both < 0 { 0 } else { 2 }) {
+            g.w.x.now.copy = c - 1 + i
+            vc_acc_put(m, g, at, 0, vc_op(m, g, O_VUDOT(), VC_4S(), g.w.x.parts.d[both + i], vc_same(m, g, 1, 8), g.w.x.acc.d[vc_acc(g, at, 0)], 0))
+        }
+        g.w.x.now.copy = c
+        return
+    }
     mut j = 0
     while j < n {
         mut p = if product || e >= 0 { 0 - 1 } else { vc_sum_ones(m, g, a, j) }
@@ -297,7 +366,7 @@ fn vc_judge(mut m: Ir, mut g: Cfg, copies: int) {
 
 // Registers a reduction uses for one vector
 fn vc_red_count(m: Ir, mut g: Cfg, at: int) -> int {
-    if vp_is(g, at) { return vp_count(g, at) }
+    if vp_is(g, at) { return vp_count(m, g, at) }
     let lane = g.w.x.red.d[at + RD_LANE()]
     if g.w.x.red.d[at + RD_OP()] != O_ADD() { return vc_count(g, lane) }
     mut n = 1
@@ -354,13 +423,14 @@ fn vc_open(mut m: Ir, mut g: Cfg, copies: int) {
     vl_open(m, g, copies)
 }
 
-// The n registers of g.w.p joined into one
+// The n registers of g.w.p joined into one. On x86-64 neighbours are halves of 256 bits and meet last
 fn vc_all(mut m: Ir, mut g: Cfg, at: int) -> int {
     mut n = g.w.p.n
     while n > 1 {
+        let apart = m.ops.flags[O_NO_RECORDS()] != 0 && n % 2 == 0
         mut i = 0
         while i < n / 2 {
-            g.w.p.d[i] = vc_merge(m, g, at, g.w.p.d[2 * i], g.w.p.d[2 * i + 1])
+            g.w.p.d[i] = if apart { vc_merge(m, g, at, g.w.p.d[i], g.w.p.d[i + n / 2]) } else { vc_merge(m, g, at, g.w.p.d[2 * i], g.w.p.d[2 * i + 1]) }
             i += 1
         }
         if (n & 1) != 0 { g.w.p.d[i] = g.w.p.d[n - 1] }
@@ -468,6 +538,18 @@ fn vc_settle(mut m: Ir, mut g: Cfg) {
     mut i = 0
     while i + 1 < g.w.x.list.n && !ve_risky(m, g, g.w.x.list.d[i]) { i += 1 }
     m.pos = m.ins.pos[g.w.x.list.d[i]]
+    if ve_flagged(m) {
+        mut at = ve_real(g)
+        while at < g.w.x.red.n {
+            let x = g.w.x.red.d[at + RD_NOW()]
+            let any = lp_bin(m, g, O_OR(), T_I64(), vc_scalar(m, g, O_VEXT(), T_I64(), 64, x, 0), vc_scalar(m, g, O_VEXT(), T_I64(), 64, x, 1))
+            let signs = if g.w.x.red.d[at + RD_LANE()] == 64 { any } else { lp_bin(m, g, O_AND(), T_I64(), any, lp_int(m, g, T_I64(), 0 - 0x7FFFFFFF80000000)) }
+            let fine = if g.w.x.red.d[at + RD_LANE()] == 64 { lp_cmp(m, g, C_GE(), signs, lp_int(m, g, T_I64(), 0)) } else { lp_cmp(m, g, C_EQ(), signs, lp_int(m, g, T_I64(), 0)) }
+            lp_put(m, g, ins_free(m, O_CHK(), T_NONE(), fine, 0 - 1, 0 - 1, m.ins.x[g.w.x.list.d[i]], 0))
+            at += RD_ROW()
+        }
+        return
+    }
     lp_put(m, g, ins_free(m, O_CHKQC(), T_NONE(), 0 - 1, 0 - 1, 0 - 1, m.ins.x[g.w.x.list.d[i]], 0))
 }
 
@@ -515,6 +597,7 @@ fn vc_unless(mut m: Ir, mut g: Cfg, bad: int) {
 fn vc_body(mut m: Ir, mut g: Cfg, copies: int, to: int, once: bool) {
     let from = g.w.x.now.block
     g.w.x.now.enter = from
+    g.w.x.now.to = to
     g.w.x.now.copies = copies
     if !once {
         let b = vc_block(m, g)
@@ -525,6 +608,7 @@ fn vc_body(mut m: Ir, mut g: Cfg, copies: int, to: int, once: bool) {
     g.w.x.now.head = g.w.x.now.block
     g.w.x.now.round = if once || g.w.x.bad.n == 0 { 0 - 1 } else { vc_round(m, g) }
     g.w.x.now.ok = 0 - 1
+    g.w.x.now.along = 0 - 1
     g.w.x.late.n = 0
     mut i = 0
     while i < g.w.x.grp.n {
@@ -544,10 +628,16 @@ fn vc_body(mut m: Ir, mut g: Cfg, copies: int, to: int, once: bool) {
     }
     if g.w.x.now.why != 0 { return }
     ints_push(ends, m.ins.pv[m.blk.last[body]])
-    if g.w.x.now.weave && copies > 1 && g.w.x.bad.n == 0 && g.w.x.now.block == body {
+    if g.w.x.now.weave > 0 && copies > 1 && g.w.x.bad.n == 0 && g.w.x.now.block == body {
         lp_copies(g, m)
+        let third = if copies == 4 && g.w.x.now.weave == 2 { m.ins.nx[ends.d[2]] } else { 0 - 1 }
         for q in irange(0, copies / 2) { vc_weave(m, g, body, ends.d[2 * q], ends.d[2 * q + 1], ends.d[2 * q + 2]) }
         lp_copies(g, m)
+        // Two copies become one vector on x86-64, so long chains overlap when pairs stand side by side, too
+        if third >= 0 {
+            vc_weave(m, g, body, ends.d[0], m.ins.pv[third], m.ins.pv[m.blk.last[body]])
+            lp_copies(g, m)
+        }
     }
     if g.w.x.now.ok >= 0 { vc_judge(m, g, copies) }
     if !g.w.x.now.wait { vc_store_all(m, g) }
@@ -561,6 +651,7 @@ fn vc_copy(mut m: Ir, mut g: Cfg) {
     g.w.x.htick += 1
     g.w.x.alt.n = 0
     g.w.x.parts.n = 0
+    if g.w.x.now.copy == 0 { g.w.x.ones.n = 0 }
     mut i = 0
     while i < g.w.x.list.n && g.w.x.now.why == 0 {
         vc_value(m, g, g.w.x.list.d[i])
@@ -594,8 +685,19 @@ fn vc_turn(mut m: Ir, mut g: Cfg, n: int, to: int) {
     let from = g.w.x.now.enter
     g.w.x.now.latch = b
     mut on = 0 - 1
+    if g.w.x.now.along >= 0 {
+        let step = g.w.x.grp.d[GR_STEP()]
+        let next = lp_addi(m, g, g.w.x.now.along, n * step)
+        lp_phi_add(m, g.w.x.now.along, b, next)
+        if g.w.x.now.round < 0 {
+            lp_at_end(g, m, from)
+            let end = lp_muli(m, g, to, step)
+            lp_at_end(g, m, b)
+            on = lp_cmp(m, g, C_NE(), next, end)
+        }
+    }
     mut i = 0
-    while i < g.w.x.grp.n {
+    while i < g.w.x.grp.n && g.w.x.now.along < 0 {
         let p = g.w.x.grp.d[i + GR_PTR()]
         let step = g.w.x.grp.d[i + GR_STEP()]
         if p >= 0 && step != 0 {
@@ -620,7 +722,7 @@ fn vc_turn(mut m: Ir, mut g: Cfg, n: int, to: int) {
     while i < g.w.x.ivs.n {
         let p = g.w.x.ivs.d[i + 2]
         let w = g.w.x.ivs.d[i + 1]
-        lp_phi_add(m, p, b, vc_op2(m, g, O_VADD(), vc_shape(w), p, vc_same(m, g, n * g.w.x.ivs.d[i + 3], w)))
+        lp_phi_add(m, p, b, if w > 64 { vc_float_next(m, g, i, n) } else { vc_op2(m, g, O_VADD(), vc_shape(w), p, vc_same(m, g, n * g.w.x.ivs.d[i + 3], w)) })
         i += IV_ROW()
     }
     i = 0
@@ -850,6 +952,150 @@ fn vc_tail(mut m: Ir, mut g: Cfg) {
     g.w.x.now.done = total
 }
 
+// The state of the rows of ve_flags: kept, taken again, and joined at the beginning of block j
+fn vc_now(g: Cfg) -> Ints {
+    mut s = ints_new(4)
+    mut at = 0
+    while at < g.w.x.red.n { ints_push(s, g.w.x.red.d[at + RD_NOW()]) ; at += RD_ROW() }
+    return s
+}
+fn vc_now_set(mut g: Cfg, s: Ints) { for i in irange(0, s.n) { g.w.x.red.d[i * RD_ROW() + RD_NOW()] = s.d[i] } }
+fn vc_now_phis(mut m: Ir, mut g: Cfg, j: int, from: int, s: Ints) {
+    for i in irange(0, s.n) {
+        let p = lp_phi(m, j, T_V())
+        lp_phi_add(m, p, from, s.d[i])
+        g.w.x.red.d[i * RD_ROW() + RD_NOW()] = p
+    }
+}
+fn vc_now_add(mut m: Ir, phis: Ints, from: int, s: Ints) { for i in irange(0, s.n) { lp_phi_add(m, phis.d[i], from, s.d[i]) } }
+
+// ---- vectors of 256 bits on x86-64 ----------------------------------------------------------------------------------------
+// May a turn of two vectors do rounds again? Then one turn does what is left of the main loop, and one in front of it lets the loop begin where
+// its stores do not cross a border of 32 bytes
+fn vc_may_repeat(m: Ir, mut g: Cfg, copies: int) -> bool {
+    return copies == 2 && !g.w.x.now.scalar && !vl_any(g) && m.ops.flags[O_NO_RECORDS()] != 0 && g.w.x.now.last == LV_AGAIN() && ve_real(g) == 0 && g.w.x.bad.n == 0 && g.w.x.now.limit >= g.w.v.most
+}
+
+// The row in mem of a store that writes the 32 bytes of a turn without a gap, or -1 also when the turn has more to do than to wait for memory
+fn vc_even_store(m: Ir, mut g: Cfg) -> int {
+    if g.w.x.now.ops > 16 { return 0 - 1 }
+    mut i = 0
+    while i < g.w.x.mem.n {
+        let step = g.w.x.grp.d[g.w.x.mem.d[i + MM_GROUP()] + GR_STEP()]
+        if m.ins.op[g.w.x.mem.d[i]] == O_STORE() && step == g.w.x.mem.d[i + MM_SIZE()] && step * g.w.x.now.rounds == 16 { return i }
+        i += MM_ROW()
+    }
+    return 0 - 1
+}
+
+// So many turns have to be there for one that is done in front of them: 128 rounds of 8 bytes
+fn VC_LONG() -> int { return 32 }
+
+fn vc_first_of(mut m: Ir, mut g: Cfg, i: int) -> int { return lp_addi(m, g, vc_base(m, g, g.w.x.mem.d[i + MM_GROUP()]), g.w.x.mem.d[i + MM_OFF()]) }
+
+// Is it worth while to begin at a border? The loop has to be long, and what is read alone from its array has to lie at a border when the store does:
+// otherwise loads cross borders in place of the store. An array that is read at several places crosses them anyway
+fn vc_even_when(mut m: Ir, mut g: Cfg, i: int, n: int) -> int {
+    let long = lp_cmp(m, g, C_UGE(), g.w.x.now.total, lp_int(m, g, T_I64(), VC_LONG() * n))
+    if lp_const_is(m, long, 0) { return long }
+    let to = vc_first_of(m, g, i)
+    mut off = 0 - 1
+    mut j = 0
+    while j < g.w.x.mem.n {
+        if m.ins.op[g.w.x.mem.d[j]] == O_LOAD() && g.w.x.grp.d[g.w.x.mem.d[j + MM_GROUP()] + GR_LOADS()] == 1 {
+            let way = lp_bin(m, g, O_XOR(), T_I64(), vc_first_of(m, g, j), to)
+            off = if off < 0 { way } else { lp_bin(m, g, O_OR(), T_I64(), off, way) }
+        }
+        j += MM_ROW()
+    }
+    if off < 0 { return long }
+    let zero = lp_int(m, g, T_I64(), 0)
+    return lp_both(m, g, long, lp_cmp(m, g, C_EQ(), lp_bin(m, g, O_AND(), T_I64(), off, lp_int(m, g, T_I64(), 31)), zero))
+}
+
+// A turn from the first round on, and the loop goes on at the first border of 32 bytes behind the first store: 1 round further at least, a turn at most
+fn vc_even(mut m: Ir, mut g: Cfg, i: int, copies: int) {
+    let from = g.w.x.now.block
+    let start = g.w.x.now.done
+    let n = copies * g.w.x.now.rounds
+    let long = vc_even_when(m, g, i, n)
+    if lp_const_is(m, long, 0) { return }
+    let a = vc_block(m, g)
+    vc_stand(m, g, a)
+    let before = vc_now(g)
+    g.w.x.now.place = start
+    vc_body(m, g, copies, g.w.x.now.total, true)
+    if g.w.x.now.why != 0 { return }
+    let over = lp_divide(m, g, lp_bin(m, g, O_AND(), T_I64(), vc_first_of(m, g, i), lp_int(m, g, T_I64(), 31)), lp_int(m, g, T_I64(), g.w.x.mem.d[i + MM_SIZE()]))
+    let done = lp_sub(m, g, lp_int(m, g, T_I64(), n), over)
+    let end = g.w.x.now.block
+    let j = vc_block(m, g)
+    lp_branch(m, from, long, a, j)
+    vc_go(m, end, j)
+    let d = lp_phi(m, j, T_I64())
+    lp_phi_add(m, d, from, start)
+    lp_phi_add(m, d, end, done)
+    let after = vc_now(g)
+    vc_now_phis(m, g, j, from, before)
+    vc_now_add(m, vc_now(g), end, after)
+    g.w.x.now.done = d
+    vc_stand(m, g, j)
+}
+
+// The last `copies` vectors once more, or for the first time, in a block of its own; then on to j
+fn vc_repeat(mut m: Ir, mut g: Cfg, copies: int, j: int) -> int {
+    let b = vc_block(m, g)
+    vc_stand(m, g, b)
+    g.w.x.now.place = lp_addi(m, g, g.w.x.now.total, 0 - copies * g.w.x.now.rounds)
+    vc_body(m, g, copies, g.w.x.now.total, true)
+    if g.w.x.now.why == 0 { vc_go(m, g.w.x.now.block, j) }
+    return b
+}
+
+// All rounds: in turns of two vectors when there is at least one, otherwise in two vectors that may overlap
+fn vc_turns(mut m: Ir, mut g: Cfg, copies: int) {
+    let from = g.w.x.now.block
+    let total = g.w.x.now.total
+    let start = g.w.x.now.done
+    let before = vc_now(g)
+    let some = lp_cmp(m, g, C_UGE(), total, lp_int(m, g, T_I64(), copies * g.w.x.now.rounds))
+    let j = vc_block(m, g)
+    let a = vc_block(m, g)
+    vc_stand(m, g, a)
+    let i = vc_even_store(m, g)
+    if i >= 0 { vc_even(m, g, i, copies) }
+    if g.w.x.now.why == 0 { vc_stage(m, g, copies, false) }
+    if g.w.x.now.why != 0 { return }
+    let end = g.w.x.now.block
+    let left = lp_cmp(m, g, C_NE(), g.w.x.now.done, total)
+    let whole = vc_now(g)
+    let one = vc_repeat(m, g, copies, j)
+    if g.w.x.now.why != 0 { return }
+    let one_end = g.w.x.now.block
+    let again = vc_now(g)
+    lp_branch(m, end, left, one, j)
+    vc_now_set(g, before)
+    let few = vc_block(m, g)
+    vc_stand(m, g, few)
+    g.w.x.now.place = start
+    vc_body(m, g, 1, total, true)
+    if g.w.x.now.why != 0 { return }
+    let more = vc_repeat(m, g, 1, j)
+    if g.w.x.now.why != 0 { return }
+    vc_go(m, few, more)
+    let short = vc_now(g)
+    vc_now_phis(m, g, j, end, whole)
+    vc_now_add(m, vc_now(g), one_end, again)
+    vc_now_add(m, vc_now(g), g.w.x.now.block, short)
+    lp_branch(m, from, some, a, few)
+    // The join stands behind everything that leads to it
+    mut k = 0
+    for x in irange(0, g.w.x.blocks.n) { if g.w.x.blocks.d[x] != j { g.w.x.blocks.d[k] = g.w.x.blocks.d[x] ; k += 1 } }
+    g.w.x.blocks.d[k] = j
+    g.w.x.now.done = total
+    vc_stand(m, g, j)
+}
+
 // Processors have fewer units for divisions and roots than for the rest, and give an instruction its unit early: when all of one vector stands in
 // front of all of the next one, the instructions wait for each other. The instructions of the second copy (behind `half`, up to `end`) are put
 // between those of the first (behind `front`), each as early as its operands and the order of memory allow
@@ -889,10 +1135,12 @@ fn vc_weave(mut m: Ir, mut g: Cfg, b: int, front: int, half: int, end: int) {
             let u = use_at(m, v, i)
             if u >= 0 { if lp_known(g, u) { to = max2(to, lp_got(g, u)) } }
         }
-        // Only a plain read, and only when no earlier copy of this turn writes what it reads. Nobody has looked at what an earlier copy reads and a
-        // later one writes, so stores stay behind all reads
-        if (flags & OF_READ()) != 0 && (op != O_LOAD() || !g.w.x.now.pass) { to = max2(to, stores) }
-        if (flags & OF_WRITE()) != 0 { to = max2(to, access) }
+        // Only a plain read, and only when no earlier copy of this turn writes what it reads. A store passes the first
+        // copy only when it does not write what that one touches either, otherwise it stays behind all of it. The load of a record may read a field that an earlier copy writes, but then nobody
+        // uses it. Only for x86-64, where it has been tried
+        let plain = op == O_LOAD() || (op == O_LOADN() && m.ops.flags[O_NO_RECORDS()] != 0)
+        if (flags & OF_READ()) != 0 && (!plain || g.w.x.now.pass == 0) { to = max2(to, stores) }
+        if (flags & OF_WRITE()) != 0 && (op != O_STORE() || g.w.x.now.pass < 2) { to = max2(to, access) }
         while at < n && (at < to || m.ins.op[an] == O_PROJ()) {
             at += 1
             an = m.ins.nx[an]

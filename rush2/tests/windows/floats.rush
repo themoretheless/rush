@@ -1,0 +1,32 @@
+//! spec: 2.2, 3.4 floats as the shortest text that gives the same number again, and with a number of digits
+//! expect:
+//! | 0.1 0.2 0.30000000000000004
+//! | 1.0 -0.0 100.0 0.5
+//! | 3.141592653589793 1.7976931348623157e308 5e-324
+//! | 0.1 16777216.0 3.4028235e38
+//! | inf -inf NaN
+//! | 3.14 3.142 3 1.50e3
+//! | 0.12 0.38 -1.0
+//! | 1.4142135623730951 2.0 -3.0 -2.0 3.0
+//! | 3 -3 255
+//! | true false false
+//! | 7.0 0.3333333333333333
+//! | 2.5 0.0001 1e16
+fn f(s: str) -> f64 { f64.parse(s) ?? 0.0 }
+fn main() {
+    let (a, b) = (f("0.1"), f("0.2"))
+    print(f"{a} {b} {a + b}")
+    print(f"{f("1")} {f("-0")} {f("1e2")} {f("0.5")}")
+    print(f"{PI} {f64.MAX} {f("5e-324")}")
+    print(f"{f32(a)} {f32(f("16777217"))} {f32.MAX}")
+    let zero = f("0")
+    print(f"{1.0 / zero} {-1.0 / zero} {zero / zero}")
+    print(f"{PI:.2} {PI:.3} {PI:.0} {f("1500"):.2e}")
+    print(f"{f("0.125"):.2} {f("0.375"):.2} {f("-0.96"):.1}")
+    print(f"{f("2").sqrt()} {f("2.5").floor()} {f("-2.5").floor()} {f("-2.5").ceil()} {f("2.5").round()}")
+    print(f"{int(f("3.99"))} {int(f("-3.99"))} {u8(f("255.5"))}")
+    let nan = zero / zero
+    print(f"{nan != nan} {nan == nan} {nan < 1.0}")
+    print(f"{fma(2.0, 3.0, a * 10.0)} {f("1") / f("3")}")
+    print(f"{f("2.50")} {f("0.0001")} {f("1e16")}")
+}

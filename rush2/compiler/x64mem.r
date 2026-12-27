@@ -197,8 +197,9 @@ fn xl_low(c: X64, m: Ir, v: int, bits: int) -> int {
         else if (op == O_ZEXT8() || op == O_SEXT8()) && bits <= 8 { r = m.ins.a[r] }
         else if (op == O_ZEXT16() || op == O_SEXT16()) && bits <= 16 { r = m.ins.a[r] }
         else if op == O_AND() && is_const(m, m.ins.b[r]) {
+            if bits > 32 { return r }
             let mask = (1 << bits) - 1
-            if bits > 32 || (const_of(m, m.ins.b[r]) & mask) != mask { return r }
+            if (const_of(m, m.ins.b[r]) & mask) != mask { return r }
             r = m.ins.a[r]
         }
         else { return r }
@@ -253,6 +254,64 @@ fn xl_update(mut c: X64, m: Ir, v: int, log: int) -> bool {
     return true
 }
 
+// a[i] = a[i] + y with a check, also minus. The memory has its new value when the check fails: the cold end takes
+// it back, so that whoever catches the failure finds the old one
+fn xl_update_checked(mut c: X64, m: Ir, v: int, log: int) -> bool {
+    let r = m.ins.c[v]
+    let op = m.ins.op[r]
+    if op != O_SADDT() && op != O_SSUBT() && op != O_UADDT() && op != O_USUBT() { return false }
+    if log < 2 || m.ins.ty[r] != T_I32() + log - 2 || c.v.uses[r] != 1 || c.v.vr[r] != 0 || m.ins.blk[r] != m.ins.blk[v] { return false }
+    // The check moves down to the store: nothing that does something may stand between them
+    mut w = m.ins.pv[v]
+    while w != r {
+        if w < 0 || (op_flags(m, w) & OF_KEEP()) != 0 { return false }
+        w = m.ins.pv[w]
+    }
+    let sub = op == O_SSUBT() || op == O_USUBT()
+    mut y = 0 - 1
+    mut old = 2
+    let la = xl_load_of(c, m, m.ins.a[r], 1 << log)
+    if la >= 0 { if xl_same_place(m, la, v) { y = m.ins.b[r] } }
+    if y < 0 && !sub {
+        let lb = xl_load_of(c, m, m.ins.b[r], 1 << log)
+        if lb >= 0 { if xl_same_place(m, lb, v) { y = m.ins.a[r] } }
+        old = 1
+    }
+    if y < 0 { return false }
+    let code = if sub { XA_SUB() } else { XA_ADD() }
+    let form = if log == 3 { L_X() } else { L_W() }
+    let q = xchk_new(c, m.ins.x[r])
+    let f = XR_FSET() + xk_of(XK_CHK())
+    let k = if is_const(m, y) { const_of(m, y) } else { 0 }
+    let number = is_const(m, y) && xe_fits(k)
+    mut e = 0
+    if number {
+        xl_addr_of(c, m, v)
+        e = xem_mem(c, xw_alu_memi(code, log, k), f + XR_IMM(), NONE(), NONE(), NONE())
+        c.s.y[e] = k
+    } else {
+        let n = xl_reg(c, m, y)
+        xl_addr_of(c, m, v)
+        e = xem_mem(c, xw_alu_mem(code, log) + XP_N(), f + XR_N(), NONE(), n, NONE())
+    }
+    // Sides of the message: 1 register, 2 memory, 3 number
+    let other = if number { 3 } else { 1 }
+    let other_form = if number { L_CONST() } else { form }
+    c.q.lside.d[q] = if old == 2 { 2 } else { other }
+    c.q.lform.d[q] = if old == 2 { form } else { other_form }
+    c.q.lval.d[q] = k
+    c.q.rside.d[q] = if old == 2 { other } else { 2 }
+    c.q.rform.d[q] = if old == 2 { other_form } else { form }
+    c.q.rval.d[q] = k
+    c.q.undo.d[q] = if sub { 6 } else { 5 }
+    c.s.c[e] = if op == O_UADDT() || op == O_USUBT() { XC_B() } else { XC_O() }
+    c.s.q[e] = q
+    // The line of the failure is that of the operation
+    c.s.v[e] = r
+    c.v.mate[r] = DONE()
+    return true
+}
+
 fn xl_store_as(mut c: X64, m: Ir, v: int, f: int, n: int) {
     xl_addr_of(c, m, v)
     xem_mem(c, xw_store(f), XR_N(), NONE(), n, NONE())
@@ -269,7 +328,7 @@ fn xl_store(mut c: X64, m: Ir, v: int) {
     let log = mem_log(f)
     let val = m.ins.c[v]
     if f <= M_I64() {
-        if xl_update(c, m, v, log) { return }
+        if xl_update(c, m, v, log) || xl_update_checked(c, m, v, log) { return }
         let low = if f == M_I64() { val } else { xl_low(c, m, val, 8 << log) }
         if is_const(m, low) {
             let k = const_of(m, low)
@@ -352,6 +411,50 @@ fn xl_store_lane(mut c: X64, m: Ir, v: int, log: int, r: int) {
 }
 
 // ---- atomic operations ---------------------------------------------------------------------------
+// All atomic operations have one order. The processor keeps it by itself but for one case: a store waits in the core while a load
+// behind it is done already. xchg empties the core of its stores and takes about 20 cycles, mov takes one.
+//
+// So atomic store v may be a mov when every way from it comes to another atomic store or exchange before it comes to an atomic load or
+// leaves the function: that one empties the core, or is a mov itself because the same holds for it. A failed check ends in rt_trapped,
+// which has a fence. A way that never ends has no load either
+fn xl_is_followed(m: Ir, v: int) -> bool {
+    mut list = ints_new(16)
+    mut i = 0 - 1
+    mut s = m.ins.nx[v]
+    mut b = m.ins.blk[v]
+    while true {
+        mut on = true
+        while s >= 0 && on {
+            let op = m.ins.op[s]
+            if op == O_ALOAD() || (op >= O_CALL() && op <= O_CALLX()) || op == O_RET() { return false }
+            on = op < O_ASTORE() || op > O_FENCE()
+            s = m.ins.nx[s]
+        }
+        mut j = 0
+        while on && j < n_succ(m, b) {
+            let to = succ_at(m, b, j)
+            if !xl_has_block(list, to) { ints_push(list, to) }
+            j += 1
+        }
+        if list.n > FOLLOW_BLOCKS() { return false }
+        i += 1
+        if i == list.n { return true }
+        b = list.d[i]
+        s = m.blk.first[b]
+    }
+    return false
+}
+fn FOLLOW_BLOCKS() -> int { return 64 }
+
+fn xl_has_block(list: Ints, b: int) -> bool {
+    mut i = 0
+    while i < list.n {
+        if list.d[i] == b { return true }
+        i += 1
+    }
+    return false
+}
+
 fn xl_atomic(mut c: X64, m: Ir, v: int) {
     let op = m.ins.op[v]
     if op == O_FENCE() {
@@ -370,6 +473,12 @@ fn xl_atomic(mut c: X64, m: Ir, v: int) {
     }
     if op == O_ACAS() {
         xl_cas(c, m, v, sf, want)
+        return
+    }
+    if op == O_ASTORE() && xl_is_followed(m, v) {
+        let n = xl_reg(c, m, b)
+        xl_addr(c, m, a, 0 - 1, 0, 0)
+        xem_mem(c, xw_store(if sf == 1 { M_I64() } else { M_I32() }), XR_N(), NONE(), n, NONE())
         return
     }
     if op == O_ASTORE() || op == O_ASWAP() || (op == O_AADD() && want != 0) {

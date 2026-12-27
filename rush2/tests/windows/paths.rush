@@ -1,0 +1,18 @@
+//! paths: a drive, a drive alone, the name of a machine
+//! expect:
+//! | true true true false false
+//! | C:/ C:/ C:/a
+//! | D:/x C:/a/D
+//! | a.txt a
+//! | C:/b
+//! | . C:/a
+//! | true
+fn main() {
+    print(f"{path.is_absolute("C:/a")} {path.is_absolute("/a")} {path.is_absolute("//machine/share")} {path.is_absolute("a/b")} {path.is_absolute("")}")
+    print(f"{path.parent("C:/")} {path.parent("C:/a")} {path.parent("C:/a/b")}")
+    print(f"{path.join("C:/a", "D:/x")} {path.join("C:/a", "D")}")
+    print(f"{path.file_name("C:/a.txt")} {path.stem("C:/a.txt")}")
+    print(path.normalize("C:/a/../b/."))
+    print(f"{path.parent("C:x")} {path.normalize("C:/../a")}")
+    print(path.is_absolute(env.current_dir()))
+}

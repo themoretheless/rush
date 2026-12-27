@@ -202,7 +202,7 @@ fn integers(mut rng: Rng, mut cases: List<Case>) {
             emit_form(mut rng, mut cases, f"XW_CMOV() + {c} + {sf} * XW_W()", f"cmov{ccn} {{r}}, {{m}}", rf: g, mf: g, size: size)
         }
         emit_form(mut rng, mut cases, f"XW_ANDN() + {sf} * XW_W()", "andn {r}, {v}, {m}", rf: g, vf: g, mf: g, size: size)
-        for w in ["BZHI", "SHLX", "SARX", "SHRX"] {
+        for w in ["BZHI", "BEXTR", "SHLX", "SARX", "SHRX"] {
             emit_form(mut rng, mut cases, f"XW_{w}() + {sf} * XW_W()", f"{w.to_lowercase()} {{r}}, {{m}}, {{v}}", rf: g, vf: g, mf: g, size: size)
         }
         emit_form(mut rng, mut cases, f"XW_MULX() + {sf} * XW_W()", "mulx {r}, {v}, {m}", rf: g, vf: g, mf: g, size: size)

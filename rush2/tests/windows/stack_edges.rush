@@ -1,0 +1,31 @@
+//! spec: 4.1 a stack that ends inside of the library, next to a call of the system: attempt catches it like every other
+//! expect:
+//! | error output: caught, and the program goes on
+//! | new map: caught, and the program goes on
+//! | clock: caught, and the program goes on
+//! stderr: xxx
+fn leaf(what: int) -> int {
+    match what {
+        0 => { eprint("x", end: ""); 1 }
+        1 => { mut m: Map<int, int> = Map(); m[3] = 1; m[3] }
+        _ => { let t = time.now(); if t.elapsed().as_nanos() < 0 { 2 } else { 1 } }
+    }
+}
+fn deep(n: int, what: int) -> int { if n == 0 { leaf(what) } else { deep(n - 1, what) + n % 3 } }
+fn fits(n: int, what: int) -> bool {
+    match attempt { deep(n, what) } { Ok(x) => x > 0, Err(_) => false }
+}
+fn main() {
+    for what in 0..3 {
+        mut low = int.parse("1000") ?? 0
+        mut high = 2_000_000
+        while high - low > 1 {
+            let middle = (low + high) / 2
+            if fits(middle, what) { low = middle } else { high = middle }
+        }
+        // Every place near the end of the stack
+        mut caught = 0
+        for n in low - 800..low + 100 { if !fits(n, what) { caught += 1 } }
+        print(f"{["error output", "new map", "clock"][what]}: {if caught > 50 { "caught" } else { "not caught" }}, and the program goes on")
+    }
+}

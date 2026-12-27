@@ -217,7 +217,7 @@ fn obj_is_right(mut l: Link, f: ObjFile) -> bool {
     }
     let elf = obj_u32(l, f, 0) == ELF_MAGIC()
     if elf && !l.opts.linux { obj_bad(l, f, "is made for Linux, the program for macOS") }
-    if !elf && l.opts.linux { obj_bad(l, f, "is not an object file for Linux (ELF)") }
+    if !elf && l.opts.linux { obj_bad(l, f, if l.opts.windows { "is not an object file in the form of Linux (ELF), which programs for Windows are made of" } else { "is not an object file for Linux (ELF)" }) }
     return elf == l.opts.linux
 }
 

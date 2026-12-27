@@ -1,0 +1,51 @@
+//! spec: 5.3 Mutex, readers and writers, Once and Atomic while many tasks want them; a failure inside marks the value until reset
+//! expect:
+//! | 100000
+//! | true 6400 64
+//! | 1 42
+//! | 4000 4000
+//! | Err: division by zero
+//! | Err: a task failed while it changed this value
+//! | 32 of 32
+//! | 8
+struct Pair { a: int, b: int }
+fn main() {
+    let m = Mutex(0)
+    scope { for _ in 0..50 { spawn { for _ in 0..2000 { m.lock(|mut v| v += 1) } } } }
+    print(m.lock(|v| v))
+    // Readers never see a value between two changes, and writers get their turn
+    let p = Mutex(Pair(a: 0, b: 0))
+    let torn = Atomic(0)
+    let reads = Atomic(0)
+    scope {
+        for _ in 0..32 { spawn { for _ in 0..200 { p.lock(|v| { if v.a != v.b { torn.fetch_add(1) }; reads.fetch_add(1) }) } } }
+        for _ in 0..8 { spawn { for _ in 0..8 { p.lock(|mut v| { v.a += 1; time.sleep(Duration.from_micros(50)); v.b += 1 }) } } }
+    }
+    print(f"{torn.load() == 0} {reads.load()} {p.lock(|v| v.b)}")
+    let made = Atomic(0)
+    let once = Once(|| { time.sleep(Duration.from_millis(3)); made.fetch_add(1); 42 })
+    mut ts = List<Task<int>>()
+    for _ in 0..40 { ts.push(spawn once.get()) }
+    mut same = 0
+    for t in ts { same = t.join() }
+    print(f"{made.load()} {same}")
+    let list = Mutex(List<int>())
+    scope { for i in 0..4000 { spawn { list.lock(|mut v| v.push(i)) } } }
+    print(f"{list.lock(|v| v.len())} {list.lock(|v| { mut s = v.len(); s })}")
+    let zero = int.parse("0") ?? 1
+    let first = attempt { m.lock(|mut v| { v = 1; v = 5 / zero; v }) }
+    print(match first { Ok(v) => f"Ok: {v}", Err(e) => f"Err: {e.text}" })
+    let next = attempt { m.lock(|v| v) }
+    print(match next { Ok(v) => f"Ok: {v}", Err(e) => f"Err: {e.text}" })
+    // Everybody who waits while the owner fails learns of it
+    m.reset(7)
+    let failed = Atomic(0)
+    let inside = Atomic(false)
+    let owner = spawn (attempt { m.lock(|mut v| { v = 0; inside.store(true); time.sleep(Duration.from_millis(20)); v = 5 / zero; v }) }).is_err()
+    while !inside.load() { task.yield_now() }
+    scope { for i in 0..32 { spawn { let r = if i % 2 == 0 { attempt { m.lock(|v| v) } } else { attempt { m.lock(|mut v| { v += 1; v }) } }; if r.is_err() { failed.fetch_add(1) } } } }
+    print(f"{failed.load()} of 32")
+    let _ = owner.join()
+    m.reset(8)
+    print(m.lock(|v| v))
+}

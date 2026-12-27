@@ -1,9 +1,10 @@
 // The ELF format of Linux on ARM64: object files and libraries that are read, programs and
-// libraries that are written. It works on the tables of image.r like macho.r, and no tool of the
+// libraries that are written. Object files for x86-64 are read too, for pe.r. It works on the tables of image.r like macho.r, and no tool of the
 // system takes part. Overview: docs/image.md.
 
 fn ELF_MAGIC() -> int { return 0x464C457F }
 fn ELF_CPU() -> int { return 183 }              // AArch64
+fn elf_cpu(l: Link) -> int { return if l.opts.x64 { 62 } else { ELF_CPU() } }
 fn ELF_SEC() -> int { return 64 }               // bytes of a row in the table of sections
 fn ELF_SYM() -> int { return 24 }               // of a symbol and of a reference
 fn ELF_REL() -> int { return 24 }
@@ -43,7 +44,7 @@ fn elf_type(mut l: Link, f: ObjFile) -> int {
         return 0
     }
     // 64 bits, lowest byte first, version 1
-    if (obj_u32(l, f, 4) & 0xFFFFFF) != 0x010102 || elf_u16(l, f, 18) != ELF_CPU() {
+    if (obj_u32(l, f, 4) & 0xFFFFFF) != 0x010102 || elf_u16(l, f, 18) != elf_cpu(l) {
         obj_bad(l, f, "is made for another processor")
         return 0
     }
@@ -128,7 +129,7 @@ fn elf_section(mut l: Link, mut f: ObjFile, p: int, texts: int, texts_size: int)
             obj_bad(l, f, "is damaged: a section does not fit")
         } else if (align & (align - 1)) != 0 {
             obj_bad(l, f, "is damaged: a section has an impossible alignment")
-        } else if align > l.page {
+        } else if align > link_most_align(l) {
             obj_bad(l, f, "a section wants to be aligned to more than a page")
         }
     }
@@ -160,11 +161,16 @@ fn elf_place(mut l: Link, f: ObjFile, name: int, tag: int, flags: int) -> int {
         put_name(l.msg, l.names, name)
         return 0
     }
+    if l.opts.windows && ((flags & 0x400) != 0 || tag >= 14) {
+        obj_bad(l, f, if tag >= 14 { "has routines that are to be called at the start or the end, which is not supported for Windows" } else { "has thread variables, which are not supported for Windows" })
+        return 0
+    }
     if (flags & 0x400) != 0 { return link_sec_named(l, SEG_DATA(), if zero { "__tbss" } else { "__tdata" }, if zero { SEC_VALUES_ZERO() } else { SEC_VALUES() }, if zero { 4 } else { 3 }) }
     if tag >= 14 { return link_sec_named(l, SEG_CONST(), if tag == 15 { "__fini_array" } else { "__init_array" }, if tag == 15 { SEC_FINIS() } else { SEC_INITS() }, 2) }
     let c = if l.names.size.d[name] > 0 { l.names.text.d[l.names.start.d[name]] } else { 0 }
     let fixed = write && link_name_starts(l.names, name, ".data.rel.ro")    // addresses, constant once they are known
-    let seg = if fixed && !zero { SEG_CONST() } else if write || zero { SEG_DATA() } else { SEG_CODE() }
+    // Windows has constants apart from code and fills in addresses among them
+    let seg = if (fixed || (l.opts.windows && !write && !code)) && !zero { SEG_CONST() } else if write || zero { SEG_DATA() } else { SEG_CODE() }
     let kind = if zero { SEC_ZERO() } else if code { SEC_CODE() } else { SEC_PLAIN() }
     let rank = if zero { 5 } else if seg == SEG_DATA() { 1 } else { 2 }
     if c == 95 || (c >= 97 && c <= 122) || (c >= 65 && c <= 90) { return link_sec_of(l, seg, name, kind, rank) }
@@ -278,7 +284,7 @@ fn elf_symbol(mut l: Link, f: ObjFile, p: int) -> int {
 
 // Room without a value; the largest wish wins, a definition wins over all
 fn elf_common(mut l: Link, f: ObjFile, name: int, align: int, size: int) -> int {
-    if size < 0 || size > 0xF0000000 || align < 1 || align > l.page || (align & (align - 1)) != 0 {
+    if size < 0 || size > 0xF0000000 || align < 1 || align > link_most_align(l) || (align & (align - 1)) != 0 {
         obj_bad(l, f, "is damaged: a common symbol is too large")
         return 0 - 1
     }
@@ -352,6 +358,31 @@ fn elf_ref_kind(tag: int) -> int {
     return 0
 }
 
+// The same for x86-64. `loads` = the instruction is a mov that may become a lea, so the cell can be saved
+fn elf_ref_kind_x64(tag: int, loads: bool) -> int {
+    if tag == 1 { return R_ABS() }
+    if tag == 2 { return R_PC32() }
+    if tag == 4 { return R_CALL() }
+    if tag == 9 { return R_CELLPC32() }
+    if tag == 10 { return R_ABSU32() }
+    if tag == 11 { return R_ABS32() }
+    if tag == 24 { return R_HERE() }
+    if tag == 41 || tag == 42 { return if loads { R_GOTPC32() } else { R_CELLPC32() } }
+    return 0
+}
+
+// Files count a distance from the place of its four bytes, the kinds of obj.r from their end
+fn elf_ref_x64(mut l: Link, mut f: ObjFile, s: int, at: int, tag: int, sym: int, add: int) {
+    mut loads = false
+    if at >= 2 && at <= f.bytes.d[s] - 4 && add == 0 - 4 && !link_sec_is_zero(f.kind.d[s]) {
+        let p = f.at + f.from.d[s] + at
+        loads = l.files.bytes.d[p - 2] == 0x8B && (l.files.bytes.d[p - 1] & 0xC7) == 5
+    }
+    let kind = elf_ref_kind_x64(tag, loads)
+    let near = kind == R_PC32() || kind == R_CALL() || kind == R_CELLPC32() || kind == R_GOTPC32()
+    elf_ref_enter(l, f, s, at, tag, kind, sym, if near { add + 4 } else { add })
+}
+
 fn elf_refs(mut l: Link, mut f: ObjFile, s: int) {
     f.r_at.n = 0
     f.r_kind.n = 0
@@ -362,18 +393,24 @@ fn elf_refs(mut l: Link, mut f: ObjFile, s: int) {
     while i < f.nrel.d[s] && l.bad == 0 {
         let p = f.rel.d[s] + ELF_REL() * i
         let tag = obj_u32(l, f, p + 8)
-        if tag != 0 && tag != 256 { elf_ref(l, f, s, obj_u64(l, f, p), tag, obj_u32(l, f, p + 12), obj_u64(l, f, p + 16)) }
+        if l.opts.x64 {
+            if tag != 0 { elf_ref_x64(l, f, s, obj_u64(l, f, p), tag, obj_u32(l, f, p + 12), obj_u64(l, f, p + 16)) }
+        } else if tag != 0 && tag != 256 { elf_ref(l, f, s, obj_u64(l, f, p), tag, obj_u32(l, f, p + 12), obj_u64(l, f, p + 16)) }
         i += 1
     }
     if l.bad == 0 { obj_refs_store(l, f, s) }
 }
 
 fn elf_ref(mut l: Link, mut f: ObjFile, s: int, at: int, tag: int, sym: int, add: int) {
-    let kind = elf_ref_kind(tag)
+    elf_ref_enter(l, f, s, at, tag, elf_ref_kind(tag), sym, add)
+}
+
+fn elf_ref_enter(mut l: Link, mut f: ObjFile, s: int, at: int, tag: int, kind: int, sym: int, add: int) {
     if kind == 0 || (add != 0 && (kind == R_GOTPAGE() || kind == R_GOTLOW() || kind == R_VARPAGE() || kind == R_VARLOW())) {
         obj_bad(l, f, "has a reference of a type that is not supported: ")
         put_int(l.msg, tag)
         // Addresses that fill several instructions or four bytes
+        if l.opts.x64 { return }
         if tag == 258 || tag == 259 || (tag >= 263 && tag <= 270) { put_str(l.msg, "; it has to be compiled with -fPIC") }
         return
     }
@@ -396,6 +433,10 @@ fn elf_ref(mut l: Link, mut f: ObjFile, s: int, at: int, tag: int, sym: int, add
             return
         }
     }
+    if (kind == R_ABS32() || kind == R_ABSU32()) && q >= 0 {
+        elf_ref_narrow(l, f, to)
+        return
+    }
     if kind == R_ABS() && l.secs.seg.d[f.to.d[s]] == SEG_CODE() {
         obj_bad(l, f, "has an address among constants or code, which is known only when the program starts; it has to be compiled with -fPIC")
         return
@@ -407,11 +448,25 @@ fn elf_ref(mut l: Link, mut f: ObjFile, s: int, at: int, tag: int, sym: int, add
     ints_push(f.r_minus, 0 - 1)
 }
 
+// Four bytes hold no address: programs stand above four gigabytes
+fn elf_ref_narrow(mut l: Link, f: ObjFile, to: int) {
+    obj_bad(l, f, "wants an address in four bytes: ")
+    let n = l.msg.n
+    link_put_row(l.msg, l, to)
+    // The symbol of a section has no name
+    if l.msg.n == n { put_name(l.msg, l.names, l.secs.name.d[l.pieces.sec.d[l.rows.piece.d[to]]]) }
+    put_str(l.msg, "; it has to be reached from rip (-fPIC)")
+}
+
 // The kinds from R_HERE() on: see image.r
 fn elf_ref_apply(mut l: Link, at: int, i: int, place: int) {
     let kind = l.refs.kind.d[i]
     let to = l.refs.to.d[i]
     let add = l.refs.add.d[i]
+    if kind >= R_PC32() {
+        elf_ref_apply_x64(l, at, kind, to, place, add)
+        return
+    }
     if kind >= R_VARPAGE() {
         elf_var_apply(l, at, kind, to, place, add)
         return
@@ -437,6 +492,31 @@ fn elf_ref_apply(mut l: Link, at: int, i: int, place: int) {
         let mask = ((1 << bits) - 1) << 5
         if (d & 3) != 0 || d < 0 - (2 << bits) || d >= (2 << bits) { link_ref_far(l, at) }
         set_u32(l.out, at, (get_u32(l.out, at) & ~mask) + ((d << 3) & mask))
+    }
+}
+
+fn elf_ref_apply_x64(mut l: Link, at: int, kind: int, to: int, place: int, add: int) {
+    if kind == R_CELLPC32() || (kind == R_GOTPC32() && place == LINK_NO_PLACE()) {
+        link_ref_near(l, at, link_cell_place(l, to) + add)
+    } else if kind == R_GOTPC32() {
+        link_ref_near_direct(l, at, place)
+    } else if kind == R_PC32() {
+        if place != LINK_NO_PLACE() {
+            link_ref_near(l, at, place + add)
+        } else if link_fail(l, "a distance to a symbol outside of the image is asked for: ") {
+            link_put_row(l.msg, l, to)
+        }
+    } else {
+        // A number: the file that defines it may come after the one that uses it
+        let v = l.rows.off.d[to] + add
+        let low = if kind == R_ABS32() { 0 - 0x80000000 } else { 0 }
+        if l.rows.piece.d[to] != ROW_NUMBER() {
+            if link_fail(l, "an address is wanted in four bytes: ") { link_put_row(l.msg, l, to) }
+        } else if v < low || v > low + 0xFFFFFFFF {
+            if link_fail(l, "a number does not fit into four bytes: ") { link_put_row(l.msg, l, to) }
+        } else {
+            set_u32(l.out, at, v)
+        }
     }
 }
 
@@ -581,6 +661,10 @@ fn elf_row_version(mut l: Link, r: int) -> int {
 // Adds a library: a path, or a name alone. "z", "libz.so" and "libz.so.1" are looked for where Linux keeps
 // its libraries, so this works on Linux only; a path works everywhere. The C library is always there
 fn elf_library(mut h: Host, mut l: Link, path: str) -> bool {
+    if l.opts.windows {
+        if link_fail(l, "libraries cannot be added to a program for Windows: ") { put_str(l.msg, path) }
+        return false
+    }
     mut b = bytes_new(len(path) + 64)
     put_str(b, path)
     mut cut = 0                         // behind the last slash
@@ -641,7 +725,7 @@ fn elf_lib_enter(mut l: Link, at: int, size: int, path: int) -> bool {
     f.at = at
     f.size = size
     if !obj_has(f, 0, 64) { return false }
-    if obj_u32(l, f, 0) != ELF_MAGIC() || (obj_u32(l, f, 4) & 0xFFFFFF) != 0x010102 || elf_u16(l, f, 16) != 3 || elf_u16(l, f, 18) != ELF_CPU() { return false }
+    if obj_u32(l, f, 0) != ELF_MAGIC() || (obj_u32(l, f, 4) & 0xFFFFFF) != 0x010102 || elf_u16(l, f, 16) != 3 || elf_u16(l, f, 18) != elf_cpu(l) { return false }
     let n = elf_count(l, f)
     // Its symbols, their versions, the names of these, and what the dynamic linker reads
     mut syms = 0
@@ -1507,6 +1591,7 @@ fn elf_identity(mut l: Link, x: ElfFile) {
 
 // Links a program or a library for Linux and leaves the whole file in l.out: see link_make
 fn elf_make(mut l: Link, m: Ir, o: Obj, entry: int) -> bool {
+    if l.opts.x64 { return !link_fail(l, "programs for Linux are made for ARM64 only") }
     let rush = o.text.n > 0
     mut x = elf_new()
     link_begin(l, false)

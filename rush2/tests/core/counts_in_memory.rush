@@ -1,0 +1,48 @@
+// h[i] += y in memory, checked: the counts of every length around the size of a turn, and a count that leaves its type.
+// The message tells the number that was there before
+fn count(data: [u8], mut h: [int; 16]) { for b in data { h[b & 15] += 1 } }
+fn weigh(data: [u8], mut h: [int; 16], w: int) { for b in data { h[b & 15] += w } }
+fn lower(data: [u8], mut h: [int; 16], w: int) { for b in data { h[b & 15] -= w } }
+fn turned(data: [u8], mut h: [int; 16], w: int) { for b in data { h[b & 15] = w + h[b & 15] } }
+fn small(data: [u8], mut h: [i32; 16], w: i32) { for b in data { h[b & 15] += w } }
+fn less(data: [u8], mut h: [i32; 16]) { for b in data { h[b & 15] -= 7 } }
+fn natural(data: [u8], mut h: [u64; 16], w: u64) { for b in data { h[b & 15] -= w } }
+fn words(data: [u8], mut h: [u32; 16], w: u32) { for b in data { h[b & 15] += w } }
+
+fn main() {
+    mut bad = 0
+    mut z: u64 = 5
+    for n in 0..40 {
+        mut data = List<u8>()
+        for _ in 0..n {
+            z = z *% 6364136223846793005 +% 1442695040888963407
+            data.push(u8.wrapping(z >> 40) & (if n % 3 == 0 { 3 } else { 255 }))
+        }
+        mut h: [int; 16] = [0; 16]
+        mut g: [int; 16] = [0; 16]
+        mut k: [i32; 16] = [0; 16]
+        count(data, mut h)
+        weigh(data, mut g, n)
+        turned(data, mut g, 5)
+        lower(data, mut g, 2)
+        small(data, mut k, 9)
+        less(data, mut k)
+        for i in 0..16 {
+            mut c = 0
+            for b in data { if int(b & 15) == i { c += 1 } }
+            if h[i] != c || g[i] != c * (n + 3) || int(k[i]) != 2 * c { bad += 1 ; print(f"{n} {i}") }
+        }
+    }
+    let data: List<u8> = [1, 2, 3, 3, 3, 4, 5, 6, 7]
+    for near in [2, 3, 20, 26, 27] {
+        print(attempt { mut h: [int; 16] = [0; 16] ; h[3] = int.MAX - near ; count(data, mut h) ; h[3] })
+        print(attempt { mut h: [int; 16] = [0; 16] ; h[3] = int.MAX - near ; weigh(data, mut h, 9) ; h[3] })
+        print(attempt { mut h: [int; 16] = [0; 16] ; h[3] = int.MAX - near ; turned(data, mut h, 9) ; h[3] })
+        print(attempt { mut h: [int; 16] = [0; 16] ; h[3] = int.MIN + near ; lower(data, mut h, 9) ; h[3] })
+        print(attempt { mut h: [i32; 16] = [0; 16] ; h[3] = i32.MAX - i32(near) ; small(data, mut h, 9) ; h[3] })
+        print(attempt { mut h: [i32; 16] = [0; 16] ; h[3] = i32.MIN + i32(near) ; less(data, mut h) ; h[3] })
+        print(attempt { mut h: [u64; 16] = [100; 16] ; h[3] = u64(near) ; natural(data, mut h, 9) ; h[3] })
+        print(attempt { mut h: [u32; 16] = [0; 16] ; h[3] = u32.MAX - u32(near) ; words(data, mut h, 9) ; h[3] })
+    }
+    print(if bad == 0 { "ok" } else { "wrong" })
+}

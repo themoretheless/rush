@@ -16,7 +16,8 @@ struct Opt {
     early: Ints, hasty: bool,           // see "moments"; hasty = some access of the module may be executed early
     gv: Gvn, pr: Promo, fl: FlowWork, dead: Dead, ft: FactWork, cg: CallGraph, su: SumWork, cl: Classes,
     vg: Cfg, vseen: Ints,               // for the verifier
-    slp: SlpWork
+    slp: SlpWork, fields: FieldWork,
+    time: Ints                          // value to the time when it is ready, see late_sums; -1 between two calls
 }
 
 fn opt_new() -> Opt {
@@ -26,7 +27,7 @@ fn opt_new() -> Opt {
         at: 0, changed: 0, fresh: 0, known: ints_new(32), check: 0, left: 1 << 62, last: 0, early: ints_new(256), hasty: false,
         gv: gvn_new(), pr: promo_new(), fl: flow_new(), dead: dead_new(), ft: ft_new(), cg: calls_new(),
         su: loop_sums_new(), cl: classes_new(), vg: cfg_new(), vseen: ints_new(64),
-        slp: slp_new()
+        slp: slp_new(), fields: fd_new(), time: ints_new(64)
     }
 }
 
@@ -370,6 +371,11 @@ fn P_LATE() -> int { return 22 }        // what may only be done when nothing fo
 fn P_FREE() -> int { return 24 }        // stores into free places are done without a question (opt_late.r)
 fn P_WORDS() -> int { return 23 }       // four bytes from a table become one write (opt_late.r)
 fn P_SLP() -> int { return 25 }         // 2-lane f64x2 / 4-lane f32x4 SLP vectorisation (opt_slp.r)
+fn P_FIELDS() -> int { return 26 }      // x, y, z of a point in registers become vectors, slow operations go in twos (opt_fields.r)
+fn P_DEEP() -> int { return 27 }        // a function in place of its own calls, a few levels (opt_inline.r)
+fn P_AHEAD() -> int { return 28 }       // a round takes the next one along when it knows its way (opt_ahead.r)
+
+fn P_CARRIED() -> int { return 29 }     // functions that share a field in registers come together (opt_carry.r)
 
 fn pass_name(id: int) -> str {
     if id == P_CLEAN() { return "clean" }
@@ -386,7 +392,7 @@ fn pass_name(id: int) -> str {
     if id == P_SINK() { return "sink" }
     if id == P_FACTS() { return "facts" }
     if id == P_CALLS() { return "calls" }
-    if id == P_INLINE() || id == P_MUST() { return "inline" }
+    if id == P_INLINE() || id == P_MUST() || id == P_CARRIED() { return "inline" }
     if id == P_LOOPS() { return "loops" }
     if id == P_VECTORS() { return "vectors" }
     if id == P_SUMS() { return "sums" }
@@ -396,6 +402,9 @@ fn pass_name(id: int) -> str {
     if id == P_WORDS() { return "words" }
     if id == P_FREE() { return "free" }
     if id == P_SLP() { return "slp" }
+    if id == P_FIELDS() { return "fields" }
+    if id == P_DEEP() { return "deep" }
+    if id == P_AHEAD() { return "ahead" }
     return "none"
 }
 
@@ -436,6 +445,7 @@ fn pass_do(mut m: Ir, mut o: Opt, f: int, id: int) -> bool {
     if id == P_FACTS() { return facts(m, o) }
     if id == P_CALLS() { return tail_loop(m, o, f) }
     if id == P_INLINE() || id == P_MUST() { return inline_calls(m, o, f, b2i(id == P_INLINE())) }
+    if id == P_CARRIED() { return inline_calls(m, o, f, 2) }
     if id == P_LOOPS() { return loop_opt(m, o.g, f) }
     if id == P_VECTORS() { return vec_opt(m, o.g, f) }
     if id == P_SINK() { return sink(m, o) }
@@ -446,6 +456,9 @@ fn pass_do(mut m: Ir, mut o: Opt, f: int, id: int) -> bool {
     if id == P_WORDS() { return early_words(m, o) }
     if id == P_FREE() { return late_stores(m, o) }
     if id == P_SLP() { return opt_slp(m, o, f) }
+    if id == P_FIELDS() { return opt_fields(m, o, f) }
+    if id == P_DEEP() { return deepen(m, o, f) }
+    if id == P_AHEAD() { return ahead(m, o) }
     if id == P_LAYOUT() { layout(m, o, f) }
     return true
 }
@@ -507,7 +520,8 @@ fn opt_first(mut m: Ir, mut o: Opt, f: int, level: int) {
         opt_judge(m, o, f)
         return
     }
-    if pass(m, o, f, P_CALLS()) { opt_tidy(m, o, f) }
+    weigh(m, o, f)
+    if pass(m, o, f, P_DEEP()) { opt_tidy(m, o, f) } else { if pass(m, o, f, P_CALLS()) { opt_tidy(m, o, f) } }
     weigh(m, o, f)
     if pass(m, o, f, P_INLINE()) { opt_tidy(m, o, f) }
     opt_scalar(m, o, f)
@@ -538,7 +552,9 @@ fn opt_last(mut m: Ir, mut o: Opt, f: int) {
     // PLACE FOR VECTORS: opt_vec.r. Nothing behind it may undo the shape of vector loops
     if pass(m, o, f, P_VECTORS()) { opt_tidy(m, o, f) }
     if pass(m, o, f, P_SLP()) { opt_tidy(m, o, f) }
+    if pass(m, o, f, P_FIELDS()) { opt_tidy(m, o, f) }
     if pass(m, o, f, P_SUMS()) { pass(m, o, f, P_DCE()) }
+    if pass(m, o, f, P_AHEAD()) { opt_tidy(m, o, f) }
     if pass(m, o, f, P_FITS()) { opt_tidy(m, o, f) }
     pass(m, o, f, P_SINK())
     if pass(m, o, f, P_RETURNS()) {
@@ -553,8 +569,26 @@ fn opt_last(mut m: Ir, mut o: Opt, f: int) {
         if !pass(m, o, f, P_FREE()) { break }
         turns += 1
     }
-    pass(m, o, f, P_LATE())
+    if pass(m, o, f, P_LATE()) { if m.ops.flags[O_NO_RECORDS()] != 0 { pass(m, o, f, P_DCE()) } }
     pass(m, o, f, P_LAYOUT())
+}
+
+// Functions that o.cg.redo marks, callees first; carried: because of fields that travel with the calls
+fn opt_again(mut m: Ir, mut o: Opt, carried: bool) {
+    mut i = 0
+    while i < o.cg.order.n {
+        let f = o.cg.order.d[i]
+        if o.cg.redo.d[f] == 1 {
+            o.fresh = 0
+            ints_fill(o.known, 32, 0)
+            opt_tidy(m, o, f)
+            if carried { if pass(m, o, f, P_CARRIED()) { opt_tidy(m, o, f) } }
+            opt_scalar(m, o, f)
+            opt_judge(m, o, f)
+        }
+        i += 1
+    }
+    drop_unused(m, o)
 }
 
 fn opt_run(mut m: Ir, mut o: Opt, level: int) {
@@ -580,21 +614,8 @@ fn opt_run(mut m: Ir, mut o: Opt, level: int) {
     }
     drop_unused(m, o)
     if level == 0 || m.bad != 0 { return }
-    if o.left > 0 { if signatures(m, o) {
-        i = 0
-        while i < o.cg.order.n {
-            let f = o.cg.order.d[i]
-            if o.cg.redo.d[f] == 1 {
-                o.fresh = 0
-                ints_fill(o.known, 32, 0)
-                opt_tidy(m, o, f)
-                opt_scalar(m, o, f)
-                opt_judge(m, o, f)
-            }
-            i += 1
-        }
-        drop_unused(m, o)
-    } }
+    if o.left > 0 { if signatures(m, o) { opt_again(m, o, false) } }
+    if o.left > 0 { if carry(m, o) { opt_again(m, o, true) } }
     i = 0
     while i < o.cg.order.n {
         ints_fill(o.known, 32, 0)

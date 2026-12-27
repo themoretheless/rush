@@ -1,0 +1,201 @@
+// Sums that are stored lane by lane: the loop has to stop when one of them leaves its type, wherever it stands, and only then.
+@inline(never) fn add(a: [int], b: [int], mut o: [int])
+    requires a.len() == b.len() && a.len() == o.len()
+{
+    for i in 0..a.len() { o[i] = a[i] + b[i] }
+}
+@inline(never) fn sub(a: [int], b: [int], mut o: [int])
+    requires a.len() == b.len() && a.len() == o.len()
+{
+    for i in 0..a.len() { o[i] = a[i] - b[i] }
+}
+/// The number `at` of the sums of n pairs, and the other sums joined
+fn lanes(n: int, at: int, x: int, y: int, less: bool) -> (int, bool) {
+    mut a = (0..n).map(|_| int(5)).collect()
+    mut b = (0..n).map(|_| int(3)).collect()
+    mut o = (0..n).map(|_| int(0)).collect()
+    a[at] = x
+    b[at] = y
+    if less { sub(a, b, mut o) } else { add(a, b, mut o) }
+    let other: int = if less { 2 } else { 8 }
+    (o[at], (0..n).all(|i| i == at || o[i] == other))
+}
+@inline(never) fn one(x: int, y: int, less: bool) -> int { if less { x - y } else { x + y } }
+fn all(n: int, at: int, less: bool, ends: [int]) -> (int, int) {
+    mut wrong = 0
+    mut stopped = 0
+    for x in ends {
+        for y in ends {
+            match (attempt { one(x, y, less) }, attempt { lanes(n, at, x, y, less) }) {
+                (Ok(w), Ok((g, others))) => if g != w || !others { wrong += 1 }
+                (Err(_), Err(_)) => stopped += 1
+                _ => wrong += 1
+            }
+        }
+    }
+    (wrong, stopped)
+}
+@inline(never) fn add_i32(a: [i32], b: [i32], mut o: [i32])
+    requires a.len() == b.len() && a.len() == o.len()
+{
+    for i in 0..a.len() { o[i] = a[i] + b[i] }
+}
+@inline(never) fn sub_i32(a: [i32], b: [i32], mut o: [i32])
+    requires a.len() == b.len() && a.len() == o.len()
+{
+    for i in 0..a.len() { o[i] = a[i] - b[i] }
+}
+/// The number `at` of the sums of n pairs, and the other sums joined
+fn lanes_i32(n: int, at: int, x: i32, y: i32, less: bool) -> (i32, bool) {
+    mut a = (0..n).map(|_| i32(5)).collect()
+    mut b = (0..n).map(|_| i32(3)).collect()
+    mut o = (0..n).map(|_| i32(0)).collect()
+    a[at] = x
+    b[at] = y
+    if less { sub_i32(a, b, mut o) } else { add_i32(a, b, mut o) }
+    let other: i32 = if less { 2 } else { 8 }
+    (o[at], (0..n).all(|i| i == at || o[i] == other))
+}
+@inline(never) fn one_i32(x: i32, y: i32, less: bool) -> i32 { if less { x - y } else { x + y } }
+fn all_i32(n: int, at: int, less: bool, ends: [i32]) -> (int, int) {
+    mut wrong = 0
+    mut stopped = 0
+    for x in ends {
+        for y in ends {
+            match (attempt { one_i32(x, y, less) }, attempt { lanes_i32(n, at, x, y, less) }) {
+                (Ok(w), Ok((g, others))) => if g != w || !others { wrong += 1 }
+                (Err(_), Err(_)) => stopped += 1
+                _ => wrong += 1
+            }
+        }
+    }
+    (wrong, stopped)
+}
+@inline(never) fn add_u64(a: [u64], b: [u64], mut o: [u64])
+    requires a.len() == b.len() && a.len() == o.len()
+{
+    for i in 0..a.len() { o[i] = a[i] + b[i] }
+}
+@inline(never) fn sub_u64(a: [u64], b: [u64], mut o: [u64])
+    requires a.len() == b.len() && a.len() == o.len()
+{
+    for i in 0..a.len() { o[i] = a[i] - b[i] }
+}
+/// The number `at` of the sums of n pairs, and the other sums joined
+fn lanes_u64(n: int, at: int, x: u64, y: u64, less: bool) -> (u64, bool) {
+    mut a = (0..n).map(|_| u64(5)).collect()
+    mut b = (0..n).map(|_| u64(3)).collect()
+    mut o = (0..n).map(|_| u64(0)).collect()
+    a[at] = x
+    b[at] = y
+    if less { sub_u64(a, b, mut o) } else { add_u64(a, b, mut o) }
+    let other: u64 = if less { 2 } else { 8 }
+    (o[at], (0..n).all(|i| i == at || o[i] == other))
+}
+@inline(never) fn one_u64(x: u64, y: u64, less: bool) -> u64 { if less { x - y } else { x + y } }
+fn all_u64(n: int, at: int, less: bool, ends: [u64]) -> (int, int) {
+    mut wrong = 0
+    mut stopped = 0
+    for x in ends {
+        for y in ends {
+            match (attempt { one_u64(x, y, less) }, attempt { lanes_u64(n, at, x, y, less) }) {
+                (Ok(w), Ok((g, others))) => if g != w || !others { wrong += 1 }
+                (Err(_), Err(_)) => stopped += 1
+                _ => wrong += 1
+            }
+        }
+    }
+    (wrong, stopped)
+}
+@inline(never) fn add_u32(a: [u32], b: [u32], mut o: [u32])
+    requires a.len() == b.len() && a.len() == o.len()
+{
+    for i in 0..a.len() { o[i] = a[i] + b[i] }
+}
+@inline(never) fn sub_u32(a: [u32], b: [u32], mut o: [u32])
+    requires a.len() == b.len() && a.len() == o.len()
+{
+    for i in 0..a.len() { o[i] = a[i] - b[i] }
+}
+/// The number `at` of the sums of n pairs, and the other sums joined
+fn lanes_u32(n: int, at: int, x: u32, y: u32, less: bool) -> (u32, bool) {
+    mut a = (0..n).map(|_| u32(5)).collect()
+    mut b = (0..n).map(|_| u32(3)).collect()
+    mut o = (0..n).map(|_| u32(0)).collect()
+    a[at] = x
+    b[at] = y
+    if less { sub_u32(a, b, mut o) } else { add_u32(a, b, mut o) }
+    let other: u32 = if less { 2 } else { 8 }
+    (o[at], (0..n).all(|i| i == at || o[i] == other))
+}
+@inline(never) fn one_u32(x: u32, y: u32, less: bool) -> u32 { if less { x - y } else { x + y } }
+fn all_u32(n: int, at: int, less: bool, ends: [u32]) -> (int, int) {
+    mut wrong = 0
+    mut stopped = 0
+    for x in ends {
+        for y in ends {
+            match (attempt { one_u32(x, y, less) }, attempt { lanes_u32(n, at, x, y, less) }) {
+                (Ok(w), Ok((g, others))) => if g != w || !others { wrong += 1 }
+                (Err(_), Err(_)) => stopped += 1
+                _ => wrong += 1
+            }
+        }
+    }
+    (wrong, stopped)
+}
+@inline(never) fn count(x: [f64], mut n: [int], less: bool)
+    requires x.len() == n.len()
+{
+    if less { for i in 0..x.len() { n[i] -= int((x[i] < 0.0) | (x[i] > 1.0)) } }
+    else { for i in 0..x.len() { n[i] += int((x[i] < 0.0) | (x[i] > 1.0)) } }
+}
+fn counted(n: int, at: int, x: f64, start: int, less: bool) -> (int, bool) {
+    mut f = (0..n).map(|_| 2.0).collect()
+    mut c = (0..n).map(|_| 7).collect()
+    f[at] = x
+    c[at] = start
+    count(f, mut c, less)
+    let other = if less { 6 } else { 8 }
+    (c[at], (0..n).all(|i| i == at || c[i] == other))
+}
+fn all_counted(n: int, at: int, less: bool) -> (int, int) {
+    mut wrong = 0
+    mut stopped = 0
+    for start in [int.MIN, int.MIN + 1, 0, int.MAX - 1, int.MAX] {
+        for x in [-0.5, 0.0, 0.5, 1.0, 1.5] {
+            let step = if x < 0.0 || x > 1.0 { 1 } else { 0 }
+            match (attempt { one(start, step, less) }, attempt { counted(n, at, x, start, less) }) {
+                (Ok(w), Ok((g, others))) => if g != w || !others { wrong += 1 }
+                (Err(_), Err(_)) => stopped += 1
+                _ => wrong += 1
+            }
+        }
+    }
+    (wrong, stopped)
+}
+// What was read is written by the round behind: rounds side by side must not see the new number
+@inline(never) fn back(mut a: [int]) { for i in 1..a.len() { a[i - 1] = a[i] + 1 } }
+@inline(never) fn on(mut a: [int]) { for i in 1..a.len() { a[i] = a[i - 1] + 1 } }
+
+fn main() {
+    let e = [int.MAX, int.MAX - 1, 3, 1, 0, -1, int.MIN + 1, int.MIN]
+    let e32: [i32; 8] = [i32.MAX, i32.MAX - 1, 3, 1, 0, -1, i32.MIN + 1, i32.MIN]
+    let u: [u64; 7] = [u64.MAX, u64.MAX - 1, (u64.MAX >> 1) + 1, u64.MAX >> 1, 2, 1, 0]
+    let u32s: [u32; 7] = [u32.MAX, u32.MAX - 1, (u32.MAX >> 1) + 1, u32.MAX >> 1, 2, 1, 0]
+    mut sum = [(0, 0), (0, 0), (0, 0), (0, 0), (0, 0)]
+    for n in [1, 2, 3, 4, 5, 7, 8, 9, 13, 16, 17, 37, 150] {
+        for at in 0..n {
+            if n > 20 && at % 7 != 1 && at + 4 < n { continue }
+            for less in [false, true] {
+                let r = [all(n, at, less, e), all_i32(n, at, less, e32), all_u64(n, at, less, u), all_u32(n, at, less, u32s), all_counted(n, at, less)]
+                for i in 0..5 { sum[i] = (sum[i].0 + r[i].0, sum[i].1 + r[i].1) }
+            }
+        }
+        mut a = (0..n).map(|i| i * i).collect()
+        back(mut a)
+        assert (1..n).all(|i| a[i - 1] == i * i + 1)
+        on(mut a)
+        assert (0..n).all(|i| a[i] == a[0] + i)
+    }
+    for (wrong, stopped) in sum { print(f"{wrong} wrong, {stopped} stopped") }
+}

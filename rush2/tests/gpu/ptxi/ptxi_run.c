@@ -297,8 +297,8 @@ static void special(X *x, const Ins *i) {
 
 // ---- .ftz ---------------------------------------------------------------------------------------------------------------------------
 // Subnormal operands and results count as zero, with their sign. A result a hair below the smallest normal number would be
-// rounded up to it: the processors of ARM flush before they round, the manual of PTX does not say what a card does. Here
-// it is zero, and l->close counts these cases
+// rounded up to it: the processors of ARM flush before they round, the manual of PTX does not say what a card does. An
+// RTX 5090 rounds to 24 bits first (docs/cuda-check.md). Here it is zero, and l->close counts these cases
 static inline float flush_(float v) { return fabsf(v) < SMALL ? copysignf(0, v) : v; }
 
 static int32_t flushed(X *x, int32_t from, int k) {

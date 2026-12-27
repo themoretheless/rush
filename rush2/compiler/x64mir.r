@@ -149,6 +149,25 @@ struct XArg { mem: int, reg: int }
 // sets the same flags; size: bytes that are compared, 1 when both are known to be small
 struct XCmp { a: int, b: int, sf: int, cc: int, konst: int, imm: int, orig: int, fp: int, flip: int, via: int }
 
+// The pairs that become operations on 256 bits, see x64pair.r
+struct XPair {
+    def: Ints,                          // by virtual register: instruction + 1 that writes it, or -1 - row of a phi
+    defb: Ints,                         // its block
+    use: Ints,                          // first row of its uses + 1
+    who: Ints, unx: Ints,               // by use: instruction, or -1 - row in c.h.arg; next
+    blk: Ints,                          // by instruction: block
+    mate: Ints,                         // by instruction, then by phi: the other half + 1
+    up: Ints,                           // 1 = the upper half
+    top: Ints,                          // by phi: its block
+    argp: Ints, argb: Ints,             // by row of c.h.arg: phi, block it comes from
+    upper: Ints, lower: Ints,           // by virtual register: the one with the other half + 1
+    work: Ints,
+    group: Ints, net: Ints,             // by pair: the pairs it hangs together with; what they save
+    whole: Ints,                        // by virtual register of a lower half: the ymm register
+    twice: Ints,                        // by virtual register: ymm register with it in both halves + 1
+    first: Ints, last: Ints, next: Ints // by instruction: new ones in front of it
+}
+
 struct XSel {
     fun: int, cur: int, val: int,
     home: int,                          // cheapest block for constants used in cur
@@ -159,7 +178,8 @@ struct XSel {
     qc: int,                            // the register with the sticky flag of saturating operations, 0 = none yet
     wide: int,                          // 1 = the function uses ymm registers
     clob: Ints,                         // by function: registers a call of it changes, 0 = not known yet
-    here: Ints                          // by name: 1 = defined in this module
+    here: Ints,                         // by name: 1 = defined in this module
+    y: XPair
 }
 
 struct X64 {
@@ -178,6 +198,11 @@ struct X64 {
     sel: XSel, frame: XFrame, ra: Ra, out: XOut,
     lv: Live, bo: Bounds, pa: Par, lay: Lay
 }
+
+// Kinds of virtual registers: 0 = general, 1 = float, 2 = vector of 16 bytes, 3 = of 32 bytes (x64pair.r). The type of a move that
+// keeps everything such a register holds; TY_WIDE exists only here
+fn TY_WIDE() -> int { return 99 }
+fn xkind_type(kind: int) -> int { return if kind == 3 { TY_WIDE() } else { kind_type(kind) } }
 
 fn xk_of(kind: int) -> int { return kind << 16 }
 

@@ -1,0 +1,17 @@
+//! spec: 2.1 the lowest number divided by -1 does not fit; the instruction of the processor would end the process
+//! expect:
+//! | -9223372036854775808
+//! | 0
+//! status: 101
+//! message:
+//! | error: negation overflows
+//! |   --> division_lowest.rush:16:11 in division_lowest.main$1
+//! |    |  low / m
+//! |   called from main at division_lowest.rush:11:1
+fn main() {
+    let m = int.parse("-1") ?? 0
+    let low = int.MIN + (m + 1)
+    print(low / -m)
+    print(low % m)
+    print(low / m)
+}

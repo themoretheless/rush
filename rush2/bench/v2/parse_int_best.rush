@@ -1,4 +1,5 @@
-// The same over plain bytes: a multiplication and an addition for a digit, nothing else is checked.
+// The same over plain bytes: a multiplication and an addition for a digit, nothing else is checked. The first byte is taken as it is, so that where to
+// read next does not wait for the sign.
 // args: seed n reps
 
 /// Upper 31 bits of a 64-bit linear congruential generator, the same in every implementation.
@@ -15,9 +16,10 @@ fn total(text: [u8]) -> int {
     mut sum = 0
     mut i = 0
     while i < text.len() {
-        let negative = text[i] == '-'
-        if negative { i += 1 }
-        mut v = 0
+        let first = text[i]
+        let negative = first == '-'
+        mut v = if negative { 0 } else { int(first -% '0') }
+        i += 1
         while i < text.len() {
             let d = text[i] -% u8('0')
             if d > 9 { break }

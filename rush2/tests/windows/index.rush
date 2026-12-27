@@ -1,0 +1,24 @@
+//! spec: 4.1, 9.1 an index outside of a list names the values and the calls that led there
+//! expect:
+//! | 30
+//! status: 101
+//! message:
+//! | error: index 3 is outside 0..3
+//! |   --> index.rush:13:39 in at
+//! |    |  prices[i]
+//! |    = i = 3, prices.len = 3
+//! |   called from report at index.rush:16:30
+//! |   called from index.main$1 at index.rush:23:11
+//! |   called from main at index.rush:19:1
+fn at(prices: [int], i: int) -> int { prices[i] }
+fn report(prices: [int], n: int) -> int {
+    mut total = 0
+    for i in 0..n { total += at(prices, i) }
+    total
+}
+fn main() {
+    let prices = [7, 11, 12]
+    let n = int.parse("3") ?? 0
+    print(report(prices, n))
+    print(report(prices, n + 1))
+}

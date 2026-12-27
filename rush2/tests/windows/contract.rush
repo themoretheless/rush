@@ -1,0 +1,18 @@
+//! spec: 5.1 a clause that is not met names itself
+//! expect:
+//! | 4
+//! status: 101
+//! message:
+//! | error: contract not met
+//! |   --> contract.rush:12:5 in half
+//! |    |  requires n % 2 == 0
+//! |   called from contract.main$1 at contract.rush:17:11
+//! |   called from main at contract.rush:14:1
+@inline(never) fn half(n: int) -> int
+    requires n % 2 == 0
+{ n / 2 }
+fn main() {
+    let k = env.args().len() + 8
+    print(half(8))
+    print(half(k + 1))
+}

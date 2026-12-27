@@ -1,0 +1,53 @@
+// Fields of bits out of a number that is used again, in loops: `(x >> n) & mask` with fields at both ends of the
+// number, and tables that are read in a loop deep inside of a function.
+const DIGITS = b"0123456789abcdef"
+
+fn wide(xs: [u64]) -> u64 {
+    mut h: u64 = 7
+    for x in xs {
+        h = h *% 31 +% ((x >> 1) & 1) +% ((x >> 12) & 63) +% ((x >> 32) & 0xffff_ffff) +% ((x >> 62) & 1) +% ((x >> 63) & 1)
+        h = h ^ ((x >> 3) & 0x0fff_ffff_ffff_ffff) ^ x
+        h = h +% ((h >> 1) & 0x7fff_ffff_ffff_ffff) +% ((x >> 1) & 0x3fff_ffff_ffff_ffff) +% ((x >> 2) & u64.MAX)
+    }
+    h
+}
+
+fn narrow(xs: [u32]) -> u32 {
+    mut h: u32 = 7
+    for x in xs {
+        h = h *% 31 +% ((x >> 1) & 1) +% ((x >> 8) & 255) +% ((x >> 30) & 1) +% ((x >> 31) & 1) +% ((x >> 4) & 0x07ff_ffff)
+        h = h ^ ((x >> 16) & 0x7fff) ^ x
+        h = h +% ((x >> 1) & 0x7fff_ffff) +% ((x >> 1) & 0x3fff_ffff) +% ((x >> 2) & u32.MAX)
+    }
+    h
+}
+
+fn signed(xs: [int]) -> int {
+    mut h = 0
+    for x in xs { h = (h *% 33) ^ ((x >> 5) & 1023) ^ ((x >> 56) & 127) ^ ((x >> 60) & 255) ^ x }
+    h
+}
+
+fn hex(xs: [u32]) -> String {
+    mut s = ""
+    for x in xs {
+        for k in 0..2 {
+            let y = x >> (16 * u32(k))
+            s += str.from_utf8([DIGITS[(y >> 12) & 15], DIGITS[(y >> 8) & 15], DIGITS[(y >> 4) & 15], DIGITS[y & 15]]) ?? "?"
+        }
+    }
+    s
+}
+
+fn main() {
+    mut wides = [0, 1, u64.MAX, 1 << 63, 0x8000_0000_7fff_ffff, 0x0123_4567_89ab_cdef]
+    mut x: u64 = 99
+    for _ in 0..40 {
+        x = x *% 6364136223846793005 +% 1442695040888963407
+        wides.push(x)
+    }
+    let narrows = wides.iter().map(|w| u32.wrapping(w ^ (w >> 32))).collect()
+    let signs = wides.iter().map(|w| int.wrapping(w)).collect()
+    print(f"{wide(wides)} {narrow(narrows)} {signed(signs)}")
+    print(hex(narrows[..9]))
+}

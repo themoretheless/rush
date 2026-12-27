@@ -45,7 +45,8 @@ struct Obj {
     text: Bytes, ro: Bytes, data: Bytes, zero: int,
     rels: Rels, syms: Syms,
     traps: Traps, lines: Lines, funs: Funs,
-    linux: bool                         // for Linux: whoever makes the object says so before the back end begins
+    linux: bool,                        // for Linux: whoever makes the object says so before the back end begins
+    x64: bool, windows: bool            // machine code for x86-64; for Windows
 }
 
 fn obj_new() -> Obj {
@@ -56,7 +57,7 @@ fn obj_new() -> Obj {
         traps: Traps { at: ints_new(1024), site: ints_new(1024), left: ints_new(1024), right: ints_new(1024), leaf: ints_new(1024) },
         lines: Lines { at: ints_new(1024), pos: ints_new(1024) },
         funs: Funs { name: ints_new(256), start: ints_new(256), size: ints_new(256) },
-        linux: false
+        linux: false, x64: false, windows: false
     }
 }
 

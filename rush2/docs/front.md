@@ -100,7 +100,7 @@ names interned at the start in a fixed order (`NM_USES`…).
 ## 4. Raw memory in trusted modules
 
 `Ptr<T>` is an address. Operations of the compiler (`RK_BUILTIN`): `p.load(i)`, `p.store(i, v)`, `p.at(i) -> mut T` (place), `p.add(n)`, `Ptr.of(mut place)`, `mem.alloc<T>(r: Region, n) -> Ptr<T>`, `mem.copy(to, from, n)`, `mem.move(to, from, n)`, `mem.fill(p, byte, n)`, `mem.give(r, p, n)` (memory goes back to the region),
-`region_of(place) -> Region` (home of the place, spec 03), `mem.owned<T>() -> bool` (T has owned parts), `T.copy_to(x, r) -> T` (deep copy), `T.give(x, r)`. The containers of the library are written with them. For the memory analysis a `Ptr` inside a structure belongs to the place that holds
+`region_of(place) -> Region` (home of the place, spec 03), `mem.owned<T>() -> bool` (T has owned parts), `mem.cells<T>(n)` (n values of T are made next; the cells of atomic numbers lie side by side), `T.copy_to(x, r) -> T` (deep copy), `T.give(x, r)`. The containers of the library are written with them. For the memory analysis a `Ptr` inside a structure belongs to the place that holds
 the structure: `self.ptr.store(i, v)` writes `self[*]` and keeps v there, `self.ptr.load(i)` is an alias of `self[*]`. An append is a change like every other (spec 3.4); what the solver may still keep, it sees from `mt_append` in the trace, so there is no attribute for it.
 
 ## 5. The lowering

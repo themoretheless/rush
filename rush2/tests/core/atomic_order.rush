@@ -1,0 +1,54 @@
+// All atomic operations have one order that every task sees. Two tasks each store to a cell of their own and then load that of the other:
+// at least one of them has to see the store. A processor that keeps a store back for a moment would let both miss it (compiler/x64mem.r).
+
+const ROUNDS = 20000
+
+struct Cell { n: Atomic<int>, unused: [int; 15] = [0; 15] }
+struct Pair { cells: List<Cell>, at: List<Cell> }
+
+fn pair() -> Pair { Pair(cells: (0..4).map(|_| Cell(Atomic(0))).collect(), at: (0..2).map(|_| Cell(Atomic(0))).collect()) }
+
+/// Both tasks go on at nearly the same time
+fn meet(p: Pair, me: int, i: int) {
+    p.at[me].n.store(i)
+    while p.at[1 - me].n.load() < i { sync.spin_loop() }
+}
+
+@inline(never) fn look(c: Atomic<int>) -> int { c.load() }
+
+fn check(x: int, i: int) { assert x < i, "caught" }
+
+/// One round: the store, something in between, the load
+fn go(p: Pair, me: int, i: int, how: int) -> int {
+    if how == 0 { p.cells[me].n.store(i); p.cells[1 - me].n.load() }
+    else if how == 1 { p.cells[me].n.store(i); p.cells[2 + me].n.store(i); p.cells[1 - me].n.load() }
+    else if how == 2 { p.cells[me].n.store(i); look(p.cells[1 - me].n) }
+    else if how == 3 {
+        p.cells[me].n.store(i)
+        mut k = i & 3
+        while k > 0 { k -= 1 }
+        if k == 0 { p.cells[1 - me].n.load() } else { p.cells[me].n.store(k); 0 }
+    }
+    else if how == 4 { let _ = attempt { p.cells[me].n.store(i); check(i, i); p.cells[me].n.store(i) }; p.cells[1 - me].n.load() }
+    else { p.cells[me].n.store(i); if i & 1 == 0 { p.cells[2 + me].n.store(i) }; p.cells[1 - me].n.load() }
+}
+
+fn run(how: int) -> int {
+    let p = pair()
+    let rounds = if how == 4 { ROUNDS / 10 } else { ROUNDS }
+    let task = spawn {
+        mut seen = List<int>()
+        for i in 1..=rounds { meet(p, 1, i); seen.push(go(p, 1, i, how)) }
+        seen
+    }
+    mut mine = List<int>()
+    for i in 1..=rounds { meet(p, 0, i); mine.push(go(p, 0, i, how)) }
+    let other = task.join()
+    mut missed = 0
+    for i in 0..rounds { if mine[i] <= i && other[i] <= i { missed += 1 } }
+    missed
+}
+
+fn main() {
+    for how in 0..6 { print(f"{how}: {run(how)}") }
+}

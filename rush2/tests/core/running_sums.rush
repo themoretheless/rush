@@ -1,0 +1,71 @@
+// Running sums: every length around the size of a turn, in place and one behind the other in memory, and a sum that leaves
+// int in each round of a turn
+fn step(n: int) -> int { if n > 100000 { print("never") } ; n }
+
+fn sums(a: [int], mut o: [int]) requires a.len() == o.len() { mut s = 0 ; for i in 0..a.len() { s += a[i] ; o[i] = s } }
+fn wrapped(a: [int], mut o: [int]) requires a.len() == o.len() { mut s = 3 ; for i in 0..a.len() { s = s +% a[i] ; o[i] = s } }
+fn mixed(a: [int], mut o: [int]) requires a.len() == o.len() { mut s = 0 ; for i in 0..a.len() { s = s ^ a[i] ; o[i] = s +% i } }
+fn products(a: [int], mut o: [int]) requires a.len() == o.len() { mut s = 1 ; for i in 0..a.len() { s = s *% (a[i] | 1) ; o[i] = s } }
+fn before(a: [int], mut o: [int]) requires a.len() == o.len() { mut s = 0 ; for i in 0..a.len() { o[i] = s ; s += a[i] } }
+fn inside(mut o: [int]) { mut s = 0 ; for i in 0..o.len() { s += o[i] ; o[i] = s } }
+fn ahead(mut o: [int]) { mut s = 0 ; for i in 0..o.len() - 1 { s = s +% o[i] ; o[i + 1] = s } }
+
+fn total(a: [int]) -> List<int> { mut o = a ; sums(a, mut o) ; o }
+
+fn main() {
+    mut bad = 0
+    mut z: u64 = 11
+    for n in 1..70 {
+        for shift in [34, 3, 0] {
+            mut a = List<int>()
+            for _ in 0..n {
+                z = z *% 6364136223846793005 +% 1442695040888963407
+                a.push(int.wrapping(z ^ (z >> 31)) >> shift)
+            }
+            mut o = a
+            mut w = a
+            mut x = a
+            mut p = a
+            mut h = a
+            wrapped(a, mut w)
+            mixed(a, mut x)
+            products(a, mut p)
+            ahead(mut h)
+            mut s = 3
+            mut t = 0
+            mut q = 1
+            mut u = 0
+            for j in 0..n {
+                let i = step(j)
+                s = s +% a[i]
+                t = t ^ a[i]
+                q = q *% (a[i] | 1)
+                if w[i] != s || x[i] != t +% i || p[i] != q { bad += 1 ; print(f"{n} {shift} {i}") }
+                if i > 0 { u = u +% (if i == 1 { a[0] } else { h[i - 1] }) ; if h[i] != u { bad += 1 ; print(f"ahead {n} {shift} {i}") } }
+            }
+            if shift == 34 {
+                mut b = a
+                mut c = a
+                sums(a, mut o)
+                before(a, mut b)
+                inside(mut c)
+                for i in 0..n { if o[i] != w[i] -% 3 || c[i] != o[i] || b[i] != o[i] - a[i] { bad += 1 ; print(f"sums {n} {i}") } }
+            }
+        }
+    }
+    // The sum leaves int in round k, and the next one would bring it back
+    mut caught = 0
+    for n in [2, 3, 4, 5, 8, 9, 13, 16, 31] {
+        for k in 1..n {
+            for sign in [1, -1] {
+                mut a = List<int>()
+                for i in 0..n { a.push(if i == k { if sign > 0 { int.MAX - k + 1 } else { k - int.MAX - 2 } } else if i > k { -5 * sign } else { sign }) }
+                match attempt { total(a) } { Ok(o) => print(f"{n} {k} {sign}: {o[k]}"), Err(_) => caught += 1 }
+                a[k] = sign * (int.MAX - k)
+                match attempt { total(a) } { Ok(o) => if o[k] != sign * int.MAX { bad += 1 ; print("the end of int") }, Err(e) => { bad += 1 ; print(e) } }
+            }
+        }
+    }
+    print(f"{caught} caught")
+    print(if bad == 0 { "ok" } else { "wrong" })
+}

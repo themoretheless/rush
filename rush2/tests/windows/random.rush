@@ -1,0 +1,38 @@
+//! spec: 9.1 random numbers of the system: the first request may come from anywhere, also from the end of a stack
+//! expect:
+//! | true
+//! | true true
+//! | 32 true
+//! | 8 true
+
+
+// Goes n calls down and asks there for random numbers, or for none
+fn deep(n: int, ask: bool) -> int {
+    if n == 0 { return if ask { entropy.bytes(8).len() } else { 8 } }
+    deep(n - 1, ask) + n % 2 - (n % 2)
+}
+fn fits(n: int, ask: bool) -> bool {
+    match attempt { deep(n, ask) } { Ok(x) => x == 8, Err(e) => { assert e.text == "stack overflow"; false } }
+}
+
+fn main() {
+    // How deep the stack is without a request
+    mut (low, high) = (0, 1 << 24)
+    while high - low > 1 {
+        let mid = (low + high) / 2
+        if fits(mid, false) { low = mid } else { high = mid }
+    }
+    print(low > 1000)
+    // The first request comes as close to the end as it can: it overflows there like any other call, until it has room
+    mut n = low
+    mut refused = 0
+    while !fits(n, true) { refused += 1; n -= 16 }
+    print(f"{refused > 0} {n > 0}")
+    let (a, b) = (entropy.bytes(32), entropy.bytes(32))
+    print(f"{a.len()} {a != b}")
+    mut ts = List<Task<int>>()
+    for i in 0..8 { ts.push(spawn { entropy.seed() }) }
+    mut seen = Set<int>()
+    for t in ts { seen.insert(t.join()) }
+    print(f"{seen.len()} {!seen.contains(0)}")
+}

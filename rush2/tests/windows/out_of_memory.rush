@@ -1,0 +1,12 @@
+//! spec: 6.1, 9.1 more memory than any machine has: status 101 and a message, kind 13
+//! expect:
+//! | start
+//! status: 101
+//! stderr: error: out of memory: 70368744177664 bytes were requested
+//! stderr: out_of_memory.rush:
+fn main() {
+    print("start")
+    let n = int.parse("70368744177664") ?? 0
+    let room = List<u8>.with_capacity(n)
+    print(room.len())
+}

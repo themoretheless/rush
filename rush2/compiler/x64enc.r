@@ -81,6 +81,7 @@ fn XW_BT() -> int { return 0x1A3 }              // reg = the number of the bit
 fn XW_CMOV() -> int { return 0x140 }            // + condition
 fn XW_ANDN() -> int { return 0x22F2 }           // ~vvvv & rm
 fn XW_BZHI() -> int { return 0x22F5 }           // rm, the bits from vvvv on cleared
+fn XW_BEXTR() -> int { return 0x22F7 }          // rm, vvvv = first bit + (number of bits << 8)
 fn XW_SHLX() -> int { return 0x26F7 }           // rm shifted by vvvv
 fn XW_SARX() -> int { return 0x2AF7 }
 fn XW_SHRX() -> int { return 0x2EF7 }

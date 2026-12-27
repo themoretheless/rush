@@ -1,17 +1,43 @@
 # Checking the CUDA side on a real card
 
-Kernels and launcher have only run on an imitation of the driver so far. No card, no `ptxas` and no Linux machine has seen them. If you have a card
-of NVIDIA from 2020 or later (sm_80) with driver 525 or later, you can close that gap.
+The kernels agree on one real card (section 1). The launcher has only run on an imitation of the driver so far, on no ARM64 Linux machine with a
+card. If you have a card of NVIDIA from 2020 or later (sm_80) with driver 525 or later, you can add to that.
 
-## 1. The kernels: any machine, Linux or Windows, Python 3.8
+## 1. The kernels: any machine, Linux or Windows
 
-Copy two files into one folder: `tests/gpu/card/check.py` and `tests/gpu/card/cases.xz` (1.1 MB). Nothing is compiled, no toolkit is needed.
+Copy two files into one folder: `tests/gpu/card/check.rush` and `tests/gpu/card/cases.xz` (1.1 MB). With a `rush` for the machine,
+`rush --allow fs.read --allow fs.write --allow proc --allow env check.rush cases.xz` does everything by itself (it needs `cc` and `xz`).
+Without one, the part of `check.rush` that talks to the driver can be taken out and compiled alone; that
+needs a C compiler and `xz`, no toolkit of NVIDIA.
 
-    python3 check.py
+Linux:
 
-It gives 289 launches to the driver, each whole and in two parts, and compares every byte with the expected memory. **Send back all of its output**, also
-when it says that everything agrees: the first line names card and driver, and the line `at the limit 2^-126` tells something the manual leaves open.
-`--only WORD` repeats the cases whose name contains the word. "other NaN" is no mistake.
+    xz -dk cases.xz
+    sed -n '/^const HELPER_C/,/^"""$/p' check.rush | sed '1d;$d' >check.c
+    cc -O2 check.c -o check -ldl
+    ./check cases
+
+Windows, in PowerShell, with the `xz` that comes with Git and clang from LLVM:
+
+    & "$env:ProgramFiles\Git\mingw64\bin\xz.exe" -dk cases.xz
+    ((Get-Content -Raw check.rush) -split '"""')[1] | Set-Content check.c
+    & "$env:ProgramFiles\LLVM\bin\clang.exe" -O2 check.c -o check.exe
+    .\check.exe cases
+
+It gives 289 launches to the driver, each whole and in two parts, and compares every byte with the expected memory. A line `DIFFERENT` tells of every
+launch that is wrong. The line with `#` counts: launches done (578 is all), as expected, with other bits of NaN (no mistake), different. When it ends with
+status 3, the driver failed and the process could not go on: `check cases "" N` continues, N is the first number behind the last `#`. `check cases WORD`
+repeats the cases whose name contains the word. **Send back all of its output**, also when nothing differs.
+
+Results so far:
+
+| card | driver | system | done | as expected | other NaN | different |
+| --- | --- | --- | --- | --- | --- | --- |
+| GeForce RTX 5090 (sm_120) | 13050 | Windows x86-64 | 578 | 524 | 54 | 0 |
+
+**At the limit 2^-126**, the smallest normal number, the manual leaves open what `.ftz` does with a result a hair below. The last line of the output tells.
+The RTX 5090 rounds to 24 bits first and flushes then: 2^-126 (1 - 2^-24), which has 24 bits, becomes zero; 2^-126 (1 - 2^-26) becomes 2^-126, in `mul` and
+in `fma`. `tests/gpu/ptxi` gives zero for both, like the processors of ARM, which flush before they round. So here a card and an ARM processor can differ.
 
 ## 2. The launcher in programs: ARM64 Linux with a card (Grace, DGX Spark, Jetson)
 

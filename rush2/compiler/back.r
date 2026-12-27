@@ -91,8 +91,8 @@ fn back_pack(mut h: Host, algo: int, raw: Bytes, mut out: Bytes) {
 }
 
 // The runtime as an archive, for executables
-fn back_runtime(mut h: Host, linux: bool) -> Bytes {
-    return if linux { back_inside(h, "rush_runtime_linux", "rush_runtime_linux_end") } else { back_inside(h, "rush_runtime", "rush_runtime_end") }
+fn back_runtime(mut h: Host, linux: bool, windows: bool) -> Bytes {
+    return if windows { back_inside(h, "rush_runtime_windows", "rush_runtime_windows_end") } else if linux { back_inside(h, "rush_runtime_linux", "rush_runtime_linux_end") } else { back_inside(h, "rush_runtime", "rush_runtime_end") }
 }
 
 // Machine code of function i: offset, word, then what a reader wants to know: the symbol, the place of a call, the check
@@ -203,6 +203,7 @@ fn back_interp(mut vm: Vm, mut h: Host, m: Ir, fun: int) -> int {
     let how = vm_run(vm, m, fun)
     write_out(1, vm.out)
     if how == 0 { return vm.ret[0] & 255 }
+    if how == 3 { return vm.site & 255 }                    // the program has called exit
     mut b = bytes_new(1024)
     if how == 1 { trap_text(b, h, vm, m, 3, true) }
     else {
@@ -323,6 +324,11 @@ fn put_float(mut b: Bytes, mut h: Host, bits: int) {
     put(fmt, 0)
     mut list = i64_buf(4)
     mut t = u8_buf(64)
+    let own = host_number(bits, t)
+    if own > 0 {
+        put_slice(b, t, 0, own)
+        return
+    }
     mut digits = 15
     while digits <= 17 {
         list[0] = digits
@@ -419,6 +425,13 @@ fn trap_sides(vm: Vm, m: Ir, v: int, mut l: TrapSide, mut r: TrapSide) {
         if m.ins.op[c] == O_ICMP() || m.ins.op[c] == O_FCMP() {
             trap_side(vm, m, m.ins.a[c], l)
             trap_side(vm, m, m.ins.b[c], r)
+            let how = site_bound(m, c, m.ins.x[v])
+            r.value += (how >> 1) - 1
+            if (how & 1) == 1 {
+                let bound = r.value
+                r.value = l.value
+                l.value = bound
+            }
         }
     }
 }

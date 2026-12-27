@@ -1,0 +1,17 @@
+// An arm whose steps fit for nearly all numbers: the size of that range needs 64 bits (compiler/opt_fits.r).
+
+fn turn(start: int, n: int) -> int {
+    mut x = start
+    mut i = 0
+    while i < n {
+        x = if x & 4 != 0 { x / 2 } else { -1 * x - 3 }
+        i += 1
+    }
+    x
+}
+
+fn main() {
+    for x in [1, 5, -9223372036854775807, 9223372036854775803, 9223372036854775801] {
+        print(f"{turn(x, 1)} {turn(x, 2)}")
+    }
+}

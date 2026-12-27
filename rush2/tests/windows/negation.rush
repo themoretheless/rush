@@ -1,0 +1,12 @@
+//! spec: 2.1 the lowest number has no positive counterpart
+//! expect:
+//! | 9223372036854775807
+//! status: 101
+//! stderr: error: negation overflows
+//! stderr:   --> negation.rush:11:11 in negation.main$1
+//! stderr:    |  -(x - 1)
+fn main() {
+    let x = int.parse("-9223372036854775807") ?? 0
+    print(-x)
+    print(-(x - 1))
+}

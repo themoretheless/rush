@@ -1,0 +1,46 @@
+//! other programs: status, both outputs, input, a time limit, the end by force, much text, arguments with every special character
+//! argument: itself
+//! expect:
+//! | 3 [hello] [bad]
+//! | ax
+//! | cx
+//! | NotFound
+//! | Timeout
+//! | true
+//! | 340000
+//! | 5
+//! | [a b]
+//! | ["quoted"]
+//! | [back\slash\]
+//! | []
+//! | [%PATH% ^ & | <x>]
+//! | 40
+fn main() ! Error {
+    let args = env.args()
+    // The second time this program starts itself: it shows what has arrived
+    if !args.is_empty() && args[0] == "show" {
+        for a in args[1..] { print(f"[{a}]") }
+        return
+    }
+    let o = proc.run("cmd", ["/c", "echo hello& echo bad 1>&2& exit 3"], check: false)?
+    print(f"{o.status} [{o.stdout.trim()}] [{o.stderr.trim()}]")
+    let s = proc.run("findstr", ["x"], input: "ax\nb\ncx\n")?
+    for l in s.stdout.lines() { print(l.trim()) }
+    match proc.run("there-is-no-such-program") { Ok(_) => print("?"), Err(e) => print(e.kind) }
+    match proc.run("ping", ["-n", "20", "127.0.0.1"], timeout: Duration.from_millis(300)) { Ok(_) => print("?"), Err(e) => print(e.kind) }
+    let c = proc.spawn("ping", ["-n", "20", "127.0.0.1"])?
+    c.kill()
+    print(c.wait()? != 0)
+    let much = proc.run("findstr", ["0"], input: "0123456789abcdef\n".repeat(20000))?
+    print(much.stdout.len())
+    let me = args[0]
+    let shown = proc.run(me, ["show", "a b", "\"quoted\"", "back\\slash\\", "", "%PATH% ^ & | <x>"])?
+    print(shown.stdout.lines().count())
+    print(shown.stdout, end: "")
+    // Many at once, each with pipes of its own
+    mut tasks = List<Task<Output ! Error>>()
+    for i in 0..40 { tasks.push(spawn proc.run("cmd", ["/c", f"exit {i % 2}"], check: false)) }
+    mut ended = 0
+    for t in tasks { if t.join().is_ok() { ended += 1 } }
+    print(ended)
+}

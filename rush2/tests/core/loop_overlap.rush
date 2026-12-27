@@ -1,0 +1,41 @@
+// Loops that read and write one list at places whose distance is known only when they run: near, touching and far, forwards, backwards and every
+// other number. The same rounds are done once more one by one, through a function that is no loop for vectors.
+fn put(mut a: List<int>, at: int, x: int) { if at >= 0 { a[at] = x } }
+
+fn up(mut a: List<int>, n: int, to: int, from: int) { for i in 0..n { a[to + i] = a[from + i] +% 3 } }
+fn up_slow(mut a: List<int>, n: int, to: int, from: int) { for i in 0..n { put(mut a, to + i, a[from + i] +% 3) ; if a[0] == int.MIN { print("never") } } }
+fn down(mut a: List<int>, n: int, to: int, from: int) { for i in 0..n { a[to - i] = a[from - i] +% 5 } }
+fn down_slow(mut a: List<int>, n: int, to: int, from: int) { for i in 0..n { put(mut a, to - i, a[from - i] +% 5) ; if a[0] == int.MIN { print("never") } } }
+fn cross(mut a: List<int>, n: int, to: int, from: int) { for i in 0..n { a[to + i] = a[from - i] +% 7 } }
+fn cross_slow(mut a: List<int>, n: int, to: int, from: int) { for i in 0..n { put(mut a, to + i, a[from - i] +% 7) ; if a[0] == int.MIN { print("never") } } }
+fn wide(mut a: List<int>, n: int, to: int, from: int) { for i in 0..n { a[to + i] = a[from + i] +% a[from + i + 2] } }
+fn wide_slow(mut a: List<int>, n: int, to: int, from: int) { for i in 0..n { put(mut a, to + i, a[from + i] +% a[from + i + 2]) ; if a[0] == int.MIN { print("never") } } }
+fn steady(mut a: List<int>, n: int, to: int, from: int) { for i in 0..n { a[to + i] = a[from] +% i } }
+fn steady_slow(mut a: List<int>, n: int, to: int, from: int) { for i in 0..n { put(mut a, to + i, a[from] +% i) ; if a[0] == int.MIN { print("never") } } }
+
+fn fresh() -> List<int> { (0..120).map(|i| (i * 7919) % 1009 + 1).collect() }
+
+fn main() {
+    mut bad = 0
+    mut h = 0
+    for n in [0, 1, 2, 3, 4, 5, 8, 13, 16, 31] {
+        for way in -36..37 {
+            for kind in 0..5 {
+                mut a = fresh()
+                mut b = fresh()
+                match kind {
+                    0 => { up(mut a, n, 40 + way, 40) ; up_slow(mut b, n, 40 + way, 40) }
+                    1 => { down(mut a, n, 80 + way, 80) ; down_slow(mut b, n, 80 + way, 80) }
+                    2 => { cross(mut a, n, 40 + way, 70) ; cross_slow(mut b, n, 40 + way, 70) }
+                    3 => { wide(mut a, n, 40 + way, 40) ; wide_slow(mut b, n, 40 + way, 40) }
+                    _ => { steady(mut a, n, 40, 45 + way) ; steady_slow(mut b, n, 40, 45 + way) }
+                }
+                for i in 0..a.len() {
+                    if a[i] != b[i] { bad += 1 ; if bad < 9 { print(f"{n} {way} {kind}: a[{i}] = {a[i]}, not {b[i]}") } }
+                    h = h *% 31 +% a[i]
+                }
+            }
+        }
+    }
+    print(f"{bad} wrong, {h}")
+}

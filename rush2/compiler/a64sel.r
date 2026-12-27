@@ -999,7 +999,31 @@ fn sl_chk(mut c: A64, m: Ir, v: int, site: int) {
     let i = sl_branch(c, m, v, 1, MK_CHK())
     c.s.a[i] = q
     let op = m.ins.op[cond_root(m, v)]
-    if (op == O_ICMP() || op == O_FCMP()) && !site_is_total(m, site) { sl_chk_sides(c, m, q, i) }
+    if (op == O_ICMP() || op == O_FCMP()) && !site_is_total(m, site) {
+        sl_chk_sides(c, m, q, i)
+        check_bound(c.q, m, q, cond_root(m, v), site)
+    }
+}
+
+// The bound of a part as the program has written it, see site_bound
+fn check_bound(mut t: Checks, m: Ir, q: int, cmp: int, site: int) {
+    let how = site_bound(m, cmp, site)
+    if how == 2 { return }
+    if (how >> 1) != 1 {
+        t.rside.d[q] = 3
+        t.rform.d[q] = L_CONST()
+        t.rval.d[q] = m.ins.x[m.ins.b[cmp]] + (how >> 1) - 1
+    }
+    if (how & 1) == 0 { return }
+    let side = t.lside.d[q]
+    let form = t.lform.d[q]
+    let val = t.lval.d[q]
+    t.lside.d[q] = t.rside.d[q]
+    t.lform.d[q] = t.rform.d[q]
+    t.lval.d[q] = t.rval.d[q]
+    t.rside.d[q] = side
+    t.rform.d[q] = form
+    t.rval.d[q] = val
 }
 
 fn sl_chk_sides(mut c: A64, m: Ir, q: int, i: int) {

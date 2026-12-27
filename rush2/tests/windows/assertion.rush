@@ -1,0 +1,15 @@
+//! spec: 4.1 an assertion with a text
+//! expect:
+//! | start
+//! status: 101
+//! message:
+//! | error: k is 3, that is too small
+//! |   --> assertion.rush:13:19 in assertion.main$1
+//! |   called from main at assertion.rush:9:1
+fn main() {
+    let k = env.args().len() + 3
+    print("start")
+    assert k >= 3, "k is three"
+    assert k > 3, f"k is {k}, that is too small"
+    print("not reached")
+}

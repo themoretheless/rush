@@ -1,0 +1,15 @@
+//! spec: 2.1 a product that does not fit
+//! expect:
+//! | 9223372030926249001
+//! status: 101
+//! stderr: error: multiplication overflows
+//! stderr:   --> overflow_mul.rush:10:43 in square
+//! stderr:    |  x * x
+//! stderr:   called from overflow_mul.main$1 at overflow_mul.rush:14:11
+//! stderr:   called from main at overflow_mul.rush:11:1
+@inline(never) fn square(x: int) -> int { x * x }
+fn main() {
+    let x = int.parse("3037000499") ?? 0
+    print(square(x))
+    print(square(x + 1))
+}

@@ -1,0 +1,59 @@
+// Tests of a number against a set, asked by a branch: the set moves down to 0 when it still has 64 bits, and
+// x86-64 takes the comparison and the bit apart.
+fn blank(b: u8) -> bool { b == ' ' || b == '\n' || b == '\r' || b == '\t' }
+
+fn skip(text: [u8], from: int) -> int {
+    mut at = from
+    loop {
+        match text.get(at) ?? 0 {
+            ' ' | '\n' | '\r' | '\t' => at += 1,
+            _ => return at,
+        }
+    }
+}
+
+// Not blank: the opposite of a set
+fn word(text: [u8], from: int) -> int {
+    mut at = from
+    while at < text.len() && !blank(text[at]) { at += 1 }
+    at
+}
+
+// lo + n = 64 and 65: the last set that can move down, and the first that cannot
+fn border(xs: [int]) -> (int, int, int) {
+    mut (a, b, c) = (0, 0, 0)
+    for x in xs {
+        if x == 40 || x == 43 || x == 47 || x == 63 { a = a * 3 % 1000003 + 1 }
+        if x == 40 || x == 43 || x == 47 || x == 64 { b = b * 3 % 1000003 + 1 }
+        if x != 0 && x != 5 && x != 9 && x != 63 { c = c * 3 % 1000003 + 1 }
+    }
+    (a, b, c)
+}
+
+// Below zero, and a condition of its own next to the set
+fn low(xs: [int]) -> (int, int) {
+    mut (a, b) = (0, 0)
+    for x in xs {
+        if x == -3 || x == 1 || x == 6 || x == 20 { a = a * 3 % 1000003 + 1 }
+        if (x == 3 || x == 8 || x == 17 || x == 33) && a % 2 == 0 { b += x }
+    }
+    (a, b)
+}
+
+fn main() {
+    let text = "  \t\r\none two\x0b\x0c!\t \x1f\x20\x21three  \n"
+    let bytes = text.bytes()
+    mut at = 0
+    while at < bytes.len() {
+        let start = skip(bytes, at)
+        at = word(bytes, start)
+        print(f"{start}..{at}")
+    }
+    let all = (0..256).map(|i| u8(i)).collect()
+    let blanks = all.iter().filter(|b| blank(b)).count()
+    print(f"{blanks} {skip(all, 9)} {skip(all, 13)} {skip(all, 32)} {word(all, 0)} {word(all, 33)}")
+    mut xs = (-140..140).collect()
+    xs.extend([int.MIN, int.MAX, int.MIN + 40, int.MIN + 63, 40 + (1 << 32), 63 - (1 << 32), 1 << 63 - 1])
+    print(border(xs))
+    print(low(xs))
+}

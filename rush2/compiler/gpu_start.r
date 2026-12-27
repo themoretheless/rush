@@ -93,9 +93,9 @@ fn gst_doubles(m: Ir, fun: int) -> bool {
     return false
 }
 
-// Whose texts: programs for Linux take CUDA, all others what the runtime says that stands in this compiler
+// Whose texts: programs for Linux and Windows take CUDA, all others what the runtime says that stands in this compiler
 fn gpu_is_cuda(f: Front) -> bool {
-    if (f.va.target & 2) != 0 { return true }
+    if (f.va.target & 6) != 0 { return true }
     mut h = host_new()
     return host_named(h, "rt_gpu_maker") != 0 && host_c(h, "rt_gpu_maker", 0, 0, 0, 0) == GPU_CUDA()
 }

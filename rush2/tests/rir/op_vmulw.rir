@@ -1,0 +1,84 @@
+; vmulw in 2d
+; out: 108366762218618880
+; out: 396175524977639160
+; out: 108366762218618880
+; out: 396175524977639160
+; out: 4294967295
+; out: 0
+; out: -8589934591
+; out: 0
+; out: -8589934591
+; out: -8589934591
+; out: 4294967295
+; out: 9223372034707292160
+; expect: 12
+data @d0 align 16 x"000102030405060708090a0b0c0d0e0f"
+data @d1 align 16 x"0080ff7ffeff0180ff00807f7f0180ff"
+data @d2 align 16 x"01000000ffffffff00000080ffffff7f"
+data @d3 align 16 x"ffffffffffffff7f0000000000000080"
+data @d4 align 16 x"ffffffffffffffffffffffffffffffff"
+func @f(v, v) -> (v) noinline {
+b0:
+  %0 = param.v 0
+  %1 = param.v 1
+  %9 = vmulw.v.2d %0, %1
+  ret %9
+}
+func @main() -> (i64) {
+b0:
+  %1 = addr.i64 @d0
+  %2 = load.v %1[0]
+  %3 = addr.i64 @d1
+  %4 = load.v %3[0]
+  %5 = call.v @f(%2, %4)
+  %6 = vext.i64.2d %5, 0
+  callx @rt_test_print(%6)
+  %7 = vext.i64.2d %5, 1
+  callx @rt_test_print(%7)
+  %8 = addr.i64 @d1
+  %9 = load.v %8[0]
+  %10 = addr.i64 @d0
+  %11 = load.v %10[0]
+  %12 = call.v @f(%9, %11)
+  %13 = vext.i64.2d %12, 0
+  callx @rt_test_print(%13)
+  %14 = vext.i64.2d %12, 1
+  callx @rt_test_print(%14)
+  %15 = addr.i64 @d2
+  %16 = load.v %15[0]
+  %17 = addr.i64 @d3
+  %18 = load.v %17[0]
+  %19 = call.v @f(%16, %18)
+  %20 = vext.i64.2d %19, 0
+  callx @rt_test_print(%20)
+  %21 = vext.i64.2d %19, 1
+  callx @rt_test_print(%21)
+  %22 = addr.i64 @d3
+  %23 = load.v %22[0]
+  %24 = addr.i64 @d3
+  %25 = load.v %24[0]
+  %26 = call.v @f(%23, %25)
+  %27 = vext.i64.2d %26, 0
+  callx @rt_test_print(%27)
+  %28 = vext.i64.2d %26, 1
+  callx @rt_test_print(%28)
+  %29 = addr.i64 @d4
+  %30 = load.v %29[0]
+  %31 = addr.i64 @d4
+  %32 = load.v %31[0]
+  %33 = call.v @f(%30, %32)
+  %34 = vext.i64.2d %33, 0
+  callx @rt_test_print(%34)
+  %35 = vext.i64.2d %33, 1
+  callx @rt_test_print(%35)
+  %36 = addr.i64 @d4
+  %37 = load.v %36[0]
+  %38 = addr.i64 @d2
+  %39 = load.v %38[0]
+  %40 = call.v @f(%37, %39)
+  %41 = vext.i64.2d %40, 0
+  callx @rt_test_print(%41)
+  %42 = vext.i64.2d %40, 1
+  callx @rt_test_print(%42)
+  ret 12
+}

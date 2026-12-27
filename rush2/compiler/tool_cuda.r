@@ -15,7 +15,7 @@
 //     g            through the blob of ptx_kernels and cuda_loop: the launcher takes the level; checks are found in the blob
 //     p            prints the text of the kernel, no launch; p2 = with a line in front as ptxi_check -cases wants it.
 //                  A kernel that cannot be translated is no mistake then
-//     w            writes every launch with text, memory before and after, for tests/gpu/card/check.py
+//     w            writes every launch with text, memory before and after, for tests/gpu/card/check.rush
 
 struct Tool {
     lib: str, level: int, place: int, batch: bool, keep: bool, target: int, again: int, print: int, loose: bool, whole: bool, write: bool,

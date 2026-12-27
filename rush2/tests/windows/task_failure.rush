@@ -1,0 +1,14 @@
+//! spec: 5.3, 9.1 a check that fails in a task ends the one that waits for it, and then the program: status 101
+//! expect:
+//! | start
+//! status: 101
+//! stderr: error: index 9 is outside 0..3
+//! stderr: task_failure.rush:11:
+fn main() {
+    let k = int.parse("9") ?? 0
+    let xs = [1, 2, 3]
+    print("start")
+    let t = spawn xs[k]
+    print(t.join())
+    print("not reached")
+}

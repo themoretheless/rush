@@ -1,0 +1,12 @@
+//! spec: 2.2 a number that does not fit the other type
+//! expect:
+//! | 255
+//! status: 101
+//! stderr: does not fit the target type
+//! stderr:   --> conversion.rush:11:11 in conversion.main$1
+//! stderr:    |  u8(k + 1)
+fn main() {
+    let k = int.parse("255") ?? 0
+    print(u8(k))
+    print(u8(k + 1))
+}

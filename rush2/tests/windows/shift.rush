@@ -1,0 +1,12 @@
+//! spec: 2.1 a shift by the whole width or more
+//! expect:
+//! | -9223372036854775808
+//! status: 101
+//! stderr: error: shift count
+//! stderr:   --> shift.rush:11:11 in shift.main$1
+//! stderr:    |  1 << (k + 1)
+fn main() {
+    let k = int.parse("63") ?? 0
+    print(1 << k)
+    print(1 << (k + 1))
+}

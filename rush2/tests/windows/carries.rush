@@ -1,0 +1,28 @@
+//! spec: 2.1 a comparison behind an addition of a number tells the truth for every sign of that number; the remainder of floats
+//! expect:
+//! | true 9 false 0 false 1
+//! | false 9 true 0 true 1
+//! | true 18446744073709551615 false 0 false 18446744073709551606
+//! | 1.5 -1.5 1.5 0.25
+fn n(s: str) -> int { int.parse(s) ?? 0 }
+fn low(x: u64) -> String {
+    let y = x +% 5
+    if x < 0xFFFF_FFFF_FFFF_FFFB { f"true {y}" } else { f"false {y}" }
+}
+fn high(x: u64) -> String {
+    let y = x +% 5
+    if x >= 0xFFFF_FFFF_FFFF_FFFB { f"true {y}" } else { f"false {y}" }
+}
+fn less(x: u64) -> String {
+    let y = x -% 5
+    if y > x { f"true {y}" } else { f"false {y}" }
+}
+fn main() {
+    let small = u64(n("4"))
+    let edge = u64.MAX -% small
+    print(f"{low(small)} {low(edge)} {low(edge +% 1)}")
+    print(f"{high(small)} {high(edge)} {high(edge +% 1)}")
+    print(f"{less(small)} {less(5)} {less(edge)}")
+    let x = f64(n("15")) / 2.0
+    print(f"{x % 2.0} {-x % 2.0} {x % -2.0} {f32(x) % 0.75 + 0.25}")
+}

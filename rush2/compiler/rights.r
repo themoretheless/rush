@@ -63,6 +63,7 @@ fn right_kind(d: u8_buf, at: int, last: int) -> int {
 }
 
 fn low(c: int) -> int { if c >= 65 && c <= 90 { return c + 32 } ; return c }
+fn upper(c: int) -> int { if c >= 97 && c <= 122 { return c - 32 } ; return c }
 fn is_num(c: int) -> bool { return c >= 48 && c <= 57 }
 fn word_sign(c: int) -> bool {
     if c >= 97 && c <= 122 { return true }
@@ -71,6 +72,15 @@ fn word_sign(c: int) -> bool {
 }
 
 // ---- paths --------------------------------------------------------------------------------------------
+// On Windows a path begins with a drive: C:/folder/file. The places of this machine show whether it has drives
+fn has_drive(d: u8_buf, at: int, last: int) -> bool {
+    if last - at < 3 { return false }
+    if d[at + 1] != 58 || d[at + 2] != 47 { return false }
+    let c = low(d[at])
+    return c >= 97 && c <= 122
+}
+fn with_drives(p: RightPlaces) -> bool { return has_drive(p.home.d, 0, p.home.n) || has_drive(p.root.d, 0, p.root.n) }
+
 // The absolute form of a path as a program writes it: relative to the project, absolute, or ~/...
 fn path_full(p: RightPlaces, d: u8_buf, at: int, last: int, mut o: Bytes, mut e: Bytes) -> bool {
     if at >= last { put_str(e, "the path is empty") ; return false }
@@ -85,9 +95,18 @@ fn path_full(p: RightPlaces, d: u8_buf, at: int, last: int, mut o: Bytes, mut e:
         put_slice(o, p.home.d, 0, p.home.n)
         i = at + 1
     } else {
-        if d[at] != 47 {
-            if p.root.n == 0 { put_str(e, "there is no project folder here: write an absolute path") ; return false }
-            put_slice(o, p.root.d, 0, p.root.n)
+        if with_drives(p) && (d[at] == 47 || has_drive(d, at, last)) {
+            // Without a drive of its own it is that of the project. Two slashes, the name of another machine, are left as they are
+            if d[at] != 47 { put(o, upper(d[at])) ; put(o, 58) ; i = at + 2 } else {
+                if at + 1 < last && d[at + 1] == 47 { put(o, 47) } else {
+                    if has_drive(p.root.d, 0, p.root.n) { put_slice(o, p.root.d, 0, 2) } else { put_slice(o, p.home.d, 0, 2) }
+                }
+            }
+        } else {
+            if d[at] != 47 {
+                if p.root.n == 0 { put_str(e, "there is no project folder here: write an absolute path") ; return false }
+                put_slice(o, p.root.d, 0, p.root.n)
+            }
         }
     }
     mut folder = false
@@ -505,8 +524,11 @@ fn right_norm(p: RightPlaces, d: u8_buf, at: int, last: int, broad: bool, mut o:
         return true
     }
     if k == 5 {
+        // Program Files (x86) is an ordinary folder there
+        let drive = with_drives(p) && has_drive(d, a, last)
         for i in irange(a, last) {
-            if !(word_sign(d[i]) || d[i] == 45 || d[i] == 46 || d[i] == 43 || d[i] == 47) || (d[a] != 47 && d[i] == 47) {
+            let known = word_sign(d[i]) || d[i] == 45 || d[i] == 46 || d[i] == 43 || d[i] == 47 || (drive && (i == a + 1 || d[i] == 32 || d[i] == 40 || d[i] == 41))
+            if !known || (d[a] != 47 && !drive && d[i] == 47) {
                 put_str(e, "a program is a name like `git` or an absolute path")
                 return false
             }

@@ -229,7 +229,7 @@ fn rirc_build(mut t: Rirc, mut m: Ir) -> int {
     mut o = obj_new()
     o.linux = t.linux
     if !back_code(m, o, t.level, t.check) { return rirc_fail(m) }
-    return if image_file(t.h, m, o, back_runtime(t.h, t.linux), entry, io_arg(t.files.d[2])) { 0 } else { rirc_fail(m) }
+    return if image_file(t.h, m, o, back_runtime(t.h, t.linux, false), entry, io_arg(t.files.d[2])) { 0 } else { rirc_fail(m) }
 }
 
 fn rirc_opt(t: Rirc, mut m: Ir) -> int {

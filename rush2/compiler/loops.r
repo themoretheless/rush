@@ -7,6 +7,7 @@
 
 fn LF_INDEPENDENT() -> int { return 1 } // rounds may run in any order
 fn LF_WHOLE() -> int { return 8 }       // a loop that was inside of one that is written out: it is written out as well
+fn LF_COUNTS() -> int { return 16 }     // another way stands in front of it: tables that count bytes (opt_counts.r), running sums by fours (opt_running.r), symbols out of a table (opt_symbols.r)
 fn LF_DONE() -> int { return 2 }        // rest of a loop that was treated: leave it alone
 
 // ---- what was done ------------------------------------------------------------------------
@@ -23,7 +24,11 @@ fn LD_VECTOR() -> int { return 9 }
 fn LD_UNROLL() -> int { return 10 }
 fn LD_POINTER() -> int { return 11 }
 fn LD_TURN() -> int { return 12 }
-fn LD_LAST() -> int { return 16 }
+fn LD_TWIN() -> int { return 13 }
+fn LD_COUNTS() -> int { return 14 }
+fn LD_RUNNING() -> int { return 15 }
+fn LD_SYMBOLS() -> int { return 16 }
+fn LD_LAST() -> int { return 17 }
 
 fn lp_did(mut g: Cfg, what: int) {
     lp_room(g.w.did, LD_LAST())

@@ -1,0 +1,57 @@
+// Divisions in loops whose numbers are known to be small, or not to be zero, only because of how the loop begins and goes on. Every result is
+// compared with q * b + r = a and the size of r.
+fn gcd(a: int, b: int) -> int { mut (a, b) = (a, b) ; while b != 0 { (a, b) = (b, a % b) } ; a }
+fn small(a: int, b: int) -> int { gcd(a & 0xffff_ffff, b & 0xffff_ffff) }
+fn smaller(a: int, b: int) -> int { mut x = a & 0x7fff_ffff ; mut y = b & 0x7fff_ffff ; mut n = 0 ; while y != 0 { n += x / y ; (x, y) = (y, x % y) } ; n }
+fn slow(a: int, b: int) -> int { if b == 0 { a } else { slow(b, a - a / b * b) } }
+
+// One of the numbers grows beyond 32 bits, or only one is small
+fn grows(a: int, b: int) -> int { mut x = a & 0xffff_ffff ; mut n = 0 ; for i in 1..30 { n = n ^ x / ((b & 0xffff) + i) ; x = x * 2 + 1 } ; n }
+fn grows_slowly(a: int, b: int) -> int {
+    mut x = a & 0xffff_ffff
+    mut n = 0
+    for i in 1..30 {
+        let d = (b & 0xffff) + i
+        let q = x / d
+        if x - q * d < 0 || x - q * d >= d { print("wrong") }
+        n = n ^ q
+        x = x * 2 + 1
+    }
+    n
+}
+// The divisor becomes zero in the loop, not at its beginning
+fn falls(a: int, b: int) -> int { mut d = b ; mut n = 0 ; if d != 0 { loop { n += a / d ; d -= 1 ; if n < -5 { break } } } ; n }
+fn digits(a: int, base: int) -> str { mut x = a & 0xffff_ffff ; mut s = "" ; loop { s = f"{x % base}.{s}" ; x = x / base ; if x == 0 { break } } ; s }
+
+// The number itself is not zero, its lower half is
+fn halves(a: int, b: int) -> int {
+    mut d = b
+    mut n = 0
+    while d != 0 {
+        let low = i32.wrapping(d)
+        n = n *% 31 +% (attempt { int(i32.wrapping(a) / low) } ?? -7)
+        d = d >> 8
+    }
+    n
+}
+
+fn main() {
+    let some = [0, 1, 2, 3, 7, 10, 97, 65535, 65536, 0x7fff_ffff, 0x8000_0000, 0xffff_fffe, 0xffff_ffff, 0x1_0000_0000, 0x1_0000_0001, 0x7_0000_0007, int.MAX, -1, -2, -97, int.MIN + 1]
+    mut bad = 0
+    mut h = 0
+    for a in some {
+        for b in some {
+            if gcd(a, b) != slow(a, b) { bad += 1 }
+            if small(a, b) != slow(a & 0xffff_ffff, b & 0xffff_ffff) { bad += 1 }
+            if grows(a, b) != grows_slowly(a, b) { bad += 1 }
+            h = h *% 31 +% smaller(a, b)
+            h = h *% 31 +% gcd(a, b)
+        }
+    }
+    print(f"{bad} wrong, {h}")
+    print(digits(0xffff_ffff, 10))
+    print(digits(-1, 0x1_0000_0000))
+    print(digits(123456, 256))
+    print(f"{halves(1000003, 0x1_0000_0000)} {halves(-5, 0x7700_0000_0000)} {halves(77, 0x1234_5678_9abc)}")
+    print(match attempt { falls(100, 5) } { Ok(n) => f"{n}", Err(_) => "division by zero" })
+}

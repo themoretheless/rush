@@ -1,0 +1,49 @@
+// Lists of the sizes around a chunk of 1 MiB: growing where they are and by moving, in loops that give their memory back,
+// in tasks, several at a time. Every number has to be where it was
+fn check(a: [int], k: int) -> int {
+    mut bad = 0
+    for i in 0..a.len() { if a[i] != i * 7 + k { bad += 1 } }
+    bad
+}
+
+fn grown(n: int, k: int) -> List<int> {
+    mut a = List<int>()
+    for i in 0..n { a.push(i * 7 + k) }
+    a
+}
+
+fn step(a: [int], mut b: [int]) requires a.len() == b.len() { for i in 1..a.len() - 1 { b[i] = a[i - 1] + a[i + 1] - a[i] } }
+
+fn main() {
+    mut bad = 0
+    // 128 KiB, 512 KiB, 1 MiB, and a little less and more
+    for bytes in [131072, 524288, 1048576] {
+        for more in [-4096, -160, -128, -8, 0, 8, 64, 4096] {
+            let n = (bytes + more) / 8
+            let a = grown(n, more)
+            mut b = a
+            let c = (0..n).map(|i| i * 7 + more).collect()
+            step(a, mut b)
+            bad += check(a, more) + check(b, more) + check(c, more)
+        }
+    }
+    // The memory of a round is used again in the next one
+    mut total = 0
+    for r in 0..20 {
+        let n = 16000 + r * 12001
+        let a = (0..n).map(|i| i * 7 + r).collect()
+        mut b = a
+        b.push(1)
+        bad += check(a, r) + check(b[..n], r)
+        total += b.len()
+    }
+    // Two lists that grow in turn
+    mut x = List<int>()
+    mut y = List<int>()
+    for i in 0..200000 { x.push(i * 7) ; y.push(i * 7 + 1) }
+    bad += check(x, 0) + check(y, 1)
+    mut parts: [int; 8] = [0; 8]
+    par for t in 0..8 { parts[t] += check(grown(70000 + t * 20000, t), t) }
+    bad += parts.sum()
+    print(f"{total} {if bad == 0 { "ok" } else { "wrong" }}")
+}

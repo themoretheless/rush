@@ -1,0 +1,85 @@
+// Loops whose rounds wait in a loop of divisions: two rounds go on side by side (compiler/opt_twin.r).
+// Numbers of rounds from 0 on, inner loops that do not run, effects behind them in order.
+
+fn gcd(a: int, b: int) -> int {
+    mut (a, b) = (a, b)
+    while b != 0 { (a, b) = (b, a % b) }
+    a
+}
+
+/// The state of a generator, a total, the largest value and the last one.
+fn numbers(n: int) -> (int, int, int, int) {
+    mut z = 12345
+    mut total = 0
+    mut most = 0
+    mut last = -1
+    for i in 0..n {
+        z = z *% 6364136223846793005 +% 1442695040888963407
+        let d = gcd((z >> 33) & 1023, (z >> 50) & 63)
+        total += d
+        most = max(most, d)
+        last = d * 100 + i
+    }
+    (z, total, most, last)
+}
+
+/// Every third number down from n, from a table, written to another one.
+fn table(n: int, xs: [int]) -> List<int> {
+    mut out = [0; 16]
+    mut i = n
+    while i > 0 {
+        out[i & 15] = out[i & 15] *% 31 +% gcd(i * 360, 5040 + i)
+        i -= 3
+    }
+    for i in 0..n { out[0] = out[0] +% gcd(xs[i & 7], 720720) }
+    out
+}
+
+/// An inner loop that always runs, and steps of its own.
+fn steps(n: int) -> int {
+    mut sum = 0
+    for i in 0..n {
+        mut x = i + 1000000
+        mut k = i & 3
+        loop {
+            x = 1000000007 / (x | 1) +% i
+            k -= 1
+            if k <= 0 { break }
+        }
+        sum = sum *% 31 +% x
+    }
+    sum
+}
+
+fn close(v: f64) -> f64 {
+    mut s = v
+    while s * s - v > 0.000001 { s = 0.5 * (s + v / s) }
+    s
+}
+
+/// A round needs the total of the one before: nothing goes side by side.
+fn chained(n: int) -> int {
+    mut sum = 1
+    for i in 0..n { sum += gcd(sum *% 7919, i * 12) }
+    sum
+}
+
+/// The total overflows in a known round.
+fn large(n: int) -> int {
+    mut sum = 0
+    for i in 0..n { sum += gcd((i + 1) << 60, 1 << 61) }
+    sum
+}
+
+fn main() {
+    let xs = [5, -7, 1 << 40, 0, 30030, 99999, -12, 77]
+    for n in [0, 1, 2, 3, 4, 7, 100, 1001] {
+        let t = table(n, xs)
+        mut h = 0
+        for x in t { h = h *% 31 +% x }
+        mut most = 0.0
+        for i in 0..n { most = max(most, close(i * 0.5 + 1.0)) }
+        print(f"{n}: {numbers(n)} {h} {steps(n)} {chained(n)} {most:.4}")
+    }
+    print(large(3))
+}

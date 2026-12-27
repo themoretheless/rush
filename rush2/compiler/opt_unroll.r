@@ -19,7 +19,7 @@ fn un_latency(op: int) -> int {
     if op == O_FDIV() { return 10 }
     if op == O_FSQRT() { return 13 }
     if op >= O_FMUL() && op <= O_BITS() { return 3 }
-    if op >= O_VSPLAT() && op <= O_VSQXTUN() || op >= O_VSMULL() && op <= O_VUADALP() { return 2 }
+    if op >= O_VSPLAT() && op <= O_VSQXTUN() || op >= O_VSMULL() && op <= O_VUADALP() || op == O_VMULW() { return 2 }
     if op == O_CONST() || op == O_SEXT() || op == O_ZEXT() || op == O_TRUNC() { return 0 }
     return 1
 }
@@ -133,13 +133,15 @@ fn un_sum(m: Ir, mut g: Cfg, r: int, p: int, alone: bool) -> bool {
 }
 
 // A running sum: phi p becomes p + x, and others look at it in every round. In a turn each round adds the sum of the
-// addends so far to the phi of the turn, so the turns wait for each other once and not in every round
+// addends so far to the phi of the turn, so the turns wait for each other once and not in every round.
+// Not on x86-64 for operations of one cycle: a round has no less than one store, and the sums of a turn cost more than the wait
 fn un_running(m: Ir, mut g: Cfg, r: int, p: int) -> bool {
     if m.ins.ty[p] > T_I64() { return false }
     let latch = g.w.t.latch.d[r]
     let v = lp_phi_of(m, p, latch)
     let op = m.ins.op[v]
     let checked = op == O_SADDT() && m.ins.ty[p] == T_I64()
+    if m.ops.flags[O_NO_RECORDS()] != 0 && un_latency(op) == 1 { return false }
     if (!un_is_free(op) && !checked) || !lp_varies(g, m, r, v) || !dominates(g, m.ins.blk[v], latch) { return false }
     let x = if m.ins.a[v] == p { m.ins.b[v] } else { m.ins.a[v] }
     if x == p || (m.ins.a[v] != p && m.ins.b[v] != p) { return false }
@@ -279,10 +281,35 @@ fn un_phis(m: Ir, mut g: Cfg, r: int) {
         }
         p = m.ins.nx[p]
     }
+    // Measured on x86-64: a byte took 1.43 cycles in a round of its own, 0.98 in a turn of two, 0.88 in one of four, 0.87 in one of eight
+    if m.ops.flags[O_NO_RECORDS()] != 0 && un_counts(m, g, r) { g.w.p.d[UM_CHAIN()] = max2(g.w.p.d[UM_CHAIN()], 1) }
+}
+
+// Does the loop count in places that come from memory, as h[a[i]] += 1? The next round may meet the same place
+fn un_counts(m: Ir, mut g: Cfg, r: int) -> bool {
+    mut i = 0
+    while i < g.w.t.count.d[r] {
+        mut v = m.blk.first[lp_block(g.w.t, r, i)]
+        while v >= 0 {
+            if m.ins.op[v] == O_STORE() {
+                let x = m.ins.c[v]
+                if n_uses(m, x) == 2 && lp_varies(g, m, r, x) {
+                    let u = m.ins.a[x]
+                    mut at = m.ins.b[v]
+                    if at < 0 { at = m.ins.a[v] }
+                    while m.ins.op[at] >= O_SEXT() && m.ins.op[at] <= O_TRUNC() { at = m.ins.a[at] }
+                    if m.ins.op[u] == O_LOAD() && m.ins.op[at] == O_LOAD() && m.ins.a[u] == m.ins.a[v] && m.ins.b[u] == m.ins.b[v] && m.ins.x[u] == m.ins.x[v] && lp_varies(g, m, r, at) { return true }
+                }
+            }
+            v = m.ins.nx[v]
+        }
+        i += 1
+    }
+    return false
 }
 
 // Time of one round in units of 1/420 cycle when a turn has n rounds; `saved` checks are gone
-fn un_time(g: Cfg, r: int, n: int, saved: int) -> int {
+fn un_time(m: Ir, g: Cfg, r: int, n: int, saved: int) -> int {
     let joined = un_is_joined(g, n)
     let early = if joined { g.w.x.bad.n - g.w.p.d[UM_AHEAD()] } else { 0 }
     let checks = g.w.p.d[UM_CHECKS()] - saved
@@ -292,20 +319,43 @@ fn un_time(g: Cfg, r: int, n: int, saved: int) -> int {
     let loads = g.w.p.d[UM_LOADS()] * 140 - if joined { g.w.p.d[UM_PAIRS()] * 70 } else { 0 }
     let work = max2(g.w.p.d[UM_FLOATS()] * 105, max2(loads, g.w.p.d[UM_STORES()] * 210))
     let chain = max2(g.w.p.d[UM_CHAIN()], if n > 1 { 0 } else { g.w.p.d[UM_SUMS()] })
+    // On x86-64 the jump back delays the chain a little: a round of one cycle took 1.15 to 1.25 alone, 1.03 to 1.05 in a turn of two, 1.0 in one of four
+    let back = if m.ops.flags[O_NO_RECORDS()] != 0 { 100 / n } else { 0 }
     // One jump that is taken per turn, every other branch inside a round, and the jumps of checks that never happen
     let jumps = (420 + (210 * (g.w.t.count.d[r] - 1) + 168 * (checks - early)) * n) / n
-    return max2(max2(max2(work, ints * 60), max2(chain * 420, jumps)), (all * 42 * n + shared * 42) / n)
+    return max2(max2(max2(work, ints * 60), max2(chain * 420 + back, jumps)), (all * 42 * n + shared * 42) / n)
 }
+
+// Variables that hand their values on, as in (c, b, a) = (b, a, x): each of them costs a move in every round. In a turn of as many rounds
+// as there are variables every value stays in its register until it is not needed any more.
+// Rounds of a turn that leaves out such moves, 0 = there are too few of them. Only x86-64, where it was measured
+fn un_ring(m: Ir, g: Cfg, r: int, size: int) -> int {
+    if m.ops.flags[O_NO_RECORDS()] == 0 { return 0 }
+    mut n = 0
+    mut p = m.blk.first[g.w.t.head.d[r]]
+    while lp_is_phi(m, p) {
+        let next = lp_phi_of(m, p, g.w.t.latch.d[r])
+        if next != p && m.ins.op[next] == O_PHI() && m.ins.blk[next] == g.w.t.head.d[r] { n += 1 }
+        p = m.ins.nx[p]
+    }
+    if n < 4 { return 0 }
+    let rounds = if n > 4 { 8 } else { 4 }
+    return if size * rounds <= UN_RING() { rounds } else { 0 }
+}
+
+fn UN_RING() -> int { return 480 }      // most instructions of such a turn
 
 // Rounds in a turn, 0 = the loop stays as it is
 fn un_copies(m: Ir, mut g: Cfg, r: int) -> int {
     let size = lp_size(g, m, r)
-    let now = un_time(g, r, 1, 0)
+    let ring = un_ring(m, g, r, size)
+    if ring > 0 && g.w.p.d[UM_AHEAD()] == 0 { return ring }
+    let now = un_time(m, g, r, 1, 0)
     mut best = 1
-    mut least = un_time(g, r, 1, g.w.x.lim.n)
+    mut least = un_time(m, g, r, 1, g.w.x.lim.n)
     mut n = 2
     while n <= 8 && size * n <= 64 && (g.w.p.d[UM_AHEAD()] == 0 || un_is_joined(g, n)) {
-        let t = un_time(g, r, n, g.w.x.lim.n)
+        let t = un_time(m, g, r, n, g.w.x.lim.n)
         if t * 20 <= least * 19 {
             best = n
             least = t
@@ -440,7 +490,8 @@ fn un_knows(m: Ir, mut g: Cfg, r: int, v: int, deep: int) -> bool {
         if !un_knows(m, g, r, use_at(m, v, i), deep + 1) { return false }
         i += 1
     }
-    ints_push(g.w.x.list, v)
+    // The way through a phi may have come back to v and left it here, with its operands in front of it
+    if !lp_has(g.w.x.list, v) { ints_push(g.w.x.list, v) }
     return true
 }
 
@@ -901,6 +952,8 @@ fn un_loop(mut m: Ir, mut g: Cfg, r: int) -> bool {
     let h = g.w.t.head.d[r]
     if pre < 0 || g.w.t.latch.d[r] < 0 { return false }
     if lp_latch_cond(m, g, r) < 0 || !lp_ends(m, g, r) || lp_size(g, m, r) > 60 { return false }
+    // Several ways out: the text decides, mostly after a few rounds. On x86-64 the way into the turns costs more than they save
+    if m.ops.flags[O_NO_RECORDS()] != 0 && !lp_one_exit(g, m, r) { return false }
     lp_close(m, g, r)
     lp_count_uses(m, g)
     if !un_measure(m, g, r) { return false }

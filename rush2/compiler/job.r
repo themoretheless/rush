@@ -27,7 +27,7 @@ struct Job {
     cpu: int, ins: int,                         // at the last call of job_step
     tab: Bytes,                                 // decompressed rush_tables when valid, n == 0 when none
     dotr: bool,                                 // files that end with .r are read too (job_dotr)
-    target: int,                                // Vars.target of the checker: 0 = this machine, 2 = Linux on ARM64
+    target: int,                                // Vars.target of the checker: 0 = this machine, 2 = Linux on ARM64, 5 = Windows on x86-64
     cases: int, seed: int,                      // inputs of a test, the seed of all: rush test --cases, --seed
     kept: Bytes                                 // values of the constants of the library that lies inside of this program, empty for any other library
     // Address of the tables that the front end has after reading that library (snap.r), 0 = none; the library is then not read
@@ -38,6 +38,13 @@ fn job_new() -> Job {
                  afrom: ints_new(64), asize: ints_new(64), lib: 0, main: 0 - 1, home: bytes_new(16), root: bytes_new(16), rounds: 0, rec: 0, rows: ints_new(16), edits: ints_new(64),
                  path: bytes_new(1024), info: i64_buf(64), msg: bytes_new(200),
                  sname: bytes_new(200), sfrom: ints_new(32), scpu: ints_new(32), sins: ints_new(32), cpu: 0, ins: 0, tab: bytes_new(8), dotr: false, target: 0, cases: 256, seed: 20250101, kept: bytes_new(8) }
+}
+
+// Does the path begin at a root, so that the working directory does not matter? On Windows: C:/, C: or //machine/share
+fn path_whole(p: Bytes) -> bool {
+    if p.n > 0 { if p.d[0] == 47 { return true } }
+    if !host_windows() || p.n < 2 { return false }
+    return p.d[1] == 58 && ((p.d[0] | 32) >= 97 && (p.d[0] | 32) <= 122)
 }
 
 // ---- files of the system ------------------------------------------------------------------------------------------------------
@@ -420,7 +427,7 @@ fn job_package(mut j: Job, dir: Bytes) -> bool {
         d.n -= 1
         while d.n > 0 && d.d[d.n - 1] != 47 { d.n -= 1 }
     }
-    if dir.n > 0 && dir.d[0] == 47 { return false }
+    if path_whole(dir) { return false }
     d.n = 0
     for i in irange(0, 12) {
         put_str(d, "../")

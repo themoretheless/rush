@@ -1,0 +1,40 @@
+//! spec: 5.3 channels of values with memory and of small ones between tasks that sleep in between: nobody misses a wake
+//! expect:
+//! | 400 79800
+//! | 400 79800
+//! | 20
+fn main() {
+    let texts = Channel<String>(2)
+    let small = Channel<int>(2)
+    let got = Mutex((0, 0))
+    let got2 = Mutex((0, 0))
+    scope {
+        for _ in 0..3 { spawn { for s in texts { let n = int.parse(s) ?? 0; got.lock(|mut g| { g.0 += 1; g.1 += n }) } } }
+        for _ in 0..3 { spawn { for n in small { got2.lock(|mut g| { g.0 += 1; g.1 += n }) } } }
+        scope {
+            for part in 0..4 {
+                spawn { for i in 0..100 { if i % 25 == 0 { time.sleep(Duration.from_micros(200)) }; texts.send(f"{part * 100 + i}") } }
+                spawn { for i in 0..100 { if i % 25 == 0 { time.sleep(Duration.from_micros(200)) }; small.send(part * 100 + i) } }
+            }
+        }
+        texts.close()
+        small.close()
+    }
+    let (n, sum) = got.lock(|g| g)
+    print(f"{n} {sum}")
+    let (n2, sum2) = got2.lock(|g| g)
+    print(f"{n2} {sum2}")
+    // Takers that are asked to end while others still wait for a value
+    let c = Channel<int>(1)
+    mut answers = 0
+    for _ in 0..20 {
+        let gone = spawn c.recv()
+        let stays = spawn c.recv()
+        gone.cancel()
+        c.send(1)
+        let a = gone.join()
+        if a.is_some() { c.send(1) }
+        if stays.join() == Some(1) { answers += 1 }
+    }
+    print(answers)
+}

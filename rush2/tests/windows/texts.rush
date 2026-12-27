@@ -1,0 +1,39 @@
+//! spec: 3.4 texts in UTF-8: bytes and characters, parts, search, splitting, growing
+//! expect:
+//! | 14 7
+//! | ["G", "r", "ü", "ß", "e", "世", "🦀"]
+//! | 🦀世eßürG
+//! | 🦀 1f980 4
+//! | grüsse GRÜSSE
+//! | ["a", "b", "", "c"]
+//! | ["one", "two", "three"]
+//! | [trim]
+//! | Some(4) None true true false
+//! | one-two-three
+//! | ---------
+//! | 40000 2
+//! | x1y x1y1
+//! | true true false
+//! | [240, 159, 166, 128]
+fn main() {
+    let s = "Grüße世🦀"
+    print(f"{s.len()} {s.chars().count()}")
+    print(s.chars().map(|c| f"{c}").collect())
+    let back: String = s.chars().rev().collect()
+    print(back)
+    let crab = '🦀'
+    print(f"{crab} {int(crab):x} {crab.len_utf8()}")
+    print(f"{"GRÜSSE".to_lowercase()} {"grüsse".to_uppercase()}")
+    print("a,b,,c".split(',').collect())
+    print("  one two\tthree\n".split_whitespace().collect())
+    print(f"[{"  trim ".trim()}]")
+    print(f"{s.find("ß")} {s.find("x")} {s.contains("世")} {s.starts_with("Gr")} {s.ends_with("G")}")
+    print(["one", "two", "three"].join("-"))
+    print("-".repeat(9))
+    mut long = ""
+    for i in 0..10000 { long += "ü"; long += "ab" }
+    print(f"{long.len()} {long[0..2].len()}")
+    print(f"{"xay".replace("a", "1")} {"xaya".replace("a", "1")}")
+    print(f"{"abc" < "abd"} {"abc" == "ab" + "c"} {"b" < "ab"}")
+    print("🦀".bytes().collect())
+}

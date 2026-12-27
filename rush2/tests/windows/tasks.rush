@@ -1,0 +1,28 @@
+//! spec: 5.3 tasks give their values, start others, are kept in lists; what they take along is theirs
+//! expect:
+//! | 42
+//! | (10, 24)
+//! | [0, 1, 4, 9, 16, 25, 36, 49]
+//! | 1597
+//! | [1, 2, 3, 4] 3
+//! | true
+fn tree(n: int) -> int { if n < 2 { return 1 }; let a = spawn tree(n - 1); let b = tree(n - 2); a.join() + b }
+fn main() {
+    let t = spawn 6 * 7
+    print(t.join())
+    let xs = [1, 2, 3, 4]
+    print(task.join(|| xs.sum(), || xs.product()))
+    mut ts = List<Task<int>>()
+    for i in 0..8 { ts.push(spawn i * i) }
+    mut squares = List<int>()
+    for t in ts { squares.push(t.join()) }
+    print(squares)
+    print(tree(16))
+    mut ys = [1, 2, 3]
+    let kept = spawn ys.len()
+    ys.push(4)
+    print(f"{ys} {kept.join()}")
+    let late = spawn { time.sleep(Duration.from_millis(5)); 1 }
+    while !late.is_finished() { task.yield_now() }
+    print(late.is_finished())
+}

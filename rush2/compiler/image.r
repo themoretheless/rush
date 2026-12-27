@@ -2,9 +2,9 @@
 //
 // The bytes of an image stand in l.out; offsets there equal distances in memory. What is
 // linked, the layout, the references and the tables for messages are the same for all ways
-// an image is used: macho.r and elf.r write it to a file for macOS and for Linux, the last part
-// of this file puts it into memory and runs it. Object files are read by the same two files into
-// the same tables.
+// an image is used: macho.r, elf.r and pe.r write it to a file for macOS, Linux and Windows, the
+// last part of this file puts it into memory and runs it. Object files are read by the first two
+// into the same tables.
 // What the runtime expects of an image: docs/runtime.md. Overview: docs/image.md.
 
 // ---- segments, sections, pieces --------------------------------------------------------
@@ -96,6 +96,10 @@ fn R_VARLOW() -> int { return 18 }      // ldr x, low 12 bits of the address of 
 fn R_VARHIGH() -> int { return 19 }     // add, bits 12 to 23 of the distance
 fn R_VARREST() -> int { return 20 }     // add, load or store: low 12 bits of the distance
 fn R_VARCALL() -> int { return 21 }     // up to 24: the four instructions that ask the system for the distance
+// Object files for x86-64, beside the kinds of obj.r
+fn R_CELLPC32() -> int { return 34 }    // distance to the cell of a symbol, in an instruction that needs the cell itself
+fn R_ABS32() -> int { return 35 }       // four bytes: a number that is no address, read with its sign
+fn R_ABSU32() -> int { return 36 }      // the same, read without a sign
 
 // Addresses that are known when the program starts. to: a place, or -1 - a row of a library;
 // add: the highest 8 bits of the address of a place, what is added to the address of a row.
@@ -120,6 +124,8 @@ struct LinkParts { text: int, ro: int, data: int, zero: int, glue: int, stubs: i
 struct LinkOpts {
     dylib: bool,                        // a library instead of a program
     linux: bool,                        // for Linux: files of the format ELF
+    x64: bool,                          // machine code for x86-64, otherwise for ARM64
+    windows: bool,                      // for Windows, together with `linux`: what is read is ELF, what is written is not
     names: bool,                        // the names of functions are written
     share: bool,                        // symbols of object files are exported by a program too, not only by a library
     os: int, sdk: int,                  // versions: major << 16 + minor << 8
@@ -208,7 +214,7 @@ fn link_new(mut h: Host) -> Link {
         libs: LinkLibs { name: ints_new(8), path: ints_new(8), handle: ints_new(8), trie: ints_new(8),
             trie_size: ints_new(8), version: ints_new(8), compat: ints_new(8) },
         parts: LinkParts { text: 0, ro: 0, data: 0, zero: 0, glue: 0, stubs: 0, cells: 0, info: 0, unwind: 0, inits: 0, task: 0 },
-        opts: LinkOpts { dylib: false, linux: false, names: true, share: false, os: 0, sdk: 0, install: bytes_new(64), rpaths: ints_new(8) },
+        opts: LinkOpts { dylib: false, linux: false, x64: false, windows: false, names: true, share: false, os: 0, sdk: 0, install: bytes_new(64), rpaths: ints_new(8) },
         sys: link_sys_find(h),
         info: LinkInfo { string: ints_new(64), site: ints_new(64), file: ints_new(64), context: ints_new(64), ncontexts: 0, nsites: 0, nfiles: 0, words: 0, texts: 0 },
         find: LinkFind { row: ints_new(64), address: ints_new(64), member: ints_new(64), group: ints_new(64), lib: ints_new(64), version: ints_new(64), system: ints_new(64) },
@@ -225,7 +231,7 @@ fn link_new(mut h: Host) -> Link {
     put_str(h.name, "/usr/lib/libSystem.B.dylib")
     let name = name_of(l.names, h.name.d, 0, h.name.n)
     put(h.name, 0)
-    let system = if l.sys.linux { host_at(h, l.sys.dlopen, 0, 1, 0, 0, 0, 0) } else { host_at(h, l.sys.dlopen, host_addr(h.name.d), 0x101, 0, 0, 0, 0) }
+    let system = if l.sys.dlopen == 0 { 0 } else if l.sys.linux { host_at(h, l.sys.dlopen, 0, 1, 0, 0, 0, 0) } else { host_at(h, l.sys.dlopen, host_addr(h.name.d), 0x101, 0, 0, 0, 0) }
     link_lib_new(l, name, name, system, 0 - 1, 0, (1359 << 16) + (40 << 8) + 3, 1 << 16)
     link_reset(l)
     return l
@@ -261,6 +267,8 @@ fn link_reset(mut l: Link) {
     l.find.version.n = 0
     l.opts.dylib = false
     l.opts.linux = l.sys.linux
+    l.opts.x64 = false
+    l.opts.windows = false
     l.opts.names = true
     l.opts.share = false
     l.opts.os = (14 << 16) + (4 << 8)       // os_sync_wait_on_address appeared there
@@ -283,7 +291,7 @@ fn link_fail(mut l: Link, what: str) -> bool {
 fn link_begin(mut l: Link, memory: bool) {
     l.memory = memory
     // Linux may have pages of 64 KiB
-    l.page = if l.opts.linux { 65536 } else { 16384 }
+    l.page = if l.opts.windows { 4096 } else if l.opts.linux { 65536 } else { 16384 }
     l.base = 0
     l.head = 0
     l.secs.seg.n = 0
@@ -345,6 +353,9 @@ fn link_begin(mut l: Link, memory: bool) {
 
 // ---- tables -------------------------------------------------------------------------------
 fn link_align(x: int, a: int) -> int { return (x + a - 1) & (0 - a) }
+
+// The largest alignment an address can have. Windows puts images at multiples of 64 KiB
+fn link_most_align(l: Link) -> int { return if l.opts.windows { 65536 } else { l.page } }
 
 fn link_sec_is_zero(kind: int) -> bool {
     let t = kind & 255
@@ -477,12 +488,14 @@ fn link_program(mut l: Link, m: Ir, o: Obj, entry: int) {
     let code = link_sec_named(l, SEG_CODE(), "__text", SEC_CODE(), 0)
     l.parts.text = if o.text.n > 0 { link_piece_own(l, code, o.text.n, 64) } else { 0 - 1 }
     // Constants with addresses in them cannot share a segment with code
-    let seg = if link_outer_names(l, m, o) { SEG_CONST() } else { SEG_CODE() }
+    let fixed = link_outer_names(l, m, o)
+    let seg = if fixed || l.opts.windows { SEG_CONST() } else { SEG_CODE() }
     l.parts.ro = link_piece_own(l, link_sec_named(l, seg, "__const", SEC_PLAIN(), 3), o.ro.n, link_data_align(m, 0))
     l.parts.data = link_piece_own(l, link_sec_named(l, SEG_DATA(), "__data", SEC_PLAIN(), 1), o.data.n, link_data_align(m, 1))
     // Last of all: whatever its size is, everything else stays within reach
     l.parts.zero = link_piece_own(l, link_sec_named(l, SEG_DATA(), "__bss", SEC_ZERO(), 7), o.zero, link_data_align(m, 2))
-    if link_data_align(m, 0) > l.page || link_data_align(m, 1) > l.page || link_data_align(m, 2) > l.page { link_fail(l, "data cannot be aligned to more than a page") }
+    let most = link_most_align(l)
+    if link_data_align(m, 0) > most || link_data_align(m, 1) > most || link_data_align(m, 2) > most { link_fail(l, "data cannot be aligned to more than a page") }
     l.keys.n = 0
     ints_room(l.keys, m.fun.n)
     mut exported = 0
@@ -546,8 +559,8 @@ fn link_outer_names(mut l: Link, m: Ir, o: Obj) -> bool {
 
 fn link_ref_need(kind: int) -> int {
     if kind == R_CALL() { return SYM_USED() + SYM_CALLED() }
-    if kind == R_GOTPAGE() || kind == R_GOTLOW() { return SYM_USED() + SYM_LOADED() }
-    if kind == R_CELL() || kind == R_CELLREL() || kind == R_VARPAGE() || kind == R_VARLOW() { return SYM_USED() + SYM_CELL() }
+    if kind == R_GOTPAGE() || kind == R_GOTLOW() || kind == R_GOTPC32() { return SYM_USED() + SYM_LOADED() }
+    if kind == R_CELL() || kind == R_CELLREL() || kind == R_VARPAGE() || kind == R_VARLOW() || kind == R_CELLPC32() { return SYM_USED() + SYM_CELL() }
     return SYM_USED()
 }
 
@@ -578,8 +591,10 @@ fn link_reach_row(mut l: Link, r: int) {
     }
 }
 
-// Does the code of a piece run on into the piece behind it? Assembly may be written like that
+// Does the code of a piece run on into the piece behind it? Assembly may be written like that, but not
+// for x86-64, where instructions cannot be read from their end
 fn link_runs_on(l: Link, p: int) -> bool {
+    if l.opts.x64 { return false }
     if l.pieces.src.d[p] < 0 || (l.secs.kind.d[l.pieces.sec.d[p]] & 0x80000000) == 0 { return false }
     mut at = l.pieces.src.d[p] + l.pieces.size.d[p]
     if p + 1 >= l.pieces.src.n { return false }
@@ -663,7 +678,7 @@ fn link_cells(mut l: Link) {
     }
     l.parts.cells = if l.cells.n > 0 { link_piece_own(l, link_sec_named(l, SEG_CONST(), "__got", SEC_CELLS(), 0), 8 * l.cells.n, 8) } else { 0 - 1 }
     let kind = SEC_CODE() + SEC_STUBS()
-    l.parts.stubs = if l.stubs.n > 0 { link_piece_own(l, link_sec_named(l, SEG_CODE(), "__stubs", kind, 1), LINK_STUB_BYTES() * l.stubs.n, 4) } else { 0 - 1 }
+    l.parts.stubs = if l.stubs.n > 0 { link_piece_own(l, link_sec_named(l, SEG_CODE(), "__stubs", kind, 1), link_stub_bytes(l) * l.stubs.n, 4) } else { 0 - 1 }
 }
 
 // ---- layout ----------------------------------------------------------------------------------
@@ -700,7 +715,7 @@ fn link_layout(mut l: Link) {
         }
         ints_push(l.segs.fill, fill)
         ints_push(l.segs.end, at)
-        if !l.opts.linux || l.memory { at = link_align(at, l.page) } else if (at & (l.page - 1)) != 0 { at += l.page }
+        if !l.opts.linux || l.opts.windows || l.memory { at = link_align(at, l.page) } else if (at & (l.page - 1)) != 0 { at += l.page }
         seg += 1
     }
     // References reach four gigabytes; less is allowed so that nothing has to be counted twice
@@ -769,7 +784,7 @@ fn link_row_branch(l: Link, r: int) -> int {
     let to = link_row_place(l, r)
     if to != LINK_NO_PLACE() && l.rows.stub.d[r] == 0 { return to }
     if to != LINK_NO_PLACE() && to > l.segs.end.d[0] - 0x8000000 && to < 0x8000000 { return to }
-    return link_part_place(l, l.parts.stubs) + LINK_STUB_BYTES() * (l.rows.stub.d[r] - 1)
+    return link_part_place(l, l.parts.stubs) + link_stub_bytes(l) * (l.rows.stub.d[r] - 1)
 }
 
 // ---- addresses inside the image ----------------------------------------------------------------
@@ -891,7 +906,7 @@ fn link_cells_fill(mut l: Link) {
     }
     i = 0
     while i < l.stubs.n {
-        link_put_stub(l, link_part_place(l, l.parts.stubs) + LINK_STUB_BYTES() * i, link_cell_place(l, l.stubs.d[i]))
+        link_put_stub(l, link_part_place(l, l.parts.stubs) + link_stub_bytes(l) * i, link_cell_place(l, l.stubs.d[i]))
         i += 1
     }
 }
@@ -968,6 +983,10 @@ fn link_code_distance(l: Link, at: int) -> int {
 // adrp, ldr, br through x17. x16 is left alone: a failed check in a function without a frame
 // record keeps the return address of its caller there on the way to rt_trapped
 fn link_put_stub(mut l: Link, at: int, cell: int) {
+    if l.opts.x64 {
+        link_put_jump(l, at, cell)
+        return
+    }
     set_u32(l.out, at, 0x90000011)
     set_u32(l.out, at + 4, 0xF9400231)
     set_u32(l.out, at + 8, 0xD61F0220)
@@ -983,8 +1002,12 @@ fn link_ref_odd(mut l: Link, at: int) {
     if link_fail(l, "a load or store needs an aligned address, place ") { put_int(l.msg, at) }
 }
 
-// bl, b: 26 bits, counted in instructions
+// bl, b: 26 bits, counted in instructions; call, jmp of x86-64
 fn link_ref_branch(mut l: Link, at: int, to: int) {
+    if l.opts.x64 {
+        link_ref_near(l, at, to)
+        return
+    }
     let d = to - at
     if d < 0 - 0x8000000 || d >= 0x8000000 || (d & 3) != 0 {
         link_ref_far(l, at)
@@ -1035,6 +1058,10 @@ fn link_ref_low_direct(mut l: Link, at: int, to: int) {
 // are written out here and work on whole instructions. The rest is only noted and done
 // afterwards: a loop without calls runs several times faster
 fn link_refs_of_program(mut l: Link, o: Obj) {
+    if l.opts.x64 {
+        link_refs_x64(l, o)
+        return
+    }
     let n = o.rels.at.n
     let base = l.spare.d[S_TEXT()]
     if o.text.n > 0 {
@@ -1126,6 +1153,61 @@ fn link_ref_rare(mut l: Link, o: Obj, i: int) {
         link_ref_low_direct(l, at, to)
     } else {
         link_ref_low(l, at, cell)
+    }
+}
+
+// ---- x86-64: instructions with addresses in them ----------------------------------------------------
+fn link_stub_bytes(l: Link) -> int { return if l.opts.x64 { 8 } else { LINK_STUB_BYTES() } }
+
+// jmp [rip + distance to a cell], and two bytes nobody reaches. No register changes
+fn link_put_jump(mut l: Link, at: int, cell: int) {
+    set_u32(l.out, at, 0x000025FF)
+    set_u32(l.out, at + 4, 0xCCCC0000)
+    link_ref_near(l, at + 2, cell)
+}
+
+// The four bytes at `at` hold the distance from their end
+fn link_ref_near(mut l: Link, at: int, to: int) {
+    let d = to - at - 4
+    if d < 0 - 0x80000000 || d >= 0x80000000 {
+        link_ref_far(l, at)
+        return
+    }
+    set_u32(l.out, at, d)
+}
+
+// mov reg, [rip + distance to a cell] becomes lea when the address itself is within reach
+fn link_ref_near_direct(mut l: Link, at: int, to: int) {
+    if l.out.d[at - 2] != 0x8B || (l.out.d[at - 1] & 0xC7) != 5 {
+        if link_fail(l, "the address of a symbol is loaded by an unusual instruction, place ") { put_int(l.msg, at) }
+        return
+    }
+    l.out.d[at - 2] = 0x8D
+    link_ref_near(l, at, to)
+}
+
+// References of the program
+fn link_refs_x64(mut l: Link, o: Obj) {
+    if o.text.n > 0 { buf_copy(l.out.d, l.spare.d[S_TEXT()], o.text.d, 0, o.text.n) }
+    mut i = 0
+    while i < o.rels.at.n && l.bad == 0 {
+        let kind = o.rels.kind.d[i]
+        let name = o.rels.name.d[i]
+        let at = l.spare.d[o.rels.sect.d[i]] + o.rels.at.d[i]
+        let add = o.rels.add.d[i]
+        if kind == R_CALL() {
+            link_ref_near(l, at, l.mod.branch.d[name] + add)
+        } else if kind == R_PC32() {
+            link_ref_near(l, at, l.mod.place.d[name] + add)
+        } else if kind == R_GOTPC32() {
+            let cell = l.mod.cell.d[name]
+            if cell == LINK_NO_PLACE() { link_ref_near_direct(l, at, l.mod.place.d[name]) } else { link_ref_near(l, at, cell) }
+        } else if kind == R_ABS() {
+            link_ref_rare(l, o, i)
+        } else {
+            if link_fail(l, "the program has a reference that x86-64 does not know: ") { put_int(l.msg, kind) }
+        }
+        i += 1
     }
 }
 

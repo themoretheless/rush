@@ -1,0 +1,11 @@
+//! spec: 4.1 status 1 when main returns an error, which is printed to standard error
+//! expect:
+//! | 5
+//! status: 1
+//! message:
+//! | "five" is not a whole number from -9223372036854775808 to 9223372036854775807
+fn main() ! Error {
+    print(int.parse("5")?)
+    print(int.parse("five")?)
+    print("not reached")
+}

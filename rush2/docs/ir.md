@@ -101,7 +101,7 @@ Vectors (`%r = op.v.SHAPE ...`):
 | `vsplat` | from `i32` or `i64` (low bits) for 16b 8h 4s, `i64` for 2d, `f32` for 4s, `f64` for 2d |
 | `vext.TY.SHAPE %v, LANE` | TY `i32` or `i64` (zero extended), `f32` for 4s, `f64` for 2d; lanes count from 0, the lowest bytes |
 | `vins.v.SHAPE %v, %scalar, LANE` | the scalar as for `vsplat` |
-| `vadd vsub vmul vmla vand vor vxor vnot vneg vabs vbsl` | `vmla` = a*b+c; `vmul`, `vmla` not for 2d; `vbsl %mask, %set, %clear` |
+| `vadd vsub vmul vmla vand vor vxor vnot vneg vabs vbsl` | `vmla` = a*b+c; `vmla` not for 2d, `vmul` for 2d only on x86-64 (see `ve_wide_products` in `compiler/opt_vec.r`); `vbsl %mask, %set, %clear` |
 | `vshl vshr vsar %v, COUNT` | COUNT is a number from 0 to the width of a lane - 1 |
 | `vcmeq vcmgt vcmge vcmhi vcmhs` | lanes of ones or zeros; hi, hs are unsigned |
 | `vsmin vsmax vumin vumax` | not for 2d |
@@ -215,7 +215,7 @@ results, printed output and in whether it traps. Which of several failing checks
 
 ## 8. Programs that test the IR
 
-`tests/rir/*.rir` is the corpus; `tests/run_rir.sh TOOL...` runs it through one or more tools and compares. A tool is called as
+`tests/rir/*.rir` is the corpus; `tests/run_rir.rush TOOL...` runs it through one or more tools and compares. A tool is called as
 `TOOL run FILE`. It runs the function `main`, which has no parameters, and writes to standard output what the program prints, then one
 line `= VALUE` for each result: integers in decimal with their sign, `f32` and `f64` as 8 and 16 hexadecimal digits of their bits,
 `v` as 32 digits with the highest byte first. A failed check ends the output with the line `trap site N` instead, or `trap kind N` when
@@ -234,7 +234,7 @@ look at its bits.
 
 The interpreter (`tool_interp`) is the reference. With `--strict` it also refuses programs that read bytes nobody wrote or break a promise:
 `pure`, `reads`, `total`, `noret`, `ro`, `nt`, `tag`, `independent`. Programs for `tests/rir` pass it, and so should what an optimiser makes
-of them. `tools/rirgen.py` makes random programs that keep these rules, `tools/rirfuzz.py` runs them through several tools.
+of them. `tools/rirgen.rush` makes random programs that keep these rules, `tools/rirfuzz.rush` runs them through several tools.
 
 It counts steps: every instruction that it runs, and one more for each 16 bytes that `mcopy`, `mfill` or a region get. `--steps N` ends a program at a jump backwards
 or a call once N steps are over. A module may grow between two runs (constants, docs/consts.md): `vm_more` tells what was added, `vm_run_more` runs it, and only data
@@ -254,6 +254,8 @@ Wanted by the lowering once the first back end is merged; each needs builder, te
 Done, with all of these parts for ARM64: `qcget.i32`, `vsmull vumull.v.SHAPE %a, %b, UPPER` (SHAPE 16b, 8h or 4s is the source; products of the
 lower or, with 1, the upper half, twice as wide) and `vsadalp vuadalp.v.SHAPE %acc, %v` (SHAPE 16b, 8h or 4s is the shape of `v`; the sums of
 neighbours, twice as wide, are added to `acc` and wrap). x86-64 has them too.
+
+`vmulw.v.2d %a, %b`: products of the lower 32 bits of the lanes, taken as numbers without a sign (`vpmuludq`). x86-64 only.
 
 Records of 2 to 4 lanes in a row (`ld2` .. `st4`), SHAPE 16b, 8h, 4s or 2d, no alignment needed:
 

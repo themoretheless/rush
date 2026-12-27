@@ -1,0 +1,83 @@
+// Totals whose terms multiply numbers of 64 bits. Loops look at the size of the numbers behind each block and do the block again when they are large:
+// numbers around every power of two, a single large or negative one at every place of a turn, products and totals that do not fit.
+struct Row { id: int, count: int, price: int, less: int, note: int }
+
+/// The total of the terms with their halves apart, "none" when it does not fit
+fn wanted(terms: [int]) -> str {
+    mut up = 0
+    mut low = 0
+    for x in terms {
+        up += x >> 32
+        low += x & 0xffffffff
+    }
+    up += low >> 32
+    if up < -2147483648 || up > 2147483647 { return "none" }
+    f"{(up << 32) | (low & 0xffffffff)}"
+}
+
+// Each of them once as a loop that makes a total and once with a list of its terms
+fn dot(a: [int], b: [int]) -> int { mut s = 0 ; for i in 0..a.len() { s += a[i] * b[i] } ; s }
+fn dot_terms(a: [int], b: [int]) -> List<int> { mut o = List<int>() ; for i in 0..a.len() { o.push(a[i] * b[i]) } ; o }
+fn less(a: [int], b: [int], w: int) -> int { mut s = 0 ; for i in 0..a.len() { s += a[i] * w - b[i] * 3 } ; s }
+fn less_terms(a: [int], b: [int], w: int) -> List<int> { mut o = List<int>() ; for i in 0..a.len() { o.push(a[i] * w - b[i] * 3) } ; o }
+fn sums(a: [int], b: [int], w: int) -> int { mut s = 0 ; for i in 0..a.len() { s += (a[i] + b[i]) * (a[i] + w) } ; s }
+fn sums_terms(a: [int], b: [int], w: int) -> List<int> { mut o = List<int>() ; for i in 0..a.len() { o.push((a[i] + b[i]) * (a[i] + w)) } ; o }
+fn apart(a: [int], b: [int]) -> int { mut s = 0 ; for i in 0..a.len() { s += (a[i] - b[i]) * b[i] } ; s }
+fn apart_terms(a: [int], b: [int]) -> List<int> { mut o = List<int>() ; for i in 0..a.len() { o.push((a[i] - b[i]) * b[i]) } ; o }
+fn revenue(a: [Row]) -> int { mut s = 0 ; for x in a { s += x.count * x.price - x.less } ; s }
+fn revenue_terms(a: [Row]) -> List<int> { mut o = List<int>() ; for x in a { o.push(x.count * x.price - x.less) } ; o }
+
+fn said(r: int ! Error) -> str { match r { Ok(n) => f"{n}", Err(_) => "none" } }
+fn exact(r: List<int> ! Error) -> str { match r { Ok(terms) => wanted(terms), Err(_) => "none" } }
+
+fn main() {
+    mut z: u64 = 11
+    mut bad = 0
+    mut fits = 0
+    mut fails = 0
+    for n in [0, 1, 2, 3, 7, 8, 9, 15, 16, 17, 31, 40, 100, 1030, 5000] {
+        for bits in [1, 8, 20, 24, 25, 26, 30, 31, 32, 33, 40, 62] {
+            for kind in 0..6 {
+                mut a = List<int>()
+                mut b = List<int>()
+                for i in 0..n {
+                    z = z *% 6364136223846793005 +% 1442695040888963407
+                    let r = int.wrapping(z ^ (z >> 29))
+                    let far = i == (n * 7 + bits) % (n + 1)
+                    a.push(match kind {
+                        0 => r & ((1 << bits) - 1)
+                        1 => (1 << bits) - 1
+                        2 => if far { 1 << bits } else { r & 1023 }
+                        3 => if far { -(1 << bits) } else { r & 1023 }
+                        4 => (r & 1023) - 512
+                        _ => if far { int.MIN } else { 1 }
+                    })
+                    b.push(match kind {
+                        0 => (r >> 7) & ((1 << (bits / 2)) - 1)
+                        1 => if bits > 31 { i & 1 } else { (1 << bits) - 1 }
+                        2 => (r >> 9) & 7
+                        3 => (r >> 9) & 0xffff
+                        4 => 1 << (bits / 2)
+                        _ => if far { 1 } else { 0 }
+                    })
+                }
+                let rows: List<Row> = (0..n).map(|i| Row(id: -i, count: a[i], price: b[i], less: a[n - 1 - i], note: -1)).collect()
+                let w = [0, 1, -1, 1 << 20, (1 << 32) - 1, 1 << 32, int.MAX][(n + bits + kind) % 7]
+                let got = [
+                    said(attempt { dot(a, b) }), said(attempt { less(a, b, w) }), said(attempt { sums(a, b, w) }),
+                    said(attempt { apart(a, b) }), said(attempt { revenue(rows) })
+                ]
+                let want = [
+                    exact(attempt { dot_terms(a, b) }), exact(attempt { less_terms(a, b, w) }), exact(attempt { sums_terms(a, b, w) }),
+                    exact(attempt { apart_terms(a, b) }), exact(attempt { revenue_terms(rows) })
+                ]
+                for k in 0..want.len() {
+                    if want[k] == "none" { fails += 1 } else { fits += 1 }
+                    if want[k] != got[k] { bad += 1 ; if bad < 9 { print(f"{n} {bits} {kind} loop {k}: {got[k]}, not {want[k]}") } }
+                }
+            }
+        }
+    }
+    print(f"{fits} fit, {fails} do not")
+    print(if bad == 0 { "ok" } else { "wrong" })
+}

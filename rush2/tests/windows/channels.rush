@@ -1,0 +1,50 @@
+//! spec: 5.3 channels: every value arrives once, those of one sender in their order, the capacity is exact, the end is seen by all
+//! expect:
+//! | 1 1: ok ok ok ok ok ok
+//! | 1 5: ok ok ok ok ok ok
+//! | 5 1: ok ok ok ok ok ok
+//! | 4 4: ok ok ok ok ok ok
+//! | 12 3: ok ok ok ok ok ok
+//! | 26991000 26991000 26991000
+//! | true true true false 3 1 true 3
+//! | false 2 3 5 true 0
+//! | true
+fn ints(cap: int, senders: int, takers: int, n: int) -> bool {
+    let c = Channel<int>(cap)
+    let done = Channel<(int, int, bool)>(takers)
+    for t in 0..takers {
+        spawn {
+            mut (sum, count, right) = (0, 0, true)
+            mut last = [-1; 16]
+            for x in c { let (s, k) = (x / 1000000, x % 1000000); if last[s] >= k { right = false }; last[s] = k; sum += k; count += 1; if c.len() > cap.max(1) { right = false } }
+            done.send((sum, count, right))
+        }
+    }
+    scope { for s in 0..senders { spawn { for i in 0..n { c.send(s * 1000000 + i) } } } }
+    c.close()
+    mut (sum, count, right) = (0, 0, true)
+    for t in 0..takers { let (a, b, d) = done.recv().unwrap(); sum += a; count += b; right = right && d }
+    right && count == senders * n && sum == senders * (n * (n - 1) / 2)
+}
+fn through(n: int, room: int) -> int {
+    let c = Channel<List<int>>(room)
+    let back = Channel<int>(room)
+    spawn { for i in 0..n { c.send([i, i * 2, i * 3]) }; c.close() }
+    spawn { for xs in c { back.send(xs.sum()) }; back.close() }
+    mut sum = 0
+    for v in back { sum += v }
+    sum
+}
+fn main() {
+    for (s, t) in [(1, 1), (1, 5), (5, 1), (4, 4), (12, 3)] {
+        mut line = f"{s} {t}:"
+        for cap in [0, 1, 2, 3, 64, 1000] { line += if ints(cap, s, t, if cap < 4 { 300 } else { 3000 }) { " ok" } else { " WRONG" } }
+        print(line)
+    }
+    print(f"{through(3000, 1)} {through(3000, 0)} {through(3000, 50)}")
+    let c = Channel<int>(3)
+    print(f"{c.try_send(1)} {c.try_send(2)} {c.try_send(3)} {c.try_send(4)} {c.len()} {c.try_recv() ?? 0} {c.try_send(5)} {c.len()}")
+    c.close()
+    print(f"{c.try_send(6)} {c.recv() ?? 0} {c.recv() ?? 0} {c.recv() ?? 0} {c.recv().is_none()} {c.len()}")
+    print((attempt { c.send(7); 1 }).is_err())
+}

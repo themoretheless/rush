@@ -39,7 +39,7 @@ fn xl_wide_float(mut c: X64, ty: int, bits: int) {
 fn xl_unsign(c: X64, m: Ir, v: int) -> int {
     let r = xl_look(c, m, v)
     if r < 0 { return 0 - 1 }
-    return if m.ins.op[r] == O_FNEG() { m.ins.a[r] } else { 0 - 1 }
+    return if m.ins.op[r] == O_FNEG() || m.ins.op[r] == O_VFNEG() { m.ins.a[r] } else { 0 - 1 }
 }
 
 // d = n op r/m

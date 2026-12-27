@@ -1,0 +1,42 @@
+//! spec: 5.3 a scope waits for its tasks, also for those they start; scopes inside of scopes; a failure ends the others
+//! expect:
+//! | 111
+//! | 64
+//! | Err: the third
+//! | true true
+//! | Err: division by zero
+//! | [1, 2] after
+fn inner(n: Atomic<int>, deep: int) {
+    scope {
+        for _ in 0..4 { spawn { if deep == 0 { let _ = n.fetch_add(1) } else { inner(n, deep - 1) } } }
+    }
+}
+fn main() {
+    let n = Atomic(0)
+    scope {
+        spawn { time.sleep(Duration.from_millis(10)); n.fetch_add(100) }
+        scope { spawn { n.fetch_add(10) } }
+        n.fetch_add(1)
+    }
+    print(n.load())
+    n.store(0)
+    inner(n, 2)
+    print(n.load())
+    // The one that sleeps for a minute is asked to end when another one fails
+    let begin = time.now()
+    let ended = Atomic(false)
+    let r = attempt {
+        scope {
+            spawn { time.sleep(Duration.from_secs(60)); ended.store(true) }
+            spawn { time.sleep(Duration.from_millis(10)); panic("the third") }
+        }
+        1
+    }
+    print(match r { Ok(v) => f"Ok: {v}", Err(e) => f"Err: {e.text}" })
+    print(f"{(time.now() - begin) < Duration.from_secs(20)} {ended.load()}")
+    let zero = int.parse("0") ?? 1
+    let r2 = attempt { scope { scope { spawn { 10 / zero } } }; 2 }
+    print(match r2 { Ok(v) => f"Ok: {v}", Err(e) => f"Err: {e.text}" })
+    let xs = [1, 2]
+    print(f"{xs} after")
+}

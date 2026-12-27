@@ -1,0 +1,41 @@
+// A loop whose second sum adds what the first one is by now, and a step of int.MIN: both once stopped the compiler
+struct Pair { a: int, b: int, c: int = 0, d: int = 5, e: int = 6 }
+
+impl Pair {
+    fn climb(mut self, mut o: Pair, d: int) -> int {
+        for _ in 0..(o.a & 3) {
+            self.a +%= d
+            o.a += self.a
+        }
+        d
+    }
+    fn deep(mut self, d: int) -> int {
+        mut w = Pair(a: d, b: 2)
+        if d <= 0 { return self.a }
+        mut v = d ^ self.climb(mut w, d - 1)
+        v = v ^ self.deep(d - 1)
+        v +% w.a
+    }
+    fn steps(mut self, d: int) -> int {
+        self.a +%= self.a
+        for _ in 0..(d & 3) { self.d +%= self.a }
+        self.e +%= d
+        self.a
+    }
+}
+
+fn far(n: int) -> String {
+    mut x = Pair(a: 1 << 62, b: n)
+    mut h = 1
+    for _ in 0..1 { h = h *% 31 +% x.steps(n + 2) }
+    f"{h} {x.a} {x.b} {x.c} {x.d} {x.e}"
+}
+
+fn main() {
+    let n = b"x".len()
+    mut x = Pair(a: 7, b: 19, c: n)
+    mut h = 1
+    for i in 0..5 { h = h *% 31 +% x.deep(i + 3) }
+    print(f"{h} {x.a} {x.b} {x.c} {x.d} {x.e}")
+    for i in 0..4 { print(far(n + i)) }
+}

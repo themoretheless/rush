@@ -8,6 +8,11 @@ fn shell_quote(s: str) -> String {
 }
 
 const HELPER_C = r"""
+// check CASES [ONLY [FROM [LIBRARY]]]
+// Runs the kernels in CASES (cases.xz, unpacked) on a card of NVIDIA and compares every byte. Linux and Windows; needs only the driver.
+// ONLY: cases whose name contains the word. FROM: number of the first launch. LIBRARY: another driver library, - for the usual one.
+// The line "# NEXT GOOD NAN BAD" has the counts. Status 3: the driver failed and this process cannot go on; start again with FROM = NEXT.
+// The main function of check.rush does that by itself.
 #define _GNU_SOURCE
 #include <stdint.h>
 #include <stdio.h>
@@ -15,7 +20,7 @@ const HELPER_C = r"""
 #include <string.h>
 #include <stdarg.h>
 #ifdef _WIN32
-#include <windows.h>
+#include <windows.h>    // defines the words near and far
 #else
 #include <dlfcn.h>
 #include <sys/utsname.h>
@@ -409,11 +414,11 @@ static int run_case(Card *card, const Case *c, int parts) {
         memcpy(env + off, &addr, 8);
     }
 
-    uint64_t far = 0;
+    uint64_t env_at = 0;
     void *env_arg = env;
     if (byref == 1) {
-        if (mem_put(card, env, esz, &far) < 0) { free(env); free(mem); return -1; }
-        env_arg = &far;
+        if (mem_put(card, env, esz, &env_at) < 0) { free(env); free(mem); return -1; }
+        env_arg = &env_at;
     }
 
     uint32_t g[3] = {(uint32_t)c->gx, (uint32_t)c->gy, (uint32_t)c->gz};
@@ -514,12 +519,15 @@ static int run_case(Card *card, const Case *c, int parts) {
     }
 
     for (size_t k = 0; k < c->n_mems; k++) cuMemFree(mem[k]);
-    if (far) cuMemFree(far);
+    if (env_at) cuMemFree(env_at);
     cuModuleUnload(m);
     free(env); free(mem);
     return 0;
 }
 
+// Results below 2^-126, the smallest normal number: zero, or lifted to it (00800000)?
+//   exact:   2^-126 (1 - 2^-24) has 24 bits. Only rounding to the grid of the subnormal numbers lifts it
+//   rounded: 2^-126 (1 - 2^-26) needs more bits. Rounding to 24 bits lifts it already, whatever the exponent
 static const uint8_t EDGE_PTX[] =
 "// rush-ptx 1 env 0 byref 0 dims 1 checks 0 entry edge\n"
 ".version 7.0\n"
@@ -527,20 +535,26 @@ static const uint8_t EDGE_PTX[] =
 ".address_size 64\n"
 ".visible .entry edge(.param .u64 mem) {\n"
 "\t.reg .b64 %rd<2>;\n"
-"\t.reg .f32 %f<8>;\n"
+"\t.reg .f32 %f<13>;\n"
 "\tld.param.u64 %rd0, [mem];\n"
 "\tld.global.f32 %f0, [%rd0];\n"
 "\tld.global.f32 %f1, [%rd0+4];\n"
 "\tld.global.f32 %f2, [%rd0+8];\n"
-"\tmul.rn.ftz.f32 %f3, %f0, %f1;\n"
-"\tst.global.f32 [%rd0+12], %f3;\n"
+"\tld.global.f32 %f3, [%rd0+12];\n"
+"\tld.global.f32 %f4, [%rd0+16];\n"
 "\tmov.f32 %f5, 0f00000000;\n"
-"\tfma.rn.ftz.f32 %f4, %f0, %f1, %f5;\n"
-"\tst.global.f32 [%rd0+16], %f4;\n"
-"\tdiv.rn.ftz.f32 %f6, %f0, %f2;\n"
+"\tmul.rn.ftz.f32 %f6, %f0, %f1;\n"
 "\tst.global.f32 [%rd0+20], %f6;\n"
-"\tmin.ftz.f32 %f7, %f0, %f2;\n"
+"\tmul.rn.ftz.f32 %f7, %f3, %f4;\n"
 "\tst.global.f32 [%rd0+24], %f7;\n"
+"\tfma.rn.ftz.f32 %f8, %f0, %f1, %f5;\n"
+"\tst.global.f32 [%rd0+28], %f8;\n"
+"\tfma.rn.ftz.f32 %f9, %f3, %f4, %f5;\n"
+"\tst.global.f32 [%rd0+32], %f9;\n"
+"\tdiv.rn.ftz.f32 %f10, %f0, %f2;\n"
+"\tst.global.f32 [%rd0+36], %f10;\n"
+"\tmin.ftz.f32 %f11, %f0, %f2;\n"
+"\tst.global.f32 [%rd0+40], %f11;\n"
 "\tret;\n"
 "}\n";
 
@@ -555,9 +569,9 @@ static void run_edge(Card *card) {
     void *fun = NULL;
     int e = cuModuleGetFunction(&fun, m, "edge");
     if (e) { printf("at the limit 2^-126: cuModuleGetFunction: %d\n", e); return; }
-    uint32_t init[7] = {0x00ffffffu, 0x3f000001u, 0x40000000u, 0, 0, 0, 0};
+    uint32_t init[11] = {0x00ffffffu, 0x3f000000u, 0x40000000u, 0x00800400u, 0x3f7ff800u};
     uint64_t p = 0;
-    if (mem_put(card, (uint8_t *)init, 28, &p) < 0) { printf("at the limit 2^-126: %s\n", g_err); return; }
+    if (mem_put(card, (uint8_t *)init, sizeof(init), &p) < 0) { printf("at the limit 2^-126: %s\n", g_err); return; }
     uint64_t v = p;
     void *ptrs[1] = { &v };
     uint8_t cfg[64]; memset(cfg, 0, 64);
@@ -569,18 +583,18 @@ static void run_edge(Card *card) {
     if (e) { printf("at the limit 2^-126: cuLaunchKernelEx: %d\n", e); return; }
     e = cuStreamSynchronize(card->stream);
     if (e) { printf("at the limit 2^-126: cuStreamSynchronize: %d\n", e); return; }
-    uint32_t out[7] = {0};
-    if (mem_get(card, p, (uint8_t *)out, 28) < 0) { printf("at the limit 2^-126: %s\n", g_err); return; }
-    printf("at the limit 2^-126 (product, fma, quotient, minimum): %08x %08x %08x %08x\n",
-           out[3], out[4], out[5], out[6]);
+    uint32_t out[11] = {0};
+    if (mem_get(card, p, (uint8_t *)out, sizeof(out)) < 0) { printf("at the limit 2^-126: %s\n", g_err); return; }
+    printf("at the limit 2^-126: product %08x exact, %08x rounded; fma %08x exact, %08x rounded; quotient %08x exact; minimum %08x\n",
+           out[5], out[6], out[7], out[8], out[9], out[10]);
 }
 
 int main(int argc, char **argv) {
-    if (argc < 5) { fprintf(stderr, "usage: check_shim CASES.TXT ONLY FROM [LIB]\n"); return 2; }
+    if (argc < 2) { fprintf(stderr, "usage: check CASES [ONLY [FROM [LIBRARY]]]\n"); return 2; }
     const char *path = argv[1];
-    const char *only = argv[2];
-    size_t first = (size_t)strtoull(argv[3], NULL, 10);
-    const char *lib = strcmp(argv[4], "-") == 0 ? NULL : argv[4];
+    const char *only = argc > 2 ? argv[2] : "";
+    size_t first = argc > 3 ? (size_t)strtoull(argv[3], NULL, 10) : 0;
+    const char *lib = argc > 4 && strcmp(argv[4], "-") != 0 ? argv[4] : NULL;
 
     size_t n_cases = 0;
     Case *cases = read_cases(path, &n_cases);

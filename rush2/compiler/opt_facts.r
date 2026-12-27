@@ -787,6 +787,9 @@ fn ft_exact(m: Ir, o: Opt, v: int) -> bool {
     return false
 }
 
+// Is the greatest value of v known, and has it an opposite? The least number of all has none
+fn ft_top(o: Opt, v: int) -> bool { return ft_hi(o, v) < MAX64() && ft_hi(o, v) > MIN64() }
+
 fn prove(m: Ir, mut o: Opt, left: int, right: int, c: int) -> bool {
     // A bound at the end of the numbers may have been clipped there
     if o.ft.steps <= 0 || c == MIN64() { return false }
@@ -824,8 +827,8 @@ fn pv_above(m: Ir, mut o: Opt, v: int, u: int, c: int) -> bool {
         let top = ft_middle(m, o, v)
         if top >= 0 { if prove(m, o, top, u, sum_near(c, b2i(pv_strict_middle(m, o, v)))) { return true } }
         if !ft_exact(m, o, v) { return false }
-        if ft_hi(o, b) < MAX64() { if prove(m, o, a, u, sum_near(c, 0 - ft_hi(o, b))) { return true } }
-        return ft_hi(o, a) < MAX64() && prove(m, o, b, u, sum_near(c, 0 - ft_hi(o, a)))
+        if ft_top(o, b) { if prove(m, o, a, u, sum_near(c, 0 - ft_hi(o, b))) { return true } }
+        return ft_top(o, a) && prove(m, o, b, u, sum_near(c, 0 - ft_hi(o, a)))
     }
     if op == O_SUB() || op == O_SSUBT() || op == O_USUBT() {
         return ft_lo(o, b) > MIN64() && ft_exact(m, o, v) && prove(m, o, a, u, sum_near(c, ft_lo(o, b)))
@@ -896,7 +899,7 @@ fn pv_below(m: Ir, mut o: Opt, v: int, u: int, c: int) -> bool {
         return ft_lo(o, a) > MIN64() && prove(m, o, v, b, sum_near(c, ft_lo(o, a)))
     }
     if op == O_SUB() || op == O_SSUBT() || op == O_USUBT() {
-        return ft_hi(o, b) < MAX64() && ft_exact(m, o, u) && prove(m, o, v, a, sum_near(c, 0 - ft_hi(o, b)))
+        return ft_top(o, b) && ft_exact(m, o, u) && prove(m, o, v, a, sum_near(c, 0 - ft_hi(o, b)))
     }
     if op == O_SMAX() {
         if prove(m, o, v, a, c) { return true }

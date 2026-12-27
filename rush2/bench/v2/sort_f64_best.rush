@@ -26,30 +26,37 @@ fn value(k: u64) -> f64 { f64.from_bits(if k & SIGN != 0 { k ^ SIGN } else { ~k 
 
 fn digit(k: u64, pass: int) -> int { int.wrapping(k >> BITS * pass) & (BUCKETS - 1) }
 
+/// One pass, from keys to spare, which then change places.
+@inline fn scatter(mut keys: List<u64>, mut spare: List<u64>, mut places: [u32], pass: int) {
+    if places.contains(u32(keys.len())) { return }
+    mut at: u32 = 0
+    for p in mut places {
+        let size = p
+        p = at
+        at += size
+    }
+    for k in keys {
+        let d = digit(k, pass)
+        let p = int(places[d])
+        spare[p] = k
+        places[d] = u32(p + 1)
+    }
+    swap(mut keys, mut spare)
+}
+
 fn sort(mut a: [f64], mut keys: List<u64>, mut spare: List<u64>) {
+    assert a.len() < (1 << 31)
     keys.resize(a.len(), 0)
     spare.resize(a.len(), 0)
     for i in 0..a.len() { keys[i] = key(a[i]) }
-    mut counts: [[int; BUCKETS]; PASSES] = [[0; BUCKETS]; PASSES]
+    mut counts: [[u32; BUCKETS]; PASSES] = [[0; BUCKETS]; PASSES]
     for k in keys {
         for pass in 0..PASSES { counts[pass][digit(k, pass)] += 1 }
     }
-    for pass in 0..PASSES {
-        let places = mut counts[pass]
-        if places.contains(a.len()) { continue }
-        mut at = 0
-        for p in mut places {
-            let size = p
-            p = at
-            at += size
-        }
-        for k in keys {
-            let d = digit(k, pass)
-            spare[places[d]] = k
-            places[d] += 1
-        }
-        swap(mut keys, mut spare)
-    }
+    for pass in 0..PASSES - 1 { scatter(mut keys, mut spare, mut counts[pass], pass) }
+    // The highest digit has few values, so nearly every count is read just after it was written. A processor learns to wait for that by the
+    // place of the instructions: without a loop of its own this pass slows down the others of the next sort
+    scatter(mut keys, mut spare, mut counts[PASSES - 1], PASSES - 1)
     for i in 0..a.len() { a[i] = value(keys[i]) }
 }
 

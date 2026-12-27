@@ -1,5 +1,6 @@
 //! Paths as text, always with `/`. Nothing here looks at a disk: `fs.metadata` says what exists. All functions accept every text
-//! and end.
+//! and end. On Windows a path begins with a drive, `C:/data`, or with a machine, `//machine/share/data`; `/data` is on the drive of the
+//! working folder.
 
 /// Joins two parts with one slash between them. A second part that begins with a slash starts again from the root.
 ///
@@ -19,12 +20,31 @@
 /// assert path.is_absolute("/etc/hosts") && !path.is_absolute("a/b")
 /// ```
 @alias("isabs")
-@cold pub fn is_absolute(p: str) -> bool { p.starts_with("/") }
+@cold pub fn is_absolute(p: str) -> bool { root(p) > 0 }
+
+/// Bytes of the root in front of the parts, 0 = the path is relative
+@cold fn root(p: str) -> int {
+    if const target.OS == "windows" {
+        let n = p.len()
+        if n >= 3 && p.byte_at(1) == ':' && p.byte_at(2) == '/' && p.byte_at(0).is_alphabetic() { return 3 }
+        if n > 2 && p.starts_with("//") && p.byte_at(2) != '/' {
+            // The machine and the share are one place: there is nothing above them
+            mut (i, slashes) = (2, 0)
+            while i < n && slashes < 2 {
+                if p.byte_at(i) == '/' { slashes += 1 }
+                i += 1
+            }
+            return i
+        }
+    }
+    if p.starts_with("/") { 1 } else { 0 }
+}
 
 /// The text without slashes at its end; the root stays
 @cold fn trimmed(p: str) -> str {
+    let least = root(p).max(1)
     mut n = p.len()
-    while n > 1 && p.byte_at(n - 1) == '/' { n -= 1 }
+    while n > least && p.byte_at(n - 1) == '/' { n -= 1 }
     p[..n]
 }
 
@@ -37,7 +57,7 @@
 @alias("basename", "name")
 @cold pub fn file_name(p: str) -> str {
     let t = trimmed(p)
-    match t.rfind("/") { Some(i) => t[i + 1..], None => t }
+    match t.rfind("/") { Some(i) => t[(i + 1).max(root(t))..], None => t }
 }
 
 /// The folder a path lies in: `.` for a name alone, `/` for the root.
@@ -50,7 +70,8 @@
 @alias("dirname", "dir", "parent_path")
 @cold pub fn parent(p: str) -> str {
     let t = trimmed(p)
-    match t.rfind("/") { Some(0) => "/", Some(i) => trimmed(t[..i]), None => "." }
+    let r = root(t)
+    match t.rfind("/") { Some(i) => if i < r { t[..r] } else { trimmed(t[..i]) }, None => "." }
 }
 
 /// Where the last point of a name stands. A point at the beginning belongs to the name: `.env` has no ending
@@ -113,7 +134,7 @@
 @alias("parts", "split")
 @cold pub fn components(p: str) -> List<str> {
     mut out = List<str>()
-    for x in p.split("/") {
+    for x in p[root(p)..].split("/") {
         if !x.is_empty() && x != "." { out.push(x) }
     }
     out
@@ -129,15 +150,19 @@
 /// ```
 @alias("normpath", "clean", "norm")
 @cold pub fn normalize(p: str) -> String {
-    let top = is_absolute(p)
+    let r = root(p)
+    let top = r > 0
     mut kept = List<str>()
     for x in components(p) {
         if x != ".." { kept.push(x) } else if !kept.is_empty() && kept[^1] != ".." { kept.pop() } else if !top { kept.push(x) }
     }
-    if kept.is_empty() { return if top { "/" } else { "." } }
+    if kept.is_empty() { return if top { p[..r] } else { "." } }
     let rest = kept.join("/")
-    if top { f"/{rest}" } else { rest }
+    if !top { rest } else if p[..r].ends_with("/") { f"{p[..r]}{rest}" } else { f"{p[..r]}/{rest}" }
 }
+
+/// Do both begin at the same place? Drives have no small letters
+@cold fn same_root(a: str, b: str) -> bool { a[..root(a)].to_lowercase() == b[..root(b)].to_lowercase() }
 
 /// Is the path the folder or something below it? Compares the texts part by part, after `normalize`.
 ///
@@ -148,7 +173,7 @@
 @alias("is_inside", "is_relative_to")
 @cold pub fn is_below(p: str, folder: str) -> bool {
     let (a, b) = (normalize(p), normalize(folder))
-    if is_absolute(a) != is_absolute(b) { return false }
+    if !same_root(a, b) { return false }
     let (xs, ys) = (components(a), components(b))
     if !xs.is_empty() && xs[0] == ".." && (ys.is_empty() || ys[0] != "..") { return false }
     xs.starts_with(ys)
@@ -166,7 +191,7 @@
     let (xs, ys) = (components(a), components(b))
     mut same = 0
     while same < xs.len() && same < ys.len() && xs[same] == ys[same] { same += 1 }
-    if is_absolute(a) != is_absolute(b) || ys[same..].contains("..") { return a }
+    if !same_root(a, b) || ys[same..].contains("..") { return a }
     mut out = List<str>()
     for _ in same..ys.len() { out.push("..") }
     out.extend(xs[same..])
@@ -183,7 +208,7 @@
 @alias("glob", "fnmatch")
 @cold pub fn matches(p: str, pattern: str) -> bool {
     let (xs, ps) = (components(p), components(pattern))
-    if is_absolute(p) != is_absolute(pattern) { return false }
+    if !same_root(p, pattern) { return false }
     // fits[i]: the first i parts of the path fit the part of the pattern that was looked at
     mut fits = [false; xs.len() + 1]
     fits[0] = true

@@ -196,7 +196,7 @@ fn fit_make(mut m: Ir, mut o: Opt, b: int, arm: int, other: int, join: int, on_y
         }
         v = m.ins.nx[v]
     }
-    // x outside of the bounds: one comparison, with a shift of the whole range when both ends count
+    // x outside of the bounds: one comparison, with a shift of the whole range when both ends count. Its size may need the 64th bit
     let lo = range.d[0]
     let hi = range.d[1]
     let wide = T_I64() << 8
@@ -206,7 +206,7 @@ fn fit_make(mut m: Ir, mut o: Opt, b: int, arm: int, other: int, join: int, on_y
     else if hi == MAX64() { out = put_in(m, t, O_ICMP(), T_I32(), x, put_number(m, t, T_I64(), lo), 0, C_LT() + wide) }
     else {
         let z = put_in(m, t, O_SUB(), T_I64(), x, put_number(m, t, T_I64(), lo), 0, 0)
-        out = put_in(m, t, O_ICMP(), T_I32(), z, put_number(m, t, T_I64(), hi - lo), 0, C_UGT() + wide)
+        out = put_in(m, t, O_ICMP(), T_I32(), z, put_number(m, t, T_I64(), fold_bin(O_SUB(), T_I64(), hi, lo)), 0, C_UGT() + wide)
     }
     // A condition that would fail lies outside as well
     for e1 in irange(0, o.roots.n) {

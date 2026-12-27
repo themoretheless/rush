@@ -1,0 +1,45 @@
+// Loops that count bytes, with lengths on both sides of the one from which tables are used, and counts near the ends of their types
+fn wide(data: [u8], mut counts: [int; 256]) { for b in data { counts[b] += 1 } }
+fn wraps(data: [u8], mut counts: [u32; 256]) { for b in data { counts[b] +%= 1 } }
+fn small(data: [u8], mut counts: [i32; 256]) { for b in data { counts[b] += 1 } }
+fn natural(data: [u8], mut counts: [u64; 256]) { for b in data { counts[b] += 1 } }
+fn listed(data: [u8]) -> List<int> { mut c = [0; 256]; for b in data { c[b] += 1 }; c }
+
+/// The same without a loop that counts
+fn slow(data: [u8], b: int) -> int { data.filter(|x| int(x) == b).count() }
+
+fn main() {
+    mut x = u64(5)
+    let data = (0..20011).map(|i| { x = x *% 6364136223846793005 +% 1442695040888963407; if i % 7 < 3 { u8(97) } else { u8.wrapping(x >> 40) } }).collect()
+    mut bad = 0
+    let high: u32 = 4294967255
+    for n in [0, 1, 7, 8, 9, 100, 4094, 4095, 4096, 4097, 4098, 4103, 4104, 4105, 4106, 5000, 20000] {
+        for from in [0, 1, 11] {
+            let part = data[from..from + n]
+            mut a: [int; 256] = [3; 256]
+            mut b: [u32; 256] = [high; 256]
+            mut c: [i32; 256] = [-9; 256]
+            mut d: [u64; 256] = [1 << 63; 256]
+            wide(part, mut a)
+            wraps(part, mut b)
+            small(part, mut c)
+            natural(part, mut d)
+            let e = listed(part)
+            for k in 0..256 {
+                let want = if k % 16 == 1 { slow(part, k) } else { e[k] }
+                if a[k] != 3 + want || b[k] != high +% u32(want) || c[k] != i32(want) - 9 || d[k] != (1 << 63) + u64(want) || e[k] != want { bad += 1 }
+            }
+            if e.sum() != n { bad += 1 }
+        }
+    }
+    print(bad)
+    // As many as fit, and one more: the loop fails where it fails without tables
+    for spare in [slow(data, 97), slow(data, 97) - 1] {
+        let end = attempt { mut a: [int; 256] = [0; 256]; a[97] = int.MAX - spare; wide(data, mut a); a[97] }
+        print(end is Ok(_))
+        let small_end = attempt { mut c: [i32; 256] = [0; 256]; c[97] = i32.MAX - i32(spare); small(data, mut c); c[97] }
+        print(small_end is Ok(_))
+        let natural_end = attempt { mut d: [u64; 256] = [0; 256]; d[97] = u64.MAX - u64(spare); natural(data, mut d); d[97] }
+        print(natural_end is Ok(_))
+    }
+}

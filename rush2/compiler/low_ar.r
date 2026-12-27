@@ -186,7 +186,8 @@ fn narrow(mut f: Front, mut g: Low, n: int, ty: int, a: int, big: bool) -> int {
         return x
     }
     let y = wrap_to(g, ty, x)
-    must(g, icmp(g, C_EQ(), T_I64(), widen(g, ty, y), x), site)
+    // The message shows the left side: the number as it was
+    must(g, icmp(g, C_EQ(), T_I64(), x, widen(g, ty, y)), site)
     return y
 }
 

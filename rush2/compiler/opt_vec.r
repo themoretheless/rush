@@ -655,7 +655,7 @@ fn ve_access(m: Ir, mut g: Cfg, r: int, v: int) -> bool {
     if lp_row_step(m, g, r, row) == 0 { return false }
     let step = g.w.v.step
     let size = lp_mem_size(f)
-    let records = (step == 3 * size || step == 4 * size) && m.ops.flags[O_NO_RECORDS()] == 0
+    let records = (step == 3 * size || step == 4 * size) && (size >= 4 || m.ops.flags[O_NO_RECORDS()] == 0)
     // A smaller number in a record of larger ones: ve_narrow looks at it when all accesses are known
     let part = size < ve_unit(step) && f <= M_I32() && m.ins.op[v] == O_LOAD() && m.ops.flags[O_NO_RECORDS()] == 0
     if step != size && step != 0 - size && step != 2 * size && step != 0 && !records && !part && !g.w.x.now.scalar { return false }
@@ -943,6 +943,26 @@ fn ve_turn_apart(m: Ir, mut g: Cfg) -> int {
     return least
 }
 
+// Does no store write what one of the n - 1 rounds before it reads or writes? Only for x86-64, and only for arrays without fields
+fn ve_stores_apart(m: Ir, mut g: Cfg, n: int) -> bool {
+    if m.ops.flags[O_NO_RECORDS()] == 0 { return false }
+    for a in irange(0, g.w.x.mem.n / MM_ROW()) {
+        let i = a * MM_ROW()
+        if m.ins.op[g.w.x.mem.d[i]] != O_STORE() { continue }
+        let step = g.w.x.grp.d[g.w.x.mem.d[i + MM_GROUP()] + GR_STEP()]
+        for b in irange(0, g.w.x.mem.n / MM_ROW()) {
+            let j = b * MM_ROW()
+            if g.w.x.mem.d[j + MM_GROUP()] != g.w.x.mem.d[i + MM_GROUP()] { continue }
+            if step != g.w.x.mem.d[j + MM_SIZE()] && step != 0 - g.w.x.mem.d[j + MM_SIZE()] { return false }
+            for t in irange(1, n) {
+                let d = g.w.x.mem.d[i + MM_OFF()] - g.w.x.mem.d[j + MM_OFF()] + t * step
+                if d < g.w.x.mem.d[j + MM_SIZE()] && 0 - d < g.w.x.mem.d[i + MM_SIZE()] { return false }
+            }
+        }
+    }
+    return true
+}
+
 // With checks in the loop all loads of a turn stand in front of all its stores: the number of rounds for
 // which that changes nothing
 fn ve_apart(m: Ir, mut g: Cfg, free: bool) {
@@ -995,6 +1015,39 @@ fn ve_risky(m: Ir, mut g: Cfg, v: int) -> bool {
     return true
 }
 
+// x86-64 has no sticky flag. The signs of sums that left their type are gathered in rows of the reductions, one for lanes of 64 bits and
+// one for 32: rows without a phi. RD_MASKED counts the instructions for it, which vec_try leaves out like the ones the flag costs elsewhere
+fn ve_flagged(m: Ir) -> bool { return m.ops.flags[O_NO_RECORDS()] != 0 }
+fn ve_is_flag(g: Cfg, at: int) -> bool { return g.w.x.red.d[at + RD_PHI()] < 0 }
+fn ve_flags(mut m: Ir, mut g: Cfg) {
+    mut w = 32
+    while w <= 64 {
+        mut some = false
+        for i in irange(0, g.w.x.list.n) { if ve_risky(m, g, g.w.x.list.d[i]) { if g.w.x.wide.d[g.w.x.list.d[i]] == w { some = true } } }
+        if some {
+            let at = g.w.x.red.n
+            for i in irange(0, RD_ROW()) { ints_push(g.w.x.red, 0) }
+            g.w.x.red.d[at + RD_PHI()] = 0 - 1
+            g.w.x.red.d[at + RD_OP()] = O_OR()
+            g.w.x.red.d[at + RD_LANE()] = w
+            g.w.x.red.d[at + RD_MODE()] = RM_LANES()
+            g.w.x.red.d[at + RD_CHECK()] = 0 - 1
+            g.w.x.red.d[at + RD_START()] = 0 - 1
+        }
+        w = w * 2
+    }
+}
+// Bytes of the rows of real reductions, which stand in front of these
+fn ve_real(g: Cfg) -> int {
+    mut n = g.w.x.red.n
+    while n > 0 && ve_is_flag(g, max2(n - RD_ROW(), 0)) { n -= RD_ROW() }
+    return n
+}
+
+// Lanes of 64 bits have a product where the back end makes it out of products of 32 bits: x86-64, four lanes at a time
+fn ve_wide_products(m: Ir) -> bool { return m.ops.flags[O_NO_RECORDS()] != 0 }
+// A constant by which shifts and sums multiply
+fn ve_few_ones(m: Ir, b: int) -> bool { return lp_is_const(m, b) && m.ins.x[b] != 0 && ve_ones(m.ins.x[b]) <= 3 }
 fn ve_ones(x: int) -> int {
     mut n = 0
     mut i = 0
@@ -1009,6 +1062,8 @@ fn ve_ones(x: int) -> int {
 fn ve_want(m: Ir, mut g: Cfg, v: int, bits: int) {
     if !ve_inside(g, v) { return }
     let k = g.w.x.kind.d[v]
+    // The row of a chain stands there, and lanes do not know what it is after each round
+    if k == VK_RED() { g.w.x.now.within = true ; return }
     if k == VK_BIT() { g.w.x.need.d[v] = 1 }
     else if k == VK_FLT() { g.w.x.need.d[v] = bits }
     else { g.w.x.need.d[v] = max2(g.w.x.need.d[v], min2(bits, ve_tells(m, g, v))) }
@@ -1091,6 +1146,22 @@ fn ve_shift_lane(m: Ir, mut g: Cfg, v: int, keep: int) -> int {
 // Is the shift of the restored number the shift the operation means?
 fn ve_shift_exact(m: Ir, mut g: Cfg, v: int) -> bool { return m.ins.op[v] == O_SAR() || ve_plain(m, g, m.ins.a[v], 64) }
 
+// Do all operations that read v work in lanes of 64 bits? A shifted number of 64 bits stays there then: made narrow it would be made wide again.
+// Those that read stand behind v, so their lanes are known
+fn ve_only_wide(m: Ir, mut g: Cfg, v: int) -> bool {
+    mut i = 0
+    while i < g.w.x.list.n {
+        let u = g.w.x.list.d[i]
+        i += 1
+        mut reads = false
+        for k in irange(0, n_uses(m, u)) { if use_at(m, u, k) == v { reads = true } }
+        if !reads { continue }
+        if m.ins.op[u] == O_STORE() { if lp_mem_size(lp_mem_fmt(m, u)) != 8 { return false } }
+        else if g.w.x.kind.d[u] != VK_INT() || g.w.x.wide.d[u] != 64 || m.ins.op[u] == O_PHI() || m.ins.op[u] == O_POPCNT() { return false }
+    }
+    return true
+}
+
 // Lanes of v and what it wants from its operands; false when there is no vector code for it
 fn ve_width_int(m: Ir, mut g: Cfg, v: int) -> bool {
     let op = m.ins.op[v]
@@ -1103,6 +1174,7 @@ fn ve_width_int(m: Ir, mut g: Cfg, v: int) -> bool {
     }
     if op == O_SHR() || op == O_SAR() {
         if !lp_is_const(m, b) { return false }
+        if w < 64 && ve_wide_products(m) && ve_shift_lane(m, g, v, w) == 64 && ve_shift_lane(m, g, v, 64) == 64 && ve_only_wide(m, g, v) { w = 64 }
         ve_want(m, g, a, ve_shift_lane(m, g, v, w))
     } else if op == O_SHL() {
         if !lp_is_const(m, b) { return false }
@@ -1110,7 +1182,7 @@ fn ve_width_int(m: Ir, mut g: Cfg, v: int) -> bool {
     } else if op == O_AND() && lp_is_const(m, b) && m.ins.x[b] >= 0 {
         ve_want(m, g, a, min2(w, max2(ve_bits(m.ins.x[b]), 1)))
     } else if op == O_ADD() || op == O_SUB() || op == O_AND() || op == O_OR() || op == O_XOR() || op == O_NEG() || op == O_NOT() || op == O_MUL() {
-        if op == O_MUL() && w == 64 { if !lp_is_const(m, b) { return false } ; if ve_ones(m.ins.x[b]) > 3 || m.ins.x[b] == 0 { return false } }
+        if op == O_MUL() && w == 64 && !ve_wide_products(m) && !ve_few_ones(m, b) { return false }
         ve_want(m, g, a, w)
         ve_want(m, g, b, w)
     } else if op >= O_SMIN() && op <= O_UMAX() {
@@ -1235,7 +1307,7 @@ fn ve_widths(m: Ir, mut g: Cfg) -> bool {
         }
         i -= 1
     }
-    return true
+    return !g.w.x.now.within
 }
 
 // ---- the plan ----------------------------------------------------------------------------------------------------------
@@ -1371,6 +1443,7 @@ fn vec_plan(mut m: Ir, mut g: Cfg, r: int) -> bool {
     if lp_size(g, m, r) > 200 { return ve_no(g, NO_SIZE()) }
     g.w.x.now.r = r
     g.w.x.now.sticky = false
+    g.w.x.now.within = false
     g.w.x.now.keep = false
     g.w.x.now.most = 16
     g.w.x.now.limit = LP_MAX()
@@ -1399,6 +1472,7 @@ fn vec_plan(mut m: Ir, mut g: Cfg, r: int) -> bool {
     if g.w.x.now.sticky && ve_leaves(g) { return ve_no(g, NO_EXITS()) }
     // A turn that is left in the middle would have to look at the flag there, and nobody else may set it
     if vp_any(g) && (g.w.x.now.sticky || g.w.x.bad.n > 0) { return ve_no(g, NO_WATCH()) }
+    if g.w.x.now.sticky && ve_flagged(m) { ve_flags(m, g) }
     ve_outs(m, g, r)
     return ve_rounds(m, g, r)
 }
@@ -1498,7 +1572,28 @@ fn vec_apart(mut m: Ir, mut g: Cfg, a: int, b: int) -> int {
     let two = vec_ends(m, g, vec_bound(m, g, b, true), vec_bound(m, g, a, false))
     if lp_is_const(m, one) { if m.ins.x[one] != 0 { return one } ; return two }
     if lp_is_const(m, two) { if m.ins.x[two] != 0 { return two } ; return one }
+    // AArch64 asks for two conditions with one jump, x86-64 has to put them into registers
+    if ve_wide_products(m) { return vec_gap(m, g, a, b) }
     return lp_put(m, g, ins_free(m, O_OR(), T_I32(), one, two, 0 - 1, 0, 0))
+}
+
+// The same with one comparison: a begins D bytes behind b, and they have A and B bytes. Then D is at least B or at most -A, so D - B, as a number
+// without a sign, is at most -(A + B). In loops inside loops D is often the same for every row, and the outer loop asks only once
+fn vec_gap(mut m: Ir, mut g: Cfg, a: int, b: int) -> int {
+    let x = vec_bound(m, g, a, false)
+    let y = vec_bound(m, g, b, false)
+    let way = lp_row_mix(g, lp_row(m, g, x, false, 0), 1, lp_row(m, g, y, false, 0), 0 - 1)
+    let gap = if way >= 0 { lp_make(m, g, way) } else { lp_sub(m, g, x, y) }
+    let long = vec_bytes(m, g, b)
+    let both = lp_add(m, g, vec_bytes(m, g, a), long)
+    return lp_cmp(m, g, C_ULE(), lp_sub(m, g, gap, long), lp_sub(m, g, lp_int(m, g, T_I64(), 0), both))
+}
+
+// Bytes from the first one to the last one that a group touches in all rounds
+fn vec_bytes(mut m: Ir, mut g: Cfg, at: int) -> int {
+    let step = g.w.x.grp.d[at + GR_STEP()]
+    let far = lp_muli(m, g, lp_addi(m, g, g.w.x.now.trip, 0 - 1), if step < 0 { 0 - step } else { step })
+    return lp_addi(m, g, far, g.w.x.grp.d[at + GR_HIGH()] - g.w.x.grp.d[at + GR_LOW()])
 }
 
 // x <= y for two addresses. Addresses of one object do not wrap, so their difference tells it when it is known
@@ -1564,11 +1659,12 @@ fn vec_weight(op: int) -> int {
 }
 
 // The time one round of the loop itself takes at least
-fn vec_scalar_time(m: Ir, g: Cfg, r: int) -> int {
+fn vec_scalar_time(m: Ir, mut g: Cfg, r: int) -> int {
     mut ints = 0
     mut floats = 0
     mut loads = 0
     mut stores = 0
+    mut products = 0
     mut i = 0
     while i < g.w.x.list.n {
         let v = g.w.x.list.d[i]
@@ -1583,7 +1679,14 @@ fn vec_scalar_time(m: Ir, g: Cfg, r: int) -> int {
         else if op == O_POPCNT() { floats += 4 }
         else if op >= O_FADD() && op <= O_BITS() || op == O_FCMP() { floats += vec_weight(op) }
         else if g.w.x.need.d[v] > 0 && !(op >= O_SEXT() && op <= O_TRUNC()) { ints += 1 }
+        if ve_is_wide_product(m, g, v) { products += 1 }
         i += 1
+    }
+    // Exact totals are off the list too: sum, comparison, sign, carry and two more sums
+    i = 0
+    while i < g.w.x.red.n {
+        if vp_is(g, i) { if vp_first(g, i) && vp_halves(m, g, i) { ints += 6 } }
+        i += RD_ROW()
     }
     // Sums in 32 lanes are off the list: a load, the sum and a store
     let rings = g.w.x.ring.n / RG_ROW()
@@ -1594,8 +1697,11 @@ fn vec_scalar_time(m: Ir, g: Cfg, r: int) -> int {
     let all = ints + floats + loads + stores + g.w.t.count.d[r]
     // One jump is taken in a cycle; with a condition inside it is the one back and every second time that around the condition
     let jumps = if g.w.t.count.d[r] > 2 { 630 } else { 0 }
-    return max2(max2(max2(max2(floats * 105, ints * 60), max2(loads * 140, stores * 210)), all * 42), jumps)
+    return max2(max2(max2(max2(floats * 105, ints * 60), max2(loads * 140, stores * 210)), all * 42), max2(jumps, products * 420))
 }
+
+// x86-64 begins one product of whole numbers in a cycle
+fn ve_is_wide_product(m: Ir, g: Cfg, v: int) -> bool { return m.ins.op[v] == O_MUL() && g.w.x.need.d[v] > 0 && g.w.x.wide.d[v] == 64 && ve_wide_products(m) && !ve_few_ones(m, m.ins.b[v]) }
 
 // What vec_measure counts, places in g.w.p
 fn PM_TIME() -> int { return 0 }
@@ -1655,7 +1761,7 @@ fn vec_measure_block(m: Ir, mut g: Cfg, b: int) {
                 g.w.p.d[PM_STORES()] += m.ins.b[v] - 1
                 g.w.p.d[PM_OPS()] += m.ins.b[v] - 1
             } else if op == O_PROJ() { }
-            else if op == O_STORE() { g.w.p.d[PM_STORES()] += 1 } else if op == O_LOAD() { g.w.p.d[PM_LOADS()] += 1 } else { g.w.p.d[PM_OPS()] += vec_weight(op) }
+            else if op == O_STORE() { g.w.p.d[PM_STORES()] += 1 } else if op == O_LOAD() { g.w.p.d[PM_LOADS()] += 1 } else { g.w.p.d[PM_OPS()] += if op == O_VMUL() && m.ins.k[v] == VC_2D() { 4 } else { vec_weight(op) } }
             let n = n_uses(m, v)
             mut i = 0
             while i < n {
@@ -1676,10 +1782,21 @@ fn vec_try(mut m: Ir, mut g: Cfg, r: int) -> int {
     if g.w.x.now.why != 0 { return 0 }
     vec_measure(m, g)
     let own = (g.w.x.acc.n / 2) + g.w.x.ivs.n / IV_ROW()
-    let sums = g.w.x.acc.n / 2
+    mut sums = g.w.x.acc.n / 2
+    mut flag = ve_real(g)
+    while flag < g.w.x.red.n {
+        sums -= g.w.x.red.d[flag + RD_COUNT()]
+        g.w.p.d[PM_OPS()] -= g.w.x.red.d[flag + RD_MASKED()]
+        g.w.x.now.ops -= g.w.x.red.d[flag + RD_MASKED()]
+        flag += RD_ROW()
+    }
+    g.w.p.d[PM_TIME()] = vec_time(g.w.p.d[PM_OPS()], g.w.p.d[PM_LOADS()], g.w.p.d[PM_STORES()])
     g.w.x.blocks.n = kept
     let ops = g.w.x.now.ops
-    let time = g.w.p.d[PM_TIME()]
+    mut products = 0
+    for i in irange(0, g.w.x.list.n) { if ve_is_wide_product(m, g, g.w.x.list.d[i]) { products += 1 } }
+    // Wide products count as four operations; they are eight, but two copies become one
+    let time = if products > 0 { vec_time((g.w.p.d[PM_OPS()] + 4 * products) / 2, g.w.p.d[PM_LOADS()], g.w.p.d[PM_STORES()]) } else { g.w.p.d[PM_TIME()] }
     if ops == 0 || time * 10 > vec_scalar_time(m, g, r) * g.w.x.now.rounds * 9 { return 0 }
     g.w.x.now.last = vec_last(m, g)
     let fixed = g.w.p.d[PM_FIXED()] - own + if g.w.x.now.last == LV_AHEAD() { g.w.p.d[PM_STORES()] } else { 0 }
@@ -1687,23 +1804,51 @@ fn vec_try(mut m: Ir, mut g: Cfg, r: int) -> int {
     if fixed + own + come > 40 { return 0 }
     mut slow = false
     for i in irange(0, g.w.x.list.n) { if vec_weight(m.ins.op[g.w.x.list.d[i]]) > 1 && g.w.x.need.d[g.w.x.list.d[i]] > 0 { slow = true } }
-    g.w.x.now.weave = slow
-    if vl_any(g) { return vl_copies(g, fixed, own, come) }
+    g.w.x.now.weave = if products >= 2 { 2 } else { b2i(slow) }
+    if vl_any(g) {
+        let lanes = vl_copies(g, fixed, own, come)
+        if m.ops.flags[O_NO_RECORDS()] != 0 { ve_pass(m, g, lanes) }
+        return lanes
+    }
+    let total = g.w.x.red.n == 2 * RD_ROW() && vp_is(g, 0) && vp_halves(m, g, 0) && ops <= 8
+    let ends = ops <= 8 && ve_only_ends(g)
     mut copies = 1
     while copies < 8 {
         let next = copies * 2
         // Enough work for a turn, and enough separate sums for their latency of about 3 cycles
         let busy = ops * copies >= 16 && (sums == 0 || time * copies >= 1260)
-        if busy || fixed + own * next + come > 30 || ops * next > 80 || (next == 8 && sums == 0) { break }
+        // The back end for x86-64 joins two copies to vectors of 256 bits
+        // A chain of wide products waits longer than it computes: two such vectors overlap
+        // A total of integers alone waits for memory: four such vectors have the fewest instructions around it
+        // The smallest and the largest number take two instructions that wait for each other
+        let joined = m.ops.flags[O_NO_RECORDS()] != 0 && (next == 2 || (next == 4 && products >= 2) || (next == 8 && (total || ends)))
+        if (busy && !joined) || fixed + own * next + come > 30 || ops * next > (if joined { if next == 4 { 320 } else { 160 } } else { 80 }) || (next == 8 && sums == 0) { break }
         if g.w.v.most / next < 2 * g.w.x.now.rounds || next * g.w.x.now.rounds > min2(g.w.x.now.apart, g.w.x.now.limit) { break }
         copies = next
     }
-    // Slow operations overlap when copies stand side by side, and neighbours in memory are read and written by one instruction
-    if copies > 1 && g.w.x.bad.n == 0 {
-        g.w.x.now.pass = ve_turn_apart(m, g) >= copies * g.w.x.now.rounds
-        if g.w.x.now.pass { g.w.x.now.weave = true }
-    }
+    // Two lanes are no faster than two products of plain registers
+    if copies == 1 && products > 0 { return 0 }
+    ve_pass(m, g, copies)
     return copies
+}
+
+// Is all that the loop does to look for the least or the largest number of 64 bits? AVX2 compares and selects for that
+fn ve_only_ends(g: Cfg) -> bool {
+    mut at = 0
+    while at < g.w.x.red.n {
+        let op = g.w.x.red.d[at + RD_OP()]
+        if op < O_SMIN() || op > O_UMAX() || g.w.x.red.d[at + RD_LANE()] != 64 { return false }
+        at += RD_ROW()
+    }
+    return g.w.x.red.n > 0
+}
+
+// Slow operations overlap when copies stand side by side, and neighbours in memory are read and written by one instruction
+fn ve_pass(m: Ir, mut g: Cfg, copies: int) {
+    if copies < 2 || g.w.x.bad.n > 0 { return }
+    let n = copies * g.w.x.now.rounds
+    g.w.x.now.pass = if ve_turn_apart(m, g) < n { 0 } else if ve_stores_apart(m, g, n) { 2 } else { 1 }
+    if g.w.x.now.pass != 0 { g.w.x.now.weave = max2(g.w.x.now.weave, 1) }
 }
 
 // The state in front of the first vector loop
@@ -1784,7 +1929,7 @@ fn vec_last(m: Ir, mut g: Cfg) -> int {
         i += MM_ROW()
     }
     if meets == 0 && !sums { return LV_AGAIN() }
-    if meets == 1 && g.w.x.red.n == 0 && g.w.x.bad.n == 0 { return LV_AHEAD() }
+    if meets == 1 && ve_real(g) == 0 && g.w.x.bad.n == 0 { return LV_AHEAD() }
     return if g.w.x.now.rounds >= 4 && !pairs { LV_MASKED() } else { LV_LOOP() }
 }
 
@@ -1862,7 +2007,7 @@ fn vec_loop(mut m: Ir, mut g: Cfg, r: int) -> bool {
             return false
         }
     }
-    g.w.x.now.pass = false
+    g.w.x.now.pass = 0
     let pre = g.w.t.pre.d[r]
     lp_at_end(g, m, pre)
     m.pos = m.ins.pos[m.blk.last[g.w.t.latch.d[r]]]
@@ -1870,6 +2015,7 @@ fn vec_loop(mut m: Ir, mut g: Cfg, r: int) -> bool {
     if !g.w.v.exact { g.w.x.now.keep = true }
     let rounds = g.w.x.now.rounds
     if g.w.v.most < rounds { return ve_no(g, NO_ROUNDS()) }
+    if !g.w.x.now.scalar { vp_limit(m, g) }
     g.w.x.blocks.n = 0
     g.w.x.fix.n = 0
     g.w.x.now.front = pre
@@ -1878,6 +2024,7 @@ fn vec_loop(mut m: Ir, mut g: Cfg, r: int) -> bool {
     mut ok = vec_limits(m, g, r)
     ok = lp_both(m, g, ok, lp_cmp(m, g, C_UGE(), g.w.x.now.total, lp_int(m, g, T_I64(), rounds)))
     if g.w.x.fits.n > 0 { ok = lp_both(m, g, ok, vec_fit(m, g)) }
+    ok = vc_float_fits(m, g, r, ok)
     mut i = 0
     while i < g.w.x.near.n {
         ok = lp_both(m, g, ok, vec_apart(m, g, g.w.x.near.d[i], g.w.x.near.d[i + 1]))
@@ -1892,10 +2039,12 @@ fn vec_loop(mut m: Ir, mut g: Cfg, r: int) -> bool {
     vc_rest(m, g)
     vc_begin(m, g)
     vc_stand(m, g, g.w.x.now.front)
-    if g.w.x.now.sticky || (vp_any(g) && !g.w.x.now.scalar) { lp_put(m, g, ins_free(m, O_QCCLR(), T_NONE(), 0 - 1, 0 - 1, 0 - 1, 0, 0)) }
+    if (g.w.x.now.sticky && !ve_flagged(m)) || (vp_any(g) && !g.w.x.now.scalar) { lp_put(m, g, ins_free(m, O_QCCLR(), T_NONE(), 0 - 1, 0 - 1, 0 - 1, 0, 0)) }
     if g.w.x.now.last == LV_AHEAD() { vc_ahead(m, g) }
     let parts = g.w.x.now.limit < g.w.v.most
-    if copies > 1 {
+    if vc_may_repeat(m, g, copies) {
+        vc_turns(m, g, copies)
+    } else if copies > 1 {
         vc_stage_if(m, g, lp_cmp(m, g, C_UGE(), g.w.x.now.total, lp_int(m, g, T_I64(), rounds * copies)), copies, parts)
         if g.w.x.now.why != 0 { return false }
         if !vl_any(g) && !g.w.x.now.scalar {
@@ -1905,7 +2054,7 @@ fn vec_loop(mut m: Ir, mut g: Cfg, r: int) -> bool {
     } else {
         vc_stage(m, g, 1, parts)
     }
-    if g.w.x.now.why == 0 && g.w.x.now.last != LV_LOOP() { vc_tail(m, g) }
+    if g.w.x.now.why == 0 && g.w.x.now.last != LV_LOOP() && g.w.x.now.done != g.w.x.now.total { vc_tail(m, g) }
     if g.w.x.now.why != 0 { return false }
     vec_finish(m, g, r)
     vec_connect(m, g, r, ok)
@@ -1958,7 +2107,7 @@ fn vec_opt(mut m: Ir, mut g: Cfg, f: int) -> bool {
     lp_doubt(m, g)
     lp_canon(m, g, f)
     g.w.grown = 0
-    mut any = false
+    mut any = hc_loops(m, g, f)
     mut r = g.w.t.n - 1
     while r >= 0 {
         let head = g.w.t.head.d[r]
@@ -1993,5 +2142,11 @@ fn vec_opt(mut m: Ir, mut g: Cfg, f: int) -> bool {
     lp_sweep(m, g, f)
     lp_tidy(m, g, f)
     lp_canon(m, g, f)
+    if tw_loops(m, g, f) {
+        any = true
+        lp_sweep(m, g, f)
+        lp_tidy(m, g, f)
+        lp_canon(m, g, f)
+    }
     return any
 }

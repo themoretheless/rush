@@ -8,6 +8,36 @@ fn late_far(m: Ir, c: int) -> bool {
     return m.ins.op[b] == O_CONST() && lsr(m.ins.x[b], 32) != 0
 }
 
+// The branch t of block b leaves for something rare when condition c holds. The arithmetic at the start of the usual way `no` that waits for no check
+// goes in front of the comparison (see late_order)
+fn late_before(mut m: Ir, o: Opt, b: int, t: int, c: int, no: int) {
+    if n_preds(o.g, no) != 1 || o.g.depth.d[no] != o.g.depth.d[b] { return }
+    mut run = ints_new(64)
+    mut back = ints_new(64)
+    mut v = m.blk.first[no]
+    while v >= 0 && run.n < 40 {
+        if !late_plain(m, v) && !late_checks(m, v) { break }
+        ints_push(run, v)
+        v = m.ins.nx[v]
+    }
+    if late_behind(m, o, run, back) != 0 { return }
+    for i in irange(0, run.n) {
+        if back.d[i] == 0 {
+            ins_unlink(m, run.d[i])
+            ins_link_before(m, run.d[i], t)
+        }
+    }
+    let sum = m.ins.a[c]
+    if m.ins.op[sum] == O_ADD() && m.ins.blk[sum] == b && one_use(o, sum) {
+        ins_unlink(m, sum)
+        ins_link_before(m, sum, t)
+    }
+    if m.ins.blk[c] == b && one_use(o, c) {
+        ins_unlink(m, c)
+        ins_link_before(m, c, t)
+    }
+}
+
 fn late_split(mut m: Ir, mut o: Opt, b: int) -> bool {
     let t = m.blk.last[b]
     if m.ins.op[t] != O_BR() || o.g.depth.d[b] == 0 { return false }
@@ -36,6 +66,7 @@ fn late_split(mut m: Ir, mut o: Opt, b: int) -> bool {
         v = m.ins.nx[v]
     }
     ins_remove(m, both)
+    if m.ops.flags[O_NO_RECORDS()] != 0 { late_before(m, o, b, t, first, no) }
     return true
 }
 
@@ -259,23 +290,25 @@ fn late_sum(mut m: Ir, o: Opt, r: int, b: int, mut time: Ints, mut leaf: Ints, m
     return true
 }
 
-fn late_sums(mut m: Ir, o: Opt, b: int) -> bool {
+// `time` is as long as the module and -1 everywhere between two calls: one table (o.time) for all loops of all functions
+fn late_sums(mut m: Ir, o: Opt, b: int, mut time: Ints) -> bool {
     let t = m.blk.last[b]
     if m.ins.op[t] != O_BR() || (m.ins.b[t] != b && m.ins.c[t] != b) { return false }
-    mut time = ints_new(16)
-    ints_fill(time, m.ins.n, 0 - 1)
-    time.n = m.ins.n
+    ints_to(time, m.ins.n, 0 - 1)
+    mut timed = ints_new(16)
     mut leaf = ints_new(16)
     mut gone = ints_new(16)
     mut any = false
     mut v = m.blk.first[b]
     while v >= 0 {
         if v < time.n {
+            ints_push(timed, v)
             time.d[v] = late_wait(m, time, b, v)
             if m.ins.op[v] == O_ADD() && time.d[v] > 1 && m.ins.ty[v] <= T_I64() && !late_is_inner(m, o, v, b) { if late_sum(m, o, v, b, time, leaf, gone) { any = true } }
         }
         v = m.ins.nx[v]
     }
+    for i in irange(0, timed.n) { time.d[timed.d[i]] = 0 - 1 }
     return any
 }
 
@@ -785,16 +818,323 @@ fn late_sink_slot_stores(mut m: Ir, mut o: Opt) -> bool {
     return any
 }
 
+// ---- lanes of one vector that are tested one after the other ------------------------------------------------------------------
+// if p.x < 0 || p.x > 1 { .. } ; if p.y < 0 || p.y > 1 { .. }     where x and y are lanes of one vector: both comparisons are done for all lanes
+// where the first test stands, and every test asks only its lane of the mask. Four comparisons and four jumps become two of each. Only for x86-64:
+// there every comparison of floats has a jump of its own. The numbers compared with are constants, so nothing has to be put into lanes in the loop.
+
+// The comparison c = lane < number (or > <= >=): rows (vector, shape, lane, condition with the lane on the left, number) in `row` from `at`
+fn late_lane(m: Ir, c: int, mut row: Ints, at: int) -> bool {
+    if m.ins.op[c] != O_FCMP() { return false }
+    let turned = is_constant(m, m.ins.a[c])
+    let x = if turned { m.ins.b[c] } else { m.ins.a[c] }
+    let k = if turned { m.ins.a[c] } else { m.ins.b[c] }
+    mut cond = m.ins.k[c] & 255
+    if m.ins.op[x] != O_VEXT() || !is_constant(m, k) || cond < C_LT() || cond > C_GE() { return false }
+    if turned { cond = if cond == C_LT() { C_GT() } else if cond == C_GT() { C_LT() } else if cond == C_LE() { C_GE() } else { C_LE() } }
+    row.d[at] = m.ins.a[x]
+    row.d[at + 1] = m.ins.k[x]
+    row.d[at + 2] = m.ins.x[x]
+    row.d[at + 3] = cond
+    row.d[at + 4] = k
+    return true
+}
+
+// Both comparisons of v: the row of late_lane, then condition and number of the second one
+fn late_two(m: Ir, v: int, mut row: Ints, at: int) -> bool {
+    if (m.ins.op[v] != O_OR() && m.ins.op[v] != O_AND()) || m.ins.ty[v] != T_I32() { return false }
+    if !late_lane(m, m.ins.a[v], row, 14) || !late_lane(m, m.ins.b[v], row, 19) { return false }
+    if row.d[14] != row.d[19] || row.d[15] != row.d[20] || row.d[16] != row.d[21] { return false }
+    for i in irange(0, 5) { row.d[at + i] = row.d[14 + i] }
+    row.d[at + 5] = row.d[22]
+    row.d[at + 6] = row.d[23]
+    return true
+}
+
+fn late_same_number(m: Ir, a: int, b: int) -> bool { return a == b || (m.ins.op[a] == m.ins.op[b] && m.ins.ty[a] == m.ins.ty[b] && m.ins.x[a] == m.ins.x[b]) }
+
+// The mask of one comparison for all lanes, in front of `at`
+fn late_mask(mut m: Ir, at: int, x: int, shape: int, cond: int, k: int) -> int {
+    let y = put_in(m, at, O_VSPLAT(), T_V(), k, 0 - 1, 0, shape)
+    let code = if cond == C_LT() || cond == C_GT() { O_VFCMGT() } else { O_VFCMGE() }
+    if cond == C_LT() || cond == C_LE() { return put_in(m, at, code, T_V(), y, x, 0, shape) }
+    return put_in(m, at, code, T_V(), x, y, 0, shape)
+}
+
+fn late_ask(mut m: Ir, v: int, mask: int, shape: int, lane: int) {
+    let ty = if shape == 3 { T_I64() } else { T_I32() }
+    let bits = put_in(m, v, O_VEXT(), ty, mask, 0 - 1, lane, shape)
+    let zero = put_number(m, v, ty, 0)
+    m.ins.op[v] = O_ICMP()
+    m.ins.a[v] = bits
+    m.ins.b[v] = zero
+    m.ins.k[v] = bor(C_NE(), ty << 8)
+}
+
+fn late_lane_tests(mut m: Ir, o: Opt) -> bool {
+    mut any = false
+    mut found = ints_new(8)
+    mut row = ints_new(32)
+    ints_fill(row, 24, 0)
+    for i in irange(0, o.g.order.n) {
+        let b = o.g.order.d[i]
+        mut v = if o.g.depth.d[b] > 0 { m.blk.first[b] } else { 0 - 1 }
+        while v >= 0 {
+            if late_two(m, v, row, 0) { ints_push(found, v) }
+            v = m.ins.nx[v]
+        }
+    }
+    for i in irange(0, found.n) {
+        let v = found.d[i]
+        if v < 0 { continue }
+        if !late_two(m, v, row, 0) { continue }
+        mut mask = 0 - 1
+        for j in irange(i + 1, found.n) {
+            let u = found.d[j]
+            if u < 0 { continue }
+            if m.ins.op[u] != m.ins.op[v] || !late_two(m, u, row, 7) || !dominates(o.g, m.ins.blk[v], m.ins.blk[u]) { continue }
+            if row.d[7] != row.d[0] || row.d[8] != row.d[1] || row.d[9] == row.d[2] || row.d[10] != row.d[3] || row.d[12] != row.d[5] { continue }
+            if !late_same_number(m, row.d[11], row.d[4]) || !late_same_number(m, row.d[13], row.d[6]) { continue }
+            m.pos = m.ins.pos[v]
+            if mask < 0 {
+                let one = late_mask(m, v, row.d[0], row.d[1], row.d[3], row.d[4])
+                let two = late_mask(m, v, row.d[0], row.d[1], row.d[5], row.d[6])
+                mask = put_in(m, v, if m.ins.op[v] == O_OR() { O_VOR() } else { O_VAND() }, T_V(), one, two, 0, 0)
+            }
+            m.pos = m.ins.pos[u]
+            late_ask(m, u, mask, row.d[1], row.d[9])
+            found.d[j] = 0 - 1
+        }
+        if mask >= 0 {
+            m.pos = m.ins.pos[v]
+            late_ask(m, v, mask, row.d[1], row.d[2])
+            any = true
+        }
+    }
+    return any
+}
+
+// ---- a set of characters that a branch asks for --------------------------------------------------------------------------------
+// d < n && (set >> d) & 1 with d = x - lo (opt_class.r) becomes x < lo + n && (set << lo >> x) & 1 when that still has 64 bits: no subtraction.
+// When only a branch asks, the bit becomes a truth value of its own. Then x86-64 takes the two apart, a comparison and `bt` with a jump each: most
+// characters are too large for the set of white space, and the shift is not done for them. Only for x86-64.
+fn late_set(mut m: Ir, v: int, branch: bool) -> bool {
+    if m.ins.op[v] != O_AND() || m.ins.ty[v] != T_I32() { return false }
+    let first = m.ins.op[m.ins.a[v]] == O_ICMP()
+    let within = if first { m.ins.a[v] } else { m.ins.b[v] }
+    let bit = if first { m.ins.b[v] } else { m.ins.a[v] }
+    if m.ins.op[within] != O_ICMP() || m.ins.op[bit] != O_TRUNC() { return false }
+    let shifted = m.ins.a[bit]
+    let d = m.ins.a[within]
+    if m.ins.k[within] != bor(C_ULT(), T_I64() << 8) || !is_constant(m, m.ins.b[within]) { return false }
+    if m.ins.op[shifted] != O_SHR() || m.ins.ty[shifted] != T_I64() || m.ins.b[shifted] != d || !is_constant(m, m.ins.a[shifted]) { return false }
+    let n = m.ins.x[m.ins.b[within]]
+    if n <= 0 || n > 64 { return false }
+    mut any = false
+    m.pos = m.ins.pos[v]
+    if is_opc(m, d, O_ADD()) {
+        let lo = 0 - m.ins.x[m.ins.b[d]]
+        if lo > 0 && lo < 64 && lo + n <= 64 {
+            let x = m.ins.a[d]
+            let set = put_number(m, v, T_I64(), (m.ins.x[m.ins.a[shifted]] & low_mask(n)) << lo)
+            let end = put_number(m, v, T_I64(), lo + n)
+            let below = put_in(m, v, O_ICMP(), T_I32(), x, end, 0, m.ins.k[within])
+            let moved = put_in(m, v, O_TRUNC(), T_I32(), put_in(m, v, O_SHR(), T_I64(), set, x, 0, 0), 0 - 1, 0, 0)
+            m.ins.a[v] = below
+            m.ins.b[v] = moved
+            any = true
+        }
+    }
+    if !branch { return any }
+    let left = m.ins.op[m.ins.a[v]] == O_ICMP()
+    let one = put_in(m, v, O_AND(), T_I32(), if left { m.ins.b[v] } else { m.ins.a[v] }, put_number(m, v, T_I32(), 1), 0, 0)
+    if left { m.ins.b[v] = one } else { m.ins.a[v] = one }
+    return true
+}
+
+fn late_sets(mut m: Ir, mut o: Opt) -> bool {
+    mut any = false
+    count_uses(m, o)
+    for i in irange(0, o.g.order.n) {
+        let b = o.g.order.d[i]
+        let end = m.blk.last[b]
+        mut c = if m.ins.op[end] == O_BR() { m.ins.a[end] } else { 0 - 1 }
+        while c >= 0 && is_opc(m, max2(c, 0), O_XOR()) && one_use(o, c) { c = m.ins.a[c] }
+        if c >= 0 { if one_use(o, c) { if late_set(m, c, true) { any = true } } }
+    }
+    return any
+}
+
+// ---- a byte in a range ------------------------------------------------------------------------------------------------------
+// let d = c -% '0' ; if d > 9 { break } ; v = v * 10 + d     A byte wraps, so d is (c - 48) & 255. Without the mask a character below '0' is a very
+// large number without a sign, which is outside as well, and inside there is nothing to cut off.
+
+// Is v between 0 and 255 whatever happens?
+fn late_small_byte(m: Ir, v: int, deep: int) -> bool {
+    let op = m.ins.op[v]
+    if op == O_LOAD() { return (m.ins.k[v] & 15) == M_U8() }
+    if op == O_ZEXT8() { return true }
+    if is_opc(m, v, O_AND()) { return right_num(m, v) >= 0 && right_num(m, v) <= 255 }
+    return deep > 0 && (op == O_ZEXT() || op == O_TRUNC()) && late_small_byte(m, m.ins.a[v], deep - 1)
+}
+
+fn late_range(mut m: Ir, mut o: Opt, b: int) -> bool {
+    let t = m.blk.last[b]
+    if m.ins.op[t] != O_BR() { return false }
+    let c = m.ins.a[t]
+    if m.ins.op[c] != O_ICMP() || !is_constant(m, m.ins.b[c]) || !one_use(o, c) { return false }
+    let d = m.ins.a[c]
+    if !is_opc(m, d, O_AND()) { return false }
+    let below = m.ins.a[d]
+    if right_num(m, d) != 255 || !is_opc(m, below, O_ADD()) { return false }
+    let first = 0 - right_num(m, below)
+    if first < 1 || first > 255 || !late_small_byte(m, m.ins.a[below], 2) { return false }
+    // Inside is 0 ..= most
+    let k = m.ins.k[c] & 255
+    let less = k == C_LT() || k == C_ULT() || k == C_GE() || k == C_UGE()
+    if !less && k != C_LE() && k != C_ULE() && k != C_GT() && k != C_UGT() { return false }
+    let yes = k == C_LT() || k == C_ULT() || k == C_LE() || k == C_ULE()
+    let most = right_num(m, c) - b2i(less)
+    if most < 0 || most + first > 255 || m.ins.b[t] == m.ins.c[t] { return false }
+    let arm = if yes { m.ins.b[t] } else { m.ins.c[t] }
+    // Everybody else who wants d has to stand inside
+    users_want(o, m)
+    let alone = n_preds(o.g, arm) == 1
+    mut e = o.fl.uhead.d[d]
+    while e >= 0 {
+        let w = o.fl.uwho.d[e]
+        e = o.fl.unext.d[e]
+        if w == c { continue }
+        if !alone { return false }
+        if m.ins.op[w] != O_PHI() {
+            if !dominates(o.g, arm, m.ins.blk[w]) { return false }
+            continue
+        }
+        for i in irange(0, m.ins.b[w]) {
+            if use_at(m, w, i) == d && !dominates(o.g, arm, m.pool.d[m.ins.a[w] + 2 * i]) { return false }
+        }
+    }
+    e = o.fl.uhead.d[d]
+    while e >= 0 {
+        let w = o.fl.uwho.d[e]
+        e = o.fl.unext.d[e]
+        for i in irange(0, n_uses(m, w)) { if use_at(m, w, i) == d { set_use(m, w, i, below) } }
+    }
+    m.ins.b[c] = put_number(m, c, m.ins.ty[d], most)
+    m.ins.k[c] = (if yes { C_ULE() } else { C_UGT() }) + (m.ins.k[c] & (0 - 256))
+    o.fl.listed = false
+    return true
+}
+
+fn late_ranges(mut m: Ir, mut o: Opt) -> bool {
+    mut any = false
+    count_uses(m, o)
+    o.fl.listed = false
+    for i in irange(0, o.g.order.n) { if late_range(m, o, o.g.order.d[i]) { any = true ; count_uses(m, o) } }
+    o.fl.listed = false
+    return any
+}
+
+// ---- checks behind the work ---------------------------------------------------------------------------------------------------
+// x = if x % 2 == 0 { x / 2 } else { 3 * x + 1 } ; steps += 1     A check in a loop always holds, but its comparison takes the place of the operations
+// the next round waits for: a round of three cycles took three or four, and which one it was depended on the address of the loop. So the checks of a
+// block and what only they need go behind the arithmetic that nothing holds back. They keep their order, and nothing that touches memory, may fail
+// or is a call changes its place. Only for x86-64.
+fn late_plain(m: Ir, v: int) -> bool {
+    let op = m.ins.op[v]
+    if op == O_CONST() { return true }
+    if op == O_PHI() || op >= O_SDIV() && op <= O_UREM() { return false }
+    return m.ops.shape[op] <= 3 && (m.ops.flags[op] == 0 || m.ops.flags[op] == 1)
+}
+
+fn late_checks(m: Ir, v: int) -> bool {
+    let op = m.ins.op[v]
+    return op == O_CHK() || op == O_CHKIDX() || op >= O_SADDT() && op <= O_UMULT()
+}
+
+fn late_asks(m: Ir, u: int, v: int) -> bool { return m.ins.a[u] == v || m.ins.b[u] == v || m.ins.c[u] == v }
+
+// The operations from the one behind the last check that has to stay up to `end`: which of them go behind the others? `run` holds them in order, `back` is 1 for those
+fn late_behind(m: Ir, o: Opt, run: Ints, mut back: Ints) -> int {
+    back.n = 0
+    for i in irange(0, run.n) { ints_push(back, 0) }
+    mut i = run.n - 1
+    while i >= 0 {
+        let v = run.d[i]
+        mut uses = 0
+        mut stays = false
+        for j in irange(i + 1, run.n) {
+            let u = run.d[j]
+            if late_asks(m, u, v) {
+                uses += b2i(m.ins.a[u] == v) + b2i(m.ins.b[u] == v) + b2i(m.ins.c[u] == v)
+                if back.d[j] == 0 { stays = true }
+            }
+        }
+        if late_checks(m, v) {
+            if stays { return i + 1 }
+            back.d[i] = 1
+        } else if !stays && uses > 0 && uses == o.uses.d[v] { back.d[i] = 1 }
+        i -= 1
+    }
+    return 0
+}
+
+fn late_reorder(mut m: Ir, o: Opt, run: Ints, mut back: Ints, end: int) -> bool {
+    if run.n < 3 { return false }
+    let from = late_behind(m, o, run, back)
+    mut last = run.n - 1
+    while last >= from && (back.d[last] == 1 || m.ins.op[run.d[last]] == O_CONST()) { last -= 1 }
+    mut any = false
+    for i in irange(from, last) {
+        if back.d[i] == 1 && late_checks(m, run.d[i]) { any = true }
+    }
+    if !any { return false }
+    for i in irange(from, run.n) {
+        if back.d[i] == 1 {
+            let v = run.d[i]
+            ins_unlink(m, v)
+            ins_link_before(m, v, end)
+        }
+    }
+    return true
+}
+
+fn late_order(mut m: Ir, mut o: Opt) -> bool {
+    mut any = false
+    mut run = ints_new(64)
+    mut back = ints_new(64)
+    count_uses(m, o)
+    for i in irange(0, o.g.order.n) {
+        let b = o.g.order.d[i]
+        if o.g.depth.d[b] == 0 { continue }
+        run.n = 0
+        mut v = m.blk.first[b]
+        while v >= 0 {
+            if run.n < 40 && (late_plain(m, v) || late_checks(m, v)) { ints_push(run, v) } else {
+                if late_reorder(m, o, run, back, v) { any = true }
+                run.n = 0
+            }
+            v = m.ins.nx[v]
+        }
+    }
+    return any
+}
+
 fn late(mut m: Ir, mut o: Opt) -> bool {
     mut any = false
+    if m.ops.flags[O_NO_RECORDS()] != 0 { if late_sets(m, o) { any = true } }
+    if m.ops.flags[O_NO_RECORDS()] != 0 { if late_lane_tests(m, o) { any = true } }
+    if m.ops.flags[O_NO_RECORDS()] != 0 { if late_ranges(m, o) { any = true } }
     mut at = ints_new(8)
     gv_open_slots(m, o)
     if late_sink_slot_stores(m, o) { any = true }
+    if m.ops.flags[O_NO_RECORDS()] != 0 { if skip_lanes(m, o) { any = true } }
     for i in irange(0, o.g.order.n) {
         let b = o.g.order.d[i]
         if o.g.depth.d[b] > 0 {
             if late_words(m, o, b, at) { any = true }
-            if late_pair_loads(m, o, b) { any = true }
+            // x86-64 takes a byte apart no cheaper than it loads one
+            if m.ops.flags[O_NO_RECORDS()] == 0 { if late_pair_loads(m, o, b) { any = true } }
         }
     }
     for i in irange(0, o.g.order.n) { if late_memory(m, o, o.g.order.d[i]) { any = true } }
@@ -808,7 +1148,9 @@ fn late(mut m: Ir, mut o: Opt) -> bool {
         }
     }
     count_uses(m, o)
-    for i in irange(0, o.g.order.n) { if late_sums(m, o, o.g.order.d[i]) { any = true } }
+    mut time = o.time
+    for i in irange(0, o.g.order.n) { if late_sums(m, o, o.g.order.d[i], time) { any = true } }
+    o.time = time
     count_uses(m, o)
     for i in irange(0, o.g.order.n) { if late_split(m, o, o.g.order.d[i]) { any = true } }
     mut copies = ints_new(8)
@@ -823,5 +1165,6 @@ fn late(mut m: Ir, mut o: Opt) -> bool {
         }
     }
     for i in irange(0, copies.n) { if late_mcopy_one(m, copies.d[i]) { any = true } }
+    if m.ops.flags[O_NO_RECORDS()] != 0 { if late_order(m, o) { any = true } }
     return any
 }

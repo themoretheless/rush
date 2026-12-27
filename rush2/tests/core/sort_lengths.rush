@@ -1,0 +1,47 @@
+// Numbers of every type, runs of every length up to 140 and some long ones, in patterns that bring all ways of sorting:
+// `sort` gives what the sort by merging gives, which shares no code with it
+fn next(mut x: u64) -> int { x = x *% 6364136223846793005 +% 1442695040888963407; int(x >> 33) }
+
+/// Element i of n: any, few different ones, up, down, nearly in order, the ends of the type among others
+fn number(kind: int, i: int, n: int, mut x: u64) -> int {
+    let r = next(mut x) << 31 ^ next(mut x)
+    match kind {
+        0 => r - (1 << 61)
+        1 => r % 5
+        2 => i
+        3 => n - i
+        4 => if r % 16 == 0 { r % (n + 1) } else { i }
+        _ => match r % 4 { 0 => int.MAX, 1 => int.MIN, 2 => 0, _ => r }
+    }
+}
+
+fn wrong<T: Ord>(xs: List<T>) -> int {
+    mut a = xs
+    mut b = xs
+    a.sort()
+    b.sort_by(|x, y| x < y)
+    if a == b { 0 } else { 1 }
+}
+
+fn main() {
+    mut x = u64(20261226)
+    mut (bad, runs) = (0, 0)
+    let lengths = (0..141).chain([255, 256, 257, 1000, 1499, 1500, 1501, 5000, 70000]).collect()
+    for n in lengths {
+        for kind in 0..6 {
+            let a = (0..n).map(|i| number(kind, i, n, mut x)).collect()
+            bad += wrong(a)
+            bad += wrong(a.map(|v| u64.wrapping(v)).collect())
+            bad += wrong(a.map(|v| i32.wrapping(v)).collect())
+            bad += wrong(a.map(|v| u32.wrapping(v)).collect())
+            bad += wrong(a.map(|v| i16.wrapping(v)).collect())
+            bad += wrong(a.map(|v| u16.wrapping(v)).collect())
+            bad += wrong(a.map(|v| i8.wrapping(v)).collect())
+            bad += wrong(a.map(|v| u8.wrapping(v)).collect())
+            bad += wrong(a.map(|v: int| f64(v >> 12) / 3.0).collect())
+            bad += wrong(a.map(|v: int| f32(v >> 42) / 3.0).collect())
+            runs += 10
+        }
+    }
+    print(f"{bad} of {runs}")
+}

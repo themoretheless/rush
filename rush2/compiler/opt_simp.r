@@ -139,6 +139,7 @@ fn zeros_bin(m: Ir, v: int, depth: int) -> int {
         if !is_constant(m, b) { return 0 }
         let n = m.ins.x[b] & (w - 1)
         let z = zeros(m, a, depth)
+        if n == 0 { return z }
         if op == O_SHL() { return bor(z << n, low_mask(n)) }
         return bor(lsr(z, n), low_mask(n) << (64 - n))
     }
