@@ -39,6 +39,7 @@ fn did_name(i: int) -> str {
     if i == LD_TWIN() { return "two rounds side by side" }
     if i == LD_COUNTS() { return "bytes counted in tables" }
     if i == LD_RUNNING() { return "running sums by fours" }
+    if i == LD_SYMBOLS() { return "symbols out of a table" }
     return "other"
 }
 

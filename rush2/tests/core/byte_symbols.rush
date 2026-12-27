@@ -1,0 +1,101 @@
+// Groups of bytes that become symbols out of a table: every length around the one from which eight groups are done at once, groups of one to
+// four bytes, tables of 16, 32 and 64 symbols, lists with and without room, and symbols written over the bytes themselves
+const HEX = b"0123456789abcdef"
+const FEW = b"abcdefghijklmnopqrstuvwxyz234567"
+const ALL = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/"
+
+fn sixes(a: [u8], room: int) -> List<u8> {
+    mut o = List<u8>()
+    o.reserve(room)
+    for g in a.array_chunks<3>() {
+        let v = u32(g[0]) << 16 | u32(g[1]) << 8 | u32(g[2])
+        o.extend([ALL[v >> 18 & 63], ALL[v >> 12 & 63], ALL[v >> 6 & 63], ALL[v & 63]])
+    }
+    o
+}
+
+fn pairs(a: [u8], room: int) -> List<u8> {
+    mut o = List<u8>()
+    o.push(1)
+    o.reserve(room)
+    for g in a.array_chunks<2>() { o.extend([HEX[g[0] >> 4], HEX[g[0] & 15], HEX[g[1] >> 4], HEX[g[1] & 15]]) }
+    o
+}
+
+fn fives(a: [u8]) -> List<u8> {
+    let n = a.len() / 4
+    mut o: List<u8> = [7; n * 4 + 1]
+    for i in 0..n {
+        let v = u32(a[4 * i]) | u32(a[4 * i + 1]) << 8 | u32(a[4 * i + 2]) << 16 | u32(a[4 * i + 3]) << 24
+        o[4 * i] = FEW[v >> 27]
+        o[4 * i + 1] = FEW[v >> 5 & 31]
+        o[4 * i + 2] = FEW[v >> 13 & 31]
+        o[4 * i + 3] = FEW[v & 31]
+    }
+    o
+}
+
+fn single(a: [u8]) -> List<u8> {
+    mut o = List<u8>()
+    o.reserve(4 * a.len())
+    for b in a { o.extend([ALL[b >> 2], ALL[b & 63], ALL[b >> 1 & 31], ALL[b & 63]]) }
+    o
+}
+
+/// The bytes are written over while the loop runs
+fn over(mut a: [u8], from: int) {
+    for i in 0..(a.len() - from) / 4 {
+        let v = u32(a[4 * i + from]) << 16 | u32(a[4 * i + from + 1]) << 8 | u32(a[4 * i + from + 2])
+        a[4 * i] = ALL[v >> 18]
+        a[4 * i + 1] = ALL[v >> 12 & 63]
+        a[4 * i + 2] = ALL[v >> 6 & 63]
+        a[4 * i + 3] = ALL[v & 63]
+    }
+}
+
+/// Bits `from`..`from + count` of a big number, whose first byte is the highest one
+fn field(a: [u8], from: int, count: int) -> int {
+    mut x = 0
+    for k in from..from + count { x = 2 * x + (int(a[k / 8]) >> (7 - k % 8) & 1) }
+    x
+}
+
+fn main() {
+    let data = (0..1300).map(|i| u8.wrapping(i * i * 31 + i * 7 + i / 5)).collect()
+    mut bad = 0
+    for n in (0..130).chain(1200..1206) {
+        for from in [0, 1] {
+            let a = data[from..from + n]
+            for room in [0, n / 3 * 4 - 1, n / 3 * 4, 2 * n + 9] {
+                let s = sixes(a, max(room, 0))
+                if s.len() != n / 3 * 4 { bad += 1 }
+                for j in 0..s.len() { if s[j] != ALL[field(a, 6 * j, 6)] { bad += 1 } }
+                let p = pairs(a, max(room, 0))
+                if p.len() != n / 2 * 4 + 1 || p[0] != 1 { bad += 1 }
+                for j in 1..p.len() { if p[j] != HEX[field(a, 4 * (j - 1), 4)] { bad += 1 } }
+            }
+            let f = fives(a)
+            if f[f.len() - 1] != 7 { bad += 1 }
+            for i in 0..n / 4 {
+                let v = (0..4).map(|k| int(a[4 * i + k]) << (8 * k)).sum()
+                if f[4 * i] != FEW[v / (1 << 27)] || f[4 * i + 1] != FEW[v / 32 % 32] || f[4 * i + 2] != FEW[v / 8192 % 32] || f[4 * i + 3] != FEW[v % 32] { bad += 1 }
+            }
+            let s = single(a)
+            if s.len() != 4 * n { bad += 1 }
+            for i in 0..n { if s[4 * i] != ALL[int(a[i]) / 4] || s[4 * i + 1] != ALL[int(a[i]) % 64] || s[4 * i + 2] != ALL[int(a[i]) / 2 % 32] || s[4 * i + 3] != s[4 * i + 1] { bad += 1 } }
+        }
+    }
+    for from in [0, 1, 3, 4, 8, 17] {
+        for n in [90, 200] {
+            mut a = data[..n]
+            mut b = data[..n]
+            over(mut a, from)
+            for i in 0..(n - from) / 4 {
+                let part = b[4 * i + from..4 * i + from + 3]
+                for j in 0..4 { b[4 * i + j] = ALL[field(part, 6 * j, 6)] }
+            }
+            if a != b { bad += 1 ; print(f"over {from} {n}") }
+        }
+    }
+    print(if bad == 0 { "ok" } else { "wrong" })
+}

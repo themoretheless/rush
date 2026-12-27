@@ -854,8 +854,101 @@ fn xl_vector(mut c: X64, m: Ir, v: int, want: int) {
     else if op >= O_VFADDV() && op <= O_VFMAXV() { xl_across_float(c, m, v, d) }
     else if (op >= O_VFADD() && op <= O_VFCMGE()) || (op >= O_VFFLOOR() && op <= O_VFROUND()) { xl_vfloat(c, m, v, d) }
     else if op == O_VFTOSI() || op == O_VFTOUI() { xl_to_int(c, d, shape, op == O_VFTOUI(), xl_reg(c, m, a)) }
+    else if op == O_VOR() && xl_table(c, m, v, d) { }
     else if xl_vsimple(c, m, v, d) { }
     else { xl_vmany(c, m, v, d) }
+}
+
+// Bits that may be set in some byte of vector r
+fn xl_byte_bits(m: Ir, r: int, deep: int) -> int {
+    let op = m.ins.op[r]
+    let shape = m.ins.k[r] & 3
+    if deep > 8 { return 255 }
+    if op == O_VAND() { return xl_byte_bits(m, m.ins.a[r], deep + 1) & xl_byte_bits(m, m.ins.b[r], deep + 1) }
+    if op == O_VOR() || op == O_VXOR() { return bor(xl_byte_bits(m, m.ins.a[r], deep + 1), xl_byte_bits(m, m.ins.b[r], deep + 1)) }
+    if op == O_VSHR() && shape == 0 { return xl_byte_bits(m, m.ins.a[r], deep + 1) >> (m.ins.x[r] & 7) }
+    if op == O_VSPLAT() && is_const(m, m.ins.a[r]) && m.ins.ty[m.ins.a[r]] <= T_I64() {
+        let x = xv_same(shape, const_of(m, m.ins.a[r]))
+        mut all = 0
+        for i in irange(0, 8) { all = bor(all, (x >> (8 * i)) & 255) }
+        return all
+    }
+    return 255
+}
+
+// Does the shuffle of the processor do the same as vtbl with index r? It takes the lower four bits, and gives 0 where the highest one is set
+fn xl_picks(m: Ir, r: int) -> bool {
+    if m.ins.op[r] == O_VINS() && m.ins.k[r] == 3 && m.ins.ty[m.ins.b[r]] == T_I64() && is_const(m, m.ins.b[r]) { return xl_picks_word(const_of(m, m.ins.b[r])) && xl_picks(m, m.ins.a[r]) }
+    if m.ins.op[r] == O_VSPLAT() && is_const(m, m.ins.a[r]) && m.ins.ty[m.ins.a[r]] <= T_I64() { return xl_picks_word(xv_same(m.ins.k[r] & 3, const_of(m, m.ins.a[r]))) }
+    return xl_byte_bits(m, r, 0) < 16
+}
+fn xl_picks_word(x: int) -> bool {
+    for i in irange(0, 8) {
+        let k = (x >> (8 * i)) & 255
+        if k > 15 && k < 128 { return false }
+    }
+    return true
+}
+
+// Part p of a table that vector r is looked up in: vtbl(part, index - 16 p), with the index in c.near.d[4]
+fn xl_table_part(mut c: X64, m: Ir, r: int) -> bool {
+    if m.ins.op[r] != O_VTBL() || c.v.uses[r] != 1 || c.v.vr[r] != 0 { return false }
+    mut index = m.ins.b[r]
+    mut part = 0
+    if m.ins.op[index] == O_VSUB() && (m.ins.k[index] & 3) == 0 {
+        let by = m.ins.b[index]
+        if m.ins.op[by] == O_VSPLAT() && is_const(m, m.ins.a[by]) && m.ins.ty[m.ins.a[by]] <= T_I64() {
+            let x = xv_same(m.ins.k[by] & 3, const_of(m, m.ins.a[by]))
+            for i in irange(1, 4) { if x == xv_same(0, 16 * i) { part = i } }
+            if part > 0 { index = m.ins.a[index] }
+        }
+    }
+    if c.near.d[4] < 0 { c.near.d[4] = index }
+    if c.near.d[4] != index || c.near.d[part] >= 0 { return false }
+    c.near.d[part] = m.ins.a[r]
+    return true
+}
+
+// A table of 64 or 32 bytes whose index is known to be inside: each part is asked with the lower four bits of the index, the bits above
+// choose one of the answers. v is the sum of the parts
+fn xl_table(mut c: X64, m: Ir, v: int, d: int) -> bool {
+    ints_fill(c.near, 5, 0 - 1)
+    mut at = v
+    mut n = 1
+    mut ok = true
+    while ok && n < 5 && m.ins.op[at] == O_VOR() && (at == v || (c.v.uses[at] == 1 && c.v.vr[at] == 0)) {
+        let left = m.ins.op[m.ins.a[at]] == O_VTBL()
+        let leaf = if left && m.ins.op[m.ins.b[at]] != O_VTBL() { m.ins.a[at] } else { m.ins.b[at] }
+        ok = xl_table_part(c, m, leaf)
+        at = m.ins.a[at] + m.ins.b[at] - leaf
+        n += 1
+    }
+    if ok { ok = xl_table_part(c, m, at) }
+    let index = c.near.d[4]
+    if ok { ok = (n == 4 || n == 2) && c.near.d[0] >= 0 && c.near.d[1] >= 0 }
+    if ok && n == 4 { ok = c.near.d[2] >= 0 && c.near.d[3] >= 0 }
+    if ok { ok = xl_byte_bits(m, index, 0) < 16 * n }
+    let t0 = c.near.d[0]
+    let t1 = c.near.d[1]
+    let t2 = c.near.d[2]
+    let t3 = c.near.d[3]
+    c.near.n = 0
+    if !ok { return false }
+    let x = xl_reg(c, m, index)
+    let a = xl_reg(c, m, t0)
+    let b = xl_reg(c, m, t1)
+    let e = if n == 4 { xl_reg(c, m, t2) } else { NONE() }
+    let f = if n == 4 { xl_reg(c, m, t3) } else { NONE() }
+    // The bit that chooses goes to the top of its byte
+    let one = xvshift(c, 2, 6, x, 3)
+    let low = xvblend(c, XW_BLENDB(), xv2(c, XI_SHUFB(), a, x), xv2(c, XI_SHUFB(), b, x), one)
+    if n == 2 {
+        xv_done(c, d, low)
+        return true
+    }
+    let high = xvblend(c, XW_BLENDB(), xv2(c, XI_SHUFB(), e, x), xv2(c, XI_SHUFB(), f, x), one)
+    xv_done(c, d, xvblend(c, XW_BLENDB(), low, high, xvshift(c, 2, 6, x, 2)))
+    return true
 }
 
 // Operations that are one instruction, whose operand may come from memory
@@ -925,7 +1018,7 @@ fn xl_vmany(mut c: X64, m: Ir, v: int, d: int) {
     else if op >= O_VCMGE() && op <= O_VCMHS() { r = xv_compare(c, op, shape, a, b) }
     else if op == O_VNEG() { r = xv2(c, xv_sub(shape), xl_literal(c, 0, 0), a) }
     else if op == O_VABS() { r = xvblend(c, xw_blendf(1), a, xv2(c, xv_sub(3), xl_literal(c, 0, 0), a), a) }
-    else if op == O_VTBL() { r = xv2(c, XI_SHUFB(), a, xv2(c, 0x8001DC, b, xvs(c, 0, 0x70))) }
+    else if op == O_VTBL() { r = xv2(c, XI_SHUFB(), a, if xl_picks(m, m.ins.b[v]) { b } else { xv2(c, 0x8001DC, b, xvs(c, 0, 0x70)) }) }
     else if op == O_VUZP1() || op == O_VUZP2() { r = xv_unzip(c, op == O_VUZP2(), shape, a, b) }
     else if op == O_VREV() { r = xv_reversed(c, shape, a, x) }
     else if op == O_VCNT() { r = xv_counted(c, a) }

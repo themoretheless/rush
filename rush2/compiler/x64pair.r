@@ -233,9 +233,9 @@ fn xy_are(c: X64, x: int, y: int) -> bool {
     return c.sel.y.upper.d[x - VIRT()] == y - VIRT() + 1
 }
 
-// Plain loads or stores of the same field of two records (xy_record_seeds): not one access, but one for each half of a register
+// Plain loads or stores of the same field of two records (xy_record_seeds), or loads that overlap: not one access, but one for each half of a register
 fn xy_is_split(c: X64, lo: int, hi: int) -> bool {
-    return (c.p.f[lo] & XR_MEM()) != 0 && (c.p.w[lo] == XW_MOVUPS() || c.p.w[lo] == XW_MOVUPSS()) && c.p.x[hi] - c.p.x[lo] == 48
+    return (c.p.f[lo] & XR_MEM()) != 0 && (c.p.w[lo] == XW_MOVUPS() || c.p.w[lo] == XW_MOVUPSS()) && (c.p.x[hi] - c.p.x[lo] == 48 || ((c.p.f[lo] & XR_D()) != 0 && c.p.x[hi] - c.p.x[lo] > 0 && c.p.x[hi] - c.p.x[lo] < 16))
 }
 
 fn xy_try(mut c: X64, lo: int, hi: int) -> bool {
