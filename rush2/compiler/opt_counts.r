@@ -215,6 +215,7 @@ fn hc_loops(mut m: Ir, mut g: Cfg, f: int) -> bool {
     while r >= 0 {
         let n = m.blk.n
         slot = hc_loop(m, g, f, r, slot)
+        if m.blk.n == n { rs_loop(m, g, r) }
         if m.blk.n != n {
             any = true
             lp_tidy(m, g, f)

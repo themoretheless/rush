@@ -614,7 +614,14 @@ fn xy_in_cost(c: X64, x: int, y: int, freq: int) -> int {
         if xy_all_lanes(c, x) { return 0 }
         if !xy_paired(c, x) { return min2(freq, c.b.freq.d[c.sel.y.defb.d[x - VIRT()]]) }
     }
+    if xy_across(c, x, y) { return freq }
     return freq + xy_out_cost(c, x, freq) + xy_out_cost(c, y, freq)
+}
+
+// The upper half of one register and the lower half of another: vperm2f128 takes both at once
+fn xy_across(c: X64, x: int, y: int) -> bool {
+    if x < VIRT() || y < VIRT() { return false }
+    return c.sel.y.lower.d[x - VIRT()] != 0 && c.sel.y.upper.d[y - VIRT()] != 0
 }
 
 fn xy_zero(c: X64, code: int) -> bool {
@@ -827,6 +834,11 @@ fn xy_both(mut c: X64, x: int, y: int, at: int) -> int {
             if c.sel.y.twice.d[v] == 0 { c.sel.y.twice.d[v] = xy_twice(c, x) + 1 }
             return c.sel.y.twice.d[v] - 1
         }
+    }
+    if xy_across(c, x, y) {
+        let d = vreg_new(c.t, 3)
+        xy_new(c, at, XW_PERM2F(), XR_N() + XR_M() + XR_MOK(), d, c.sel.y.whole.d[c.sel.y.lower.d[x - VIRT()] - 1], c.sel.y.whole.d[y - VIRT()], 0x21)
+        return d
     }
     let a = xy_half(c, x, at)
     let b = if x == y { a } else { xy_half(c, y, at) }
