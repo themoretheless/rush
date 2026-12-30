@@ -1,0 +1,43 @@
+; A private region can be observed through control flow even when
+; nobody reads the bytes of its allocations.
+; needs: region
+; out: 17
+; out: 19
+; expect: 0
+func @main() -> (i64) {
+b0:
+  %0 = slot.i64 48 align 16
+  store.i64 0, %0[+0]
+  store.i64 0, %0[+8]
+  store.i64 0, %0[+16]
+  store.i64 0, %0[+24]
+  store.i64 0, %0[+32]
+  store.i64 0, %0[+40]
+  %1 = callx.i64 @rt_region_more(%0, 16, 16)
+  %2 = icmp.ne.i64 %1, 0
+  br %2, b1, b2
+b1:
+  callx @rt_test_print(17)
+  jmp b2
+b2:
+  callx @rt_region_free(%0)
+  jmp b3
+b3:
+  %3 = slot.i64 48 align 16
+  store.i64 0, %3[+0]
+  store.i64 0, %3[+8]
+  store.i64 0, %3[+16]
+  store.i64 0, %3[+24]
+  store.i64 0, %3[+32]
+  store.i64 0, %3[+40]
+  %4 = callx.i64 @rt_region_more(%3, 16, 16)
+  %5 = icmp.ne.i64 %4, 0
+  br %5, b4, b5
+b4:
+  jmp b5
+b5:
+  %6 = phi.i64 [b3 23] [b4 19]
+  callx @rt_test_print(%6)
+  callx @rt_region_free(%3)
+  ret 0
+}

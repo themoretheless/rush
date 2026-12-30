@@ -1,0 +1,26 @@
+// The first overflowing counter is on the second record in the first
+// round. Visiting many rounds of record zero first would change the site.
+struct Row { a: f64, b: f64, x: f64, y: f64, count: int }
+
+fn update(mut rows: [Row], dt: f64) {
+    for r in mut rows {
+        r.a += r.x * dt
+        r.b += r.y * dt
+        if r.a < 0.0 || r.a > 1.0 { r.x = -r.x; r.count += 1 }
+        if r.b < 0.0 || r.b > 1.0 { r.y = -r.y; r.count += 1 }
+    }
+}
+
+@inline(never)
+fn check(n: int, rounds: int, dt: f64) {
+    mut rows = (0..n).map(|i| Row(0.5, 0.5, 0.0, 0.0, int.MAX)).collect()
+    rows[0].x = 0.5
+    rows[1].y = 1.5
+    for _ in 0..rounds { update(mut rows, dt) }
+    assert rows[0].count == int.MAX
+}
+
+fn main() {
+    check(2, 0, 0.25)
+    check(20, 32, 0.5)
+}

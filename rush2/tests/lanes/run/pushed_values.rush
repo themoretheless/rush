@@ -1,0 +1,94 @@
+// A growing list and a reduction over exactly the values appended.
+fn terms(x: [f32]) -> (List<f32>, f32) {
+    mut ys = List<f32>()
+    mut sum = 0.0
+    for i in 0..x.len() {
+        let term = (x[i] - 8.0).exp()
+        ys.push(term)
+        sum += term
+    }
+    (ys, sum)
+}
+
+fn samples(n: int) -> List<int> {
+    mut xs = List<int>()
+    for i in 0..n { xs.push(i * 3 - 1) }
+    xs.push(99)
+    xs
+}
+
+fn skipped(n: int) -> List<int> {
+    mut xs = List<int>()
+    for i in 0..n {
+        if i % 2 == 0 { continue }
+        xs.push(i)
+        if i == 31 { break }
+    }
+    xs
+}
+
+fn observed(n: int) -> List<int> {
+    mut xs = List<int>()
+    for i in 0..n {
+        xs.push(xs.len() + i)
+        if i % 2 == 0 { xs.push(-i) }
+    }
+    xs
+}
+
+fn bytes(n: int, prefix: int) -> List<u8> {
+    mut xs = [u8(3); prefix]
+    mut total = 0
+    for i in 0..n {
+        let v = u8(i & 255)
+        xs.push(v)
+        total += int(v)
+    }
+    assert total == xs[prefix..].map(|v| int(v)).sum()
+    xs.push(99)
+    xs
+}
+
+fn note(mut xs: List<int>, v: int) { xs.push(-v) }
+
+fn passed(n: int) -> List<int> {
+    mut xs = List<int>()
+    mut total = 0
+    for i in 0..n {
+        note(mut xs, i)
+        xs.push(i)
+        total += i
+    }
+    assert total == n * (n - 1) / 2
+    xs
+}
+
+fn main() {
+    for n in [-1, 0, 1, 15, 16, 17, 31, 32, 33, 72, 511, 4096, 8192, 8193, 16384, 16385] {
+        let a = samples(n)
+        assert a.len() == n.max(0) + 1
+        for i in 0..n { assert a[i] == 3 * i - 1 }
+        assert a[a.len() - 1] == 99
+        let b = bytes(n, 0)
+        assert b.len() == n.max(0) + 1
+        for i in 0..n { assert b[i] == u8(i & 255) }
+        assert b[b.len() - 1] == 99
+        let x = (0..n).map(|i| f32(i % 991) / 75.0).collect()
+        let (ys, sum) = terms(x)
+        assert ys.len() == x.len()
+        mut reference: f32 = 0.0
+        for i in 0..ys.len() {
+            let t = (x[i] - 8.0).exp()
+            assert u32.from_bits(t) == u32.from_bits(ys[i])
+            reference += ys[i]
+        }
+        assert u32.from_bits(sum) == u32.from_bits(reference)
+    }
+    let zs = bytes(65, 16)
+    assert zs.len() == 82 && zs[15] == 3 && zs[16] == 0 && zs[80] == 64 && zs[81] == 99
+    let cs = passed(97)
+    assert cs.len() == 194 && cs[192] == -96 && cs[193] == 96
+    assert skipped(100) == (0..16).map(|i| i * 2 + 1).collect()
+    assert observed(6) == [0, 0, 3, 5, -2, 8, 10, -4, 13]
+    print("ok")
+}

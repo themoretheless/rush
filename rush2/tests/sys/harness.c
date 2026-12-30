@@ -676,6 +676,24 @@ static void test_net(void) {
     // Addresses that are none
     Addr bad = local4(70000); s = C2(rt_net_socket, 4, 1); SAME(C3(rt_net_connect, s, &bad, FOREVER), -EINVAL); bad.port = 80; bad.family = 5; SAME(C3(rt_net_connect, s, &bad, FOREVER), -EINVAL); drop(s);
     SAME(C2(rt_net_socket, 5, 1), -EINVAL); SAME(C2(rt_net_socket, 4, 3), -EINVAL); SAME(C3(rt_net_option, 0, 10, 1), -EINVAL); SAME(C2(rt_net_shut, 0, 4), -EINVAL);
+    // Blocking socket read with OS receive timeout (rt_net_blocking + rt_io_recv)
+    {
+        Addr baddr, bwho; char bbuf[16];
+        i64 bs = listener(4, &baddr);
+        i64 bc = C2(rt_net_socket, 4, 1);
+        SAME(C3(rt_net_connect, bc, &baddr, rt_now() + 1000 * MS), 0);
+        i64 ba = C3(rt_net_accept, bs, &bwho, rt_now() + 1000 * MS);
+        CHECK(ba > 2);
+        SAME(C2(rt_net_blocking, ba, 50), 0);
+        SAME(C4(rt_io_write, bc, "ok", 2, FOREVER), 2);
+        SAME(C3(rt_io_recv, ba, bbuf, sizeof bbuf), 2);
+        CHECK(!memcmp(bbuf, "ok", 2));
+        SAME(C3(rt_io_recv, ba, bbuf, sizeof bbuf), -EAGAIN);
+        drop(bc);
+        SAME(C3(rt_io_recv, ba, bbuf, sizeof bbuf), 0);
+        drop(ba); drop(bs);
+        CHECK(C2(rt_net_blocking, -1, 50) < 0);
+    }
     // Single messages
     i64 x = C2(rt_net_socket, 4, 2), y = C2(rt_net_socket, 4, 2); at = local4(0); SAME(C2(rt_net_bind, x, &at), 0); SAME(C2(rt_net_local, x, &at), 0);
     SAME(C5(rt_net_send_to, y, "ping", 4, &at, FOREVER), 4); SAME(C5(rt_net_read_from, x, b, 256, &who, rt_now() + 1000 * MS), 4); CHECK(!memcmp(b, "ping", 4) && who.family == 4);

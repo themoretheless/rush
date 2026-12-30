@@ -71,3 +71,24 @@ test "the kernels compute the same" {
         for bad in [f"{t}0", t.replace("a", "g"), t.replace("b", "/"), t.replace("1", ":")] { assert decode(bad).ok() == plain_decode(bad).ok(), bad }
     }
 }
+
+/// Writes into an existing slice and returns the byte count. Discard its contents on error.
+pub fn decode_into(text: str, mut out: [u8]) -> int ! Error {
+    if text.len() % 2 != 0 { return Err(Error("hex: an odd number of digits", Format)) }
+    let size = text.len() / 2
+    if out.len() < size { return Err(Error("hex: output is too short", Format)) }
+    if const target.ARCH == "arm64" {
+        if size > 0 && !mem.computing() {
+            let n = rk_hex_decode(mem.ptr(text.bytes()), text.len(), mem.ptr(out))
+            mem.touch(mut out)
+            if n >= 0 { return n }
+        }
+    }
+    for (i, p) in text.bytes().array_chunks<2>().enumerate() {
+        let (Some(h), Some(l)) = (p[0].to_digit(radix: 16), p[1].to_digit(radix: 16)) else {
+            return Err(Error(f"hex: no digit at {2 * i}", Format))
+        }
+        out[i] = u8(h * 16 + l)
+    }
+    size
+}

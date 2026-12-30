@@ -1,0 +1,56 @@
+fn main() ! Error {
+    let args = env.args()
+    let mode = if args.is_empty() { "ok" } else { args[0] }
+    let g = nccl.LocalGroup.new(2)
+    mut a: List<List<f32>> = [[1.0], [3.0,12.0]]
+    mut b: List<List<f32>> = [[1.0,2.0,3.0],[4.0,5.0,6.0]]
+    if mode == "length" { print(g.all_reduce(mut a)) }
+    if mode == "scatter" { print(g.reduce_scatter(b)) }
+    if mode == "root" { print(g.broadcast(mut b, root: 2)) }
+    if mode == "count" { print(nccl.LocalGroup.new(3).all_gather(b)) }
+    if mode == "clamp" { print(5.clamp(int.parse(args[1])?, 1)) }
+    if mode == "float" { print(5.0.clamp(f64.parse(args[1])?, 1.0)) }
+    if mode == "overflow" { print(int.MIN.gcd(0)) }
+    if mode == "both" { print(i8.MIN.gcd(i8.MIN)) }
+    if mode == "shape" {
+        mut grads = [Tensor<f32,[_,_]>.zeros([2,3]), Tensor<f32,[_,_]>.zeros([3,2])]
+        nn.all_reduce_grads(mut grads)
+    }
+    mut grad = Tensor<f32, [_]>.from([3e20,4e20], [2])
+    let norm = nn.clip_grad_norm(mut grad, 1)
+    assert (norm / 5e20 - 1).abs() < 1e-5
+    assert (grad[0] - 0.6).abs() < 1e-5 && (grad[1] - 0.8).abs() < 1e-5
+    mut tiny = Tensor<f32, [_]>.from([1e-37,0.0], [2])
+    assert nn.clip_grad_norm(mut tiny, 1) > 0
+    mut gs = nn.GradScaler(growth_interval: 1)
+    for _ in 0..120 { gs.update(false) }
+    let high = gs.scale
+    gs.update(true)
+    assert high.is_finite() && gs.scale < high
+    gs.update(true)
+    mut scaled = Tensor<f32, [_]>.from([gs.scale_loss(3), gs.scale_loss(4)], [2])
+    assert !gs.unscale_and_check(mut scaled)
+    assert (scaled[0]-3).abs() < 1e-5 && (scaled[1]-4).abs() < 1e-5
+    mut fp = nn.FP8Scaler()
+    let (q,s) = fp.quantize_e4m3(tiny)
+    let (v,t) = fp.quantize_e5m2(tiny)
+    let x = nn.FP8Scaler.dequantize_e4m3(q,s)
+    let y = nn.FP8Scaler.dequantize_e5m2(v,t)
+    assert s.is_finite() && t.is_finite() && x[1] == 0 && y[1] == 0
+    assert (x[0]/tiny[0]-1).abs() < 0.15 && (y[0]/tiny[0]-1).abs() < 0.15
+    let zero = Tensor<f32, [_]>.from([0.0], [1])
+    assert !nn.check_grad(|z| (z/z).sum(), zero).is_finite()
+    assert nn.check_grad(|z| (z*z).sum(), zero) < 1e-4
+    let reduced = g.all_reduce(mut b)
+    assert reduced[0][2] == 9 && reduced[1][0] == 5
+    let child = proc.spawn_piped("/bin/sh", ["-c", "/bin/dd if=/dev/zero bs=65536 count=32 1>&2 2>/dev/null; printf READY"])?
+    mut buf = List<u8>()
+    assert child.read_stdout_timeout(mut buf, 64, 3000)? == 5
+    assert child.wait()? == 0
+    let sleep = proc.spawn_piped("/bin/sleep", ["10"])?
+    sleep.kill()
+    assert sleep.wait()? == 137
+    let capture = proc.run("/bin/sh", ["-c", "printf ERR >&2"])?
+    assert capture.stderr == "ERR"
+    print("P1 contracts passed")
+}

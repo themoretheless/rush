@@ -330,6 +330,7 @@ struct DoorSpot { folder: SysFd, name: String, path: String }
     for _ in 0..8 {
         let s = spot(l, kind, at, doing, make: how & sys.CREATE != 0)?
         let n = if is_root(s.path) { sys.path_open(-1, s.path, how) } else { sys.name_open(s.folder.n, s.name, how, 0o666) }
+        s.folder.close()
         if n >= 0 {
             let fd = SysFd(n)
             // The disk may know the name with other letters
@@ -410,6 +411,7 @@ struct DoorSpot { folder: SysFd, name: String, path: String }
     for _ in 0..8 {
         let s = spot(l, "fs.read", at, doing)?
         let r = if is_root(s.path) { sys.fd_info(s.folder.n, mut out) } else { sys.name_info(s.folder.n, s.name, mut out) }
+        s.folder.close()
         sys.done(r, doing, text)?
         if out.kind != LINK || !follow { return Ok(out) }
         let to = real(s.path)
@@ -447,11 +449,18 @@ struct RawEntry { kind: int, size: int, modified: int, name: String }
     let l = held()
     let fd = if l.is_open() { opened(sys.any_open(natural(text, doing)?, sys.READ | sys.FOLDER, 0), doing, text)? }
         else { named(l, "fs.read", text, sys.READ | sys.FOLDER, doing)? }
+    let result = read_folder(fd.n, l, text, doing)
+    fd.close()
+    result
+}
+
+@cold fn read_folder(handle: int, l: DoorHeld, text: str, doing: str) -> List<RawEntry> ! Error {
+    mut out = List<RawEntry>()
     mut at = ""
-    if !l.is_open() { sys.done(sys.fd_path(fd.n, mut at), doing, text)? }
+    if !l.is_open() { sys.done(sys.fd_path(handle, mut at), doing, text)? }
     mut area = List<u8>()
     loop {
-        let n = sys.dir_read(fd.n, mut area, 1 << 16)
+        let n = sys.dir_read(handle, mut area, 1 << 16)
         sys.done(n, doing, text)?
         if n == 0 { return Ok(out) }
         mut p = 0
@@ -545,7 +554,11 @@ impl DoorFile {
     /// The content reaches the disk before the name does, so a power cut leaves the old file or the new one
     @cold fn commit(self) ! Error {
         if self.beside.is_empty() { return }
-        sys.fd_sync(self.file.n, 0)
+        let synced = sys.fd_sync(self.file.n, 0)
+        if synced < 0 {
+            self.drop()
+            return Err(sys.fault(synced, self.doing, self.name))
+        }
         if let Some(s) = self.spot {
             let r = sys.name_rename(s.folder.n, self.beside, s.folder.n, s.name, 0)
             if r < 0 {
@@ -682,12 +695,12 @@ impl DoorFile {
 struct DoorRunning { process: SysProcess, end: SysFd, ended: Mutex<int>, pipes: List<SysFd> }
 
 /// Starts a program. Without pipes it writes where this process writes, and what it reads is empty
-@cold fn start(name: str, args: [str], dir: str, pipes: bool, doing: str) -> DoorRunning ! Error {
+@cold fn start(name: str, args: [str], dir: str, pipes: bool, doing: str, interactive: bool = false) -> DoorRunning ! Error {
     let from = if dir == "." { "" } else { natural(dir, doing)? }
     if args.any(|a| a.contains("\0")) { return Err(sys.refuse(BadName, doing, name, "an argument cannot contain a zero byte")) }
     if way() == Asks {
         // The server starts it, always with pipes, and tells its end in a message
-        mut q = ["spawn", name, from]
+        mut q = [if interactive { "spawn_piped" } else { "spawn" }, name, from]
         q.extend(args)
         mut a = ask(q, doing, name)?
         let Some(number) = a.fields.first().and_then(|t| int.parse(t).ok()) else { return Err(sys.fault(-1009, doing, name)) }
@@ -713,9 +726,22 @@ struct DoorRunning { process: SysProcess, end: SysFd, ended: Mutex<int>, pipes: 
     }
     let (its_input, input) = pipe(doing, name)?
     let (output, its_output) = pipe(doing, name)?
+    if interactive {
+        for f in [input.n, output.n] { sys.done(sys.fd_adopt(f), doing, name)? }
+        let pid = sys.proc_start(at, args, None, to, its_input.n, its_output.n, sys.NOTHING)
+        its_input.close()
+        its_output.close()
+        let process = started(pid, doing, name)?
+        let end = watched(process, doing, name)?
+        return Ok(DoorRunning(process, end, Mutex(-1), [input, output]))
+    }
     let (errors, its_errors) = pipe(doing, name)?
     for f in [input.n, output.n, errors.n] { sys.done(sys.fd_adopt(f), doing, name)? }
-    let process = started(sys.proc_start(at, args, None, to, its_input.n, its_output.n, its_errors.n), doing, name)?
+    let pid = sys.proc_start(at, args, None, to, its_input.n, its_output.n, its_errors.n)
+    its_input.close()
+    its_output.close()
+    its_errors.close()
+    let process = started(pid, doing, name)?
     let end = watched(process, doing, name)?
     Ok(DoorRunning(process, end, Mutex(-1), [input, output, errors]))
 }

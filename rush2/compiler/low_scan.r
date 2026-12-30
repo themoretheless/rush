@@ -61,7 +61,7 @@ fn scan_need(mut f: Front, mut g: Low, d: int) {
     decl_kids(f, g.s.fa.w, d)
     let to = g.s.fa.w.n
     g.s.fa.count = 0
-    for i in irange(w, to) { scan_node(f, g, g.s.fa.w.d[i]) }
+    for i in irange(w, to) { scan_node(f, g, g.s.fa.w.d[i], 0) }
     g.s.fa.w.n = w
     g.s.fa.asg.n = 0
     g.s.fa.size.d[d] = g.s.fa.count
@@ -97,37 +97,38 @@ fn decl_kids(f: Front, mut w: Ints, d: int) {
 }
 
 // The answer: 1 = something in n changes a variable, + 2 = something is called
-fn scan_node(mut f: Front, mut g: Low, n: int) -> int {
+fn scan_node(mut f: Front, mut g: Low, n: int, enclosing: int) -> int {
     let k = f.ast.k.d[n]
     g.s.fa.count += 1
     if k <= N_UNIT() || k == N_NAME() { return 0 }
     if k == N_ASSERT() || k == N_FOR() || k == N_WHILE() || k == N_LOOP() { olds_note(f, g, n, k) }
     let round = k == N_FOR() || k == N_WHILE() || k == N_LOOP() || k == N_CLOSURE()
+    let closure = if k == N_CLOSURE() { f.ast.d.d[n] } else { enclosing }
     let from = g.s.fa.asg.n
     let outside = g.s.fa.nknown
     let w = g.s.fa.w.n
     kids(f.ast, g.s.fa.w, n)
     let to = g.s.fa.w.n
     mut fl = 0
-    for i in irange(w, to) { fl = bor(fl, scan_node(f, g, g.s.fa.w.d[i])) }
+    for i in irange(w, to) { fl = bor(fl, scan_node(f, g, g.s.fa.w.d[i], closure)) }
     g.s.fa.w.n = w
-    fl = bor(fl, scan_change(f, g, n, k))
+    fl = bor(fl, scan_change(f, g, n, k, closure))
     if round { scan_set(g, n, from, outside) }
     if fl != 0 { g.s.fa.fact.d[n] = bor(g.s.fa.fact.d[n], fl) }
     return fl
 }
 
-fn scan_change(mut f: Front, mut g: Low, n: int, k: int) -> int {
+fn scan_change(mut f: Front, mut g: Low, n: int, k: int, closure: int) -> int {
     if k == P_BIND() || k == P_RUN() {
         if rk(f.ast.rf.d[n]) == RK_LOCAL() { scan_known(g, rnum(f.ast.rf.d[n])) }
         return 0
     }
     if k == N_ASSIGN() {
-        scan_place(f, g, f.ast.a.d[n])
+        scan_place(f, g, f.ast.a.d[n], closure)
         return 1
     }
     if k == N_MUT() {
-        scan_place(f, g, f.ast.a.d[n])
+        scan_place(f, g, f.ast.a.d[n], closure)
         return 1
     }
     if k == N_CALL() || k == N_INDEX() {
@@ -135,7 +136,7 @@ fn scan_change(mut f: Front, mut g: Low, n: int, k: int) -> int {
         if rk(rf) == RK_CALLVAL() { return 3 }
         // p.set(f, x) of a Partial changes the variable p
         if k == N_CALL() && rk(rf) == RK_BUILTIN() && rnum(rf) == MQ_SET() {
-            scan_place(f, g, f.ast.a.d[callee(f, n)])
+            scan_place(f, g, f.ast.a.d[callee(f, n)], closure)
             return 1
         }
         if rk(rf) == RK_METHOD() || rk(rf) == RK_DECL() {
@@ -144,7 +145,7 @@ fn scan_change(mut f: Front, mut g: Low, n: int, k: int) -> int {
         }
         if rk(rf) == RK_METHOD() {
             if self_mut(f, rnum(rf)) {
-                scan_place(f, g, if k == N_CALL() { f.ast.a.d[callee(f, n)] } else { f.ast.a.d[n] })
+                scan_place(f, g, if k == N_CALL() { f.ast.a.d[callee(f, n)] } else { f.ast.a.d[n] }, closure)
                 return 3
             }
             return 2
@@ -157,7 +158,7 @@ fn scan_change(mut f: Front, mut g: Low, n: int, k: int) -> int {
 // Ptr.of(mut x), Ptr.of(mut x.f): the variable x
 fn scan_addr(mut f: Front, mut g: Low, n: int) {
     let from = g.s.fa.asg.n
-    scan_place(f, g, n)
+    scan_place(f, g, n, 0)
     for i in irange(from, g.s.fa.asg.n) { g.s.fa.addr.d[g.s.fa.asg.d[i]] = 1 }
     g.s.fa.asg.n = from
 }
@@ -245,8 +246,10 @@ fn self_mut(mut f: Front, d: int) -> bool {
     return param_mut(f, d, 0)
 }
 
-// The variable whose parts change when place n is changed. An element of a run, list or array stands in memory: no part changes
-fn scan_place(mut f: Front, mut g: Low, n: int) {
+// An element store keeps the descriptor intact, so it needs no loop phi.
+// For a closure it still writes to the captured variable. Taking a snapshot
+// as for a read-only capture would send those writes to a private copy.
+fn scan_place(mut f: Front, mut g: Low, n: int, closure: int) {
     mut x = n
     mut more = true
     while more {
@@ -256,9 +259,14 @@ fn scan_place(mut f: Front, mut g: Low, n: int) {
             more = false
         } else if k == N_FIELD() || k == N_TUPAT() || k == N_MUT() || k == N_ARG() { x = f.ast.a.d[x] }
         else if k == N_INDEX() && f.ast.rf.d[x] != 0 { x = f.ast.a.d[x] }
+        else if k == N_INDEX() && closure != 0 {
+            let v = root_local(f, x)
+            if v > 0 && v < closure { ints_push(g.s.fa.asg, v) }
+            more = false
+        }
         else if k == N_TUPLE() {
             let list = f.ast.a.d[x]
-            for i in irange(0, list_len(f.ast, list)) { scan_place(f, g, list_at(f.ast, list, i)) }
+            for i in irange(0, list_len(f.ast, list)) { scan_place(f, g, list_at(f.ast, list, i), closure) }
             more = false
         } else { more = false }
     }

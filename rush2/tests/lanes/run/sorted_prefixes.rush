@@ -1,0 +1,91 @@
+// Nearly sorted inputs can start with a descending run. If a later
+// insertion needs too many moves, the displaced value must survive.
+fn damaged(n: int, bad: int) {
+    mut xs = (0..n).map(|i| i - n / 2).collect()
+    if bad == 0 { xs[..2].reverse() }
+    if bad == 1 { xs[1..n - 1].reverse() }
+    if bad == 2 { xs[n / 3..n * 2 / 3].reverse() }
+    if bad == 3 {
+        let v = xs[0]
+        xs[0] = xs[n - 1]
+        xs[n - 1] = v
+    }
+    if bad == 4 {
+        let v = xs[1]
+        for i in 1..n - 1 { xs[i] = xs[i + 1] }
+        xs[n - 1] = v
+    }
+    xs.sort()
+    for i in 0..n { assert xs[i] == i - n / 2 }
+}
+
+// Several clusters with the same high bits. A full comparison is
+// necessary even when the digit passes place the clusters in order.
+fn narrow(n: int) {
+    mut a = List<int>()
+    mut b = List<u64>()
+    for i in 0..n {
+        let j = n - i - 1
+        let k = (j % 4) * n + j / 4
+        let v = u64(k / n) << 62 | u64(k % n)
+        a.push(int.from_bits(v))
+        b.push(v)
+    }
+    a.sort()
+    b.sort()
+    for i in 0..n {
+        let high = i / (n / 4)
+        let low = u64(i % (n / 4))
+        assert b[i] == (u64(high) << 62 | low)
+        assert a[i] == int.from_bits(u64(high ^ 2) << 62 | low)
+    }
+}
+// Exercise dense keys and both sides of zero in the total order.
+fn small_values() {
+    mut xs = List<i32>()
+    mut ys = List<f32>()
+    for i in 0..8192 {
+        let j = i * 1559 & 4095
+        xs.push(i32(j - 2048))
+        let bits = if j < 2048 { 0x80000000 | (2047 - j) } else { j - 2048 }
+        ys.push(f32.from_bits(u32(bits)))
+    }
+    xs.sort()
+    ys.sort()
+    for i in 0..8192 {
+        let j = i / 2
+        let bits = if j < 2048 { 0x80000000 | (2047 - j) } else { j - 2048 }
+        assert xs[i] == i32(j - 2048)
+        assert u32.from_bits(ys[i]) == u32(bits)
+    }
+}
+
+// Adjacent keys often differ in just the last bit. Keep every low
+// bit when the leading digits collide, both above and below zero.
+fn close_values() {
+    mut a = List<f32>()
+    for i in 0..4096 {
+        let j = i * 1559 & 4095
+        let x = f32(j / 2 - 1024) / 1024.0
+        let bits = u32.from_bits(x)
+        let step = u32(j & 1)
+        let word: u32 = if j < 2048 { bits - step } else { bits + step }
+        a.push(f32.from_bits(word))
+    }
+    a.sort()
+    for j in 0..4096 {
+        let bits = u32.from_bits(f32(j / 2 - 1024) / 1024.0)
+        let step = u32(j & 1)
+        let expected: u32 = if j < 2048 { bits - step } else { bits + step }
+        assert u32.from_bits(a[j]) == expected
+    }
+}
+fn main() {
+    for n in [127, 128, 257, 512, 2048] {
+        for k in 0..5 { damaged(n, k) }
+    }
+    narrow(4096)
+    small_values()
+    close_values()
+    print("ok")
+}

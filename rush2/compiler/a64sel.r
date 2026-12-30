@@ -148,7 +148,7 @@ fn sl_home(c: A64, v: int, m: Ir) -> int {
 fn sl_zero_top_seen(m: Ir, v: int, deep: int, s0: int, s1: int, s2: int, s3: int) -> bool {
     let op = m.ins.op[v]
     if op == O_PARAM() || op == O_PROJ() || op == O_UNDEF() || (op >= O_CALL() && op <= O_CALLX()) { return false }
-    if op == O_TRUNC() { return deep > 0 && sl_width(m, m.ins.a[v], deep - 1) <= 32 }
+    if op == O_TRUNC() { return m.ins.op[m.ins.a[v]] == O_ZEXT() || deep > 0 && sl_width(m, m.ins.a[v], deep - 1) <= 32 }
     if op == O_PHI() {
         if v == s0 || v == s1 || v == s2 || v == s3 { return true }
         if deep == 0 || m.ins.b[v] > 4 { return false }

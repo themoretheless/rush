@@ -1,0 +1,42 @@
+fn first(s: str) -> str {
+    for line in s.lines() { if line.len() > 0 { return line } }
+    ""
+}
+fn saved(mut s: String) -> List<str> {
+    mut out = List<str>()
+    for line in s.lines() {
+        s.clear()
+        s += "other bytes"
+        out.push(line)
+    }
+    out
+}
+fn outer(s: str) -> List<str> {
+    mut out = List<str>()
+    for line in s.lines() {
+        for word in line.split_whitespace() {
+            if word == "skip" { continue }
+            out.push(word)
+            if word == "stop" { break }
+        }
+        if line == "done" { break }
+    }
+    out
+}
+fn generated(n: int) -> List<str> {
+    mut out = List<str>()
+    for name in (0..n).map(|i| f"line {i}".as_str()) { out.push(name) }
+    out
+}
+fn main() {
+    mut s = "one\ntwo\n\r\nαβ\n123456\r\nend"
+    let x = first(s)
+    let pieces = saved(mut s)
+    assert x == "one" && s == "other bytes"
+    assert pieces == ["one", "two", "", "αβ", "123456", "end"]
+    let nested = outer("a skip stop no\nb\nαβ\n\ndone\nno\n")
+    assert nested == ["a", "stop", "b", "αβ", "done"]
+    let made = generated(200)
+    for i in 0..made.len() { assert made[i] == f"line {i}" }
+    print("ok")
+}

@@ -184,14 +184,14 @@ fn ah_copy(mut m: Ir, mut o: Opt, a: Ahead, b: int) {
     }
 }
 
-// c = (3 * x + d) / 2 with an odd x is x + x / 2 + (d + 1) / 2, which waits for less. The product and the sum are checked, so they have the
-// sign of x for d = 1 and d = -1, and a shift that fills with zeros gives the same bits as well
+// c = (3 * x + d) / 2 with an odd x is x + x / 2 + (d + 1) / 2, which waits for less. For d = 1 and d = -1 the sum has the
+// sign of x. Neither i64 endpoint is a multiple of 3, so once the product fits, adding d cannot overflow.
 fn ah_half(mut m: Ir, mut o: Opt, a: Ahead, c: int, at: int) {
     if (m.ins.op[c] != O_SHR() && m.ins.op[c] != O_SAR()) || m.ins.ty[c] != T_I64() || !equals(m, m.ins.b[c], 1) || (a.low & 1) == 0 { return }
     let sum = m.ins.a[c]
     let op = m.ins.op[sum]
-    if (op != O_SADDT() && op != O_SSUBT()) || !is_constant(m, m.ins.b[sum]) { return }
-    let d = if op == O_SADDT() { right_num(m, sum) } else { 0 - right_num(m, sum) }
+    if (op != O_SADDT() && op != O_SSUBT() && op != O_ADD() && op != O_SUB()) || !is_constant(m, m.ins.b[sum]) { return }
+    let d = if op == O_SADDT() || op == O_ADD() { right_num(m, sum) } else { 0 - right_num(m, sum) }
     let p = m.ins.a[sum]
     if (d != 1 && d != 0 - 1) || m.ins.op[p] != O_SMULT() || !ah_thrice(m, p, a.x) { return }
     let half = put_in(m, at, m.ins.op[c], T_I64(), a.x, m.ins.b[c], 0, 0)
@@ -281,12 +281,87 @@ fn ah_make(mut m: Ir, mut o: Opt, a: Ahead) {
     o.changed += 1
 }
 
+// A small loop may already have become a select. Only the new
+// state and count can be observed outside it. In particular neither
+// intermediate value of the count can feed the selected expression.
+fn ah_local(m: Ir, mut o: Opt, h: int, state: int, count: int, step: int) -> bool {
+    users_want(o, m)
+    mut v = m.blk.first[h]
+    while v != m.blk.last[h] {
+        let op = m.ins.op[v]
+        if v != step && op != O_PHI() && op != O_CONST() && op != O_ICMP() && op != O_SELECT() {
+            if op != O_ADD() && op != O_SUB() && op != O_MUL() && !(op >= O_AND() && op <= O_SAR()) { return false }
+        }
+        mut e = o.fl.uhead.d[v]
+        while e >= 0 {
+            let w = o.fl.uwho.d[e]
+            if m.ins.blk[w] != h {
+                if v != state && v != step { return false }
+            } else if v == count && w != step || v == step && w != count { return false }
+            e = o.fl.unext.d[e]
+        }
+        v = m.ins.nx[v]
+    }
+    return true
+}
+
+fn ah_select(mut m: Ir, mut o: Opt, h: int, t: int) {
+    let c = m.ins.a[t]
+    if !is_opc(m, c, O_ICMP()) { return }
+    let cc = if m.ins.b[t] == h { C_NE() } else { C_EQ() }
+    if m.ins.k[c] != cc + (T_I64() << 8) || (right_num(m, c) & 1) == 0 { return }
+    let choose = m.ins.a[c]
+    if m.ins.op[choose] != O_SELECT() || m.ins.blk[choose] != h { return }
+    let p = m.blk.first[h]
+    let q = m.ins.nx[p]
+    if m.ins.op[q] != O_PHI() || m.ins.op[m.ins.nx[q]] == O_PHI() { return }
+    let x = if phi_on(m, p, h) == choose { p } else { q }
+    let count = if x == p { q } else { p }
+    if phi_on(m, x, h) != choose || m.ins.ty[count] != T_I64() { return }
+    let step = phi_on(m, count, h)
+    if step < 0 || m.ins.blk[step] != h || !is_opc(m, step, O_ADD()) || m.ins.a[step] != count { return }
+    let test = m.ins.a[choose]
+    for turn in irange(0, 2) {
+        let far = if turn == 0 { m.ins.b[choose] } else { m.ins.c[choose] }
+        let near = if turn == 0 { m.ins.c[choose] } else { m.ins.b[choose] }
+        let op = m.ins.op[near]
+        if (op != O_SAR() && op != O_SHR()) || m.ins.a[near] != x || !equals(m, m.ins.b[near], 1) { continue }
+        mut a = Ahead { head: h, join: h, far: h, near: h, x: 0 - 1, bits: 0, low: 0, count: step, step: right_num(m, step) }
+        ah_fact(m, a, test, turn == 0)
+        if a.x != x || a.bits != 1 || a.low != 1 || !ah_local(m, o, h, choose, count, step) { continue }
+        // Every odd input must produce an even value. Even inputs
+        // shift right until they are odd, and only an odd value can
+        // stop the loop. The shift includes all consecutive rounds.
+        if ah_low(m, o, a, far, false, 6) < 1 || (o.fl.known & 1) != 0 { continue }
+        let pick = put_in(m, choose, O_SELECT(), T_I64(), test, if turn == 0 { far } else { x }, 0, 0)
+        m.ins.c[pick] = if turn == 0 { x } else { far }
+        let zeros = put_in(m, choose, O_CTZ(), T_I64(), pick, 0 - 1, 0, 0)
+        // For zero the original loop never stops. The masked shift
+        // keeps it at zero without introducing a failing operation.
+        m.ins.op[choose] = op
+        m.ins.a[choose] = pick
+        m.ins.b[choose] = put_in(m, choose, O_AND(), T_I64(), zeros, put_number(m, choose, T_I64(), 63), 0, 0)
+        m.ins.c[choose] = 0 - 1
+        let odd = put_in(m, t, O_AND(), T_I64(), x, m.ins.b[near], 0, 0)
+        let rounds = put_in(m, t, O_ADD(), T_I64(), zeros, odd, 0, 0)
+        let delta = put_in(m, t, O_MUL(), T_I64(), m.ins.b[step], rounds, 0, 0)
+        ins_unlink(m, step)
+        ins_link_before(m, step, t)
+        m.ins.b[step] = delta
+        m.blk.facts[h] = 0
+        o.fl.listed = false
+        o.changed += 1
+        return
+    }
+}
+
 fn ah_loop(mut m: Ir, mut o: Opt, head: int) {
     let t = m.blk.last[head]
     if m.ins.op[t] != O_BR() || n_preds(o.g, head) != 2 || !has_phis(m, head) { return }
     let yes = m.ins.b[t]
     let no = m.ins.c[t]
     if yes == no { return }
+    if yes == head || no == head { ah_select(m, o, head, t) ; return }
     let join = arm_target(m, o, yes)
     if join < 0 || join == head || arm_target(m, o, no) != join || n_preds(o.g, join) != 2 || !has_phis(m, join) { return }
     let u = m.blk.last[join]
@@ -307,7 +382,6 @@ fn ah_loop(mut m: Ir, mut o: Opt, head: int) {
 }
 
 fn ahead(mut m: Ir, mut o: Opt) -> bool {
-    if m.ops.flags[O_NO_RECORDS()] == 0 { return false }
     let start = o.changed
     fl_count(o, m)
     o.fl.listed = false

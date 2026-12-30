@@ -1,0 +1,39 @@
+// Intermediate states of wrapping recurrences are visible, including
+// the last incomplete group. Neither word width may lose a store.
+fn fill(mut out: [u64], start: u64) -> u64 {
+    mut x = start
+    for i in 0..out.len() {
+        x = x *% 0xe7fb3f04582fca17 +% 0xfc1534daf51353ed
+        out[i] = x >> 17
+    }
+    x
+}
+
+fn small(mut out: [u32], start: u32) -> u32 {
+    mut x = start
+    for i in 0..out.len() {
+        x = x *% 0x9123f047 +% 0xfefff417
+        out[i] = x
+    }
+    x
+}
+
+fn main() {
+    for s in [u64(0), u64(1), u64.MAX, 0x1010800081112200] {
+        for n in [0, 1, 2, 3, 4, 5, 7, 8, 9, 15, 16, 17, 61, 511] {
+            mut a = [u64(0); n]
+            mut b = [u32(0); n]
+            let last = fill(mut a, s)
+            let other = small(mut b, u32.wrapping(s))
+            mut x = s
+            mut y = u32.wrapping(s)
+            for i in 0..n {
+                x = x *% 0xe7fb3f04582fca17 +% 0xfc1534daf51353ed
+                y = y *% 0x9123f047 +% 0xfefff417
+                assert a[i] == x >> 17 && b[i] == y
+            }
+            assert x == last && y == other
+        }
+    }
+    print("ok")
+}

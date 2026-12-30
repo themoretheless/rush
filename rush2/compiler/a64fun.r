@@ -484,6 +484,26 @@ fn span_new(mut c: A64, b: int) {
     c.sp.full = 0
 }
 
+// Two choices often update fields of the same result. A conditional
+// comparison reads the flags, so flags_again cannot discard it alone.
+// Reuse the complete pair only when both comparisons match, with just
+// a flag-preserving choice in between. c.s runs backwards, c.p forwards.
+fn flags_pair(c: A64, i: int, first: int) -> bool {
+    let k = c.p.cnt - 3
+    if i <= c.sel.lo || k < first || c.s.up[i - 1] != 0 { return false }
+    if c.p.f[k + 2] != RO_DNM() + RO_FUSE() { return false }
+    let written = c.p.d[k + 2]
+    for j in irange(0, 2) {
+        let f = c.s.f[i - j]
+        if (f & ~RO_M()) != RO_N() + RO_FSET() + j * RO_FUSE() { return false }
+        if f != c.p.f[k + j] || c.s.w[i - j] != c.p.w[k + j] { return false }
+        let a = c.s.n[i - j]
+        let b = c.s.m[i - j]
+        if a != c.p.n[k + j] || b != c.p.m[k + j] || a == written || b == written { return false }
+    }
+    return true
+}
+
 fn mi_order(mut c: A64) {
     c.p.cnt = 0
     c.sp.cnt = 0
@@ -503,7 +523,8 @@ fn mi_order(mut c: A64) {
         while i >= c.b.lo.d[b] {
             if (c.s.f[i] & FLOATS()) == 0 {
                 mi_above(c, i)
-                mi_put(c, i)
+                if (c.s.f[i] & RO_FSET()) != 0 && flags_pair(c, i, c.sp.at.d[first]) { i -= 1 }
+                else { mi_put(c, i) }
                 if (c.s.f[i] >> KIND_SHIFT()) == MK_CALL() { c.fl.on = 0 }
             }
             i -= 1

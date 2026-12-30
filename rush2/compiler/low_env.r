@@ -153,7 +153,7 @@ fn env_list(mut f: Front, mut g: Low, e: int, n: int, a: int, s: int, changed: i
     let m = g.s.ext.env.w.n
     for i in irange(w, m) {
         let v = g.s.ext.env.w.d[i]
-        let x = env_var(f, g, e, var_seen(f, g, a, s, v), n, in_list(g, changed, v))
+        let x = env_var(f, g, e, var_seen(f, g, a, s, v), v, n, in_list(g, changed, v))
         if (g.s.ext.env.how.d[e] & ENV_PAR()) != 0 { if par_owned(g, v) { g.s.ext.env.wr.d[g.s.ext.env.vs.d[e] + x] = 1 } }
         ints_push(g.s.ext.env.w, x)
     }
@@ -167,7 +167,7 @@ fn env_list(mut f: Front, mut g: Low, e: int, n: int, a: int, s: int, changed: i
 }
 
 // The variable in row r; its number, counted inside of the environment
-fn env_var(mut f: Front, mut g: Low, e: int, r: int, n: int, changed: bool) -> int {
+fn env_var(mut f: Front, mut g: Low, e: int, r: int, v: int, n: int, changed: bool) -> int {
     let first = g.s.ext.env.vs.d[e]
     upto(g.s.ext.env.mark, g.s.vr.ty.n)
     let old = g.s.ext.env.mark.d[r] - 1
@@ -191,7 +191,17 @@ fn env_var(mut f: Front, mut g: Low, e: int, r: int, n: int, changed: bool) -> i
     }
     if changed { later(f, g, "a stored closure that changes a chain or a function it has kept", n) }
     let s = g.s.ext.env.w.n
-    env_piece(f, g, e, p, 0, ty, n)
+    let task = g.s.ext.env.how.d[e] == ENV_COPY() + ENV_OUT()
+    if task && f.ty.kind.d[ty] == K_MRUN() {
+        // A task gets a snapshot, even when its source is a mutable
+        // parameter. A mutable alias normally suppresses deep copying.
+        env_piece(f, g, e, p, 0, ty_run(f.ty, f.ty.a.d[ty]), n)
+    } else if task && f.ty.kind.d[ty] == K_RUN() && task_reads(f, g, v, r, p, ty) {
+        // The task owns both descriptor words. Only the data stays in
+        // the caller, which waits for this function's scope to end.
+        env_code(g, PA_FIELD(), ints_push(g.s.ext.env.fld, TY_INT()) * 256)
+        env_code(g, PA_FIELD(), ints_push(g.s.ext.env.fld, TY_INT()) * 256)
+    } else { env_piece(f, g, e, p, 0, ty, n) }
     let m = g.s.ext.env.w.n
     g.s.ext.env.vp.d[x] = g.s.ext.env.pool.n
     for i in irange(s, m) { ints_push(g.s.ext.env.pool, g.s.ext.env.w.d[i]) }

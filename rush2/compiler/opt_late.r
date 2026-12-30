@@ -917,7 +917,7 @@ fn late_lane_tests(mut m: Ir, o: Opt) -> bool {
 // ---- a set of characters that a branch asks for --------------------------------------------------------------------------------
 // d < n && (set >> d) & 1 with d = x - lo (opt_class.r) becomes x < lo + n && (set << lo >> x) & 1 when that still has 64 bits: no subtraction.
 // When only a branch asks, the bit becomes a truth value of its own. Then x86-64 takes the two apart, a comparison and `bt` with a jump each: most
-// characters are too large for the set of white space, and the shift is not done for them. Only for x86-64.
+// characters are too large for the set of white space, and the shift is not done for them.
 fn late_set(mut m: Ir, v: int, branch: bool) -> bool {
     if m.ins.op[v] != O_AND() || m.ins.ty[v] != T_I32() { return false }
     let first = m.ins.op[m.ins.a[v]] == O_ICMP()
@@ -960,7 +960,7 @@ fn late_sets(mut m: Ir, mut o: Opt) -> bool {
         let end = m.blk.last[b]
         mut c = if m.ins.op[end] == O_BR() { m.ins.a[end] } else { 0 - 1 }
         while c >= 0 && is_opc(m, max2(c, 0), O_XOR()) && one_use(o, c) { c = m.ins.a[c] }
-        if c >= 0 { if one_use(o, c) { if late_set(m, c, true) { any = true } } }
+        if c >= 0 { if one_use(o, c) { if late_set(m, c, m.ops.flags[O_NO_RECORDS()] != 0) { any = true } } }
     }
     return any
 }
@@ -994,8 +994,9 @@ fn late_range(mut m: Ir, mut o: Opt, b: int) -> bool {
     let less = k == C_LT() || k == C_ULT() || k == C_GE() || k == C_UGE()
     if !less && k != C_LE() && k != C_ULE() && k != C_GT() && k != C_UGT() { return false }
     let yes = k == C_LT() || k == C_ULT() || k == C_LE() || k == C_ULE()
-    let most = right_num(m, c) - b2i(less)
-    if most < 0 || most + first > 255 || m.ins.b[t] == m.ins.c[t] { return false }
+    let bound = right_num(m, c)
+    if bound < b2i(less) || bound > 255 - first + b2i(less) || m.ins.b[t] == m.ins.c[t] { return false }
+    let most = bound - b2i(less)
     let arm = if yes { m.ins.b[t] } else { m.ins.c[t] }
     // Everybody else who wants d has to stand inside
     users_want(o, m)
@@ -1120,11 +1121,30 @@ fn late_order(mut m: Ir, mut o: Opt) -> bool {
     return any
 }
 
+// A chain of unsigned links: the back edge reads a 32-bit word, but the
+// initial index can be the low word of a 64-bit calculation. Clear the
+// upper half on entry once. ARM64 then knows the phi already holds the
+// zero-extended value on both edges (sl_zero_top), including at the checks.
+fn late_link(mut m: Ir, b: int, v: int) -> bool {
+    let p = m.ins.a[v]
+    if !lp_is_phi(m, p) || m.ins.blk[p] != b || m.ins.b[p] != 2 { return false }
+    let link = lp_phi_of(m, p, b)
+    if link < 0 || m.ins.op[link] != O_LOAD() || lp_mem_fmt(m, link) != M_U32() { return false }
+    let i = b2i(lp_phi_from(m, p, 0) == b)
+    let pre = lp_phi_from(m, p, i)
+    let start = use_at(m, p, i)
+    if pre == b || m.ins.op[start] != O_TRUNC() || m.ins.op[m.ins.a[start]] == O_ZEXT() { return false }
+    let at = m.blk.last[pre]
+    let clean = put_in(m, at, O_ZEXT(), T_I64(), start, 0 - 1, 0, 0)
+    set_use(m, p, i, put_in(m, at, O_TRUNC(), T_I32(), clean, 0 - 1, 0, 0))
+    return true
+}
+
 fn late(mut m: Ir, mut o: Opt) -> bool {
     mut any = false
-    if m.ops.flags[O_NO_RECORDS()] != 0 { if late_sets(m, o) { any = true } }
+    if late_sets(m, o) { any = true }
     if m.ops.flags[O_NO_RECORDS()] != 0 { if late_lane_tests(m, o) { any = true } }
-    if m.ops.flags[O_NO_RECORDS()] != 0 { if late_ranges(m, o) { any = true } }
+    if late_ranges(m, o) { any = true }
     mut at = ints_new(8)
     gv_open_slots(m, o)
     if late_sink_slot_stores(m, o) { any = true }
@@ -1159,6 +1179,7 @@ fn late(mut m: Ir, mut o: Opt) -> bool {
         if o.g.depth.d[b] > 0 {
             mut v = m.blk.first[b]
             while v >= 0 {
+                if m.ins.op[v] == O_ZEXT() && m.ops.flags[O_NO_RECORDS()] == 0 && late_link(m, b, v) { any = true }
                 if m.ins.op[v] == O_MCOPY() && !is_constant(m, m.ins.c[v]) && m.ins.ty[m.ins.c[v]] == T_I64() { ints_push(copies, v) }
                 v = m.ins.nx[v]
             }

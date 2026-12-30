@@ -438,7 +438,70 @@ PART \op, \name, \kx, \ky
 
 // Lanes of the x2 <= BLOCK elements at x0 (and x1)
 LOCAL Lblock_\name
+.if \groups
+.ifc \op, dot
+    cbnz x4, 0f
+    cmp x2, #(4096 >> \shift_x)
+    b.lo 0f
+    UNLESS_FEATURE FEATURE_SME, 0f
+    stp x29, x30, [sp, #-16]!
+    mov x29, sp
+    SAVE_D8_D15
+    sub sp, sp, #256
+    mov x13, sp
+.ifc \t, f64
+    and x11, x2, #-32
+.else
+    and x11, x2, #-64
+.endif
+    lsl x12, x11, #\shift_x
+    mov x9, #0
+    smstart
+    ptrue pn8.b
+    mov w8, #0
+.ifc \t, f64
+    mov z0.d, #0x8000000000000000
+    mov z1.d, z0.d
+    mov z2.d, z0.d
+    mov z3.d, z0.d
+    mova za.d[w8, 0, vgx4], {z0.d-z3.d}
+11: ld1b {z0.b-z3.b}, pn8/z, [x0, x9]
+    ld1b {z4.b-z7.b}, pn8/z, [x1, x9]
+    fmla za.d[w8, 0, vgx4], {z0.d-z3.d}, {z4.d-z7.d}
+    add x9, x9, #256
+    cmp x9, x12
+    b.lo 11b
+    mova {z0.d-z3.d}, za.d[w8, 0, vgx4]
+    st1b {z0.b-z3.b}, pn8, [x13]
+.else
+    mov z0.s, #0x80000000
+    mov z1.d, z0.d
+    mova za.d[w8, 0, vgx2], {z0.d-z1.d}
+11: ld1b {z0.b-z3.b}, pn8/z, [x0, x9]
+    ld1b {z4.b-z7.b}, pn8/z, [x1, x9]
+    fmla za.s[w8, 0, vgx2], {z0.s-z1.s}, {z4.s-z5.s}
+    fmla za.s[w8, 0, vgx2], {z2.s-z3.s}, {z6.s-z7.s}
+    add x9, x9, #256
+    cmp x9, x12
+    b.lo 11b
+    mova {z0.d-z1.d}, za.d[w8, 0, vgx2]
+    st1b {z0.b-z1.b}, pn8, [x13]
+.endif
+    smstop
+    LOAD_LANES \t, x13
+    add sp, sp, #256
+    RESTORE_D8_D15
+    ldp x29, x30, [sp], #16
+    add x0, x0, x12
+    add x1, x1, x12
+    sub x2, x2, x11
     mov x17, x30
+    subs x2, x2, #32
+    b.hs 1f                             // 32 more f32 values, continue on NEON
+    b 2f
+.endif
+.endif
+0:  mov x17, x30
     movi v0.2d, #0
     ALL_LANES \t, CLEAR_\t
     subs x2, x2, #32
@@ -521,6 +584,8 @@ LOCAL Ltree_\t
     mov x2, #BLOCK
     cmp x21, x2
     csel x2, x21, x2, lo
+    cmp x25, #0
+    cset x4, eq
     blr x27
 4:  lsl x9, x24, #BLOCK_SHIFT
     ldp w10, w11, [x26, #KIND_SHIFTS]

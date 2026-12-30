@@ -1,0 +1,30 @@
+// The largest checked positive multiple of three is one below int.MAX.
+// Arithmetic after the product can still overflow for other constants.
+fn high(x: int) -> int { 3 * x + 1 }
+fn low(x: int) -> int { 3 * x - 2 }
+fn further(x: int) -> int { 3 * x + 2 }
+fn four(x: int) -> int { 4 * x - 1 }
+fn wrap(x: int) -> int { x *% 3 + 1 }
+fn small(x: i32) -> i32 { 3 * x + 1 }
+fn times(x: int, n: int) -> int { x * n + 1 }
+
+fn main() {
+    for x in [int.MAX / 3, int.MIN / 3, -1, 0, 1] {
+        assert high(x) == times(x, 3)
+        assert low(x) == high(x) - 3
+    }
+    assert low(int.MIN / 3) == int.MIN
+    assert high(int.MAX / 3) == int.MAX
+    assert small(i32.MAX / 3) == i32.MAX
+    let a = attempt { further(int.MAX / 3) }
+    let b = attempt { high(int.MAX / 3 + 1) }
+    let c = attempt { four(int.MIN / 4) }
+    let d = attempt { wrap(-3074457345618258603) }
+    let e = attempt { small(i32.MAX / 3 + 1) }
+    assert a is Err(_)
+    assert b is Err(_)
+    assert c is Err(_)
+    assert d is Err(_)
+    assert e is Err(_)
+    print("ok")
+}

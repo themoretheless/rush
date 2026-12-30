@@ -89,7 +89,16 @@ fn vl_turns(m: Ir, mut g: Cfg, r: int, k: int) -> bool {
     return lp_is_const(m, start) && (m.ins.x[start] & 31) == 0
 }
 
-// Is the array only read and written, and in this loop by these two alone? Then no other access can touch it
+// These runtime kernels consume the lanes synchronously. An earlier or
+// later reduction can reuse the same slot without making its address escape.
+fn vl_borrow(m: Ir, v: int, arg: int) -> bool {
+    if m.ins.op[v] != O_CALLX() || m.ins.ty[v] != T_NONE() || arg + 1 != m.ins.b[v] { return false }
+    let name = m.ins.x[v]
+    if arg == 3 { return name_is(m.names, name, "rt_dot_add_f64_lanes") || name_is(m.names, name, "rt_dot_add_f32_lanes") }
+    return arg == 4 && name_is(m.names, name, "rt_exp_sub_lanes_f32")
+}
+
+// Does the slot stay local, and only the two accesses touch it in this loop?
 fn vl_private(m: Ir, g: Cfg, r: int, slot: int, old: int, s: int) -> bool {
     mut i = 0
     while i < g.order.n {
@@ -101,8 +110,10 @@ fn vl_private(m: Ir, g: Cfg, r: int, slot: int, old: int, s: int) -> bool {
             mut q = 0
             while q < n {
                 if use_at(m, v, q) == slot {
-                    if q != 0 || (m.ins.op[v] != O_LOAD() && m.ins.op[v] != O_STORE()) { return false }
                     if here && v != old && v != s { return false }
+                    if q != 0 || (m.ins.op[v] != O_LOAD() && m.ins.op[v] != O_STORE()) {
+                        if here || !vl_borrow(m, v, q) { return false }
+                    }
                 }
                 q += 1
             }
@@ -318,11 +329,19 @@ fn vp_row(m: Ir, mut g: Cfg, r: int, p: int, next: int, x: int) {
     lp_range(m, g, x, 0)
     let little = lp_lo(g, x) >= 0 && lp_hi(g, x) <= 127 && lp_lo(g, x) <= lp_hi(g, x)
     g.w.x.red.d[at + RD_SIGN()] = if little { VP_BYTES() } else { 0 }
+    // A word widened by the load for the sum: on ARM add adjacent
+    // words into doublewords directly. Use the sign of that load.
+    if !little && m.ops.flags[O_NO_RECORDS()] == 0 && m.ins.op[x] == O_LOAD() && m.ins.ty[x] == T_I64() {
+        let fmt = lp_mem_fmt(m, x)
+        if fmt == M_I32() || fmt == M_U32() { g.w.x.red.d[at + RD_SIGN()] = VP_WORDS() }
+    }
 }
+fn VP_WORDS() -> int { return 32 }
+fn vp_words(g: Cfg, at: int) -> bool { return vp_is(g, at) && g.w.x.red.d[at + RD_SIGN()] == VP_WORDS() }
 fn VP_BYTES() -> int { return 8 }
 fn vp_little(g: Cfg, at: int) -> bool { return vp_is(g, at) && g.w.x.red.d[at + RD_SIGN()] == VP_BYTES() }
 // Lanes of the numbers that a total takes
-fn vp_lane(g: Cfg, at: int) -> int { return if vp_little(g, at) { 8 } else { 64 } }
+fn vp_lane(g: Cfg, at: int) -> int { return if vp_little(g, at) { 8 } else if vp_words(g, at) { 32 } else { 64 } }
 // The rounds of one register, when every value of the loop fits: true = all totals of small numbers take bytes. Otherwise none does
 fn vp_bytes(mut g: Cfg, may: bool) -> bool {
     mut any = false
@@ -379,6 +398,9 @@ fn vp_pack(mut m: Ir, mut g: Cfg, at: int, j: int, y: int) {
 fn vp_limit(m: Ir, mut g: Cfg) {
     mut at = 0
     while at < g.w.x.red.n {
+        // Fewer than 2^62 in absolute value per stage, including the
+        // sum of all lanes. vp_sums then adds it to the old 128 bits.
+        if vp_words(g, at) { g.w.x.now.limit = min2(g.w.x.now.limit, 1 << 30) }
         if vp_is(g, at) { if vp_halves(m, g, at) { g.w.x.now.limit = min2(g.w.x.now.limit, if vp_signed(m, g, at) { VP_SHIFTED() } else { VP_HALVES() }) } }
         at += RD_ROW()
     }
@@ -396,6 +418,7 @@ fn vp_want(m: Ir, mut g: Cfg) {
 
 // Can no lane leave 64 bits, however long the loop is? Memory has less than 2^48 places, so a loop that walks through it has no more rounds
 fn vp_calm(m: Ir, mut g: Cfg, at: int) -> bool {
+    if vp_words(g, at) { return true }
     mut most = g.w.v.most
     mut i = 0
     while i < g.w.x.grp.n {
@@ -431,7 +454,16 @@ fn vp_copy(mut m: Ir, mut g: Cfg) {
                 g.w.x.acc.d[i] = vc_op2(m, g, O_VUADALP(), VC_4S(), g.w.x.acc.d[i], four)
                 j += 1
             }
-            while !vp_little(g, at) && j < vc_count(g, 64) {
+            if vp_words(g, at) {
+                let x = g.w.x.red.d[at + RD_MASKED()]
+                let op = if lp_mem_fmt(m, x) == M_I32() { O_VSADALP() } else { O_VUADALP() }
+                for k in irange(0, vc_count(g, 32)) {
+                    let i = vc_acc(g, at, k)
+                    let words = vc_reg(m, g, x, 32, k)
+                    g.w.x.acc.d[i] = vc_op2(m, g, op, VC_4S(), g.w.x.acc.d[i], words)
+                }
+            }
+            while vp_lane(g, at) == 64 && j < vc_count(g, 64) {
                 let i = vc_acc(g, at, j)
                 let y = vc_reg(m, g, g.w.x.red.d[at + RD_MASKED()], 64, j)
                 let old = g.w.x.acc.d[i]
@@ -462,6 +494,13 @@ fn vp_sums(mut m: Ir, mut g: Cfg, at: int, copies: int, side: int) -> int {
     if vp_halves(m, g, at) { return vp_sums_halves(m, g, at, copies, side) }
     let n = g.w.x.red.d[at + RD_COUNT()] * copies
     let from = g.w.x.red.d[at + RD_ACC()] + side
+    if vp_words(g, at) {
+        // The entire stage fits in one signed doubleword (vp_limit).
+        let total = vp_all(m, g, from, n)
+        let sign = lp_bin(m, g, O_SAR(), T_I64(), total, lp_int(m, g, T_I64(), 63))
+        vp_add(m, g, at, total, sign)
+        return lp_int(m, g, T_I32(), 0)
+    }
     let bad = if vp_calm(m, g, at) { lp_int(m, g, T_I32(), 0) } else { lp_put(m, g, ins_free(m, O_QCGET(), T_I32(), 0 - 1, 0 - 1, 0 - 1, 0, 0)) }
     mut low = vc_same(m, g, 0, 64)
     mut high = low

@@ -1,0 +1,149 @@
+//! Direct cuDNN bindings (loaded dynamically at runtime via dlopen; override with RUSH_CUDNN_LIB).
+
+pub fn is_available() -> bool { sys.cudnn_available() }
+pub fn version() -> int { sys.rt_cudnn_version() }
+
+pub enum ActivationMode { Sigmoid, Relu, Tanh, ClippedRelu, Elu, Identity, Swish }
+
+impl ActivationMode {
+    pub fn code(self) -> int {
+        match self {
+            Sigmoid => 0
+            Relu => 1
+            Tanh => 2
+            ClippedRelu => 3
+            Elu => 4
+            Identity => 5
+            Swish => 6
+        }
+    }
+}
+
+pub enum MathType { Default, TensorOp, TensorOpAllowConversion }
+
+impl MathType {
+    pub fn code(self) -> int {
+        match self { Default => 0, TensorOp => 1, TensorOpAllowConversion => 2 }
+    }
+}
+
+pub struct Handle { raw: int }
+
+impl Handle {
+    pub fn create() -> Handle ! Error {
+        let h = sys.rt_cudnn_create()
+        if h <= 0 { return Err(Error(f"cudnnCreate failed (status {h})", Unsupported)) }
+        Ok(Handle(raw: h))
+    }
+
+    pub fn close(self) -> int { sys.rt_cudnn_destroy(self.raw) }
+
+    pub fn conv2d_forward_f32(
+        self,
+        n: int, c: int, h: int, w: int,
+        k: int, kh: int, kw: int,
+        pad_h: int, pad_w: int,
+        stride_h: int, stride_w: int,
+        x: [f32], weight: [f32], mut y: [f32],
+        dil_h: int = 1, dil_w: int = 1,
+        math_type: MathType = TensorOpAllowConversion,
+        format: int = 0,
+    ) ! Error {
+        let out_h = (h + 2 * pad_h - dil_h * (kh - 1) - 1) / stride_h + 1
+        let out_w = (w + 2 * pad_w - dil_w * (kw - 1) - 1) / stride_w + 1
+        mut alpha_v: f32 = 1.0
+        mut beta_v: f32 = 0.0
+        mut args = sys.CuDnnConvArgs(
+            handle: self.raw, dtype: 0, n: n, c: c, h: h, w: w,
+            k: k, kh: kh, kw: kw, out_h: out_h, out_w: out_w,
+            pad_h: pad_h, pad_w: pad_w, stride_h: stride_h, stride_w: stride_w,
+            dil_h: dil_h, dil_w: dil_w, algo: 0, math_type: math_type.code(), ws_bytes: 0,
+            alpha: Ptr.of(mut alpha_v).cast<u8>(), beta: Ptr.of(mut beta_v).cast<u8>(),
+            x: mem.ptr(x).cast<u8>(), w_ptr: mem.ptr(weight).cast<u8>(),
+            y: Ptr.of(mut y[0]).cast<u8>(), ws: sys.null_ptr(),
+            format: format,
+        )
+        let st = sys.rt_cudnn_conv2d_forward(Ptr.of(mut args))
+        if st != 0 { return Err(Error(f"cudnnConvolutionForward failed (status {st})", Other)) }
+    }
+
+    pub fn conv2d_bwd_data_f32(
+        self,
+        n: int, c: int, h: int, w: int,
+        k: int, kh: int, kw: int,
+        out_h: int, out_w: int,
+        pad_h: int, pad_w: int,
+        stride_h: int, stride_w: int,
+        weight: [f32], dy: [f32], mut dx: [f32],
+        dil_h: int = 1, dil_w: int = 1,
+        format: int = 0,
+    ) ! Error {
+        mut alpha_v: f32 = 1.0
+        mut beta_v: f32 = 0.0
+        mut args = sys.CuDnnConvArgs(
+            handle: self.raw, dtype: 0, n: n, c: c, h: h, w: w,
+            k: k, kh: kh, kw: kw, out_h: out_h, out_w: out_w,
+            pad_h: pad_h, pad_w: pad_w, stride_h: stride_h, stride_w: stride_w,
+            dil_h: dil_h, dil_w: dil_w, algo: 0, math_type: 2, ws_bytes: 0,
+            alpha: Ptr.of(mut alpha_v).cast<u8>(), beta: Ptr.of(mut beta_v).cast<u8>(),
+            x: Ptr.of(mut dx[0]).cast<u8>(), w_ptr: mem.ptr(weight).cast<u8>(),
+            y: mem.ptr(dy).cast<u8>(), ws: sys.null_ptr(),
+            format: format,
+        )
+        let st = sys.rt_cudnn_conv2d_bwd_data(Ptr.of(mut args))
+        if st != 0 { return Err(Error(f"cudnnConvolutionBackwardData failed (status {st})", Other)) }
+    }
+
+    pub fn conv2d_bwd_filter_f32(
+        self,
+        n: int, c: int, h: int, w: int,
+        k: int, kh: int, kw: int,
+        out_h: int, out_w: int,
+        pad_h: int, pad_w: int,
+        stride_h: int, stride_w: int,
+        x: [f32], dy: [f32], mut dw: [f32],
+        dil_h: int = 1, dil_w: int = 1,
+        format: int = 0,
+    ) ! Error {
+        mut alpha_v: f32 = 1.0
+        mut beta_v: f32 = 0.0
+        mut args = sys.CuDnnConvArgs(
+            handle: self.raw, dtype: 0, n: n, c: c, h: h, w: w,
+            k: k, kh: kh, kw: kw, out_h: out_h, out_w: out_w,
+            pad_h: pad_h, pad_w: pad_w, stride_h: stride_h, stride_w: stride_w,
+            dil_h: dil_h, dil_w: dil_w, algo: 0, math_type: 2, ws_bytes: 0,
+            alpha: Ptr.of(mut alpha_v).cast<u8>(), beta: Ptr.of(mut beta_v).cast<u8>(),
+            x: mem.ptr(x).cast<u8>(), w_ptr: Ptr.of(mut dw[0]).cast<u8>(),
+            y: mem.ptr(dy).cast<u8>(), ws: sys.null_ptr(),
+            format: format,
+        )
+        let st = sys.rt_cudnn_conv2d_bwd_filter(Ptr.of(mut args))
+        if st != 0 { return Err(Error(f"cudnnConvolutionBackwardFilter failed (status {st})", Other)) }
+    }
+
+    pub fn softmax_forward_f32(self, n: int, c: int, h: int, w: int, x: [f32], mut y: [f32], mode: int = 1) ! Error {
+        mut alpha_v: f32 = 1.0
+        mut beta_v: f32 = 0.0
+        mut args = sys.CuDnnUnaryArgs(
+            handle: self.raw, dtype: 0, n: n, c: c, h: h, w: w,
+            algo_or_act: 1, mode: mode, param_f64: 0.0,
+            alpha: Ptr.of(mut alpha_v).cast<u8>(), beta: Ptr.of(mut beta_v).cast<u8>(),
+            x: mem.ptr(x).cast<u8>(), y: Ptr.of(mut y[0]).cast<u8>(), format: 0,
+        )
+        let st = sys.rt_cudnn_softmax_forward(Ptr.of(mut args))
+        if st != 0 { return Err(Error(f"cudnnSoftmaxForward failed (status {st})", Other)) }
+    }
+
+    pub fn activation_forward_f32(self, n: int, c: int, h: int, w: int, mode: ActivationMode, x: [f32], mut y: [f32], coef: f64 = 0.0) ! Error {
+        mut alpha_v: f32 = 1.0
+        mut beta_v: f32 = 0.0
+        mut args = sys.CuDnnUnaryArgs(
+            handle: self.raw, dtype: 0, n: n, c: c, h: h, w: w,
+            algo_or_act: mode.code(), mode: 0, param_f64: coef,
+            alpha: Ptr.of(mut alpha_v).cast<u8>(), beta: Ptr.of(mut beta_v).cast<u8>(),
+            x: mem.ptr(x).cast<u8>(), y: Ptr.of(mut y[0]).cast<u8>(), format: 0,
+        )
+        let st = sys.rt_cudnn_activation_forward(Ptr.of(mut args))
+        if st != 0 { return Err(Error(f"cudnnActivationForward failed (status {st})", Other)) }
+    }
+}

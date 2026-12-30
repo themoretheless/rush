@@ -50,9 +50,9 @@ i64 sys_call7(void *fn, u64 a, u64 b, u64 c, u64 d, u64 e, u64 f, u64 g)
     X(rt_dir_read) X(rt_env_at) X(rt_env_text) X(rt_error_text) X(rt_fact) X(rt_fd_adopt) X(rt_fd_close) X(rt_fd_cut) X(rt_fd_info) \
     X(rt_fd_is_term) X(rt_fd_limit) X(rt_fd_mode) X(rt_fd_path) X(rt_fd_read) X(rt_fd_read_at) X(rt_fd_ready) X(rt_fd_seek) \
     X(rt_fd_sync) X(rt_fd_write) X(rt_fd_write_at) X(rt_file_advise) X(rt_file_clone) X(rt_file_map) X(rt_file_unmap) X(rt_here) \
-    X(rt_io_put) X(rt_io_read) X(rt_io_write) X(rt_io_write2) X(rt_link_read) X(rt_name_clone) X(rt_name_info) X(rt_name_make) X(rt_name_open) \
+    X(rt_io_put) X(rt_io_read) X(rt_io_recv) X(rt_io_write) X(rt_io_write2) X(rt_link_read) X(rt_name_clone) X(rt_name_info) X(rt_name_make) X(rt_name_open) \
     X(rt_name_remove) X(rt_name_rename) X(rt_net_accept) X(rt_net_bind) X(rt_net_connect) X(rt_net_listen) X(rt_net_local) \
-    X(rt_net_lookup) X(rt_net_option) X(rt_net_peer) X(rt_net_read_from) X(rt_net_send_to) X(rt_net_shut) X(rt_net_socket) \
+    X(rt_net_lookup) X(rt_net_option) X(rt_net_blocking) X(rt_net_peer) X(rt_net_read_from) X(rt_net_send_to) X(rt_net_shut) X(rt_net_socket) \
     X(rt_net_unix) X(rt_path_open) X(rt_pipe) X(rt_private_dir) X(rt_proc_end) X(rt_proc_id) X(rt_proc_signal) X(rt_proc_start) \
     X(rt_proc_wait) X(rt_proc_watch) X(rt_program_find) X(rt_queue_forget) X(rt_queue_new) X(rt_queue_signal) X(rt_queue_wait) X(rt_queue_wake) \
     X(rt_queue_watch) X(rt_real_path) X(rt_bound) X(rt_stream_new) X(rt_stream_put) X(rt_stream_flush) X(rt_stream_close) X(rt_stream_fd) X(rt_file_map_into) X(rt_rights) X(rt_rights_set) X(rt_secret_new) X(rt_secret_close) X(rt_wipe) X(rt_signal_default) X(rt_term_raw) X(rt_term_restore) \

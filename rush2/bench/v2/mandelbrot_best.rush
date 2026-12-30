@@ -3,6 +3,17 @@
 
 /// Sum of the rounds of eight neighbours.
 fn escape(cr: f64x8, ci: f64, limit: int) -> int {
+    if limit <= 0 { return 0 }
+    // A conservative interior test, applied to all eight points.
+    // For c = cr + ci*i, let p = (1 - sqrt(1 - 4*c))/2 and R = |1 - 4*c|.
+    // 4|p|^2 < 0.682 iff 16|c|^2 - 0.898876 < 1.364 R. Round
+    // both bounds inward below (q = R^2). Then |p| < 0.413 and
+    // |c - p| = |p|^2 < 0.172. The disk of radius 0.172 around p
+    // stays inside itself: 2|p| + 0.172 < 0.998, with room for rounding.
+    let r = (cr * cr + ci * ci) * 16.0
+    let d = r - 0.898
+    let q = r - cr * 8.0 + 1.0
+    if ((d < 0.0) | (d * d < q * 1.86)).all() { return limit * 8 }
     mut zr = f64x8.splat(0.0)
     mut zi = f64x8.splat(0.0)
     mut total = 0

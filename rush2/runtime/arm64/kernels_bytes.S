@@ -511,8 +511,8 @@ Lutf8_tables:
     and v20.16b, v21.16b, v20.16b
     ext v21.16b, v\p\().16b, v\x\().16b, #14
     ext v22.16b, v\p\().16b, v\x\().16b, #13
-    uqsub v21.16b, v21.16b, v28.16b     // from 0x80 on where the byte is e0 or more
-    uqsub v22.16b, v22.16b, v29.16b     // f0 or more
+    cmhs v21.16b, v21.16b, v28.16b      // e0 or more, only bit 7 is used
+    cmhs v22.16b, v22.16b, v29.16b      // f0 or more
     orr v21.16b, v21.16b, v22.16b
     XOR_WITHOUT v20.16b, v20.16b, v21.16b, v30.16b
     orr v31.16b, v31.16b, v20.16b
@@ -532,7 +532,7 @@ Lutf8_tables:
 
 // the last vector leaves a character open
 .macro UTF8_OPEN bad
-    uqsub v20.16b, v16.16b, v23.16b
+    cmhi v20.16b, v16.16b, v23.16b
     umaxp v20.4s, v20.4s, v20.4s
     fmov x4, d20
     cbnz x4, \bad
@@ -564,12 +564,17 @@ FUNC rk_utf8_check
     ldp q24, q25, [x5]
     ldp q26, q23, [x5, #32]
     movi v27.16b, #0x0f
-    movi v28.16b, #0xe0 - 0x80
-    movi v29.16b, #0xf0 - 0x80
+    movi v28.16b, #0xe0
+    movi v29.16b, #0xf0
     movi v30.16b, #0x7f
     movi v31.16b, #0
     movi v16.16b, #0                    // what comes before counts as ASCII
     movi v17.16b, #TOO_LONG
+    // Initially try the ASCII shortcut on every block. After four
+    // further mixed blocks try once every eight. Still check errors
+    // in each block so the scalar replay starts at the same byte.
+    mov x11, #4
+    mov x12, #1
     cmp x1, #64
     b.lo 5f
 3:  UTF8_BLOCK 20f
@@ -579,7 +584,9 @@ FUNC rk_utf8_check
     b.lo 4f
     ldp q0, q1, [x0]
     ldp q2, q3, [x0, #32]
-    ALL_ASCII_64 3b
+    subs x12, x12, #1
+    b.gt 3b
+    ALL_ASCII_64 18f
     UTF8_OPEN 20f
     b 1b
 4:  cbnz x1, 5f
@@ -601,6 +608,11 @@ FUNC rk_utf8_check
     ldp q0, q1, [sp], #64
     UTF8_BLOCK 20f
     b 9b
+
+18: subs x11, x11, #1
+    b.gt 3b
+    mov x12, #8
+    b 3b
 
     // short texts are mostly ASCII
 10: cmp x1, #16

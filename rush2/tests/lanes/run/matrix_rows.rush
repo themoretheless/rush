@@ -1,0 +1,43 @@
+// A row reduction has the same bits as the corresponding loop. A
+// different block tree, the sign of zero and NaN payloads are visible.
+fn row32(x: [f32], y: [f32]) -> u32 {
+    mut total: f32 = 0.0
+    for i in 0..x.len() { total += x[i] * y[i] }
+    u32.from_bits(total)
+}
+
+fn row64(x: [f64], y: [f64]) -> u64 {
+    mut total = 0.0
+    for i in 0..x.len() { total += x[i] * y[i] }
+    u64.from_bits(total)
+}
+
+fn check32<m, n>(a: Tensor<f32, [m, n]>, x: Tensor<f32, [n]>) {
+    let v[i] = sum[k](a[i, k] * x[k])
+    for i in 0..m { assert u32.from_bits(v[i]) == row32(a[i].flatten(), x.flatten()) }
+}
+
+fn check64<m, n>(a: Tensor<f64, [m, n]>, x: Tensor<f64, [n]>) {
+    let v[i] = sum[k](a[i, k] * x[k])
+    for i in 0..m { assert u64.from_bits(v[i]) == row64(a[i].flatten(), x.flatten()) }
+}
+
+fn main() {
+    for n in [1, 15, 16, 31, 32, 33, 63, 64, 96, 512, 1056, 16384, 16385] {
+        let a = (0..3 * n).map(|p| f32((p * 931) % 3203 - 1200) / 13.0).collect()
+        let x = (0..n).map(|p| f32((p * 233) % 1025 - 500) / 19.0).collect()
+        check32(Tensor.from(a, [3, n]), Tensor.from(x, [n]))
+        let b = (0..3 * n).map(|p| f64((p * 7211) % 9169 - 4200) / 13.0).collect()
+        let y = (0..n).map(|p| f64((p * 383) % 1025 - 500) / 19.0).collect()
+        check64(Tensor.from(b, [3, n]), Tensor.from(y, [n]))
+    }
+    for n in [32, 64, 128] {
+        let x = Tensor<f32, [_]>.full([n], 1.0)
+        let y = Tensor<f64, [_]>.full([n], 1.0)
+        check32(Tensor.full([8, n], -0.0), x)
+        check64(Tensor.full([8, n], -0.0), y)
+        check32(Tensor.full([8, n], f32.from_bits(0x7fc00125)), x)
+        check64(Tensor.full([8, n], f64.from_bits(0x7ff8000000000142)), y)
+    }
+    print("ok")
+}

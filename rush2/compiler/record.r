@@ -20,12 +20,13 @@ struct Recs {
     want: int, d: int,                                           // 1 = the function gives a recorded number; its declaration
     self: int,                                                   // 1 = inside of a copy of a method: self has another name
     file: Ints, start: Ints, len: Ints, all: Bytes,              // texts for the ends of files
+    sdone: Ints, tmp: int,                                       // generic struct decls already emitted; counter for index-notation temps
     bad: int
 }
 
 fn recs_new() -> Recs {
     return Recs { at: ints_new(64), to: ints_new(64), from: ints_new(64), size: ints_new(64), text: bytes_new(1024), out: bytes_new(1024), outfile: 0, home: 0, fns: ints_new(16), made: 0,
-                  tys: ints_new(16), tmade: 0, var: ints_new(256), want: 0, d: 0, self: 0, file: ints_new(8), start: ints_new(8), len: ints_new(8), all: bytes_new(4096), bad: 0 }
+                  tys: ints_new(16), tmade: 0, var: ints_new(256), want: 0, d: 0, self: 0, file: ints_new(8), start: ints_new(8), len: ints_new(8), all: bytes_new(4096), sdone: ints_new(8), tmp: 0, bad: 0 }
 }
 
 // ---- edits -------------------------------------------------------------------------------------------------------------------------------
@@ -149,7 +150,20 @@ fn put_rec_type(mut o: Bytes, mut f: Front, ty: int) {
         put(o, 62)
         return
     }
-    if rec_struct(f, t) { put_second(o, f, a) ; return }
+    if rec_struct(f, t) {
+        put_second(o, f, a)
+        if tl_len(f.ty, b) > 0 {
+            put(o, 60)
+            for i in irange(0, tl_len(f.ty, b)) {
+                if i > 0 { put_str(o, ", ") }
+                let ga = tl_at(f.ty, b, i)
+                let gk = f.ty.kind.d[ty_head(f.ty, ga)]
+                if gk == K_NUM() || gk == K_DIMS() { put_whole_type(o, f, ga) } else { put_rec_type(o, f, ga) }
+            }
+            put(o, 62)
+        }
+        return
+    }
     if k == K_TUPLE() {
         put(o, 40)
         for i in irange(0, tl_len(f.ty, a)) { if i > 0 { put_str(o, ", ") } ; put_rec_type(o, f, tl_at(f.ty, a, i)) }
@@ -272,6 +286,8 @@ fn number_from(mut f: Front, r: Recs, n: int) -> bool {
     }
     if rec_class(f, f.ast.ty.d[n]) != 1 { return recorded(f, r, n) }
     if k == N_CALL() { if rk(f.ast.rf.d[n]) == RK_METHOD() { if recorded(f, r, f.ast.a.d[f.ast.a.d[n]]) { return true } } }
+    if k == N_INDEX() && is_tensor32(f, seen_type(f, f.ast.a.d[n])) { return touched(f, r, f.ast.a.d[n]) }
+    if k == N_REDUCE() { return touched(f, r, n) }
     if k == N_TUPAT() { return touched(f, r, n) }
     mut w = ints_new(8)
     kids(f.ast, w, n)
@@ -287,6 +303,10 @@ fn rec_vars(mut f: Front, mut r: Recs, n: int) {
 }
 fn rec_tensors(mut f: Front, mut r: Recs, n: int) {
     if (f.ast.k.d[n] == P_BIND() || f.ast.k.d[n] == P_RUN()) && rk(f.ast.rf.d[n]) == RK_LOCAL() {
+        let x = rnum(f.ast.rf.d[n])
+        if rec_class(f, f.lo.ty.d[x]) == 2 { rec_mark(r, x) }
+    }
+    if f.ast.k.d[n] == N_TLET() && rk(f.ast.rf.d[n]) == RK_LOCAL() {
         let x = rnum(f.ast.rf.d[n])
         if rec_class(f, f.lo.ty.d[x]) == 2 { rec_mark(r, x) }
     }
@@ -398,10 +418,17 @@ fn rec_node(mut f: Front, mut r: Recs, n: int, want: int) {
     }
     if k == N_BIN() { rec_binary(f, r, n) ; return }
     if k == N_CHAIN() {
-        for i in irange(0, list_len(f.ast, f.ast.a.d[n])) {
-            if i % 2 == 0 && recorded(f, r, list_at(f.ast, f.ast.a.d[n], i)) { rec_refuse(f, r, n, "a comparison has no derivative") }
+        let items = f.ast.a.d[n]
+        for i in irange(0, list_len(f.ast, items)) {
+            let x = list_at(f.ast, items, i)
+            if i % 2 == 0 && recorded(f, r, x) {
+                rec_edit(r, f.ast.at.d[x], f.ast.at.d[x], "(")
+                rec_node(f, r, x, 0)
+                rec_edit(r, f.ast.to.d[x], f.ast.to.d[x], ").item()")
+            } else {
+                rec_node(f, r, x, 0)
+            }
         }
-        rec_kids(f, r, n)
         return
     }
     if k == N_UN() {
@@ -428,7 +455,8 @@ fn rec_node(mut f: Front, mut r: Recs, n: int, want: int) {
         rec_kids(f, r, n)
         return
     }
-    if k == N_TLET() || k == N_REDUCE() { rec_refuse(f, r, n, "index notation has no recorded form yet; use the functions of whole tensors and those of nn") ; return }
+    if k == N_TLET() { rec_tlet(f, r, n) ; return }
+    if k == N_REDUCE() { rec_reduce(f, r, n, want) ; return }
     if k == N_ARRAY() || k == N_FOR() || k == N_WHILE() || k == N_LOOP() || k == N_DO() || k == N_ASSERT() || k == N_FSTR() || k == N_TRY() || k == N_MUT() ||
        k == N_IS() || k == N_LETCOND() || k == N_RANGE() || k == N_FROMEND() || k == N_BREAK() || k == N_CPAR() { rec_kids(f, r, n) ; return }
     rec_refuse(f, r, n, "nn.value_and_grad knows + - * /, functions of whole tensors, the functions of nn, loops over lists and ranges, and functions made of these")
@@ -459,13 +487,49 @@ fn rec_binary(mut f: Front, mut r: Recs, n: int) {
     let a = f.ast.b.d[n]
     let b = f.ast.c.d[n]
     let op = f.ast.a.d[n]
-    if recorded(f, r, a) || recorded(f, r, b) {
+    let ra = recorded(f, r, a)
+    let rb = recorded(f, r, b)
+    if ra || rb {
+        // Comparisons use detached primal scalar values so branching / ReLU / clamping work
+        if op >= OP_EQ() && op <= OP_GE() {
+            if ra {
+                rec_edit(r, f.ast.at.d[a], f.ast.at.d[a], "(")
+                rec_node(f, r, a, 0)
+                rec_edit(r, f.ast.to.d[a], f.ast.to.d[a], ").item()")
+            } else { rec_node(f, r, a, 0) }
+            if rb {
+                rec_edit(r, f.ast.at.d[b], f.ast.at.d[b], "(")
+                rec_node(f, r, b, 0)
+                rec_edit(r, f.ast.to.d[b], f.ast.to.d[b], ").item()")
+            } else { rec_node(f, r, b, 0) }
+            return
+        }
         if op != OP_ADD() && op != OP_SUB() && op != OP_MUL() && op != OP_DIV() {
-            rec_refuse(f, r, n, if op >= OP_EQ() && op <= OP_GE() { "a comparison has no derivative" } else { "only + - * / are known" })
+            rec_refuse(f, r, n, "only + - * / are known")
+            rec_node(f, r, a, 0)
+            rec_node(f, r, b, 0)
+            return
         }
         let x = rec_class(f, seen_type(f, a))
         let y = rec_class(f, seen_type(f, b))
-        if (x == 1 && y == 2 && recorded(f, r, a)) || (x == 2 && y == 1 && recorded(f, r, b)) { rec_refuse(f, r, n, "a number that depends on the parameters goes with numbers only, not with a whole tensor") }
+        // Scalar op Tensor (keep source order: record.scalar_op(a, b))
+        if x == 1 && y == 2 && ra {
+            rec_edit(r, f.ast.at.d[n], f.ast.at.d[a], if op == OP_ADD() { "record.scalar_add(" } else if op == OP_SUB() { "record.scalar_sub(" } else if op == OP_MUL() { "record.scalar_mul(" } else { "record.scalar_div(" })
+            rec_node(f, r, a, 1)
+            rec_edit(r, f.ast.to.d[a], f.ast.at.d[b], ", ")
+            rec_node(f, r, b, 0)
+            rec_edit(r, f.ast.to.d[b], f.ast.to.d[n], ")")
+            return
+        }
+        // Tensor op Scalar
+        if x == 2 && y == 1 && rb {
+            rec_edit(r, f.ast.at.d[n], f.ast.at.d[a], "(")
+            rec_node(f, r, a, 0)
+            rec_edit(r, f.ast.to.d[a], f.ast.at.d[b], if op == OP_ADD() { ").scale_add(" } else if op == OP_SUB() { ").scale_sub(" } else if op == OP_MUL() { ").scale_mul(" } else { ").scale_div(" })
+            rec_node(f, r, b, 1)
+            rec_edit(r, f.ast.to.d[b], f.ast.to.d[n], ")")
+            return
+        }
     }
     rec_node(f, r, a, 0)
     rec_node(f, r, b, 0)
@@ -486,13 +550,49 @@ fn rec_let(mut f: Front, mut r: Recs, n: int) {
 fn rec_assign(mut f: Front, mut r: Recs, n: int) {
     let a = f.ast.a.d[n]
     let c = f.ast.c.d[n]
+    let op = f.ast.b.d[n]
+    // Element assignment on a recorded tensor: t[i, j] = v  ->  t = t.with_elem([i, j], v)
+    if f.ast.k.d[a] == N_INDEX() && is_tensor32(f, seen_type(f, f.ast.a.d[a])) && rec_class(f, f.ast.ty.d[a]) == 1 && touched(f, r, f.ast.a.d[a]) {
+        let obj = f.ast.a.d[a]
+        let list = f.ast.b.d[a]
+        let nidx = list_len(f.ast, list)
+        if f.ast.k.d[obj] != N_NAME() || nidx == 0 {
+            rec_refuse(f, r, n, "element assignment requires a named tensor variable")
+            return
+        }
+        if op != 0 && op != OP_ADD() && op != OP_SUB() && op != OP_MUL() && op != OP_DIV() {
+            rec_refuse(f, r, n, "only + - * / are known")
+            return
+        }
+        let first_idx = list_at(f.ast, list, 0)
+        let last_idx = list_at(f.ast, list, nidx - 1)
+        let is_self = r.self == 1 && name_is(f.nm, f.ast.a.d[obj], "self")
+        rec_open(r, f.ast.at.d[n], f.ast.at.d[first_idx])
+        if is_self { put_str(r.text, "self_r") } else { put_slice(r.text, f.src.text.d, f.ast.at.d[obj], f.ast.to.d[obj] - f.ast.at.d[obj]) }
+        put_str(r.text, " = ")
+        if is_self { put_str(r.text, "self_r") } else { put_slice(r.text, f.src.text.d, f.ast.at.d[obj], f.ast.to.d[obj] - f.ast.at.d[obj]) }
+        put_str(r.text, ".with_elem([")
+        rec_close(r)
+        for i in irange(0, nidx) { rec_node(f, r, list_at(f.ast, list, i), 0) }
+        rec_open(r, f.ast.to.d[last_idx], f.ast.at.d[c])
+        put_str(r.text, "], ")
+        if op != 0 {
+            if is_self { put_str(r.text, "self_r") } else { put_slice(r.text, f.src.text.d, f.ast.at.d[obj], f.ast.to.d[obj] - f.ast.at.d[obj]) }
+            put_str(r.text, ".elem([")
+            put_slice(r.text, f.src.text.d, f.ast.at.d[first_idx], f.ast.to.d[last_idx] - f.ast.at.d[first_idx])
+            put_str(r.text, if op == OP_ADD() { "]) + (" } else if op == OP_SUB() { "]) - (" } else if op == OP_MUL() { "]) * (" } else { "]) / (" })
+        }
+        rec_close(r)
+        rec_node(f, r, c, 1)
+        rec_edit(r, f.ast.to.d[c], f.ast.to.d[n], if op != 0 { "))" } else { ")" })
+        return
+    }
     if !recorded(f, r, a) {
         if recorded(f, r, c) { rec_refuse(f, r, n, "something recorded goes into a place that is not") }
         rec_node(f, r, a, 0)
         rec_node(f, r, c, 0)
         return
     }
-    let op = f.ast.b.d[n]
     if op != 0 && op != OP_ADD() && op != OP_SUB() && op != OP_MUL() && op != OP_DIV() { rec_refuse(f, r, n, "only + - * / are known") }
     if op != 0 {
         rec_open(r, f.ast.to.d[a], f.ast.at.d[c])
@@ -513,8 +613,24 @@ fn rec_index(mut f: Front, mut r: Recs, n: int) {
         for i in irange(0, list_len(f.ast, list)) { rec_node(f, r, list_at(f.ast, list, i), 0) }
         return
     }
+    let nidx = list_len(f.ast, list)
+    if nidx == 0 { return }
     let x = list_at(f.ast, list, 0)
-    if list_len(f.ast, list) != 1 || f.ast.k.d[x] != N_RANGE() || f.ast.c.d[x] == 1 { rec_refuse(f, r, n, "of a tensor only whole parts t[a..b] have a recorded form yet") ; return }
+    // Single-element indexing: t[i, j, ...] -> t.elem([i, j, ...])
+    if rec_class(f, f.ast.ty.d[n]) == 1 {
+        rec_edit(r, f.ast.to.d[a], f.ast.at.d[x], ".elem([")
+        for i in irange(0, nidx) { rec_node(f, r, list_at(f.ast, list, i), 0) }
+        rec_edit(r, f.ast.to.d[n] - 1, f.ast.to.d[n], "])")
+        return
+    }
+    // Single-row indexing on 2D/3D tensor: t[i] -> t.row(i)
+    if nidx == 1 && f.ast.k.d[x] != N_RANGE() && is_tensor32(f, f.ast.ty.d[n]) {
+        rec_edit(r, f.ast.to.d[a], f.ast.at.d[x], ".row(")
+        rec_node(f, r, x, 0)
+        rec_edit(r, f.ast.to.d[n] - 1, f.ast.to.d[n], ")")
+        return
+    }
+    if nidx != 1 || f.ast.k.d[x] != N_RANGE() || f.ast.c.d[x] == 1 { rec_refuse(f, r, n, "of a tensor only whole parts t[a..b] or single elements have a recorded form yet") ; return }
     let from = f.ast.a.d[x]
     let end = f.ast.b.d[x]
     if from != 0 { if f.ast.k.d[from] == N_FROMEND() { rec_refuse(f, r, n, "a part is written t[a..b], counted from the front") } }
@@ -530,6 +646,382 @@ fn rec_index(mut f: Front, mut r: Recs, n: int) {
         rec_close(r)
     }
     rec_edit(r, f.ast.to.d[n] - 1, f.ast.to.d[n], ")")
+}
+
+// ---- index notation lowering for recorded code -----------------------------------------------------------------------------------------------
+fn rec_put_idx_end(mut o: Bytes, mut f: Front, r: Recs, a: int) {
+    if f.ast.d.d[a] == 0 {
+        let span = f.ast.a.d[a]
+        let e0 = f.ast.b.d[span]
+        if e0 != 0 {
+            put_slice(o, f.src.text.d, f.ast.at.d[e0], f.ast.to.d[e0] - f.ast.at.d[e0])
+        } else {
+            put_str(o, "0")
+        }
+        return
+    }
+    let e = f.ast.a.d[f.ast.d.d[a]]
+    put(o, 40)
+    if r.self == 1 && f.ast.k.d[e] == N_NAME() && name_is(f.nm, f.ast.a.d[e], "self") {
+        put_str(o, "self_r")
+    } else {
+        put_slice(o, f.src.text.d, f.ast.at.d[e], f.ast.to.d[e] - f.ast.at.d[e])
+    }
+    put(o, 41)
+    if is_tensor(f, seen_type(f, e)) {
+        put_str(o, ".shape[")
+        put_int(o, f.ast.xt.d[a])
+        put(o, 93)
+    } else {
+        put_str(o, ".len()")
+    }
+}
+
+// ---- index notation fast paths (whole-tensor matmul / elemwise / reductions) -----------------------------------------------
+fn rec_all_inferred(f: Front, list: int, many: int) -> bool {
+    if many <= 0 { return false }
+    for i in irange(0, many) {
+        if f.ast.d.d[list_at(f.ast, list, i)] == 0 { return false }
+    }
+    return true
+}
+
+fn rec_is_simple_tensor(f: Front, obj: int) -> bool {
+    if obj == 0 || !is_tensor32(f, seen_type(f, obj)) { return false }
+    let k = f.ast.k.d[obj]
+    if k == N_NAME() { return f.ast.cv.d[obj] == 0 }
+    if k == N_FIELD() {
+        let base = f.ast.a.d[obj]
+        return base != 0 && (f.ast.k.d[base] == N_NAME() || f.ast.k.d[base] == N_FIELD())
+    }
+    return false
+}
+
+fn rec_put_obj_text(mut o: Bytes, f: Front, r: Recs, obj: int) {
+    let k = f.ast.k.d[obj]
+    if k == N_NAME() && r.self == 1 && name_is(f.nm, f.ast.a.d[obj], "self") {
+        put_str(o, "self_r")
+        return
+    }
+    if k == N_FIELD() && r.self == 1 {
+        let base = f.ast.a.d[obj]
+        if f.ast.k.d[base] == N_NAME() && name_is(f.nm, f.ast.a.d[base], "self") {
+            put_str(o, "self_r")
+            put_slice(o, f.src.text.d, f.ast.to.d[base], f.ast.to.d[obj] - f.ast.to.d[base])
+            return
+        }
+    }
+    put_slice(o, f.src.text.d, f.ast.at.d[obj], f.ast.to.d[obj] - f.ast.at.d[obj])
+}
+
+fn rec_put_lifted_obj(mut o: Bytes, f: Front, r: Recs, obj: int) {
+    if touched(f, r, obj) {
+        rec_put_obj_text(o, f, r, obj)
+    } else {
+        put_str(o, "rec_t.lift(")
+        rec_put_obj_text(o, f, r, obj)
+        put(o, 41)
+    }
+}
+
+fn rec_factor2(f: Front, x: int, v0: int, v1: int) -> bool {
+    if f.ast.k.d[x] != N_INDEX() || rk(f.ast.rf.d[x]) == RK_METHOD() || f.ast.cv.d[x] != 0 { return false }
+    let idxs = f.ast.b.d[x]
+    if list_len(f.ast, idxs) != 2 { return false }
+    if !rec_is_simple_tensor(f, f.ast.a.d[x]) { return false }
+    let i0 = list_at(f.ast, idxs, 0)
+    let i1 = list_at(f.ast, idxs, 1)
+    if f.ast.k.d[i0] != N_NAME() || f.ast.k.d[i1] != N_NAME() { return false }
+    return f.ast.rf.d[i0] == ref_make(RK_LOCAL(), v0) && f.ast.rf.d[i1] == ref_make(RK_LOCAL(), v1)
+}
+
+fn rec_try_tlet_matmul(mut f: Front, mut r: Recs, n: int) -> bool {
+    let list = f.ast.b.d[n]
+    let body = f.ast.c.d[n]
+    if list_len(f.ast, list) != 2 || !rec_all_inferred(f, list, 2) { return false }
+    if f.ast.k.d[body] != N_REDUCE() || f.ast.cv.d[body] != 0 || f.ast.a.d[body] != NM_SUM() { return false }
+    let klist = f.ast.b.d[body]
+    if list_len(f.ast, klist) != 1 || !rec_all_inferred(f, klist, 1) { return false }
+    let x = f.ast.c.d[body]
+    if f.ast.k.d[x] != N_BIN() || f.ast.a.d[x] != OP_MUL() || f.ast.rf.d[x] != 0 || f.ast.cv.d[x] != 0 { return false }
+    let vi = rnum(f.ast.rf.d[list_at(f.ast, list, 0)])
+    let vj = rnum(f.ast.rf.d[list_at(f.ast, list, 1)])
+    let vk = rnum(f.ast.rf.d[list_at(f.ast, klist, 0)])
+    mut a = f.ast.b.d[x]
+    mut b = f.ast.c.d[x]
+    mut ta = false
+    mut tb = false
+    if rec_factor2(f, a, vi, vk) { ta = false }
+    else if rec_factor2(f, a, vk, vi) { ta = true }
+    else if rec_factor2(f, b, vi, vk) { let tmp = a ; a = b ; b = tmp ; ta = false }
+    else if rec_factor2(f, b, vk, vi) { let tmp = a ; a = b ; b = tmp ; ta = true }
+    else { return false }
+    if rec_factor2(f, b, vk, vj) { tb = false }
+    else if rec_factor2(f, b, vj, vk) { tb = true }
+    else { return false }
+    let obja = f.ast.a.d[a]
+    let objb = f.ast.a.d[b]
+    if !touched(f, r, obja) && !touched(f, r, objb) { return false }
+    let v = rnum(f.ast.rf.d[n])
+    let is_mut = f.lo.mu.d[v] != 0
+    rec_open(r, f.ast.at.d[n], f.ast.to.d[n])
+    put_str(r.text, if is_mut { "mut " } else { "let " })
+    put_name(r.text, f.nm, f.lo.name.d[v])
+    put_str(r.text, " = ")
+    rec_put_lifted_obj(r.text, f, r, obja)
+    if ta { put_str(r.text, ".transpose()") }
+    put_str(r.text, ".matmul(")
+    rec_put_lifted_obj(r.text, f, r, objb)
+    if tb { put_str(r.text, ".transpose()") }
+    put(r.text, 41)
+    rec_close(r)
+    return true
+}
+
+fn rec_uses_any_idx(f: Front, x: int, list: int, many: int) -> bool {
+    if x == 0 { return false }
+    if f.ast.k.d[x] == N_NAME() && rk(f.ast.rf.d[x]) == RK_LOCAL() {
+        for i in irange(0, many) {
+            if f.ast.rf.d[x] == f.ast.rf.d[list_at(f.ast, list, i)] { return true }
+        }
+        return false
+    }
+    mut w = ints_new(8)
+    kids(f.ast, w, x)
+    for i in irange(0, w.n) { if rec_uses_any_idx(f, w.d[i], list, many) { return true } }
+    return false
+}
+
+fn rec_matches_idx_list(f: Front, x: int, list: int, many: int) -> bool {
+    if f.ast.k.d[x] != N_INDEX() || rk(f.ast.rf.d[x]) == RK_METHOD() || f.ast.cv.d[x] != 0 { return false }
+    let idxs = f.ast.b.d[x]
+    if list_len(f.ast, idxs) != many { return false }
+    if !rec_is_simple_tensor(f, f.ast.a.d[x]) { return false }
+    for i in irange(0, many) {
+        let ix = list_at(f.ast, idxs, i)
+        if f.ast.k.d[ix] != N_NAME() || f.ast.rf.d[ix] != f.ast.rf.d[list_at(f.ast, list, i)] { return false }
+    }
+    return true
+}
+
+// Returns: 0 = not eligible, 1 = constant/plain tensor expr, 2 = recorded tensor expr
+fn rec_elemwise_kind(mut f: Front, r: Recs, x: int, list: int, many: int) -> int {
+    if x == 0 || f.ast.cv.d[x] != 0 { return 0 }
+    let k = f.ast.k.d[x]
+    if k == N_INDEX() {
+        if !rec_matches_idx_list(f, x, list, many) { return 0 }
+        return if touched(f, r, f.ast.a.d[x]) { 2 } else { 1 }
+    }
+    if k == N_BIN() {
+        let op = f.ast.a.d[x]
+        if op != OP_ADD() && op != OP_SUB() && op != OP_MUL() && op != OP_DIV() { return 0 }
+        let a = f.ast.b.d[x]
+        let b = f.ast.c.d[x]
+        let ka = rec_elemwise_kind(f, r, a, list, many)
+        let kb = rec_elemwise_kind(f, r, b, list, many)
+        if ka > 0 && kb > 0 { return max2(ka, kb) }
+        if ka > 0 && rec_class(f, seen_type(f, b)) == 1 && !touched(f, r, b) && !rec_uses_any_idx(f, b, list, many) { return ka }
+        if kb > 0 && rec_class(f, seen_type(f, a)) == 1 && !touched(f, r, a) && !rec_uses_any_idx(f, a, list, many) { return kb }
+        return 0
+    }
+    if k == N_UN() && f.ast.a.d[x] == OP_NEG() {
+        return rec_elemwise_kind(f, r, f.ast.b.d[x], list, many)
+    }
+    if k == N_CALL() && rk(f.ast.rf.d[x]) == RK_METHOD() && list_len(f.ast, f.ast.b.d[x]) == 0 {
+        let d = rnum(f.ast.rf.d[x])
+        if pkg_of(f, d) == 1 && one_of_words(f, f.de.name.d[d], "exp ln sqrt rsqrt tanh sigmoid silu gelu relu softplus sin cos abs") {
+            return rec_elemwise_kind(f, r, f.ast.a.d[f.ast.a.d[x]], list, many)
+        }
+    }
+    return 0
+}
+
+fn rec_elemwise_edit(mut f: Front, mut r: Recs, x: int, list: int, many: int) {
+    let k = f.ast.k.d[x]
+    if k == N_INDEX() && rec_matches_idx_list(f, x, list, many) {
+        rec_open(r, f.ast.at.d[x], f.ast.to.d[x])
+        rec_put_lifted_obj(r.text, f, r, f.ast.a.d[x])
+        rec_close(r)
+        return
+    }
+    if k == N_BIN() {
+        rec_elemwise_edit(f, r, f.ast.b.d[x], list, many)
+        rec_elemwise_edit(f, r, f.ast.c.d[x], list, many)
+        return
+    }
+    if k == N_UN() {
+        rec_elemwise_edit(f, r, f.ast.b.d[x], list, many)
+        return
+    }
+    if k == N_CALL() && rk(f.ast.rf.d[x]) == RK_METHOD() {
+        rec_elemwise_edit(f, r, f.ast.a.d[f.ast.a.d[x]], list, many)
+    }
+}
+
+fn rec_tlet(mut f: Front, mut r: Recs, n: int) {
+    let list = f.ast.b.d[n]
+    let many = list_len(f.ast, list)
+    let body = f.ast.c.d[n]
+    let v = rnum(f.ast.rf.d[n])
+    if !touched(f, r, n) {
+        if rec_class(f, f.lo.ty.d[v]) == 2 {
+            rec_refuse(f, r, n, "constant index notation inside recorded function: define it before value_and_grad")
+        }
+        return
+    }
+    // Fast path 1: 2D matmul -> a[.transpose()].matmul(b[.transpose()])
+    if rec_try_tlet_matmul(f, r, n) { return }
+    // Fast path 2: elementwise tensor expression -> direct Rec<s> op/method tree
+    if rec_all_inferred(f, list, many) && rec_elemwise_kind(f, r, body, list, many) == 2 {
+        let is_mut = f.lo.mu.d[v] != 0
+        rec_open(r, f.ast.at.d[n], f.ast.at.d[body])
+        put_str(r.text, if is_mut { "mut " } else { "let " })
+        put_name(r.text, f.nm, f.lo.name.d[v])
+        put_str(r.text, " = (")
+        rec_close(r)
+        rec_elemwise_edit(f, r, body, list, many)
+        rec_edit(r, f.ast.to.d[body], f.ast.to.d[n], ")")
+        return
+    }
+    if many == 0 || many > 4 {
+        rec_refuse(f, r, n, "index notation supports 1..4 dimensions")
+        return
+    }
+    let id = r.tmp
+    r.tmp += 1
+    let is_mut = f.lo.mu.d[v] != 0
+    rec_open(r, f.ast.at.d[n], f.ast.at.d[body])
+    put_str(r.text, if is_mut { "mut " } else { "let " })
+    put_name(r.text, f.nm, f.lo.name.d[v])
+    put_str(r.text, " = { ")
+    for i in irange(0, many) {
+        put_str(r.text, "let _d")
+        put_int(r.text, i)
+        put(r.text, 95)
+        put_int(r.text, id)
+        put_str(r.text, " = ")
+        rec_put_idx_end(r.text, f, r, list_at(f.ast, list, i))
+        put_str(r.text, "; ")
+    }
+    put_str(r.text, "mut _el_")
+    put_int(r.text, id)
+    put_str(r.text, ": List<record.Rec<[1]>> = []; ")
+    for i in irange(0, many) {
+        let a = list_at(f.ast, list, i)
+        put_str(r.text, "for ")
+        put_name(r.text, f.nm, f.lo.name.d[rnum(f.ast.rf.d[a])])
+        put_str(r.text, " in 0.._d")
+        put_int(r.text, i)
+        put(r.text, 95)
+        put_int(r.text, id)
+        put_str(r.text, " { ")
+    }
+    put_str(r.text, "_el_")
+    put_int(r.text, id)
+    put_str(r.text, ".push(")
+    rec_close(r)
+    rec_node(f, r, body, 1)
+    rec_open(r, f.ast.to.d[body], f.ast.to.d[n])
+    put_str(r.text, ") ")
+    for i in irange(0, many) { put_str(r.text, "} ") }
+    put_str(r.text, "rec_t.from_elems(_el_")
+    put_int(r.text, id)
+    put_str(r.text, ", [")
+    for i in irange(0, many) {
+        if i > 0 { put_str(r.text, ", ") }
+        put_str(r.text, "_d")
+        put_int(r.text, i)
+        put(r.text, 95)
+        put_int(r.text, id)
+    }
+    put_str(r.text, "]) }")
+    rec_close(r)
+}
+
+fn rec_reduce(mut f: Front, mut r: Recs, n: int, want: int) {
+    if !touched(f, r, n) {
+        if want == 1 {
+            rec_edit(r, f.ast.at.d[n], f.ast.at.d[n], "rec_t.number(")
+            rec_edit(r, f.ast.to.d[n], f.ast.to.d[n], ")")
+        }
+        return
+    }
+    let kind = f.ast.a.d[n]
+    let list = f.ast.b.d[n]
+    let many = list_len(f.ast, list)
+    let body = f.ast.c.d[n]
+    if many == 0 {
+        rec_refuse(f, r, n, "empty reduction")
+        return
+    }
+    // Fast path 3: whole-tensor sum/mean/max/min over elementwise expr -> (expr).sum()/mean()/max()/min()
+    if (kind == NM_SUM() || kind == NM_MEAN() || kind == NM_MAX() || kind == NM_MIN()) && rec_all_inferred(f, list, many) && rec_elemwise_kind(f, r, body, list, many) == 2 {
+        rec_edit(r, f.ast.at.d[n], f.ast.at.d[body], "(")
+        rec_elemwise_edit(f, r, body, list, many)
+        rec_edit(r, f.ast.to.d[body], f.ast.to.d[n], if kind == NM_SUM() { ").sum()" } else if kind == NM_MEAN() { ").mean()" } else if kind == NM_MAX() { ").max()" } else { ").min()" })
+        return
+    }
+    let id = r.tmp
+    r.tmp += 1
+    let is_collect = kind == NM_MAX() || kind == NM_MIN() || kind == NM_LOGSUMEXP()
+    rec_open(r, f.ast.at.d[n], f.ast.at.d[body])
+    if is_collect {
+        put_str(r.text, "{ mut _el_")
+        put_int(r.text, id)
+        put_str(r.text, ": List<record.Rec<[1]>> = []; ")
+    } else {
+        put_str(r.text, "{ mut _acc_")
+        put_int(r.text, id)
+        put_str(r.text, if kind == NM_PRODUCT() { " = rec_t.number(1.0); " } else { " = rec_t.number(0.0); " })
+        if kind == NM_MEAN() {
+            put_str(r.text, "mut _cnt_")
+            put_int(r.text, id)
+            put_str(r.text, " = 0; ")
+        }
+    }
+    for i in irange(0, many) {
+        let a = list_at(f.ast, list, i)
+        put_str(r.text, "for ")
+        put_name(r.text, f.nm, f.lo.name.d[rnum(f.ast.rf.d[a])])
+        put_str(r.text, " in 0..")
+        rec_put_idx_end(r.text, f, r, a)
+        put_str(r.text, " { ")
+    }
+    if is_collect {
+        put_str(r.text, "_el_")
+        put_int(r.text, id)
+        put_str(r.text, ".push(")
+    } else {
+        put_str(r.text, "_acc_")
+        put_int(r.text, id)
+        put_str(r.text, " = _acc_")
+        put_int(r.text, id)
+        put_str(r.text, if kind == NM_PRODUCT() { " * (" } else { " + (" })
+    }
+    rec_close(r)
+    rec_node(f, r, body, 1)
+    rec_open(r, f.ast.to.d[body], f.ast.to.d[n])
+    if is_collect {
+        put_str(r.text, ") ")
+        for i in irange(0, many) { put_str(r.text, "} ") }
+        if kind == NM_MAX() {
+            put_str(r.text, "rec_t.from_elems(_el_") ; put_int(r.text, id) ; put_str(r.text, ", [_el_") ; put_int(r.text, id) ; put_str(r.text, ".len()]).max() }")
+        } else if kind == NM_MIN() {
+            put_str(r.text, "rec_t.from_elems(_el_") ; put_int(r.text, id) ; put_str(r.text, ", [_el_") ; put_int(r.text, id) ; put_str(r.text, ".len()]).min() }")
+        } else {
+            put_str(r.text, "record.logsumexp(rec_t.from_elems(_el_") ; put_int(r.text, id) ; put_str(r.text, ", [_el_") ; put_int(r.text, id) ; put_str(r.text, ".len()])) }")
+        }
+    } else {
+        put_str(r.text, "); ")
+        if kind == NM_MEAN() { put_str(r.text, "_cnt_") ; put_int(r.text, id) ; put_str(r.text, " += 1; ") }
+        for i in irange(0, many) { put_str(r.text, "} ") }
+        if kind == NM_MEAN() {
+            put_str(r.text, "_acc_") ; put_int(r.text, id) ; put_str(r.text, " / f32(_cnt_") ; put_int(r.text, id) ; put_str(r.text, ") }")
+        } else {
+            put_str(r.text, "_acc_") ; put_int(r.text, id) ; put_str(r.text, " }")
+        }
+    }
+    rec_close(r)
 }
 
 // ---- calls ---------------------------------------------------------------------------------------------------------------------------------
@@ -590,9 +1082,18 @@ fn rec_call(mut f: Front, mut r: Recs, n: int) {
     if kind == RK_NEW() {
         if rec_number_arg(f, r, list) { rec_refuse(f, r, n, "a field of the type f32 cannot hold a number that is recorded") }
         if rec_struct(f, f.ast.ty.d[n]) {
-            rec_open(r, f.ast.at.d[what], f.ast.to.d[what])
-            put_second(r.text, f, f.ty.a.d[ty_head(f.ty, f.ast.ty.d[n])])
+            let sd = f.ty.a.d[ty_head(f.ty, f.ast.ty.d[n])]
+            mut end = f.ast.to.d[what]
+            for pos in irange(f.ast.at.d[what], f.ast.to.d[what]) {
+                if f.src.text.d[pos] == 60 { end = pos ; break }
+            }
+            rec_open(r, f.ast.at.d[what], end)
+            put_second(r.text, f, sd)
             rec_close(r)
+            if end < f.ast.to.d[what] && f.ast.k.d[what] == N_INST() {
+                let targs = f.ast.b.d[what]
+                for i in irange(0, list_len(f.ast, targs)) { rec_written(f, r, list_at(f.ast, targs, i), 0) }
+            }
         }
         rec_args(f, r, list)
         return
@@ -611,21 +1112,66 @@ fn rec_call(mut f: Front, mut r: Recs, n: int) {
     let name = f.de.name.d[d]
     if obj == 0 {
         if !rec_any_arg(f, r, list) { rec_args(f, r, list) ; return }
-        if !in_module(f, d, "nn") || !one_of_words(f, name, "embedding rms_norm layer_norm softmax log_softmax rope attention cross_entropy conv2d") {
-            rec_refuse(f, r, n, "this function of the library has no recorded form")
+        if in_module(f, d, "nn") && one_of_words(f, name, "embedding rms_norm layer_norm softmax log_softmax logsumexp rope attention flash_attention cross_entropy conv2d") {
+            if rec_number_arg(f, r, list) { rec_refuse(f, r, n, "this number may not depend on the parameters") }
+            rec_open(r, f.ast.at.d[what], f.ast.to.d[what])
+            put_str(r.text, "record.")
+            put_name(r.text, f.nm, name)
+            rec_close(r)
+            rec_args(f, r, list)
             return
         }
-        if rec_number_arg(f, r, list) { rec_refuse(f, r, n, "this number may not depend on the parameters") }
-        rec_open(r, f.ast.at.d[what], f.ast.to.d[what])
-        put_str(r.text, "record.")
-        put_name(r.text, f.nm, name)
-        rec_close(r)
-        rec_args(f, r, list)
+        // Automatic finite-difference fallback for arbitrary stdlib f32 -> f32 functions without @twin
+        if list_len(f.ast, list) == 1 && rec_class(f, f.ast.ty.d[n]) == 1 {
+            let a0 = f.ast.a.d[list_at(f.ast, list, 0)]
+            if rec_class(f, seen_type(f, a0)) == 1 && recorded(f, r, a0) {
+                rec_open(r, f.ast.at.d[n], f.ast.at.d[a0])
+                put_str(r.text, "rec_t.apply_fd(")
+                rec_close(r)
+                rec_node(f, r, a0, 1)
+                rec_open(r, f.ast.to.d[a0], f.ast.to.d[n])
+                put_str(r.text, ", |_x| ")
+                put_slice(r.text, f.src.text.d, f.ast.at.d[what], f.ast.to.d[what] - f.ast.at.d[what])
+                put_str(r.text, "(_x))")
+                rec_close(r)
+                return
+            }
+        }
+        rec_refuse(f, r, n, "this function of the library has no recorded form")
         return
     }
     let of = seen_type(f, obj)
     if is_tensor32(f, of) || (rec_class(f, of) == 1 && recorded(f, r, obj)) {
-        if !one_of_words(f, name, "exp ln sqrt rsqrt tanh sigmoid silu gelu relu softplus sin cos abs sum mean matmul transpose reshape len") || (rec_class(f, of) == 1 && one_of_words(f, name, "sum mean matmul transpose reshape len")) {
+        if one_of_words(f, name, "max min") && list_len(f.ast, list) == 1 {
+            let a0 = f.ast.a.d[list_at(f.ast, list, 0)]
+            let is_max = name_is(f.nm, name, "max")
+            let mname = if recorded(f, r, a0) { (if is_max { "max_with" } else { "min_with" }) } else { (if is_max { "max_f32" } else { "min_f32" }) }
+            rec_node(f, r, obj, 0)
+            rec_edit(r, f.ast.to.d[obj] + 1, f.ast.at.d[list_at(f.ast, list, 0)] - 1, mname)
+            rec_args(f, r, list)
+            return
+        }
+        if name_is(f.nm, name, "pow") && list_len(f.ast, list) == 1 {
+            let a0 = f.ast.a.d[list_at(f.ast, list, 0)]
+            rec_node(f, r, obj, 0)
+            if recorded(f, r, a0) {
+                rec_edit(r, f.ast.to.d[obj] + 1, f.ast.at.d[list_at(f.ast, list, 0)] - 1, "pow_rec")
+            }
+            rec_args(f, r, list)
+            return
+        }
+        if !one_of_words(f, name, "exp ln sqrt rsqrt tanh sigmoid silu gelu relu softplus sin cos abs sum mean max min clamp pow matmul transpose reshape len") || (rec_class(f, of) == 1 && one_of_words(f, name, "sum mean matmul transpose reshape len")) {
+            // Automatic finite-difference fallback for arbitrary f32 -> f32 methods without @twin
+            if rec_class(f, of) == 1 && list_len(f.ast, list) == 0 && rec_class(f, f.ast.ty.d[n]) == 1 {
+                rec_edit(r, f.ast.at.d[n], f.ast.at.d[obj], "rec_t.apply_fd(")
+                rec_node(f, r, obj, 1)
+                rec_open(r, f.ast.to.d[obj], f.ast.to.d[n])
+                put_str(r.text, ", |_x| _x.")
+                put_name(r.text, f.nm, name)
+                put_str(r.text, "())")
+                rec_close(r)
+                return
+            }
             rec_refuse(f, r, n, "this function has no recorded form")
             return
         }
@@ -699,9 +1245,22 @@ fn rec_written(mut f: Front, mut r: Recs, y: int, result: int) {
             return
         }
         if rec_struct(f, t) {
-            rec_open(r, f.ast.at.d[y], f.ast.to.d[y])
-            put_second(r.text, f, f.ty.a.d[ty_head(f.ty, t)])
-            rec_close(r)
+            let sd = f.ty.a.d[ty_head(f.ty, t)]
+            if list_len(f.ast, args) > 0 {
+                mut lt = f.ast.at.d[list_at(f.ast, args, 0)]
+                while lt > f.ast.at.d[y] && f.src.text.d[lt] != 60 { lt -= 1 }
+                rec_open(r, f.ast.at.d[y], lt)
+                put_second(r.text, f, sd)
+                rec_close(r)
+                for i in irange(0, list_len(f.ast, args)) {
+                    let x = list_at(f.ast, args, i)
+                    if f.ast.k.d[x] >= Y_NAME() && f.ast.k.d[x] <= Y_SELF() { rec_written(f, r, x, 0) }
+                }
+            } else {
+                rec_open(r, f.ast.at.d[y], f.ast.to.d[y])
+                put_second(r.text, f, sd)
+                rec_close(r)
+            }
             return
         }
         for i in irange(0, list_len(f.ast, args)) {
@@ -766,7 +1325,6 @@ fn rec_write_fn(mut f: Front, mut r: Recs, c: int) {
         let p = list_at(f.ast, params, i)
         put_str(r.out, ", ")
         if f.ast.d.d[p] == 1 {
-            if rec_is(r, lo + i) { rec_refuse(f, r, p, "a function that changes a tensor in its place has no recorded form") ; return }
             put_str(r.out, "mut ")
         }
         if f.ast.b.d[p] == 0 {
@@ -835,7 +1393,7 @@ fn rec_write_enter(mut f: Front, mut r: Recs, x: int) {
     r.d = d
     r.outfile = file_of(f, f.ast.at.d[node])
     let fields = dec(f.ast, node, R_FIELDS())
-    if list_len(f.ast, dec(f.ast, node, R_GENS())) > 0 { rec_refuse(f, r, node, "a structure with parameters has no recorded form yet") ; return }
+    let gens = dec(f.ast, node, R_GENS())
     let bare = dec_has(f.ast, node, RF_TUPLE())
     put_second(r.out, f, d)
     put(r.out, 40)
@@ -852,9 +1410,15 @@ fn rec_write_enter(mut f: Front, mut r: Recs, x: int) {
         put_entered(r.out, f, r, field_type(f, t, d, field_rec(f, d, i)), v, 0)
     }
     put_str(r.out, ") }") ; put(r.out, 10)
+    // Emit the recorded struct definition only once per declaration (supports multiple generic instantiations)
+    mut emitted = false
+    for s in irange(0, r.sdone.n) { if r.sdone.d[s] == d { emitted = true } }
+    if emitted { rec_keep(r) ; return }
+    ints_push(r.sdone, d)
     // the structure itself
     put_str(r.out, "pub struct ")
     put_second(r.out, f, d)
+    if put_rec_gens(r.out, f, gens, 0) == 1 { put(r.out, 62) }
     put_str(r.out, if bare { "(" } else { " { " })
     for i in irange(0, list_len(f.ast, fields)) {
         let p = list_at(f.ast, fields, i)
@@ -874,13 +1438,13 @@ fn rec_write_enter(mut f: Front, mut r: Recs, x: int) {
 }
 
 // ---- the calls of nn ------------------------------------------------------------------------------------------------------------------------
-// Which function of nn is called at n: 1 value_and_grad, 2 grad, 3 check_grad, 0 another one
+// Which function of nn is called at n: 1 value_and_grad, 2 grad, 3 check_grad, 4 value_and_grad_precision, 0 another one
 fn rec_entry(f: Front, n: int) -> int {
     if f.ast.k.d[n] != N_CALL() || rk(f.ast.rf.d[n]) != RK_DECL() { return 0 }
     let d = rnum(f.ast.rf.d[n])
     if pkg_of(f, d) != 1 || f.de.own.d[d] != 0 { return 0 }
     let name = f.de.name.d[d]
-    let k = if name_is(f.nm, name, "value_and_grad") { 1 } else if name_is(f.nm, name, "grad") { 2 } else if name_is(f.nm, name, "check_grad") { 3 } else { 0 }
+    let k = if name_is(f.nm, name, "value_and_grad") { 1 } else if name_is(f.nm, name, "grad") { 2 } else if name_is(f.nm, name, "check_grad") { 3 } else if name_is(f.nm, name, "value_and_grad_precision") { 4 } else if name_is(f.nm, name, "grad_precision") { 5 } else { 0 }
     if k == 0 { return 0 }
     return if in_module(f, d, "nn") { k } else { 0 }
 }
@@ -902,7 +1466,7 @@ fn rec_site(mut f: Front, mut r: Recs, n: int, which: int) {
     if fa == 0 || xa == 0 { return }
     let fun = f.ast.a.d[fa]
     let x = f.ast.a.d[xa]
-    rec_edit(r, f.ast.at.d[what], f.ast.to.d[what], if which == 1 { "record.value_and_grad" } else if which == 2 { "record.grad" } else { "record.check_grad" })
+    rec_edit(r, f.ast.at.d[what], f.ast.to.d[what], if which == 1 { "record.value_and_grad" } else if which == 2 { "record.grad" } else if which == 4 { "record.value_and_grad_precision" } else if which == 5 { "record.grad_precision" } else { "record.check_grad" })
     r.self = 0
     r.want = 1
     r.var.n = 0
@@ -931,6 +1495,7 @@ fn rec_site(mut f: Front, mut r: Recs, n: int, which: int) {
         rec_close(r)
     }
     if which == 3 { let s = rec_arg(f, n, 2) ; if s != 0 { if f.ast.b.d[s] == 0 { rec_edit(r, f.ast.at.d[s], f.ast.at.d[s], "step: ") } } }
+    if which == 4 || which == 5 { let s = rec_arg(f, n, 2) ; if s != 0 { if f.ast.b.d[s] == 0 { rec_edit(r, f.ast.at.d[s], f.ast.at.d[s], "precision: ") } } }
     let close = f.ast.to.d[n] - 1
     rec_open(r, close, close)
     put_str(r.text, ", enter: |rec_t, rec_v| ")

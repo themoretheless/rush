@@ -1,0 +1,22 @@
+// The last slot has room for a key only. Its value must fail first,
+// even if a later probe in the same group would miss the whole array.
+fn read(rows: [int], count: int, mask: int) -> int {
+    mut total = 0
+    for i in 0..count {
+        mut at = i & mask
+        mut key = rows[at *% 2]
+        while key != 0 && key != i {
+            at = at +% 1 & mask
+            key = rows[at *% 2]
+        }
+        total = total +% rows[at *% 2 +% 1]
+    }
+    total
+}
+
+fn main() {
+    for cap in [64, 128] {
+        let rows: List<int> = [0; cap + 1]
+        assert read(rows, 48, cap - 1) == 0
+    }
+}

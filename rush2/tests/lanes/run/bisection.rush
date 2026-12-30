@@ -1,0 +1,63 @@
+// A hand-written search can return any middle equal key. Even if the
+// input is not sorted its sequence of probes is observable in the result.
+fn locate(a: [int], key: int) -> (int, bool) {
+    mut lo = 0
+    mut hi = a.len() - 1
+    while lo <= hi {
+        let i = (hi + lo) / 2
+        if a[i] == key { return (i, true) }
+        if a[i] < key { lo = i + 1 }
+        else { hi = i - 1 }
+    }
+    (lo, false)
+}
+
+@inline(never) fn reference(a: [int], key: int) -> (int, bool) {
+    mut lo = 0
+    mut span = a.len()
+    while span > 0 {
+        let offset = (span - 1) / 2
+        let mid = lo + offset
+        if key < a[mid] { span = offset }
+        else if key > a[mid] {
+            lo = mid + 1
+            span -= offset + 1
+        } else { return (mid, true) }
+    }
+    (lo, false)
+}
+
+fn queries(a: [int], count: int, step: int, start: int) -> u64 {
+    mut h: u64 = 0
+    mut v = start
+    for _ in 0..count {
+        let (i, hit) = locate(a, v)
+        h = (h *% 31) ^ u64(i + if hit { 1 << 32 } else { 0 })
+        v +%= step
+    }
+    h
+}
+
+fn check(a: [int], count: int, step: int, start: int) {
+    mut h: u64 = 0
+    mut v = start
+    for _ in 0..count {
+        let (i, hit) = reference(a, v)
+        h = (h *% 31) ^ u64(i + if hit { 1 << 32 } else { 0 })
+        v +%= step
+    }
+    assert queries(a, count, step, start) == h
+}
+
+fn main() {
+    for n in [0, 1, 2, 15, 127, 511, 512, 513, 1057] {
+        let regular = (0..n).map(|i| i * 7 - n).collect()
+        check(regular, 0, 1, 0)
+        check(regular, n * 8 + 1, 1, -n - 2)
+        check((0..n).map(|i| i / 2).collect(), n * 4 + 1, 1, -1)
+        check((0..n).map(|i| if i == n / 3 { -1 } else { i }).collect(), n * 4 + 1, 1, -1)
+        check((0..n).map(|i| if i < n / 2 { int.MIN + i } else { int.MAX - n + i + 1 }).collect(), n * 4 + 1, 1, int.MAX - n)
+        check((0..n).map(|i| i * i).collect(), n * 4 + 1, 11, -7)
+    }
+    print("ok")
+}

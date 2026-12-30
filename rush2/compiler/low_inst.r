@@ -165,6 +165,25 @@ fn inst_build(mut f: Front, mut g: Low, x: int, pass: int) -> int {
     if kind != IK_BODY() && has_flag(f, d, DF_COLD()) { attr = bor(attr, bor(A_COLD(), A_NOINLINE())) }
     if has_sign(g, x) { if inst_rty(f, g, x) == TY_NEVER() { attr = bor(attr, A_NORET()) } }
     let made = fun_new(g.m, g.s.ist.name.d[x], ps, np, ps + np, nr, attr)
+    // Retain the identity of the standard allocator while optimising
+    // this module. A function name alone in input IR gives no guarantee.
+    if kind == IK_FN() && np == 6 && nr == 2 && f.de.own.d[d] == 0 && name_is(f.nm, f.de.name.d[d], "grow") && info(f, d, I_NPAR()) == 5 && in_module(f, d, "mem") {
+        let p = ty_head(f.ty, inst_pty(f, g, x, 1))
+        if f.ty.kind.d[p] == K_PTR() {
+            let t = ty_head(f.ty, f.ty.a.d[p])
+            if t >= TY_I8() && t <= TY_F64() {
+                while g.m.grows.n <= made { ints_push(g.m.grows, 0) }
+                g.m.grows.d[made] = row_of_size(f, g, t)
+            }
+        }
+    }
+    if kind == IK_FN() && np == 1 && nr == 1 && name_is(f.nm, f.de.name.d[d], "make_ring") && in_module(f, d, "task") {
+        let own = f.de.own.d[d]
+        if own != 0 && f.de.kind.d[own] == D_IMPL() && info(f, own, I_TRAIT()) == 0 {
+            let t = ty_head(f.ty, info(f, own, I_SELF()))
+            if f.ty.kind.d[t] == K_NOM() && f.ty.a.d[t] == f.lang.d[LANG_CHANNEL()] { ints_push(g.m.rings, made) }
+        }
+    }
     g.s.ist.fun.d[x] = made
     fn_begin(g)
     walk_begin(g)
@@ -235,7 +254,35 @@ fn inst_params(mut f: Front, mut g: Low, x: int, s: int, a: int) {
         }
     }
     inst_hidden(f, g, x, s, 0)
+    for i in irange(0, np) {
+        if way_of(g, s, i) != WY_NONE() { inst_extent(f, g, g.s.vr.ty.d[base + i], g.s.vr.pl.d[base + i]) }
+    }
 }
+
+// Keep the incoming address and length connected after inlining. A
+// statement about one buffer makes no promises about later replacements.
+fn inst_extent(mut f: Front, mut g: Low, t: int, p: int) {
+    let k = f.ty.kind.d[t]
+    let how = g.s.pl.k.d[p]
+    if k == K_RUN() && how == PW_VAL() && (g.s.pl.way.d[p] & WAY_RO()) != 0 {
+        let elem = run_elem(f, t)
+        if elem >= TY_I8() && elem <= TY_F64() {
+            emit(g.m, O_EXTENT(), T_NONE(), place_part(g, p, 0), place_part(g, p, 1), 0 - 1, row_of_size(f, g, elem), 0)
+        } else { record_extent(f, g, elem, place_part(g, p, 0), place_part(g, p, 1)) }
+    } else if how == PW_CUR() && of_lang(f, t, LANG_LIST()) {
+        record_extent(f, g, run_elem(f, t), place_part(g, p, 0), place_part(g, p, 1))
+    }
+}
+
+fn record_extent(mut f: Front, mut g: Low, elem: int, base: int, len: int) {
+    // A field read may still be a deferred load. It is not an IR value,
+    // and recording a fact must not force a load of an unused field.
+    if base < 0 || len < 0 { return }
+    if f.ty.kind.d[elem] != K_NOM() || f.de.kind.d[f.ty.a.d[elem]] != D_STRUCT() || mem_bits(f, g, elem) != 0 { return }
+    let width = row_of_size(f, g, elem)
+    if width > 0 && width <= 256 { emit(g.m, O_EXTENT(), T_NONE(), base, len, 0 - 1, width, 0) }
+}
+
 // The trace counts every parameter
 // Is parameter i a run whose elements the function may change?
 fn inst_mrun(mut f: Front, mut g: Low, x: int, i: int) -> bool {

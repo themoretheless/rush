@@ -1,0 +1,92 @@
+// Repeated exact sums with one changed element. Keep an independent scalar
+// reference and observe both the series of results and the final stores.
+struct Line { count: int, price: int, off: int, id: int }
+
+fn charge(mut xs: [Line], rounds: int) -> int {
+    mut h = 0
+    for i in 0..rounds {
+        h = h *% 23 +% xs.map(|x| x.count * x.price - x.off).sum()
+        xs[i % xs.len()].price = h % 10001
+    }
+    h
+}
+
+fn reference(mut xs: [Line], rounds: int) -> int {
+    mut h = 0
+    for i in 0..rounds {
+        mut s = 0
+        mut j = xs.len()
+        while j > 0 {
+            j -= 1
+            let x = xs[j]
+            s +%= x.count * x.price - x.off
+        }
+        h = h *% 23 +% s
+        xs[i % xs.len()].price = h % 10001
+    }
+    h
+}
+
+fn change(mut xs: [int], rounds: int, value: int) -> int {
+    mut h = 0
+    for _ in 0..rounds {
+        h = h *% 31 +% xs.sum()
+        xs[0] = value
+    }
+    h
+}
+
+fn last(mut xs: [Line], rounds: int) -> int {
+    mut h = 0
+    for i in 0..rounds {
+        h +%= xs.map(|x| x.count * x.price).sum()
+        xs[i % xs.len()].price = int.MAX
+    }
+    h
+}
+
+// No reuse when another field changes too, or when the map captures i.
+fn more(mut xs: [int], n: int) -> int {
+    mut h = 0
+    for i in 0..n {
+        h += xs.sum()
+        xs[0] = i
+        xs[1] = 2 * i
+    }
+    h
+}
+
+fn varies(mut xs: [int], n: int) -> int {
+    mut h = 0
+    for i in 0..n {
+        h += xs.map(|x| x * (i + 1)).sum()
+        xs[0] = i
+    }
+    h
+}
+
+fn main() {
+    for n in [1, 2, 3, 7, 16, 63, 117] {
+        for r in [0, 1, 2, 5, 65, 130] {
+            mut xs = (0..n).map(|i| Line(i - 8, 3 * i - 21, i * i, i)).collect()
+            mut ys = (0..n).map(|i| Line(i - 8, 3 * i - 21, i * i, i)).collect()
+            assert charge(mut xs, r) == reference(mut ys, r)
+            for i in 0..n { assert xs[i].price == ys[i].price && xs[i].id == i }
+        }
+    }
+    mut a = [int.MIN, int.MAX, 2]
+    assert change(mut a, 2, int.MIN + 1) == 33
+    mut b = [int.MAX, int.MIN, -1]
+    assert change(mut b, 2, int.MAX - 1) == -65
+    mut c = [Line(2, 5, 0, 1)]
+    assert last(mut c, 1) == 10 && c[0].price == int.MAX
+    let bad_term = attempt { mut t = [Line(2, 5, 0, 0)]; last(mut t, 2) }
+    assert bad_term is Err(_)
+    let bad_total = attempt { mut t = [0, 1]; change(mut t, 2, int.MAX) }
+    assert bad_total is Err(_)
+    mut x = [2, 3]
+    assert more(mut x, 4) == 14
+    mut y = [2, 3]
+    assert varies(mut y, 4) == 43
+    print("ok")
+}

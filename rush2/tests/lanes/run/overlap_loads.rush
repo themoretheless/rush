@@ -1,0 +1,43 @@
+// The last load in one turn is the first in the next. Exercise both
+// directions in the source, independently shifted stores and small tails.
+@inline(never) fn window(a: [f64], mut b: [f64])
+    requires a.len() == b.len()
+{
+    for i in 1..a.len() - 1 { b[i] = a[i - 1] + a[i + 1] * 2.0 }
+}
+
+@inline(never) fn wide(a: [f32], mut b: [f32])
+    requires a.len() == b.len()
+{
+    for i in 0..a.len() - 4 { b[i] = a[i + 4] - a[i] }
+}
+
+// Values written earlier in the loop must be seen.
+@inline(never) fn feedback(mut a: [f64]) {
+    for i in 1..a.len() - 1 { a[i] = a[i - 1] + a[i + 1] }
+}
+
+fn main() {
+    for n in [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 12, 13, 15, 16, 17, 127, 128, 129, 130, 131, 255, 256, 257, 260, 261, 263, 514] {
+        let a = (0..n).map(|i| f64(i * i)).collect()
+        mut b = (0..n).map(|_| -1.0).collect()
+        let x = (0..n).map(|i| f32(i * i)).collect()
+        mut y = (0..n).map(|_| f32(-1)).collect()
+        window(a, mut b)
+        wide(x, mut y)
+        mut c = a
+        feedback(mut c)
+        mut sum = 0.0
+        for i in 0..n {
+            if i > 0 && i < n - 1 {
+                sum += f64((i + 1) * (i + 1))
+                assert c[i] == sum
+                assert b[i] == f64(3 * i * i + 2 * i + 3)
+            } else {
+                assert b[i] == -1.0 && c[i] == f64(i * i)
+            }
+            assert y[i] == (if i < n - 4 { f32(8 * i + 16) } else { f32(-1) })
+        }
+    }
+    print("ok")
+}

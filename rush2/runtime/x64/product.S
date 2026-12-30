@@ -195,6 +195,36 @@ FUNC rt_product_\name
     shl r9, \shift
     cmp qword ptr [r13 + REC_K], 1
     jl .Lempty_\name
+    // Dispatch to AVX-512F kernel when CPU supports it and m * n * k >= 256
+    mov rax, [r13 + REC_M]
+    imul rax, [r13 + REC_N]
+    imul rax, [r13 + REC_K]
+    cmp rax, 256
+    jb .Lno512_\name
+    call rt_x64_features
+    test eax, 4                         // X64_FEAT_AVX512F
+    jz .Lno512_\name
+    mov rdi, [r13 + REC_M]
+    mov rsi, [r13 + REC_N]
+    mov rdx, [r13 + REC_K]
+    mov rcx, [r13 + REC_A]
+    mov r8,  [r13 + REC_LDA]
+    mov r9,  [r13 + REC_B]
+    mov rax, [r13 + REC_LDB]
+    mov [rsp + 0], rax
+    mov rax, [r13 + REC_C]
+    mov [rsp + 8], rax
+    mov rax, [r13 + REC_LDC]
+    mov [rsp + 16], rax
+    mov rax, [r13 + REC_BETA]
+    mov [rsp + 24], rax
+    call rk_gemm_\name\()_avx512
+    jmp .Lend_\name
+.Lno512_\name:
+    mov r8, [r13 + REC_LDA]
+    shl r8, \shift
+    mov r9, [r13 + REC_LDC]
+    shl r9, \shift
     IS_SMALL \shift
     jbe .Lsmall_\name
 
@@ -430,3 +460,212 @@ FUNC rt_product_\name
 
 PRODUCT f32, s, 4, 2
 PRODUCT f64, d, 8, 3
+
+// rt_product_f32_t_work(record) -> 0 (no scratch buffer needed)
+FUNC rt_product_f32_t_work
+    xor eax, eax
+    ret
+
+// rt_product_f32_t(record): [0]=m, [8]=n, [16]=k, [24]=a, [32]=lda, [40]=b, [48]=ldb, [56]=c, [64]=ldc, [80]=beta, [88]=turned
+FUNC rt_product_f32_t
+    ENTER_5 48
+    mov rbx, rdi
+    mov rdi, [rbx + REC_M]
+    mov rsi, [rbx + REC_N]
+    mov rdx, [rbx + REC_K]
+    mov rcx, [rbx + REC_A]
+    mov r8,  [rbx + REC_LDA]
+    mov r9,  [rbx + REC_B]
+    mov rax, [rbx + REC_LDB]
+    mov [rsp + 0], rax
+    mov rax, [rbx + REC_C]
+    mov [rsp + 8], rax
+    mov rax, [rbx + REC_LDC]
+    mov [rsp + 16], rax
+    mov rax, [rbx + REC_BETA]
+    mov [rsp + 24], rax
+    mov rax, [rbx + 88]
+    mov [rsp + 32], rax
+    call rk_gemm_f32_t_avx512
+    LEAVE_5 48
+    ret
+
+// rt_product_gemv_f32 / f64(record): [0]=m, [8]=k, [16]=a, [24]=lda, [32]=x, [40]=y
+.macro PRODUCT_GEMV t
+FUNC rt_product_gemv_\t
+    ENTER_5
+    mov rbx, rdi
+    mov rdi, [rbx + 0]
+    mov rsi, [rbx + 8]
+    mov rdx, [rbx + 16]
+    mov rcx, [rbx + 24]
+    mov r8,  [rbx + 32]
+    mov r9,  [rbx + 40]
+    call rk_gemv_\t\()_avx512
+    LEAVE_5
+    ret
+.endm
+PRODUCT_GEMV f32
+PRODUCT_GEMV f64
+
+// rt_axpy_f32(x=rdi, y=rsi, n=rdx, a_bits=rcx)
+FUNC rt_axpy_f32
+    movd xmm1, ecx
+    test rdx, rdx
+    jle 9f
+1:  movss xmm0, [rdi]
+    mulss xmm0, xmm1
+    addss xmm0, [rsi]
+    movss [rsi], xmm0
+    add rdi, 4
+    add rsi, 4
+    dec rdx
+    jnz 1b
+9:  ret
+
+// rt_axpy_f64(x=rdi, y=rsi, n=rdx, a_bits=rcx)
+FUNC rt_axpy_f64
+    movq xmm1, rcx
+    test rdx, rdx
+    jle 9f
+1:  movsd xmm0, [rdi]
+    mulsd xmm0, xmm1
+    addsd xmm0, [rsi]
+    movsd [rsi], xmm0
+    add rdi, 8
+    add rsi, 8
+    dec rdx
+    jnz 1b
+9:  ret
+
+// rt_scale_f32(x=rdi, out=rsi, n=rdx, a_bits=rcx)
+FUNC rt_scale_f32
+    movd xmm1, ecx
+    test rdx, rdx
+    jle 9f
+1:  movss xmm0, [rdi]
+    mulss xmm0, xmm1
+    movss [rsi], xmm0
+    add rdi, 4
+    add rsi, 4
+    dec rdx
+    jnz 1b
+9:  ret
+
+// rt_scale_f64(x=rdi, out=rsi, n=rdx, a_bits=rcx)
+FUNC rt_scale_f64
+    movq xmm1, rcx
+    test rdx, rdx
+    jle 9f
+1:  movsd xmm0, [rdi]
+    mulsd xmm0, xmm1
+    movsd [rsi], xmm0
+    add rdi, 8
+    add rsi, 8
+    dec rdx
+    jnz 1b
+9:  ret
+
+// rt_dot_add_f32_lanes(x=rdi, y=rsi, n=rdx, lanes=rcx)
+FUNC rt_dot_add_f32_lanes
+    xor r8d, r8d
+    cmp r8, rdx
+    jge 9f
+1:  mov r9, r8
+    and r9d, 31
+    movss xmm0, [rdi + r8 * 4]
+    mulss xmm0, [rsi + r8 * 4]
+    addss xmm0, [rcx + r9 * 4]
+    movss [rcx + r9 * 4], xmm0
+    inc r8
+    cmp r8, rdx
+    jl 1b
+9:  ret
+
+// rt_dot_add_f64_lanes(x=rdi, y=rsi, n=rdx, lanes=rcx)
+FUNC rt_dot_add_f64_lanes
+    xor r8d, r8d
+    cmp r8, rdx
+    jge 9f
+1:  mov r9, r8
+    and r9d, 31
+    movsd xmm0, [rdi + r8 * 8]
+    mulsd xmm0, [rsi + r8 * 8]
+    addsd xmm0, [rcx + r9 * 8]
+    movsd [rcx + r9 * 8], xmm0
+    inc r8
+    cmp r8, rdx
+    jl 1b
+9:  ret
+
+// rt_exp_sub_lanes_f32(x=rdi, out=rsi, n=rdx, top_bits=rcx, lanes=r8)
+// Self-contained SSE2 degree-6 minimax exp(x - top) with zero libm dependency.
+FUNC rt_exp_sub_lanes_f32
+    test rdx, rdx
+    jle 9f
+    movd xmm7, ecx
+    mov eax, 0x3fb8aa3b                 // 1/ln2
+    movd xmm8, eax
+    mov eax, 0x3f317217                 // ln2_hi
+    movd xmm9, eax
+    mov eax, 0x3377d1cf                 // ln2_lo
+    movd xmm10, eax
+    mov eax, 0x4b40007f                 // shift = 1.5*2^23 + 127
+    movd xmm11, eax
+    mov eax, 0xc2b00f34                 // -88.02969f
+    movd xmm12, eax
+    mov eax, 0x42b17218                 // +88.72284f
+    movd xmm13, eax
+    mov eax, 0x3f800000                 // 1.0f
+    movd xmm14, eax
+    xor r9d, r9d
+1:  movss xmm0, [rdi + r9 * 4]
+    subss xmm0, xmm7
+    maxss xmm0, xmm12
+    minss xmm0, xmm13
+    movaps xmm1, xmm0
+    mulss xmm1, xmm8
+    addss xmm1, xmm11
+    movd r10d, xmm1
+    subss xmm1, xmm11
+    movaps xmm2, xmm1
+    mulss xmm2, xmm9
+    subss xmm0, xmm2
+    movaps xmm2, xmm1
+    mulss xmm2, xmm10
+    subss xmm0, xmm2                    // r
+    shl r10d, 23
+    movd xmm1, r10d                     // 2^n
+    movaps xmm2, xmm0
+    mulss xmm2, xmm0                    // r^2
+    mov eax, 0x3ab52926                 // c6
+    movd xmm3, eax
+    mulss xmm3, xmm2
+    mov eax, 0x3c091cb7                 // c5
+    movd xmm4, eax
+    mulss xmm4, xmm0
+    addss xmm3, xmm4
+    mov eax, 0x3d2aac55                 // c4
+    movd xmm4, eax
+    addss xmm3, xmm4
+    mulss xmm3, xmm2
+    mov eax, 0x3e2aaa49                 // c3
+    movd xmm4, eax
+    mulss xmm4, xmm0
+    addss xmm3, xmm4
+    mov eax, 0x3efffffe                 // c2
+    movd xmm4, eax
+    addss xmm3, xmm4
+    mulss xmm3, xmm2
+    addss xmm0, xmm3
+    addss xmm0, xmm14
+    mulss xmm0, xmm1
+    movss [rsi + r9 * 4], xmm0
+    mov r10, r9
+    and r10d, 31
+    addss xmm0, [r8 + r10 * 4]
+    movss [r8 + r10 * 4], xmm0
+    inc r9
+    cmp r9, rdx
+    jl 1b
+9:  ret

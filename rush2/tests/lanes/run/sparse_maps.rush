@@ -1,0 +1,88 @@
+// A private scratch map may only be observed at one index before
+// and one after a fill. Compare with a separately materialised result.
+struct Pair { x: int, y: int }
+
+@inline(never) fn sample(n: int, rounds: int) -> int {
+    let a = (0..n).map(|i| Pair(i * 3, 10 - i)).collect()
+    mut b = a
+    mut h = 0
+    for r in 0..rounds {
+        let c = b[(r * 3) % n].y
+        for i in 0..a.len() {
+            b[i] = Pair(c +% a[i].x, a[i].y -% c)
+        }
+        let p = b[(r * 7) % n]
+        h = h *% 37 +% p.x +% p.y *% 17
+    }
+    h
+}
+
+@inline(never) fn expected(n: int, rounds: int) -> int {
+    mut b = (0..n).map(|i| Pair(i * 3, 10 - i)).collect()
+    mut h = 0
+    for r in 0..rounds {
+        let c = b[(r * 3) % n].y
+        b = (0..n).map(|i| Pair(c +% (i * 3), (10 - i) -% c)).collect()
+        let p = b[(r * 7) % n]
+        h = h *% 37 +% p.x +% p.y *% 17
+    }
+    h
+}
+
+// The last fill escapes.
+fn escape(n: int, count: int) -> List<int> {
+    let a = (0..n).map(|i| i).collect()
+    mut b = a
+    for r in 0..count {
+        let v = b[r % n]
+        for i in 0..a.len() { b[i] = a[i] +% v }
+    }
+    b
+}
+
+// A discarded cell can still fail, or be read in the following round.
+fn checked(a: [int]) -> int {
+    mut b = a.map(|i| i).collect()
+    mut s = 0
+    for r in 0..2 {
+        for i in 0..a.len() { b[i] = a[i] + 1 }
+        s += b[r % a.len()]
+    }
+    s
+}
+
+fn chain(n: int, count: int) -> int {
+    let a = (0..n).map(|i| i + 1).collect()
+    mut b = a
+    mut s = 0
+    for r in 0..count {
+        for i in 1..n { b[i] = b[i - 1] +% a[i] }
+        s +%= b[r % n]
+    }
+    s
+}
+
+fn main() ! Error {
+    let count = int.parse("257")?
+    let steps = int.parse("111")?
+    assert sample(count, steps) == expected(count, steps)
+    for n in [1, 2, 3, 4, 5, 6, 9, 17, 33, 144, 257] {
+        for rounds in [0, 1, 2, 3, 21, 65] {
+            assert sample(n, rounds) == expected(n, rounds)
+            let result = escape(n, rounds)
+            mut shift = 0
+            mut s = 0
+            for i in 0..rounds {
+                let k = i % n + 1
+                shift += k - 1
+                s += k * (k + 1) / 2
+            }
+            assert chain(n, rounds) == s
+            for i in 0..n { assert result[i] == i + shift }
+        }
+    }
+    assert checked([1, 2, 3, 4]) == 5
+    let bad = attempt { checked([0, 0, 0, 0, int.MAX]) }
+    assert bad is Err(_)
+    print("ok")
+}

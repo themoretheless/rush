@@ -1,0 +1,98 @@
+; Adjacent spans can be grouped. Overlapping spans require the original
+; order even when only their last word overlaps. Use a later sample outside
+; the updated range as well, in initialized padding behind the destination.
+; out: 85
+; out: -754967575745650657
+; out: 18457
+; out: -1929966280157290465
+; out: -648804538383
+; out: 4100879147112766087
+; out: 18929
+; out: -72806942830606049
+; out: 57
+; out: 8834305477254062111
+; out: 49
+; out: -2572610076966379489
+; out: 41
+; out: -3223307902300315617
+; expect: 0
+func @sweep(i64, i64, i64, i64, i64) -> (i64) noinline {
+b0:
+  %0 = param.i64 0
+  %1 = param.i64 1
+  %2 = param.i64 2
+  %3 = param.i64 3
+  %4 = param.i64 4
+  jmp b1
+b1:
+  %5 = phi.i64 [b0 0] [b3 %19]
+  %6 = phi.i64 [b0 17] [b3 %18]
+  %7 = and.i64 %6, 3
+  %8 = sitof.f32.i64 %7
+  jmp b2
+b2:
+  %9 = phi.i64 [b1 0] [b2 %13]
+  %10 = load.f32 %0[%9*4]
+  %11 = load.f32 %1[%9*4]
+  %12 = fma.f32 %8, %10, %11
+  store.f32 %12, %1[%9*4]
+  %13 = add.i64 %9, 1
+  %14 = icmp.lt.i64 %13, %2
+  br %14, b2, b3
+b3:
+  %15 = add.i64 %5, %4
+  %16 = load.f32 %1[%15*4]
+  %17 = ftosi.i64.f32 %16
+  %18 = add.i64 %6, %17
+  %19 = add.i64 %5, 1
+  %20 = icmp.lt.i64 %19, %3
+  br %20, b1, b4
+b4:
+  ret %18
+}
+func @run(i64, i64, i64) -> (i64) noinline {
+b0:
+  %0 = param.i64 0
+  %1 = param.i64 1
+  %2 = param.i64 2
+  %3 = slot.i64 1024 align 16
+  jmp b1
+b1:
+  %4 = phi.i64 [b0 0] [b1 %8]
+  %5 = and.i64 %4, 7
+  %6 = sub.i64 %5, 3
+  %7 = sitof.f32.i64 %6
+  store.f32 %7, %3[%4*4]
+  %8 = add.i64 %4, 1
+  %9 = icmp.lt.i64 %8, 256
+  br %9, b1, b2
+b2:
+  %10 = add.i64 %3, %0
+  %11 = add.i64 %3, %1
+  %12 = call.i64 @sweep(%10, %11, 64, 13, %2)
+  callx @rt_test_print(%12)
+  jmp b3
+b3:
+  %13 = phi.i64 [b2 0] [b3 %17]
+  %14 = phi.i64 [b2 31] [b3 %18]
+  %15 = load.i32 %3[%13*4]
+  %16 = mul.i64 %14, 31
+  %17 = add.i64 %13, 1
+  %18 = xor.i64 %16, %15
+  %19 = icmp.lt.i64 %17, 256
+  br %19, b3, b4
+b4:
+  callx @rt_test_print(%18)
+  ret 0
+}
+func @main() -> (i64) {
+b0:
+  %0 = call.i64 @run(0, 256, 1)
+  %1 = call.i64 @run(0, 0, 1)
+  %2 = call.i64 @run(0, 4, 1)
+  %3 = call.i64 @run(4, 0, 1)
+  %4 = call.i64 @run(0, 252, 1)
+  %5 = call.i64 @run(252, 0, 1)
+  %6 = call.i64 @run(256, 0, 62)
+  ret 0
+}

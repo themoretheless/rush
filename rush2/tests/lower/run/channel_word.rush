@@ -1,0 +1,32 @@
+// A full single slot can contain any word, including zero and both
+// integer extremes. Closing it must leave exactly one successful take.
+fn check(v: int) {
+    let c = Channel<int>(1)
+    assert c.try_recv().is_none()
+    assert c.try_send(v)
+    assert !c.try_send(~v)
+    assert c.len() == 1
+    c.close()
+    c.close()
+    assert !c.try_send(0)
+    assert c.len() == 1
+    assert c.recv() == Some(v)
+    assert c.len() == 0
+    assert c.try_recv().is_none()
+    assert c.recv().is_none()
+}
+
+fn main() {
+    for v in [0, -1, 1, int.MIN, int.MAX, 0x6000000000000000] { check(v) }
+    let a = Channel<int>(1)
+    for i in 0..127 {
+        let v = if i % 2 == 0 { 0 } else { int.MIN }
+        let t = spawn { a.send(v) }
+        t.join()
+        assert a.recv() == Some(v)
+        assert a.try_recv().is_none()
+    }
+    a.close()
+    assert a.recv().is_none()
+    print("ok")
+}

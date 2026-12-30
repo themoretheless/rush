@@ -1,0 +1,27 @@
+fn main() {
+    for s in ["1", "12", "001", "0012", "1234567", "76543210", "123456789", "9999999999", "77712345678", "9998887776665554"] {
+        mut x = 0
+        for b in s.bytes() { x = x * 10 + int(b) - 48 }
+        assert int.parse(s) == Ok(x)
+        assert int.parse(f"-{s}") == Ok(-x)
+        assert int.parse(f"+{s}") == Ok(x)
+        for i in 0..s.len() {
+            for bad in ["/", ":", "z", " ", "—", "١"] {
+                let v = f"{s[..i]}{bad}{s[i + 1..]}"
+                assert int.parse(v).is_err()
+                assert int.parse(f"-{v}").is_err()
+            }
+        }
+        assert decimal.parse_int(s, -x, x) == Ok(x)
+        assert decimal.parse_int(f"-{s}", -x, x) == Ok(-x)
+        assert decimal.parse_int(s, -x + 1, x - 1).is_err()
+        assert decimal.parse_int(f"-{s}", -x + 1, x - 1).is_err()
+    }
+    assert int.parse("-9223372036854775808") == Ok(int.MIN)
+    assert int.parse("9223372036854775808").is_err()
+    assert int.parse("0xF_F") == Ok(255)
+    assert int.parse("-1_001_223_449") == Ok(-1001223449)
+    assert int.parse("-").is_err()
+    assert int.parse("").is_err()
+    print("ok")
+}

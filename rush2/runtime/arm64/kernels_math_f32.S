@@ -814,3 +814,107 @@ FUNC rk_softmax_f32
     ldr x21, [sp, #32]
     ldp x29, x30, [sp], #48
 9:  ret
+
+// ---- fused exp(x[i] - top) with 32-lane sum (softmax hot loop) ---------------------------------------
+// rk_exp_sub_lanes_f32(x: Ptr<f32>, out: Ptr<f32>, n: int, top: f32, lanes: Ptr<f32>[32])
+// Computes out[i] = exp(x[i] - top) and lanes[i & 31] += out[i] for multiples of 32 elements.
+.macro EXP4_POLY r, r2, s2, t0, t1
+    mov v\t0\().16b, v19.16b
+    fmla v\t0\().4s, v\r\().4s, v17.s[0]
+    mov v\t1\().16b, v20.16b
+    fmla v\t1\().4s, v\r\().4s, v17.s[1]
+    fmla v\t1\().4s, v\r2\().4s, v17.s[2]
+    fmla v\t0\().4s, v\t1\().4s, v\r2\().4s
+    fmla v\r\().4s, v\t0\().4s, v\r2\().4s
+    fadd v\r\().4s, v\r\().4s, v23.4s
+    fmul v\r\().4s, v\r\().4s, v\s2\().4s
+.endm
+
+.macro EXP4_STEP acc0, acc1, acc2, acc3
+    ldp q0, q1, [x0]
+    ldp q2, q3, [x0, #32]
+    add x0, x0, #64
+    fsub v0.4s, v0.4s, v21.4s
+    fsub v1.4s, v1.4s, v21.4s
+    fsub v2.4s, v2.4s, v21.4s
+    fsub v3.4s, v3.4s, v21.4s
+    fmax v0.4s, v0.4s, v22.4s
+    fmax v1.4s, v1.4s, v22.4s
+    fmax v2.4s, v2.4s, v22.4s
+    fmax v3.4s, v3.4s, v22.4s
+    fmin v0.4s, v0.4s, v15.4s
+    fmin v1.4s, v1.4s, v15.4s
+    fmin v2.4s, v2.4s, v15.4s
+    fmin v3.4s, v3.4s, v15.4s
+    mov v4.16b, v18.16b
+    mov v5.16b, v18.16b
+    mov v6.16b, v18.16b
+    mov v7.16b, v18.16b
+    fmla v4.4s, v0.4s, v16.s[0]
+    fmla v5.4s, v1.4s, v16.s[0]
+    fmla v6.4s, v2.4s, v16.s[0]
+    fmla v7.4s, v3.4s, v16.s[0]
+    fsub v8.4s, v4.4s, v18.4s
+    fsub v9.4s, v5.4s, v18.4s
+    fsub v10.4s, v6.4s, v18.4s
+    fsub v11.4s, v7.4s, v18.4s
+    fmls v0.4s, v8.4s, v16.s[1]
+    fmls v1.4s, v9.4s, v16.s[1]
+    fmls v2.4s, v10.4s, v16.s[1]
+    fmls v3.4s, v11.4s, v16.s[1]
+    fmls v0.4s, v8.4s, v16.s[2]
+    fmls v1.4s, v9.4s, v16.s[2]
+    fmls v2.4s, v10.4s, v16.s[2]
+    fmls v3.4s, v11.4s, v16.s[2]
+    shl v4.4s, v4.4s, #23
+    shl v5.4s, v5.4s, #23
+    shl v6.4s, v6.4s, #23
+    shl v7.4s, v7.4s, #23
+    fmul v8.4s, v0.4s, v0.4s
+    fmul v9.4s, v1.4s, v1.4s
+    fmul v10.4s, v2.4s, v2.4s
+    fmul v11.4s, v3.4s, v3.4s
+    EXP4_POLY 0, 8, 4, 12, 13
+    EXP4_POLY 1, 9, 5, 12, 14
+    EXP4_POLY 2, 10, 6, 12, 13
+    EXP4_POLY 3, 11, 7, 12, 14
+    stp q0, q1, [x1]
+    stp q2, q3, [x1, #32]
+    add x1, x1, #64
+    fadd v\acc0\().4s, v\acc0\().4s, v0.4s
+    fadd v\acc1\().4s, v\acc1\().4s, v1.4s
+    fadd v\acc2\().4s, v\acc2\().4s, v2.4s
+    fadd v\acc3\().4s, v\acc3\().4s, v3.4s
+.endm
+
+FUNC rk_exp_sub_lanes_f32
+    cmp x2, #32
+    b.lt 9f
+    SAVE_D8_D15
+    dup v21.4s, v0.s[0]
+    adr x4, Lexp_f32
+    ldp q16, q17, [x4]
+    ldp q18, q19, [x4, #32]
+    ldr q20, [x4, #64]
+    movz w4, #0x0f34
+    movk w4, #0xc2b0, lsl #16           // -88.02969f (n = -127 -> 0.0)
+    dup v22.4s, w4
+    movz w4, #0x7218
+    movk w4, #0x42b1, lsl #16           // +88.72284f (n = +128 -> +Inf)
+    dup v15.4s, w4
+    fmov v23.4s, #1.0
+    ldp q24, q25, [x3]
+    ldp q26, q27, [x3, #32]
+    ldp q28, q29, [x3, #64]
+    ldp q30, q31, [x3, #96]
+    subs x2, x2, #32
+1:  EXP4_STEP 24, 25, 26, 27
+    EXP4_STEP 28, 29, 30, 31
+    subs x2, x2, #32
+    b.ge 1b
+    stp q24, q25, [x3]
+    stp q26, q27, [x3, #32]
+    stp q28, q29, [x3, #64]
+    stp q30, q31, [x3, #96]
+    RESTORE_D8_D15
+9:  ret

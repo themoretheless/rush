@@ -1,0 +1,53 @@
+// seed-free deterministic inputs. Build with each compiler and compare stdout.
+fn gap(n: int) -> int {
+    if n < 4 { n } else { gap(n - 3) +% gap(n - 2) }
+}
+fn wide(n: int) -> int {
+    if n < 64 { n } else { wide(n - 64) +% wide(n - 1) }
+}
+fn score(x: int) -> int {
+    mut v = x
+    for _ in 0..40 { v = (v ^ (v >> 11)) *% 7907 }
+    v
+}
+fn main() ! Error {
+    let a = env.args()
+    let n = int.parse(a[1])?
+    let k = int.parse(a[2])?
+    mut check = 0
+    if a[0] == "gap" { print(gap(n)); return }
+    if a[0] == "wide" { print(wide(n)); return }
+    if a[0] == "top" || a[0] == "random" {
+        mut data = List<f32>.with_capacity(n)
+        for i in 0..n { data.push(f32(if a[0] == "top" { i } else { score(i) & 65535 })) }
+        print(nn.top_k(data, k))
+        return
+    }
+    if a[0] == "find" || a[0] == "replace" {
+        let data = "abcd".repeat(n)
+        if a[0] == "replace" { print(data.replace("bc", "xy").len()); return }
+        for i in 0..k { check += data.find(if i % 2 == 0 { "z" } else { "az" }) ?? n }
+        print(check)
+        return
+    }
+    if a[0] == "dedup" {
+        mut values: List<int> = (0..n).map(|i| i / 3).collect()
+        values.dedup_in_place()
+        for v in values { check = check *% 31 +% v }
+        print(check)
+        return
+    }
+    let pairs: List<(int, int)> = (0..n).map(|i| (i, i * 7)).collect()
+    if a[0] == "sort" {
+        mut xs: List<int> = (0..n).collect()
+        xs.sort_by_cached_key(|i| score(i))
+        for x in xs { check = check *% 31 +% x }
+    } else if a[0] == "map" {
+        let m = Map.from(pairs)
+        for (x, y) in m { check = check *% 31 +% (x ^ y) }
+    } else if a[0] == "unzip" {
+        let (xs, ys) = pairs.unzip()
+        for i in 0..n { check = check *% 31 +% (xs[i] ^ ys[i]) }
+    } else { panic("unknown case") }
+    print(check)
+}

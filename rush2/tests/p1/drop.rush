@@ -1,0 +1,10 @@
+// Run under a low descriptor limit. The child should be killed by scope exit.
+fn once() ! Error {
+    let child = proc.spawn_piped("/bin/sh", ["-c", "printf X; sleep 2; touch leaked"])?
+    mut buf = List<u8>()
+    assert child.read_stdout_timeout(mut buf, 64, 3000)? == 1
+}
+
+fn main() ! Error {
+    for _ in 0..64 { once()? }
+}

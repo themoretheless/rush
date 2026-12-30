@@ -1,4 +1,4 @@
-// Numbers that belong together without standing in memory: x, y and z of a point that a loop keeps in registers. x86-64 only.
+// Numbers that belong together without standing in memory: x, y and z of a point that a loop keeps in registers.
 //
 // opt_slp.r starts at stores into neighbouring cells. Where a loop has its records in registers there are none; what tells
 // that three numbers are one thing is the sum of their squares:
@@ -7,7 +7,7 @@
 //   growth    from three numbers to the operands that make them, through phis and back to the same three. An operand is one
 //             number for all lanes, or three that belong together, or comes from outside
 //   lanes     x and y are one vector of two lanes, z is the lower lane of another one (its upper lane holds a copy). The back
-//             end joins both to 256 bits (x64pair.r) if that is worth it
+//             end on x86-64 joins both to 256 bits (x64pair.r) when worthwhile
 //
 // Afterwards square roots and divisions that do not wait for each other are done two at a time: a processor takes as long for
 // one as for two, and cannot begin the next one meanwhile (fd_slow).
@@ -294,6 +294,28 @@ fn fd_number(m: Ir, mut w: FieldWork) {
     }
 }
 
+// The first two squares in a length already share a vector. Multiply
+// them lane by lane and add the two results in the original order.
+// Keep the third component's separately rounded or fused operation.
+fn fd_squares(mut m: Ir, b: int) {
+    mut v = m.blk.first[b]
+    while v >= 0 {
+        if m.ins.op[v] == O_FADD() && m.ins.ty[v] == T_F64() && fd_square(m, m.ins.a[v]) && fd_square(m, m.ins.b[v]) {
+            let x = m.ins.a[m.ins.a[v]]
+            let y = m.ins.a[m.ins.b[v]]
+            if m.ins.op[x] == O_VEXT() && m.ins.op[y] == O_VEXT() && m.ins.a[x] == m.ins.a[y] && m.ins.x[x] == 0 && m.ins.x[y] == 1 && m.ins.k[x] == VC_2D() && m.ins.k[y] == VC_2D() {
+                let p = m.ins.a[x]
+                m.pos = m.ins.pos[v]
+                m.ins.a[v] = put_in(m, v, O_VFMUL(), T_V(), p, p, 0, VC_2D())
+                m.ins.b[v] = 0 - 1
+                m.ins.op[v] = O_VFADDV()
+                m.ins.k[v] = VC_2D()
+            }
+        }
+        v = m.ins.nx[v]
+    }
+}
+
 fn fd_loop(mut m: Ir, mut w: FieldWork, f: int, b: int) -> bool {
     w.blk = b
     w.pre = 0 - 1
@@ -331,6 +353,7 @@ fn fd_loop(mut m: Ir, mut w: FieldWork, f: int, b: int) -> bool {
     fd_number(m, w)
     if fd_gain(m, w) <= 0 { return false }
     fd_vectors(m, w, f)
+    if m.ops.flags[O_NO_RECORDS()] == 0 { fd_squares(m, b) }
     return true
 }
 
@@ -339,7 +362,7 @@ fn fd_is_slow(m: Ir, v: int) -> bool { return (m.ins.op[v] == O_FDIV() || m.ins.
 
 // Can v be worked out earlier than it stands?
 fn fd_moves(op: int) -> bool {
-    return op == O_CONST() || (fd_op(op) && op != O_PHI()) || op == O_FDIV() || op == O_FSQRT() || op == O_FABS() || op == O_VEXT() || op == O_VSPLAT() || op == O_VINS() || (op >= O_VFADD() && op <= O_VFSQRT())
+    return op == O_CONST() || (fd_op(op) && op != O_PHI()) || op == O_FDIV() || op == O_FSQRT() || op == O_FABS() || op == O_VEXT() || op == O_VSPLAT() || op == O_VINS() || op == O_VFADDV() || (op >= O_VFADD() && op <= O_VFSQRT())
 }
 
 // Marks what v needs from behind place `lim`. False: it waits for a, or cannot be moved
@@ -359,8 +382,14 @@ fn fd_both(m: Ir, w: FieldWork, x: int, y: int, depth: int) -> bool {
     if x == y || !fd_inside(m, w, x) || !fd_inside(m, w, y) { return false }
     let op = m.ins.op[x]
     if m.ins.op[y] != op || m.ins.ty[x] != T_F64() || m.ins.ty[y] != T_F64() { return false }
+    // Complete two independent lengths in the same vector, preserving
+    // the precise order of the products, horizontal sums and final FMA.
+    if op == O_FMA() && m.ins.a[x] == m.ins.b[x] && m.ins.a[y] == m.ins.b[y] {
+        if m.ins.op[m.ins.a[x]] != O_VEXT() || m.ins.op[m.ins.a[y]] != O_VEXT() { return false }
+        return m.ins.op[m.ins.c[x]] == O_VFADDV() && m.ins.op[m.ins.c[y]] == O_VFADDV()
+    }
     if op == O_FDIV() || op == O_FSQRT() { return true }
-    if depth == 0 || (op != O_FMUL() && op != O_FADD() && op != O_FSUB()) { return false }
+    if depth <= 0 || (op != O_FMUL() && op != O_FADD() && op != O_FSUB()) { return false }
     return fd_both(m, w, m.ins.a[x], m.ins.a[y], depth - 1) || fd_both(m, w, m.ins.b[x], m.ins.b[y], depth - 1)
 }
 
@@ -372,9 +401,11 @@ fn fd_twins(mut m: Ir, mut w: FieldWork, x: int, y: int, at: int, depth: int, ma
     if fd_both(m, w, x, y, depth) {
         let a = fd_twins(m, w, m.ins.a[x], m.ins.a[y], at, depth - 1, make)
         let b = if m.ins.op[x] == O_FSQRT() { 0 - 1 } else { fd_twins(m, w, m.ins.b[x], m.ins.b[y], at, depth - 1, make) }
+        let c = if m.ins.op[x] == O_FMA() { fd_twins(m, w, m.ins.c[x], m.ins.c[y], at, depth - 1, make) } else { 0 - 1 }
         if make {
             m.pos = m.ins.pos[x]
             v = put_in(m, at, slp_vec_op(m.ins.op[x]), T_V(), a, b, 0, VC_2D())
+            m.ins.c[v] = c
         }
         ints_push(w.v0, v)
         ints_push(w.v0, x)
@@ -493,7 +524,6 @@ fn fd_slow(mut m: Ir, mut w: FieldWork, b: int) -> bool {
 }
 
 fn opt_fields(mut m: Ir, mut o: Opt, f: int) -> bool {
-    if m.ops.flags[O_NO_RECORDS()] == 0 { return false }
     lp_table(o.g, m)
     if o.g.w.t.n == 0 { return false }
     mut any = false

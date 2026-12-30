@@ -1,0 +1,9 @@
+fn main() ! Error {
+    let n = int.parse(env.args()[0])?
+    let a: List<int> = (0..n).collect()
+    let b: List<int> = (0..n).map(|i| (i * 13) % n).collect()
+    let rows = join.inner(a, b, |i| i, |i| i / 2)
+    mut h = 0
+    for (x, y) in rows { h = h *% 31 +% x +% y }
+    print(h)
+}

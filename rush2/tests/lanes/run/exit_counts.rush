@@ -1,0 +1,70 @@
+// Some lanes start outside the interval but would come back if they
+// were updated. The first failing comparison must stop them for good.
+@inline(never) fn counts(first: int, end: int, limit: int, bound: f64) -> int {
+    mut total = 0
+    for i in first..end {
+        mut x = f64(i)
+        mut y = 0.0
+        mut n = 0
+        while n < limit && x * x + y * y <= bound {
+            y += 0.125
+            x = 1.0 - x
+            n += 1
+        }
+        total += n
+    }
+    total
+}
+
+fn step(x: f64, bound: f64, limit: int) -> int {
+    mut a = x
+    mut b = 1.0
+    for n in 0..limit {
+        if a * a + b * b > bound { return n }
+        (a, b) = (b, a + b)
+    }
+    limit
+}
+
+@inline(never) fn digest(first: int, end: int, limit: int, bound: f64) -> int {
+    mut hash = 17
+    for i in first..end {
+        hash = hash *% 31 +% step(f64(i) * 0.125, bound, limit)
+    }
+    hash
+}
+
+@inline(never) fn reference(i: int, limit: int, bound: f64) -> (int, int) {
+    mut x = f64(i)
+    mut y = 0.0
+    mut n = 0
+    while n < limit && x * x + y * y <= bound {
+        y += 0.125
+        x = 1.0 - x
+        n += 1
+    }
+    (n, step(f64(i) * 0.125, bound, limit))
+}
+
+fn main() {
+    for bound in [0.0, 1.0, 9.0, 100.0, 0.0 / 0.0] {
+        for limit in [0, 1, 3, 10, 35] {
+            for length in [0, 1, 7, 8, 9, 15, 16, 17, 64, 71] {
+                let first = -17
+                let end = first + length
+                mut total = 0
+                mut hash = 17
+                for i in first..end {
+                    let (n, next) = reference(i, limit, bound)
+                    total += n
+                    hash = hash *% 31 +% next
+                }
+                assert counts(first, end, limit, bound) == total
+                assert digest(first, end, limit, bound) == hash
+            }
+        }
+    }
+    assert counts(int.MAX - 100, int.MAX, 9, 0.0) == 0
+    assert counts(int.MIN, int.MIN + 100, 9, 0.0) == 0
+    print("ok")
+}

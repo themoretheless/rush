@@ -1,4 +1,4 @@
-// The tool `edit`: a worker makes the new texts, the server writes them. All files are written or none. Every edit is a revision, and
+// The tool `edit`: a worker makes the new texts, the server writes them. Failures trigger rollback. Report any paths that could not be restored. Every edit is a revision, and
 // can be taken back as long as nobody changed its files again.
 
 fn tool_edit(mut sv: Server, era: int, p: int, args: int) {
@@ -171,6 +171,8 @@ fn edit_write(mut sv: Server, starts: Ints, dry: bool, mut files: Bytes, mut dif
     mut path = bytes_new(64)
     mut old = bytes_new(4096)
     mut text = bytes_new(4096)
+    mut paths = ints_new(8)
+    mut texts = ints_new(8)
     for i in irange(0, starts.n) {
         path.n = 0
         old.n = 0
@@ -183,15 +185,11 @@ fn edit_write(mut sv: Server, starts: Ints, dry: bool, mut files: Bytes, mut dif
         if f >= 0 { there = tb(sv.pj.f, f, 0) == 1 ; if there { st_get(sv.pj.st, tb(sv.pj.f, f, P_TEXT()), old) } }
         diff_text(path, old, text, files, diff)
         if dry { continue }
-        mut ok = false
-        if gone { ok = !there || pj_remove(sv, path) } else { ok = pj_write(sv, path, text) }
-        if !ok {
-            put_str(note, " ") ; put_plain(note, path.d, 0, path.n) ; put_str(note, " cannot be written (rights of the file, or a full disk); nothing was changed.")
-            edit_back(sv, before)
-            return false
-        }
-        if gone { if there { pj_gone(sv, f) } } else { pj_wrote(sv, path, text) }
+        if gone && !there { continue }
+        ints_push(paths, st_of(sv.pj.st, path))
+        if gone { ints_push(texts, 0) } else { ints_push(texts, st_of(sv.pj.st, text)) }
     }
+    if !edit_apply(sv, paths, texts, note) { return false }
     if dry || sv.pj.over == 0 { return true }
     let own = sv.pj.stamp
     pj_revision(sv)
@@ -207,23 +205,55 @@ fn pj_wrote(mut sv: Server, path: Bytes, text: Bytes) {
     if name_stat(sv.s, 0 - 2, full) { let size = sv.s.w[1] ; let time = sv.s.w[2] ; let inode = sv.s.w[4] ; pj_put(sv, path, text, time, size, inode) }
 }
 
-// Puts the files back that were written since the stamp `before` (all of them by us, a moment ago)
-fn edit_back(mut sv: Server, before: int) {
+// Keep the project snapshot unchanged until the entire batch has reached disk.
+// This preserves the original revision and its undo history on a successful rollback.
+// Paths and replacement texts are owned by this call. A zero text means deletion.
+fn edit_apply(mut sv: Server, paths: Ints, texts: Ints, mut note: Bytes) -> bool {
     mut path = bytes_new(64)
     mut text = bytes_new(4096)
-    for f in irange(0, sv.pj.f.n) {
-        if tb(sv.pj.f, f, 0) != 0 && tb(sv.pj.f, f, P_STAMP()) > before {
-            path.n = 0
-            text.n = 0
-            st_get(sv.pj.st, tb(sv.pj.f, f, P_PATH()), path)
-            let h = pj_text_at(sv, f, before)
-            if h < 0 { pj_remove(sv, path) ; if tb(sv.pj.f, f, 0) == 1 { pj_gone(sv, f) } } else {
-                st_get(sv.pj.st, h, text)
-                if pj_write(sv, path, text) { pj_wrote(sv, path, text) }
+    mut done = 0
+    while done < paths.n {
+        path.n = 0
+        text.n = 0
+        st_get(sv.pj.st, paths.d[done], path)
+        let h = texts.d[done]
+        mut ok = false
+        if h == 0 { ok = pj_remove(sv, path) } else {
+            st_get(sv.pj.st, h, text)
+            ok = pj_write(sv, path, text)
+        }
+        if !ok {
+            put_str(note, " Cannot update ") ; put_plain(note, path.d, 0, path.n)
+            break
+        }
+        done += 1
+    }
+    let complete = done == paths.n
+    for i in irange(0, done) {
+        path.n = 0
+        text.n = 0
+        st_get(sv.pj.st, paths.d[i], path)
+        let f = pj_row(sv, path)
+        if complete {
+            if texts.d[i] == 0 { pj_gone(sv, f) } else {
+                st_get(sv.pj.st, texts.d[i], text)
+                pj_wrote(sv, path, text)
             }
+        } else {
+            mut ok = false
+            if f < 0 || tb(sv.pj.f, f, 0) != 1 { ok = pj_remove(sv, path) } else {
+                st_get(sv.pj.st, tb(sv.pj.f, f, P_TEXT()), text)
+                ok = pj_write(sv, path, text)
+            }
+            if !ok { put_str(note, " Rollback failed for ") ; put_plain(note, path.d, 0, path.n) }
         }
     }
-    if sv.pj.over == 1 { pj_revision(sv) }
+    for i in irange(0, paths.n) {
+        st_free(sv.pj.st, paths.d[i])
+        if texts.d[i] != 0 { st_free(sv.pj.st, texts.d[i]) }
+    }
+    if !complete { pj_scan(sv, true) }
+    return complete
 }
 
 // Takes back the edit that made a revision
@@ -263,13 +293,20 @@ fn edit_undo(mut sv: Server, era: int, target: int, dry: bool) {
     j_shut(files)
     if clash.n == 0 && !dry {
         let stamp = sv.pj.stamp
+        mut paths = ints_new(8)
+        mut texts = ints_new(8)
         for i in irange(0, rows.n) {
             path.n = 0
             old.n = 0
             st_get(sv.pj.st, tb(sv.pj.f, rows.d[i], P_PATH()), path)
+            ints_push(paths, st_of(sv.pj.st, path))
             let a = pj_text_at(sv, rows.d[i], before)
-            if a < 0 { if pj_remove(sv, path) { pj_gone(sv, rows.d[i]) } } else { st_get(sv.pj.st, a, old) ; if pj_write(sv, path, old) { pj_wrote(sv, path, old) } }
+            if a < 0 { ints_push(texts, 0) } else {
+                st_get(sv.pj.st, a, old)
+                ints_push(texts, st_of(sv.pj.st, old))
+            }
         }
+        if !edit_apply(sv, paths, texts, e) { tool_error(sv, era, sv.net.id, e) ; return }
         if sv.pj.over == 1 {
             let done = sv.pj.stamp
             pj_revision(sv)

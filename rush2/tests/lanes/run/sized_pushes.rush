@@ -1,0 +1,41 @@
+// A known, positive trip count gives exactly as many pushes. Check both
+// sides of a growth boundary and a further push beyond the filled list.
+fn produce(n: int, step: int) -> List<int> {
+    mut a = List<int>()
+    mut state = step
+    for _ in 0..n {
+        state = state *% 13 +% step
+        a.push(state)
+    }
+    a
+}
+
+fn verify(n: int) {
+    mut a = produce(n, -37)
+    assert a.len() == n.max(0)
+    a.push(int.MAX)
+    mut x = -37
+    for i in 0..n {
+        x = x *% 13 -% 37
+        assert a[i] == x
+    }
+    assert a[n.max(0)] == int.MAX
+}
+
+fn short(n: int) -> List<int> {
+    mut a = List<int>()
+    for i in 0..n {
+        if i == 17 { return a }
+        a.push(i)
+    }
+    a
+}
+
+fn main() {
+    for n in [-1, 0, 1, 7, 8, 9, 15, 16, 17, 63, 64, 65, 4095, 4096, 4097] { verify(n) }
+    assert short(int.MAX).len() == 17
+    mut xs = [17]
+    for i in 0..128 { xs.push(xs[i] + 1) }
+    assert xs.len() == 129 && xs[0] == 17 && xs[128] == 145
+    print("ok")
+}

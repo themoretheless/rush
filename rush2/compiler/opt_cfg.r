@@ -729,6 +729,22 @@ fn fl_shortcut_one(mut m: Ir, mut o: Opt, b: int, next: int, common: int, next_o
     }
     let common_on_yes = m.ins.b[u] == common
     let other = if common_on_yes { m.ins.c[u] } else { m.ins.b[u] }
+    // On the private successor the second test was reached for sure.
+    // Keep its range information there, without assuming it on the
+    // short-circuit edge. move_arm hoists any operands defined in next.
+    if other != b && other != next && o.fl.np.d[other] == 1 {
+        mut at = m.blk.first[other]
+        while m.ins.op[at] == O_PHI() { at = m.ins.nx[at] }
+        v = m.blk.first[next]
+        while v != u {
+            let after = m.ins.nx[v]
+            if m.ins.op[v] == O_EXTENT() {
+                ins_unlink(m, v)
+                ins_link_before(m, v, at)
+            }
+            v = after
+        }
+    }
     move_arm(m, o, next, t)
     mut p = c1
     mut q = c2

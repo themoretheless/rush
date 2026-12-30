@@ -408,9 +408,19 @@ LOCAL Lworker
     bl Ltask_take
     cbz x0, 4f
     bl Lwork_begin
+    mrs x22, CNTVCT_EL0
     bl _rt__task_run
     bl Lwork_end
-    b 1b
+    // A worker finishing a long task can check for new work as usual
+    // but spend less time polling an empty queue. Keep the whole spin
+    // window for bursts of short tasks and helpers of parallel loops.
+    mrs x9, CNTVCT_EL0
+    sub x10, x9, x22
+    cmp x10, x25, lsl #1
+    sub x11, x9, x25
+    add x11, x11, x25, lsr #4
+    csel x22, x9, x11, lo
+    b 2b
 4:  mrs x9, CNTVCT_EL0
     sub x9, x9, x22
     cmp x9, x25

@@ -242,6 +242,112 @@ fn tail_loop(mut m: Ir, mut o: Opt, f: int) -> bool {
     return true
 }
 
+// A scalar recurrence with overlapping subproblems. The first call visits
+// n-1 before any operation that could fail. Thus the original evaluation
+// completes the non-base cases in ascending order, starting at the bound.
+// Keep the last few results in phis, retaining the operations and trap sites
+// of one step. No loads, stores, other calls or conditional steps are allowed.
+fn rec_distance(m: Ir, arg: int, n: int) -> int {
+    let op = m.ins.op[arg]
+    if op != O_SSUBT() && op != O_SUB() && op != O_ADD() && op != O_SADDT() { return 0 }
+    if m.ins.a[arg] != n || !is_constant(m, m.ins.b[arg]) { return 0 }
+    let d = m.ins.x[m.ins.b[arg]]
+    if d < 0 - 64 || d > 64 { return 0 }
+    return if op == O_SUB() || op == O_SSUBT() { d } else { 0 - d }
+}
+
+fn rec_window(mut m: Ir, mut o: Opt, f: int) -> bool {
+    if o.cg.loops.d[f] == 0 || o.g.order.n != 3 || m.fun.nparams[f] != 1 || m.fun.nrets[f] != 1 { return false }
+    if (m.fun.attr[f] & A_NOINLINE()) != 0 { return false }
+    let entry = m.fun.first[f]
+    let br = m.blk.last[entry]
+    if m.ins.op[br] != O_BR() { return false }
+    let cmp = m.ins.a[br]
+    let n = param_row(m, f, 0)
+    if n < 0 || m.ins.ty[n] != T_I64() || m.pool.d[m.fun.rets[f]] != T_I64() { return false }
+    if m.ins.op[cmp] != O_ICMP() || (m.ins.k[cmp] & 255) != C_LT() || m.ins.a[cmp] != n || !is_constant(m, m.ins.b[cmp]) { return false }
+    let start = m.ins.b[cmp]
+    if m.ins.x[start] < LP_MIN() + 64 { return false }
+    mut v = m.blk.first[entry]
+    while v != br {
+        if v != n && v != cmp && !is_constant(m, v) { return false }
+        v = m.ins.nx[v]
+    }
+    let base = m.ins.b[br]
+    let step = m.ins.c[br]
+    let bret = m.blk.last[base]
+    let ret = m.blk.last[step]
+    if m.ins.op[bret] != O_RET() || m.ins.op[ret] != O_RET() || m.blk.first[base] != bret { return false }
+    let init = use_at(m, bret, 0)
+    if init != n && !is_constant(m, init) { return false }
+
+    mut calls = ints_new(4)
+    // With no unit step the window can compute extra values. Only
+    // total arithmetic is safe there. A checked n-d cannot underflow
+    // because of the lower bound on start above.
+    mut unit_first = false
+    mut checked = false
+    mut width = 0
+    v = m.blk.first[step]
+    while v != ret {
+        let op = m.ins.op[v]
+        if called_fun(m, v) == f {
+            let d = rec_distance(m, use_at(m, v, 0), n)
+            if d <= 0 { return false }
+            if calls.n == 0 { unit_first = d == 1 }
+            width = max2(width, d)
+            ints_push(calls, v)
+        } else if op == O_SADDT() || op == O_SSUBT() || op == O_SMULT() {
+            if rec_distance(m, v, n) <= 0 {
+                if calls.n == 0 { return false }
+                checked = true
+            }
+        } else if (op < O_ADD() || op > O_XOR()) && op != O_CONST() { return false }
+        v = m.ins.nx[v]
+    }
+    if calls.n < 2 || (checked && !unit_first) { return false }
+
+    m.curfn = f
+    m.pos = m.ins.pos[br]
+    let first = m.blk.first[step]
+    let index = lp_phi(m, step, T_I64())
+    lp_phi_add(m, index, entry, start)
+    mut last = ints_new(width)
+    for i in irange(0, width) {
+        let x = if init == n { put_number(m, br, T_I64(), m.ins.x[start] - i - 1) } else { init }
+        let p = lp_phi(m, step, T_I64())
+        lp_phi_add(m, p, entry, x)
+        ints_push(last, p)
+    }
+    for i in irange(0, calls.n) {
+        let c = calls.d[i]
+        let d = rec_distance(m, use_at(m, c, 0), n)
+        replace_with(m, c, last.d[d - 1])
+        ins_remove(m, c)
+    }
+    // Only the step uses the running index. Keep the original argument
+    // for the initial branch, base return and final comparison.
+    v = first
+    while v >= 0 {
+        resolve_uses(m, v)
+        for k in irange(0, n_uses(m, v)) { if use_at(m, v, k) == n { set_use(m, v, k, index) } }
+        v = m.ins.nx[v]
+    }
+    let value = use_at(m, ret, 0)
+    let exit = blk_new(m)
+    blk_place_after(m, exit, step)
+    ins_unlink(m, ret)
+    ins_link_last(m, ret, exit)
+    m.cur = step
+    let next = ir_bin(m, O_ADD(), T_I64(), index, ir_const(m, T_I64(), 1))
+    lp_phi_add(m, index, step, next)
+    for i in irange(0, width) { lp_phi_add(m, last.d[i], step, if i == 0 { value } else { last.d[i - 1] }) }
+    ir_br(m, ir_cmp(m, C_LT(), T_I64(), index, n), step, exit)
+    o.cg.uses.d[f] -= calls.n
+    o.cg.loops.d[f] = 0
+    return true
+}
+
 // ---- accumulator tail-recursion elimination --------------------------------------------------------
 fn acc_is_op(op: int) -> bool {
     return op == O_ADD() || op == O_MUL() || op == O_OR() || op == O_XOR() || op == O_SADDT()

@@ -252,7 +252,7 @@ fn O_VSADALP() -> int { return 250 }    // k = shape of b; a + the sums of neigh
 fn O_VUADALP() -> int { return 251 }
 fn O_LOADN() -> int { return 252 }     // a = address, x = 2, 3 or 4: records of x lanes in a row, k = shape; the result is their first lanes, proj 1.. the others. k may have MF_ANY
 fn O_STOREN() -> int { return 253 }    // a = place in pool, b = number of operands: the address, then 2 to 4 vectors; k = shape
-fn O_VMULW() -> int { return 254 }     // k = 2d; products of the lower 32 bits of the lanes, taken as numbers without a sign. x86-64 only
+fn O_VMULW() -> int { return 254 }     // k = 2d; products of the lower 32 bits of the lanes, taken as numbers without a sign
 fn O_NO_RECORDS() -> int { return 255 } // no operation: flags of this row that are not 0 say that the processor has no loadn and storen: they become shuffles, too many of them for numbers of 1 or 2 bytes
 fn O_LAST() -> int { return 256 }
 
@@ -306,8 +306,14 @@ struct Ir {
     ins: Ins, blk: Blk, fun: Fun, dat: Dat, sites: Sites,
     pool: Ints, names: Names, bytes: Bytes, ops: Ops,
     fun_of: Ints,                       // name to function + 1
+    rings: Ints,                        // lowering only: private Channel.make_ring instances
+    products: Ints,                     // exact calls emitted by row_product, private to native lowering
+    spawns: Ints,                       // generated task bodies, by name
+    pushes: Ints,                       // pairs of pointers of private numeric list fills
+    grows: Ints,                        // lowering only: element size of numeric core.mem.grow, by function
     at: Ints,                           // places of code that was expanded, see context_new
     cur: int, curfn: int, pos: int,     // where new instructions go
+    apple_kernels: bool,                // native build with the Apple ARM64 runtime, never assumed for external RIR
     dense: int,                         // 1 = every instruction keeps its place, for a profile (measure.r)
     bad: int, msg: Bytes                // first problem found by the reader or the verifier
 }
@@ -589,8 +595,8 @@ fn ir_new() -> Ir {
         ins: ins_store(4096), blk: blk_store(512), fun: fun_store(64), dat: dat_new(), sites: sites_new(),
         pool: ints_new(4096), names: names_new(), bytes: bytes_new(4096),
         ops: Ops { name: i64_buf(256), shape: i64_buf(256), flags: i64_buf(256), of_name: ints_new(512) },
-        fun_of: ints_new(512), at: ints_new(64),
-        cur: 0 - 1, curfn: 0 - 1, pos: 0, dense: 0,
+        fun_of: ints_new(512), grows: ints_new(16), spawns: ints_new(4), pushes: ints_new(8), rings: ints_new(4), products: ints_new(4), at: ints_new(64),
+        cur: 0 - 1, curfn: 0 - 1, pos: 0, apple_kernels: false, dense: 0,
         bad: 0, msg: bytes_new(64)
     }
     ops_scalar(m)

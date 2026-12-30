@@ -198,7 +198,7 @@ fn ve_guards(m: Ir, mut g: Cfg, r: int) {
 fn ve_known(op: int) -> bool {
     if op >= O_ADD() && op <= O_SAR() { return true }
     if op >= O_SMIN() && op <= O_NOT() { return true }
-    if op >= O_ABS() && op <= O_TRUNC() || op == O_POPCNT() { return true }
+    if op >= O_ABS() && op <= O_TRUNC() || op == O_POPCNT() || op == O_BSWAP() { return true }
     if op == O_SADDT() || op == O_SSUBT() || op == O_UADDT() || op == O_USUBT() { return true }
     if op >= O_FADD() && op <= O_SELECT() { return true }
     return op == O_LOAD() || op == O_STORE() || op == O_CHKIDX() || op == O_CHK() || op == O_PHI()
@@ -1162,6 +1162,13 @@ fn ve_only_wide(m: Ir, mut g: Cfg, v: int) -> bool {
     return true
 }
 
+// A halfword swapped inside a wider scalar. Its upper bytes cannot
+// reach the result. Consume the original input directly as 8h lanes.
+fn ve_swap16(m: Ir, g: Cfg, v: int) -> bool {
+    let a = m.ins.a[v]
+    return m.ins.op[v] == O_SHR() && ve_kind(g, a) == VK_INT() && m.ins.op[a] == O_BSWAP() && lp_const_is(m, m.ins.b[v], ve_type_bits(m.ins.ty[v]) - 16)
+}
+
 // Lanes of v and what it wants from its operands; false when there is no vector code for it
 fn ve_width_int(m: Ir, mut g: Cfg, v: int) -> bool {
     let op = m.ins.op[v]
@@ -1174,6 +1181,11 @@ fn ve_width_int(m: Ir, mut g: Cfg, v: int) -> bool {
     }
     if op == O_SHR() || op == O_SAR() {
         if !lp_is_const(m, b) { return false }
+        if w <= 16 && ve_swap16(m, g, v) {
+            g.w.x.wide.d[v] = 16
+            ve_want(m, g, m.ins.a[a], 16)
+            return true
+        }
         if w < 64 && ve_wide_products(m) && ve_shift_lane(m, g, v, w) == 64 && ve_shift_lane(m, g, v, 64) == 64 && ve_only_wide(m, g, v) { w = 64 }
         ve_want(m, g, a, ve_shift_lane(m, g, v, w))
     } else if op == O_SHL() {
@@ -1192,6 +1204,11 @@ fn ve_width_int(m: Ir, mut g: Cfg, v: int) -> bool {
     } else if op == O_ABS() {
         while !ve_signed(m, g, a, w) { w = w * 2 }
         if m.ins.ty[v] == T_I32() { w = min2(w, 32) }
+        ve_want(m, g, a, w)
+    } else if op == O_BSWAP() {
+        // The high byte becomes the low byte even when the result
+        // will be truncated. Reverse the entire original lane.
+        w = ve_type_bits(m.ins.ty[v])
         ve_want(m, g, a, w)
     } else if op == O_POPCNT() {
         // All bits of the number count: lanes that hold it as it is, without a sign
@@ -1995,6 +2012,212 @@ fn vec_connect(mut m: Ir, mut g: Cfg, r: int, ok: int) {
     m.blk.facts[h] = bor(m.blk.facts[h], LF_DONE())
 }
 
+// ---- whole-loop runtime kernels (axpy, scale, dot) ----------------------------
+fn vk_bits(mut m: Ir, mut g: Cfg, v: int, is_f64: bool) -> int {
+    if is_f64 { return lp_put(m, g, ins_free(m, O_BITS(), T_I64(), v, 0 - 1, 0 - 1, 0, T_F64())) }
+    let b32 = lp_put(m, g, ins_free(m, O_BITS(), T_I32(), v, 0 - 1, 0 - 1, 0, T_F32()))
+    return lp_un(m, g, O_ZEXT(), T_I64(), b32)
+}
+
+fn vk_call4(mut m: Ir, g: Cfg, name: str, a0: int, a1: int, a2: int, a3: int) {
+    let at = ints_push(m.pool, a0)
+    ints_push(m.pool, a1)
+    ints_push(m.pool, a2)
+    ints_push(m.pool, a3)
+    lp_put(m, g, ins_free(m, O_CALLX(), T_NONE(), at, 4, 0 - 1, name_of_str(m.names, name), 0))
+}
+
+fn vk_unit(g: Cfg, mi: int, size: int) -> bool {
+    let grp = g.w.x.mem.d[mi + MM_GROUP()]
+    return g.w.x.mem.d[mi + MM_SIZE()] == size && g.w.x.mem.d[mi + MM_OFF()] == 0 && g.w.x.mem.d[mi + MM_PART()] == 0 && g.w.x.grp.d[grp + GR_STEP()] == size
+}
+
+fn vk_is_mul_pair(m: Ir, v: int, x: int, y: int) -> bool {
+    if v < 0 || m.ins.op[v] != O_FMUL() { return false }
+    let a = m.ins.a[v]
+    let b = m.ins.b[v]
+    return (a == x && b == y) || (a == y && b == x)
+}
+
+// Returns loop-invariant factor `a` if `v == a * x + z` (via O_FMA or O_FADD+O_FMUL), else -1
+fn vk_axpy_factor(m: Ir, g: Cfg, v: int, x: int, z: int) -> int {
+    if v < 0 { return 0 - 1 }
+    let op = m.ins.op[v]
+    if op == O_FMA() && m.ins.c[v] == z {
+        if m.ins.b[v] == x && !ve_inside(g, m.ins.a[v]) { return m.ins.a[v] }
+        if m.ins.a[v] == x && !ve_inside(g, m.ins.b[v]) { return m.ins.b[v] }
+    }
+    if op == O_FADD() {
+        let p = if m.ins.a[v] == z { m.ins.b[v] } else if m.ins.b[v] == z { m.ins.a[v] } else { 0 - 1 }
+        if p >= 0 && m.ins.op[p] == O_FMUL() {
+            if m.ins.b[p] == x && !ve_inside(g, m.ins.a[p]) { return m.ins.a[p] }
+            if m.ins.a[p] == x && !ve_inside(g, m.ins.b[p]) { return m.ins.b[p] }
+        }
+    }
+    return 0 - 1
+}
+
+// Returns loop-invariant factor `a` if `v == a * x`, else -1
+fn vk_scale_factor(m: Ir, g: Cfg, v: int, x: int) -> int {
+    if v < 0 || m.ins.op[v] != O_FMUL() { return 0 - 1 }
+    if m.ins.b[v] == x && !ve_inside(g, m.ins.a[v]) { return m.ins.a[v] }
+    if m.ins.a[v] == x && !ve_inside(g, m.ins.b[v]) { return m.ins.b[v] }
+    return 0 - 1
+}
+
+fn vk_is_fma_acc(m: Ir, v: int, x: int, y: int, acc: int) -> bool {
+    if v < 0 { return false }
+    let op = m.ins.op[v]
+    if op == O_FMA() && m.ins.c[v] == acc {
+        return (m.ins.a[v] == x && m.ins.b[v] == y) || (m.ins.a[v] == y && m.ins.b[v] == x)
+    }
+    if op == O_FADD() {
+        if m.ins.a[v] == acc { return vk_is_mul_pair(m, m.ins.b[v], x, y) }
+        if m.ins.b[v] == acc { return vk_is_mul_pair(m, m.ins.a[v], x, y) }
+    }
+    return false
+}
+
+fn vk_lanes_ptr(mut m: Ir, mut g: Cfg, at: int) -> int {
+    let slot = m.ins.a[g.w.x.ring.d[at + RG_LOAD()]]
+    let off = m.ins.x[g.w.x.ring.d[at + RG_STORE()]]
+    return if off == 0 { slot } else { lp_addi(m, g, slot, off) }
+}
+
+fn vk_only_store(m: Ir, g: Cfg, sy: int) -> bool {
+    mut i = 0
+    while i < g.w.x.list.n {
+        let v = g.w.x.list.d[i]
+        let op = m.ins.op[v]
+        if op == O_STORE() && v != sy { return false }
+        if op == O_CHK() || op == O_CHKIDX() || op == O_CALL() || op == O_CALLX() || op == O_CALLP() { return false }
+        i += 1
+    }
+    return true
+}
+
+fn vk_try_axpy(mut m: Ir, mut g: Cfg) -> bool {
+    if g.w.x.gd.n != 0 { return false }
+    if g.w.x.ring.n != 0 || g.w.x.grp.n != 2 * GR_ROW() || g.w.x.mem.n != 3 * MM_ROW() { return false }
+    mut sy = 0 - 1
+    mut sy_g = 0 - 1
+    mut ly = 0 - 1
+    mut lx = 0 - 1
+    mut gx = 0 - 1
+    mut i = 0
+    while i < g.w.x.mem.n {
+        let v = g.w.x.mem.d[i]
+        if m.ins.op[v] == O_STORE() {
+            sy = v
+            sy_g = g.w.x.mem.d[i + MM_GROUP()]
+        }
+        i += MM_ROW()
+    }
+    if sy < 0 { return false }
+    i = 0
+    while i < g.w.x.mem.n {
+        let v = g.w.x.mem.d[i]
+        let grp = g.w.x.mem.d[i + MM_GROUP()]
+        if m.ins.op[v] == O_LOAD() {
+            if grp == sy_g { ly = v } else { lx = v ; gx = grp }
+        }
+        i += MM_ROW()
+    }
+    if ly < 0 || lx < 0 || gx < 0 { return false }
+    let ty = m.ins.ty[ly]
+    if ty != T_F32() && ty != T_F64() { return false }
+    let size = if ty == T_F32() { 4 } else { 8 }
+    if m.ins.ty[lx] != ty || !vk_only_store(m, g, sy) { return false }
+    i = 0
+    while i < g.w.x.mem.n {
+        if !vk_unit(g, i, size) { return false }
+        i += MM_ROW()
+    }
+    let a = vk_axpy_factor(m, g, m.ins.c[sy], lx, ly)
+    if a < 0 || m.ins.ty[a] != ty { return false }
+    let is_f64 = ty == T_F64()
+    vc_begin(m, g)
+    vc_stand(m, g, g.w.x.now.front)
+    let xp = vc_base(m, g, gx)
+    let yp = vc_base(m, g, sy_g)
+    let ab = vk_bits(m, g, a, is_f64)
+    vk_call4(m, g, if is_f64 { "rt_axpy_f64" } else { "rt_axpy_f32" }, xp, yp, g.w.x.now.total, ab)
+    g.w.x.now.done = g.w.x.now.total
+    return true
+}
+
+fn vk_try_scale(mut m: Ir, mut g: Cfg) -> bool {
+    if g.w.x.gd.n != 0 { return false }
+    if g.w.x.ring.n != 0 || (g.w.x.grp.n != GR_ROW() && g.w.x.grp.n != 2 * GR_ROW()) || g.w.x.mem.n != 2 * MM_ROW() { return false }
+    mut sy = 0 - 1
+    mut sy_g = 0 - 1
+    mut lx = 0 - 1
+    mut gx = 0 - 1
+    mut i = 0
+    while i < g.w.x.mem.n {
+        let v = g.w.x.mem.d[i]
+        let grp = g.w.x.mem.d[i + MM_GROUP()]
+        if m.ins.op[v] == O_STORE() { sy = v ; sy_g = grp }
+        if m.ins.op[v] == O_LOAD() { lx = v ; gx = grp }
+        i += MM_ROW()
+    }
+    if sy < 0 || lx < 0 { return false }
+    let ty = m.ins.ty[lx]
+    if ty != T_F32() && ty != T_F64() { return false }
+    let size = if ty == T_F32() { 4 } else { 8 }
+    if !vk_only_store(m, g, sy) || !vk_unit(g, 0, size) || !vk_unit(g, MM_ROW(), size) { return false }
+    let a = vk_scale_factor(m, g, m.ins.c[sy], lx)
+    if a < 0 || m.ins.ty[a] != ty { return false }
+    let is_f64 = ty == T_F64()
+    vc_begin(m, g)
+    vc_stand(m, g, g.w.x.now.front)
+    let xp = vc_base(m, g, gx)
+    let op = vc_base(m, g, sy_g)
+    let ab = vk_bits(m, g, a, is_f64)
+    vk_call4(m, g, if is_f64 { "rt_scale_f64" } else { "rt_scale_f32" }, xp, op, g.w.x.now.total, ab)
+    g.w.x.now.done = g.w.x.now.total
+    return true
+}
+
+fn vk_try_dot(mut m: Ir, mut g: Cfg) -> bool {
+    if g.w.x.gd.n != 0 { return false }
+    if g.w.x.ring.n != RG_ROW() || g.w.x.grp.n != 2 * GR_ROW() || g.w.x.mem.n != 2 * MM_ROW() { return false }
+    let la = g.w.x.mem.d[0]
+    let lb = g.w.x.mem.d[MM_ROW()]
+    if m.ins.op[la] != O_LOAD() || m.ins.op[lb] != O_LOAD() { return false }
+    let ty = m.ins.ty[la]
+    if ty != T_F32() && ty != T_F64() { return false }
+    if m.ins.ty[lb] != ty { return false }
+    let size = if ty == T_F32() { 4 } else { 8 }
+    if g.w.x.ring.d[RG_LANE()] != size * 8 { return false }
+    if !vk_unit(g, 0, size) || !vk_unit(g, MM_ROW(), size) { return false }
+    if !vk_only_store(m, g, 0 - 1) { return false }
+    let old = g.w.x.ring.d[RG_LOAD()]
+    let rnew = g.w.x.ring.d[RG_NEW()]
+    if !vk_is_fma_acc(m, rnew, la, lb, old) { return false }
+    let is_f64 = ty == T_F64()
+    vc_begin(m, g)
+    vc_stand(m, g, g.w.x.now.front)
+    let ap = vc_base(m, g, g.w.x.mem.d[MM_GROUP()])
+    let bp = vc_base(m, g, g.w.x.mem.d[MM_ROW() + MM_GROUP()])
+    let n_al = lp_bin(m, g, O_AND(), T_I64(), g.w.x.now.total, lp_int(m, g, T_I64(), 0 - 32))
+    let lp = vk_lanes_ptr(m, g, 0)
+    vk_call4(m, g, if is_f64 { "rt_dot_add_f64_lanes" } else { "rt_dot_add_f32_lanes" }, ap, bp, n_al, lp)
+    g.w.x.now.done = n_al
+    return true
+}
+
+// Keep elementary functions in the ordinary vector path. The exact
+// polynomial, range reduction and any work after the function are part
+// of the expression and must remain the same as in its scalar tail.
+fn vec_kernel(mut m: Ir, mut g: Cfg) -> bool {
+    if g.w.x.now.scalar || g.w.x.now.keep || g.w.x.bad.n != 0 || g.w.x.red.n != 0 { return false }
+    if vk_try_axpy(m, g) { return true }
+    if vk_try_scale(m, g) { return true }
+    if vk_try_dot(m, g) { return true }
+    return false
+}
+
 fn vec_loop(mut m: Ir, mut g: Cfg, r: int) -> bool {
     g.w.x.now.scalar = false
     if !vec_choose(m, g, r) {
@@ -2033,6 +2256,12 @@ fn vec_loop(mut m: Ir, mut g: Cfg, r: int) -> bool {
     if lp_const_is(m, ok, 0) { return ve_no(g, NO_ORDER()) }
     g.w.x.now.front = vc_block(m, g)
     vc_rest(m, g)
+    if vec_kernel(m, g) {
+        vec_finish(m, g, r)
+        vec_connect(m, g, r, ok)
+        lp_did(g, LD_VECTOR())
+        return true
+    }
     let copies = if g.w.x.now.scalar { WS_TURN() } else { vec_try(m, g, r) }
     if copies == 0 { return ve_no(g, NO_GAIN()) }
     g.w.x.now.wide = copies
@@ -2124,6 +2353,7 @@ fn vec_opt(mut m: Ir, mut g: Cfg, f: int) -> bool {
             if !done {
                 lp_facts_of(m, g, r)
                 done = un_loop(m, g, r)
+                if !done && m.ops.flags[O_NO_RECORDS()] == 0 { done = un_probes(m, g, r) }
             }
         }
         // A new table numbers the loops anew: start again, what is done is marked

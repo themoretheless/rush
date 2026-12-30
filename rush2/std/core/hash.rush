@@ -11,7 +11,7 @@ impl Hasher {
         if hard { Hasher(a ^ 0x736f_6d65_7073_6575, b ^ 0x646f_7261_6e64_6f6d, a ^ 0x6c79_6765_6e65_7261, b ^ 0x7465_6462_7974_6573, true) } else { Hasher(a, b | 1) }
     }
     @inline fn add(mut self, x: u64) { if self.hard { self.d = self.d ^ x; self.round(); self.a = self.a ^ x } else { self.a = fold(self.a ^ x, self.b) } }
-    fn add_bytes(mut self, p: Ptr<u8>, n: int) {
+    @inline fn add_bytes(mut self, p: Ptr<u8>, n: int) {
         self.a = self.a ^ u64(n)
         if n > 16 {
             mut i = 0

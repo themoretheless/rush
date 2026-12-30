@@ -201,6 +201,16 @@ FUNC rt_io_read
 9:  LEAVE_5
     ret
 
+// rt_io_recv(fd, to, n) -> bytes read, 0 = the end
+FUNC rt_io_recv
+    PROBE
+    jmp rt_fd_read
+
+// rt_net_blocking(socket, timeout_ms) -> 0 or minus errno (not supported on Windows x64 yet)
+FUNC rt_net_blocking
+    mov rax, -EINVAL
+    ret
+
 // rt_io_put(fd, from, n) -> bytes there was room for now, or minus an error: EAGAIN when there was none
 FUNC rt_io_put
     PROBE

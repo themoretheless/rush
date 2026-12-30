@@ -472,7 +472,7 @@ fn print_table(head: [String], rows: [List<String>], left_cols: int, last_left: 
         for i in 0..head.len() {
             let c = if i < r.len() { r[i] } else { "" }
             let w = widths[i]
-            let is_left = i < left_cols || (last_left && i == head.len() - 1)
+            let is_left = i < left_cols || (last_left && i == head.len() - 1) || head[i].starts_with("win")
             let pad = " ".repeat((w - c.len()).max(0))
             cells.push(if is_left { c + pad } else { pad + c })
         }
@@ -513,6 +513,83 @@ fn ratio_of(progs: [Prog], impl_name: str, base: str, own: [str], other: [str], 
 
 fn show_f(v: f64?) -> String {
     match v { Some(x) => f"{x:.2}", None => "" }
+}
+
+fn lang_name(imp: str) -> str {
+    match imp {
+        "rust" => "Rust"
+        "v1" => "Rush 1"
+        "v1jit" => "Rush 1 (JIT)"
+        "v2" => "Rush 2"
+        "v2m" => "Rush 2"
+        "v2p" => "Rush 2"
+        _ => imp
+    }
+}
+
+fn lang_best_cycles(progs: [Prog], variants: [str], startup: Map<String, int>) -> Map<String, int> {
+    mut by_lang = Map<String, int>()
+    for p in progs {
+        if !p.failure.is_empty() || p.samples.is_empty() { continue }
+        if !variants.is_empty() && !variants.contains(p.variant) { continue }
+        let ln = lang_name(p.impl_name)
+        let c = prog_cycles(p, startup)
+        match by_lang.get(ln) {
+            None => { by_lang[ln] = c }
+            Some(prev) => if c < prev { by_lang[ln] = c }
+        }
+    }
+    by_lang
+}
+
+fn format_lang_winner(by_lang: Map<String, int>) -> (String, int, bool, String) {
+    if by_lang.len() < 2 { return ("", 0, false, "") }
+    mut best_lang = ""
+    mut best_c = 0
+    mut second_c = 0
+    mut first = true
+    for (ln, c) in by_lang.items() {
+        if first {
+            best_lang = ln
+            best_c = c
+            first = false
+        } else if c < best_c {
+            second_c = best_c
+            best_c = c
+            best_lang = ln
+        } else if second_c == 0 || c < second_c {
+            second_c = c
+        }
+    }
+    let is_tie = f64(second_c) <= f64(best_c) * MARGIN
+    let formatted = if is_tie { "tie" } else { f"{best_lang} ({f64(second_c) / f64(best_c.max(1)):.2}x)" }
+    (best_lang, best_c, is_tie, formatted)
+}
+
+fn format_lang_winner_f64(by_lang: Map<String, f64>) -> String {
+    if by_lang.len() < 2 { return "" }
+    mut best_lang = ""
+    mut best_v = 0.0
+    mut second_v = 0.0
+    mut has_second = false
+    mut first = true
+    for (ln, v) in by_lang.items() {
+        if first {
+            best_lang = ln
+            best_v = v
+            first = false
+        } else if v < best_v {
+            second_v = best_v
+            has_second = true
+            best_v = v
+            best_lang = ln
+        } else if !has_second || v < second_v {
+            second_v = v
+            has_second = true
+        }
+    }
+    if best_v <= 0.0 { return best_lang }
+    if second_v <= best_v * MARGIN { "tie" } else { f"{best_lang} ({second_v / best_v:.2}x)" }
 }
 
 fn save_json(path_out: str, load: f64, took: f64, by_name: Map<String, List<Prog>>, checksums: Map<String, String>, names: [Workload]) ! Error {
@@ -839,7 +916,7 @@ fn main() ! Error {
         let stamp_fn = f"{now_dt.year:04}-{now_dt.month:02}-{now_dt.day:02}-{now_dt.hour:02}{now_dt.minute:02}"
         let v2_causes = losses.get("v2") ?? Map<String, String>()
         let v2_wins = wins.get("v2") ?? Map<String, String>()
-        let head: [String] = ["program", "v2", "-m", "-m -p", "rust", "rust*", "v1", "best/rust", "best/rust*", "best/v1", "state", "why it wins, or the cause (part: what)"]
+        let head: [String] = ["program", "v2", "-m", "-m -p", "rust", "rust*", "v1", "best/rust", "best/rust*", "best/v1", "winner", "state", "why it wins, or the cause (part: what)"]
         mut rows = List<List<String>>()
         for w in chosen {
             if w.name == "empty" { continue }
@@ -881,8 +958,32 @@ fn main() ! Error {
                 let o1 = outcome(br)
                 let o2 = outcome(bv1)
                 let state = if p_m.is_none() { "FAILS" } else if o1 == 2 || o2 == 2 { "loses" } else if o1 == 1 || o2 == 1 { "ties" } else { "wins" }
+                mut by_lang = Map<String, int>()
+                let cands: List<(str, Prog?)> = [
+                    ("Rush 2", p_v2), ("Rush 2", p_m), ("Rush 2", p_p),
+                    ("Rust", cmp_r), ("Rust", r_fast), ("Rush 1", v1_main),
+                ]
+                for (ln, cp) in cands {
+                    if let Some(pp) = cp {
+                        let c = prog_cycles(pp, startup)
+                        match by_lang.get(ln) {
+                            None => { by_lang[ln] = c }
+                            Some(prev) => if c < prev { by_lang[ln] = c }
+                        }
+                    }
+                }
+                let winner = if by_lang.is_empty() {
+                    "FAILS"
+                } else if by_lang.len() == 1 {
+                    mut only = ""
+                    for (ln, _) in by_lang.items() { only = ln }
+                    only
+                } else {
+                    let (best_lang, _, is_tie, _) = format_lang_winner(by_lang)
+                    if is_tie { "tie" } else { best_lang }
+                }
                 let note = if state == "wins" { v2_wins.get(title) ?? "not looked at" } else { v2_causes.get(title) ?? "not looked at" }
-                rows.push([title, c_v2, c_m, c_p, cr, cf, cv1, show_f(br), show_f(bf), show_f(bv1), state, note])
+                rows.push([title, c_v2, c_m, c_p, cr, cf, cv1, show_f(br), show_f(bf), show_f(bv1), winner, state, note])
             }
         }
         let text = f"# {stamp_md}, commit {commit}\n\nLoad {load_avg()?.round():.0}.\n\n## Programs\n\n{markdown_table(head, rows)}"
@@ -913,16 +1014,28 @@ fn main() ! Error {
     }
 
     // Detail table
-    let d_head: [String] = ["workload", "program", "runs", "user ms", "median", "wall ms", "instr M", "median", "cycles M", "median", "IPC", "peak MB", "/ rust"]
+    let d_head: [String] = ["workload", "program", "runs", "user ms", "median", "wall ms", "instr M", "median", "cycles M", "median", "IPC", "peak MB", "/ rust", "winner"]
     mut d_rows = List<List<String>>()
     for w in names_ok {
         let plist = working[w.name]
         let base_p = fastest_prog(plist, "rust", ["main"], startup) ?? plist[0]
         let base_c = f64(prog_cycles(base_p, startup))
+        let by_lang = lang_best_cycles(plist, [], startup)
+        let (win_lang, best_c, is_tie, _) = format_lang_winner(by_lang)
         for p in plist {
             let cy = sample_least_cyc(p.samples)
             let ins = sample_least_ins(p.samples)
             let ipc = if cy > 0 { f64(ins) / f64(cy) } else { 0.0 }
+            let pc = prog_cycles(p, startup)
+            let win_mark = if by_lang.len() < 2 {
+                ""
+            } else if is_tie && f64(pc) <= f64(best_c) * MARGIN {
+                "tie"
+            } else if !is_tie && pc == best_c && lang_name(p.impl_name) == win_lang {
+                win_lang
+            } else {
+                ""
+            }
             d_rows.push([
                 w.name, p.label, f"{p.samples.len()}",
                 f"{sample_least_user(p.samples) * 1e3:.1}", f"{median_user(p.samples) * 1e3:.1}",
@@ -931,11 +1044,12 @@ fn main() ! Error {
                 f"{f64(cy) / 1e6:.1}", f"{median_cyc(p.samples) / 1e6:.1}",
                 f"{ipc:.2}",
                 f"{f64(sample_least_mem(p.samples)) / 1048576.0:.1}",
-                f"{f64(prog_cycles(p, startup)) / base_c:.2}",
+                f"{f64(pc) / base_c:.2}",
+                win_mark,
             ])
         }
     }
-    print_table(d_head, d_rows, 2, false)
+    print_table(d_head, d_rows, 2, true)
     print("")
 
     // Summary table
@@ -962,6 +1076,8 @@ fn main() ! Error {
             s_head.push(f"{imp}/{base}")
             s_head.push(f"{imp}*/{base}*")
         }
+        s_head.push("winner")
+        s_head.push("winner*")
         s_head.push("reason")
         for w in names_ok {
             let plist = working[w.name]
@@ -981,6 +1097,10 @@ fn main() ! Error {
                     }
                 }
             }
+            let (_, _, _, win_m) = format_lang_winner(lang_best_cycles(plist, ["main"], startup))
+            let (_, _, _, win_b) = format_lang_winner(lang_best_cycles(plist, ["main", "best", "lib"], startup))
+            row.push(win_m)
+            row.push(win_b)
             row.push(notes.join("; "))
             s_rows.push(row)
         }
@@ -992,6 +1112,7 @@ fn main() ! Error {
         }
         let non_empty = names_ok.filter(|w| w.name != "empty").collect()
         if !non_empty.is_empty() { mean_groups.push(("all", non_empty)) }
+        let ref_imp = if present.contains("rust") { "rust" } else { present[0] }
         for (lbl, inside) in mean_groups {
             mut row: List<String> = [f"mean of {lbl}"]
             for (imp, base) in pairs {
@@ -1005,6 +1126,34 @@ fn main() ! Error {
                 row.push(if ms.is_empty() { "" } else { f"{geomean(ms):.2}" })
                 row.push(if bs.is_empty() { "" } else { f"{geomean(bs):.2}" })
             }
+            mut gm_by_lang = Map<String, f64>()
+            mut gb_by_lang = Map<String, f64>()
+            for imp in present {
+                mut ms = List<f64>()
+                mut bs = List<f64>()
+                for w in inside {
+                    let plist = working[w.name]
+                    if let Some(x) = ratio_of(plist, imp, ref_imp, ["main"], ["main"], startup) { ms.push(x) }
+                    if let Some(x) = ratio_of(plist, imp, ref_imp, ["main", "best", "lib"], ["main", "best", "lib"], startup) { bs.push(x) }
+                }
+                let ln = lang_name(imp)
+                if !ms.is_empty() {
+                    let g = geomean(ms)
+                    match gm_by_lang.get(ln) {
+                        None => { gm_by_lang[ln] = g }
+                        Some(prev) => if g < prev { gm_by_lang[ln] = g }
+                    }
+                }
+                if !bs.is_empty() {
+                    let g = geomean(bs)
+                    match gb_by_lang.get(ln) {
+                        None => { gb_by_lang[ln] = g }
+                        Some(prev) => if g < prev { gb_by_lang[ln] = g }
+                    }
+                }
+            }
+            row.push(format_lang_winner_f64(gm_by_lang))
+            row.push(format_lang_winner_f64(gb_by_lang))
             row.push("")
             s_rows.push(row)
         }

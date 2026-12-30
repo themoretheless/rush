@@ -1,0 +1,61 @@
+// Non-negative integer expressions converted to f64. Half the product
+// of consecutive integers is exact. Half an odd square is not.
+fn fill(mut out: [f64], a: int, b: int) {
+    for i in 0..out.len() {
+        let x = a + i
+        out[i] = f64(x * (x + 1) / 2 + i + b)
+    }
+}
+
+fn square(mut out: [f64], a: int) {
+    for i in 0..out.len() {
+        let x = a + i
+        out[i] = f64(x * x / 2)
+    }
+}
+
+fn wrapping(mut out: [f64], a: int) {
+    for i in 0..out.len() {
+        let x = a +% i
+        out[i] = f64(x *% (x +% 1) +% i)
+    }
+}
+
+@inline(never) fn exact(a: int, b: int, i: int) -> f64 {
+    let x = a + i
+    f64(x * (x + 1) / 2 + i + b)
+}
+
+fn main() {
+    for a in [-1234, -1, 0, 1, 16, 16777215, 16777216, 16777217, 1000000007] {
+        for n in [0, 1, 2, 15, 16, 31, 32, 33, 99, 511] {
+            mut out = (0..n).map(|_| 0.0).collect()
+            fill(mut out, a, 17)
+            for i in 0..n { assert out[i] == exact(a, 17, i) }
+            square(mut out, a)
+            for i in 0..n {
+                let x = a + i
+                assert out[i] == f64(x * x / 2)
+            }
+        }
+    }
+    for a in [int.MIN, -20000, 0, 123, int.MAX - 15, int.MAX] {
+        mut out = (0..133).map(|_| 0.0).collect()
+        wrapping(mut out, a)
+        for i in 0..out.len() {
+            let x = a +% i
+            assert out[i] == f64(x *% (x +% 1) +% i)
+        }
+    }
+    let bad = attempt {
+        mut xs = [0.0; 128]
+        fill(mut xs, 3037000490, 2)
+    }
+    assert bad is Err(_)
+    let too_large = attempt {
+        mut xs = [0.0; 64]
+        fill(mut xs, 0, int.MAX - 123)
+    }
+    assert too_large is Err(_)
+    print("ok")
+}

@@ -1,0 +1,33 @@
+// Copies behind an iterator may be read from its input only while it is
+// unchanged. Exercise empty and unaligned lengths and both sides of 32 KiB.
+struct Entry { key: int, value: int }
+
+fn cheapest(xs: [Entry], min: int) -> int {
+    let present = xs.filter_map(|x| if x.key > min { Some(x.value) } else { None })
+    present.min_by(|a, b| a < b) ?? -1
+}
+
+fn saved(mut xs: List<int>) -> int {
+    let before = xs.filter_map(|x| if x >= 0 { Some(x) } else { None })
+    xs[0] = 100
+    before.min_by(|a, b| a < b) ?? -1
+}
+
+fn escape(xs: [int]) -> List<int> {
+    let all = xs.map(|x| x)
+    all.collect()
+}
+
+fn main() {
+    for n in [0, 1, 2, 5, 33, 127, 2047, 2048, 2049, 4097, 65537] {
+        let data = (0..n).map(|i| Entry(i, n - i)).collect()
+        assert cheapest(data, n) == -1
+        assert cheapest(data, -1) == (if n == 0 { -1 } else { 1 })
+    }
+    mut a = [3, 5, -12, 6]
+    assert saved(mut a) == 3 && a[0] == 100
+    let copy = escape(a)
+    a[1] = 8
+    assert copy[1] == 5
+    print("ok")
+}

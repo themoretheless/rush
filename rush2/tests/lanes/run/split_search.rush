@@ -1,0 +1,51 @@
+// A search by base and remaining width chooses the last qualifying
+// element, falling back to zero when even the first element is too big.
+fn search(a: [int], count: int, start: int, stride: int) -> int {
+    mut h = 0
+    mut key = start
+    for _ in 0..count {
+        mut base = 0
+        mut size = a.len()
+        while size > 1 {
+            let half = size >> 1
+            if a[base +% half] <= key { base = base +% half }
+            size = size -% half
+        }
+        h = h *% 31 +% base
+        key +%= stride
+    }
+    h
+}
+
+@inline(never) fn reference(a: [int], key: int) -> int {
+    mut (i, n) = (0, a.len())
+    while n > 1 {
+        let j = i + n / 2
+        if key >= a[j] { i = j }
+        n = (n + 1) / 2
+    }
+    i
+}
+
+fn verify(a: [int], count: int, start: int, stride: int) {
+    mut key = start
+    mut h = 0
+    for _ in 0..count {
+        h = h *% 31 +% reference(a, key)
+        key +%= stride
+    }
+    assert search(a, count, start, stride) == h
+}
+
+fn main() {
+    for n in [0, 1, 2, 15, 511, 512, 513, 1057] {
+        let regular = (0..n).map(|i| i * 5 - n).collect()
+        verify(regular, 0, 1, 1)
+        verify(regular, n * 6 + 3, -n - 2, 1)
+        verify(regular, n * 2 + 1, int.MAX, 1)
+        verify((0..n).map(|i| i / 2).collect(), n + 4, -1, 1)
+        verify((0..n).map(|i| if i == n / 3 { -1 } else { i }).collect(), n * 2 + 3, -1, 1)
+        verify((0..n).map(|i| i * i).collect(), n * 3 + 2, 17, 211)
+    }
+    print("ok")
+}

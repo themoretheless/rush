@@ -1,0 +1,60 @@
+// A selected step can take a second round only if the first result
+// cannot stop the loop and the step that follows is known.
+fn turns(start: int, n: int) -> int {
+    mut x = start
+    mut count = n
+    while x != 1 {
+        x = if x & 1 == 0 { x >> 1 } else { 3 *% x +% 1 }
+        count +%= 1
+    }
+    count
+}
+
+fn ceiling(start: int, n: int) -> int {
+    mut x = start
+    mut count = n
+    while x != 1 {
+        x = if x & 1 != 0 { x +% 1 } else { x >> 1 }
+        count -= 3
+    }
+    count
+}
+
+fn stop(start: int) -> int {
+    mut x = start
+    mut count = 0
+    while x != 2 {
+        x = if x & 1 == 0 { x >> 1 } else { x +% 1 }
+        count +%= 1
+    }
+    count
+}
+
+fn previous(start: int) -> (int, int) {
+    mut x = start
+    mut count = 0
+    mut prev = 0
+    while x != 1 {
+        prev = x
+        x = if x & 1 == 0 { x >> 1 } else { x +% 1 }
+        count +%= 1
+    }
+    (prev, count)
+}
+
+fn main() {
+    mut h = 0
+    for i in 1..160 {
+        h = h *% 31 +% turns(i, int.MAX - 15)
+        h = h *% 31 +% ceiling(i, 17)
+        h = h *% 31 +% stop(i)
+        let (p, n) = previous(i)
+        h = h *% 31 +% p *% 7 +% n
+    }
+    print(h)
+    assert turns(27, 0) == 111
+    assert ceiling(3, int.MIN + 9) == int.MIN
+    let bad = attempt { ceiling(3, int.MIN + 8) }
+    assert bad is Err(_)
+    print("ok")
+}

@@ -53,6 +53,11 @@ fn sl_fmul(mut c: A64, m: Ir, d: int, ty: int, a: int, b: int, neg: int) {
     c.fo.how = neg
     let x = sl_unsign(c, m, a)
     let y = sl_unsign(c, m, b)
+    if (c.fo.how & 1) == 0 && m.ins.op[y] == O_VEXT() && m.ins.k[y] == ty + 2 && m.ins.x[y] != 0 && c.v.vr[y] == 0 {
+        // Scalar multiply with an element of a vector as its second operand.
+        em_dnm(c, enc_vfelem(9, ty, m.ins.x[y]) + (1 << 28), d, sl_reg(c, m, x), sl_reg(c, m, m.ins.a[y]))
+        return
+    }
     em_dnm(c, enc_ftwo(if (c.fo.how & 1) == 1 { F_NMUL() } else { F_MUL() }, ty), d, sl_reg(c, m, x), sl_reg(c, m, y))
 }
 
@@ -402,6 +407,91 @@ fn sl_tbl_chain(mut c: A64, m: Ir, v: int, d: int) -> bool {
     return true
 }
 
+// Complementary logical shifts fill disjoint parts of every lane.
+// Keep one shift and insert the other directly into its result.
+fn sl_shift_insert(mut c: A64, m: Ir, d: int, left: int, right: int) -> bool {
+    if m.ins.op[left] != O_VSHL() || m.ins.op[right] != O_VSHR() || m.ins.k[left] != m.ins.k[right] { return false }
+    let size = 8 << (m.ins.k[left] & 3)
+    let k = m.ins.x[left] & (size - 1)
+    if k + (m.ins.x[right] & (size - 1)) != size { return false }
+    if c.v.uses[left] == 1 && c.v.vr[left] == 0 {
+        em_tied(c, enc_vshift(1, 1, size + k, 10), d, sl_reg(c, m, m.ins.a[left]), NONE(), sl_reg(c, m, right))
+    } else if c.v.uses[right] == 1 && c.v.vr[right] == 0 {
+        em_tied(c, enc_vshift(1, 1, size + k, 8), d, sl_reg(c, m, m.ins.a[right]), NONE(), sl_reg(c, m, left))
+    } else { return false }
+    return true
+}
+
+// BIC and ORN complement the right operand as part of AND or OR.
+fn sl_complement(mut c: A64, m: Ir, op: int, d: int, x: int, y: int) -> bool {
+    if m.ins.op[y] != O_VNOT() || c.v.uses[y] != 1 || c.v.vr[y] != 0 { return false }
+    let size = if op == O_VAND() { 1 } else { 3 }
+    em_dnm(c, enc_v3(0, size, 3), d, sl_reg(c, m, x), sl_reg(c, m, m.ins.a[y]))
+    return true
+}
+
+// All three inputs are read before any bit is written. BCAX computes
+// x ^ (a & ~b), including the mask that selects zero on its set bits.
+// These instructions are part of the Apple CPU baseline only.
+fn sl_xor3(mut c: A64, m: Ir, d: int, x: int, y: int) -> bool {
+    if c.v.uses[y] != 1 || c.v.vr[y] != 0 { return false }
+    let op = m.ins.op[y]
+    let a = m.ins.a[y]
+    let b = m.ins.b[y]
+    if op == O_VXOR() {
+        em_dnma(c, W_EOR3(), d, sl_reg(c, m, x), sl_reg(c, m, a), sl_reg(c, m, b))
+    } else if op == O_VBSL() && m.ins.op[b] == O_VSPLAT() {
+        let v = m.ins.a[b]
+        if m.ins.ty[v] >= T_F32() || !is_const(m, v) || const_of(m, v) != 0 { return false }
+        em_dnma(c, W_BCAX(), d, sl_reg(c, m, x), sl_reg(c, m, m.ins.c[y]), sl_reg(c, m, a))
+    } else if op == O_VAND() {
+        let inv = if m.ins.op[b] == O_VNOT() { b } else { a }
+        if m.ins.op[inv] != O_VNOT() || c.v.uses[inv] != 1 || c.v.vr[inv] != 0 { return false }
+        let other = if inv == b { a } else { b }
+        em_dnma(c, W_BCAX(), d, sl_reg(c, m, x), sl_reg(c, m, other), sl_reg(c, m, m.ins.a[inv]))
+    } else { return false }
+    return true
+}
+
+// Both scalars enter the low half of their own register. Joining them
+// takes one zip. For two horizontal sums the pairwise add itself forms
+// the vector, with no scalar intermediates.
+fn sl_pack_d(mut c: A64, m: Ir, d: int, a: int, y: int) -> bool {
+    if m.ins.op[a] != O_VSPLAT() || m.ins.k[a] != 3 || c.v.uses[a] != 1 || c.v.vr[a] != 0 { return false }
+    let x = m.ins.a[a]
+    if m.ins.ty[x] != T_F64() || m.ins.ty[y] != T_F64() { return false }
+    if m.ins.op[x] == O_VFADDV() && m.ins.op[y] == O_VFADDV() && c.v.uses[x] == 1 && c.v.uses[y] == 1 && c.v.vr[x] == 0 && c.v.vr[y] == 0 {
+        em_dnm(c, enc_v3(1, 1, 26), d, sl_reg(c, m, m.ins.a[x]), sl_reg(c, m, m.ins.a[y]))
+    } else {
+        em_dnm(c, enc_vperm(3, 3), d, sl_reg(c, m, x), sl_reg(c, m, y))
+    }
+    return true
+}
+
+// VMULW takes the low words of two doublewords. Widening products
+// can accumulate directly when the product has no other use.
+fn sl_word_product(mut c: A64, m: Ir, d: int, v: int, acc: int, sub: bool) {
+    let a = m.ins.a[v]
+    let b = m.ins.b[v]
+    if m.ins.op[v] != O_VMULW() {
+        let w = enc_v3wide(m.ins.x[v] & 1, b2i(m.ins.op[v] == O_VUMULL()), 2, if sub { 10 } else { 8 })
+        em_tied(c, w, d, sl_reg(c, m, a), sl_reg(c, m, b), sl_reg(c, m, acc))
+        return
+    }
+    let lo = new_v(c)
+    let hi = if b == a { lo } else { new_v(c) }
+    if acc < 0 { em_dnm(c, enc_v3wide(0, 1, 2, 12), d, lo, hi) }
+    else { em_tied(c, enc_v3wide(0, 1, 2, if sub { 10 } else { 8 }), d, lo, hi, sl_reg(c, m, acc)) }
+    if b != a { em_dn(c, enc_v2(0, 0, 2, 18), hi, sl_reg(c, m, b)) }
+    em_dn(c, enc_v2(0, 0, 2, 18), lo, sl_reg(c, m, a))
+}
+
+fn sl_word_term(c: A64, m: Ir, x: int) -> bool {
+    if c.v.uses[x] != 1 || c.v.vr[x] != 0 { return false }
+    let op = m.ins.op[x]
+    return op == O_VMULW() || (op == O_VUMULL() || op == O_VSMULL()) && m.ins.k[x] == 2
+}
+
 fn sl_vector(mut c: A64, m: Ir, v: int, want: int) {
     let op = m.ins.op[v]
     let shape = m.ins.k[v] & 3
@@ -431,6 +521,19 @@ fn sl_vector(mut c: A64, m: Ir, v: int, want: int) {
         return
     }
     let d = if want == 0 { new_v(c) } else { want }
+    if shape == 3 && (op == O_VADD() || op == O_VSUB()) {
+        if sl_word_term(c, m, b) { sl_word_product(c, m, d, b, a, op == O_VSUB()) ; return }
+        if op == O_VADD() && sl_word_term(c, m, a) { sl_word_product(c, m, d, a, b, false) ; return }
+    }
+    if op == O_VAND() || op == O_VOR() {
+        if sl_complement(c, m, op, d, a, b) || sl_complement(c, m, op, d, b, a) { return }
+    }
+    if op == O_VOR() || op == O_VXOR() {
+        if sl_shift_insert(c, m, d, a, b) || sl_shift_insert(c, m, d, b, a) { return }
+    }
+    if op == O_VXOR() && !c.sel.linux {
+        if sl_xor3(c, m, d, a, b) || sl_xor3(c, m, d, b, a) { return }
+    }
     if op == O_VOR() && shape == 0 {
         if sl_tbl_chain(c, m, v, d) { return }
     }
@@ -448,6 +551,7 @@ fn sl_vector(mut c: A64, m: Ir, v: int, want: int) {
         if m.ins.ty[v] >= T_F32() { em_dn(c, enc_scalar_lane(shape, x), d, sl_reg(c, m, a)) } else { em_dn(c, enc_umov(shape, x), d, sl_reg(c, m, a)) }
     }
     else if op == O_VINS() {
+        if shape == 3 && x == 1 && sl_pack_d(c, m, d, a, b) { return }
         let w = if m.ins.ty[b] >= T_F32() { enc_ins_lane(shape, x, 0) } else { enc_ins_reg(shape, x) }
         em_tied(c, w, d, sl_reg(c, m, b), NONE(), sl_reg(c, m, a))
     }
@@ -466,6 +570,7 @@ fn sl_vector(mut c: A64, m: Ir, v: int, want: int) {
     else if op == O_VREV() { em_dn(c, enc_v2(1, b2i(x == 32), shape, b2i(x == 16)), d, sl_reg(c, m, a)) }
     else if op == O_VEXTQ() { em_dnm(c, enc_vext(x & 15), d, sl_reg(c, m, a), sl_reg(c, m, b)) }
     else if op == O_VSXTL() || op == O_VUXTL() { em_dn(c, enc_vshift(x & 1, b2i(op == O_VUXTL()), size, 20), d, sl_reg(c, m, a)) }
+    else if op == O_VMULW() { sl_word_product(c, m, d, v, 0 - 1, false) }
     else if op == O_VSMULL() || op == O_VUMULL() {
         em_dnm(c, enc_v3wide(x & 1, b2i(op == O_VUMULL()), shape, 12), d, sl_reg(c, m, a), sl_reg(c, m, b))
     }

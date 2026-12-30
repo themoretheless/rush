@@ -1,5 +1,5 @@
-// The same exchange over one atomic slot in each direction, a waiting side spins before it lets other
-// threads run: what a channel costs when both ends belong to one task each and nobody sleeps.
+// One atomic word in each direction. Zero means empty. Clear the
+// request before replying, and the reply before sending again.
 // args: seed trips
 
 /// Upper 31 bits of a 64-bit linear congruential generator, the same in every implementation.
@@ -12,28 +12,16 @@ impl Rng {
     }
 }
 
-/// Waits a little inside the core, after many turns lets other threads run.
-fn pause(mut turns: int) {
-    turns += 1
-    if turns < 2000 { sync.spin_loop() } else { task.yield_now() }
-}
-
-/// One place in cache lines of its own; the sides take turns, so a message can never overwrite another one.
-struct Slot { sent: Atomic<int>, value: Atomic<int>, unused: [int; 14] = [0; 14] }
-
-impl Slot {
-    fn new() -> Slot { Slot(sent: Atomic(0), value: Atomic(0)) }
-
-    fn send(self, number: int, x: int) {
-        self.value.store(x)
-        self.sent.store(number + 1)
+fn take(slot: Atomic<int>) -> int {
+    mut turns = 0
+    mut value = slot.load()
+    while value == 0 {
+        turns += 1
+        if turns < 2000 { sync.spin_loop() } else { task.yield_now() }
+        value = slot.load()
     }
-
-    fn recv(self, number: int) -> int {
-        mut turns = 0
-        while self.sent.load() <= number { pause(mut turns) }
-        self.value.load()
-    }
+    slot.store(0)
+    value
 }
 
 fn main() ! Error {
@@ -41,15 +29,19 @@ fn main() ! Error {
     let seed = u64.parse(args[0])?
     let trips = int.parse(args[1])?
     mut rng = Rng(seed)
-    let ping = Slot.new()
-    let pong = Slot.new()
+    let request = Atomic(0)
+    let reply = Atomic(0)
     spawn {
-        for i in 0..trips { pong.send(i, ping.recv(i) * 3 + 1) }
+        for _ in 0..trips {
+            let x = take(request) - 1
+            reply.store(x * 3 + 1)
+        }
     }
     mut h = 0
-    for i in 0..trips {
-        ping.send(i, (h ^ rng.next()) & 0xffff)
-        h = h *% 31 +% pong.recv(i)
+    for _ in 0..trips {
+        let x = (h ^ rng.next()) & 0xffff
+        request.store(x + 1)
+        h = h *% 31 +% take(reply)
     }
     print(h)
 }

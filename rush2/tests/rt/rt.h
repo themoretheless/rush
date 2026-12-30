@@ -109,6 +109,10 @@ void rt_task_drop(Task *t);
 void rt_task_hand(Task *t);
 u64 rt_ring_put(i64 *ring, i64 v, u64 wait);
 u64 rt_ring_take(i64 *ring, i64 *v, u64 wait);
+#if defined(__aarch64__)
+i64 *rt_ring_write128(i64 *ring, i64 *turn);
+i64 *rt_ring_read128(i64 *ring, i64 *turn);
+#endif
 u64 rt_ring_look(i64 *ring, u64 room);
 void rt_ring_close(i64 *ring);
 void rt_ring_leave(i64 *ring, u64 room);

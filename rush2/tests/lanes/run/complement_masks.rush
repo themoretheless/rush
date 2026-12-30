@@ -1,0 +1,23 @@
+// The inverted operand can be on either side or have other users.
+@inline(never) fn check(x: u8x16, y: u8x16) -> bool {
+    let a = x & ~y
+    let b = ~x | y
+    let c = x | ~(x ^ y)
+    let d = ~(x | y) & x
+    for i in 0..16 {
+        let u = x[i]
+        let v = y[i]
+        if a[i] != (u & ~v) || b[i] != (~u | v) { return false }
+        if c[i] != (u | ~(u ^ v)) || d[i] != (~(u | v) & u) { return false }
+    }
+    true
+}
+
+fn main() {
+    for s in 0..256 {
+        let a = u8x16.from((0..16).map(|i| u8.wrapping(s + i * 31)).collect())
+        let b = u8x16.from((0..16).map(|i| u8.wrapping(3 * s + 7 - i)).collect())
+        assert check(a, b)
+    }
+    print("ok")
+}

@@ -300,6 +300,8 @@ fn enc_vext(n: int) -> int { return 0x6E000000 + (n << 11) }
 fn W_MOVV() -> int { return 0x4EA01C00 }        // orr v.16b with n = m
 fn W_EORV() -> int { return 0x6E201C00 }
 fn W_MOVI0() -> int { return 0x6F00E400 }       // all 128 bits zero
+fn W_EOR3() -> int { return 0xCE000000 }
+fn W_BCAX() -> int { return 0xCE200000 }
 fn W_TBL() -> int { return 0x4E000000 }
 
 // The lane number inside the instruction: size and position in one field

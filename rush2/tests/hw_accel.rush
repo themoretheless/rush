@@ -1,0 +1,240 @@
+//! End-to-end verification and benchmarks of Rush 2 hardware ML acceleration:
+//! Apple SME, Apple AMX (Accelerate), Metal MPS (FP32/FP16/SoftMax), Metal simdgroup_matrix,
+//! FlashAttention-2 (CPU tiled & Metal GPU fwd/bwd), FP8 (E4M3/E5M2), GradScaler, FP8Scaler,
+//! Mixed-Precision Training (F32/F16/BF16/FP8), cuBLAS/cuDNN/NCCL dynamic bindings, and DDP all_reduce_grads.
+
+struct MiniMlp {
+    w1: Tensor<f32, [_, _]>
+    w2: Tensor<f32, [_, _]>
+}
+
+fn mlp_loss(m: MiniMlp, x: Tensor<f32, [_, _]>, target: Tensor<f32, [_, _]>) -> f32 {
+    let h = x.matmul(m.w1).tanh()
+    let y = h.matmul(m.w2)
+    let diff = y - target
+    (diff * diff).mean()
+}
+
+fn max_abs_diff(a: [f32], b: [f32]) -> f32 {
+    assert a.len() == b.len(), f"len mismatch {a.len()} vs {b.len()}"
+    mut worst: f32 = 0.0
+    for i in 0..a.len() {
+        worst = worst.max((a[i] - b[i]).abs())
+    }
+    worst
+}
+
+fn gflops(m: int, n: int, k: int, dt_ns: int) -> f64 {
+    let ops = 2.0 * f64(m) * f64(n) * f64(k)
+    ops / f64(dt_ns.max(1))
+}
+
+fn main() ! Error {
+    let c = accel.caps()
+    print(f"caps: sme={c.sme} bf16={c.bf16} i8mm={c.i8mm} amx={c.amx} mps={c.mps} cublas={c.cublas} cudnn={c.cudnn} nccl={c.nccl} avx512={c.avx512}")
+
+    mut rng = Rng(seed: 42)
+
+    // 1. Apple SME rk_gemm_f32 bit-exactness + benchmark
+    let (m, k, n) = (256, 256, 256)
+    let a = Tensor<f32, [_, _]>.randn([m, k], mut rng, scale: 0.5)
+    let b = Tensor<f32, [_, _]>.randn([k, n], mut rng, scale: 0.5)
+    let t0 = time.now()
+    let c_exact = accel.matmul_f32(a, b, backend: CpuExact)
+    let dt_cpu = time.now() - t0
+    let t1 = time.now()
+    let c_sme = accel.matmul_f32(a, b, backend: AppleSme)
+    let dt_sme = time.now() - t1
+    assert max_abs_diff(c_exact.flatten(), c_sme.flatten()) == 0.0, "SME GEMM must be bit-exact"
+    print(f"ok SME gemm 256^3 bit-exact (cpu={dt_cpu.as_millis():.1}ms {gflops(m,n,k,dt_cpu.as_nanos()):.1} GF/s, sme={dt_sme.as_millis():.1}ms {gflops(m,n,k,dt_sme.as_nanos()):.1} GF/s)")
+
+    // 2. Apple AMX (Accelerate cblas_sgemm) accuracy + 512^3 benchmark
+    if c.amx {
+        let c_amx = accel.matmul_f32(a, b, backend: AppleAmx)
+        let d_amx = max_abs_diff(c_exact.flatten(), c_amx.flatten())
+        assert d_amx < 1e-4, f"AMX diff too large: {d_amx}"
+        let (bm, bk, bn) = (512, 512, 512)
+        let ba = Tensor<f32, [_, _]>.randn([bm, bk], mut rng, scale: 0.2)
+        let bb = Tensor<f32, [_, _]>.randn([bk, bn], mut rng, scale: 0.2)
+        let ta0 = time.now()
+        let _ = accel.matmul_f32(ba, bb, backend: AppleAmx)
+        let dta = time.now() - ta0
+        print(f"ok AMX sgemm 256^3 diff={d_amx:.2e}, 512^3 {dta.as_millis():.1}ms {gflops(bm,bn,bk,dta.as_nanos()):.1} GF/s")
+    }
+
+    // 3. Metal MPS (FP32, FP16, SoftMax) & Metal simdgroup_matrix 8x8 GEMM
+    if c.mps {
+        let c_mps = accel.mps_matmul_f32(a, b)?
+        let d_mps = max_abs_diff(c_exact.flatten(), c_mps.flatten())
+        assert d_mps < 1e-3, f"MPS f32 diff too large: {d_mps}"
+
+        let ah = a.quantize<f16>()
+        let bh = b.quantize<f16>()
+        let c_mps_h = accel.mps_matmul_f16(ah, bh)?
+        let d_mps_h = max_abs_diff(c_exact.flatten(), c_mps_h.dequantize().flatten())
+        assert d_mps_h < 0.05, f"MPS f16 diff too large: {d_mps_h}"
+
+        let sm_ref = nn.softmax(a)
+        let sm_mps = accel.mps_softmax(a)
+        let d_sm = max_abs_diff(sm_ref.flatten(), sm_mps.flatten())
+        assert d_sm < 1e-5, f"MPS softmax diff too large: {d_sm}"
+
+        let (sm, sk, sn) = (64, 64, 64)
+        let sa = Tensor<f32, [_, _]>.randn([sm, sk], mut rng, scale: 0.5)
+        let sb = Tensor<f32, [_, _]>.randn([sk, sn], mut rng, scale: 0.5)
+        let s_ref = accel.matmul_f32(sa, sb, backend: CpuExact)
+        let s_sg = accel.metal_simdgroup_gemm_f32(sa, sb)?
+        let d_sg = max_abs_diff(s_ref.flatten(), s_sg.flatten())
+        assert d_sg < 1e-3, f"Metal simdgroup f32 diff too large: {d_sg}"
+
+        let s_sg_h = accel.metal_simdgroup_gemm_f16(sa.quantize<f16>(), sb.quantize<f16>())?
+        let d_sg_h = max_abs_diff(s_ref.flatten(), s_sg_h.dequantize().flatten())
+        assert d_sg_h < 0.05, f"Metal simdgroup f16 diff too large: {d_sg_h}"
+
+        let (bm, bk, bn) = (1024, 1024, 1024)
+        let ga = Tensor<f32, [_, _]>.randn([bm, bk], mut rng, scale: 0.1)
+        let gb = Tensor<f32, [_, _]>.randn([bk, bn], mut rng, scale: 0.1)
+        let tm0 = time.now()
+        let _ = accel.mps_matmul_f32(ga, gb)?
+        let dtm = time.now() - tm0
+        print(f"ok Metal MPS f32 diff={d_mps:.2e} f16 diff={d_mps_h:.2e} softmax diff={d_sm:.2e} simdgroup f32={d_sg:.2e} f16={d_sg_h:.2e} (1024^3 MPS: {dtm.as_millis():.1}ms {gflops(bm,bn,bk,dtm.as_nanos()):.1} GF/s)")
+    }
+
+    // 4. FlashAttention-2 (CPU tiled & live Metal GPU kernel) fwd + bwd check_grad
+    let (tt, hh, dd) = (24, 2, 16)
+    let q = Tensor<f32, [_, _, _]>.randn([tt, hh, dd], mut rng, scale: 0.5)
+    let kk = Tensor<f32, [_, _, _]>.randn([tt, hh, dd], mut rng, scale: 0.5)
+    let vv = Tensor<f32, [_, _, _]>.randn([tt, hh, dd], mut rng, scale: 0.5)
+    for causal in [true, false] {
+        let ref_a = nn.attention(q, kk, vv, causal: causal)
+        let fa_cpu = nn.flash_attention_cpu(q, kk, vv, causal: causal, block_q: 7, block_kv: 9).0
+        let d_cpu = max_abs_diff(ref_a.flatten(), fa_cpu.flatten())
+        assert d_cpu < 1e-5, f"FlashAttention CPU causal={causal} diff={d_cpu}"
+        let fa_auto = nn.flash_attention(q, kk, vv, causal: causal)
+        let d_auto = max_abs_diff(ref_a.flatten(), fa_auto.flatten())
+        assert d_auto < 1e-4, f"FlashAttention auto causal={causal} diff={d_auto}"
+        let fa_gpu = nn.flash_attention_gpu(q, kk, vv, causal: causal)
+        let d_gpu = max_abs_diff(ref_a.flatten(), fa_gpu.flatten())
+        assert d_gpu < 1e-4, f"FlashAttention Metal GPU causal={causal} diff={d_gpu}"
+    }
+    let q_small = Tensor<f32, [_, _, _]>.randn([6, 2, 4], mut rng, scale: 0.4)
+    let k_small = Tensor<f32, [_, _, _]>.randn([6, 2, 4], mut rng, scale: 0.4)
+    let v_small = Tensor<f32, [_, _, _]>.randn([6, 2, 4], mut rng, scale: 0.4)
+    let ge = nn.check_grad(|x| nn.flash_attention(x, k_small, v_small, causal: true, block_q: 3, block_kv: 2).sum(), q_small)
+    assert ge < 0.02, f"FlashAttention backward check_grad failed: {ge}"
+    print(f"ok FlashAttention-2 (causal & full, CPU tiled + Metal GPU, check_grad={ge:.4})")
+
+    // 5. FP8 (f8e4m3, f8e5m2), FP8Scaler, GradScaler
+    assert f8e4m3.from_f32(0.0).to_f32() == 0.0
+    assert f8e4m3.from_f32(1000.0).to_f32() == 448.0
+    assert f8e4m3.from_f32(-1000.0).to_f32() == -448.0
+    assert f8e4m3.from_f32(1.5).to_f32() == 1.5
+    assert f8e5m2.from_f32(100000.0).to_f32() == 57344.0
+    assert f8e5m2.from_f32(f32.INFINITY).to_f32().is_infinite()
+    assert f8e5m2.from_f32(f32.NAN).to_f32().is_nan()
+    mut fsc = nn.FP8Scaler()
+    let ft = Tensor<f32, [_, _]>.randn([4, 8], mut rng, scale: 2.0)
+    let (fq4, s4) = fsc.quantize_e4m3(ft)
+    let fd4 = nn.FP8Scaler.dequantize_e4m3(fq4, s4)
+    assert max_abs_diff(ft.flatten(), fd4.flatten()) < 0.5
+    mut gs = nn.GradScaler(scale: 1024.0, growth_interval: 2)
+    mut bad_g = Tensor<f32, [_]>.from([f32.INFINITY, 1.0], [2])
+    assert gs.unscale_and_check(mut bad_g)
+    gs.update(true)
+    assert gs.scale == 512.0
+    gs.update(false)
+    gs.update(false)
+    assert gs.scale == 1024.0
+    print("ok FP8 (E4M3/E5M2), FP8Scaler, GradScaler")
+
+    // 6. Mixed-precision training convergence in F32, F16, BF16, FP8E4M3
+    let tx = Tensor<f32, [_, _]>.randn([8, 4], mut rng, scale: 1.0)
+    let ty = Tensor<f32, [_, _]>.randn([8, 2], mut rng, scale: 0.5)
+    let init_w1 = Tensor<f32, [_, _]>.randn([4, 6], mut rng, scale: 0.3)
+    let init_w2 = Tensor<f32, [_, _]>.randn([6, 2], mut rng, scale: 0.3)
+    for (pname, prec) in [("F32", nn.Precision.F32), ("F16", nn.Precision.F16), ("BF16", nn.Precision.BF16), ("FP8E4M3", nn.Precision.FP8E4M3)] {
+        mut net = MiniMlp(w1: init_w1, w2: init_w2)
+        mut opt = nn.AdamW<MiniMlp>(lr: 0.05, weight_decay: 0.0)
+        mut first_loss: f32 = 0.0
+        mut last_loss: f32 = 0.0
+        for step in 0..25 {
+            let (l, g) = nn.value_and_grad_precision(|p| mlp_loss(p, tx, ty), net, prec)
+            if step == 0 { first_loss = l }
+            last_loss = l
+            opt.step(mut net, g)
+        }
+        assert last_loss < first_loss * 0.5, f"{pname} training did not converge: {first_loss} -> {last_loss}"
+        print(f"ok mixed-precision train {pname}: loss {first_loss:.4} -> {last_loss:.4}")
+    }
+
+    // 7. cuBLAS, cuDNN, NCCL live binding tests (via RUSH_*_LIB mock dylib)
+    if c.cublas {
+        let h = cublas.Handle.create()?
+        h.set_math_mode(TensorOp)?
+        let (cm, ck, cn) = (16, 12, 8)
+        let ca = Tensor<f32, [_, _]>.randn([cm, ck], mut rng, scale: 0.5)
+        let cb = Tensor<f32, [_, _]>.randn([ck, cn], mut rng, scale: 0.5)
+        mut cc = List<f32>.with_capacity(cm * cn)
+        cc.resize(cm * cn, 0.0)
+        h.gemm_f32(cm, cn, ck, ca.flatten(), cb.flatten(), mut cc, host_pointers: true)?
+        let cref = accel.matmul_f32(ca, cb, backend: CpuExact)
+        let dc = max_abs_diff(cref.flatten(), cc)
+        assert dc < 1e-4, f"cuBLAS gemm_f32 diff={dc}"
+        let _ = h.close()
+        print(f"ok cuBLAS cublasGemmEx f32 (diff={dc:.2e})")
+    }
+
+    if c.cudnn {
+        let ver = cudnn.version()
+        assert ver == 90300, f"unexpected cudnn version: {ver}"
+        let h = cudnn.Handle.create()?
+        let x: [f32] = [1.0, 2.0, 3.0, 4.0, 5.0, 6.0, 7.0, 8.0, 9.0]
+        let w: [f32] = [1.0, 0.0, 0.0, 1.0]
+        mut y: List<f32> = [0.0, 0.0, 0.0, 0.0]
+        h.conv2d_forward_f32(1, 1, 3, 3, 1, 2, 2, 0, 0, 1, 1, x, w, mut y)?
+        assert y == [6.0, 8.0, 12.0, 14.0], f"cuDNN conv2d fwd mismatch: {y}"
+        mut dx = [f32(0.0); 9]
+        h.conv2d_bwd_data_f32(1, 1, 3, 3, 1, 2, 2, 2, 2, 0, 0, 1, 1, w, y, mut dx)?
+        assert dx[0] == 6.0 && dx[4] == 20.0, f"cuDNN conv2d bwd_data mismatch: {dx}"
+        mut dw = [f32(0.0); 4]
+        h.conv2d_bwd_filter_f32(1, 1, 3, 3, 1, 2, 2, 2, 2, 0, 0, 1, 1, x, y, mut dw)?
+        assert dw[0] > 0.0 && dw[3] > 0.0
+        mut sm = [f32(0.0); 4]
+        h.softmax_forward_f32(1, 1, 1, 4, [1.0, 1.0, 1.0, 1.0], mut sm)?
+        assert max_abs_diff(sm, [0.25, 0.25, 0.25, 0.25]) < 1e-5
+        mut act = [f32(0.0); 4]
+        h.activation_forward_f32(1, 1, 1, 4, Relu, [-2.0, 0.0, 3.0, -1.0], mut act)?
+        assert act == [0.0, 0.0, 3.0, 0.0]
+        let _ = h.close()
+        print(f"ok cuDNN v{ver} (conv2d fwd/bwd_data/bwd_filter, softmax, relu)")
+    }
+
+    if c.nccl {
+        let ver = nccl.version()
+        assert ver == 22304, f"unexpected nccl version: {ver}"
+        let uid = nccl.UniqueId.generate()?
+        let comm = nccl.Comm.init_rank(2, uid, 0)?
+        mut out_ar = [f32(0.0); 4]
+        comm.all_reduce_f32([1.0, 2.0, 3.0, 4.0], mut out_ar, op: Sum)?
+        assert out_ar == [2.0, 4.0, 6.0, 8.0]
+        mut out_bc = [f32(0.0); 4]
+        comm.broadcast_f32([5.0, 6.0, 7.0, 8.0], mut out_bc, root: 0)?
+        assert out_bc == [5.0, 6.0, 7.0, 8.0]
+        mut out_ag = [f32(0.0); 8]
+        comm.all_gather_f32([1.0, 2.0, 3.0, 4.0], mut out_ag)?
+        assert out_ag == [1.0, 2.0, 3.0, 4.0, 1.0, 2.0, 3.0, 4.0]
+        let _ = comm.close()
+        print(f"ok NCCL v{ver} (UniqueId, InitRank, AllReduce, Broadcast, AllGather)")
+    }
+
+    // 8. Multi-rank DDP gradient synchronization via nn.all_reduce_grads
+    let g0 = MiniMlp(w1: Tensor<f32, [_, _]>.full([2, 2], 1.0), w2: Tensor<f32, [_, _]>.full([2, 1], 2.0))
+    let g1 = MiniMlp(w1: Tensor<f32, [_, _]>.full([2, 2], 3.0), w2: Tensor<f32, [_, _]>.full([2, 1], 6.0))
+    mut ranks = [g0, g1]
+    nn.all_reduce_grads(mut ranks, avg: true)
+    assert ranks[0].w1.flatten() == [2.0, 2.0, 2.0, 2.0]
+    assert ranks[1].w2.flatten() == [4.0, 4.0]
+    print("ok multi-rank DDP nn.all_reduce_grads")
+
+    print("hw_accel: ALL PASSED")
+}

@@ -1,0 +1,49 @@
+; A cold callee hands a live address back through another argument.
+; A later write by the caller must be visible through that address.
+; out: 75
+; out: 321
+; expect: 0
+func @keep(i64, i64) -> () cold noinline {
+b0:
+  %0 = param.i64 0
+  %1 = param.i64 1
+  %2 = load.i64 %0[+0]
+  %3 = add.i64 %2, 1
+  store.i64 %3, %0[+0]
+  store.i64 %0, %1[+0]
+  ret
+}
+func @visit(i64) -> (i64) noinline {
+b0:
+  %0 = param.i64 0
+  %1 = slot.i64 24 align 8
+  %2 = slot.i64 8 align 8
+  store.i64 10, %1[+0]
+  store.i64 20, %1[+8]
+  store.i64 30, %1[+16]
+  %3 = icmp.lt.i64 %0, 100
+  br %3, b1, b2
+b1:
+  call @keep(%1, %2)
+  %4 = load.i64 %2[+0]
+  store.i64 %0, %1[+16]
+  %5 = load.i64 %4[+16]
+  jmp b2
+b2:
+  %6 = phi.i64 [b0 %0] [b1 %5]
+  %7 = load.i64 %1[+0]
+  %8 = load.i64 %1[+8]
+  %9 = load.i64 %1[+16]
+  %10 = add.i64 %7, %8
+  %11 = add.i64 %9, %6
+  %12 = add.i64 %10, %11
+  ret %12
+}
+func @main() -> (i64) {
+b0:
+  %0 = call.i64 @visit(22)
+  %1 = call.i64 @visit(261)
+  callx @rt_test_print(%0)
+  callx @rt_test_print(%1)
+  ret 0
+}

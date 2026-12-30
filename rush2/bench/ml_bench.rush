@@ -1,0 +1,783 @@
+//! Comprehensive ML / GPU / Kernel / Autodiff benchmark suite for Rush 2 on Apple Silicon.
+//! Compile AOT: ./build/rush build bench/ml_bench.rush -o build/ml_bench
+
+struct Linear<m, n> {
+    w: Tensor<f32, [m, n]>
+}
+
+impl<m, n> Linear<m, n> {
+    fn apply(self, x: Tensor<f32, [_, m]>) -> Tensor<f32, [_, n]> {
+        x.matmul(self.w)
+    }
+}
+
+struct Mlp {
+    w1: Tensor<f32, [_, _]>
+    w2: Tensor<f32, [_, _]>
+}
+
+fn mlp_loss(m: Mlp, x: Tensor<f32, [_, _]>, targets: [int]) -> f32 {
+    let h = x.matmul(m.w1).gelu()
+    let logits = h.matmul(m.w2)
+    nn.cross_entropy(logits, targets)
+}
+
+fn scale_first(mut a: Tensor<f32, [_, _]>) {
+    a[0, 0] = a[0, 0] * 3.0
+    a[1, 1] += a[0, 1]
+}
+
+fn median_ns(mut samples: List<int>) -> int {
+    samples.sort()
+    samples[samples.len() / 2]
+}
+
+fn min_ns(mut samples: List<int>) -> int {
+    samples.sort()
+    samples[0]
+}
+
+// Flat-slice scalar baselines (NOT 2D Tensor loops, so compiler won't promote them to rt_product_f32/f64)
+fn scalar_gemm_f32(a: [f32], b: [f32], mut c: [f32], n: int) {
+    for i in 0..n {
+        for j in 0..n {
+            mut acc: f32 = 0.0
+            for k in 0..n {
+                acc += a[i * n + k] * b[k * n + j]
+            }
+            c[i * n + j] = acc
+        }
+    }
+}
+
+fn scalar_gemm_f64(a: [f64], b: [f64], mut c: [f64], n: int) {
+    for i in 0..n {
+        for j in 0..n {
+            mut acc: f64 = 0.0
+            for k in 0..n {
+                acc += a[i * n + k] * b[k * n + j]
+            }
+            c[i * n + j] = acc
+        }
+    }
+}
+
+fn scalar_gemv_f32(a: [f32], x: [f32], mut y: [f32], n: int) {
+    for i in 0..n {
+        mut acc: f32 = 0.0
+        let base = i * n
+        for k in 0..n {
+            acc += a[base + k] * x[k]
+        }
+        y[i] = acc
+    }
+}
+
+fn fmt_gf(flops: f64, ns: int) -> f64 { flops / f64(ns.max(1)) }
+fn fmt_ms(ns: int) -> f64 { f64(ns) / 1e6 }
+fn fmt_us(ns: int) -> f64 { f64(ns) / 1e3 }
+fn fmt_gbs(bytes: f64, ns: int) -> f64 { bytes / f64(ns.max(1)) }
+
+struct BenchEntry {
+    name: String
+    ns: int
+    time_str: String
+    metric: String
+}
+
+struct BenchWinner {
+    benchmark: String
+    winner: String
+    best_time: String
+    throughput: String
+    margin: String
+}
+
+fn record_winner(mut summary: List<BenchWinner>, label: str, entries: [BenchEntry]) {
+    if entries.is_empty() { return }
+    mut best_i = 0
+    mut second_i = -1
+    for i in 1..entries.len() {
+        if entries[i].ns < entries[best_i].ns {
+            second_i = best_i
+            best_i = i
+        } else if second_i < 0 || entries[i].ns < entries[second_i].ns {
+            second_i = i
+        }
+    }
+    let best = entries[best_i]
+    mut win_name = best.name
+    mut margin = "-"
+    if second_i >= 0 {
+        let sec = entries[second_i]
+        let ratio = f64(sec.ns) / f64(best.ns.max(1))
+        if f64(sec.ns) <= f64(best.ns) * 1.03 {
+            win_name = f"tie ({best.name} / {sec.name})"
+            margin = f"{ratio:.2}x"
+        } else {
+            margin = f"{ratio:.2}x vs {sec.name}"
+        }
+    }
+    print(f"  => winner: {win_name} ({best.time_str}, {margin})")
+    summary.push(BenchWinner(label, win_name, best.time_str, best.metric, margin))
+}
+
+fn print_winner_table(rows: [BenchWinner]) {
+    print("=== SUMMARY (FASTEST BACKEND IN RUSH 2) ===")
+    let head = ["benchmark", "fastest backend", "best time", "throughput", "vs runner-up"]
+    mut all_rows = List<List<String>>()
+    mut h = List<String>()
+    for x in head { h.push(x) }
+    all_rows.push(h)
+    for r in rows {
+        all_rows.push([r.benchmark, r.winner, r.best_time, r.throughput, r.margin])
+    }
+    mut widths = List<int>()
+    for i in 0..head.len() {
+        mut w = 0
+        for r in all_rows { if i < r.len() && r[i].len() > w { w = r[i].len() } }
+        widths.push(w)
+    }
+    for r in all_rows {
+        mut cells = List<String>()
+        for i in 0..head.len() {
+            let c = r[i]
+            let w = widths[i]
+            let pad = " ".repeat((w - c.len()).max(0))
+            cells.push(if i == 2 || i == 3 { pad + c } else { c + pad })
+        }
+        print(cells.join("  ").trim_end())
+    }
+}
+
+fn bench_gemm_f32(mut summary: List<BenchWinner>) {
+    print("=== 1. GEMM f32 ===")
+    let c = accel.caps()
+    print(f"caps: sme={c.sme} bf16={c.bf16} i8mm={c.i8mm} amx={c.amx} mps={c.mps}")
+    mut rng = Rng(seed: 101)
+    mut sink: f64 = 0.0
+
+    for n in [256, 512, 1024, 2048] {
+        let a = Tensor<f32, [_, _]>.randn([n, n], mut rng)
+        let b = Tensor<f32, [_, _]>.randn([n, n], mut rng)
+        let af = a.flatten()
+        let bf = b.flatten()
+        let flops = 2.0 * f64(n) * f64(n) * f64(n)
+        let reps = if n <= 256 { 9 } else if n <= 512 { 7 } else if n <= 1024 { 5 } else { 3 }
+        mut base_ns = 0
+        mut entries = List<BenchEntry>()
+
+        if n == 256 {
+            mut cbuf = List<f32>()
+            cbuf.resize(n * n, 0.0)
+            scalar_gemm_f32(af, bf, mut cbuf, n)
+            mut s: List<int> = []
+            for _ in 0..3 {
+                let t0 = time.now()
+                scalar_gemm_f32(af, bf, mut cbuf, n)
+                s.push((time.now() - t0).as_nanos())
+                sink += f64(cbuf[0])
+            }
+            base_ns = median_ns(mut s)
+            print(f"  n={n} scalar_3loop        : med={fmt_ms(base_ns):.3} ms  {fmt_gf(flops, base_ns):.1} GF/s")
+            entries.push(BenchEntry("scalar_3loop", base_ns, f"{fmt_ms(base_ns):.3} ms", f"{fmt_gf(flops, base_ns):.1} GF/s"))
+        }
+
+        // Index notation -> rt_product_f32 -> SME
+        {
+            let _w[i, j] = sum[k](a[i, k] * b[k, j])
+            sink += f64(_w[0, 0])
+            mut s: List<int> = []
+            for _ in 0..reps {
+                let t0 = time.now()
+                let y[i, j] = sum[k](a[i, k] * b[k, j])
+                s.push((time.now() - t0).as_nanos())
+                sink += f64(y[0, 0])
+            }
+            let med = median_ns(mut s)
+            let mn = min_ns(mut s)
+            let sp = if base_ns > 0 { f"  ({f64(base_ns) / f64(med.max(1)):.1}x)" } else { "" }
+            print(f"  n={n} index_gemm_f32(SME) : med={fmt_ms(med):.3} ms  min={fmt_ms(mn):.3} ms  {fmt_gf(flops, med):.1} GF/s{sp}")
+            entries.push(BenchEntry("index_gemm_f32(SME)", med, f"{fmt_ms(med):.3} ms", f"{fmt_gf(flops, med):.1} GF/s"))
+        }
+
+        // Tensor.matmul -> sys.rk_gemm_f32 -> SME
+        {
+            let _w = a.matmul(b)
+            sink += f64(_w[0, 0])
+            mut s: List<int> = []
+            for _ in 0..reps {
+                let t0 = time.now()
+                let y = a.matmul(b)
+                s.push((time.now() - t0).as_nanos())
+                sink += f64(y[0, 0])
+            }
+            let med = median_ns(mut s)
+            let mn = min_ns(mut s)
+            let sp = if base_ns > 0 { f"  ({f64(base_ns) / f64(med.max(1)):.1}x)" } else { "" }
+            print(f"  n={n} Tensor.matmul(SME)  : med={fmt_ms(med):.3} ms  min={fmt_ms(mn):.3} ms  {fmt_gf(flops, med):.1} GF/s{sp}")
+            entries.push(BenchEntry("Tensor.matmul(SME)", med, f"{fmt_ms(med):.3} ms", f"{fmt_gf(flops, med):.1} GF/s"))
+        }
+
+        // Apple AMX (Accelerate cblas_sgemm)
+        if c.amx {
+            mut cbuf = List<f32>()
+            cbuf.resize(n * n, 0.0)
+            let _ = accel.amx_sgemm(false, false, n, n, n, 1.0, af, n, bf, n, 0.0, mut cbuf, n)
+            sink += f64(cbuf[0])
+            mut s: List<int> = []
+            for _ in 0..reps {
+                let t0 = time.now()
+                let _ = accel.amx_sgemm(false, false, n, n, n, 1.0, af, n, bf, n, 0.0, mut cbuf, n)
+                s.push((time.now() - t0).as_nanos())
+                sink += f64(cbuf[0])
+            }
+            let med = median_ns(mut s)
+            let mn = min_ns(mut s)
+            let sp = if base_ns > 0 { f"  ({f64(base_ns) / f64(med.max(1)):.1}x)" } else { "" }
+            print(f"  n={n} AMX cblas_sgemm     : med={fmt_ms(med):.3} ms  min={fmt_ms(mn):.3} ms  {fmt_gf(flops, med):.1} GF/s{sp}")
+            entries.push(BenchEntry("AMX cblas_sgemm", med, f"{fmt_ms(med):.3} ms", f"{fmt_gf(flops, med):.1} GF/s"))
+        }
+
+        // Metal MPS FP32, FP16, simdgroup_matrix FP32 & FP16 (skip 2048 for simdgroup if slow)
+        if c.mps {
+            let _w = accel.mps_matmul_f32(a, b)
+            mut s: List<int> = []
+            for _ in 0..reps {
+                let t0 = time.now()
+                if let Ok(y) = accel.mps_matmul_f32(a, b) {
+                    s.push((time.now() - t0).as_nanos())
+                    sink += f64(y[0, 0])
+                }
+            }
+            if !s.is_empty() {
+                let med = median_ns(mut s)
+                let mn = min_ns(mut s)
+                print(f"  n={n} Metal MPS f32       : med={fmt_ms(med):.3} ms  min={fmt_ms(mn):.3} ms  {fmt_gf(flops, med):.1} GF/s")
+                entries.push(BenchEntry("Metal MPS f32", med, f"{fmt_ms(med):.3} ms", f"{fmt_gf(flops, med):.1} GF/s"))
+            }
+
+            let ah = a.quantize<f16>()
+            let bh = b.quantize<f16>()
+            let _wh = accel.mps_matmul_f16(ah, bh)
+            mut sh: List<int> = []
+            for _ in 0..reps {
+                let t0 = time.now()
+                if let Ok(y) = accel.mps_matmul_f16(ah, bh) {
+                    sh.push((time.now() - t0).as_nanos())
+                    sink += f64(y[0, 0])
+                }
+            }
+            if !sh.is_empty() {
+                let med = median_ns(mut sh)
+                let mn = min_ns(mut sh)
+                print(f"  n={n} Metal MPS f16       : med={fmt_ms(med):.3} ms  min={fmt_ms(mn):.3} ms  {fmt_gf(flops, med):.1} GF/s")
+                entries.push(BenchEntry("Metal MPS f16", med, f"{fmt_ms(med):.3} ms", f"{fmt_gf(flops, med):.1} GF/s"))
+            }
+
+            if n <= 1024 {
+                let _ws = accel.metal_simdgroup_gemm_f32(a, b)
+                mut ss: List<int> = []
+                for _ in 0..reps {
+                    let t0 = time.now()
+                    if let Ok(y) = accel.metal_simdgroup_gemm_f32(a, b) {
+                        ss.push((time.now() - t0).as_nanos())
+                        sink += f64(y[0, 0])
+                    }
+                }
+                if !ss.is_empty() {
+                    let med = median_ns(mut ss)
+                    let mn = min_ns(mut ss)
+                    print(f"  n={n} Metal simdgroup f32 : med={fmt_ms(med):.3} ms  min={fmt_ms(mn):.3} ms  {fmt_gf(flops, med):.1} GF/s")
+                    entries.push(BenchEntry("Metal simdgroup f32", med, f"{fmt_ms(med):.3} ms", f"{fmt_gf(flops, med):.1} GF/s"))
+                }
+
+                let _wsh = accel.metal_simdgroup_gemm_f16(ah, bh)
+                mut ssh: List<int> = []
+                for _ in 0..reps {
+                    let t0 = time.now()
+                    if let Ok(y) = accel.metal_simdgroup_gemm_f16(ah, bh) {
+                        ssh.push((time.now() - t0).as_nanos())
+                        sink += f64(y[0, 0])
+                    }
+                }
+                if !ssh.is_empty() {
+                    let med = median_ns(mut ssh)
+                    let mn = min_ns(mut ssh)
+                    print(f"  n={n} Metal simdgroup f16 : med={fmt_ms(med):.3} ms  min={fmt_ms(mn):.3} ms  {fmt_gf(flops, med):.1} GF/s")
+                    entries.push(BenchEntry("Metal simdgroup f16", med, f"{fmt_ms(med):.3} ms", f"{fmt_gf(flops, med):.1} GF/s"))
+                }
+            }
+        }
+        record_winner(mut summary, f"GEMM f32 n={n}", entries)
+    }
+    if sink == 1234567.89 { print("s") }
+}
+
+fn bench_gemm_f64(mut summary: List<BenchWinner>) {
+    print("=== 2. GEMM f64 ===")
+    mut sink: f64 = 0.0
+    for n in [256, 512] {
+        let af = (0..n * n).map(|i| f64(i % 17 - 8) * 0.05).collect<List<f64>>()
+        let bf = (0..n * n).map(|i| f64(i % 13 - 6) * 0.05).collect<List<f64>>()
+        let a = Tensor<f64, [_, _]>.from(af, [n, n])
+        let b = Tensor<f64, [_, _]>.from(bf, [n, n])
+        let flops = 2.0 * f64(n) * f64(n) * f64(n)
+        let reps = if n <= 256 { 7 } else { 5 }
+        mut base_ns = 0
+        mut entries = List<BenchEntry>()
+
+        if n == 256 {
+            mut cbuf = List<f64>()
+            cbuf.resize(n * n, 0.0)
+            scalar_gemm_f64(af, bf, mut cbuf, n)
+            mut s: List<int> = []
+            for _ in 0..3 {
+                let t0 = time.now()
+                scalar_gemm_f64(af, bf, mut cbuf, n)
+                s.push((time.now() - t0).as_nanos())
+                sink += cbuf[0]
+            }
+            base_ns = median_ns(mut s)
+            print(f"  n={n} scalar_3loop_f64    : med={fmt_ms(base_ns):.3} ms  {fmt_gf(flops, base_ns):.1} GF/s")
+            entries.push(BenchEntry("scalar_3loop_f64", base_ns, f"{fmt_ms(base_ns):.3} ms", f"{fmt_gf(flops, base_ns):.1} GF/s"))
+        }
+
+        let _w[i, j] = sum[k](a[i, k] * b[k, j])
+        sink += _w[0, 0]
+        mut s: List<int> = []
+        for _ in 0..reps {
+            let t0 = time.now()
+            let y[i, j] = sum[k](a[i, k] * b[k, j])
+            s.push((time.now() - t0).as_nanos())
+            sink += y[0, 0]
+        }
+        let med = median_ns(mut s)
+        let mn = min_ns(mut s)
+        let sp = if base_ns > 0 { f"  ({f64(base_ns) / f64(med.max(1)):.1}x)" } else { "" }
+        print(f"  n={n} index_gemm_f64(SME) : med={fmt_ms(med):.3} ms  min={fmt_ms(mn):.3} ms  {fmt_gf(flops, med):.1} GF/s{sp}")
+        entries.push(BenchEntry("index_gemm_f64(SME)", med, f"{fmt_ms(med):.3} ms", f"{fmt_gf(flops, med):.1} GF/s"))
+        if n == 256 {
+            record_winner(mut summary, "GEMM f64 n=256", entries)
+        }
+    }
+    if sink == 1234567.89 { print("s") }
+}
+
+fn bench_transposed_and_gemv(mut summary: List<BenchWinner>) {
+    print("=== 3. Transposed GEMM (NT) & GEMV f32 ===")
+    mut rng = Rng(seed: 202)
+    mut sink: f64 = 0.0
+
+    for n in [256, 512] {
+        let a = Tensor<f32, [_, _]>.randn([n, n], mut rng)
+        let b = Tensor<f32, [_, _]>.randn([n, n], mut rng)
+        let flops = 2.0 * f64(n) * f64(n) * f64(n)
+        let reps = if n <= 256 { 9 } else { 5 }
+        let _w[i, j] = sum[k](a[i, k] * b[j, k])
+        sink += f64(_w[0, 0])
+        mut s: List<int> = []
+        for _ in 0..reps {
+            let t0 = time.now()
+            let y[i, j] = sum[k](a[i, k] * b[j, k])
+            s.push((time.now() - t0).as_nanos())
+            sink += f64(y[0, 0])
+        }
+        let med = median_ns(mut s)
+        print(f"  GEMM NT n={n} index_f32_t : med={fmt_ms(med):.3} ms  {fmt_gf(flops, med):.1} GF/s")
+    }
+
+    for n in [512, 2048, 4096] {
+        let a = Tensor<f32, [_, _]>.randn([n, n], mut rng)
+        let x = Tensor<f32, [_]>.randn([n], mut rng)
+        let af = a.flatten()
+        let xf = x.flatten()
+        let flops = 2.0 * f64(n) * f64(n)
+        let bytes = f64(n * n * 4 + n * 4 * 2)
+        let reps = if n <= 512 { 15 } else if n <= 2048 { 9 } else { 5 }
+        mut base_ns = 0
+        mut entries = List<BenchEntry>()
+
+        if n <= 2048 {
+            mut ybuf = List<f32>()
+            ybuf.resize(n, 0.0)
+            scalar_gemv_f32(af, xf, mut ybuf, n)
+            mut s: List<int> = []
+            for _ in 0..3 {
+                let t0 = time.now()
+                scalar_gemv_f32(af, xf, mut ybuf, n)
+                s.push((time.now() - t0).as_nanos())
+                sink += f64(ybuf[0])
+            }
+            base_ns = median_ns(mut s)
+            print(f"  GEMV n={n} scalar_f32     : med={fmt_ms(base_ns):.3} ms  {fmt_gf(flops, base_ns):.1} GF/s  {fmt_gbs(bytes, base_ns):.1} GB/s")
+            entries.push(BenchEntry("scalar_f32", base_ns, f"{fmt_ms(base_ns):.3} ms", f"{fmt_gbs(bytes, base_ns):.1} GB/s"))
+        }
+
+        // Index notation -> rt_product_gemv_f32
+        {
+            let _w[i] = sum[k](a[i, k] * x[k])
+            sink += f64(_w[0])
+            mut s: List<int> = []
+            for _ in 0..reps {
+                let t0 = time.now()
+                let y[i] = sum[k](a[i, k] * x[k])
+                s.push((time.now() - t0).as_nanos())
+                sink += f64(y[0])
+            }
+            let med = median_ns(mut s)
+            let sp = if base_ns > 0 { f"  ({f64(base_ns) / f64(med.max(1)):.1}x)" } else { "" }
+            print(f"  GEMV n={n} index_gemv_f32 : med={fmt_ms(med):.3} ms  {fmt_gf(flops, med):.1} GF/s  {fmt_gbs(bytes, med):.1} GB/s{sp}")
+            entries.push(BenchEntry("index_gemv_f32", med, f"{fmt_ms(med):.3} ms", f"{fmt_gbs(bytes, med):.1} GB/s"))
+        }
+
+        // Tensor.matvec -> sys.rk_gemv_f32
+        {
+            let _w = a.matvec(x)
+            sink += f64(_w[0])
+            mut s: List<int> = []
+            for _ in 0..reps {
+                let t0 = time.now()
+                let y = a.matvec(x)
+                s.push((time.now() - t0).as_nanos())
+                sink += f64(y[0])
+            }
+            let med = median_ns(mut s)
+            let sp = if base_ns > 0 { f"  ({f64(base_ns) / f64(med.max(1)):.1}x)" } else { "" }
+            print(f"  GEMV n={n} Tensor.matvec  : med={fmt_ms(med):.3} ms  {fmt_gf(flops, med):.1} GF/s  {fmt_gbs(bytes, med):.1} GB/s{sp}")
+            entries.push(BenchEntry("Tensor.matvec", med, f"{fmt_ms(med):.3} ms", f"{fmt_gbs(bytes, med):.1} GB/s"))
+        }
+        record_winner(mut summary, f"GEMV f32 n={n}", entries)
+    }
+    if sink == 1234567.89 { print("s") }
+}
+
+fn bench_weights_quant(mut summary: List<BenchWinner>) {
+    print("=== 4. Quantized LLM Linear Projections (4096 x 4096) ===")
+    mut rng = Rng(seed: 303)
+    let rows = 4096
+    let cols = 4096
+    let m = Tensor<f32, [_, _]>.randn([rows, cols], mut rng)
+    let x = Tensor<f32, [_]>.randn([cols], mut rng).flatten()
+    let flops = 2.0 * f64(rows) * f64(cols)
+    mut sink: f64 = 0.0
+
+    mut w = weights.Weights()
+    w.add("f32", m)
+    w.add("f16", m.quantize<f16>())
+    w.add("bf16", m.quantize<bf16>())
+    w.add("q8_0", m.quantize<q8_0>())
+    w.add("q4_0", m.quantize<q4_0>())
+    w.add("q4_k", m.quantize<q4_k>())
+    w.add("q6_k", m.quantize<q6_k>())
+
+    mut y = List<f32>()
+    y.resize(rows, 0.0)
+    mut entries = List<BenchEntry>()
+    for name in ["f32", "f16", "bf16", "q8_0", "q4_0", "q4_k", "q6_k"] {
+        let wt = w.get(name).unwrap()
+        let wb = f64(wt.data.len())
+        let mib = wb / (1024.0 * 1024.0)
+        wt.matvec(x, mut y)
+        sink += f64(y[0])
+        mut s: List<int> = []
+        for _ in 0..7 {
+            let t0 = time.now()
+            wt.matvec(x, mut y)
+            s.push((time.now() - t0).as_nanos())
+            sink += f64(y[0])
+        }
+        let med = median_ns(mut s)
+        print(f"  matvec {name:5} ({mib:.1} MiB) : med={fmt_ms(med):.3} ms  {fmt_gf(flops, med):.1} GF/s  {fmt_gbs(wb, med):.1} GB/s")
+        entries.push(BenchEntry(name, med, f"{fmt_ms(med):.3} ms", f"{fmt_gf(flops, med):.1} GF/s"))
+    }
+    record_winner(mut summary, "Weight.matvec 4096x4096", entries)
+
+    // Batched prefill (batch=8) on F32 -> rk_gemm_f32_t (SME)
+    let batch = 8
+    let xb = Tensor<f32, [_]>.randn([batch * cols], mut rng).flatten()
+    mut yb = List<f32>()
+    yb.resize(batch * rows, 0.0)
+    let wf = w.get("f32").unwrap()
+    wf.products(xb, mut yb)
+    sink += f64(yb[0])
+    mut sb: List<int> = []
+    for _ in 0..5 {
+        let t0 = time.now()
+        wf.products(xb, mut yb)
+        sb.push((time.now() - t0).as_nanos())
+        sink += f64(yb[0])
+    }
+    let medb = median_ns(mut sb)
+    let bflops = 2.0 * f64(batch) * f64(rows) * f64(cols)
+    print(f"  products f32 (batch=8)   : med={fmt_ms(medb):.3} ms  {fmt_gf(bflops, medb):.1} GF/s")
+    if sink == 1234567.89 { print("s") }
+}
+
+fn bench_flash_attention(mut summary: List<BenchWinner>) {
+    print("=== 5. FlashAttention-2 (H=8, D=64, causal) ===")
+    mut rng = Rng(seed: 404)
+    let h = 8
+    let d = 64
+    mut sink: f64 = 0.0
+
+    for t in [64, 256, 512, 1024] {
+        let q = Tensor<f32, [_, _, _]>.randn([t, h, d], mut rng)
+        let k = Tensor<f32, [_, _, _]>.randn([t, h, d], mut rng)
+        let v = Tensor<f32, [_, _, _]>.randn([t, h, d], mut rng)
+        // Causal attention FLOPs ≈ 2 * H * T^2 * D (QK^T + PV, halved for causal)
+        let flops = 2.0 * f64(h) * f64(t) * f64(t) * f64(d)
+        let reps = if t <= 256 { 5 } else { 3 }
+        mut naive_ns = 0
+        mut entries = List<BenchEntry>()
+
+        if t <= 512 {
+            let _wn = nn.attention(q, k, v, causal: true)
+            sink += f64(_wn[0, 0, 0])
+            mut sn: List<int> = []
+            for _ in 0..reps {
+                let t0 = time.now()
+                let y = nn.attention(q, k, v, causal: true)
+                sn.push((time.now() - t0).as_nanos())
+                sink += f64(y[0, 0, 0])
+            }
+            naive_ns = median_ns(mut sn)
+            print(f"  T={t:4} naive nn.attention  : med={fmt_ms(naive_ns):.3} ms  {fmt_gf(flops, naive_ns):.1} GF/s")
+            entries.push(BenchEntry("naive nn.attention", naive_ns, f"{fmt_ms(naive_ns):.3} ms", f"{fmt_gf(flops, naive_ns):.1} GF/s"))
+
+            let _wc = nn.flash_attention_cpu(q, k, v, causal: true)
+            sink += f64(_wc.0[0, 0, 0])
+            mut sc: List<int> = []
+            for _ in 0..reps {
+                let t0 = time.now()
+                let y = nn.flash_attention_cpu(q, k, v, causal: true)
+                sc.push((time.now() - t0).as_nanos())
+                sink += f64(y.0[0, 0, 0])
+            }
+            let medc = median_ns(mut sc)
+            print(f"  T={t:4} flash_attn CPU tile : med={fmt_ms(medc):.3} ms  {fmt_gf(flops, medc):.1} GF/s")
+            entries.push(BenchEntry("flash_attn CPU tile", medc, f"{fmt_ms(medc):.3} ms", f"{fmt_gf(flops, medc):.1} GF/s"))
+        }
+
+        let _wg = nn.flash_attention(q, k, v, causal: true)
+        sink += f64(_wg[0, 0, 0])
+        mut sg: List<int> = []
+        for _ in 0..reps {
+            let t0 = time.now()
+            let y = nn.flash_attention(q, k, v, causal: true)
+            sg.push((time.now() - t0).as_nanos())
+            sink += f64(y[0, 0, 0])
+        }
+        let medg = median_ns(mut sg)
+        let sp = if naive_ns > 0 { f"  ({f64(naive_ns) / f64(medg.max(1)):.1}x vs naive)" } else { "" }
+        print(f"  T={t:4} flash_attn (auto)   : med={fmt_ms(medg):.3} ms  {fmt_gf(flops, medg):.1} GF/s{sp}")
+        entries.push(BenchEntry("flash_attn (auto)", medg, f"{fmt_ms(medg):.3} ms", f"{fmt_gf(flops, medg):.1} GF/s"))
+
+        let _wm = nn.flash_attention_gpu(q, k, v, causal: true)
+        sink += f64(_wm[0, 0, 0])
+        mut sm: List<int> = []
+        for _ in 0..reps {
+            let t0 = time.now()
+            let y = nn.flash_attention_gpu(q, k, v, causal: true)
+            sm.push((time.now() - t0).as_nanos())
+            sink += f64(y[0, 0, 0])
+        }
+        let medm = median_ns(mut sm)
+        let spm = if naive_ns > 0 { f"  ({f64(naive_ns) / f64(medm.max(1)):.1}x vs naive)" } else { "" }
+        print(f"  T={t:4} flash_attn (Metal)  : med={fmt_ms(medm):.3} ms  {fmt_gf(flops, medm):.1} GF/s{spm}")
+        entries.push(BenchEntry("flash_attn (Metal)", medm, f"{fmt_ms(medm):.3} ms", f"{fmt_gf(flops, medm):.1} GF/s"))
+        record_winner(mut summary, f"FlashAttention-2 T={t}", entries)
+    }
+    if sink == 1234567.89 { print("s") }
+}
+
+fn bench_gpu_workgroup() uses gpu {
+    print("=== 6. GPU Workgroup Shared Memory (Metal threadgroup) ===")
+    mut sink: f64 = 0.0
+    for n in [65536, 1048576] {
+        let src = (0..n).map(|i| f32(i % 97) * 0.1).collect<List<f32>>()
+        mut out = List<f32>()
+        out.resize(n, 0.0)
+        gpu.keep(src)
+        let bytes = f64(n * 4 * 2) // 1 read + 1 write
+
+        // Warmup
+        par(gpu: always) for i in 0..n {
+            let tid = gpu.local_id()
+            let gs = gpu.group_size()
+            gpu.shared_store_f32(tid, src[i])
+            gpu.barrier()
+            let peer = (tid + 1) % gs
+            out[i] = gpu.shared_load_f32(peer) + src[i]
+        }
+        sink += f64(out[0])
+
+        let reps = if n <= 65536 { 11 } else { 7 }
+        mut s: List<int> = []
+        for _ in 0..reps {
+            let t0 = time.now()
+            par(gpu: always) for i in 0..n {
+                let tid = gpu.local_id()
+                let gs = gpu.group_size()
+                gpu.shared_store_f32(tid, src[i])
+                gpu.barrier()
+                let peer = (tid + 1) % gs
+                out[i] = gpu.shared_load_f32(peer) + src[i]
+            }
+            s.push((time.now() - t0).as_nanos())
+            sink += f64(out[0])
+        }
+        let med = median_ns(mut s)
+        let mn = min_ns(mut s)
+        print(f"  N={n:7} threadgroup swap : med={fmt_ms(med):.3} ms  min={fmt_ms(mn):.3} ms  {fmt_gbs(bytes, med):.1} GB/s")
+    }
+    let st = gpu.stats()
+    print(f"  gpu.stats: launches={st.launches} rounds={st.rounds} busy={st.busy}")
+    if sink == 1234567.89 { print("s") }
+}
+
+fn bench_autodiff(mut summary: List<BenchWinner>) {
+    print("=== 7. Autodiff & Mixed-Precision Training ===")
+    mut rng = Rng(seed: 505)
+    mut sink: f64 = 0.0
+
+    // 7A. 2-layer MLP ([64, 128] -> [128, 128] -> [128, 32]) across precisions
+    let x = Tensor<f32, [_, _]>.randn([64, 128], mut rng)
+    let m = Mlp(
+        w1: Tensor<f32, [_, _]>.randn([128, 128], mut rng),
+        w2: Tensor<f32, [_, _]>.randn([128, 32], mut rng),
+    )
+    let targets = (0..64).map(|i| i % 32).collect<List<int>>()
+
+    mut mlp_entries = List<BenchEntry>()
+    for (label, prec) in [("F32", nn.Precision.F32), ("F16", nn.Precision.F16), ("BF16", nn.Precision.BF16), ("FP8E4M3", nn.Precision.FP8E4M3)] {
+        let (wl, _) = nn.value_and_grad_precision(|p| mlp_loss(p, x, targets), m, prec)
+        sink += f64(wl)
+        mut s: List<int> = []
+        for _ in 0..5 {
+            let t0 = time.now()
+            let (l, _) = nn.value_and_grad_precision(|p| mlp_loss(p, x, targets), m, prec)
+            s.push((time.now() - t0).as_nanos())
+            sink += f64(l)
+        }
+        let med = median_ns(mut s)
+        print(f"  MLP fwd+bwd {label:7}      : med={fmt_ms(med):.3} ms/step")
+        mlp_entries.push(BenchEntry(label, med, f"{fmt_ms(med):.3} ms", "-"))
+    }
+    record_winner(mut summary, "MLP fwd+bwd (64x128)", mlp_entries)
+
+    // 7B. Microbenchmarks of newly unlocked AD features (8x8 matrices)
+    let xa = Tensor<f32, [_, _]>.randn([8, 8], mut rng)
+    let xb = Tensor<f32, [_, _]>.randn([8, 8], mut rng)
+    let lin = Linear<8, 8>(w: xb)
+    let reps = 25
+    mut ad_entries = List<BenchEntry>()
+
+    {
+        mut s: List<int> = []
+        for _ in 0..reps {
+            let t0 = time.now()
+            let (l, _) = nn.value_and_grad(|a| {
+                let y[i, j] = a[i, j] * xb[i, j] + 1.0
+                let c[i, j] = sum[k](y[i, k] * a[k, j])
+                mean[i, j](c[i, j] * c[i, j])
+            }, xa)
+            s.push((time.now() - t0).as_nanos())
+            sink += f64(l)
+        }
+        let med = median_ns(mut s)
+        print(f"  AD index_notation (8x8)  : med={fmt_us(med):.1} us")
+        ad_entries.push(BenchEntry("index_notation", med, f"{fmt_us(med):.1} us", "-"))
+    }
+    {
+        mut s: List<int> = []
+        for _ in 0..reps {
+            let t0 = time.now()
+            let (l, _) = nn.value_and_grad(|a| a[0, 0] * a[1, 1] - a[0, 1] * a[1, 0] + a[0].sum(), xa)
+            s.push((time.now() - t0).as_nanos())
+            sink += f64(l)
+        }
+        let med = median_ns(mut s)
+        print(f"  AD single_element (8x8)  : med={fmt_us(med):.1} us")
+        ad_entries.push(BenchEntry("single_element", med, f"{fmt_us(med):.1} us", "-"))
+    }
+    {
+        mut s: List<int> = []
+        for _ in 0..reps {
+            let t0 = time.now()
+            let (l, _) = nn.value_and_grad(|a| { mut t = a; scale_first(mut t); (t * t).sum() }, xa)
+            s.push((time.now() - t0).as_nanos())
+            sink += f64(l)
+        }
+        let med = median_ns(mut s)
+        print(f"  AD mut_tensor (8x8)      : med={fmt_us(med):.1} us")
+        ad_entries.push(BenchEntry("mut_tensor", med, f"{fmt_us(med):.1} us", "-"))
+    }
+    {
+        mut s: List<int> = []
+        for _ in 0..reps {
+            let t0 = time.now()
+            let (l, _) = nn.value_and_grad(|p| p.apply(xa).sum(), lin)
+            s.push((time.now() - t0).as_nanos())
+            sink += f64(l)
+        }
+        let med = median_ns(mut s)
+        print(f"  AD generic_Linear (8x8)  : med={fmt_us(med):.1} us")
+        ad_entries.push(BenchEntry("generic_Linear", med, f"{fmt_us(med):.1} us", "-"))
+    }
+    {
+        mut s: List<int> = []
+        for _ in 0..reps {
+            let t0 = time.now()
+            let (l, _) = nn.value_and_grad(|a| {
+                let tot = a.sum()
+                if tot > 0.0 { tot * 2.0 } else { -tot }
+            }, xa)
+            s.push((time.now() - t0).as_nanos())
+            sink += f64(l)
+        }
+        let med = median_ns(mut s)
+        print(f"  AD comparisons (8x8)     : med={fmt_us(med):.1} us")
+        ad_entries.push(BenchEntry("comparisons", med, f"{fmt_us(med):.1} us", "-"))
+    }
+    {
+        mut s: List<int> = []
+        for _ in 0..reps {
+            let t0 = time.now()
+            let (l, _) = nn.value_and_grad(|a| (a * a.sum()).sum() + (a.mean() * a).sum(), xa)
+            s.push((time.now() - t0).as_nanos())
+            sink += f64(l)
+        }
+        let med = median_ns(mut s)
+        print(f"  AD scalar_tensor (8x8)   : med={fmt_us(med):.1} us")
+        ad_entries.push(BenchEntry("scalar_tensor", med, f"{fmt_us(med):.1} us", "-"))
+    }
+    {
+        mut s: List<int> = []
+        for _ in 0..reps {
+            let t0 = time.now()
+            let (l, _) = nn.value_and_grad(|a| a.max() + a.clamp(-1.0, 1.8).sum() + a[0, 0].pow(2.5) + a[0, 0].erf() + a[1, 1].sinh(), xa)
+            s.push((time.now() - t0).as_nanos())
+            sink += f64(l)
+        }
+        let med = median_ns(mut s)
+        print(f"  AD no_twin+FD (8x8)      : med={fmt_us(med):.1} us")
+        ad_entries.push(BenchEntry("no_twin+FD", med, f"{fmt_us(med):.1} us", "-"))
+    }
+    record_winner(mut summary, "AD 8x8 constructs", ad_entries)
+    if sink == 1234567.89 { print("s") }
+}
+
+fn main() {
+    mut summary = List<BenchWinner>()
+    bench_gemm_f32(mut summary)
+    bench_gemm_f64(mut summary)
+    bench_transposed_and_gemv(mut summary)
+    bench_weights_quant(mut summary)
+    bench_flash_attention(mut summary)
+    bench_gpu_workgroup()
+    bench_autodiff(mut summary)
+    print("")
+    print_winner_table(summary)
+    print("=== DONE ===")
+}

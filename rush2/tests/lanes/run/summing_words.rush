@@ -1,0 +1,50 @@
+// The sign of a 32-bit input belongs to the conversion into the total.
+// Adjacent values may sum beyond one word in either direction.
+fn both(a: [u32], b: [i32], n: int, from: int) -> (int, int) {
+    mut x = 0
+    mut y = 0
+    for i in from..n {
+        x += int(a[i])
+        y += int(b[i])
+    }
+    (x, y)
+}
+
+fn low(a: [i32]) -> int {
+    mut x = 0
+    for v in a { x += int(v) }
+    x
+}
+
+fn high(a: [u32]) -> int {
+    mut x = 0
+    for v in a { x += int(v) }
+    x
+}
+
+fn main() {
+    for n in [0, 1, 2, 3, 4, 5, 6, 7, 8, 15, 16, 29, 31, 32, 33, 65, 127, 257, 1025] {
+        mut a = [u32.MAX; n]
+        mut b = [i32.MIN; n]
+        assert high(a) == int(u32.MAX) * n
+        assert low(b) == int(i32.MIN) * n
+        for i in 0..n {
+            if i % 7 == 2 { b[i] = i32.MAX }
+            if i % 5 == 3 { a[i] = u32(1) << 31 }
+        }
+        for start in [0, 1, 2, 3, 8, 31] {
+            mut x = 0
+            mut y = 0
+            mut i = n
+            while i > start {
+                i -= 1
+                x = x +% int(a[i])
+                y = y +% int(b[i])
+            }
+            let (s, t) = both(a, b, n, start)
+            assert s == x && t == y
+            if start == 0 { assert high(a) == s && low(b) == t }
+        }
+    }
+    print("ok")
+}

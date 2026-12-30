@@ -1,0 +1,38 @@
+// A register may hold an actual vector, or a pair such as a view's address
+// and length. Check choices, signed zero, and reads at another lane width.
+fn values(a: u64, b: u64, pick: bool) {
+    let v = if pick { u64x2.from([a, b]) } else { u64x2.from([b, a]) }
+    let lo = if pick { a } else { b }
+    let hi = if pick { b } else { a }
+    assert v.lane(0) == lo && v.lane(1) == hi
+    let halves = u32x4.from_bits(v)
+    assert halves.lane(3) == u32(hi >> 32)
+    assert halves.lane(0) == u32.wrapping(lo)
+    let floats = f64x2.from([f64.from_bits(a), f64.from_bits(b)])
+    assert u64.from_bits(floats.lane(1)) == b
+}
+
+fn lines(text: str) -> int ! Error {
+    mut total = 0
+    for line in text.lines() { total += int.parse(line)? }
+    total
+}
+
+fn keep(text: str) -> List<str> {
+    mut out = List<str>()
+    for s in text.lines() { out.push(s) }
+    out
+}
+
+fn main() ! Error {
+    for s in [false, true] {
+        values(7, u64(1) << 63, s)
+        values(u64.MAX, 0x7ff8_1234_5678_9abc, s)
+    }
+    assert lines("1\r\n-2\n+13\n9")? == 21
+    assert lines("15\ninvalid\n") is Err(_)
+    assert lines("3\n\n1") is Err(_)
+    let xs = keep("alpha\n\nbeta\r\nend")
+    assert xs.len() == 4 && xs[0] == "alpha" && xs[1] == "" && xs[2] == "beta" && xs[3] == "end"
+    print("ok")
+}

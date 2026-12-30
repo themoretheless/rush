@@ -69,6 +69,7 @@ fn US_FREE() -> int { return 0 }        // wrapping is right
 fn US_SMALL() -> int { return 1 }       // checked, every addend is small
 fn US_WATCH() -> int { return 2 }       // checked, the addends have to be looked at
 fn US_SEEN() -> int { return 3 }        // wrapping is right, and the values in between are used: a running sum
+fn US_SCALE() -> int { return 5 }       // h = h*k + x, wrapping, k in UR_LIST + 1
 fn US_AHEAD() -> int { return 4 }       // a running sum that is checked: the addends of a turn are looked at before anything is stored
 
 // Addends are small between -UN_SMALL and UN_SMALL: 32 of them stay far below 2^62
@@ -86,6 +87,17 @@ fn un_is_carry(m: Ir, v: int) -> bool {
     if m.ins.op[c] != O_ICMP() || (m.ins.k[c] & 255) != C_ULT() { return false }
     let sum = m.ins.a[c]
     return m.ins.op[sum] == O_ADD() && (m.ins.b[c] == m.ins.a[sum] || m.ins.b[c] == m.ins.b[sum])
+}
+
+// One term per round, no observer of the intermediate states. Only
+// ordinary word arithmetic distributes through a wrapping product.
+fn un_scaled(m: Ir, g: Cfg, p: int, v: int) -> int {
+    if g.w.x.uses.d[p] != 1 { return 0 - 1 }
+    for i in irange(0, 2) {
+        let a = if i == 0 { m.ins.a[v] } else { m.ins.b[v] }
+        if is_opc(m, a, O_MUL()) && m.ins.a[a] == p && g.w.x.uses.d[a] == 1 { return a }
+    }
+    return 0 - 1
 }
 
 fn un_sum(m: Ir, mut g: Cfg, r: int, p: int, alone: bool) -> bool {
@@ -113,6 +125,17 @@ fn un_sum(m: Ir, mut g: Cfg, r: int, p: int, alone: bool) -> bool {
         if !dominates(g, m.ins.blk[v], latch) || (n > 0 && g.w.x.uses.d[v] != 1) || (n == 0 && g.w.x.uses.d[v] != 1 + un_far_uses(m, g, r, v)) { break }
         let a = m.ins.a[v]
         let b = m.ins.b[v]
+        if n == 0 && op == O_ADD() {
+            let prod = un_scaled(m, g, p, v)
+            if prod >= 0 {
+                g.w.x.red.d[row + UR_COUNT()] = 1
+                g.w.x.red.d[row + UR_MODE()] = US_SCALE()
+                g.w.x.red.d[row + UR_LIST()] = if prod == a { b } else { a }
+                g.w.x.red.d[row + UR_LIST() + 1] = right_num(m, prod)
+                g.w.x.red.d[row + UR_ADDS()] = v
+                return true
+            }
+        }
         let on = if a == p || b == p { p } else if m.ins.op[a] == op && un_leads(m, g, r, a, p, op) { a } else { b }
         g.w.x.red.d[row + UR_LIST() + n] = if on == a { b } else { a }
         // The upper half of a total of 128 bits: the carry goes into it with one instruction as long as nothing stands between them
@@ -208,6 +231,7 @@ fn UM_TESTS() -> int { return 8 }       // instructions that a turn gets then
 fn UM_CHECKS() -> int { return 9 }      // checks with a jump of their own
 fn UM_PAIRS() -> int { return 10 }      // loads for checks of a whole turn that stand next to those of the next round
 fn UM_AHEAD() -> int { return 11 }      // running sums that are checked for a whole turn
+fn UM_SCALE() -> int { return 13 }      // cycles for one scaled sum per turn
 fn UM_ASK() -> int { return 12 }        // a store that may meet a load of a turn is asked about in front of the loop (un_apart)
 
 fn un_is_beside(m: Ir, v: int, w: int) -> bool {
@@ -219,7 +243,7 @@ fn un_is_beside(m: Ir, v: int, w: int) -> bool {
 
 // False when something in the loop takes so long that the rest does not matter
 fn un_measure(m: Ir, mut g: Cfg, r: int) -> bool {
-    ints_fill(g.w.p, 13, 0)
+    ints_fill(g.w.p, 14, 0)
     mut i = 0
     while i < g.w.t.count.d[r] {
         let b = lp_block(g.w.t, r, i)
@@ -267,7 +291,8 @@ fn un_phis(m: Ir, mut g: Cfg, r: int) {
             let mode = g.w.x.red.d[row + UR_MODE()]
             g.w.p.d[UM_SUMS()] = max2(g.w.p.d[UM_SUMS()], n)
             // The jump of a checked addition goes; watching takes an instruction for every addend
-            if mode != US_FREE() { g.w.p.d[UM_TESTS()] += 2 }
+            if mode == US_SCALE() { g.w.p.d[UM_SCALE()] = un_latency(O_MUL()) + 1 }
+            else if mode != US_FREE() { g.w.p.d[UM_TESTS()] += 2 }
             if mode == US_SMALL() { g.w.p.d[UM_WATCH()] -= n }
             if mode == US_WATCH() { g.w.p.d[UM_TESTS()] += 3 }
         } else if un_running(m, g, r, p) {
@@ -319,18 +344,20 @@ fn un_time(m: Ir, g: Cfg, r: int, n: int, saved: int) -> int {
     let loads = g.w.p.d[UM_LOADS()] * 140 - if joined { g.w.p.d[UM_PAIRS()] * 70 } else { 0 }
     let work = max2(g.w.p.d[UM_FLOATS()] * 105, max2(loads, g.w.p.d[UM_STORES()] * 210))
     let chain = max2(g.w.p.d[UM_CHAIN()], if n > 1 { 0 } else { g.w.p.d[UM_SUMS()] })
+    let scaled = g.w.p.d[UM_SCALE()] * 420 / n
     // On x86-64 the jump back delays the chain a little: a round of one cycle took 1.15 to 1.25 alone, 1.03 to 1.05 in a turn of two, 1.0 in one of four
     let back = if m.ops.flags[O_NO_RECORDS()] != 0 { 100 / n } else { 0 }
     // One jump that is taken per turn, every other branch inside a round, and the jumps of checks that never happen
     let jumps = (420 + (210 * (g.w.t.count.d[r] - 1) + 168 * (checks - early)) * n) / n
-    return max2(max2(max2(work, ints * 60), max2(chain * 420 + back, jumps)), (all * 42 * n + shared * 42) / n)
+    return max2(max2(max2(work, ints * 60), max2(max2(chain * 420, scaled) + back, jumps)), (all * 42 * n + shared * 42) / n)
 }
 
 // Variables that hand their values on, as in (c, b, a) = (b, a, x): each of them costs a move in every round. In a turn of as many rounds
 // as there are variables every value stays in its register until it is not needed any more.
-// Rounds of a turn that leaves out such moves, 0 = there are too few of them. Only x86-64, where it was measured
+// Rounds of a turn that leaves out such moves, 0 = there are too few of them. On ARM limit this to straight-line integer loops.
 fn un_ring(m: Ir, g: Cfg, r: int, size: int) -> int {
-    if m.ops.flags[O_NO_RECORDS()] == 0 { return 0 }
+    let arm = m.ops.flags[O_NO_RECORDS()] == 0
+    if arm && (g.w.t.count.d[r] != 1 || g.w.p.d[UM_CHECKS()] != 0 || g.w.p.d[UM_FLOATS()] != 0) { return 0 }
     mut n = 0
     mut p = m.blk.first[g.w.t.head.d[r]]
     while lp_is_phi(m, p) {
@@ -345,9 +372,26 @@ fn un_ring(m: Ir, g: Cfg, r: int, size: int) -> int {
 
 fn UN_RING() -> int { return 480 }      // most instructions of such a turn
 
+// A chain of wrapping affine updates with an observed state at every
+// step. After unrolling, sm_add can express all states in a group from
+// its first input. The copies still perform every store in order.
+fn un_affine(m: Ir, g: Cfg, r: int) -> bool {
+    if m.ops.flags[O_NO_RECORDS()] != 0 || g.w.t.count.d[r] != 1 || g.w.x.red.n != 0 { return false }
+    if g.w.p.d[UM_STORES()] != 1 || g.w.p.d[UM_LOADS()] != 0 || g.w.p.d[UM_CHECKS()] != 0 || g.w.p.d[UM_FLOATS()] != 0 { return false }
+    let h = g.w.t.head.d[r]
+    mut p = m.blk.first[h]
+    while lp_is_phi(m, p) {
+        let v = lp_phi_of(m, p, h)
+        if is_opc(m, v, O_ADD()) && un_scaled(m, g, p, v) >= 0 { return true }
+        p = m.ins.nx[p]
+    }
+    return false
+}
+
 // Rounds in a turn, 0 = the loop stays as it is
 fn un_copies(m: Ir, mut g: Cfg, r: int) -> int {
     let size = lp_size(g, m, r)
+    if size <= 14 && un_affine(m, g, r) { return 8 }
     let ring = un_ring(m, g, r, size)
     if ring > 0 && g.w.p.d[UM_AHEAD()] == 0 { return ring }
     let now = un_time(m, g, r, 1, 0)
@@ -809,19 +853,26 @@ fn un_look(mut m: Ir, mut g: Cfg, before: int) -> int {
 fn un_join(mut m: Ir, mut g: Cfg, row: int) {
     let op = g.w.x.red.d[row + UR_OP()]
     let ty = m.ins.ty[g.w.x.red.d[row + UR_PHI()]]
+    // A scaled turn has one term per round and a power of two rounds.
+    // Joining adjacent partial sums doubles the exponent at every level.
+    let scaled = g.w.x.red.d[row + UR_MODE()] == US_SCALE()
+    mut k = if scaled { g.w.x.red.d[row + UR_LIST() + 1] } else { 1 }
     mut n = g.w.q.n
     while n > 1 {
         mut i = 0
         while i < n / 2 {
-            let x = lp_bin(m, g, op, ty, g.w.q.d[2 * i], g.w.q.d[2 * i + 1])
+            let left = g.w.q.d[2 * i]
+            let x = lp_bin(m, g, op, ty, if scaled { lp_muli(m, g, left, k) } else { left }, g.w.q.d[2 * i + 1])
             g.w.q.d[i] = x
             i += 1
         }
         if (n & 1) != 0 { g.w.q.d[i] = g.w.q.d[n - 1] }
         n = (n + 1) / 2
+        k = lp_wrap(ty, k * k)
     }
     let at = un_place(g, row)
-    let sum = lp_bin(m, g, op, ty, g.w.b.d[at], g.w.q.d[0])
+    let start = g.w.b.d[at]
+    let sum = lp_bin(m, g, op, ty, if scaled { lp_muli(m, g, start, k) } else { start }, g.w.q.d[0])
     g.w.s.d[at] = sum
 }
 
@@ -885,19 +936,73 @@ fn un_rest(mut m: Ir, g: Cfg, from: int, rest: int, list: Ints) {
     }
 }
 
+// A chain of 64-bit products cannot be done on all lanes of a NEON
+// register. Interleave several independent chains instead. A single
+// unit-stride load and store of the very same word proves independence.
+// Between them allow only total arithmetic. The following induction and
+// branch must have no use of those results.
+fn un_words(m: Ir, g: Cfg, r: int) -> int {
+    if m.ops.flags[O_NO_RECORDS()] != 0 || g.w.t.count.d[r] != 1 || g.w.x.red.n != 0 { return 0 - 1 }
+    let h = g.w.t.head.d[r]
+    let i = m.blk.first[h]
+    if !lp_is_phi(m, i) || m.ins.ty[i] != T_I64() || !lp_const_is(m, lp_phi_of(m, i, g.w.t.pre.d[r]), 0) { return 0 - 1 }
+    let first = m.ins.nx[i]
+    if m.ins.op[first] != O_LOAD() || m.ins.b[first] != i || (m.ins.k[first] & 255) != M_I64() + (3 << 4) { return 0 - 1 }
+    if (m.ins.k[first] & (MF_ANY() + MF_RO())) != 0 || lp_varies(g, m, r, m.ins.a[first]) { return 0 - 1 }
+    mut count = 0
+    mut v = m.ins.nx[first]
+    while m.ins.op[v] >= O_ADD() && m.ins.op[v] <= O_ROR() {
+        if m.ins.op[v] == O_MUL() { count += 1 }
+        v = m.ins.nx[v]
+    }
+    if count < 4 || m.ins.op[v] != O_STORE() || (m.ins.k[v] & 255) != (m.ins.k[first] & 255) || (m.ins.k[v] & MF_FREE()) != 0 { return 0 - 1 }
+    if m.ins.a[v] != m.ins.a[first] || m.ins.b[v] != i || m.ins.x[v] != m.ins.x[first] { return 0 - 1 }
+    let inc = m.ins.nx[v]
+    if !hc_is_step(m, inc, i, O_ADD()) || lp_phi_of(m, i, h) != inc { return 0 - 1 }
+    let test = m.ins.nx[inc]
+    if test != m.ins.a[m.blk.last[h]] || m.ins.nx[test] != m.blk.last[h] || lp_latch_cond(m, g, r) != C_LT() || lp_latch_left(m, g, r) != inc { return 0 - 1 }
+    return first
+}
+
+// The starts are the cloned loads. Keep instruction order within each
+// chain. All stores come after every load and before the combined test.
+fn un_interleave(mut m: Ir, mut starts: Ints, end: int) {
+    let at = m.blk.last[end]
+    mut more = true
+    while more {
+        more = m.ins.op[starts.d[0]] != O_STORE()
+        for k in irange(0, starts.n) {
+            let v = starts.d[k]
+            starts.d[k] = m.ins.nx[v]
+            ins_unlink(m, v)
+            ins_link_before(m, v, at)
+        }
+    }
+}
+
 // Writes the loop of `rounds` rounds, `copies` in a turn, behind block `front`
-fn un_write(mut m: Ir, mut g: Cfg, r: int, front: int, rest: int, rounds: int) {
+fn un_write(mut m: Ir, mut g: Cfg, r: int, front: int, rest: int, rounds: int, words: int, probe: int) {
     let copies = g.w.x.now.copies
     lp_at_end(g, m, front)
     let last = un_last(m, g, r, rounds)
     let all = if rounds == g.w.x.now.trip { last } else { un_last(m, g, r, g.w.x.now.trip) }
     mut end = un_round(m, g, r, front, true, rest)
     let head = lp_got_block(g, g.w.t.head.d[r])
+    mut tick = 0 - 1
+    mut base = 0 - 1
+    if probe >= 0 {
+        tick = m.ins.a[lp_latch_left(m, g, r)]
+        base = lp_got(g, tick)
+    }
+    if words >= 0 { g.w.q.n = 0 ; ints_push(g.w.q, lp_got(g, words)) }
     mut i = 1
     while i < copies {
         end = un_round(m, g, r, end, false, rest)
+        if probe >= 0 { un_probe_move(m, g, head, lp_got(g, tick), base, i, lp_got(g, probe)) }
+        if words >= 0 { ints_push(g.w.q, lp_got(g, words)) }
         i += 1
     }
+    if words >= 0 { un_interleave(m, g.w.q, end) }
     m.blk.facts[head] = LF_DONE() + (m.blk.facts[g.w.t.head.d[r]] & LF_INDEPENDENT())
     // One test for the whole turn, and that the next one has nothing to fear
     let x = lp_got(g, lp_latch_left(m, g, r))
@@ -949,11 +1054,11 @@ fn un_finish(mut m: Ir, mut g: Cfg, r: int, out: int, rest: int, x: int, all: in
 
 fn un_loop(mut m: Ir, mut g: Cfg, r: int) -> bool {
     let pre = g.w.t.pre.d[r]
-    let h = g.w.t.head.d[r]
     if pre < 0 || g.w.t.latch.d[r] < 0 { return false }
     if lp_latch_cond(m, g, r) < 0 || !lp_ends(m, g, r) || lp_size(g, m, r) > 60 { return false }
-    // Several ways out: the text decides, mostly after a few rounds. On x86-64 the way into the turns costs more than they save
-    if m.ops.flags[O_NO_RECORDS()] != 0 && !lp_one_exit(g, m, r) { return false }
+    // An early exit often comes after just a few bytes. Computing a trip
+    // count and setting up a separate tail costs more than those steps.
+    if !lp_one_exit(g, m, r) { return false }
     lp_close(m, g, r)
     lp_count_uses(m, g)
     if !un_measure(m, g, r) { return false }
@@ -961,7 +1066,14 @@ fn un_loop(mut m: Ir, mut g: Cfg, r: int) -> bool {
     un_phis(m, g, r)
     un_checks(m, g, r)
     un_ahead(m, g, r)
-    let copies = un_copies(m, g, r)
+    let words = un_words(m, g, r)
+    let copies = if words >= 0 { 8 } else { un_copies(m, g, r) }
+    return un_turns(m, g, r, copies, words, 0 - 1, 0 - 1)
+}
+
+fn un_turns(mut m: Ir, mut g: Cfg, r: int, copies: int, words: int, probe: int, guard: int) -> bool {
+    let pre = g.w.t.pre.d[r]
+    let h = g.w.t.head.d[r]
     if copies == 0 || g.w.grown + copies * lp_size(g, m, r) > 2000 { return false }
     if !un_is_joined(g, copies) { g.w.x.bad.n = 0 }
     g.w.x.now.copies = copies
@@ -972,7 +1084,7 @@ fn un_loop(mut m: Ir, mut g: Cfg, r: int) -> bool {
     // When the last step of the counter may leave its type it is checked, and the copies keep the check
     g.w.x.now.trip = g.w.v.trip
     g.w.x.now.total = g.w.v.trip
-    mut ok = vec_limits(m, g, r)
+    mut ok = lp_both(m, g, guard, vec_limits(m, g, r))
     if copies > 1 { ok = lp_both(m, g, ok, un_apart(m, g, r, copies)) }
     let rounds = if copies == 1 { g.w.x.now.total } else { lp_bin(m, g, O_AND(), T_I64(), g.w.x.now.total, lp_int(m, g, T_I64(), 0 - copies)) }
     ok = lp_both(m, g, ok, lp_cmp(m, g, C_NE(), rounds, lp_int(m, g, T_I64(), 0)))
@@ -992,7 +1104,7 @@ fn un_loop(mut m: Ir, mut g: Cfg, r: int) -> bool {
         lp_phi_add(m, q, pre, lp_phi_of(m, p, pre))
         p = m.ins.nx[p]
     }
-    un_write(m, g, r, front, rest, rounds)
+    un_write(m, g, r, front, rest, rounds, words, probe)
     p = m.blk.first[h]
     mut q = m.blk.first[rest]
     while lp_is_phi(m, p) {
@@ -1005,4 +1117,111 @@ fn un_loop(mut m: Ir, mut g: Cfg, r: int) -> bool {
     m.blk.facts[h] = bor(m.blk.facts[h], LF_DONE())
     lp_did(g, LD_UNROLL())
     return true
+}
+
+// A loop of independent lookups: the first probe uses a masked
+// index, and a short inner loop may have to keep looking. Issue the
+// first loads together. Leave the searches and all reductions in order.
+fn un_probe_guard(mut m: Ir, mut g: Cfg, r: int, v: int) -> int {
+    let pre = g.w.t.pre.d[r]
+    let width = lp_mem_size(lp_mem_fmt(m, v))
+    let scale = lp_mem_scale(m, v)
+    if m.ins.x[v] != 0 || 1 << scale != width || lp_varies(g, m, r, m.ins.a[v]) { return 0 - 1 }
+    mut index = m.ins.b[v]
+    if index < 0 || m.ins.ty[index] != T_I64() { return 0 - 1 }
+    mut shift = 0
+    if m.ins.op[index] == O_SHL() && lp_is_const(m, m.ins.b[index]) {
+        shift = m.ins.x[m.ins.b[index]]
+        if shift < 0 || shift > 8 { return 0 - 1 }
+        index = m.ins.a[index]
+    }
+    if m.ins.op[index] != O_AND() { return 0 - 1 }
+    let mask = m.ins.b[index]
+    if lp_varies(g, m, r, mask) { return 0 - 1 }
+    for i in irange(0, g.w.v.extents.n) {
+        let e = g.w.v.extents.d[i]
+        if m.ins.op[e] != O_EXTENT() || m.ins.a[e] != m.ins.a[v] || m.ins.x[e] != width || !dominates(g, m.ins.blk[e], pre) { continue }
+        // Every possible index must fit, including a key beyond a
+        // search that never terminates. The extent bounds the shift.
+        lp_at_end(g, m, pre)
+        let len = m.ins.b[e]
+        let n = lp_bin(m, g, O_SHR(), T_I64(), len, lp_int(m, g, T_I64(), shift))
+        return lp_cmp(m, g, C_ULT(), mask, n)
+    }
+    return 0 - 1
+}
+
+// All dependencies up to and including the load are either invariant
+// or computed here, from the induction variable alone. Checks stay in
+// their old positions. The entry guard proves the load safe by itself.
+fn un_probe_load(m: Ir, g: Cfg, r: int, tick: int) -> int {
+    let h = g.w.t.head.d[r]
+    mut v = m.blk.first[h]
+    while lp_is_phi(m, v) { v = m.ins.nx[v] }
+    while v != m.blk.last[h] {
+        let op = m.ins.op[v]
+        if op == O_CHKIDX() { v = m.ins.nx[v] ; continue }
+        if op != O_LOAD() {
+            if m.ins.ty[v] != T_I64() || (op_flags(m, v) & (OF_KEEP() + OF_TRAP() + OF_READ() + OF_WRITE())) != 0 { return 0 - 1 }
+        }
+        for k in irange(0, n_uses(m, v)) {
+            let a = use_at(m, v, k)
+            if a != tick && lp_varies(g, m, r, a) && (lp_is_phi(m, a) || m.ins.blk[a] != h) { return 0 - 1 }
+        }
+        if op == O_LOAD() { return v }
+        v = m.ins.nx[v]
+    }
+    return 0 - 1
+}
+
+fn un_probes(mut m: Ir, mut g: Cfg, inner: int) -> bool {
+    let r = g.w.t.up.d[inner]
+    if r < 0 || g.w.t.count.d[inner] != 1 || g.w.t.count.d[r] > 6 { return false }
+    let pre = g.w.t.pre.d[r]
+    let h = g.w.t.head.d[r]
+    if pre < 0 || g.w.t.latch.d[r] < 0 || (m.blk.facts[h] & LF_DONE()) != 0 || lp_size(g, m, r) > 46 { return false }
+    if lp_latch_cond(m, g, r) != C_LT() || !lp_one_exit(g, m, r) { return false }
+    let step = lp_latch_left(m, g, r)
+    if m.ins.op[step] != O_ADD() || m.ins.ty[step] != T_I64() || !lp_const_is(m, m.ins.b[step], 1) { return false }
+    let tick = m.ins.a[step]
+    if !lp_is_phi(m, tick) || m.ins.blk[tick] != h || lp_phi_of(m, tick, g.w.t.latch.d[r]) != step { return false }
+    if !lp_const_is(m, lp_phi_of(m, tick, pre), 0) { return false }
+    let load = un_probe_load(m, g, r, tick)
+    if load < 0 || !un_measure(m, g, r) || g.w.p.d[UM_STORES()] != 0 { return false }
+    // Only batch a search which can revisit this table. Unrolling a
+    // whole unrelated loop for one initial load is rarely profitable.
+    let body = g.w.t.head.d[inner]
+    mut a = m.blk.first[body]
+    while a != m.blk.last[body] && !(m.ins.op[a] == O_LOAD() && m.ins.a[a] == m.ins.a[load]) { a = m.ins.nx[a] }
+    if a == m.blk.last[body] { return false }
+    lp_facts_of(m, g, r)
+    if !lp_ends(m, g, r) { return false }
+    let guard = un_probe_guard(m, g, r, load)
+    if guard < 0 || lp_const_is(m, guard, 0) { return false }
+    lp_close(m, g, r)
+    g.w.x.now.r = r
+    g.w.x.red.n = 0
+    g.w.x.lim.n = 0
+    g.w.x.bad.n = 0
+    g.w.x.list.n = 0
+    g.w.x.near.n = 0
+    return un_turns(m, g, r, 4, 0 - 1, load, guard)
+}
+
+fn un_probe_move(mut m: Ir, mut g: Cfg, head: int, tick: int, first: int, i: int, load: int) {
+    lp_at_end(g, m, head)
+    let x = lp_addi(m, g, first, i)
+    mut v = m.blk.first[m.ins.blk[load]]
+    while lp_is_phi(m, v) { v = m.ins.nx[v] }
+    while true {
+        let next = m.ins.nx[v]
+        if m.ins.op[v] != O_CHKIDX() {
+            for j in irange(0, n_uses(m, v)) { if use_at(m, v, j) == tick { set_use(m, v, j, x) } }
+            if v == load { m.ins.k[v] = bor(m.ins.k[v], MF_ANY()) }
+            ins_unlink(m, v)
+            ins_link_before(m, v, m.blk.last[head])
+        }
+        if v == load { return }
+        v = next
+    }
 }

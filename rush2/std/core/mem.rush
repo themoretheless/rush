@@ -1,5 +1,9 @@
 //! Raw memory: the operations of the machine under the containers of the library. Nothing here is checked; only native packages may use it
 
+// Set together with target.ARCH by the compiler, even when only core
+// is present. Older compilers leave it empty and use portable code.
+const ARCH: str = ""
+
 impl<T> Ptr<T> {
     /// An address that is not 0 and has no memory: the content of an empty container
     @builtin("empty") pub extern fn empty() -> Ptr<T>

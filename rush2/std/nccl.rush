@@ -1,0 +1,225 @@
+//! Direct NCCL multi-GPU collectives (loaded dynamically via dlopen; override with RUSH_NCCL_LIB)
+//! plus an in-process `LocalGroup` software collective communicator for testing & CPU data-parallel training.
+
+pub fn is_available() -> bool { sys.nccl_available() }
+pub fn version() -> int { sys.rt_nccl_version() }
+
+pub enum DType { I8, U8, I32, U32, I64, U64, F16, F32, F64, BF16, FP8E4M3, FP8E5M2 }
+
+impl DType {
+    pub fn code(self) -> int {
+        match self {
+            I8 => 0, U8 => 1, I32 => 2, U32 => 3, I64 => 4, U64 => 5,
+            F16 => 6, F32 => 7, F64 => 8, BF16 => 9, FP8E4M3 => 10, FP8E5M2 => 11,
+        }
+    }
+}
+
+pub enum ReduceOp { Sum, Prod, Max, Min, Avg }
+
+impl ReduceOp {
+    pub fn code(self) -> int {
+        match self { Sum => 0, Prod => 1, Max => 2, Min => 3, Avg => 4 }
+    }
+}
+
+pub struct UniqueId { pub bytes: [u8; 128] }
+
+impl UniqueId {
+    pub fn generate() -> UniqueId ! Error {
+        mut b = [u8(0); 128]
+        let st = sys.rt_nccl_unique_id(Ptr.of(mut b[0]))
+        if st != 0 { return Err(Error(f"ncclGetUniqueId failed (status {st})", Unsupported)) }
+        Ok(UniqueId(bytes: b))
+    }
+}
+
+pub fn group_start() ! Error {
+    let st = sys.rt_nccl_group_start()
+    if st != 0 { return Err(Error(f"ncclGroupStart failed (status {st})", Other)) }
+}
+
+pub fn group_end() ! Error {
+    let st = sys.rt_nccl_group_end()
+    if st != 0 { return Err(Error(f"ncclGroupEnd failed (status {st})", Other)) }
+}
+
+pub struct Comm { raw: int }
+
+impl Comm {
+    pub fn init_rank(nranks: int, uid: UniqueId, rank: int) -> Comm ! Error {
+        let h = sys.rt_nccl_comm_init_rank(nranks, mem.ptr(uid.bytes), rank)
+        if h <= 0 { return Err(Error(f"ncclCommInitRank failed (status {h})", Unsupported)) }
+        Ok(Comm(raw: h))
+    }
+
+    pub fn init_all(devices: [i32]) -> List<Comm> ! Error {
+        let n = devices.len()
+        mut handles = List<int>.with_capacity(n)
+        handles.resize(n, 0)
+        let st = sys.rt_nccl_comm_init_all(n, mem.ptr(devices), Ptr.of(mut handles[0]))
+        if st != 0 { return Err(Error(f"ncclCommInitAll failed (status {st})", Unsupported)) }
+        mut out = List<Comm>.with_capacity(n)
+        for h in handles { out.push(Comm(raw: h)) }
+        Ok(out)
+    }
+
+    pub fn close(self) -> int { sys.rt_nccl_comm_destroy(self.raw) }
+
+    pub fn all_reduce_f32(self, sendbuf: [f32], mut recvbuf: [f32], op: ReduceOp = Sum) ! Error {
+        mut args = sys.NcclArgs(
+            comm: self.raw, count: sendbuf.len(), dtype: DType.F32.code(), op_or_peer: op.code(),
+            sendbuf: mem.ptr(sendbuf).cast<u8>(), recvbuf: Ptr.of(mut recvbuf[0]).cast<u8>(),
+            stream: sys.null_ptr(),
+        )
+        let st = sys.rt_nccl_all_reduce(Ptr.of(mut args))
+        if st != 0 { return Err(Error(f"ncclAllReduce failed (status {st})", Other)) }
+    }
+
+    pub fn broadcast_f32(self, sendbuf: [f32], mut recvbuf: [f32], root: int = 0) ! Error {
+        mut args = sys.NcclArgs(
+            comm: self.raw, count: sendbuf.len(), dtype: DType.F32.code(), op_or_peer: root,
+            sendbuf: mem.ptr(sendbuf).cast<u8>(), recvbuf: Ptr.of(mut recvbuf[0]).cast<u8>(),
+            stream: sys.null_ptr(),
+        )
+        let st = sys.rt_nccl_broadcast(Ptr.of(mut args))
+        if st != 0 { return Err(Error(f"ncclBroadcast failed (status {st})", Other)) }
+    }
+
+    pub fn all_gather_f32(self, sendbuf: [f32], mut recvbuf: [f32]) ! Error {
+        mut args = sys.NcclArgs(
+            comm: self.raw, count: sendbuf.len(), dtype: DType.F32.code(), op_or_peer: 0,
+            sendbuf: mem.ptr(sendbuf).cast<u8>(), recvbuf: Ptr.of(mut recvbuf[0]).cast<u8>(),
+            stream: sys.null_ptr(),
+        )
+        let st = sys.rt_nccl_all_gather(Ptr.of(mut args))
+        if st != 0 { return Err(Error(f"ncclAllGather failed (status {st})", Other)) }
+    }
+
+    pub fn reduce_scatter_f32(self, sendbuf: [f32], mut recvbuf: [f32], op: ReduceOp = Sum) ! Error {
+        mut args = sys.NcclArgs(
+            comm: self.raw, count: recvbuf.len(), dtype: DType.F32.code(), op_or_peer: op.code(),
+            sendbuf: mem.ptr(sendbuf).cast<u8>(), recvbuf: Ptr.of(mut recvbuf[0]).cast<u8>(),
+            stream: sys.null_ptr(),
+        )
+        let st = sys.rt_nccl_reduce_scatter(Ptr.of(mut args))
+        if st != 0 { return Err(Error(f"ncclReduceScatter failed (status {st})", Other)) }
+    }
+
+    pub fn send_f32(self, sendbuf: [f32], peer: int) ! Error {
+        mut args = sys.NcclArgs(
+            comm: self.raw, count: sendbuf.len(), dtype: DType.F32.code(), op_or_peer: peer,
+            sendbuf: mem.ptr(sendbuf).cast<u8>(), recvbuf: sys.null_ptr(),
+            stream: sys.null_ptr(),
+        )
+        let st = sys.rt_nccl_send(Ptr.of(mut args))
+        if st != 0 { return Err(Error(f"ncclSend failed (status {st})", Other)) }
+    }
+
+    pub fn recv_f32(self, mut recvbuf: [f32], peer: int) ! Error {
+        mut args = sys.NcclArgs(
+            comm: self.raw, count: recvbuf.len(), dtype: DType.F32.code(), op_or_peer: peer,
+            sendbuf: sys.null_ptr(), recvbuf: Ptr.of(mut recvbuf[0]).cast<u8>(),
+            stream: sys.null_ptr(),
+        )
+        let st = sys.rt_nccl_recv(Ptr.of(mut args))
+        if st != 0 { return Err(Error(f"ncclRecv failed (status {st})", Other)) }
+    }
+}
+
+/// In-process multi-rank collective communicator matching NCCL semantics for CPU DDP & tests.
+pub struct LocalGroup { pub world_size: int }
+
+impl LocalGroup {
+    pub fn new(world_size: int) -> LocalGroup {
+        assert world_size >= 1, "world_size must be >= 1"
+        LocalGroup(world_size: world_size)
+    }
+
+    fn validate(self, bufs: [List<f32>]) {
+        assert self.world_size > 0 && bufs.len() == self.world_size, "collective rank count mismatch"
+        let width = bufs[0].len()
+        for b in bufs { assert b.len() == width, "collective buffer length mismatch" }
+    }
+
+    pub fn all_reduce(self, mut bufs: List<List<f32>>, op: ReduceOp = Sum) -> List<List<f32>> {
+        self.validate(bufs)
+        let nr = bufs.len()
+        let n = bufs[0].len()
+        mut acc = List<f32>.with_capacity(n)
+        for i in 0..n { acc.push(bufs[0][i]) }
+        for r in 1..nr {
+            for i in 0..n {
+                let v = bufs[r][i]
+                acc[i] = match op {
+                    Sum | Avg => acc[i] + v
+                    Prod => acc[i] * v
+                    Max => acc[i].max(v)
+                    Min => acc[i].min(v)
+                }
+            }
+        }
+        if let Avg = op {
+            let inv = 1.0 / f32(nr)
+            for i in 0..n { acc[i] *= inv }
+        }
+        for r in 0..nr {
+            for i in 0..n { bufs[r][i] = acc[i] }
+        }
+        bufs
+    }
+
+    pub fn broadcast(self, mut bufs: List<List<f32>>, root: int = 0) -> List<List<f32>> {
+        self.validate(bufs)
+        let nr = bufs.len()
+        assert root >= 0 && root < nr, "invalid broadcast root"
+        let n = bufs[root].len()
+        for r in 0..nr {
+            if r != root {
+                for i in 0..n { bufs[r][i] = bufs[root][i] }
+            }
+        }
+        bufs
+    }
+
+    pub fn all_gather(self, bufs: List<List<f32>>) -> List<List<f32>> {
+        self.validate(bufs)
+        let nr = bufs.len()
+        mut flat = List<f32>()
+        for r in 0..nr {
+            for x in bufs[r] { flat.push(x) }
+        }
+        mut out = List<List<f32>>.with_capacity(nr)
+        for _ in 0..nr { out.push(flat.copy()) }
+        out
+    }
+
+    pub fn reduce_scatter(self, bufs: List<List<f32>>, op: ReduceOp = Sum) -> List<List<f32>> {
+        self.validate(bufs)
+        let nr = bufs.len()
+        let total = bufs[0].len()
+        assert total % nr == 0, "reduce_scatter requires equal chunks"
+        let chunk = total / nr
+        mut out = List<List<f32>>.with_capacity(nr)
+        for r in 0..nr {
+            mut part = List<f32>.with_capacity(chunk)
+            let base = r * chunk
+            for i in 0..chunk {
+                mut v = bufs[0][base + i]
+                for src in 1..nr {
+                    let s = bufs[src][base + i]
+                    v = match op {
+                        Sum | Avg => v + s
+                        Prod => v * s
+                        Max => v.max(s)
+                        Min => v.min(s)
+                    }
+                }
+                if let Avg = op { v /= f32(nr) }
+                part.push(v)
+            }
+            out.push(part)
+        }
+        out
+    }
+}

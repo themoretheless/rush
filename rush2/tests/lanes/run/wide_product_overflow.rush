@@ -1,0 +1,19 @@
+// An out-of-range factor must replay the turn and find the first
+// overflowing product, even if the low words give a small total.
+@inline(never)
+fn dot(a: [int], b: [int]) -> int {
+    mut total = 0
+    for i in 0..a.len() {
+        total += a[i] * b[i]
+    }
+    total
+}
+
+fn main() {
+    mut a = [1; 4097]
+    mut b = [2; 4097]
+    assert dot(a, b) == 8194
+    a[2051] = (1 << 62) + 1
+    b[2052] = int.MAX
+    print(dot(a, b))
+}

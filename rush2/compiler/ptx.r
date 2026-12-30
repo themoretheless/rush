@@ -497,6 +497,12 @@ fn ptx_scan_one(mut p: Ptx, mut m: Ir, v: int) {
         return
     }
     if op == O_CALLX() {
+        let wg = gpu_is_wg(m, v)
+        if wg > 0 {
+            if wg >= 5 { p.near[3] = 1 }
+            for i in irange(0, n_uses(m, v)) { ptx_want(p, use_at(m, v, i), 2) }
+            return
+        }
         if ptx_known(m, m.ins.x[v]) == 0 {
             ptx_fail(m, v, "a C function cannot be called on a GPU", "use the functions of math, which are Rush code; only the exact ones of docs/gpu.md, section 5, may stay calls")
             return
@@ -716,6 +722,28 @@ fn ptx_kernel(mut p: Ptx, mut m: Ir, f: int, name: int, env: int, dims: int, mut
     if m.bad != 0 { return false }
     ptx_reset(p, m)
     ptx_enter(p, m)
+    if p.near[3] != 0 {
+        let r_i = ptx_new_reg(p, RC_R())
+        let r_s = ptx_new_reg(p, RC_R())
+        let r_o = ptx_new_reg(p, RC_R())
+        let p_c = ptx_new_reg(p, RC_P())
+        let rd_b = ptx_new_reg(p, RC_Q())
+        let rd_o = ptx_new_reg(p, RC_Q())
+        put_str(p.o, "	mov.u32 ") ; ptx_reg(p.o, RC_R(), r_i) ; put_str(p.o, ", %tid.x") ; ptx_end(p.o)
+        put_str(p.o, "	mov.u32 ") ; ptx_reg(p.o, RC_R(), r_s) ; put_str(p.o, ", %ntid.x") ; ptx_end(p.o)
+        put_str(p.o, "	mov.u64 ") ; ptx_reg(p.o, RC_Q(), rd_b) ; put_str(p.o, ", rt_wg") ; ptx_end(p.o)
+        put_str(p.o, "WG_INIT_LOOP:") ; put(p.o, 10)
+        put_str(p.o, "	setp.ge.u32 ") ; ptx_reg(p.o, RC_P(), p_c) ; put_str(p.o, ", ") ; ptx_reg(p.o, RC_R(), r_i) ; put_str(p.o, ", 4096") ; ptx_end(p.o)
+        put_str(p.o, "	@") ; ptx_reg(p.o, RC_P(), p_c) ; put_str(p.o, " bra WG_INIT_DONE") ; ptx_end(p.o)
+        put_str(p.o, "	shl.b32 ") ; ptx_reg(p.o, RC_R(), r_o) ; put_str(p.o, ", ") ; ptx_reg(p.o, RC_R(), r_i) ; put_str(p.o, ", 2") ; ptx_end(p.o)
+        put_str(p.o, "	cvt.u64.u32 ") ; ptx_reg(p.o, RC_Q(), rd_o) ; put_str(p.o, ", ") ; ptx_reg(p.o, RC_R(), r_o) ; ptx_end(p.o)
+        put_str(p.o, "	add.u64 ") ; ptx_reg(p.o, RC_Q(), rd_o) ; put_str(p.o, ", ") ; ptx_reg(p.o, RC_Q(), rd_b) ; put_str(p.o, ", ") ; ptx_reg(p.o, RC_Q(), rd_o) ; ptx_end(p.o)
+        put_str(p.o, "	st.shared.u32 [") ; ptx_reg(p.o, RC_Q(), rd_o) ; put_str(p.o, "], 0") ; ptx_end(p.o)
+        put_str(p.o, "	add.u32 ") ; ptx_reg(p.o, RC_R(), r_i) ; put_str(p.o, ", ") ; ptx_reg(p.o, RC_R(), r_i) ; put_str(p.o, ", ") ; ptx_reg(p.o, RC_R(), r_s) ; ptx_end(p.o)
+        put_str(p.o, "	bra WG_INIT_LOOP") ; ptx_end(p.o)
+        put_str(p.o, "WG_INIT_DONE:") ; put(p.o, 10)
+        put_str(p.o, "	bar.sync 0") ; ptx_end(p.o)
+    }
     mut i = 0
     while i < p.g.order.n && m.bad == 0 {
         ptx_block(p, m, p.g.order.d[i], if i + 1 < p.g.order.n { p.g.order.d[i + 1] } else { 0 - 1 })
@@ -942,6 +970,10 @@ fn ptx_head_regs(mut o: Bytes, what: str, n: int) {
 
 // A slot carries the number of its value
 fn ptx_head_slots(p: Ptx, m: Ir, mut o: Bytes) {
+    if p.near[3] != 0 {
+        put_str(o, "	.shared .align 16 .b8 rt_wg[16384]")
+        ptx_end(o)
+    }
     mut i = 0
     while i < p.g.order.n {
         mut v = m.blk.first[p.g.order.d[i]]

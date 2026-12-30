@@ -12,7 +12,7 @@
 //
 // This is right only when nobody else can reach the field. The record has to be a slot whose address goes nowhere but into accesses and
 // into parameters of the same kind, and no call may get it twice. What belongs together by calls is one group; one address that
-// escapes spoils all of it. Only x86-64, where it was measured (docs/x64.md).
+// escapes spoils all of it.
 
 fn TV_CELLS() -> int { return 48 }      // different fields of a group that are looked at
 fn TV_MOST() -> int { return 2 }        // fields that travel for one parameter
@@ -495,7 +495,7 @@ fn tv_move(mut m: Ir, mut o: Opt, c: Carry, v: int, n: int) {
 
 // o.cg.redo marks the functions that have to be optimised once more
 fn carry(mut m: Ir, mut o: Opt) -> bool {
-    if m.ops.flags[O_NO_RECORDS()] == 0 || m.bad != 0 { return false }
+    if m.bad != 0 { return false }
     for h in irange(0, m.fun.n) { gather_projs(m, h) }
     cg_build(m, o)
     count_all(m, o)

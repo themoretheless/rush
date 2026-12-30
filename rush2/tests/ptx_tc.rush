@@ -1,0 +1,43 @@
+//! Verifies PTX Tensor Core (MMA FP16/BF16/TF32/FP8, WMMA FP16) and FlashAttention-2 PTX emitters.
+
+fn check_balanced(text: str, name: str) {
+    mut depth = 0
+    for c in text.bytes() {
+        if c == '{' { depth += 1 }
+        if c == '}' {
+            depth -= 1
+            assert depth >= 0, f"{name}: unmatched }}"
+        }
+    }
+    assert depth == 0, f"{name}: unbalanced braces (depth {depth})"
+}
+
+fn main() ! Error {
+    let cases = [
+        ("mma_f16", "sm_80", "mma.sync.aligned.m16n8k16.row.col.f32.f16.f16.f32", "ldmatrix.sync.aligned.m8n8.x4.shared.b16"),
+        ("mma_bf16", "sm_80", "mma.sync.aligned.m16n8k16.row.col.f32.bf16.bf16.f32", "ldmatrix.sync.aligned.m8n8.x4.shared.b16"),
+        ("mma_tf32", "sm_80", "mma.sync.aligned.m16n8k8.row.col.f32.tf32.tf32.f32", ".shared"),
+        ("mma_fp8", "sm_89", "mma.sync.aligned.m16n8k32.row.col.f32.e4m3.e4m3.f32", ".shared"),
+        ("wmma_f16", "sm_80", "wmma.mma.sync.aligned.row.col.m16n16k16.f32.f32", "wmma.store.d.sync.aligned.row.m16n16k16.f32"),
+        ("flash_attn_f16", "sm_80", "mma.sync.aligned.m16n8k16.row.col.f32.f16.f16.f32", "shfl.sync.bfly.b32"),
+    ]
+    for (kind, target, must1, must2) in cases {
+        let r = proc.run("./build/rush", ["kernel", "--tc", kind], check: false)?
+        assert r.status == 0, f"{kind} failed: {r.stderr}"
+        let ptx = r.stdout
+        let version = if kind == "mma_fp8" { "8.4" } else { "8.0" }
+        assert ptx.starts_with(f".version {version}\n.target {target}\n.address_size 64\n"), f"{kind}: invalid PTX header"
+        assert !ptx.contains("\\n"), f"{kind}: literal newline escape in PTX"
+        assert ptx.contains(f".target {target}"), f"{kind}: missing .target {target}"
+        assert ptx.contains(".address_size 64"), f"{kind}: missing .address_size 64"
+        assert ptx.contains(".visible .entry"), f"{kind}: missing .visible .entry"
+        assert ptx.contains(must1), f"{kind}: missing {must1}"
+        assert ptx.contains(must2), f"{kind}: missing {must2}"
+        assert ptx.contains("ret;"), f"{kind}: missing ret;"
+        check_balanced(ptx, kind)
+        print(f"ok ptx_tc {kind} ({ptx.len()} bytes, {target})")
+    }
+    let bad = proc.run("./build/rush", ["kernel", "--tc", "nonexistent"], check: false)?
+    assert bad.status != 0, "expected error for unknown --tc kind"
+    print(f"ptx_tc: {cases.len() + 1} passed, 0 failed")
+}

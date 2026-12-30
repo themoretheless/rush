@@ -25,12 +25,13 @@ struct Mem {
     fresh: int,                         // the value that was read last through a bare address
     same: int,                          // did the last mem_get give the value itself, not a copy?
     turns: Ints,                        // by variable of the trace: 1 = it may get another value
+    rings: RingPlan,                    // possible placement of two short channels
     outs: Ints                          // places of the `mut` parameters that go back as results
 }
 
 fn mem_new() -> Mem {
     return Mem { bits: ints_new(256), seen: ints_new(256), stamp: 0, w: ints_new(64), used: ints_new(64), rec: ints_new(64), open: ints_new(16), frame: 0,
-                 dpar: 0 - 1, rpar: ints_new(8), task: 0, phase: 1, safe: 0, over: 0 - 1, outs: ints_new(8), turns: ints_new(256), gone: ints_new(8), lent: lent_new(), reads: 0, fresh: 0 - 1, same: 1, why: ints_new(2), lost: 0, early: ints_new(256), wish: ints_new(256) }
+                 dpar: 0 - 1, rpar: ints_new(8), task: 0, rings: ring_plan(), phase: 1, safe: 0, over: 0 - 1, outs: ints_new(8), turns: ints_new(256), gone: ints_new(8), lent: lent_new(), reads: 0, fresh: 0 - 1, same: 1, why: ints_new(2), lost: 0, early: ints_new(256), wish: ints_new(256) }
 }
 
 // A function begins: nothing is open; which scopes need a region of their own is in the answers
@@ -42,6 +43,7 @@ fn mem_begin(mut g: Low, x: int, pass: int) {
     lent_begin(g)
     g.s.me.dpar = 0 - 1
     g.s.me.task = 0
+    g.s.me.rings = ring_plan()
     g.s.me.rpar.n = 0
     g.s.me.over = 0 - 1
     g.s.me.outs.n = 0

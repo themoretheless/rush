@@ -1,0 +1,71 @@
+// Changing the row and starting column exercises both the initial
+// differences and the carry between turns. Compare each lane, including
+// the incomplete last turn, with the original integer calculation.
+@inline(never) fn entry(row: int, j: int) -> f64 {
+    let x = row + j
+    1.0 / f64(x * (x + 1) / 2 + j + 1)
+}
+
+@inline(never) fn fill(mut out: [f64], row: int, start: int) {
+    for j in start..out.len() {
+        let x = row + j
+        out[j] = 1.0 / f64(x * (x + 1) / 2 + j + 1)
+    }
+}
+
+@inline(never) fn poly(mut out: [f64], a: int, b: int) {
+    for j in 0..out.len() {
+        out[j] = f64((j + a) * (j + b) + 3 * j + b)
+    }
+}
+
+@inline(never) fn odd(mut out: [f64], a: int) {
+    for j in 0..out.len() {
+        let x = j + a
+        out[j] = f64(x * x / 2 + j + 1)
+    }
+}
+
+// Select one column at a time. Zero products keep the other reduction
+// lanes idle, so the exact division for this index must survive.
+fn column(a: int, v: [f64]) -> f64 {
+    mut sum = 0.0
+    for j in 0..v.len() {
+        let x = a + j
+        sum += (1.0 / f64(x * (x + 1) / 2 + j + 1)) * v[j]
+    }
+    sum
+}
+
+fn main() {
+    for n in [33, 99] {
+        mut mask = (0..n).map(|_| 0.0).collect()
+        for i in 0..n {
+            mask[i] = 1.0
+            let a = if i % 2 == 0 { 16777216 } else { i * 31 }
+            assert column(a, mask) == entry(a, i)
+            mask[i] = 0.0
+        }
+    }
+    for n in [0, 7, 8, 15, 16, 31, 32, 33, 63, 64, 65, 257] {
+        for a in [-3, 0, 71, 16777216, 16777217, 1000000007] {
+            mut out = (0..n).map(|_| -1.0).collect()
+            let start = n % 5
+            fill(mut out, a, start)
+            for i in 0..n {
+                if i < start { assert out[i] == -1.0 }
+                else { assert out[i] == entry(a, i) }
+            }
+            poly(mut out, a, 17)
+            for j in 0..n { assert out[j] == f64((j + a) * (j + 17) + 3 * j + 17) }
+            odd(mut out, a)
+            for j in 0..n { assert out[j] == f64((j + a) * (j + a) / 2 + j + 1) }
+        }
+    }
+    let too_big = attempt {
+        mut out = [0.0; 257]
+        fill(mut out, 3037000300, 11)
+    }
+    assert too_big is Err(_)
+    print("ok")
+}

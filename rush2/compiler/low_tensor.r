@@ -4,7 +4,6 @@
 // A definition is a nest of loops, the last index innermost, that fills new memory from front to back. Sums in e follow the rules of
 // low_acc.r, so they have the bits of the same loops written by hand. `par let` has the same meaning and runs in one task so far.
 
-fn is_tensor(f: Front, ty: int) -> bool { return of_lang(f, ty, LANG_TENSOR()) }
 fn tensor_elem(f: Front, ty: int) -> int { return ty_head(f.ty, ty_arg(f, ty, 0)) }
 
 // Dimension i of the tensor in place q
@@ -404,10 +403,14 @@ fn holds_softmax(f: Front, n: int) -> bool {
 }
 
 // ---- the product of matrices ---------------------------------------------------------------------------------------------------------------
-// let c[i, j] = sum[k](a[i, k] * b[k, j]) for f32 and f64: a kernel of the runtime whose elements are the same chains as those of the loops
+// let c[i, j] = sum[k](a[i, k] * b[k, j]) (plus transposed f32 variants) for f32 and f64.
+// A one-index definition is a dot per row. Only a single matching
+// reduction tree can use the ARM matrix kernel (low_matvec.r).
 fn product_kernel(mut f: Front, mut g: Low, n: int, w: int, base: int, e: int) -> bool {
     let list = f.ast.b.d[n]
-    if g.dead == 1 || e != TY_F32() && e != TY_F64() || list_len(f.ast, list) != 2 { return false }
+    if g.dead == 1 || e != TY_F32() && e != TY_F64() { return false }
+    if list_len(f.ast, list) == 1 { return row_product(f, g, n, w, base, e) }
+    if list_len(f.ast, list) != 2 { return false }
     let s = f.ast.c.d[n]
     if f.ast.k.d[s] != N_REDUCE() || f.ast.cv.d[s] != 0 || f.ast.a.d[s] != NM_SUM() || list_len(f.ast, f.ast.b.d[s]) != 1 { return false }
     let x = f.ast.c.d[s]
@@ -419,17 +422,30 @@ fn product_kernel(mut f: Front, mut g: Low, n: int, w: int, base: int, e: int) -
     if i < 0 || j < 0 || k < 0 { return false }
     mut a = f.ast.b.d[x]
     mut b = f.ast.c.d[x]
-    if !factor_is(f, g, a, i, k, e) { let t = a ; a = b ; b = t }
-    if !factor_is(f, g, a, i, k, e) || !factor_is(f, g, b, k, j, e) { return false }
+    mut ta = 0
+    mut tb = 0
+    // Try A with indices (i, k) or (k, i) on either side of '*'
+    if factor_is(f, g, a, i, k, e) { ta = 0 }
+    else if factor_is(f, g, a, k, i, e) { ta = 1 }
+    else if factor_is(f, g, b, i, k, e) { let t = a ; a = b ; b = t ; ta = 0 }
+    else if factor_is(f, g, b, k, i, e) { let t = a ; a = b ; b = t ; ta = 1 }
+    else { return false }
+    if factor_is(f, g, b, k, j, e) { tb = 0 }
+    else if factor_is(f, g, b, j, k, e) { tb = 1 }
+    else { return false }
+    let turned = ta + tb * 2
+    if turned != 0 && e != TY_F32() { return false }
     let p = pl_through(f, g, pl(f, g, f.ast.a.d[a]))
     let q = pl_through(f, g, pl(f, g, f.ast.a.d[b]))
     let m = g.s.w2.d[w]
     let cols = g.s.w2.d[w + 2]
-    let steps = tensor_dim(f, g, p, 1)
+    let steps = tensor_dim(f, g, p, if ta == 0 { 1 } else { 0 })
+    let lda = tensor_dim(f, g, p, 1)
+    let ldb = tensor_dim(f, g, q, 1)
     let site = site_at(f, g, 10, n)
-    must(g, icmp(g, C_EQ(), T_I64(), tensor_dim(f, g, p, 0), m), site)
-    must(g, icmp(g, C_EQ(), T_I64(), tensor_dim(f, g, q, 0), steps), site)
-    must(g, icmp(g, C_EQ(), T_I64(), tensor_dim(f, g, q, 1), cols), site)
+    must(g, icmp(g, C_EQ(), T_I64(), tensor_dim(f, g, p, if ta == 0 { 0 } else { 1 }), m), site)
+    must(g, icmp(g, C_EQ(), T_I64(), tensor_dim(f, g, q, if tb == 0 { 0 } else { 1 }), steps), site)
+    must(g, icmp(g, C_EQ(), T_I64(), tensor_dim(f, g, q, if tb == 0 { 1 } else { 0 }), cols), site)
     if g.dead == 1 { return true }
     let pa = real(g, part(g, run_seen(f, g, part_place(f, g, p, 0)), 0))
     let pb = real(g, part(g, run_seen(f, g, part_place(f, g, q, 0)), 0))
@@ -438,12 +454,22 @@ fn product_kernel(mut f: Front, mut g: Low, n: int, w: int, base: int, e: int) -
     put_store(g, r, 0 - 1, 8, M_I64(), cols)
     put_store(g, r, 0 - 1, 16, M_I64(), steps)
     put_store(g, r, 0 - 1, 24, M_I64(), pa)
-    put_store(g, r, 0 - 1, 32, M_I64(), steps)
+    put_store(g, r, 0 - 1, 32, M_I64(), lda)
     put_store(g, r, 0 - 1, 40, M_I64(), pb)
-    put_store(g, r, 0 - 1, 48, M_I64(), cols)
+    put_store(g, r, 0 - 1, 48, M_I64(), ldb)
     put_store(g, r, 0 - 1, 56, M_I64(), base)
     put_store(g, r, 0 - 1, 64, M_I64(), cols)
-    product_call(f, g, r, e)
+    if turned == 0 {
+        product_call(f, g, r, e)
+    } else {
+        put_store(g, r, 0 - 1, 88, M_I64(), num(g, turned))
+        let own = slot_new(g, REGION_SIZE(), 16)
+        for c in irange(0, 6) { put_store(g, own, 0 - 1, 8 * c, M_I64(), num(g, 0)) }
+        let bytes = rt_call1_of(g, "rt_product_f32_t_work", r)
+        put_store(g, r, 0 - 1, 72, M_I64(), real(g, mem_alloc(f, g, own, bytes)))
+        rt_call1(g, "rt_product_f32_t", r)
+        region_end(g, own, "rt_region_free")
+    }
     return true
 }
 

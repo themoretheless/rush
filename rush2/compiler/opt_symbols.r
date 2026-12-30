@@ -5,16 +5,15 @@
 //         out <- table[v >> 18 & 63], table[v >> 12 & 63], table[v >> 6 & 63], table[v & 63]
 //     }
 //
-// The table is constant and has at most 64 bytes, so it fits into four registers. In front of the loop there is, for many rounds, one that
-// does eight groups in a turn: a shuffle puts the bytes of a group into a lane of 32 bits, shifts and masks bring each field into the byte
-// where its symbol is to stand, and all 32 bytes are looked up at once.
+// A constant table of at most 64 bytes fits in four registers. x86-64 shuffles eight groups into
+// 32-bit lanes and moves fields to the bytes where their symbols will stand. With interleaved
+// vector loads and stores, work on sixteen groups and look up each of the four fields separately.
 //
 // When the loop appends to a list, every round asks whether there is room. The new loop is only taken when there is room for all rounds,
 // and when the checks that stand in the loop will pass in the last of them.
-// The loop itself does the rest, 1 round at least, and all of it when the lists overlap. Only x86-64, where it was measured (docs/x64.md).
+// The loop itself does the rest, 1 round at least, and all of it when the lists overlap.
 
 fn SY_LEAST() -> int { return 20 }      // rounds from which on it pays
-fn SY_TURN() -> int { return 8 }
 
 // from: a load of the group, low and high: the lowest and highest distance of its bytes from the address; off: the distances, at: how far
 // each byte is shifted in the lane, own: bytes with the same number have to keep their distance; one, one_at: the bytes of the field that is
@@ -32,12 +31,17 @@ fn sy_plain(m: Ir, v: int) -> int {
     return x
 }
 
+// Every leaf is a byte at a distinct byte offset. The checks in
+// sy_group and sy_word rule out overlaps, so no sum can carry into
+// another field, and XOR combines exactly the same bits as OR.
+fn sy_join(op: int) -> bool { return op == O_OR() || op == O_XOR() || op == O_ADD() }
+
 // v << by as a sum of bytes of the group, into c.one and c.one_at
 fn sy_group(m: Ir, mut c: Symbols, v: int, by: int, deep: int) -> bool {
     let x = sy_plain(m, v)
     let op = m.ins.op[x]
     if deep > 8 { return false }
-    if op == O_OR() { return sy_group(m, c, m.ins.a[x], by, deep + 1) && sy_group(m, c, m.ins.b[x], by, deep + 1) }
+    if sy_join(op) { return sy_group(m, c, m.ins.a[x], by, deep + 1) && sy_group(m, c, m.ins.b[x], by, deep + 1) }
     if op == O_SHL() { return lp_is_const(m, m.ins.b[x]) && m.ins.x[m.ins.b[x]] >= 0 && m.ins.x[m.ins.b[x]] < 32 && sy_group(m, c, m.ins.a[x], by + m.ins.x[m.ins.b[x]], deep + 1) }
     if op != O_LOAD() || (m.ins.k[x] & 15) != M_U8() || (by & 7) != 0 || by > 24 { return false }
     for i in irange(0, c.one.n) { if c.one_at.d[i] == by { return false } }
@@ -128,7 +132,7 @@ fn sy_word(m: Ir, mut c: Symbols, v: int, by: int, deep: int) -> bool {
     let x = sy_plain(m, v)
     let op = m.ins.op[x]
     if deep > 8 { return false }
-    if op == O_OR() { return sy_word(m, c, m.ins.a[x], by, deep + 1) && sy_word(m, c, m.ins.b[x], by, deep + 1) }
+    if sy_join(op) { return sy_word(m, c, m.ins.a[x], by, deep + 1) && sy_word(m, c, m.ins.b[x], by, deep + 1) }
     if op == O_SHL() { return lp_is_const(m, m.ins.b[x]) && m.ins.x[m.ins.b[x]] >= 0 && m.ins.x[m.ins.b[x]] < 32 && sy_word(m, c, m.ins.a[x], by + m.ins.x[m.ins.b[x]], deep + 1) }
     if op != O_LOAD() || (m.ins.k[x] & 255) != M_U8() || (by & 7) != 0 || by > 24 || m.ins.b[x] < 0 || m.ins.x[x] != 0 { return false }
     if c.mask.d[by / 8] != 0 || (c.table >= 0 && m.ins.a[x] != c.table) { return false }
@@ -331,6 +335,68 @@ fn sy_shuffle(mut m: Ir, c: Symbols, step: int) -> int {
     return emit(m, O_VINS(), T_V(), sy_same(m, 3, half.d[0]), ir_const(m, T_I64(), half.d[1]), 0 - 1, 1, 3)
 }
 
+struct SymbolTable { parts: Ints, below: Ints, masks: Ints }
+
+// Subtract each table's starting byte. Out-of-range VTBL indices yield
+// zero. The A64 selector also knows this as one multi-register lookup.
+fn sy_lookup(mut m: Ir, t: SymbolTable, x: int) -> int {
+    mut found = sy_op(m, O_VTBL(), 0, t.parts.d[0], x, 0)
+    for k in irange(1, t.parts.n) {
+        let index = sy_op(m, O_VSUB(), 0, x, t.below.d[k], 0)
+        found = sy_op(m, O_VOR(), 0, found, sy_op(m, O_VTBL(), 0, t.parts.d[k], index, 0), 0)
+    }
+    return found
+}
+
+fn sy_words(mut m: Ir, c: Symbols, p: int, step: int, to: int, i: int, t: SymbolTable, order: int) {
+    mut words = ints_new(4)
+    for h in irange(0, 2) {
+        let x = ir_load(m, T_V(), p, 0 - 1, 4 * step * h, bor(M_V() + (lp_mem_tag(m, c.from) << 16) + (m.ins.k[c.from] & MF_RO()), MF_ANY()))
+        let v = sy_op(m, O_VTBL(), 0, x, order, 0)
+        mut all = 0 - 1
+        for k in irange(0, 4) {
+            let by = c.by.d[k] - 8 * k
+            let moved = if by == 0 { v } else if by > 0 { sy_op(m, O_VSHR(), 2, v, 0 - 1, by) } else { sy_op(m, O_VSHL(), 2, v, 0 - 1, 0 - by) }
+            let field = sy_op(m, O_VAND(), 2, moved, t.masks.d[k], 0)
+            all = if all < 0 { field } else { sy_op(m, O_VOR(), 2, all, field, 0) }
+        }
+        ints_push(words, sy_lookup(m, t, all))
+    }
+    for h in irange(0, 2) { ir_store(m, to, i, words.d[h], 16 * h, M_V() + (2 << 4) + (lp_mem_tag(m, c.put) << 16)) }
+}
+
+// The bytes of a group are in address order after LD2/3/4. Map them
+// back to their positions in the word described by sy_lane. Each field
+// spans at most two of those bytes, even when it crosses a boundary.
+fn sy_records(mut m: Ir, c: Symbols, p: int, step: int, to: int, i: int, t: SymbolTable) {
+    mut bytes = ints_new(4)
+    ints_fill(bytes, 4, 0 - 1)
+    let first = if step == 1 { ir_load(m, T_V(), p, 0 - 1, 0, M_V()) } else { emit(m, O_LOADN(), T_V(), p, 0 - 1, 0 - 1, step, 0) }
+    for j in irange(0, c.off.n) {
+        let part = c.off.d[j] - c.low
+        bytes.d[c.at.d[j] / 8] = if part == 0 { first } else { emit(m, O_PROJ(), T_V(), first, 0 - 1, 0 - 1, part, 0) }
+    }
+    let out = ir_bin(m, O_ADD(), T_I64(), to, ir_bin(m, O_SHL(), T_I64(), i, ir_const(m, T_I64(), 2)))
+    mut symbols = ints_new(4)
+    for k in irange(0, 4) {
+        let lane = c.by.d[k] / 8
+        let bits = c.by.d[k] & 7
+        mut x = bytes.d[lane]
+        if bits > 0 { x = sy_op(m, O_VSHR(), 0, x, 0 - 1, bits) }
+        let top = c.mask.d[k] << bits
+        if top > 255 {
+            let hi = sy_op(m, O_VSHL(), 0, bytes.d[lane + 1], 0 - 1, 8 - bits)
+            x = sy_op(m, O_VOR(), 0, x, hi, 0)
+        }
+        if c.mask.d[k] != (255 >> bits) { x = sy_op(m, O_VAND(), 0, x, t.masks.d[k], 0) }
+        ints_push(symbols, sy_lookup(m, t, x))
+    }
+    let at = m.pool.n
+    ints_push(m.pool, out)
+    for k in irange(0, 4) { ints_push(m.pool, symbols.d[k]) }
+    emit(m, O_STOREN(), T_NONE(), at, 5, 0 - 1, 0, 0)
+}
+
 fn sy_loop(mut m: Ir, mut g: Cfg, r: int) {
     let head = g.w.t.head.d[r]
     if (m.blk.facts[head] & (LF_DONE() + LF_COUNTS())) != 0 || !lp_one_exit(g, m, r) || lp_latch_cond(m, g, r) < 0 { return }
@@ -352,7 +418,10 @@ fn sy_loop(mut m: Ir, mut g: Cfg, r: int) {
     let step = g.w.v.step
     // 16 bytes hold four groups
     let span = c.high - c.low
+    let records = m.ops.flags[O_NO_RECORDS()] == 0
+    if records && (c.off.n != step || span + 1 != step) { return }
     if step * 3 + span > 15 { return }
+    let group = if records { 16 } else { 8 }
     let from = lp_addi(m, g, one, c.low - m.ins.x[c.from])
     let to = sy_place(m, g, c, r)
     if to < 0 { return }
@@ -384,24 +453,33 @@ fn sy_loop(mut m: Ir, mut g: Cfg, r: int) {
         ok = lp_both(m, g, ok, lp_bin(m, g, O_OR(), T_I32(), lp_cmp(m, g, C_ULE(), behind, to), lp_cmp(m, g, C_ULE(), end, from)))
     }
     if lp_const_is(m, ok, 0) { return }
-    // The last read of 16 bytes ends with the bytes that the loop itself reads, and one round at least is left to it
-    let spare = max2(1, (15 - span + step - 1) / step - 3)
+    // Interleaved loads read exactly the original bytes. A shuffle may need
+    // some extra input at the end. Leave at least one group to the scalar loop.
+    let spare = if records { 1 } else { max2(1, (15 - span + step - 1) / step - 3) }
     let rest = lp_block_before(m, head)
     let front = lp_block_before(m, rest)
     let turn = lp_block_before(m, rest)
     let done = lp_block_before(m, rest)
     m.cur = front
-    let rounds = ir_bin(m, O_AND(), ty, ir_bin(m, O_ADD(), ty, trip, ir_const(m, ty, 0 - spare)), ir_const(m, ty, 0 - SY_TURN()))
-    let order = sy_shuffle(m, c, step)
+    let rounds = ir_bin(m, O_AND(), ty, ir_bin(m, O_ADD(), ty, trip, ir_const(m, ty, 0 - spare)), ir_const(m, ty, 0 - group))
+    let order = if records { 0 - 1 } else { sy_shuffle(m, c, step) }
     let parts = sy_parts(c)
     mut table = ints_new(4)
     mut below = ints_new(4)
-    for i in irange(0, parts) {
-        ints_push(table, ir_load(m, T_V(), c.table, 0 - 1, 16 * i, M_V() + c.flags))
-        ints_push(below, if i == 0 { 0 - 1 } else { sy_same(m, 0, 16 * i) })
+    ints_fill(table, parts, 0)
+    // Allocate the table in ascending registers for a direct multi-register
+    // lookup. The A64 register allocator takes the high register first.
+    for j in irange(0, parts) {
+        let i = if records { parts - 1 - j } else { j }
+        table.d[i] = ir_load(m, T_V(), c.table, 0 - 1, 16 * i, M_V() + c.flags)
+        ints_push(below, if j == 0 { 0 - 1 } else { sy_same(m, 0, 16 * j) })
     }
     mut masks = ints_new(4)
-    for i in irange(0, 4) { ints_push(masks, sy_same(m, 2, lp_wrap(T_I32(), c.mask.d[i] << (8 * i)))) }
+    for i in irange(0, 4) {
+        if records { ints_push(masks, sy_same(m, 0, c.mask.d[i])) }
+        else { ints_push(masks, sy_same(m, 2, lp_wrap(T_I32(), c.mask.d[i] << (8 * i)))) }
+    }
+    let lookup = SymbolTable { parts: table, below: below, masks: masks }
     let zero = ir_const(m, ty, 0)
     ir_jmp(m, turn)
     // turn
@@ -409,25 +487,11 @@ fn sy_loop(mut m: Ir, mut g: Cfg, r: int) {
     let i = hc_phi(m, turn, ty, front, zero)
     let p = hc_phi(m, turn, ty, front, from)
     m.cur = turn
-    mut words = ints_new(4)
-    for h in irange(0, 2) {
-        let x = ir_load(m, T_V(), p, 0 - 1, 4 * step * h, bor(M_V() + (lp_mem_tag(m, c.from) << 16) + (m.ins.k[c.from] & MF_RO()), MF_ANY()))
-        let v = sy_op(m, O_VTBL(), 0, x, order, 0)
-        mut all = 0 - 1
-        for k in irange(0, 4) {
-            let by = c.by.d[k] - 8 * k
-            let moved = if by == 0 { v } else if by > 0 { sy_op(m, O_VSHR(), 2, v, 0 - 1, by) } else { sy_op(m, O_VSHL(), 2, v, 0 - 1, 0 - by) }
-            let field = sy_op(m, O_VAND(), 2, moved, masks.d[k], 0)
-            all = if all < 0 { field } else { sy_op(m, O_VOR(), 2, all, field, 0) }
-        }
-        mut found = sy_op(m, O_VTBL(), 0, table.d[0], all, 0)
-        for k in irange(1, parts) { found = sy_op(m, O_VOR(), 0, found, sy_op(m, O_VTBL(), 0, table.d[k], sy_op(m, O_VSUB(), 0, all, below.d[k], 0), 0), 0) }
-        ints_push(words, found)
-    }
-    for h in irange(0, 2) { ir_store(m, to, i, words.d[h], 16 * h, M_V() + (2 << 4) + (lp_mem_tag(m, c.put) << 16)) }
-    let on = ir_bin(m, O_ADD(), ty, i, ir_const(m, ty, SY_TURN()))
+    if records { sy_records(m, c, p, step, to, i, lookup) }
+    else { sy_words(m, c, p, step, to, i, lookup, order) }
+    let on = ir_bin(m, O_ADD(), ty, i, ir_const(m, ty, group))
     lp_phi_add(m, i, turn, on)
-    lp_phi_add(m, p, turn, ir_bin(m, O_ADD(), ty, p, ir_const(m, ty, SY_TURN() * step)))
+    lp_phi_add(m, p, turn, ir_bin(m, O_ADD(), ty, p, ir_const(m, ty, group * step)))
     ir_br(m, ir_cmp(m, C_NE(), ty, on, rounds), turn, done)
     // Each counter goes on where the turns have ended
     m.cur = done

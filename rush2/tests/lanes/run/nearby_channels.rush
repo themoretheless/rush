@@ -1,0 +1,89 @@
+// Neighbouring single-slot channels retain independent values,
+// length, waits and close state. A handle may outlive its constructor.
+fn make_three(swap_order: bool) -> (Channel<int>, Channel<int>, Channel<int>) {
+    let a = Channel<int>(1)
+    if swap_order {
+        let c = Channel<int>(1)
+        let b = Channel<int>(0)
+        return (a, b, c)
+    }
+    (a, Channel<int>(0), Channel<int>(1))
+}
+
+fn check(back: bool, v: int) {
+    let (a, b, c) = make_three(back)
+    assert a.try_send(v) && b.try_send(~v)
+    assert b.len() == 1 && a.len() == 1 && c.len() == 0
+    assert !a.try_send(0) && !b.try_send(0) && c.try_recv().is_none()
+    b.close()
+    assert c.try_send(0)
+    assert a.recv() == Some(v) && c.recv() == Some(0) && b.recv() == Some(~v)
+    assert !b.try_send(1) && b.recv().is_none()
+    c.close()
+    assert c.recv().is_none()
+    a.send(17)
+    assert a.len() == 1
+    a.close()
+    assert a.recv() == Some(17) && a.recv().is_none()
+}
+
+fn capacity() {
+    mut a = Channel<int>(1)
+    let b = Channel<int>(1)
+    a.capacity = 3
+    a.send(1)
+    assert a.try_send(2) && a.try_send(3) && !a.try_send(4)
+    assert b.len() == 0 && b.try_send(77)
+    assert a.recv() == Some(1) && a.recv() == Some(2) && a.recv() == Some(3)
+    assert b.recv() == Some(77)
+}
+fn paired(v: int) {
+    let a = Channel<int>(1)
+    let b = Channel<int>(0)
+    a.send(v)
+    let child = spawn {
+        assert a.len() == 1 && b.len() == 0
+        b.send(~a.recv().unwrap())
+        b.close()
+        assert a.try_send(17) && !b.try_send(0)
+        a.close()
+        5
+    }
+    assert child.join() == 5
+    assert a.recv() == Some(17) && a.recv().is_none()
+    assert b.recv() == Some(~v) && b.recv().is_none()
+}
+
+// A handle can select a different capacity before the first use.
+fn use_three(a: Channel<int>) {
+    mut other = a
+    other.capacity = 3
+    for v in 1..4 { assert other.try_send(v) }
+    assert !other.try_send(4)
+}
+
+fn changed() {
+    let a = Channel<int>(1)
+    let b = Channel<int>(1)
+    let child = spawn {
+        use_three(a)
+        b.send(6)
+        17
+    }
+    assert child.join() == 17
+    let v = a.recv().unwrap() + a.recv().unwrap() + a.recv().unwrap()
+    assert b.recv() == Some(v) && v == 6 && a.len() == 0
+}
+
+fn main() {
+    check(true, int.MAX)
+    check(false, int.MIN)
+    capacity()
+    paired(int.MAX)
+    paired(int.MIN)
+    changed()
+    let small: [Channel<int>] = (0..35).map(|_| Channel<int>(1)).collect()
+    for i in 0..35 { small[i].send(211 + i) }
+    for i in 0..35 { assert small[34 - i].recv() == Some(245 - i) }
+    print("ok")
+}

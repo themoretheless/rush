@@ -1,0 +1,34 @@
+// A position guessed from the end points is just a hint. Check ranks at the
+// ends, among duplicates, and where adjacent keys round to the same float.
+fn check(a: [int]) {
+    for v in [int.MIN, int.MIN + 1, -99999, -10, -1, 0, 1, 2, 5, 6, 9, 127, 2345, 99999, int.MAX - 1, int.MAX] {
+        let rank = a.filter(|x| x < v).count()
+        assert a.lower_bound(v) == rank
+        assert a.binary_search(v) == (if a.get(rank) == v { Some(rank) } else { None })
+    }
+    for i in (0..a.len()).step_by(17) {
+        let key = a[i]
+        assert a.lower_bound(key) == a.partition_point(|x| x < key)
+    }
+}
+
+fn main() {
+    for n in [0, 1, 2, 511, 512, 513, 1057, 4097] {
+        check((0..n).map(|i| i * 7 - n).collect())
+        check((0..n).map(|i| i / 93 - 5).collect())
+        check((0..n).map(|i| if i < n / 2 { int.MIN + i } else { int.MAX - n + i + 1 }).collect())
+        check((0..n).map(|i| if i * 10 < 9 * n { 5 } else { i * i }).collect())
+        check((0..n).map(|_| 7).collect())
+        let tail = (0..n).map(|i| u64.MAX - u64(n - 1 - i)).collect()
+        for v in [u64(0), u64(1), u64(1) << 63, u64.MAX - 15, u64.MAX] {
+            assert tail.lower_bound(v) == tail.filter(|x| x < v).count()
+        }
+        let wide = (0..n).map(|i| if i < 10 { u64(i) } else { u64.MAX - u64(n - i) }).collect()
+        for v in [u64(0), u64(1), u64(1) << 63, u64.MAX - 13, u64.MAX] {
+            assert wide.lower_bound(v) == wide.partition_point(|x| x < v)
+        }
+    }
+    assert [0.0, 0.0, 0.5].lower_bound(0.0) == 0
+    assert ["a", "bbb", "c"].lower_bound("bc") == 2
+    print("ok")
+}

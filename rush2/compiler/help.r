@@ -562,7 +562,8 @@ fn door_spawn(mut sv: Server, q: Ask) {
     sv.l.n = 0
     ints_push(sv.l, ends.d[0])
     ints_push(sv.l, ends.d[3])
-    ints_push(sv.l, ends.d[5])
+    // Keep the four-descriptor reply. The unused error pipe reaches EOF immediately.
+    if ask_is(q, 0, "spawn_piped") { ints_push(sv.l, 0 - 1) } else { ints_push(sv.l, ends.d[5]) }
     let pid = proc_spawn(sv.s, path, args, env, sv.l, dir, 1024)
     fd_close(sv.s, ends.d[0])
     fd_close(sv.s, ends.d[3])

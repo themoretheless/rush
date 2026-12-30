@@ -19,6 +19,8 @@
 #define SO_RCVBUF 8
 #define SO_KEEPALIVE 9
 #define SO_REUSEPORT 15
+#define SO_RCVTIMEO 20
+#define SO_SNDTIMEO 21
 #define TCP_KEEPALIVE 4                 // TCP_KEEPIDLE
 #define IPV6_V6ONLY 26
 #define AF_INET6 10
@@ -34,6 +36,8 @@
 #define SO_KEEPALIVE 0x8
 #define SO_BROADCAST 0x20
 #define SO_REUSEPORT 0x200
+#define SO_RCVTIMEO 0x1006
+#define SO_SNDTIMEO 0x1005
 #define SO_SNDBUF 0x1001
 #define SO_RCVBUF 0x1002
 #define SO_ERROR 0x1007
@@ -119,19 +123,57 @@ INNER rt__wait_fd
     mov w25, #1                         // descriptors to look at
     mov w26, #0
     stp w19, w20, [sp, #WAITER_POLL]    // what happens is in the upper half of the second word
-    tbnz w24, #6, 1f
+    tbnz w24, #6, 0f
     mov x0, x21
     bl _rt_deadline
     mov x21, x0
+    bl _rt_cancelled
+    cbnz w0, 8f
+0:  mov x9, #FOREVER
+    cmp x21, x9
+    b.eq 12f
+    bl _rt_now
+    subs x9, x21, x0
+    b.vs 1f
+    b.le 1f
+    NUMBER x10, 1000000
+    cmp x9, x10
+    b.lt 1f
+12: strh wzr, [sp, #(WAITER_POLL + 6)]
+    mov x0, sp
+    mov w1, #1
+    mov w2, #1
+    bl _poll
+    CHECKED_ONCE
+    cmp x0, #0
+    b.le 1f
+    ldrh w9, [sp, #(WAITER_POLL + 6)]
+    cbz w9, 1f
+    mov x23, #-EBADF
+    tbnz w9, #5, 10f
+    and w10, w9, #POLLIN
+    ubfx w11, w9, #2, #1
+    orr w23, w10, w11, lsl #1
+    mov w10, #(POLLERR | POLLHUP | POLLRDHUP)
+    tst w9, w10
+    b.eq 10f
+    orr w23, w23, #READY_END
+    b 10f
 1:  tbnz w24, #6, 2f
     bl _rt_cancelled
     cbnz w0, 8f
-2:  mov w22, #-1
+2:  cbnz w26, 3f
+    bl Lwaiter_enter
+    cinc w25, w25, eq
+    cset w26, ne
+    add w26, w26, #1                    // 1: entered, 2: there is no waker left
+    b 1b                                // it may have been asked to end before it was entered
+3:  mov w22, #-1
     mov x9, #FOREVER
     cmp x21, x9
-    b.eq 3f
+    b.eq 5f
     bl _rt_now
-    mov x22, #0
+    mov w22, #0
     subs x9, x21, x0
     b.vs 4f
     b.le 4f
@@ -142,12 +184,6 @@ INNER rt__wait_fd
     mov x10, #0x7fffffff
     cmp x9, x10
     csel x22, x9, x10, lo
-3:  cbnz w26, 5f
-    bl Lwaiter_enter
-    cinc w25, w25, eq
-    cset w26, ne
-    add w26, w26, #1                    // 1: entered, 2: there is no waker left
-    b 1b                                // it may have been asked to end before it was entered
 5:  mov w9, #WITHOUT_WAKER_MS
     cmp w26, #2
     ccmp w22, w9, #0, eq                // unsigned, so -1 is long
@@ -328,6 +364,26 @@ FUNC rt_io_read
 3:  mov x0, #-ECANCELED
     b 2b
 
+// rt_io_recv(fd, to, n) -> bytes read, 0 = EOF, or minus errno (for blocking sockets with SO_RCVTIMEO)
+FUNC rt_io_recv
+    ENTER_6
+    mov x19, x0
+    mov x20, x1
+    mov x9, #CHUNK
+    cmp x2, x9
+    csel x21, x2, x9, lo
+    bl _rt_block_begin
+1:  mov x0, x19
+    mov x1, x20
+    mov x2, x21
+    bl _read
+    CHECKED_LONG 1b
+    mov x22, x0
+    bl _rt_block_end
+    mov x0, x22
+    LEAVE_6
+    ret
+
 // rt_io_put(fd, from, n) -> bytes that went, at least one, or minus an error: EAGAIN when there is no room now
 FUNC rt_io_put
     ENTER_6
@@ -374,19 +430,25 @@ FUNC rt_io_write2
     cmp x23, x11
     csel x11, x23, x11, lo
     cbz x21, 2f
+    cbz x11, 10f
     stp x20, x10, [sp]
     stp x22, x11, [sp, #16]
     mov w2, #2
-    cmp x11, #0
-    csinc w2, w2, wzr, ne
-    b 3f
-2:  cbz x23, 8f
-    stp x22, x11, [sp]
-    mov w2, #1
-3:  mov x0, x19
+    mov x0, x19
     mov x1, sp
     bl _writev
-    CHECKED_LONG 1b
+    b 11f
+10: mov x0, x19
+    mov x1, x20
+    mov x2, x10
+    bl _write
+    b 11f
+2:  cbz x23, 8f
+    mov x0, x19
+    mov x1, x22
+    mov x2, x11
+    bl _write
+11: CHECKED_LONG 1b
     cmn x0, #EAGAIN
     b.eq 5f
     cmp x0, #0
@@ -399,6 +461,8 @@ FUNC rt_io_write2
     sub x0, x0, x9
     add x22, x22, x0
     sub x23, x23, x0
+    orr x9, x21, x23
+    cbz x9, 8f
     b 1b
 4:  mov x0, #-EIO
     b 9f
@@ -939,6 +1003,43 @@ FUNC rt_net_option
     ret
 2:  mov x0, #-EINVAL
     b 1b
+
+// rt_net_blocking(socket, timeout_ms) -> 0 or minus errno
+// Clears O_NONBLOCK and configures SO_RCVTIMEO / SO_SNDTIMEO (timeout_ms <= 0 disables timeout).
+FUNC rt_net_blocking
+    FRAME 16
+    mov x19, x0
+    mov x20, x1
+    mov w1, #F_SETFL
+    mov x2, #O_RDWR
+    bl _rt__fcntl
+    tbnz x0, #63, 2f
+    mov x9, #0
+    mov x10, #0
+    cmp x20, #0
+    b.le 1f
+    mov x11, #1000
+    udiv x9, x20, x11
+    msub x10, x9, x11, x20
+    mul x10, x10, x11
+1:  stp x9, x10, [sp]
+    mov x0, x19
+    mov w1, #SOL_SOCKET
+    mov w2, #SO_RCVTIMEO
+    mov x3, sp
+    mov w4, #16
+    bl _setsockopt
+    CHECKED_ONCE
+    cbnz x0, 2f
+    mov x0, x19
+    mov w1, #SOL_SOCKET
+    mov w2, #SO_SNDTIMEO
+    mov x3, sp
+    mov w4, #16
+    bl _setsockopt
+    CHECKED_ONCE
+2:  FRAME_END
+    ret
 
 // ---- names of machines ----------------------------------------------------------------------------------------------
 

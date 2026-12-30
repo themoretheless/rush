@@ -1,0 +1,41 @@
+// Lookups on an unchanged table may share a result. Mutations of a value,
+// key or table, including growth and hole reuse, must remain observable.
+struct Key { n: int }
+impl Hash for Key { fn hash(self, mut h: Hasher) { h.write(self.n % 3) } }
+
+fn discard(mut m: Map<str, int>, k: str) { m.remove(k) }
+
+fn main() {
+    mut m = Map<str, int>()
+    for _ in 0..10 {
+        for s in ["a", "bb", "a", "", "abcdefghij", "0123456789abcdefgh", "bb", "bb"] {
+            if m.contains(s) { m[s] = m[s] + 1 } else { m[s] = 1 }
+        }
+    }
+    assert m.len() == 5 && m["a"] == 20 && m["bb"] == 30 && m[""] == 10
+    assert m["abcdefghij"] == 10 && m["0123456789abcdefgh"] == 10
+    if m.contains("a") {
+        assert m.insert("a", m["a"] + 1) == Some(20)
+        assert m.get("a") == Some(21)
+        discard(mut m, "a")
+        assert !m.contains("a")
+        assert m.get("a") == None
+    }
+    m.entry("a", -1) += 42
+    assert m["a"] == 41
+    m.clear()
+    assert m.get("") == None
+    m[""] = 67
+    assert m[""] == 67
+
+    mut c = Map<Key, int>()
+    for i in 0..900 { c[Key(i)] = i }
+    for i in 0..450 { assert c.remove(Key(i * 2)) == Some(i * 2) }
+    for i in 0..1200 {
+        let k = Key(i)
+        if c.contains(k) { c[k] = c[k] + i } else { c[k] = -i }
+        assert c[k] == (if i < 900 && i % 2 == 1 { i * 2 } else { -i })
+    }
+    assert c.len() == 1200
+    print("ok")
+}

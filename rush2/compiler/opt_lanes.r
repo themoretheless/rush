@@ -18,6 +18,30 @@ fn is_mask(m: Ir, v: int, size: int, left: int) -> bool {
     return false
 }
 
+// A promoted pair of scalars often travels in a vector. Recover the
+// inserted value when extraction neither truncates nor changes its type.
+// Stop at a change of lane width, including a bitcast of the vector.
+fn sm_extract(m: Ir, v: int) -> int {
+    let k = m.ins.k[v]
+    let ty = m.ins.ty[v]
+    if !(k == 3 && (ty == T_I64() || ty == T_F64()) || k == 2 && (ty == T_I32() || ty == T_F32())) { return NO() }
+    mut a = m.ins.a[v]
+    for i in irange(0, 8) {
+        if m.ins.k[a] != k { return NO() }
+        if m.ins.op[a] == O_VSPLAT() {
+            let x = m.ins.a[a]
+            return if m.ins.ty[x] == ty { x } else { NO() }
+        }
+        if m.ins.op[a] != O_VINS() { return NO() }
+        if m.ins.x[a] == m.ins.x[v] {
+            let x = m.ins.b[a]
+            return if m.ins.ty[x] == ty { x } else { NO() }
+        }
+        a = m.ins.a[a]
+    }
+    return NO()
+}
+
 fn sm_lanes(mut m: Ir, mut o: Opt, v: int) -> int {
     let op = m.ins.op[v]
     let a = m.ins.a[v]

@@ -1,0 +1,61 @@
+// The set of passing records changes within a block. A candidate at
+// one end can be a miss at the other end, even for equal record values.
+struct Sample { x: f64, y: f64, r: f64, bias: f64 }
+
+@inline(never) fn filtered(xs: [Sample], n: int, step: f64) -> int {
+    mut tag = 0
+    for j in 0..n {
+        let v = f64(j) / step - 0.5
+        let scale = 1.0 / (1.0 + v * v).sqrt()
+        let k = v * scale
+        mut hit = -1
+        mut best = 1000000.0
+        for i in 0..xs.len() {
+            let item = xs[i]
+            let a = item.x * k + item.y * scale
+            let dist = a * a - (item.r * item.r + item.bias)
+            if dist >= 0.0 {
+                let t = a - dist.sqrt()
+                if t > 0.0 && t < best { best = t; hit = i }
+            }
+        }
+        tag = tag *% 37 +% hit
+    }
+    tag
+}
+
+@inline(never) fn query(xs: [Sample], v: f64) -> int {
+    let scale = 1.0 / (1.0 + v * v).sqrt()
+    let k = v * scale
+    mut hit = -1
+    mut best = 1000000.0
+    for i in 0..xs.len() {
+        let item = xs[i]
+        let a = item.x * k + item.y * scale
+        let dist = a * a - (item.r * item.r + item.bias)
+        if dist >= 0.0 {
+            let t = a - dist.sqrt()
+            if t > 0.0 && t < best { best = t; hit = i }
+        }
+    }
+    hit
+}
+
+fn check(xs: [Sample], n: int, step: f64) {
+    mut tag = 0
+    for j in 0..n { tag = tag *% 37 +% query(xs, f64(j) / step - 0.5) }
+    assert filtered(xs, n, step) == tag
+}
+
+fn main() {
+    for count in [7, 8, 15, 32, 63, 64, 65] {
+        let xs = (0..count).map(|i| Sample(
+            if i == 2 { -1.0 } else { 1.0 }, if i == 3 { 1.0 } else { 0.0 },
+            if i == 2 || i + 2 >= count { 0.25 } else if i == 3 { 1.0 } else { 10.0 }, 0.0)).collect()
+        check(xs, 97, 96.0)
+        check(xs, 63, -61.0)
+    }
+    let odd = (0..17).map(|i| Sample(1.0, if i == 2 { f64.NAN } else { 0.0 }, 0.25, 0.0)).collect()
+    for step in [0.0, -0.0, f64.INFINITY, f64.NAN, 1.0e-200, 17.0] { check(odd, 65, step) }
+    print("ok")
+}

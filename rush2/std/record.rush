@@ -15,6 +15,15 @@ impl Recorder {
     pub fn lift<s>(self, x: Tensor<f32, s>) -> Rec<s> { self.enter(x, false) }
     /// A number that depends on nothing
     pub fn number(self, x: f32) -> Rec<[1]> { self.enter(Tensor<f32, [1]>.full([1], x), false) }
+    /// Assembles a tensor of `shape` from recorded scalar elements
+    pub fn from_elems<s>(self, elems: [Rec<[1]>], shape: Shape<s>) -> Rec<s> {
+        let vs: List<nn.Var<[1]>> = elems.map(|e| e.v).collect()
+        rec(self.tape, nn.from_elems_r(mut self.tape.at(0), vs, shape))
+    }
+    /// Central finite-difference fallback for arbitrary `f32 -> f32` functions without `@twin`
+    pub fn apply_fd(self, x: Rec<[1]>, f: fn(f32) -> f32) -> Rec<[1]> {
+        rec(self.tape, nn.apply_fd_r(mut self.tape.at(0), x.v, f))
+    }
 }
 
 fn rec<s>(tape: Ptr<nn.Tape>, v: nn.Var<s>) -> Rec<s> { Rec(tape: tape, v: v, shape: v.shape) }
@@ -27,8 +36,27 @@ impl<s> Rec<s> {
     pub fn reshape<r>(self, shape: Shape<r>) -> Rec<r> { rec(self.tape, self.v.reshape(tensor.filled(shape, self.v.len()))) }
     /// The rows a..b: t[a..b]
     pub fn part(self, a: int, b: int) -> Rec<s> { rec(self.tape, self.v.part(a, b)) }
+    /// Primal scalar value (used for comparisons / branching)
+    pub fn item(self) -> f32 { nn.value_of(self.tape.at(0), self.v.reshape([1])) }
+    /// Single element read `t[i, j, ...]` as a recorded scalar
+    pub fn elem(self, idx: [int]) -> Rec<[1]> { rec(self.tape, nn.elem_r(mut self.tape.at(0), self.v, idx)) }
+    /// Functional element update `t[i, j, ...] = val` returning updated recorded tensor
+    pub fn with_elem(self, idx: [int], val: Rec<[1]>) -> Rec<s> { rec(self.tape, nn.with_elem_r(mut self.tape.at(0), self.v, idx, val.v)) }
+    pub fn scale_add(self, s: Rec<[1]>) -> Rec<s> { rec(self.tape, nn.scalar_broadcast(mut self.tape.at(0), self.v, s.v, Plus, false)) }
+    pub fn scale_sub(self, s: Rec<[1]>) -> Rec<s> { rec(self.tape, nn.scalar_broadcast(mut self.tape.at(0), self.v, s.v, Minus, false)) }
+    pub fn scale_mul(self, s: Rec<[1]>) -> Rec<s> { rec(self.tape, nn.scalar_broadcast(mut self.tape.at(0), self.v, s.v, Times, false)) }
+    pub fn scale_div(self, s: Rec<[1]>) -> Rec<s> { rec(self.tape, nn.scalar_broadcast(mut self.tape.at(0), self.v, s.v, Divide, false)) }
     pub fn sum(self) -> Rec<[1]> { rec(self.tape, nn.total(mut self.tape.at(0), self.v)) }
     pub fn mean(self) -> Rec<[1]> { rec(self.tape, nn.average(mut self.tape.at(0), self.v)) }
+    pub fn max(self) -> Rec<[1]> { rec(self.tape, nn.reduce_max_r(mut self.tape.at(0), self.v)) }
+    pub fn min(self) -> Rec<[1]> { rec(self.tape, nn.reduce_min_r(mut self.tape.at(0), self.v)) }
+    pub fn max_with(self, o: Rec<s>) -> Rec<s> { rec(self.tape, nn.pair_max_r(mut self.tape.at(0), self.v, o.v)) }
+    pub fn min_with(self, o: Rec<s>) -> Rec<s> { rec(self.tape, nn.pair_min_r(mut self.tape.at(0), self.v, o.v)) }
+    pub fn max_f32(self, k: f32) -> Rec<s> { self.max_with(rec(self.tape, self.tape.at(0).constant(Tensor<f32, s>.full(self.shape, k)))) }
+    pub fn min_f32(self, k: f32) -> Rec<s> { self.min_with(rec(self.tape, self.tape.at(0).constant(Tensor<f32, s>.full(self.shape, k)))) }
+    pub fn clamp(self, lo: f32, hi: f32) -> Rec<s> { rec(self.tape, nn.clamp_r(mut self.tape.at(0), self.v, lo, hi)) }
+    pub fn pow(self, p: f32) -> Rec<s> { rec(self.tape, nn.pow_scalar_r(mut self.tape.at(0), self.v, p)) }
+    pub fn pow_rec(self, p: Rec<s>) -> Rec<s> { rec(self.tape, nn.pow_rec_r(mut self.tape.at(0), self.v, p.v)) }
     pub fn exp(self) -> Rec<s> { self.each(Exp) }
     pub fn ln(self) -> Rec<s> { self.each(Ln) }
     pub fn sqrt(self) -> Rec<s> { self.each(Sqrt) }
@@ -46,7 +74,17 @@ impl<s> Rec<s> {
 impl<n, k> Rec<[n, k]> {
     pub fn matmul<m>(self, o: Rec<[k, m]>) -> Rec<[n, m]> { rec(self.tape, nn.matmul(mut self.tape.at(0), self.v, o.v)) }
     pub fn transpose(self) -> Rec<[k, n]> { rec(self.tape, nn.transpose(mut self.tape.at(0), self.v)) }
+    pub fn row(self, i: int) -> Rec<[_]> { rec(self.tape, self.v.row(i, [self.shape[1]])) }
 }
+impl<t, h, d> Rec<[t, h, d]> {
+    pub fn row(self, i: int) -> Rec<[_, _]> { rec(self.tape, self.v.row(i, [self.shape[1], self.shape[2]])) }
+}
+// Order-preserving scalar-op-tensor helpers (no span swapping in compiler/record.r)
+pub fn scalar_add<s>(s: Rec<[1]>, a: Rec<s>) -> Rec<s> { rec(a.tape, nn.scalar_broadcast(mut a.tape.at(0), a.v, s.v, Plus, true)) }
+pub fn scalar_sub<s>(s: Rec<[1]>, a: Rec<s>) -> Rec<s> { rec(a.tape, nn.scalar_broadcast(mut a.tape.at(0), a.v, s.v, Minus, true)) }
+pub fn scalar_mul<s>(s: Rec<[1]>, a: Rec<s>) -> Rec<s> { rec(a.tape, nn.scalar_broadcast(mut a.tape.at(0), a.v, s.v, Times, true)) }
+pub fn scalar_div<s>(s: Rec<[1]>, a: Rec<s>) -> Rec<s> { rec(a.tape, nn.scalar_broadcast(mut a.tape.at(0), a.v, s.v, Divide, true)) }
+pub fn logsumexp(x: Rec<[_]>) -> Rec<[1]> { rec(x.tape, nn.logsumexp_r(mut x.tape.at(0), x.v)) }
 impl<s> Neg<Rec<s>> for Rec<s> { fn neg(self) -> Rec<s> { rec(self.tape, nn.negate(mut self.tape.at(0), self.v)) } }
 impl<s> Add<Rec<s>, Rec<s>> for Rec<s> { fn add(self, o: Rec<s>) -> Rec<s> { self.pair(o, Plus) } }
 impl<s> Add<f32, Rec<s>> for Rec<s> { fn add(self, k: f32) -> Rec<s> { self.number(Plus, k, false) } }
@@ -71,6 +109,9 @@ pub fn rope<t, h, d>(x: Rec<[t, h, d]>, offset: int = 0, base: f32 = 10000) -> R
 pub fn attention<t, h, d>(q: Rec<[t, h, d]>, k: Rec<[t, h, d]>, v: Rec<[t, h, d]>, causal: bool = true) -> Rec<[t, h, d]> {
     rec(q.tape, nn.attention_r(mut q.tape.at(0), q.v, k.v, v.v, causal: causal))
 }
+pub fn flash_attention<t, h, d>(q: Rec<[t, h, d]>, k: Rec<[t, h, d]>, v: Rec<[t, h, d]>, causal: bool = true, block_q: int = 32, block_kv: int = 32) -> Rec<[t, h, d]> {
+    rec(q.tape, nn.flash_attention_r(mut q.tape.at(0), q.v, k.v, v.v, causal: causal, block_q: block_q, block_kv: block_kv))
+}
 pub fn conv2d<h, w, c, a, b, o>(x: Rec<[h, w, c]>, kernel: Rec<[a, b, c, o]>, stride: int = 1, pad: int = 0) -> Rec<[_, _, o]> {
     rec(x.tape, nn.conv2d_r(mut x.tape.at(0), x.v, kernel.v, stride: stride, pad: pad))
 }
@@ -87,7 +128,17 @@ fn run<X, R>(f: fn(Recorder, R) -> Rec<[1]>, at: X, enter: fn(Recorder, X) -> R)
         nn.derivative(mut tape, loss.v, at)
     }
 }
-/// What calls of nn.value_and_grad, nn.grad and nn.check_grad become; plain is the function as it was written
+fn run_precision<X, R>(f: fn(Recorder, R) -> Rec<[1]>, at: X, precision: nn.Precision, enter: fn(Recorder, X) -> R) -> (f32, X) {
+    region {
+        mut tape = nn.Tape(precision: precision)
+        let t = Recorder(tape: Ptr.of(mut tape))
+        let loss = f(t, enter(t, at))
+        nn.derivative(mut tape, loss.v, at)
+    }
+}
+/// What calls of nn.value_and_grad, nn.grad, nn.check_grad, nn.value_and_grad_precision and nn.grad_precision become; plain is the function as it was written
 pub fn value_and_grad<X, R>(f: fn(Recorder, R) -> Rec<[1]>, at: X, enter: fn(Recorder, X) -> R) -> (f32, X) { run(f, at, enter) }
+pub fn value_and_grad_precision<X, R>(f: fn(Recorder, R) -> Rec<[1]>, at: X, precision: nn.Precision, enter: fn(Recorder, X) -> R) -> (f32, X) { run_precision(f, at, precision, enter) }
+pub fn grad_precision<X, R>(f: fn(Recorder, R) -> Rec<[1]>, at: X, precision: nn.Precision, enter: fn(Recorder, X) -> R) -> X { run_precision(f, at, precision, enter).1 }
 pub fn grad<X, R>(f: fn(Recorder, R) -> Rec<[1]>, at: X, enter: fn(Recorder, X) -> R) -> X { run(f, at, enter).1 }
 pub fn check_grad<X, R>(f: fn(Recorder, R) -> Rec<[1]>, at: X, enter: fn(Recorder, X) -> R, plain: fn(X) -> f32, step: f32 = 1e-3) -> f32 { nn.compare(plain, at, run(f, at, enter).1, step) }

@@ -1,0 +1,125 @@
+; Consecutive vector maps. Both signs of shifted overlap, the group boundary,
+; in-place writes, repeated inputs and a changing vector parameter.
+; out: -5730029915548045949
+; out: 7673282362389328387
+; out: -5196720144212919678
+; out: 211460222184910332
+; out: 7272201324680652035
+; out: 3167372529493875959
+; expect: 0
+func @map(i64, i64, i64) -> (i64) noinline {
+b0:
+  %0 = param.i64 0
+  %1 = param.i64 1
+  %2 = param.i64 2
+  %3 = slot.i64 8192 align 16
+  %4 = add.i64 %3, 2048
+  %5 = add.i64 %4, %1
+  %6 = add.i64 %4, %0
+  %7 = vsplat.v.4s 1013917
+  %8 = vsplat.v.4s 451903
+  %9 = vsplat.v.4s 31
+  jmp b1
+b1:
+  %10 = phi.i64 [b0 0] [b1 %13]
+  %11 = mul.i64 %10, 79259
+  %12 = xor.i64 %11, %0
+  store.i64 %12, %3[%10*8+0]
+  %13 = add.i64 %10, 1
+  %14 = icmp.lt.i64 %13, 1024
+  br %14, b1, b2
+b2:
+  %15 = phi.i64 [b1 0] [b4 %22]
+  %16 = shr.i64 %15, 2
+  %17 = trunc.i32 %16
+  %18 = vsplat.v.4s %17
+  jmp b3
+b3:
+  %19 = phi.i64 [b2 %4] [b3 %20]
+  %21 = phi.i64 [b2 %5] [b3 %24]
+  %50 = load.v %19[+0]
+  %51 = vsub.v.4s %50, %18
+  %52 = vmul.v.4s %51, %9
+  %53 = vadd.v.4s %52, %7
+  %54 = vxor.v.16b %53, %8
+  %55 = vmul.v.4s %54, %9
+  %56 = vadd.v.4s %55, %7
+  %57 = vxor.v.16b %56, %8
+  %58 = vmul.v.4s %57, %9
+  %59 = vadd.v.4s %58, %7
+  %60 = vxor.v.16b %59, %8
+  %61 = vmul.v.4s %60, %9
+  %62 = vadd.v.4s %61, %7
+  %63 = vxor.v.16b %62, %8
+  %64 = vmul.v.4s %63, %9
+  %65 = vadd.v.4s %64, %7
+  %66 = vxor.v.16b %65, %8
+  %67 = vmul.v.4s %66, %9
+  %68 = vadd.v.4s %67, %7
+  %69 = vxor.v.16b %68, %8
+  %70 = vmul.v.4s %69, %9
+  %71 = vadd.v.4s %70, %7
+  %72 = vxor.v.16b %71, %8
+  store.v %72, %21[+0]
+  %82 = load.v %19[+16]
+  %83 = vsub.v.4s %82, %18
+  %84 = vmul.v.4s %83, %9
+  %85 = vadd.v.4s %84, %7
+  %86 = vxor.v.16b %85, %8
+  %87 = vmul.v.4s %86, %9
+  %88 = vadd.v.4s %87, %7
+  %89 = vxor.v.16b %88, %8
+  %90 = vmul.v.4s %89, %9
+  %91 = vadd.v.4s %90, %7
+  %92 = vxor.v.16b %91, %8
+  %93 = vmul.v.4s %92, %9
+  %94 = vadd.v.4s %93, %7
+  %95 = vxor.v.16b %94, %8
+  %96 = vmul.v.4s %95, %9
+  %97 = vadd.v.4s %96, %7
+  %98 = vxor.v.16b %97, %8
+  %99 = vmul.v.4s %98, %9
+  %100 = vadd.v.4s %99, %7
+  %101 = vxor.v.16b %100, %8
+  %102 = vmul.v.4s %101, %9
+  %103 = vadd.v.4s %102, %7
+  %104 = vxor.v.16b %103, %8
+  store.v %104, %21[+16]
+  %20 = add.i64 %19, 32
+  %23 = icmp.ne.i64 %20, %6
+  %24 = add.i64 %21, 32
+  br %23, b3, b4
+b4:
+  %22 = add.i64 %15, 1
+  %25 = icmp.lt.i64 %22, %2
+  br %25, b2, b5
+b5:
+  jmp b6
+b6:
+  %26 = phi.i64 [b5 0] [b6 %30]
+  %27 = phi.i64 [b5 3] [b6 %31]
+  %28 = load.i64 %3[%26*8+0]
+  %29 = mul.i64 %27, 67691
+  %30 = add.i64 %26, 1
+  %31 = xor.i64 %29, %28
+  %32 = icmp.lt.i64 %30, 1024
+  br %32, b6, b7
+b7:
+  ret %31
+}
+func @main() -> (i64) {
+b0:
+  %0 = call.i64 @map(512, 1024, 9)
+  callx @rt_test_print(%0)
+  %1 = call.i64 @map(512, 0, 9)
+  callx @rt_test_print(%1)
+  %2 = call.i64 @map(512, 8, 9)
+  callx @rt_test_print(%2)
+  %3 = call.i64 @map(512, 24, 9)
+  callx @rt_test_print(%3)
+  %4 = call.i64 @map(512, 32, 9)
+  callx @rt_test_print(%4)
+  %5 = call.i64 @map(512, -8, 9)
+  callx @rt_test_print(%5)
+  ret 0
+}

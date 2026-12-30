@@ -1,0 +1,62 @@
+// The same word can change repeatedly. Compare every final element,
+// including stores made after the last sum and a change to zero.
+fn count(mut a: [u64], n: int) -> u64 {
+    mut h = u64(0)
+    for i in 0..n {
+        let total = a.map(|x| x.count_ones()).sum()
+        h = h *% 31 +% u64(total)
+        a[i % a.len()] ^= h
+    }
+    h
+}
+
+fn term(x: u64) -> u64 {
+    x.rotate_right(11) ^ x.swap_bytes() ^ x.reverse_bits() ^ u64(x.leading_zeros() + x.trailing_zeros())
+}
+
+fn fold(mut a: [u64], n: int) -> u64 {
+    mut h = u64(0)
+    for i in 0..n {
+        mut t = u64(0)
+        for x in a { t +%= term(x) }
+        h = h *% 19 +% t
+        a[int(h & 1) % a.len()] = if i % 3 == 0 { 0 } else { h }
+    }
+    h
+}
+
+fn reference(mut a: [u64], n: int, bits: bool) -> u64 {
+    mut h = u64(0)
+    for i in 0..n {
+        mut t = u64(0)
+        mut j = a.len()
+        while j > 0 {
+            j -= 1
+            if bits { t +%= u64(a[j].count_ones()) } else { t +%= term(a[j]) }
+        }
+        if bits {
+            h = h *% 31 +% t
+            a[i % a.len()] ^= h
+        } else {
+            h = h *% 19 +% t
+            a[int(h & 1) % a.len()] = if i % 3 == 0 { 0 } else { h }
+        }
+    }
+    h
+}
+
+fn main() {
+    for size in [1, 2, 3, 7, 16, 33, 65, 257] {
+        let data = (0..size).map(|i| u64(i) *% 0x8123_abcd_5678_fed1).collect()
+        for n in [0, 1, 2, 5, 23, 71] {
+            for bits in [false, true] {
+                mut a = data
+                mut b = data
+                let h = if bits { count(mut a, n) } else { fold(mut a, n) }
+                assert h == reference(mut b, n, bits)
+                assert a == b
+            }
+        }
+    }
+    print("ok")
+}

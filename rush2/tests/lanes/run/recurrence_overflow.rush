@@ -1,0 +1,5 @@
+// A cached result must keep checked arithmetic and its original trap site.
+fn grow(i: int) -> int {
+    if i < 2 { int.MAX / 3 } else { grow(i - 1) + grow(i - 2) + 1 }
+}
+fn main() { print(grow(4)) }

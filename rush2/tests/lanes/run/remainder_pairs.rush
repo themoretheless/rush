@@ -1,0 +1,44 @@
+// Some pairs stop at entry, some need many steps. Only the original
+// order of the results gives the same running value and final state.
+@inline(never) fn reference(x: int, y: int) -> int {
+    if y == 0 { x } else { reference(y, x - x / y * y) }
+}
+
+@inline(never) fn together(n: int, first: int, mask: int) -> (int, int, int) {
+    mut state = first
+    mut tag = 1
+    mut last = -1
+    for _ in 0..n {
+        state = state *% 314159265359 +% 1
+        mut a = state & mask
+        state = state *% 314159265359 +% 1
+        mut b = (state >> 29) & mask
+        while b != 0 { (a, b) = (b, a % b) }
+        tag = tag *% 31 +% a
+        last = a
+    }
+    (state, tag, last)
+}
+
+fn check(n: int, first: int, mask: int) {
+    mut state = first
+    mut tag = 1
+    mut last = -1
+    for _ in 0..n {
+        state = state *% 314159265359 +% 1
+        let a = state & mask
+        state = state *% 314159265359 +% 1
+        let b = (state >> 29) & mask
+        last = reference(a, b)
+        tag = tag *% 31 +% last
+    }
+    assert together(n, first, mask) == (state, tag, last)
+}
+
+fn main() {
+    for bits in [0, 1, 3, 7, 65535, (1 << 31) - 1, int.MAX] {
+        for n in 0..36 { check(n, n - 19, bits) }
+        check(1001, int.MIN + 31, bits)
+    }
+    print("ok")
+}

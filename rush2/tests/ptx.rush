@@ -205,7 +205,7 @@ fn main() ! Error {
     if fs.is_file(rush) {
         let prog_d = path.join(b_dir, "ptx-programs")
         let mr = proc.run(rush, ["--allow", "fs.read", "--allow", "fs.write", "--allow", "proc", "--allow", "env", path.join(g_dir, "rush/make.rush"), rush, t2_p, prog_d], dir: root, check: false)?
-        if mr.status != 0 { bad += 1; print("FAILED kernels of programs") }
+        if mr.status != 0 { bad += 1; print("FAILED kernels of programs"); eprint(mr.stdout + mr.stderr) }
         let pc = proc.run(ptxi, ["-cases", path.join(prog_d, "texts.cases")], dir: root, check: false)?
         fs.write_text(path.join(b_dir, "ptx-programs.out"), pc.stdout + pc.stderr)?
         if pc.status != 0 { bad += 1; print("FAILED texts of programs") }

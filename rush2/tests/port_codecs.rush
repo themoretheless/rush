@@ -1,0 +1,22 @@
+fn main() ! Error {
+    let data: List<u8> = (0..256).map(|i| u8(i)).collect()
+    for n in 0..257 {
+        mut buf: List<u8> = [77; n + 2]
+        let bytes = data[..n]
+        let text = hex.encode(bytes)
+        assert hex.decode_into(text, mut buf[1..n + 1])? == n
+        assert buf[1..n + 1] == bytes && buf[0] == 77 && buf[^1] == 77
+        if n > 0 { assert hex.decode_into(text, mut buf[1..n]).is_err() }
+        for url in [false, true] {
+            buf.fill(77)
+            let encoded = base64.encode(bytes, url: url)
+            assert base64.decode_into(encoded, mut buf[1..n + 1])? == n
+            assert buf[1..n + 1] == bytes && buf[0] == 77 && buf[^1] == 77
+            if n > 0 { assert base64.decode_into(encoded, mut buf[1..n]).is_err() }
+        }
+    }
+    mut out: [u8; 8] = [0; 8]
+    for bad in ["=", "==", "x", "Zh==", "a=bc", "AA 0", "💡"] { assert base64.decode_into(bad, mut out).is_err() }
+    for bad in ["Xx", "abz", "💡"] { assert hex.decode_into(bad, mut out).is_err() }
+    print("ok")
+}

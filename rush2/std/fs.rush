@@ -34,15 +34,21 @@ pub fn read_text(path: str) -> String ! Error uses fs.read(path) {
 @alias("read")
 pub fn read_bytes(path: str) -> List<u8> ! Error uses fs.read(path) {
     let fd = door.open_read(path, false, "read")?
+    let result = read_all(fd.n, path)
+    fd.close()
+    result
+}
+
+fn read_all(handle: int, path: str) -> List<u8> ! Error {
     mut i = RawInfo()
-    sys.done(sys.fd_info(fd.n, mut i), "read", path)?
+    sys.done(sys.fd_info(handle, mut i), "read", path)?
     if i.kind == door.FOLDER { return Err(sys.refuse(NotAFile, "read", path, "it is a folder", "fs.read_dir tells what is in it")) }
     let max = if i.kind == door.PLAIN { MOST } else { ENDLESS }
     // One byte more than there should be: a file that did not grow is read with one call
     mut out = List<u8>()
     mut most = if i.kind == door.PLAIN { i.size.min(max) + 1 } else { 1 << 16 }
     loop {
-        let n = sys.fd_read(fd.n, mut out, most)
+        let n = sys.fd_read(handle, mut out, most)
         sys.done(n, "read", path)?
         if out.len() > max { return Err(sys.refuse(TooBig, "read", path, f"it has more than {max} bytes", "use fs.mmap, or read it in pieces with fs.open")) }
         if n == 0 || i.kind == door.PLAIN && n < most { return Ok(out) }
@@ -516,7 +522,7 @@ impl File {
     /// Flushes buffered writes and syncs file contents to disk.
     pub fn sync(mut self) ! Error {
         sys.done(sys.stream_flush(self.stream), "write", self.path)?
-        sys.done(sys.fd_sync(sys.stream_fd(self.stream), 0), "sync", self.path)?
+        sys.done(sys.fd_sync(sys.stream_fd(self.stream), 1), "sync", self.path)?
     }
 
     /// Resizes the file to `size` bytes.

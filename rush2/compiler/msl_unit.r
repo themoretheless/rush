@@ -32,7 +32,16 @@ fn msl_module(mut x: Msl, k: Gpu, m: Ir, mut o: Bytes) {
     msl_tables(x, m, o)
     put_str(o, "kernel void ")
     msl_kernel_name(o, m, k.name)
-    ml(o, "(constant Env &e [[buffer(0)]], uint3 g [[thread_position_in_grid]]) {")
+    if x.axis.d[3] != 0 {
+        ml(o, "(constant Env &e [[buffer(0)]], uint3 g [[thread_position_in_grid]], uint3 tid [[thread_position_in_threadgroup]], uint3 gid [[threadgroup_position_in_grid]], uint3 tgs [[threads_per_threadgroup]]) {")
+        if (x.axis.d[3] & 2) != 0 {
+            ml(o, "    threadgroup f32 rt_wg[4096];")
+            ml(o, "    for (uint _wi = tid.x; _wi < 4096u; _wi += tgs.x) { rt_wg[_wi] = 0.0f; }")
+            ml(o, "    threadgroup_barrier(mem_flags::mem_threadgroup);")
+        }
+    } else {
+        ml(o, "(constant Env &e [[buffer(0)]], uint3 g [[thread_position_in_grid]]) {")
+    }
     for i in irange(0, 3) {
         if (x.axis.d[i] & 1) != 0 {
             put_str(o, if x.axis.d[i] >= 2 { "    int " } else { "    uint " })

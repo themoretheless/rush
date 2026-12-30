@@ -1,0 +1,28 @@
+// Consecutive signed writes overlap the previous call's spare bytes.
+// The sign of int.MIN and both guard regions must survive the loop.
+fn check(xs: [int]) {
+    mut raw: [u8; 513] = [165; 513]
+    mut from = 1
+    mut expected = ""
+    for x in xs {
+        let n = decimal.write_int(x, mut raw[from..from + 32])
+        assert n > 0 && n <= 20
+        assert raw[from + 32] == 165
+        expected += f"{x}/"
+        from += n
+        raw[from] = '/'
+        from += 1
+    }
+    assert raw[0] == 165
+    assert raw[1..from] == expected.bytes()
+    for j in from + 32..raw.len() { assert raw[j] == 165 }
+}
+
+fn main() {
+    check([0, 7, -9, 10, 99, -100, int.MIN, int.MAX])
+    for n in 1..19 {
+        let power = int(decimal.TENS[n])
+        check([-power - 1, -power, 1 - power, power - 1, power, power + 1])
+    }
+    print("ok")
+}

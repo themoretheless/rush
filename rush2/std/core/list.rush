@@ -72,6 +72,18 @@ impl<T> List<T> {
     }
     /// Removes all elements, the room stays: ```mut xs = [1, 2]; xs.clear(); xs.is_empty()```
     pub fn clear(mut self) { self.truncate(0) }
+    /// Keep the first of each group of equal neighbours, reusing this list.
+    pub fn dedup_in_place(mut self) {
+        if self.len < 2 { return }
+        mut write = 1
+        for read in 1..self.len {
+            if self[read] != self[write - 1] {
+                if read != write { self.swap(read, write) }
+                write += 1
+            }
+        }
+        self.truncate(write)
+    }
     /// Keeps the elements for which `keep` holds: ```mut xs = [1, 2, 3]; xs.retain(|x| x != 2); xs == [1, 3]```
     @alias("remove_if_not", "keep") pub fn retain(mut self, keep: fn(T) -> bool) {
         // While `keep` runs nobody owns the elements: should it fail, none of them stands in the list twice

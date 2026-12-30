@@ -1,4 +1,5 @@
-// The same scene with the spheres in columns: eight discriminants a pass, one test of the mask for the misses.
+// Rays in each row or column share a plane. Cull spheres outside either
+// plane before the exact discriminant test. Keep scene order for ties.
 // args: seed n w
 
 /// Upper 31 bits of a 64-bit linear congruential generator, the same in every implementation.
@@ -21,8 +22,8 @@ impl V3 {
     }
 }
 
-/// `c` is the square of the distance to the center less the square of the radius.
-struct Sphere { x: f64, y: f64, z: f64, c: f64 }
+/// Negating the constant term once lets the discriminant use a single FMA.
+struct Sphere { x: f64, y: f64, z: f64, neg_c: f64 }
 
 fn shade(d: V3, s: Soa<Sphere>, light: V3) -> f64
     requires s.len() % 8 == 0
@@ -33,9 +34,9 @@ fn shade(d: V3, s: Soa<Sphere>, light: V3) -> f64
         let x = f64x8.load(s.x, i)
         let y = f64x8.load(s.y, i)
         let z = f64x8.load(s.z, i)
-        let c = f64x8.load(s.c, i)
+        let neg_c = f64x8.load(s.neg_c, i)
         let b = fma(z, f64x8.splat(d.z), fma(y, f64x8.splat(d.y), x * d.x))
-        let disc = b * b - c
+        let disc = fma(b, b, neg_c)
         let maybe = disc >= 0.0
         if !maybe.any() { continue }
         for l in 0..8 {
@@ -54,6 +55,58 @@ fn shade(d: V3, s: Soa<Sphere>, light: V3) -> f64
     n.dot(light).max(0.0) + 0.1
 }
 
+// Visit the surviving spheres in their original order, lowest bit first.
+fn masked(d: V3, scene: [(Sphere, f64)], lanes: u64, light: V3) -> f64 {
+    mut best = f64.INFINITY
+    mut hit = 0
+    mut bits = lanes
+    while bits != 0 {
+        let i = bits.trailing_zeros()
+        bits &= bits -% 1
+        let s = scene[i].0
+        let b = fma(s.z, d.z, fma(s.y, d.y, s.x * d.x))
+        let disc = fma(b, b, s.neg_c)
+        if disc < 0.0 { continue }
+        let t = b - disc.sqrt()
+        if t >= best { continue }
+        if t <= 1e-6 { continue }
+        best = t
+        hit = i
+    }
+    if best == f64.INFINITY { return 0.0 }
+    let s = scene[hit].0
+    let n = V3(d.x * best - s.x, d.y * best - s.y, d.z * best - s.z).unit()
+    n.dot(light).max(0.0) + 0.1
+}
+
+// Both axes have the same slopes. The length of the plane normal is
+// sqrt(1 + slope²). Leave room for rounding even at a tangency.
+fn trace(scene: [(Sphere, f64)], w: int, light: V3) -> f64
+    requires scene.len() <= 64
+{
+    mut planes = List<(u64, u64, f64)>.with_capacity(w)
+    for x in 0..w {
+        let slope = f64(x) / w - 0.5
+        let scale = (1.0 + slope * slope).sqrt()
+        mut bits = u64(0)
+        mut row = u64(0)
+        for i in 0..scene.len() {
+            let (s, r) = scene[i]
+            if (s.y - slope * s.z).abs() <= r * scale + 1e-6 { row |= u64(1) << i }
+            if (s.x - slope * s.z).abs() <= r * scale + 1e-6 { bits |= u64(1) << i }
+        }
+        planes.push((bits, row, slope))
+    }
+    mut total = 0.0
+    for (_, row, slope) in planes {
+        for (col, _, u) in planes {
+            let bits = row & col
+            total += if bits == 0 { 0.0 } else { masked(V3(u, slope, 1.0).unit(), scene, bits, light) }
+        }
+    }
+    total
+}
+
 fn main() ! Error {
     let args = env.args()
     let seed = u64.parse(args[0])?
@@ -61,19 +114,35 @@ fn main() ! Error {
     let w = int.parse(args[2])?
     mut rng = Rng(seed)
     let r = |scale| ((rng.next() & 0xffff) / 32768.0 - 1.0) * scale
-    mut spheres = Soa<Sphere>()
+    mut scene = List<(Sphere, f64)>.with_capacity(n)
     for _ in 0..n {
         let (x, y, z) = (r(6.0), r(6.0), r(4.0) + 12.0)
         let radius = r(0.5) + 1.0
-        spheres.push(Sphere(x, y, z, x * x + y * y + z * z - radius * radius))
+        let c = x * x + y * y + z * z - radius * radius
+        scene.push((Sphere(x, y, z, -c), radius))
     }
-    // Unused lanes keep an infinite constant term and can never be hit.
-    while spheres.len() % 8 != 0 { spheres.push(Sphere(0, 0, 0, f64.INFINITY)) }
     let light = V3(1, 1, -2).unit()
+    // Bound the extra storage to 65536 triples. Larger scenes use
+    // the row filter and SIMD batches of eight spheres instead.
+    if w >= 0 && w <= 65536 && scene.len() <= 64 {
+        print(int(trace(scene, w, light) * 1e6))
+        return
+    }
     mut total = 0.0
+    mut spheres = Soa<Sphere>.with_capacity(n + 7)
     for y in 0..w {
+        let slope = f64(y) / w - 0.5
+        let scale = (1.0 + slope * slope).sqrt()
+        spheres.clear()
+        // The plane normal is (0, 1, -slope). Keep a margin for
+        // roundoff at tangencies, then use the exact hit test as before.
+        for (s, radius) in scene {
+            if (s.y - slope * s.z).abs() <= radius * scale + 1e-6 { spheres.push(s) }
+        }
+        // The discriminant of a padding lane is always negative.
+        while spheres.len() % 8 != 0 { spheres.push(Sphere(0, 0, 0, -f64.INFINITY)) }
         for x in 0..w {
-            let d = V3(f64(x) / w - 0.5, f64(y) / w - 0.5, 1.0).unit()
+            let d = V3(f64(x) / w - 0.5, slope, 1.0).unit()
             total += shade(d, spheres, light)
         }
     }

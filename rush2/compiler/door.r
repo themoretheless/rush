@@ -172,7 +172,7 @@ fn door_question(mut sv: Server, w: int, u: int) {
     if ask_is(q, 0, "temp") { door_temp(sv, q) ; return }
     if ask_is(q, 0, "env") { door_env(sv, q) ; return }
     if ask_is(q, 0, "connect") || ask_is(q, 0, "tls") || ask_is(q, 0, "listen") { door_net(sv, q) ; return }
-    if ask_is(q, 0, "spawn") { door_spawn(sv, q) ; return }
+    if ask_is(q, 0, "spawn") || ask_is(q, 0, "spawn_piped") { door_spawn(sv, q) ; return }
     if ask_is(q, 0, "kill") { door_kill(sv, q) ; return }
     if ask_is(q, 0, "mcp") { im_call(sv, q) ; return }
     if ask_is(q, 0, "dev") { dev_call(sv, q) ; return }

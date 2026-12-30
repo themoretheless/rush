@@ -108,6 +108,16 @@ fn main() -> int {
     let served = mcp_started()
     if served >= 0 { return served }
     if io_argc() > 0 && same_str(io_arg(0), "pack") { return rush_pack() }
+    if io_argc() >= 3 && same_str(io_arg(0), "kernel") && same_str(io_arg(1), "--tc") {
+        mut o = bytes_new(4096)
+        if !ptx_tc_emit(o, io_arg(2)) {
+            ptc_line(o, "error: unknown --tc kernel (expected: mma_f16, mma_bf16, mma_tf32, mma_fp8, wmma_f16, flash_attn_f16)")
+            write_out(2, o)
+            return 1
+        }
+        write_out(1, o)
+        return 0
+    }
     mut r = Rush { cmd: GO_NONE(), interp: false, nogpu: false, json: false, time: false, all: false, debug: false, show: false, only: false, copies: false, trace: false, unproved: false, safety: 0, inner: 0, proofs: 0, level: 1, verify: false,
                    steps: 1 << 62, jobs: 4, threads: 0, cases: 256, seed: 0 - 1, std: 0 - 1, out: 0 - 1, code: 0 - 1, input: false, files: ints_new(16), rest: io_argc(),
                    allow: ints_new(8), bare: false, target: KT_METAL(), bad: 0 - 1 }
@@ -135,6 +145,9 @@ fn main() -> int {
     if r.seed >= 0 { j.seed = str_number(io_arg(r.seed)) }
     if r.cmd == GO_FMT() { return rush_fmt(r, j) }
     if !job_library(j, arg_path(r.std), r.inner != 0 || r.all || j.target != (if host_windows() { 5 } else { 0 })) { return job_refused(j) }
+    // Keep the parsed library snapshot. Its native constant values are
+    // target-specific and kept_take skips them for the interpreter.
+    if r.interp { j.target = j.target + 8 }
     if (r.inner & 4) != 0 { return library_tables(r, j) }
     if (r.inner & 2) != 0 { return library_values(r, j) }
     if (r.inner & 1) != 0 { return library_check(r, j) }
@@ -727,7 +740,7 @@ fn rush_run(r: Rush, mut j: Job) -> int {
         return windows_run(r, j, g.m, entry, given)
     }
     mut o = obj_new()
-    if !back_code(g.m, o, r.level, r.verify) { rush_broken(g.m) ; return FAILED_COMPILER() }
+    if !rush_code(r, g.m, o) { rush_broken(g.m) ; return FAILED_COMPILER() }
     job_step(j, "machine code")
     mut l = link_new(j.h)
     mut im = image_load(j.h, l, g.m, o, entry)
@@ -950,6 +963,7 @@ fn rush_output(r: Rush, mut j: Job) -> int {
 
 // Machine code for the system of o. x86-64 has no instructions that load and store records
 fn rush_code(r: Rush, mut m: Ir, mut o: Obj) -> bool {
+    m.apple_kernels = !o.windows && !o.linux
     if !o.windows { return back_code(m, o, r.level, r.verify) }
     o.x64 = true
     if r.level >= 0 {

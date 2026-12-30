@@ -1,0 +1,35 @@
+// Fresh formatted texts may escape a loop or turn into owned Strings.
+// Empty, signed, padded, very long and UTF-8 fragments use byte counts.
+fn lines(n: int) -> List<str> {
+    (0..n).map(|i| f"word-{i}/unit").collect()
+}
+fn saved(x: int) -> str { f"part{x}." }
+fn advance(mut i: int) -> int { i += 1; i }
+fn update(mut s: String) -> str { s += "y"; s }
+
+fn main() {
+    let labels = lines(2301)
+    assert labels[0] == "word-0/unit" && labels[89] == "word-89/unit" && labels[2300] == "word-2300/unit"
+    for i in [int.MIN, -100000000, -99999999, -10, -1, 0, 7, 42, 99999999, 100000000, 100000001, int.MAX] {
+        let t = i.to_string()
+        assert saved(i) == "part" + t + "."
+        assert f"{i}" == t && f"abc{i}" == "abc" + t
+        assert f"äα{i}🌍" == "äα" + t + "🌍"
+        assert f"🚂 {i} {i}" == "🚂 " + t + " " + t
+        mut s: String = f"0123456789012345678901234567890123456{i}."
+        let copy: str = s
+        for _ in 0..50 { s += "more bytes" }
+        assert copy == "0123456789012345678901234567890123456" + t + "."
+    }
+    let top = u64.MAX
+    assert f"word-{top}" == "word-18446744073709551615"
+    let x = 25
+    assert f"mask-{x:08x}" == "mask-00000019"
+    mut i = 0
+    assert f"step {advance(mut i)} {advance(mut i)}" == "step 1 2"
+    assert i == 2
+    mut s = "x"
+    assert f"word-{s}:{update(mut s)}" == "word-x:xy"
+    assert s == "xy"
+    print("ok")
+}

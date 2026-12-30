@@ -1,0 +1,49 @@
+// Eight groups, each spanning 56 low bits. The permutation visits all
+// keys once, crossing the signed boundary in both directions.
+fn word(i: int) -> u64 {
+    let k = u64(i & 2047)
+    (u64(i >> 11) << 61) | (k << 45) | k
+}
+
+fn ints() {
+    mut a = List<u64>()
+    mut b = List<int>()
+    for i in 0..16384 {
+        let w = word(i * 10183 & 16383)
+        a.push(w)
+        b.push(int.from_bits(w ^ (u64(1) << 63)))
+    }
+    a.sort()
+    b.sort()
+    for i in 0..16384 {
+        assert a[i] == word(i)
+        assert b[i] == int.from_bits(word(i) ^ (u64(1) << 63))
+    }
+}
+
+fn reals() {
+    let neg = u64(1) << 63
+    let nan: u64 = 0x7FF8000000000035
+    mut xs = List<f64>()
+    xs.push(f64.from_bits(nan))
+    for i in 0..393216 {
+        let t = i * 100003 % 393216
+        xs.push(f64(t - 196608) / 262144.0)
+    }
+    xs.push(f64.from_bits(neg))
+    xs.push(f64.from_bits(nan | neg))
+    xs.sort()
+    for i in 0..393216 {
+        let j = if i < 196608 { i } else { i + 1 }
+        assert u64.from_bits(xs[j]) == u64.from_bits(f64(i - 196608) / 262144.0)
+    }
+    assert u64.from_bits(xs[196608]) == neg
+    assert u64.from_bits(xs[393217]) == nan
+    assert u64.from_bits(xs[393218]) == (nan | neg)
+}
+
+fn main() {
+    ints()
+    reals()
+    print("ok")
+}

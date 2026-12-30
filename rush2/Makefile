@@ -27,7 +27,7 @@ RUSH0_FILES := \
 	compiler/gpu_common.r compiler/gpu_range.r compiler/gpu_narrow.r compiler/gpu_bound.r compiler/gpu_shape.r \
 	compiler/gpu_blob.r compiler/gpu_out.r compiler/gpu_start.r compiler/gpu_wait.r \
 	compiler/msl.r compiler/msl_expr.r compiler/msl_unit.r \
-	compiler/ptx.r compiler/ptx_ops.r compiler/ptx_flow.r compiler/ptx_unit.r \
+	compiler/ptx.r compiler/ptx_ops.r compiler/ptx_flow.r compiler/ptx_unit.r compiler/ptx_tc.r \
 	compiler/rush_kernel.r compiler/rush_safety.r compiler/rush_windows.r compiler/rush.r
 
 RT_SRCS := $(sort $(wildcard runtime/arm64/*.S))
@@ -37,7 +37,7 @@ RT_OBJS := $(patsubst runtime/arm64/%.S,build/runtime/%.o,$(RT_SRCS))
 
 rush:
 	@if [ -x build/rush ]; then \
-		RUSH1="$(RUSH1)" NODBG="$(NODBG)" ./build/rush $(RUSH_ALLOW) tools/make.rush rush; \
+		RUSH1="$(RUSH1)" NODBG="$(NODBG)" RUSH_STD=std ./build/rush --std std $(RUSH_ALLOW) tools/make.rush rush; \
 	else \
 		$(MAKE) bootstrap && \
 		RUSH1="$(RUSH1)" NODBG="$(NODBG)" RUSH_BIN=./build/rush0 RUSH_STD=std ./build/rush0 --std std $(RUSH_ALLOW) tools/make.rush rush; \
@@ -45,7 +45,7 @@ rush:
 
 rirc opt interp prove a64 x64 pe mcp all:
 	@if [ -x build/rush ]; then \
-		RUSH1="$(RUSH1)" NODBG="$(NODBG)" ./build/rush $(RUSH_ALLOW) tools/make.rush $@; \
+		RUSH1="$(RUSH1)" NODBG="$(NODBG)" RUSH_STD=std ./build/rush --std std $(RUSH_ALLOW) tools/make.rush $@; \
 	else \
 		$(MAKE) bootstrap && \
 		RUSH1="$(RUSH1)" NODBG="$(NODBG)" RUSH_BIN=./build/rush0 RUSH_STD=std ./build/rush0 --std std $(RUSH_ALLOW) tools/make.rush $@; \

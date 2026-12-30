@@ -1,0 +1,30 @@
+// Endpoints near zero do not prove that the values between them fit in
+// f64: both the counter and step * trip may have wrapped many times.
+@inline(never) fn fill(mut xs: [f64], s: int) {
+    mut k = s
+    for i in 0..xs.len() {
+        xs[i] = f64(k) * 0.5
+        k +%= 1 << 60
+    }
+}
+@inline(never) fn one(x: int) -> f64 { f64(x) }
+@inline(never) fn down(mut xs: [f64], s: int) {
+    mut k = s
+    for i in 0..xs.len() {
+        xs[i] = f64(k)
+        k -%= 1 << 51
+    }
+}
+fn main() {
+    mut bad = 0
+    for s in [0, 1, -1, 23] {
+        for n in [15, 16, 31, 32, 63, 64, 128, 256, 4096, 8192, 16384] {
+            mut xs = (0..n).map(|_| 0.0).collect()
+            fill(mut xs, s)
+            for i in 0..n { if xs[i] != one(s +% (i << 60)) * 0.5 { bad += 1 } }
+            down(mut xs, s)
+            for i in 0..n { if xs[i] != one(s -% (i << 51)) { bad += 1 } }
+        }
+    }
+    print(bad)
+}

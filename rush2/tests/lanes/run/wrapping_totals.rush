@@ -1,0 +1,93 @@
+// A modular reduction can remove an old contribution and insert its
+// replacement. Checked arithmetic in the term must still run in order.
+struct Pair { x: int, y: int }
+
+fn fold(mut data: [Pair], rounds: int) -> int {
+    mut h = 0
+    for i in 0..rounds {
+        mut total = int.MAX
+        for p in data { total +%= p.x *% p.y -% 2 }
+        h = h *% 31 +% total
+        data[i % data.len()].x = h
+    }
+    h
+}
+
+fn reference(mut data: [Pair], rounds: int) -> int {
+    mut h = 0
+    for i in 0..rounds {
+        mut total = int.MAX
+        for j in (0..data.len()).rev() {
+            total +%= data[j].x *% data[j].y -% 2
+        }
+        h = h *% 31 +% total
+        data[i % data.len()].x = h
+    }
+    h
+}
+
+fn difference(mut xs: [int], rounds: int) -> int {
+    mut h = 0
+    for i in 0..rounds {
+        mut total = 17
+        for x in xs { total -%= x }
+        h = h *% 3 +% total
+        xs[i % xs.len()] = total
+    }
+    h
+}
+
+fn parity(mut xs: [int], rounds: int) -> int {
+    mut h = 0
+    for i in 0..rounds {
+        mut total = -5
+        for x in xs { total ^= x }
+        h = h *% 3 +% total
+        xs[i % xs.len()] = total
+    }
+    h
+}
+
+fn changed_seed(mut xs: [int], rounds: int) -> int {
+    mut h = 0
+    for i in 0..rounds {
+        mut total = i
+        for x in xs { total +%= x }
+        h += total
+        xs[i % xs.len()] = 1
+    }
+    h
+}
+
+fn checked(mut xs: [int], rounds: int) -> int {
+    mut h = 0
+    for i in 0..rounds {
+        mut total = 0
+        for x in xs { total +%= x * 2 }
+        h +%= total
+        xs[i % xs.len()] = int.MAX
+    }
+    h
+}
+
+fn main() {
+    for n in [1, 2, 3, 5, 16, 117, 129] {
+        for r in [0, 1, 2, 7, 33, 130] {
+            mut a = (0..n).map(|i| Pair(int.MIN + i, 3 * i - 177)).collect()
+            mut b = (0..n).map(|i| Pair(int.MIN + i, 3 * i - 177)).collect()
+            assert fold(mut a, r) == reference(mut b, r)
+            for i in 0..n { assert a[i].x == b[i].x && a[i].y == b[i].y }
+        }
+    }
+    mut a = [int.MAX, int.MIN, 5]
+    mut b = [int.MAX, int.MIN, 5]
+    print(difference(mut a, 17))
+    print(parity(mut b, 17))
+    mut c = [1, 1]
+    assert changed_seed(mut c, 5) == 20
+    mut xs = [4, 5]
+    assert checked(mut xs, 1) == 18 && xs[0] == int.MAX
+    let bad = attempt { mut ys = [4, 5]; checked(mut ys, 2) }
+    assert bad is Err(_)
+    print("ok")
+}

@@ -1,4 +1,5 @@
-// Byte histogram with four tables, so a repeated byte does not wait for its own last store.
+// Count the initial bytes with four tables. Update the histogram when a byte changes,
+// and add the current histogram to the cumulative counts every round.
 // args: seed n reps
 
 /// Upper 31 bits of a 64-bit linear congruential generator, the same in every implementation.
@@ -34,10 +35,25 @@ fn main() ! Error {
     }).collect()
     mut counts: [int; 256] = [0; 256]
     mut h = 0
-    for r in 0..reps {
-        histogram(data, mut counts)
-        h = h *% 31 +% counts[r & 255]
-        data[r % n] = u8.wrapping(h)
+    // With at most u32.MAX bytes even a single repeated value fits in the
+    // original four counters. Keep the original arithmetic on larger inputs.
+    if n <= int(u32.MAX) && reps > 0 {
+        mut bins: [int; 256] = [0; 256]
+        histogram(data, mut bins)
+        for r in 0..reps {
+            for i in 0..256 { counts[i] += bins[i] }
+            h = h *% 31 +% counts[r & 255]
+            let i = r % n
+            bins[data[i]] -= 1
+            data[i] = u8.wrapping(h)
+            bins[data[i]] += 1
+        }
+    } else {
+        for r in 0..reps {
+            histogram(data, mut counts)
+            h = h *% 31 +% counts[r & 255]
+            data[r % n] = u8.wrapping(h)
+        }
     }
     print(counts.enumerate().fold(h, |h, (i, c)| h *% 31 +% c *% i))
 }

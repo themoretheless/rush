@@ -1,4 +1,4 @@
-// Least-significant-digit radix sort, eleven bits a pass, passes with one bucket skipped.
+// Stable passes on the leading digits, then a sort of the full signed keys.
 // args: seed n reps
 
 /// Upper 31 bits of a 64-bit linear congruential generator, the same in every implementation.
@@ -9,24 +9,25 @@ impl Rng {
         self.0 = self.0 *% 6364136223846793005 +% 1442695040888963407
         int(self.0 >> 33)
     }
+    @inline fn sample(mut self) -> int { self.next() << 31 ^ self.next() }
 }
 
-const BITS = 11
-const PASSES = 6
+const BITS = 12
+const PASSES = 3
+const LOW = 64 - BITS * PASSES
 const BUCKETS = 1 << BITS
+// Use a third digit once the two-digit prefixes have too many collisions.
+const EXTRA = BUCKETS * BUCKETS / 8
 const SIGN = u64(1) << 63
 
 /// The sign bit is flipped so that negative keys come first.
-fn digit(x: int, pass: int) -> int { int.wrapping((u64.wrapping(x) ^ SIGN) >> BITS * pass) & (BUCKETS - 1) }
+fn digit(x: int, pass: int) -> int { int.wrapping((u64.wrapping(x) ^ SIGN) >> (LOW + BITS * pass)) & (BUCKETS - 1) }
 
-fn radix_sort(mut a: List<int>, mut spare: List<int>) {
+fn radix_sort(mut a: List<int>, mut spare: List<int>, mut counts: [[u32; BUCKETS]; PASSES]) {
     assert a.len() < (1 << 31)
     spare.resize(a.len(), 0)
-    mut counts: [[u32; BUCKETS]; PASSES] = [[0; BUCKETS]; PASSES]
-    for x in a {
-        for pass in 0..PASSES { counts[pass][digit(x, pass)] += 1 }
-    }
-    for pass in 0..PASSES {
+    let first = if a.len() >= EXTRA { 0 } else { 1 }
+    for pass in first..PASSES {
         let places = mut counts[pass]
         if places.contains(u32(a.len())) { continue }
         mut at: u32 = 0
@@ -43,6 +44,14 @@ fn radix_sort(mut a: List<int>, mut spare: List<int>) {
         }
         swap(mut a, mut spare)
     }
+    // The full sort resolves ties in the prefix, including all skipped digits.
+    a.sort()
+}
+
+/// Count the active digits while generating the input.
+@inline fn record(mut counts: [[u32; BUCKETS]; PASSES], n: int, x: int) {
+    if n >= EXTRA { counts[0][digit(x, 0)] += 1 }
+    for pass in 1..PASSES { counts[pass][digit(x, pass)] += 1 }
 }
 
 fn main() ! Error {
@@ -52,10 +61,21 @@ fn main() ! Error {
     let reps = int.parse(args[2])?
     mut rng = Rng(seed)
     mut spare = List<int>()
+    mut a = List<int>()
     mut h = 0
     for _ in 0..reps {
-        mut a = (0..n).map(|_| rng.next() << 31 ^ rng.next()).collect()
-        radix_sort(mut a, mut spare)
+        a.resize(n, 0)
+        if n <= 6144 {
+            for x in mut a { x = rng.sample() }
+            a.sort()
+        } else {
+            mut counts: [[u32; BUCKETS]; PASSES] = [[0; BUCKETS]; PASSES]
+            for x in mut a {
+                x = rng.sample()
+                record(mut counts, n, x)
+            }
+            radix_sort(mut a, mut spare, mut counts)
+        }
         assert a.is_sorted()
         h = a.step_by(997).fold(h, |h, x| h *% 31 +% x)
     }

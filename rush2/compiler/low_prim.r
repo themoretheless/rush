@@ -323,6 +323,7 @@ fn prim_rest(mut f: Front, mut g: Low, n: int, b: int, c: int, rty: int) -> int 
     if b == B_CMP() { return val1(g, num_order(g, cl_ty(g, c, 0), cl_num(g, c, 0), cl_num(g, c, 1))) }
     if b == B_HERE() { return here_text(f, g, n) }
     if b == B_PLAIN() { return val1(g, truth(g, mem_bits(f, g, ty_head(f.ty, tl_at(f.ty, cl_args(g, c), 0))) == 0)) }
+    if b == B_RING_HINT() { return val1(g, ring_hint(f, g)) }
     if b == B_CELLS() { cells_room(f, g, ty_head(f.ty, tl_at(f.ty, cl_args(g, c), 0)), cl_int(g, c, 0)) ; return no_val() }
     if b == B_COMPUTING() { return val1(g, truth(g, g.s.ext.consts.run == 1)) }
     if b == B_TYPE_NAME() {

@@ -24,7 +24,7 @@ fn opt_new() -> Opt {
     return Opt {
         g: cfg_new(), uses: ints_new(4096), seen: ints_new(4096), bseen: ints_new(256), stamp: 0,
         work: ints_new(1024), list: ints_new(1024), roots: ints_new(8), fp: i64_buf(8), dat_of: ints_new(256),
-        at: 0, changed: 0, fresh: 0, known: ints_new(32), check: 0, left: 1 << 62, last: 0, early: ints_new(256), hasty: false,
+        at: 0, changed: 0, fresh: 0, known: ints_new(OPT_PASSES()), check: 0, left: 1 << 62, last: 0, early: ints_new(256), hasty: false,
         gv: gvn_new(), pr: promo_new(), fl: flow_new(), dead: dead_new(), ft: ft_new(), cg: calls_new(),
         su: loop_sums_new(), cl: classes_new(), vg: cfg_new(), vseen: ints_new(64),
         slp: slp_new(), fields: fd_new(), time: ints_new(64)
@@ -375,10 +375,27 @@ fn P_FIELDS() -> int { return 26 }      // x, y, z of a point in registers becom
 fn P_DEEP() -> int { return 27 }        // a function in place of its own calls, a few levels (opt_inline.r)
 fn P_AHEAD() -> int { return 28 }       // a round takes the next one along when it knows its way (opt_ahead.r)
 
+fn OPT_PASSES() -> int { return 38 }
+fn P_COMPACT() -> int { return 37 }     // private words passed into a task (opt_compact.r)
+fn P_ROWS() -> int { return 36 }        // selected matrix rows (opt_rows.r)
+fn P_DIGEST() -> int { return 35 }      // standard compression functions (opt_digest.r)
+fn P_COLD_RECORDS() -> int { return 34 } // records needed by address on a cold path (opt_cold.r)
+fn P_MAPPED() -> int { return 33 }     // repeated vector maps (opt_mapped.r)
+fn P_BRANCH_GROUP() -> int { return 32 } // bottom levels of recursive builders (opt_branches.r)
+fn P_RESERVE() -> int { return 31 }    // list growth in total counted loops (opt_reserve.r)
+fn P_SNAPSHOTS() -> int { return 30 }  // private read-only copies (opt_snapshot.r)
 fn P_CARRIED() -> int { return 29 }     // functions that share a field in registers come together (opt_carry.r)
 
 fn pass_name(id: int) -> str {
     if id == P_CLEAN() { return "clean" }
+    if id == P_COLD_RECORDS() { return "cold-records" }
+    if id == P_COMPACT() { return "compact" }
+    if id == P_ROWS() { return "rows" }
+    if id == P_DIGEST() { return "digest" }
+    if id == P_MAPPED() { return "mapped" }
+    if id == P_BRANCH_GROUP() { return "branches" }
+    if id == P_RESERVE() { return "reserve" }
+    if id == P_SNAPSHOTS() { return "snapshots" }
     if id == P_PROMOTE() { return "promote" }
     if id == P_GVN() { return "gvn" }
     if id == P_DCE() { return "dce" }
@@ -432,7 +449,14 @@ fn pass(mut m: Ir, mut o: Opt, f: int, id: int) -> bool {
 }
 
 fn pass_do(mut m: Ir, mut o: Opt, f: int, id: int) -> bool {
+    if id == P_ROWS() { return sampled_products(m, o) }
+    if id == P_DIGEST() { return digest_block(m, o, f) }
     if id == P_CLEAN() { return clean(m, o, f) }
+    if id == P_COLD_RECORDS() { return cold_records(m, o, f) }
+    if id == P_MAPPED() { return cache_mapped(m, o, f) }
+    if id == P_BRANCH_GROUP() { return branch_group(m, o, f) }
+    if id == P_RESERVE() { return reserve_pushes(m, o) }
+    if id == P_SNAPSHOTS() { return read_copies(m, o, f) }
     if id == P_PROMOTE() { return promote(m, o) }
     if id == P_GVN() { return gvn(m, o, f) }
     if id == P_DCE() { return dce(m, o) }
@@ -525,7 +549,12 @@ fn opt_first(mut m: Ir, mut o: Opt, f: int, level: int) {
     weigh(m, o, f)
     if pass(m, o, f, P_INLINE()) { opt_tidy(m, o, f) }
     opt_scalar(m, o, f)
+    if pass(m, o, f, P_COLD_RECORDS()) { opt_tidy(m, o, f) }
+    if m.grows.n > 0 && pass(m, o, f, P_RESERVE()) { opt_tidy(m, o, f) }
+    if pass(m, o, f, P_SNAPSHOTS()) { opt_tidy(m, o, f) }
     if pass(m, o, f, P_WORDS()) { opt_tidy(m, o, f) }
+    if m.apple_kernels && m.products.n > 0 && pass(m, o, f, P_ROWS()) { opt_tidy(m, o, f) }
+    if m.apple_kernels && m.fun.nparams[f] == 2 && m.fun.nrets[f] == 0 { pass(m, o, f, P_DIGEST()) }
     opt_judge(m, o, f)
 }
 
@@ -544,13 +573,21 @@ fn is_cold(m: Ir, f: int) -> bool { return (m.fun.attr[f] & A_COLD()) != 0 }
 
 fn opt_last(mut m: Ir, mut o: Opt, f: int) {
     if is_cold(m, f) { pass(m, o, f, P_LAYOUT()) ; return }
+    // After inlining so callers need not carry the expanded stores.
+    if o.cg.loops.d[f] != 0 && m.fun.nrets[f] >= 2 && pass(m, o, f, P_BRANCH_GROUP()) {
+        opt_tidy(m, o, f)
+        opt_scalar(m, o, f)
+    }
     // PLACE FOR LOOPS: opt_loop.r. The code is in its simplest scalar form here
     if pass(m, o, f, P_LOOPS()) {
         opt_tidy(m, o, f)
         opt_scalar(m, o, f)
     }
     // PLACE FOR VECTORS: opt_vec.r. Nothing behind it may undo the shape of vector loops
-    if pass(m, o, f, P_VECTORS()) { opt_tidy(m, o, f) }
+    if pass(m, o, f, P_VECTORS()) {
+        opt_tidy(m, o, f)
+        if pass(m, o, f, P_MAPPED()) { opt_tidy(m, o, f) }
+    }
     if pass(m, o, f, P_SLP()) { opt_tidy(m, o, f) }
     if pass(m, o, f, P_FIELDS()) { opt_tidy(m, o, f) }
     if pass(m, o, f, P_SUMS()) { pass(m, o, f, P_DCE()) }
@@ -580,7 +617,7 @@ fn opt_again(mut m: Ir, mut o: Opt, carried: bool) {
         let f = o.cg.order.d[i]
         if o.cg.redo.d[f] == 1 {
             o.fresh = 0
-            ints_fill(o.known, 32, 0)
+            ints_fill(o.known, OPT_PASSES(), 0)
             opt_tidy(m, o, f)
             if carried { if pass(m, o, f, P_CARRIED()) { opt_tidy(m, o, f) } }
             opt_scalar(m, o, f)
@@ -606,7 +643,7 @@ fn opt_run(mut m: Ir, mut o: Opt, level: int) {
         let first = i
         let group = o.cg.scc.d[o.cg.order.d[i]]
         while i < o.cg.order.n && o.cg.scc.d[o.cg.order.d[min2(i, o.cg.order.n - 1)]] == group {
-            ints_fill(o.known, 32, 0)
+            ints_fill(o.known, OPT_PASSES(), 0)
             opt_first(m, o, o.cg.order.d[i], level)
             i += 1
         }
@@ -616,9 +653,10 @@ fn opt_run(mut m: Ir, mut o: Opt, level: int) {
     if level == 0 || m.bad != 0 { return }
     if o.left > 0 { if signatures(m, o) { opt_again(m, o, false) } }
     if o.left > 0 { if carry(m, o) { opt_again(m, o, true) } }
+    if m.spawns.n > 0 && m.grows.n > 0 && o.left > 0 { compact_captures(m, o) }
     i = 0
     while i < o.cg.order.n {
-        ints_fill(o.known, 32, 0)
+        ints_fill(o.known, OPT_PASSES(), 0)
         if m.fun.first[o.cg.order.d[i]] >= 0 { opt_last(m, o, o.cg.order.d[i]) }
         i += 1
     }

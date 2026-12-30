@@ -222,6 +222,19 @@ fn sm_add(mut m: Ir, mut o: Opt, v: int) -> int {
     if ob == O_CONST() {
         let c = m.ins.x[b]
         if c == 0 { return a }
+        // Two wrapping affine steps can start from the same input even
+        // when the first result is also used: (x*p + q)*r + c. Never
+        // compose checked arithmetic or duplicate a shared product.
+        if is_opc(m, a, O_MUL()) && one_use(o, a) {
+            let first = m.ins.a[a]
+            if is_opc(m, first, O_ADD()) && is_opc(m, m.ins.a[first], O_MUL()) {
+                let prod = m.ins.a[first]
+                let r = right_num(m, a)
+                let scale = mk_const(m, o, ty, right_num(m, prod) * r)
+                let shift = mk_const(m, o, ty, right_num(m, first) * r + c)
+                return sm_outward(m, o, v, O_MUL(), m.ins.a[prod], scale, shift)
+            }
+        }
         if is_opc(m, a, O_ADD()) { return sm_set(m, o, v, O_ADD(), m.ins.a[a], mk_const(m, o, ty, right_num(m, a) + c)) }
         if oa == O_SUB() {
             if is_constant(m, m.ins.a[a]) { return sm_set(m, o, v, O_SUB(), mk_const(m, o, ty, m.ins.x[m.ins.a[a]] + c), m.ins.b[a]) }
@@ -550,6 +563,13 @@ fn sm_shift(mut m: Ir, mut o: Opt, v: int) -> int {
     if op == O_SHL() { return sm_shl(m, o, v, n) }
     let z = zeros(m, a, 5)
     if op == O_SHR() {
+        // Reversing the low word moves it to the high half. The shift
+        // drops every bit that came from the other half.
+        if oa == O_BSWAP() && n == w - 8 { return sm_set(m, o, v, O_AND(), x, mk_const(m, o, ty, 255)) }
+        if (oa == O_BSWAP() || oa == O_RBIT()) && w == 64 && n == 32 && one_use(o, a) {
+            let word = mk1(m, o, O_TRUNC(), T_I32(), x)
+            return sm_set(m, o, v, O_ZEXT(), mk1(m, o, oa, T_I32(), word), 0 - 1)
+        }
         if inner && oa == O_SHR() {
             if k + n >= w { return mk_const(m, o, ty, 0) }
             return sm_set(m, o, v, O_SHR(), x, mk_const(m, o, ty, k + n))
@@ -739,6 +759,15 @@ fn sm_unary(mut m: Ir, mut o: Opt, v: int) -> int {
         // Bytes that were put together one by one are put together the other way round
         let n = width(ty) - 8
         if sm_bytes(m, o, a, n, true, 0) > 1 { return sm_bytes_moved(m, o, a, n, true) }
+        // The narrow reversal may have come from bswap.i64(x) >> 32.
+        // Move the bytes before the truncation only if every one fits
+        // in the low word. Use that word's width for their new positions.
+        if oa == O_TRUNC() && one_use(o, a) {
+            let x = m.ins.a[a]
+            if sm_bytes(m, o, x, n, true, 0) > 1 {
+                return sm_set(m, o, v, O_TRUNC(), sm_bytes_moved(m, o, x, n, true), 0 - 1)
+            }
+        }
     }
     if op == O_CTZ() && oa == O_RBIT() { return sm_set(m, o, v, O_CLZ(), m.ins.a[a], 0 - 1) }
     if op == O_CLZ() && oa == O_RBIT() { return sm_set(m, o, v, O_CTZ(), m.ins.a[a], 0 - 1) }
@@ -991,6 +1020,28 @@ fn sm_icmp_eq(mut m: Ir, mut o: Opt, v: int) -> int {
     return NO()
 }
 
+// A fixed-width interval need not have constant endpoints. Turn
+// lo <= x < lo + width into (unsigned)(x - lo) < width only when
+// the upper endpoint cannot wrap. The subtraction itself may wrap.
+fn sm_window(mut m: Ir, mut o: Opt, lower: int, upper: int, lc: int, hc: int, both: int) -> int {
+    let unsigned = lc == C_ULE() || lc == C_UGE()
+    if !unsigned && lc != C_LE() && lc != C_GE() { return NO() }
+    let less = if unsigned { C_ULT() } else { C_LT() }
+    if hc != less && hc != cond_swap(less) { return NO() }
+    let lo = if lc == C_LE() || lc == C_ULE() { m.ins.a[lower] } else { m.ins.b[lower] }
+    let x = other_operand(m, lower, lo)
+    if x != (if hc == less { m.ins.a[upper] } else { m.ins.b[upper] }) { return NO() }
+    let hi = other_operand(m, upper, x)
+    if !is_opc(m, hi, O_ADD()) || m.ins.a[hi] != lo { return NO() }
+    let span = right_num(m, hi)
+    let ty = m.ins.ty[x]
+    let top = low_mask(width(ty) - b2i(!unsigned))
+    let max_lo = top & (zeros(m, lo, 5) ^ (0 - 1))
+    if span <= 0 || ult(top - span, max_lo) { return NO() }
+    let offset = mk2(m, o, O_SUB(), ty, x, lo)
+    return mk_cmp(m, o, if both == 1 { C_ULT() } else { C_UGE() }, ty, offset, m.ins.b[hi])
+}
+
 // Two comparisons of the same value joined by "and" (both = 1) or "or": an interval
 fn sm_cmp_pair(mut m: Ir, mut o: Opt, v: int, both: int) -> int {
     let p = m.ins.a[v]
@@ -1002,10 +1053,15 @@ fn sm_cmp_pair(mut m: Ir, mut o: Opt, v: int, both: int) -> int {
     if m.ins.a[q] == x && m.ins.b[q] == m.ins.b[p] {
         if (m.ins.k[q] & 255) == cond_not(m.ins.k[p] & 255) { return mk_const(m, o, T_I32(), 1 - both) }
     }
-    if !is_constant(m, m.ins.b[p]) || !is_constant(m, m.ins.b[q]) || m.ins.a[q] != x { return NO() }
     // As intervals lo <= x < hi that hold for "and", or that are excluded by "or"
     let c1 = if both == 1 { m.ins.k[p] & 255 } else { cond_not(m.ins.k[p] & 255) }
     let c2 = if both == 1 { m.ins.k[q] & 255 } else { cond_not(m.ins.k[q] & 255) }
+    if !is_constant(m, m.ins.b[p]) || !is_constant(m, m.ins.b[q]) || m.ins.a[q] != x {
+        if c1 == C_LE() || c1 == C_GE() || c1 == C_ULE() || c1 == C_UGE() {
+            return sm_window(m, o, p, q, c1, c2, both)
+        }
+        return sm_window(m, o, q, p, c2, c1, both)
+    }
     let n1 = m.ins.x[m.ins.b[p]]
     let n2 = m.ins.x[m.ins.b[q]]
     let low1 = c1 == C_GT() || c1 == C_GE()
@@ -1399,6 +1455,7 @@ fn sm_step(mut m: Ir, mut o: Opt, v: int) -> int {
     if op == O_FCMP() { return sm_fold(m, o, v) }
     if op == O_SELECT() { return sm_select(m, o, v) }
     if op >= O_SADDT() && op <= O_UMULT() { return sm_checked(m, o, v) }
+    if op == O_VEXT() { return sm_extract(m, v) }
     if op >= O_VAND() && op <= O_VSXTL() { return sm_lanes(m, o, v) }
     return NO()
 }

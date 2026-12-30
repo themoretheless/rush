@@ -53,12 +53,35 @@ fn no_digits(x: u64) -> u64 noalloc { ((x +% 0x4646_4646_4646_4646) | (x -% ZERO
 /// let n = decimal.write_int(-120, mut out)
 /// assert out[..n] == b"-120"
 /// ```
-pub fn write_int(x: int, mut out: [u8]) -> int noalloc
+@inline pub fn write_int(x: int, mut out: [u8]) -> int noalloc
     requires out.len() >= 32
 {
     out[0] = '-'
     let at = int(x < 0)
     at + write_u64(if x < 0 { 0 -% u64.wrapping(x) } else { u64.wrapping(x) }, mut out[at..])
+}
+
+/// Eight bytes from place i on, the lowest one first
+@inline fn set_word(mut out: [u8], i: int, w: u64) noalloc
+    requires 0 <= i && i <= out.len() - 8
+{ mem.ptr(out).add(i).cast<u64>().store(0, w) }
+
+/// At least nine digits. Split off a block of eight, recursing only
+/// for 17 to 20 digits. In that case the first group has at most four.
+/// The high group comes first so that the last store can cover
+/// its spare bytes, even after a one-digit prefix.
+fn write_decimal(x: u64, mut out: [u8]) -> int noalloc
+    requires out.len() >= 28
+{
+    let q = x / TENS[8]
+    let n = if q < 100 {
+        // Avoid another full conversion for a one- or two-digit prefix.
+        // The second store starts just after the prefix and writes
+        // all eight digits of the low group, including any leading zeros.
+        write_pair(q, mut out)
+    } else if q < TENS[8] { write_first(q, mut out) } else { write_decimal(q, mut out) }
+    set_word(mut out, n, spread(x % TENS[8]) | ZEROS)
+    n + 8
 }
 
 /// Writes x in the base `radix` from 2 to 36 and returns the length.
@@ -68,37 +91,69 @@ pub fn write_int(x: int, mut out: [u8]) -> int noalloc
 /// let n = decimal.write_u64(255, mut out, 16)
 /// assert out[..n] == b"ff"
 /// ```
-pub fn write_u64(x: u64, mut out: [u8], radix: int = 10, upper: bool = false) -> int noalloc
+@inline pub fn write_u64(x: u64, mut out: [u8], radix: int = 10, upper: bool = false) -> int noalloc
     requires 2 <= radix <= 36 && out.len() >= (if radix == 10 { 28 } else { 64 })
 {
-    if radix == 10 { write_decimal(x, mut out) } else { write_radix(x, mut out, u64(radix), upper) }
+    if radix != 10 { return write_radix(x, mut out, u64(radix), upper) }
+    if x < 100 { return write_pair(x, mut out) }
+    if x < TENS[8] { return write_first(x, mut out) }
+    write_decimal(x, mut out)
 }
 
-/// Up to eight digits, then groups of eight
-fn write_decimal(x: u64, mut out: [u8]) -> int noalloc
-    requires out.len() >= 28
+// Pairs 00..99 in output order. Padding to 128 lets an index use
+// exactly the seven bits that hold a remainder below 100.
+const TWO_ASCII = ascii_pairs()
+
+fn ascii_pairs() -> [u16; 128] {
+    mut table: [u16; 128] = [0; 128]
+    for i in 0..100 { table[i] = u16(i / 10 | i % 10 << 8) | 0x3030 }
+    table
+}
+
+@inline fn write_pair(q: u64, mut out: [u8]) -> int noalloc
+    requires out.len() >= 8
 {
-    if x < TENS[8] { return write_first(x, mut out) }
-    let n = write_decimal(x / TENS[8], mut out)
-    set_word(mut out, n, spread(x % TENS[8]) | ZEROS)
-    n + 8
+    let pair = u64(TWO_ASCII[int.wrapping(q) & 127])
+    let drop = int(q < 10)
+    set_word(mut out, 0, pair >> (drop *% 8))
+    2 -% drop
+}
+
+// For each possible bit length, n is the smaller decimal width
+// (as in width above). Adding x crosses the next 32-bit boundary
+// exactly at 10^n. Zero and one share the entry for one bit.
+const WIDTH_BIAS = digit_thresholds()
+
+fn digit_thresholds() -> [u64; 32] {
+    mut table: [u64; 32] = [0; 32]
+    for i in 0..32 {
+        let n = (32 - i) * 1233 >> 12
+        table[i] = (u64(n + 1) << 32) - (if n == 0 { 0 } else { TENS[n] })
+    }
+    table
 }
 
 /// Writes a number below 10^8. It changes eight bytes, whatever the length is
 fn write_first(x: u64, mut out: [u8]) -> int noalloc
     requires out.len() >= 8
 {
-    let d = spread(x)
-    // Zeros in front of the first digit; the last digit stays
-    let zeros = (d | HALF).trailing_zeros() >> 3
-    set_word(mut out, 0, (d | ZEROS) >> 8 *% zeros)
-    8 - zeros
+    // Independent quotients by a million, ten thousand and a hundred.
+    // The reciprocals are rounded up. For each divisor d, the shift s
+    // has 2^s > d * x, so rounding adds less than 1/d to the quotient.
+    let top = x *% 140_737_489 >> 47
+    let mid = x *% 109_951_163 >> 40
+    let bot = x *% 171_798_692 >> 34
+    let a = u64(TWO_ASCII[int.wrapping(top) & 127])
+    let b = u64(TWO_ASCII[int.wrapping(mid -% top *% 100) & 127])
+    let c = u64(TWO_ASCII[int.wrapping(bot -% mid *% 100) & 127])
+    let d = u64(TWO_ASCII[int.wrapping(x -% bot *% 100) & 127])
+    let digits = (a | b << 16) | (c | d << 16) << 32
+    let places = u32.wrapping(x | 1).leading_zeros()
+    let val = x +% WIDTH_BIAS[places & 31]
+    let n = int.wrapping(val >> 32)
+    set_word(mut out, 0, digits >> ((8 -% n) *% 8 & 56))
+    n
 }
-
-/// Eight bytes from place i on, the lowest one first
-@inline fn set_word(mut out: [u8], i: int, w: u64) noalloc
-    requires 0 <= i && i <= out.len() - 8
-{ mem.ptr(out).add(i).cast<u64>().store(0, w) }
 
 fn write_radix(x: u64, mut out: [u8], radix: u64, upper: bool) -> int noalloc
     requires out.len() >= 64
@@ -117,29 +172,40 @@ fn write_radix(x: u64, mut out: [u8], radix: u64, upper: bool) -> int noalloc
 }
 
 /// Reads a whole number from `least` to `most`: digits, a sign in front, `0x 0b 0o`, `_` between digits. ```decimal.parse_int("-0x1_0", -100, 100)? == -16```
-pub fn parse_int(text: str, least: int, most: int) -> int ! Error {
+@inline pub fn parse_int(text: str, least: int, most: int) -> int ! Error {
     let (p, n) = (mem.text_ptr(text), text.len())
     if n == 0 { return parse_any(text, least, most) }
     // Up to 16 digits: the first and the last eight bytes, which may be the same in part. The length decides once, no digit does
     let minus = p.load(0) == '-'
     let (q, m) = (p.add(int(minus)), n -% int(minus))
     mut (x, wrong) = (u64(0), u64(1))
-    if 9 <= m <= 16 {
+    // Keep at most two leading digits apart from the last eight.
+    // The overlapping loads still validate every byte.
+    if 8 <= m <= 10 {
+        let head = mem.word(q, 0)
+        let tail = mem.word(q, m -% 8)
+        let one = head & 15
+        let two = one *% 10 +% (head >> 8 & 15)
+        let high = if m == 10 { two } else if m == 9 { one } else { 0 }
+        x = high *% 100_000_000 +% gather(tail)
+        wrong = no_digits(head) | no_digits(tail)
+    } else if 11 <= m <= 16 {
         let (head, tail) = (mem.word(q, 0), mem.word(q, m -% 8))
         let s = 8 *% (16 -% m)
         x = gather(head) *% TENS[m - 8] +% gather((tail ^ ZEROS) >> s << s)
         wrong = no_digits(head) | no_digits(tail)
-    } else if 4 <= m <= 8 {
+    } else if 4 <= m <= 7 {
         let s = 8 *% (8 -% m)
         let all = u64(mem.half(q, 0)) | u64(mem.half(q, m -% 4)) << (32 -% s)
         x = gather((all ^ ZEROS >> s) << s)
         wrong = no_digits(all | ~(~u64(0) >> s) & ZEROS)
     } else if 1 <= m <= 3 {
-        let (i, j) = (m >> 1, m -% 1)
-        let all = u64(q.load(0)) | u64(q.load(i)) << (8 *% i) | u64(q.load(j)) << (8 *% j)
-        let s = 8 *% (8 -% m)
-        x = gather((all ^ ZEROS >> s) << s)
-        wrong = no_digits(all | ~(~u64(0) >> s) & ZEROS)
+        let a = u64(q.load(0))
+        let b = u64(q.load(m >> 1))
+        let c = u64(q.load(m -% 1))
+        let two = (a & 15) *% 10 +% (b & 15)
+        x = if m == 3 { two *% 10 +% (c & 15) } else if m == 2 { two } else { a & 15 }
+        wrong = no_digits((a | b << 8 | c << 16) | 0x3030_3030_3000_0000)
     }
     let v = int.wrapping(if minus { 0 -% x } else { x })
     if wrong == 0 && least <= v <= most { return Ok(v) }

@@ -134,7 +134,7 @@ fn VF_SLOT() -> int { return 4 }        // pool start and number of (place, valu
 fn VF_SLOTS() -> int { return 5 }
 fn VF_COST() -> int { return 6 }        // steps from the first row to the first jump
 
-struct VmLanes { a: i64_buf, b: i64_buf, c: i64_buf, d: i64_buf, w: i64_buf, full: int }
+struct VmLanes { a: i64_buf, b: i64_buf, c: i64_buf, d: i64_buf, w: i64_buf, dot: i64_buf, full: int }
 
 struct VmTurns {
     open: Ints,                         // for each independent loop that runs: the clock when it was entered, when this round began
@@ -781,6 +781,150 @@ fn vm_product(mut s: VmRun, mut mem: VmMem, m: Ir, v: int, at: int, size: int) -
     } }
     return VM_NEXT()
 }
+fn vm_product_t(mut s: VmRun, mut mem: VmMem, m: Ir, v: int, at: int) -> int {
+    let from = vm_readable(s, mem, m, v, at, 96)
+    if from < 0 { return VM_WRONG() }
+    let rows = vm_read(mem, from, 8)
+    let cols = vm_read(mem, from + 8, 8)
+    let steps = vm_read(mem, from + 16, 8)
+    let turned = vm_read(mem, from + 88, 8)
+    let ta = (turned & 1) != 0
+    let tb = (turned & 2) != 0
+    let code = vm_float_op(O_FMA(), T_F32())
+    for i in irange(0, rows) { for j in irange(0, cols) {
+        let z = vm_writable(s, mem, m, v, vm_read(mem, from + 56, 8) + (i * vm_read(mem, from + 64, 8) + j) * 4, 4)
+        if z < 0 { return VM_WRONG() }
+        mut sum = if vm_read(mem, from + 80, 8) != 0 { vm_read(mem, z, 4) } else { 0 }
+        for l in irange(0, steps) {
+            let aidx = if ta { l * vm_read(mem, from + 32, 8) + i } else { i * vm_read(mem, from + 32, 8) + l }
+            let bidx = if tb { j * vm_read(mem, from + 48, 8) + l } else { l * vm_read(mem, from + 48, 8) + j }
+            let x = vm_readable(s, mem, m, v, vm_read(mem, from + 24, 8) + aidx * 4, 4)
+            if x < 0 { return VM_WRONG() }
+            let y = vm_readable(s, mem, m, v, vm_read(mem, from + 40, 8) + bidx * 4, 4)
+            if y < 0 { return VM_WRONG() }
+            sum = vm_float3(s.op, code, vm_read(mem, x, 4), vm_read(mem, y, 4), sum)
+        }
+        vm_write(mem, z, 4, sum)
+    } }
+    return VM_NEXT()
+}
+fn vm_gemv(mut s: VmRun, mut mem: VmMem, m: Ir, v: int, at: int, size: int) -> int {
+    let from = vm_readable(s, mem, m, v, at, 48)
+    if from < 0 { return VM_WRONG() }
+    let rows = vm_read(mem, from, 8)
+    let cols = vm_read(mem, from + 8, 8)
+    let lda = vm_read(mem, from + 24, 8)
+    let code = vm_float_op(O_FMA(), if size == 4 { T_F32() } else { T_F64() })
+    let add = vm_float_op(O_FADD(), if size == 4 { T_F32() } else { T_F64() })
+    let lanes = cols >= 32 && cols <= 16384
+    for i in irange(0, rows) {
+        let z = vm_writable(s, mem, m, v, vm_read(mem, from + 40, 8) + i * size, size)
+        if z < 0 { return VM_WRONG() }
+        mut sum = 0
+        if lanes { for j in irange(0, 32) { s.l.dot[j] = if size == 4 { 1 << 31 } else { 1 << 63 } } }
+        for l in irange(0, cols) {
+            let x = vm_readable(s, mem, m, v, vm_read(mem, from + 16, 8) + (i * lda + l) * size, size)
+            if x < 0 { return VM_WRONG() }
+            let y = vm_readable(s, mem, m, v, vm_read(mem, from + 32, 8) + l * size, size)
+            if y < 0 { return VM_WRONG() }
+            let previous = if lanes { s.l.dot[l & 31] } else { sum }
+            sum = vm_float3(s.op, code, vm_read(mem, x, size), vm_read(mem, y, size), previous)
+            if lanes { s.l.dot[l & 31] = sum }
+        }
+        if lanes {
+            mut step = 16
+            while step != 0 {
+                for j in irange(0, step) { s.l.dot[j] = vm_float3(s.op, add, s.l.dot[j], s.l.dot[j + step], 0) }
+                step = step / 2
+            }
+            sum = s.l.dot[0]
+        }
+        vm_write(mem, z, size, sum)
+    }
+    return VM_NEXT()
+}
+
+fn vm_vec_axpy(mut s: VmRun, mut mem: VmMem, m: Ir, v: int, xp: int, size: int) -> int {
+    let yp = s.b
+    let n = s.c
+    let abits = s.op[0]
+    if n <= 0 { return VM_NEXT() }
+    let bytes = n * size
+    let rx = vm_readable(s, mem, m, v, xp, bytes)
+    if rx < 0 { return VM_WRONG() }
+    let wy = vm_writable(s, mem, m, v, yp, bytes)
+    if wy < 0 { return VM_WRONG() }
+    let code = vm_float_op(O_FMA(), if size == 4 { T_F32() } else { T_F64() })
+    for i in irange(0, n) {
+        let off = i * size
+        let res = vm_float3(s.op, code, abits, vm_read(mem, rx + off, size), vm_read(mem, wy + off, size))
+        vm_write(mem, wy + off, size, res)
+    }
+    return VM_NEXT()
+}
+fn vm_vec_scale(mut s: VmRun, mut mem: VmMem, m: Ir, v: int, xp: int, size: int) -> int {
+    let op = s.b
+    let n = s.c
+    let abits = s.op[0]
+    if n <= 0 { return VM_NEXT() }
+    let bytes = n * size
+    let rx = vm_readable(s, mem, m, v, xp, bytes)
+    if rx < 0 { return VM_WRONG() }
+    let wo = vm_writable(s, mem, m, v, op, bytes)
+    if wo < 0 { return VM_WRONG() }
+    let code = vm_float_op(O_FMUL(), if size == 4 { T_F32() } else { T_F64() })
+    for i in irange(0, n) {
+        let off = i * size
+        let res = vm_float3(s.op, code, abits, vm_read(mem, rx + off, size), 0)
+        vm_write(mem, wo + off, size, res)
+    }
+    return VM_NEXT()
+}
+fn vm_vec_dot_lanes(mut s: VmRun, mut mem: VmMem, m: Ir, v: int, xp: int, size: int) -> int {
+    let yp = s.b
+    let n = s.c
+    let lp = s.op[0]
+    if n <= 0 { return VM_NEXT() }
+    let bytes = n * size
+    let rx = vm_readable(s, mem, m, v, xp, bytes)
+    if rx < 0 { return VM_WRONG() }
+    let ry = vm_readable(s, mem, m, v, yp, bytes)
+    if ry < 0 { return VM_WRONG() }
+    let wl = vm_writable(s, mem, m, v, lp, 32 * size)
+    if wl < 0 { return VM_WRONG() }
+    let code = vm_float_op(O_FMA(), if size == 4 { T_F32() } else { T_F64() })
+    for i in irange(0, n) {
+        let lo = (i & 31) * size
+        let res = vm_float3(s.op, code, vm_read(mem, rx + i * size, size), vm_read(mem, ry + i * size, size), vm_read(mem, wl + lo, size))
+        vm_write(mem, wl + lo, size, res)
+    }
+    return VM_NEXT()
+}
+fn vm_vec_exp_sub_lanes(mut s: VmRun, mut mem: VmMem, m: Ir, v: int, xp: int) -> int {
+    let op = s.b
+    let n = s.c
+    let top = s.op[0]
+    let lp = s.op[1]
+    if n <= 0 { return VM_NEXT() }
+    let bytes = n * 4
+    let rx = vm_readable(s, mem, m, v, xp, bytes)
+    if rx < 0 { return VM_WRONG() }
+    let wo = vm_writable(s, mem, m, v, op, bytes)
+    if wo < 0 { return VM_WRONG() }
+    let wl = vm_writable(s, mem, m, v, lp, 32 * 4)
+    if wl < 0 { return VM_WRONG() }
+    let sub_c = vm_float_op(O_FSUB(), T_F32())
+    let add_c = vm_float_op(O_FADD(), T_F32())
+    for i in irange(0, n) {
+        let off = i * 4
+        let lo = (i & 31) * 4
+        let d = vm_float3(s.op, sub_c, vm_read(mem, rx + off, 4), top, 0)
+        let ev = vm_u32(vm_float3(s.op, 54, d, 0, 0))
+        vm_write(mem, wo + off, 4, ev)
+        vm_write(mem, wl + lo, 4, vm_float3(s.op, add_c, vm_read(mem, wl + lo, 4), ev, 0))
+    }
+    return VM_NEXT()
+}
 
 // Place of memory that is read; -1 after a message
 fn vm_readable(mut s: VmRun, mem: VmMem, m: Ir, v: int, p: int, n: int) -> int {
@@ -1104,7 +1248,7 @@ fn vm_atomic(mut s: VmRun, mut mem: VmMem, mut r: i64_buf, m: Ir, v: int, d: int
 // ---- vectors, lane by lane -------------------------------------------------------------------------------------------------
 // l.w holds the operands as words: a in 0 and 1, b in 2 and 3, c in 4 and 5; the result goes to 6 and 7.
 // l.a, l.b, l.c and l.d hold lanes, sign extended; l.full is set when a saturating operation had to cut.
-fn vm_lanes_new() -> VmLanes { return VmLanes { a: i64_buf(16), b: i64_buf(16), c: i64_buf(16), d: i64_buf(16), w: i64_buf(8), full: 0 } }
+fn vm_lanes_new() -> VmLanes { return VmLanes { a: i64_buf(16), b: i64_buf(16), c: i64_buf(16), d: i64_buf(16), w: i64_buf(8), dot: i64_buf(32), full: 0 } }
 
 fn vm_split(mut t: i64_buf, w: i64_buf, at: int, k: int) {
     let bits = 8 << k
@@ -2372,7 +2516,8 @@ fn vm_plain_call(mut c: VmCode, m: Ir, v: int) {
     if op == O_CALLX() {
         let known = vm_known(m, m.ins.x[v])
         vm_check_callx(c, m, v, known)
-        vm_row(c, VM_RARE(), vm_place(c, v), 0, 0, list, n + ((known & 255) << 8), if (known & 255) == VM_X_C() { vm_c_address(c, m, m.ins.x[v]) } else { 0 })
+        let extra_c = if (known & 255) == VM_X_C() { vm_c_address(c, m, m.ins.x[v]) } else if (known & 255) == VM_X_EXP_SUB_LANES32() { vm_c_expf(c) } else { 0 }
+        vm_row(c, VM_RARE(), vm_place(c, v), 0, 0, list, n + ((known & 255) << 8), extra_c)
         if (known & 255) == VM_X_SHUT() { vm_take(c, m, v, 0) }     // it is the result of a function of the module
         return
     }
@@ -2417,6 +2562,8 @@ fn VM_X_SHUT() -> int { return 16 }     // rt_entry_close, this one and all behi
 fn VM_X_END() -> int { return 17 }
 fn VM_X_MOVE() -> int { return 18 }
 fn VM_X_PANIC() -> int { return 19 }
+fn VM_X_UTF8() -> int { return 72 }      // rk_utf8_check
+fn VM_X_GROUP() -> int { return 73 }     // optional group of channel transfers
 fn VM_X_MEMCMP() -> int { return 20 }
 fn VM_X_EXIT() -> int { return 24 }
 fn VM_X_MEMMOVE() -> int { return 21 }
@@ -2436,6 +2583,18 @@ fn VM_X_PASS() -> int { return 35 }     // rt_trap_pass
 fn VM_X_PRODUCT() -> int { return 36 }  // rt_product_f32
 fn VM_X_PRODUCT8() -> int { return 37 } // rt_product_f64
 fn VM_X_NOWORK() -> int { return 38 }   // their work memory: none is needed here
+fn VM_X_PRODUCT_T() -> int { return 69 } // rt_product_f32_t
+fn VM_X_GEMV32() -> int { return 70 }   // rt_product_gemv_f32
+fn VM_X_GEMV64() -> int { return 71 }   // rt_product_gemv_f64
+fn VM_X_AXPY32() -> int { return 60 }   // rt_axpy_f32
+fn VM_X_AXPY64() -> int { return 61 }   // rt_axpy_f64
+fn VM_X_SCALE32() -> int { return 62 }  // rt_scale_f32
+fn VM_X_SCALE64() -> int { return 63 }  // rt_scale_f64
+fn VM_X_DOT_LANES32() -> int { return 64 } // rt_dot_add_f32_lanes
+fn VM_X_DOT_LANES64() -> int { return 65 } // rt_dot_add_f64_lanes
+fn VM_X_EXP_SUB_LANES32() -> int { return 66 } // rt_exp_sub_lanes_f32
+fn VM_X_BYTE() -> int { return 67 }
+fn VM_X_PAIR() -> int { return 68 }
 fn VM_X_NEW() -> int { return 40 }      // rt_task_new and the other routines for tasks, see vm_crew
 fn VM_X_SPAWN() -> int { return 41 }
 fn VM_X_AWAIT() -> int { return 42 }    // rt_join
@@ -2450,7 +2609,7 @@ fn VM_X_SAID() -> int { return 50 }     // rt_trap_message, rt_trap_place
 fn VM_X_WHERE() -> int { return 51 }
 fn VM_X_DEAL() -> int { return 52 }     // rt_region_deal: only saves memory, nothing is done here
 fn VM_X_SPIN() -> int { return 53 }
-fn VM_X_RING() -> int { return 54 }     // and the four behind it: rt_ring_*, vm_ring
+fn VM_X_RING() -> int { return 54 }     // and the five behind it: rt_ring_*, vm_ring
 fn VM_X_PARS() -> int { return 39 }     // rt_par_regions
 fn VM_MIXED() -> int { return 15 }      // in vm_routine: the arguments have different types, which nobody compares
 
@@ -2487,6 +2646,7 @@ fn vm_known(m: Ir, name: int) -> int {
     if name_is(m.names, name, "rt_trap_text") { return vm_routine(VM_X_TEXT(), 3, T_I64(), T_I64()) }
     if name_is(m.names, name, "rt_trap_pass") { return vm_routine(VM_X_PASS(), 1, T_I64(), T_NONE()) }
     if name_is(m.names, name, "rt_region_deal") { return vm_routine(VM_X_DEAL(), 4, T_I64(), T_NONE()) }
+    if name_is(m.names, name, "rt_ring_write128") || name_is(m.names, name, "rt_ring_read128") { return vm_routine(VM_X_GROUP(), 2, T_I64(), T_I64()) }
     if name_is(m.names, name, "rt_ring_put") { return vm_routine(VM_X_RING(), 3, T_I64(), T_I64()) }
     if name_is(m.names, name, "rt_ring_take") { return vm_routine(VM_X_RING() + 1, 3, T_I64(), T_I64()) }
     if name_is(m.names, name, "rt_ring_look") { return vm_routine(VM_X_RING() + 2, 2, T_I64(), T_I64()) }
@@ -2503,6 +2663,9 @@ fn vm_known(m: Ir, name: int) -> int {
     if name_is(m.names, name, "rt_memory_limit") { return vm_routine(VM_X_LIMIT(), 1, T_I64(), T_NONE()) }
     if name_is(m.names, name, "rt_panic") { return vm_routine(VM_X_PANIC(), 2, T_I64(), T_NONE()) }
     if name_is(m.names, name, "rt_proc_exit") { return vm_routine(VM_X_EXIT(), 1, T_I64(), T_NONE()) }
+    if name_is(m.names, name, "rk_find_byte") { return vm_routine(VM_X_BYTE(), 3, T_I64(), T_I64()) }
+    if name_is(m.names, name, "rk_find_pair") { return vm_routine(VM_X_PAIR(), 5, T_I64(), T_I64()) }
+    if name_is(m.names, name, "rk_utf8_check") { return vm_routine(VM_X_UTF8(), 2, T_I64(), T_I64()) }
     if name_is(m.names, name, "memcmp") { return vm_routine(VM_X_MEMCMP(), 3, T_I64(), T_I32()) }
     if name_is(m.names, name, "rt_err") { return vm_routine(VM_X_ERR(), 2, T_I64(), T_NONE()) }
     if name_is(m.names, name, "rt_random") { return vm_routine(VM_X_RANDOM(), 2, T_I64(), T_NONE()) }
@@ -2514,7 +2677,20 @@ fn vm_known(m: Ir, name: int) -> int {
     if name_is(m.names, name, "rt_wake") { return vm_routine(VM_X_WAKE(), 2, T_I64(), T_NONE()) }
     if name_is(m.names, name, "rt_product_f32") { return vm_routine(VM_X_PRODUCT(), 1, T_I64(), T_NONE()) }
     if name_is(m.names, name, "rt_product_f64") { return vm_routine(VM_X_PRODUCT8(), 1, T_I64(), T_NONE()) }
-    if name_is(m.names, name, "rt_product_f32_work") || name_is(m.names, name, "rt_product_f64_work") { return vm_routine(VM_X_NOWORK(), 1, T_I64(), T_I64()) }
+    if name_is(m.names, name, "rt_product_f32_t") { return vm_routine(VM_X_PRODUCT_T(), 1, T_I64(), T_NONE()) }
+    if name_is(m.names, name, "rt_product_gemv_f32") { return vm_routine(VM_X_GEMV32(), 1, T_I64(), T_NONE()) }
+    if name_is(m.names, name, "rt_product_gemv_f64") { return vm_routine(VM_X_GEMV64(), 1, T_I64(), T_NONE()) }
+    if name_is(m.names, name, "rt_axpy_f32") { return vm_routine(VM_X_AXPY32(), 4, T_I64(), T_NONE()) }
+    if name_is(m.names, name, "rt_axpy_f64") { return vm_routine(VM_X_AXPY64(), 4, T_I64(), T_NONE()) }
+    if name_is(m.names, name, "rt_scale_f32") { return vm_routine(VM_X_SCALE32(), 4, T_I64(), T_NONE()) }
+    if name_is(m.names, name, "rt_scale_f64") { return vm_routine(VM_X_SCALE64(), 4, T_I64(), T_NONE()) }
+    if name_is(m.names, name, "rt_dot_add_f32_lanes") { return vm_routine(VM_X_DOT_LANES32(), 4, T_I64(), T_NONE()) }
+    if name_is(m.names, name, "rt_dot_add_f64_lanes") { return vm_routine(VM_X_DOT_LANES64(), 4, T_I64(), T_NONE()) }
+    if name_is(m.names, name, "rt_exp_sub_lanes_f32") { return vm_routine(VM_X_EXP_SUB_LANES32(), 5, T_I64(), T_NONE()) }
+    // A zero return asks for the original checked loops.
+    if name_is(m.names, name, "rt_shifted_sum_f64") { return vm_routine(VM_X_NOWORK(), 1, T_I64(), T_I64()) }
+    if name_is(m.names, name, "rt_product_f32_work") || name_is(m.names, name, "rt_product_f64_work") || name_is(m.names, name, "rt_product_f32_t_work") { return vm_routine(VM_X_NOWORK(), 1, T_I64(), T_I64()) }
+    if name_is(m.names, name, "rt_gpu_keep") { return vm_routine(VM_X_NOWORK(), 2, T_I64(), T_NONE()) }
     let one = vm_c1(m, name)
     if one != 0 { return vm_routine(VM_X_C(), 1, one, one) }
     let two = vm_c2(m, name)
@@ -2577,6 +2753,16 @@ fn vm_c2(m: Ir, name: int) -> int {
 fn vm_c_address(mut c: VmCode, m: Ir, name: int) -> int {
     c.name.n = 0
     put_name(c.name, m.names, name)
+    put(c.name, 0)
+    return host_find(c.name.d)
+}
+
+fn vm_c_expf(mut c: VmCode) -> int {
+    c.name.n = 0
+    put(c.name, 101)
+    put(c.name, 120)
+    put(c.name, 112)
+    put(c.name, 102)
     put(c.name, 0)
     return host_find(c.name.d)
 }
@@ -2693,6 +2879,7 @@ fn vm_check_vector(m: Ir, v: int) -> bool {
     if op > O_VSQXTUN() && op < O_VSMULL() || op > O_VUADALP() && op != O_VMULW() || k < 0 || k > 3 { return false }
     let bits = 8 << k
     if ((vm_shapes(op) >> k) & 1) == 0 { return false }
+    if op == O_VMUL() && k == 3 && m.ops.flags[O_NO_RECORDS()] == 0 { return false }
     if op == O_VSPLAT() { return ty == T_V() && vm_check_lane(k, vm_type_of(m, m.ins.a[v])) }
     if op == O_VINS() { return ty == T_V() && vm_check_lane(k, vm_type_of(m, m.ins.b[v])) && x >= 0 && x < 16 >> k }
     if op == O_VEXT() { return vm_check_lane(k, ty) && x >= 0 && x < 16 >> k }
@@ -3198,6 +3385,7 @@ fn vm_ring(mut s: VmRun, mut mem: VmMem, mut r: i64_buf, m: Ir, v: int, d: int, 
     if id == 2 { r[d] = 0 ; return VM_NEXT() }
     if id == 3 { vm_write(mem, q, 8, bor(word, 1 << 62)) ; return VM_NEXT() }
     if id == 4 { r[d] = comes - goes ; return VM_NEXT() }
+    if id == 1 && s.c == 3 { s.c = 0 } // initial receive, no spinning in the VM
     let mine = q + (if id == 0 || id == 5 && s.b != 0 { 280 } else { 272 })
     if id == 5 { vm_ring_on(mem, mine) ; return VM_NEXT() }
     // The low half: who waits, the high half: wakes on their way
@@ -3287,12 +3475,57 @@ fn vm_rare_callx(mut s: VmRun, mut mem: VmMem, mut r: i64_buf, c: VmCode, m: Ir,
         s.site = a
         return VM_LEFT()
     }
+    if id == VM_X_BYTE() || id == VM_X_PAIR() {
+        let gap = if id == VM_X_PAIR() { r[s.fp + c.pool.d[list + 4]] } else { 0 }
+        let last = if id == VM_X_PAIR() { r[s.fp + c.pool.d[list + 3]] } else { s.c }
+        if gap < 0 || s.b < 0 { return vm_wrong(s, m, v, "negative byte search span") }
+        mut found = 0 - 1
+        if gap < s.b {
+            let q = vm_readable(s, mem, m, v, a, s.b)
+            if q < 0 { return VM_WRONG() }
+            s.cost += s.b >> 4
+            for i in irange(0, s.b - gap) {
+                if vm_read(mem, q + i, 1) == s.c && vm_read(mem, q + i + gap, 1) == last { found = i ; break }
+            }
+        }
+        r[d] = found
+        return VM_NEXT()
+    }
     if id == VM_X_MEMCMP() || id == VM_X_MEMMOVE() {
         let how = if id == VM_X_MEMCMP() { vm_memcmp(s, mem, m, v, a) } else { vm_mcopy(s, mem, m, v, a, s.b, s.c) }
         if how == VM_NEXT() && m.ins.ty[v] != T_NONE() { r[d] = if id == VM_X_MEMCMP() { s.op[0] } else { a } }
         return how
     }
+    if id == VM_X_UTF8() {
+        if s.b < 0 { return vm_wrong(s, m, v, "the number of bytes is negative") }
+        if s.b == 0 { r[d] = 0 - 1 ; return VM_NEXT() }
+        let q = vm_readable(s, mem, m, v, a, s.b)
+        if q < 0 { return VM_WRONG() }
+        s.cost += s.b >> 4
+        r[d] = vm_utf8_check(mem, q, s.b)
+        return VM_NEXT()
+    }
     if id == VM_X_PRODUCT() || id == VM_X_PRODUCT8() { return vm_product(s, mem, m, v, a, if id == VM_X_PRODUCT() { 4 } else { 8 }) }
+    if id == VM_X_PRODUCT_T() { return vm_product_t(s, mem, m, v, a) }
+    if id == VM_X_GEMV32() || id == VM_X_GEMV64() { return vm_gemv(s, mem, m, v, a, if id == VM_X_GEMV32() { 4 } else { 8 }) }
+    if id == VM_X_AXPY32() || id == VM_X_AXPY64() {
+        s.op[0] = if n > 3 { r[s.fp + c.pool.d[list + 3]] } else { 0 }
+        return vm_vec_axpy(s, mem, m, v, a, if id == VM_X_AXPY32() { 4 } else { 8 })
+    }
+    if id == VM_X_SCALE32() || id == VM_X_SCALE64() {
+        s.op[0] = if n > 3 { r[s.fp + c.pool.d[list + 3]] } else { 0 }
+        return vm_vec_scale(s, mem, m, v, a, if id == VM_X_SCALE32() { 4 } else { 8 })
+    }
+    if id == VM_X_DOT_LANES32() || id == VM_X_DOT_LANES64() {
+        s.op[0] = if n > 3 { r[s.fp + c.pool.d[list + 3]] } else { 0 }
+        return vm_vec_dot_lanes(s, mem, m, v, a, if id == VM_X_DOT_LANES32() { 4 } else { 8 })
+    }
+    if id == VM_X_EXP_SUB_LANES32() {
+        s.op[0] = if n > 3 { r[s.fp + c.pool.d[list + 3]] } else { 0 }
+        s.op[1] = if n > 4 { r[s.fp + c.pool.d[list + 4]] } else { 0 }
+        s.op[4] = c.d[s.pc + 6]
+        return vm_vec_exp_sub_lanes(s, mem, m, v, a)
+    }
     if id == VM_X_NOWORK() {
         if m.ins.ty[v] != T_NONE() { r[d] = 0 }
         return VM_NEXT()
@@ -3313,6 +3546,7 @@ fn vm_rare_callx(mut s: VmRun, mut mem: VmMem, mut r: i64_buf, c: VmCode, m: Ir,
         return VM_NEXT()
     }
     if id >= VM_X_LOCK() && id <= VM_X_UNLOCK() { return vm_lock(s, mem, r, c, m, v, id, a) }
+    if id == VM_X_GROUP() { r[d] = 0 ; return VM_NEXT() } // use the ordinary single-transfer path
     if id >= VM_X_RING() && id <= VM_X_RING() + 5 { s.op[0] = a ; return vm_ring(s, mem, r, m, v, d, id - VM_X_RING()) }
     if id == VM_X_WAKE() || id == VM_X_DEAL() || id == VM_X_SPIN() { return VM_NEXT() }
     if id == VM_X_RUN() || id == VM_X_PAR() || id == VM_X_PARS() { return vm_task(s, mem, r, c, m, v, d, a) }
@@ -3360,6 +3594,26 @@ fn vm_panic(mut s: VmRun, mem: VmMem, m: Ir, v: int, p: int, n: int) -> int {
     return vm_fault(s, 16)
 }
 fn VM_PANIC_MAX() -> int { return 540 }         // TRAP_TEXT_MAX of the runtime
+
+// First byte of the first ill-formed sequence, or -1. Check the
+// narrower second-byte ranges for E0, ED, F0 and F4 explicitly.
+fn vm_utf8_check(mem: VmMem, q: int, n: int) -> int {
+    mut i = 0
+    while i < n {
+        let a = vm_read(mem, q + i, 1)
+        if a < 128 { i += 1 ; continue }
+        if a < 194 || a > 244 { return i }
+        let size = if a < 224 { 2 } else if a < 240 { 3 } else { 4 }
+        if i + size > n { return i }
+        let b = vm_read(mem, q + i + 1, 1)
+        if (b & 192) != 128 { return i }
+        if (a == 224 && b < 160) || (a == 237 && b >= 160) { return i }
+        if (a == 240 && b < 144) || (a == 244 && b >= 144) { return i }
+        for j in irange(2, size) { if (vm_read(mem, q + i + j, 1) & 192) != 128 { return i } }
+        i += size
+    }
+    return 0 - 1
+}
 
 // Compares s.c bytes at a and at s.b: -1, 0 or 1 in s.op[0]
 fn vm_memcmp(mut s: VmRun, mem: VmMem, m: Ir, v: int, a: int) -> int {

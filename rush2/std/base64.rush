@@ -155,3 +155,37 @@ test "texts that nobody has written" {
         assert decode(t).is_err(), t
     }
 }
+
+/// Writes into an existing slice and returns the byte count. Discard its contents on error.
+pub fn decode_into(text: str, mut out: [u8]) -> int ! Error {
+    let b = text.bytes()
+    let fill = if b.len() % 4 == 0 && text.ends_with("==") { 2 } else if b.len() % 4 == 0 && text.ends_with("=") { 1 } else { 0 }
+    let n = b.len() - fill
+    if n % 4 == 1 { return Err(Error(f"base64: {b.len()} characters make no whole number of bytes", Format)) }
+    let size = n / 4 * 3 + n % 4 * 3 / 4
+    if out.len() < size { return Err(Error("base64: output is too short", Format)) }
+    if const target.ARCH == "arm64" {
+        if size > 0 && !mem.computing() {
+            let bare = if fill == 0 { 2 } else { 0 }
+            for other in 0..2 {
+                let written = rk_base64_decode(mem.ptr(b), b.len(), mem.ptr(out), bare + other)
+                mem.touch(mut out)
+                if written >= 0 { return written }
+            }
+        }
+    }
+    // The allocating decoder can overstore into spare padding. Here the last
+    // group may end exactly at the boundary of the caller's slice.
+    mut (i, o, wrong) = (0, 0, u64(0))
+    while i < n {
+        let left = n - i
+        let x = group([b[i], b[i + 1], if left > 2 { b[i + 2] } else { 'A' }, if left > 3 { b[i + 3] } else { 'A' }])
+        wrong |= x
+        if left == 2 && x & 0xffff != 0 || left == 3 && x & 0xff != 0 { wrong |= WRONG }
+        for k in 0..(left - 1).min(3) { out[o + k] = u8.wrapping(x >> 16 - 8 * k) }
+        i += 4
+        o += 3
+    }
+    if wrong >= WRONG { return Err(what_is_wrong(b[..n])) }
+    size
+}

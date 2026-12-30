@@ -1,0 +1,66 @@
+// Each pass increments counts, then changes one byte for the next pass.
+// Check every bin, including bins empty on the first pass, and the final data.
+fn update(mut data: [u8], rounds: int, start: int) -> List<int> {
+    mut counts: [int; 256] = [start; 256]
+    mut h = 0
+    for i in 0..rounds {
+        for b in data { counts[b] += 1 }
+        h = h *% 13 +% counts[i & 255]
+        data[(7 * i) % data.len()] = u8.wrapping(h)
+    }
+    counts
+}
+
+fn reference(mut data: [u8], rounds: int, start: int) -> List<int> {
+    mut counts: [int; 256] = [start; 256]
+    mut h = 0
+    for i in 0..rounds {
+        for j in (0..data.len()).rev() { counts[data[j]] += 1 }
+        h = h *% 13 +% counts[i & 255]
+        data[(7 * i) % data.len()] = u8.wrapping(h)
+    }
+    counts
+}
+
+fn natural(mut data: [u8], rounds: int, spare: u64) -> u64 {
+    mut counts: [u64; 256] = [0; 256]
+    counts[5] = u64.MAX - spare
+    for i in 0..rounds {
+        for b in data { counts[b] += 1 }
+        data[i % data.len()] = 6
+    }
+    counts[5]
+}
+
+// The write is in the array but outside the scanned prefix.
+fn prefix(mut data: [u8], n: int, rounds: int) -> int {
+    mut counts: [int; 256] = [0; 256]
+    for i in 0..rounds {
+        for b in data[..n] { counts[b] += 1 }
+        data[(i + n) % data.len()] = 1
+    }
+    counts[1]
+}
+
+fn main() {
+    for n in [1, 23, 4095, 4096, 4097, 8192, 16391] {
+        for r in [0, 1, 2, 17] {
+            for s in [0, -33, int.MAX - 100000] {
+                mut a = (0..n).map(|i| u8((i % 16) * (i % 13))).collect()
+                mut b = a
+                let x = update(mut a, r, s)
+                let y = reference(mut b, r, s)
+                assert a == b && x == y
+            }
+        }
+    }
+    let fail = attempt { mut t = (0..5000).map(|_| u8(0)).collect(); update(mut t, 3, int.MAX - 12000) }
+    assert fail is Err(_)
+    mut z = (0..4097).map(|_| u8(5)).collect()
+    assert natural(mut z, 3, 12288) == u64.MAX
+    let bad = attempt { mut t = (0..4097).map(|_| u8(5)).collect(); natural(mut t, 3, 12287) }
+    assert bad is Err(_)
+    mut p = (0..5001).map(|_| u8(0)).collect()
+    assert prefix(mut p, 5000, 3) == 1 && p[5000] == 1
+    print("ok")
+}

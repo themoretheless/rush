@@ -1,0 +1,6 @@
+fn main() ! Error {
+    assert fs.write_bytes("dest", b"new").is_err()
+    assert fs.read_text("dest")? == "old"
+    assert fs.copy("source", "dest").is_err()
+    assert fs.read_text("dest")? == "old"
+}

@@ -504,6 +504,7 @@ const READY_SIGNAL = 32
 
 @trusted("docs/system.md") extern fn rt_fd_ready(fd: int, what: int, deadline: int) -> int uses none
 @trusted("docs/system.md") @writes(to) extern fn rt_io_read(fd: int, to: Ptr<u8>, n: int, deadline: int) -> int uses none
+@trusted("docs/system.md") @writes(to) extern fn rt_io_recv(fd: int, to: Ptr<u8>, n: int) -> int uses none
 @trusted("docs/system.md") @reads(from) extern fn rt_io_put(fd: int, from: Ptr<u8>, n: int) -> int uses none
 @trusted("docs/system.md") @reads(a, b) extern fn rt_io_write2(fd: int, a: Ptr<u8>, na: int, b: Ptr<u8>, nb: int, deadline: int) -> int uses none
 @trusted("docs/system.md") extern fn rt_queue_new() -> int uses none
@@ -524,6 +525,7 @@ fn io_read(fd: int, mut out: List<u8>, most: int, deadline: int) -> int {
 }
 /// Reads into memory that is there
 fn io_fill(fd: int, mut into: [u8], deadline: int) -> int { if into.is_empty() { 0 } else { rt_io_read(fd, Ptr.of(mut into[0]), into.len(), deadline) } }
+fn io_recv(fd: int, mut into: [u8]) -> int { if into.is_empty() { 0 } else { rt_io_recv(fd, Ptr.of(mut into[0]), into.len()) } }
 /// Writes what there is room for at this moment: bytes that went, -35 when there is none
 fn io_put(fd: int, data: [u8]) -> int { rt_io_put(fd, mem.ptr(data), data.len()) }
 fn io_write(fd: int, data: [u8], deadline: int) -> int { rt_io_write2(fd, mem.ptr(data), data.len(), mem.ptr(data), 0, deadline) }
@@ -569,6 +571,7 @@ struct RawAddr { family: int = 0, port: int = 0, host: [u8; 16] = [u8(0); 16], s
 @trusted("docs/system.md") @writes(addr) extern fn rt_net_peer(socket: int, addr: Ptr<RawAddr>) -> int uses none
 @trusted("docs/system.md") extern fn rt_net_shut(socket: int, how: int) -> int uses none
 @trusted("docs/system.md") extern fn rt_net_option(socket: int, which: int, value: int) -> int uses none
+@trusted("docs/system.md") extern fn rt_net_blocking(socket: int, timeout_ms: int) -> int uses none
 @trusted("docs/system.md") @reads(path) extern fn rt_net_unix(path: Ptr<u8>, n: int, waiting: int, deadline: int) -> int uses net, listen
 @trusted("docs/system.md") @reads(host) @writes(out) extern fn rt_net_lookup(host: Ptr<u8>, n: int, out: Ptr<RawAddr>, most: int, deadline: int) -> int uses net
 @trusted("docs/system.md") @reads(host, addrs) extern fn rt_tls_open(host: Ptr<u8>, n: int, port: int, addrs: Ptr<RawAddr>, count: int, deadline: int) -> int uses net
@@ -589,6 +592,7 @@ const NO_READING = 1                     // for net_shut; 3: both
 const NO_WRITING = 2
 fn net_shut(socket: int, how: int) -> int { rt_net_shut(socket, how) }
 fn net_option(socket: int, which: int, value: int) -> int { rt_net_option(socket, which, value) }
+fn net_blocking(socket: int, timeout_ms: int) -> int { rt_net_blocking(socket, timeout_ms) }
 fn net_unix(path: str, waiting: int, deadline: int) -> int { rt_net_unix(mem.text_ptr(path), path.len(), waiting, deadline) }
 
 /// Addresses of a machine, best first
@@ -779,6 +783,28 @@ fn proc_exit(status: int) -> never { rt_proc_exit(status) }
 @trusted("docs/gpu.md") @writes(out) extern fn rt_gpu_name(out: Ptr<u8>, room: int) -> int uses gpu
 @trusted("docs/gpu.md") @writes(out) extern fn rt_gpu_info(out: Ptr<int>) -> int uses gpu
 @trusted("docs/gpu.md") @writes(out) extern fn rt_gpu_stats(out: Ptr<int>) uses gpu
+@trusted("docs/gpu.md") @reads(addr) extern fn rt_gpu_keep(addr: Ptr<u8>, bytes: int) uses gpu
+
+@trusted("docs/gpu.md") extern fn rt_gpu_wg_local_id() -> int uses none
+@trusted("docs/gpu.md") extern fn rt_gpu_wg_group_id() -> int uses none
+@trusted("docs/gpu.md") extern fn rt_gpu_wg_group_size() -> int uses none
+@trusted("docs/gpu.md") extern fn rt_gpu_wg_barrier() uses none
+@trusted("docs/gpu.md") extern fn rt_gpu_wg_load_f32(idx: int) -> f32 uses none
+@trusted("docs/gpu.md") extern fn rt_gpu_wg_store_f32(idx: int, v: f32) uses none
+@trusted("docs/gpu.md") extern fn rt_gpu_wg_load_i32(idx: int) -> i32 uses none
+@trusted("docs/gpu.md") extern fn rt_gpu_wg_store_i32(idx: int, v: i32) uses none
+
+fn gpu_keep(addr: Ptr<u8>, bytes: int) uses gpu { if bytes > 0 { rt_gpu_keep(addr, bytes) } }
+fn gpu_keep_bytes(data: [u8]) uses gpu { if !data.is_empty() { rt_gpu_keep(mem.ptr(data), data.len()) } }
+fn gpu_keep_f32(data: [f32]) uses gpu { if !data.is_empty() { rt_gpu_keep(mem.ptr(data).cast<u8>(), data.len() * 4) } }
+fn gpu_wg_local_id() -> int { rt_gpu_wg_local_id() }
+fn gpu_wg_group_id() -> int { rt_gpu_wg_group_id() }
+fn gpu_wg_group_size() -> int { rt_gpu_wg_group_size() }
+fn gpu_wg_barrier() { rt_gpu_wg_barrier() }
+fn gpu_wg_load_f32(idx: int) -> f32 { rt_gpu_wg_load_f32(idx) }
+fn gpu_wg_store_f32(idx: int, v: f32) { rt_gpu_wg_store_f32(idx, v) }
+fn gpu_wg_load_i32(idx: int) -> i32 { rt_gpu_wg_load_i32(idx) }
+fn gpu_wg_store_i32(idx: int, v: i32) { rt_gpu_wg_store_i32(idx, v) }
 
 fn gpu_open() -> bool { rt_gpu_open() == 0 }
 fn gpu_name() -> str {
@@ -812,3 +838,229 @@ fn window_text(w: int) -> str {
 fn window_present(w: int, pixels: [color.Rgba8], width: int, height: int) requires pixels.len() == width * height {
     rt_window_present(w, mem.ptr(pixels).cast<u8>(), width, height)
 }
+
+// ---- hardware ML acceleration: SME/NEON, Apple AMX (Accelerate), Metal MPS / FlashAttention, cuBLAS, cuDNN, NCCL ----------
+
+@layout(c) struct RkGemmArgs {
+    m: int, n: int, k: int, lda: int, ldb: int, ldc: int
+    beta: int, turned: int
+    a: Ptr<u8>, b: Ptr<u8>, c: Ptr<u8>
+}
+
+@layout(c) struct AmxGemmArgs {
+    trans_a: int, trans_b: int, m: int, n: int, k: int
+    lda: int, ldb: int, ldc: int
+    alpha: f32, pad_a: i32, beta: f32, pad_b: i32
+    a: Ptr<u8>, b: Ptr<u8>, c: Ptr<u8>
+}
+
+@layout(c) struct MpsMatmulArgs {
+    trans_a: int, trans_b: int, m: int, n: int, k: int
+    dtype: int
+    alpha: f64, beta: f64
+    a: Ptr<u8>, b: Ptr<u8>, c: Ptr<u8>
+}
+
+@layout(c) struct MetalFlashArgs {
+    t: int, h: int, d: int, causal: int, dtype: int
+    scale: f32, pad_s: i32
+    q: Ptr<u8>, k: Ptr<u8>, v: Ptr<u8>, out: Ptr<u8>, lse: Ptr<u8>
+}
+
+@layout(c) struct CuBlasGemmExArgs {
+    handle: int, trans_a: int, trans_b: int, m: int, n: int, k: int
+    a_type: int, b_type: int, c_type: int
+    lda: int, ldb: int, ldc: int
+    compute_type: int, algo: int, host_pointers: int
+    alpha: Ptr<u8>, beta: Ptr<u8>, a: Ptr<u8>, b: Ptr<u8>, c: Ptr<u8>
+}
+
+@layout(c) struct CuBlasBatchedArgs {
+    handle: int, trans_a: int, trans_b: int, m: int, n: int, k: int
+    a_type: int, b_type: int, c_type: int
+    lda: int, ldb: int, ldc: int
+    stride_a: int, stride_b: int, stride_c: int, batch_count: int
+    compute_type: int, algo: int
+    alpha: Ptr<u8>, beta: Ptr<u8>, a: Ptr<u8>, b: Ptr<u8>, c: Ptr<u8>
+}
+
+@layout(c) struct CuDnnConvArgs {
+    handle: int, dtype: int, n: int, c: int, h: int, w: int
+    k: int, kh: int, kw: int, out_h: int, out_w: int
+    pad_h: int, pad_w: int, stride_h: int, stride_w: int, dil_h: int, dil_w: int
+    algo: int, math_type: int, ws_bytes: int
+    alpha: Ptr<u8>, beta: Ptr<u8>, x: Ptr<u8>, w_ptr: Ptr<u8>, y: Ptr<u8>, ws: Ptr<u8>
+    format: int
+}
+
+@layout(c) struct CuDnnUnaryArgs {
+    handle: int, dtype: int, n: int, c: int, h: int, w: int
+    algo_or_act: int, mode: int, param_f64: f64
+    alpha: Ptr<u8>, beta: Ptr<u8>, x: Ptr<u8>, y: Ptr<u8>, format: int
+}
+
+@layout(c) struct NcclArgs {
+    comm: int, count: int, dtype: int, op_or_peer: int
+    sendbuf: Ptr<u8>, recvbuf: Ptr<u8>, stream: Ptr<u8>
+}
+
+@trusted("runtime/arm64/accel.S, runtime/x64/accel.S") extern fn rt_rk_features() -> int uses none
+@trusted("runtime/arm64/accel.S, runtime/x64/accel.S") @reads(args) @writes(args) extern fn rt_rk_gemm_f32(args: Ptr<RkGemmArgs>) -> int uses none
+@trusted("runtime/arm64/accel.S, runtime/x64/accel.S") @reads(args) @writes(args) extern fn rt_rk_gemm_f64(args: Ptr<RkGemmArgs>) -> int uses none
+@trusted("runtime/arm64/accel.S, runtime/x64/accel.S") @reads(a, x) @writes(y) extern fn rt_rk_gemv_f32(m: int, n: int, a: Ptr<f32>, lda: int, x: Ptr<f32>, y: Ptr<f32>) -> int uses none
+@trusted("runtime/arm64/accel.S, runtime/x64/accel.S") @reads(a, x) @writes(y) extern fn rt_rk_gemv_f64(m: int, n: int, a: Ptr<f64>, lda: int, x: Ptr<f64>, y: Ptr<f64>) -> int uses none
+@trusted("runtime/arm64/accel.S, runtime/x64/accel.S") @reads(a, x) @writes(y) extern fn rt_rk_gemv_f16(m: int, n: int, a: Ptr<u8>, lda: int, x: Ptr<f32>, y: Ptr<f32>) -> int uses none
+@trusted("runtime/arm64/accel.S, runtime/x64/accel.S") @reads(a, x) @writes(y) extern fn rt_rk_gemv_bf16(m: int, n: int, a: Ptr<u8>, lda: int, x: Ptr<f32>, y: Ptr<f32>) -> int uses none
+@trusted("runtime/arm64/accel.S, runtime/x64/accel.S") @reads(a, x) @writes(y) extern fn rt_rk_gemv_quant(kind: int, m: int, n: int, a: Ptr<u8>, stride: int, x: Ptr<f32>, y: Ptr<f32>) -> int uses none
+
+@trusted("runtime/arm64/accel.S, runtime/x64/accel.S") extern fn rt_amx_available() -> int uses none
+@trusted("runtime/arm64/accel.S, runtime/x64/accel.S") @reads(args) @writes(args) extern fn rt_amx_sgemm(args: Ptr<AmxGemmArgs>) -> int uses none
+
+@trusted("runtime/arm64/mps.S, runtime/x64/accel.S") extern fn rt_mps_available() -> int uses none
+@trusted("runtime/arm64/mps.S, runtime/x64/accel.S") @reads(args) @writes(args) extern fn rt_mps_matmul(args: Ptr<MpsMatmulArgs>) -> int uses none
+@trusted("runtime/arm64/mps.S, runtime/x64/accel.S") @reads(x) @writes(out) extern fn rt_mps_softmax(rows: int, cols: int, dtype: int, x: Ptr<u8>, out: Ptr<u8>) -> int uses none
+@trusted("runtime/arm64/mps.S, runtime/x64/accel.S") @reads(args) @writes(args) extern fn rt_metal_flash_attn(args: Ptr<MetalFlashArgs>) -> int uses none
+@trusted("runtime/arm64/mps.S, runtime/x64/accel.S") @reads(args) @writes(args) extern fn rt_metal_simdgroup_gemm(args: Ptr<MpsMatmulArgs>) -> int uses none
+
+@trusted("runtime/arm64/cublas.S, runtime/x64/cublas.S") extern fn rt_cublas_available() -> int uses none
+@trusted("runtime/arm64/cublas.S, runtime/x64/cublas.S") extern fn rt_cublas_create() -> int uses none
+@trusted("runtime/arm64/cublas.S, runtime/x64/cublas.S") extern fn rt_cublas_destroy(handle: int) -> int uses none
+@trusted("runtime/arm64/cublas.S, runtime/x64/cublas.S") extern fn rt_cublas_set_math_mode(handle: int, mode: int) -> int uses none
+@trusted("runtime/arm64/cublas.S, runtime/x64/cublas.S") @reads(args) @writes(args) extern fn rt_cublas_gemm_ex(args: Ptr<CuBlasGemmExArgs>) -> int uses none
+@trusted("runtime/arm64/cublas.S, runtime/x64/cublas.S") @reads(args) @writes(args) extern fn rt_cublas_gemm_strided_batched_ex(args: Ptr<CuBlasBatchedArgs>) -> int uses none
+
+@trusted("runtime/arm64/cudnn.S, runtime/x64/cudnn.S") extern fn rt_cudnn_available() -> int uses none
+@trusted("runtime/arm64/cudnn.S, runtime/x64/cudnn.S") extern fn rt_cudnn_version() -> int uses none
+@trusted("runtime/arm64/cudnn.S, runtime/x64/cudnn.S") extern fn rt_cudnn_create() -> int uses none
+@trusted("runtime/arm64/cudnn.S, runtime/x64/cudnn.S") extern fn rt_cudnn_destroy(handle: int) -> int uses none
+@trusted("runtime/arm64/cudnn.S, runtime/x64/cudnn.S") @reads(args) @writes(args) extern fn rt_cudnn_conv2d_forward(args: Ptr<CuDnnConvArgs>) -> int uses none
+@trusted("runtime/arm64/cudnn.S, runtime/x64/cudnn.S") @reads(args) @writes(args) extern fn rt_cudnn_conv2d_bwd_data(args: Ptr<CuDnnConvArgs>) -> int uses none
+@trusted("runtime/arm64/cudnn.S, runtime/x64/cudnn.S") @reads(args) @writes(args) extern fn rt_cudnn_conv2d_bwd_filter(args: Ptr<CuDnnConvArgs>) -> int uses none
+@trusted("runtime/arm64/cudnn.S, runtime/x64/cudnn.S") @reads(args) @writes(args) extern fn rt_cudnn_softmax_forward(args: Ptr<CuDnnUnaryArgs>) -> int uses none
+@trusted("runtime/arm64/cudnn.S, runtime/x64/cudnn.S") @reads(args) @writes(args) extern fn rt_cudnn_activation_forward(args: Ptr<CuDnnUnaryArgs>) -> int uses none
+
+@trusted("runtime/arm64/nccl.S, runtime/x64/nccl.S") extern fn rt_nccl_available() -> int uses none
+@trusted("runtime/arm64/nccl.S, runtime/x64/nccl.S") extern fn rt_nccl_version() -> int uses none
+@trusted("runtime/arm64/nccl.S, runtime/x64/nccl.S") @writes(out_uid) extern fn rt_nccl_unique_id(out_uid: Ptr<u8>) -> int uses none
+@trusted("runtime/arm64/nccl.S, runtime/x64/nccl.S") @reads(uid) extern fn rt_nccl_comm_init_rank(nranks: int, uid: Ptr<u8>, rank: int) -> int uses none
+@trusted("runtime/arm64/nccl.S, runtime/x64/nccl.S") @reads(devs) @writes(out_handles) extern fn rt_nccl_comm_init_all(ndev: int, devs: Ptr<i32>, out_handles: Ptr<int>) -> int uses none
+@trusted("runtime/arm64/nccl.S, runtime/x64/nccl.S") extern fn rt_nccl_comm_destroy(comm: int) -> int uses none
+@trusted("runtime/arm64/nccl.S, runtime/x64/nccl.S") extern fn rt_nccl_group_start() -> int uses none
+@trusted("runtime/arm64/nccl.S, runtime/x64/nccl.S") extern fn rt_nccl_group_end() -> int uses none
+@trusted("runtime/arm64/nccl.S, runtime/x64/nccl.S") @reads(args) @writes(args) extern fn rt_nccl_all_reduce(args: Ptr<NcclArgs>) -> int uses none
+@trusted("runtime/arm64/nccl.S, runtime/x64/nccl.S") @reads(args) @writes(args) extern fn rt_nccl_broadcast(args: Ptr<NcclArgs>) -> int uses none
+@trusted("runtime/arm64/nccl.S, runtime/x64/nccl.S") @reads(args) @writes(args) extern fn rt_nccl_all_gather(args: Ptr<NcclArgs>) -> int uses none
+@trusted("runtime/arm64/nccl.S, runtime/x64/nccl.S") @reads(args) @writes(args) extern fn rt_nccl_reduce_scatter(args: Ptr<NcclArgs>) -> int uses none
+@trusted("runtime/arm64/nccl.S, runtime/x64/nccl.S") @reads(args) @writes(args) extern fn rt_nccl_send(args: Ptr<NcclArgs>) -> int uses none
+@trusted("runtime/arm64/nccl.S, runtime/x64/nccl.S") @reads(args) @writes(args) extern fn rt_nccl_recv(args: Ptr<NcclArgs>) -> int uses none
+
+fn rk_features() -> int { rt_rk_features() }
+fn rk_gemm_f32(m: int, n: int, k: int, a: [f32], lda: int, b: [f32], ldb: int, mut c: [f32], ldc: int, beta: int = 0, turned: int = 0) -> int {
+    if m <= 0 || n <= 0 || k <= 0 { return 0 }
+    mut args = RkGemmArgs(
+        m: m, n: n, k: k, lda: lda, ldb: ldb, ldc: ldc, beta: beta, turned: turned,
+        a: mem.ptr(a).cast<u8>(), b: mem.ptr(b).cast<u8>(), c: Ptr.of(mut c[0]).cast<u8>()
+    )
+    rt_rk_gemm_f32(Ptr.of(mut args))
+}
+fn rk_gemm_f64(m: int, n: int, k: int, a: [f64], lda: int, b: [f64], ldb: int, mut c: [f64], ldc: int, beta: int = 0) -> int {
+    if m <= 0 || n <= 0 || k <= 0 { return 0 }
+    mut args = RkGemmArgs(
+        m: m, n: n, k: k, lda: lda, ldb: ldb, ldc: ldc, beta: beta, turned: 0,
+        a: mem.ptr(a).cast<u8>(), b: mem.ptr(b).cast<u8>(), c: Ptr.of(mut c[0]).cast<u8>()
+    )
+    rt_rk_gemm_f64(Ptr.of(mut args))
+}
+fn rk_gemm_f32_bytes(m: int, n: int, k: int, a: [f32], lda: int, b: [u8], ldb: int, mut c: [f32], ldc: int, beta: int = 0, turned: int = 0) -> int {
+    if m <= 0 || n <= 0 || k <= 0 { return 0 }
+    mut args = RkGemmArgs(
+        m: m, n: n, k: k, lda: lda, ldb: ldb, ldc: ldc, beta: beta, turned: turned,
+        a: mem.ptr(a).cast<u8>(), b: mem.ptr(b), c: Ptr.of(mut c[0]).cast<u8>()
+    )
+    rt_rk_gemm_f32(Ptr.of(mut args))
+}
+fn rk_gemv_f32(m: int, n: int, a: [f32], lda: int, x: [f32], mut y: [f32]) -> int {
+    if m <= 0 || n <= 0 { return 0 }
+    rt_rk_gemv_f32(m, n, mem.ptr(a), lda, mem.ptr(x), Ptr.of(mut y[0]))
+}
+fn rk_gemv_f32_bytes(m: int, n: int, a: [u8], lda: int, x: [f32], mut y: [f32]) -> int {
+    if m <= 0 || n <= 0 { return 0 }
+    rt_rk_gemv_f32(m, n, mem.ptr(a).cast<f32>(), lda, mem.ptr(x), Ptr.of(mut y[0]))
+}
+fn rk_gemv_f64(m: int, n: int, a: [f64], lda: int, x: [f64], mut y: [f64]) -> int {
+    if m <= 0 || n <= 0 { return 0 }
+    rt_rk_gemv_f64(m, n, mem.ptr(a), lda, mem.ptr(x), Ptr.of(mut y[0]))
+}
+fn rk_gemv_f16(m: int, n: int, a: [f16], lda: int, x: [f32], mut y: [f32]) -> int {
+    if m <= 0 || n <= 0 { return 0 }
+    rt_rk_gemv_f16(m, n, mem.ptr(a).cast<u8>(), lda, mem.ptr(x), Ptr.of(mut y[0]))
+}
+fn rk_gemv_f16_bytes(m: int, n: int, a: [u8], lda: int, x: [f32], mut y: [f32]) -> int {
+    if m <= 0 || n <= 0 { return 0 }
+    rt_rk_gemv_f16(m, n, mem.ptr(a), lda, mem.ptr(x), Ptr.of(mut y[0]))
+}
+fn rk_gemv_bf16(m: int, n: int, a: [bf16], lda: int, x: [f32], mut y: [f32]) -> int {
+    if m <= 0 || n <= 0 { return 0 }
+    rt_rk_gemv_bf16(m, n, mem.ptr(a).cast<u8>(), lda, mem.ptr(x), Ptr.of(mut y[0]))
+}
+fn rk_gemv_bf16_bytes(m: int, n: int, a: [u8], lda: int, x: [f32], mut y: [f32]) -> int {
+    if m <= 0 || n <= 0 { return 0 }
+    rt_rk_gemv_bf16(m, n, mem.ptr(a), lda, mem.ptr(x), Ptr.of(mut y[0]))
+}
+fn rk_gemv_quant(kind: int, m: int, n: int, a: [u8], stride: int, x: [f32], mut y: [f32]) -> int {
+    if m <= 0 || n <= 0 { return 0 }
+    rt_rk_gemv_quant(kind, m, n, mem.ptr(a), stride, mem.ptr(x), Ptr.of(mut y[0]))
+}
+
+fn amx_available() -> bool { rt_amx_available() == 1 }
+fn amx_sgemm(trans_a: bool, trans_b: bool, m: int, n: int, k: int, alpha: f32, a: [f32], lda: int, b: [f32], ldb: int, beta: f32, mut c: [f32], ldc: int) -> int {
+    if m <= 0 || n <= 0 || k <= 0 { return 0 }
+    mut args = AmxGemmArgs(
+        trans_a: if trans_a { 1 } else { 0 }, trans_b: if trans_b { 1 } else { 0 },
+        m: m, n: n, k: k, lda: lda, ldb: ldb, ldc: ldc,
+        alpha: alpha, pad_a: 0, beta: beta, pad_b: 0,
+        a: mem.ptr(a).cast<u8>(), b: mem.ptr(b).cast<u8>(), c: Ptr.of(mut c[0]).cast<u8>()
+    )
+    rt_amx_sgemm(Ptr.of(mut args))
+}
+
+fn mps_available() -> bool { rt_mps_available() == 1 }
+fn mps_matmul_bytes(trans_a: bool, trans_b: bool, m: int, n: int, k: int, dtype: int, alpha: f64, beta: f64, a: [u8], b: [u8], mut c: [u8]) -> int {
+    if m <= 0 || n <= 0 || k <= 0 { return 0 }
+    mut args = MpsMatmulArgs(
+        trans_a: if trans_a { 1 } else { 0 }, trans_b: if trans_b { 1 } else { 0 },
+        m: m, n: n, k: k, dtype: dtype, alpha: alpha, beta: beta,
+        a: mem.ptr(a), b: mem.ptr(b), c: Ptr.of(mut c[0])
+    )
+    rt_mps_matmul(Ptr.of(mut args))
+}
+fn metal_simdgroup_gemm_bytes(trans_a: bool, trans_b: bool, m: int, n: int, k: int, dtype: int, alpha: f64, beta: f64, a: [u8], b: [u8], mut c: [u8]) -> int {
+    if m <= 0 || n <= 0 || k <= 0 { return 0 }
+    mut args = MpsMatmulArgs(
+        trans_a: if trans_a { 1 } else { 0 }, trans_b: if trans_b { 1 } else { 0 },
+        m: m, n: n, k: k, dtype: dtype, alpha: alpha, beta: beta,
+        a: mem.ptr(a), b: mem.ptr(b), c: Ptr.of(mut c[0])
+    )
+    rt_metal_simdgroup_gemm(Ptr.of(mut args))
+}
+fn mps_softmax_f32(rows: int, cols: int, x: [f32], mut out: [f32]) -> int {
+    if rows <= 0 || cols <= 0 { return 0 }
+    rt_mps_softmax(rows, cols, 0, mem.ptr(x).cast<u8>(), Ptr.of(mut out[0]).cast<u8>())
+}
+/// True C NULL pointer (note: Rush `Ptr.empty()` is address 16, not 0).
+fn null_ptr() -> Ptr<u8> { Ptr<u8>.empty().add(-16) }
+
+fn metal_flash_attn_f32(t: int, h: int, d: int, causal: bool, scale: f32, q: [f32], k: [f32], v: [f32], mut out: [f32], mut lse: [f32]) -> int {
+    if t <= 0 || h <= 0 || d <= 0 { return 0 }
+    let lse_ptr = if lse.is_empty() { null_ptr() } else { Ptr.of(mut lse[0]).cast<u8>() }
+    mut args = MetalFlashArgs(
+        t: t, h: h, d: d, causal: if causal { 1 } else { 0 }, dtype: 0, scale: scale, pad_s: 0,
+        q: mem.ptr(q).cast<u8>(), k: mem.ptr(k).cast<u8>(), v: mem.ptr(v).cast<u8>(),
+        out: Ptr.of(mut out[0]).cast<u8>(), lse: lse_ptr
+    )
+    rt_metal_flash_attn(Ptr.of(mut args))
+}
+
+fn cublas_available() -> bool { rt_cublas_available() == 1 }
+fn cudnn_available() -> bool { rt_cudnn_available() == 1 }
+fn nccl_available() -> bool { rt_nccl_available() == 1 }

@@ -1,7 +1,7 @@
 // attempt, spawn, scope, Task.join: bodies that run as tasks of their own. Language: spec 4.1, 5.3; runtime: docs/runtime.md 2 and 3.
 //
 // attempt runs on the thread that is there and sees the variables around it through their addresses. A task of spawn may run at any time, so it gets
-// a record of its own with copies of all it uses, in the region of the task, which nobody else touches while it runs. Its result stays there until the
+// a record of its own in the region of the task. This holds snapshots, with read-only slice data shared only while the caller waits (task_reads). Its result stays there until the
 // join copies it out. Cells (Mutex, Atomic, Channel) are not copied, they live as long as the task that made them, and that one waits: a function
 // that starts tasks has a scope of the runtime, which ends on every way out like a variable of its body (a number below 0 in g.s.ends).
 
@@ -195,6 +195,154 @@ fn go_scope(mut f: Front, mut g: Low, n: int, d: int) {
     g.s.ends.n = level
 }
 
+// Read-only numeric slice parameters outlive the function's task scope.
+// Require a real parameter of this activation, not an inlined argument,
+// a closure capture, or a local that can disappear at a loop boundary.
+// A function returning a task does not wait on every return.
+fn task_reads(mut f: Front, mut g: Low, v: int, r: int, p: int, ty: int) -> bool {
+    let a = g.s.act
+    let x = g.s.ist.now
+    if a < 0 || g.s.ac.depth.d[a] != 0 || g.s.ist.kind.d[x] != IK_FN() { return false }
+    let d = g.s.ist.d.d[x]
+    let i = r - g.s.ac.base.d[a]
+    if i < 0 || i >= info(f, d, I_NPAR()) || v != info(f, d, I_LOCALS()) + i { return false }
+    if f.lo.kind.d[v] != LK_PARAM() || param_mut(f, d, i) || (g.s.pl.way.d[p] & WAY_RO()) == 0 { return false }
+    let elem = ty_head(f.ty, f.ty.a.d[ty])
+    if elem < TY_I8() || elem > TY_F64() || holds_task(f, g, g.s.ac.rty.d[a]) { return false }
+    if !starts_tasks(f, g, d, dec(f.ast, f.de.node.d[d], R_BODY())) { return false }
+
+    // Only individual elements and lengths leave the slice, including
+    // inside nested bodies. A slice, pointer or alias must keep its copy.
+    let start = g.s.fa.w.n
+    decl_kids(f, g.s.fa.w, d)
+    mut ok = true
+    while g.s.fa.w.n > start && ok {
+        let n = ints_pop(g.s.fa.w)
+        let k = f.ast.k.d[n]
+        let rf = f.ast.rf.d[n]
+        if k == N_NAME() {
+            if rk(rf) == RK_LOCAL() && rnum(rf) == v { ok = false }
+        } else if k == N_CLOSURE() {
+            // A closure could capture the descriptor and leave the scope.
+            ok = false
+        } else if k == N_INDEX() && rf == 0 && task_name(f, f.ast.a.d[n], v) {
+            let args = f.ast.b.d[n]
+            if list_len(f.ast, args) != 1 || index_part(f, n) || ty_head(f.ty, f.ast.ty.d[n]) != elem { ok = false }
+            else { kid_list(f.ast, g.s.fa.w, args) }
+        } else if k == N_CALL() && rk(rf) == RK_METHOD() && builtin_no(f, rnum(rf)) == B_LEN() && task_name(f, f.ast.a.d[callee(f, n)], v) {
+            if list_len(f.ast, f.ast.b.d[n]) != 0 { ok = false }
+        } else { kids(f.ast, g.s.fa.w, n) }
+    }
+    g.s.fa.w.n = start
+    return ok
+}
+
+fn task_name(f: Front, n: int, v: int) -> bool {
+    return f.ast.k.d[n] == N_NAME() && rk(f.ast.rf.d[n]) == RK_LOCAL() && rnum(f.ast.rf.d[n]) == v && f.ast.cv.d[n] == 0
+}
+
+// Neighbouring channel cells help only if the same two tasks pass
+// messages in both directions. Sharing a line between two unrelated
+// producers can be more expensive than a separate ring.
+struct RingPlan { bind: int, first: int, second: int, init: int, used: bool }
+
+fn ring_plan() -> RingPlan { return RingPlan { bind: 0, first: 0, second: 0, init: 0 - 1, used: false } }
+
+// Candidate: an immutable local, made here outside any loop with
+// capacity zero or one and a value that the runtime passes in one word.
+fn ring_binding(mut f: Front, mut g: Low, n: int, pat: int) -> int {
+    if f.ast.k.d[n] != N_CALL() || rk(f.ast.rf.d[n]) != RK_NEW() || g.s.me.rings.second != 0 { return 0 }
+    if g.s.lp.st.n != 0 || f.ast.cv.d[n] != 0 || (f.va.target & 1) != 0 || g.s.ext.consts.run == 1 { return 0 }
+    let ty = ty_of(f, g, n)
+    if !of_lang(f, ty, LANG_CHANNEL()) || list_len(f.ast, f.ast.b.d[n]) != 1 { return 0 }
+    let a = list_at(f.ast, f.ast.b.d[n], 0)
+    if f.ast.c.d[a] != 0 || rnum(f.ast.rf.d[a]) != 0 { return 0 }
+    let cap = f.ast.a.d[a]
+    if f.ast.k.d[cap] != N_INT() || f.ast.b.d[cap] != 0 || f.ast.a.d[cap] > 1 { return 0 }
+    let v = rnum(f.ast.rf.d[pat])
+    if f.lo.mu.d[v] != 0 { return 0 }
+    let e = ty_head(f.ty, ty_arg(f, ty, 0))
+    if mem_bits(f, g, e) != 0 || row_of_size(f, g, e) > 8 { return 0 }
+    return var_row(f, g, v) + 1
+}
+
+// Only enable the reservation when a single spawn captures both.
+// A separate user, or a repeated spawn, disables it again. The test
+// controls placement only. The full queue protocol is always used.
+fn ring_capture(mut g: Low, e: int) {
+    if g.s.me.rings.init < 0 { return }
+    mut a = false
+    mut b = false
+    for i in irange(0, g.s.ext.env.vn.d[e]) {
+        let v = g.s.ext.env.src.d[g.s.ext.env.vs.d[e] + i] + 1
+        if v == g.s.me.rings.first { a = true }
+        if v == g.s.me.rings.second { b = true }
+    }
+    if !a && !b { return }
+    let together = a && b && !g.s.me.rings.used && g.s.lp.st.n == 0
+    g.s.me.rings.used = true
+    let flag = num(g, b2i(!together))
+    g.m.ins.c[g.s.me.rings.init] = flag
+}
+
+// A single slot needs its first two words, its mask, capacity and
+// waiter counts. Keep the two capacity-one rings' live words adjacent.
+// The other offsets (including the VM's two turns per ring) are disjoint:
+//   flags, value 0..15 ; goes 128..135 ; header 256..295 ; turns 384..415.
+// A gap of 48 means that both active pairs share a 64-byte line. No
+// other ring can use the space. The hint is private until make_ring
+// publishes the address and may be discarded if capacity changed.
+fn ring_hint(mut f: Front, mut g: Low) -> int {
+    let zero = num(g, 0)
+    let bind = g.s.me.rings.bind
+    if bind == 0 || g.s.me.rings.second != 0 { return zero }
+    let task = region_task(g)
+    if g.m.ins.op[task] != O_CALLX() || !name_is(g.m.names, g.m.ins.x[task], "rt_region_own") { return zero }
+    // A word private to this function. 1 = disabled, 0 = can reserve,
+    // a pointer = the other half. Consume it once even if a containing
+    // expression is lowered to a loop. The task owns both halves.
+    let one = num(g, 1)
+    if g.s.me.rings.init < 0 {
+        let slot = slot_new(g, 8, 8)
+        let init = ins_free(g.m, O_STORE(), T_NONE(), slot, 0 - 1, one, 0, M_I64())
+        ins_link_after(g.m, init, slot)
+        g.s.me.rings.init = init
+        g.s.me.rings.first = bind
+    } else { g.s.me.rings.second = bind }
+    let slot = g.m.ins.a[g.s.me.rings.init]
+    let spare = put_load(g, T_I64(), slot, 0 - 1, 0, M_I64())
+    let hit = join_open(g, 0)
+    let pair = join_open(g, 0)
+    let done = join_open(g, row(f, g, TY_INT()))
+    edge_pair(g, icmp(g, C_NE(), T_I64(), spare, zero), hit, pair)
+    join_close(g, hit)
+    put_store(g, slot, 0 - 1, 0, M_I64(), one)
+    edge_to(g, done, val1(g, iop(g, O_AND(), T_I64(), spare, num(g, 0 - 2))))
+    join_close(g, pair)
+    // Only use a chunk that already has room. Otherwise stay lazy.
+    let from = put_load(g, T_I64(), task, 0 - 1, 0, M_I64())
+    let end = put_load(g, T_I64(), task, 0 - 1, 8, M_I64())
+    let p = iop(g, O_AND(), T_I64(), iop(g, O_ADD(), T_I64(), from, num(g, 63)), num(g, 0 - 64))
+    let next = iop(g, O_ADD(), T_I64(), p, num(g, 464))
+    let enough = join_open(g, 0)
+    let skip = join_open(g, 0)
+    edge_pair(g, icmp(g, C_ULT(), T_I64(), next, end), enough, skip)
+    join_close(g, skip)
+    put_store(g, slot, 0 - 1, 0, M_I64(), one)
+    edge_to(g, done, val1(g, zero))
+    join_close(g, enough)
+    put_store(g, task, 0 - 1, 0, M_I64(), next)
+    emit(g.m, O_MFILL(), T_NONE(), p, zero, num(g, 464), 0, 0)
+    for i in irange(0, 2) {
+        put_store(g, p, 0 - 1, 48 * i + 256, M_I64(), one)
+        put_store(g, p, 0 - 1, 48 * i + 264, M_I64(), one)
+        put_store(g, p, 0 - 1, 48 * i + 400, M_I64(), one)
+    }
+    put_store(g, slot, 0 - 1, 0, M_I64(), iop(g, O_ADD(), T_I64(), p, num(g, 48)))
+    edge_to(g, done, val1(g, p))
+    return iop(g, O_SUB(), T_I64(), zero, part(g, join_close(g, done), 0))
+}
+
 // ---- spawn and join --------------------------------------------------------------------------------------------------------------------------
 fn ex_spawn(mut f: Front, mut g: Low, n: int) -> int {
     let ty = ty_of(f, g, n)
@@ -218,6 +366,7 @@ fn task_start(mut f: Front, mut g: Low, n: int) -> int {
     let rty = ty_arg(f, ty_of(f, g, n), 0)
     let body = f.ast.a.d[n]
     let e = env_new(f, g, body, ENV_COPY() + ENV_OUT())
+    ring_capture(g, e)
     let x = body_inst(f, g, body, e, ty_make(f.ty, K_FN(), 0, rty))
     // It runs once and owns its copies: it may join a task that it got
     if g.s.ist.state.d[x] == 0 { mt_once(g.t, x) }
@@ -255,6 +404,7 @@ fn task_start(mut f: Front, mut g: Low, n: int) -> int {
     }
     put_store(g, task, 0 - 1, TASK_FN_AT(), M_I64(), inst_addr(g, x))
     put_store(g, task, 0 - 1, TASK_ENV_AT(), M_I64(), base)
+    ints_push(g.m.spawns, g.s.ist.name.d[x])
     rt_call1(g, "rt_spawn", task)
     return task
 }

@@ -1,0 +1,12 @@
+// Run from rush2 under ulimit -n 128 with --allow fs.read (restricted paths).
+fn main() ! Error {
+    let size = fs.metadata("Makefile")?.size
+    for _ in 0..5000 {
+        assert fs.metadata("Makefile")?.size == size
+        assert fs.read_bytes("Makefile")?.len() == size
+        assert fs.metadata("Makefile.missing").is_err()
+        assert fs.read_bytes("std").is_err()
+    }
+    for _ in 0..256 { assert !fs.read_dir("std")?.is_empty() }
+    print("5000 file cycles passed")
+}

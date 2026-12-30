@@ -8,7 +8,7 @@
 //!   runtime | library | library-folder DIR | home | snap | front-copy
 //!   values RUSH_BIN
 //!   self NEWFOLDER [rush|rirc|rushc]
-//!   custom OUT [--extra "A B"] [--nodbg] [--values] -- FILE.r...
+//!   custom OUT [--extra "A B"] [--nodbg] [--values] [--driver] -- FILE.r...
 //!
 //! Environment:
 //!   RUSH1     path to built Rush 1 seed repo (default: build/seed)
@@ -124,7 +124,7 @@ fn load_sets() -> FileSets ! Error {
         "compiler/gpu_bound.r", "compiler/gpu_shape.r", "compiler/gpu_blob.r",
         "compiler/gpu_out.r", "compiler/gpu_start.r", "compiler/gpu_wait.r",
         "compiler/msl.r", "compiler/msl_expr.r", "compiler/msl_unit.r",
-        "compiler/ptx.r", "compiler/ptx_ops.r", "compiler/ptx_flow.r", "compiler/ptx_unit.r"
+        "compiler/ptx.r", "compiler/ptx_ops.r", "compiler/ptx_flow.r", "compiler/ptx_unit.r", "compiler/ptx_tc.r"
     ]
     mut prove = List<String>()
     push_all(mut prove, c_glob("oblig", ".r", ["provetest"])?)
@@ -657,11 +657,7 @@ fn runtime_obj_list() -> List<String> ! Error {
     list_dir_ext("build/runtime", ".o")
 }
 
-fn build_rush(sets: FileSets, nodbg: bool) ! Error {
-    runtime_objects()?
-    library_object()?
-    snap_source(sets)?
-    server_files()?
+fn driver_sources(sets: FileSets) -> List<String> {
     mut files = List<String>()
     push_all(mut files, sets.whole)
     push_all(mut files, sets.x64)
@@ -673,6 +669,15 @@ fn build_rush(sets: FileSets, nodbg: bool) ! Error {
     files.push("compiler/rush_safety.r")
     files.push("compiler/rush_windows.r")
     files.push("compiler/rush.r")
+    files
+}
+
+fn build_rush(sets: FileSets, nodbg: bool) ! Error {
+    runtime_objects()?
+    library_object()?
+    snap_source(sets)?
+    server_files()?
+    let files = driver_sources(sets)
     mut extra = runtime_obj_list()?
     push_strs(mut extra, ["build/inside.o", "build/library.o", "build/home.o", "build/cell.o"])
     build_target("build/rush", files, extra, true, nodbg)
@@ -911,7 +916,7 @@ fn main() ! Error {
             build_self(sets, args[1], kind)?
         }
         "custom" => {
-            if args.len() < 2 { return Err(Error("usage: make.rush custom OUT [--extra \"...\"] [--nodbg] [--values] -- FILE.r...", Format)) }
+            if args.len() < 2 { return Err(Error("usage: make.rush custom OUT [--extra \"...\"] [--nodbg] [--values] [--driver] -- FILE.r...", Format)) }
             let out = args[1]
             mut extra = List<String>()
             if let Some(ev) = env.get("EXTRA") {
@@ -934,6 +939,9 @@ fn main() ! Error {
                     i += 2
                 } else if args[i] == "--nodbg" {
                     c_nodbg = true
+                    i += 1
+                } else if args[i] == "--driver" {
+                    push_all(mut files, driver_sources(sets))
                     i += 1
                 } else if args[i] == "--values" {
                     c_values = true

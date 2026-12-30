@@ -115,3 +115,26 @@ fn gpu_effect(mut f: Front, mut g: Low, x: int) -> int {
     if d <= 0 { return 0 }
     return info(f, d, I_EFFECTS()) & ~(EF_SHARED() + EF_ALLOC() + EF_TRAP() + EF_LOOP())
 }
+
+// Lower gpu.keep<T>(x): emit rt_gpu_keep(ptr, bytes) for every backing buffer reachable in value `p0`
+fn gpu_keep_emit(mut f: Front, mut g: Low, p0: int, depth: int) {
+    if g.dead == 1 { return }
+    let p = place_open(g, p0)
+    let r = g.s.pl.row.d[p]
+    let ty = g.s.pl.ty.d[p]
+    let k = ty_kind(f, ty)
+    if k == K_RUN() || k == K_MRUN() || of_lang(f, ty, LANG_LIST()) || ty == TY_STR() {
+        let elem = if ty == TY_STR() { TY_U8() } else { run_elem(f, ty) }
+        let size = row_of_size(f, g, elem)
+        let at = real(g, place_part(g, p, 0))
+        let bytes = real(g, iop(g, O_MUL(), T_I64(), real(g, place_part(g, p, 1)), num(g, size)))
+        rt_call2(g, "rt_gpu_keep", at, bytes)
+        return
+    }
+    if g.l.r.kind.d[r] != LK_STRUCT() || depth > 6 || lay_seal(f, ty) != 0 { return }
+    for i in irange(0, g.l.r.nf.d[r]) {
+        if g.l.f.box.d[g.l.r.fs.d[r] + i] == 0 {
+            gpu_keep_emit(f, g, part_place(f, g, p, i), depth + 1)
+        }
+    }
+}

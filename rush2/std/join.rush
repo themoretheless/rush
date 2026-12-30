@@ -1,0 +1,79 @@
+//! Equijoins. Index the inner side once. Each key owns a chain of indices
+//! in source order, so repeated keys require no per-key lists or sorting.
+struct Index<K> { heads: Map<K, int>, links: List<int> }
+
+fn index<T, K>(rows: [T], key: fn(T) -> K) -> Index<K> {
+    mut heads = Map<K, int>.with_capacity(rows.len().min(131072))
+    mut links = List<int>()
+    links.resize(rows.len(), -1)
+    mut i = rows.len()
+    while i > 0 {
+        i -= 1
+        links[i] = heads.insert(key(rows[i]), i) ?? -1
+    }
+    Index(heads, links)
+}
+
+/// Left rows in order, then every matching right row in order.
+pub fn inner<A, B, K>(a: [A], b: [B], ka: fn(A) -> K, kb: fn(B) -> K) -> List<(A, B)> {
+    mut out = List<(A, B)>()
+    if a.is_empty() || b.is_empty() { return out }
+    let table = index(b, kb)
+    for x in a {
+        mut i = table.heads.get(ka(x)) ?? -1
+        while i >= 0 {
+            out.push((x, b[i]))
+            i = table.links[i]
+        }
+    }
+    out
+}
+
+/// Include unmatched left rows once with None on the right.
+pub fn left<A, B, K>(a: [A], b: [B], ka: fn(A) -> K, kb: fn(B) -> K) -> List<(A, B?)> {
+    mut out = List<(A, B?)>.with_capacity(a.len())
+    if a.is_empty() { return out }
+    let table = index(b, kb)
+    for x in a {
+        mut i = if b.is_empty() { -1 } else { table.heads.get(ka(x)) ?? -1 }
+        if i < 0 { out.push((x, None)) }
+        while i >= 0 {
+            out.push((x, Some(b[i])))
+            i = table.links[i]
+        }
+    }
+    out
+}
+
+/// Right rows in order, with None on the left when no row matches.
+pub fn right<A, B, K>(a: [A], b: [B], ka: fn(A) -> K, kb: fn(B) -> K) -> List<(A?, B)> {
+    mut out = List<(A?, B)>.with_capacity(b.len())
+    if b.is_empty() { return out }
+    let table = index(a, ka)
+    for y in b {
+        mut i = if a.is_empty() { -1 } else { table.heads.get(kb(y)) ?? -1 }
+        if i < 0 { out.push((None, y)) }
+        while i >= 0 {
+            out.push((Some(a[i]), y))
+            i = table.links[i]
+        }
+    }
+    out
+}
+
+/// One group per left row, including empty groups.
+pub fn group<A, B, K>(a: [A], b: [B], ka: fn(A) -> K, kb: fn(B) -> K) -> List<(A, List<B>)> {
+    mut out = List<(A, List<B>)>.with_capacity(a.len())
+    if a.is_empty() { return out }
+    let table = index(b, kb)
+    for x in a {
+        mut matches = List<B>()
+        mut i = if b.is_empty() { -1 } else { table.heads.get(ka(x)) ?? -1 }
+        while i >= 0 {
+            matches.push(b[i])
+            i = table.links[i]
+        }
+        out.push((x, matches))
+    }
+    out
+}

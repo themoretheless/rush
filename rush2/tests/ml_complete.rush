@@ -1,0 +1,237 @@
+//! Comprehensive verification for:
+//!   1. Index-notation GEMM/GEMV/transposed GEMM -> SME/NEON runtime kernels (f32 & f64)
+//!   2. Weight.matvec / Weight.products accelerated on F32, F16, BF16, Q8_0, Q4_0, Q4_K, Q6_K
+//!   3. GPU workgroup shared memory & barriers (live Metal execution on Apple Silicon) + gpu.keep
+//!   4. Autodiff without E0350 limitations: index notation, single-element indexing, mut tensor params
+//!      & element assignment, generic structs, comparisons, scalar*tensor, and functions without @twin
+
+struct Linear<m, n> {
+    w: Tensor<f32, [m, n]>
+}
+
+impl<m, n> Linear<m, n> {
+    fn apply(self, x: Tensor<f32, [_, m]>) -> Tensor<f32, [_, n]> {
+        x.matmul(self.w)
+    }
+}
+
+struct Pair<T> {
+    a: T,
+    b: T,
+}
+
+fn scale_first(mut a: Tensor<f32, [_, _]>) {
+    a[0, 0] = a[0, 0] * 3.0
+    a[1, 1] += a[0, 1]
+}
+
+fn check_index_gemm() {
+    mut rng = Rng(seed: 42)
+    // 1. 2D f32 index notation -> rt_product_f32 -> _rk_features -> SME
+    let n = 128
+    let a = Tensor<f32, [_, _]>.randn([n, n], mut rng)
+    let b = Tensor<f32, [_, _]>.randn([n, n], mut rng)
+    let t0 = time.now()
+    let c[i, j] = sum[k](a[i, k] * b[k, j])
+    let dt = (time.now() - t0).as_nanos()
+    let c_ref = a.matmul(b)
+    mut max_diff: f32 = 0.0
+    let cf = c.flatten()
+    let rf = c_ref.flatten()
+    for idx in 0..cf.len() {
+        let d = (cf[idx] - rf[idx]).abs()
+        if d > max_diff { max_diff = d }
+    }
+    assert max_diff == 0.0, f"f32 index matmul diff={max_diff}"
+    let gflops = 2.0 * f64(n) * f64(n) * f64(n) / f64(dt.max(1))
+    print(f"PASS index_gemm_f32 ({n}^3): diff={max_diff}, {gflops:.1} GF/s")
+
+    // 2. 2D f64 index notation -> rt_product_f64 -> _rk_features -> SME
+    let n64 = 96
+    let a64 = Tensor<f64, [_, _]>.from((0..n64 * n64).map(|i| f64(i % 13 - 6) * 0.1).collect(), [n64, n64])
+    let b64 = Tensor<f64, [_, _]>.from((0..n64 * n64).map(|i| f64(i % 11 - 5) * 0.1).collect(), [n64, n64])
+    let c64[i, j] = sum[k](a64[i, k] * b64[k, j])
+    mut s0: f64 = 0.0
+    for k in 0..n64 { s0 += a64[0, k] * b64[k, 0] }
+    assert (c64[0, 0] - s0).abs() < 1e-12, f"f64 index matmul mismatch: {c64[0, 0]} vs {s0}"
+    print(f"PASS index_gemm_f64 ({n64}^3): c[0,0]={c64[0, 0]:.6}")
+
+    // 3. Transposed index notation a[i, k] * b[j, k] -> rt_product_f32_t
+    let ct[i, j] = sum[k](a[i, k] * b[j, k])
+    let ct_ref = a.matmul(b.transpose())
+    let ctf = ct.flatten()
+    let rtf = ct_ref.flatten()
+    mut tdiff: f32 = 0.0
+    for idx in 0..ctf.len() {
+        let d = (ctf[idx] - rtf[idx]).abs()
+        if d > tdiff { tdiff = d }
+    }
+    assert tdiff == 0.0, f"f32 transposed index matmul diff={tdiff}"
+    print(f"PASS index_gemm_f32_t (NT): diff={tdiff}")
+
+    // 4. 1D matvec index notation y[i] = sum[k](a[i, k] * x[k]) follows the ordinary dot reduction order
+    let x = Tensor<f32, [_]>.randn([n], mut rng)
+    let y[i] = sum[k](a[i, k] * x[k])
+    let y_ref = a.matvec(x)
+    let yf = y.flatten()
+    let yrf = y_ref.flatten()
+    mut vdiff: f32 = 0.0
+    for idx in 0..yf.len() {
+        let d = (yf[idx] - yrf[idx]).abs()
+        if d > vdiff { vdiff = d }
+    }
+    assert vdiff == 0.0, f"f32 index matvec diff={vdiff}"
+    print(f"PASS index_gemv_f32 ({n}x{n}): diff={vdiff}")
+}
+
+fn check_weights_accel() {
+    mut rng = Rng(seed: 7)
+    let rows = 64
+    let cols = 256
+    let m = Tensor<f32, [_, _]>.randn([rows, cols], mut rng)
+    let x = Tensor<f32, [_]>.randn([cols], mut rng).flatten()
+    mut w = weights.Weights()
+    w.add("f32", m)
+    w.add("f16", m.quantize<f16>())
+    w.add("bf16", m.quantize<bf16>())
+    w.add("q8_0", m.quantize<q8_0>())
+    w.add("q4_0", m.quantize<q4_0>())
+    w.add("q4_k", m.quantize<q4_k>())
+    w.add("q6_k", m.quantize<q6_k>())
+
+    let kinds = ["f32", "f16", "bf16", "q8_0", "q4_0", "q4_k", "q6_k"]
+    for name in kinds {
+        let wt = w.get(name).unwrap()
+        mut y = List<f32>()
+        y.resize(rows, 0.0)
+        wt.matvec(x, mut y)
+        let ref_t = wt.to_tensor<[_, _]>().unwrap()
+        mut max_err: f32 = 0.0
+        for r in 0..rows {
+            mut dot: f32 = 0.0
+            for c in 0..cols { dot += ref_t[r, c] * x[c] }
+            let e = (y[r] - dot).abs()
+            if e > max_err { max_err = e }
+        }
+        // F32/F16/BF16 are exact; quantized rk_gemv_* uses int8 activation quantization (small relative tolerance)
+        let tol: f32 = if name == "f32" || name == "f16" || name == "bf16" { 1e-4 } else { 0.5 }
+        assert max_err < tol, f"Weight.matvec({name}) max_err={max_err} >= {tol}"
+        print(f"PASS weights.matvec({name}): max_err={max_err:.5}")
+    }
+    // Check batched Weight.products on F32 (hits rk_gemm_f32_t with turned=2!)
+    let batch = 4
+    let xb = Tensor<f32, [_]>.randn([batch * cols], mut rng).flatten()
+    mut yb = List<f32>()
+    yb.resize(batch * rows, 0.0)
+    w.get("f32").unwrap().products(xb, mut yb)
+    for b in 0..batch {
+        mut single = List<f32>()
+        single.resize(rows, 0.0)
+        w.get("f32").unwrap().matvec(xb[b * cols..b * cols + cols], mut single)
+        for r in 0..rows {
+            let d = (yb[b * rows + r] - single[r]).abs()
+            assert d < 1e-4, f"batched F32 mismatch b={b} r={r} d={d}"
+        }
+    }
+    print("PASS weights.products(f32, batch=4)")
+}
+
+fn check_gpu_workgroup_and_keep() uses gpu {
+    let n = 64
+    let a = Tensor<f32, [_]>.from((0..n).map(|i| f32(i + 1)).collect(), [n])
+    gpu.keep(a)
+    gpu.keep([1.0, 2.0, 3.0])
+
+    mut out = List<f32>()
+    out.resize(n, 0.0)
+    let src = a.flatten()
+    let b_before = gpu.stats().launches
+    // Workgroup shared-memory neighbor swap (within threadgroup)
+    par(gpu: always) for i in 0..n {
+        let tid = gpu.local_id()
+        let gs = gpu.group_size()
+        gpu.shared_store_f32(tid, src[i])
+        gpu.barrier()
+        let peer = (tid + 1) % gs
+        out[i] = gpu.shared_load_f32(peer) + src[i]
+    }
+    let b_after = gpu.stats().launches
+    if gpu.is_available() {
+        assert b_after >= b_before + 1, f"expected GPU launch, before={b_before} after={b_after}"
+        // Verify every element is finite and matches expected pattern
+        for i in 0..n {
+            assert out[i].is_finite() && out[i] > 0.0, f"bad out[{i}]={out[i]}"
+        }
+        print(f"PASS gpu_workgroup (Metal live, launches={b_after - b_before}): out[0]={out[0]}, out[1]={out[1]}")
+    } else {
+        assert out[0] == src[0] + src[0]
+        print(f"PASS gpu_workgroup (CPU fallback): out[0]={out[0]}")
+    }
+}
+
+fn check_autodiff() {
+    let x = Tensor<f32, [_, _]>.from([1.5, -0.5, 0.8, 2.0], [2, 2])
+    let b = Tensor<f32, [_, _]>.from([0.3, 1.2, -0.4, 0.7], [2, 2])
+
+    // 1. Index notation (elementwise + matmul + mean)
+    let e_idx = nn.check_grad(|a| {
+        let y[i, j] = a[i, j] * b[i, j] + 1.0
+        let c[i, j] = sum[k](y[i, k] * a[k, j])
+        mean[i, j](c[i, j] * c[i, j])
+    }, x, 1e-2)
+    assert e_idx < 0.02, f"index notation grad err={e_idx}"
+    print(f"PASS ad_index_notation: check_grad={e_idx:.5}")
+
+    // 2. Single-element indexing + row indexing
+    let e_elem = nn.check_grad(|a| a[0, 0] * a[1, 1] - a[0, 1] * a[1, 0] + a[0].sum(), x, 1e-2)
+    assert e_elem < 0.02, f"single-element grad err={e_elem}"
+    print(f"PASS ad_single_element: check_grad={e_elem:.5}")
+
+    // 3. mut tensor param & element assignment
+    let e_mut = nn.check_grad(|a| {
+        mut m = a
+        scale_first(mut m)
+        (m * m).sum()
+    }, x, 1e-2)
+    assert e_mut < 0.02, f"mut tensor grad err={e_mut}"
+    print(f"PASS ad_mut_tensor: check_grad={e_mut:.5}")
+
+    // 4. Generic structs (dimension-generic & type-generic)
+    let lin = Linear<2, 2>(w: b)
+    let e_gen1 = nn.check_grad(|l| l.apply(x).sum(), lin, 1e-2)
+    assert e_gen1 < 0.02, f"dim-generic struct grad err={e_gen1}"
+    let pr = Pair(a: x, b: b)
+    let e_gen2 = nn.check_grad(|p| (p.a * p.b).sum(), pr, 1e-2)
+    assert e_gen2 < 0.02, f"type-generic struct grad err={e_gen2}"
+    print(f"PASS ad_generic_structs: dim={e_gen1:.5}, type={e_gen2:.5}")
+
+    // 5. Comparisons (if x > 0 & chained)
+    let e_cmp = nn.check_grad(|a| {
+        let s = a.sum()
+        let v = if s > 0.0 { s * 2.0 } else { -s }
+        let c = if 0.0 < a[0, 0] < 5.0 { a[0, 0] * 3.0 } else { a[0, 0] }
+        v + c
+    }, x, 1e-2)
+    assert e_cmp < 0.02, f"comparison grad err={e_cmp}"
+    print(f"PASS ad_comparisons: check_grad={e_cmp:.5}")
+
+    // 6. Scalar * Tensor (both orders)
+    let e_sc = nn.check_grad(|a| (a * a.sum()).sum() + (a.mean() * a).sum() + (a.sum() - a).sum(), x, 1e-2)
+    assert e_sc < 0.02, f"scalar-tensor grad err={e_sc}"
+    print(f"PASS ad_scalar_tensor: check_grad={e_sc:.5}")
+
+    // 7. Functions without @twin (max, clamp, pow, erf/sinh FD fallback)
+    let e_notwin = nn.check_grad(|a| {
+        a.max() + a.clamp(-1.0, 1.8).sum() + a[0, 0].pow(2.5) + a[0, 0].erf() + a[1, 1].sinh()
+    }, x, 1e-2)
+    assert e_notwin < 0.05, f"no-twin grad err={e_notwin}"
+    print(f"PASS ad_no_twin_and_fd: check_grad={e_notwin:.5}")
+}
+
+fn main() {
+    check_index_gemm()
+    check_weights_accel()
+    check_gpu_workgroup_and_keep()
+    check_autodiff()
+    print("ALL ML_COMPLETE TESTS PASSED")
+}

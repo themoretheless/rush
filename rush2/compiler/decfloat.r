@@ -135,8 +135,45 @@ fn round_bits(q: int, e: int, mant: int, low: int, high: int) -> int {
     return ((exp - low + 1) << mant) + (m - (1 << mant))
 }
 
+// Fifteen digits fit in 50 bits. Generate enough quotient bits for
+// both formats independently, including a sticky bit for inexact ties.
+fn dec_short(d: u8_buf, at: int, to: int, mut out: Ints) -> bool {
+    if to - at > 16 { return false }
+    mut num = 0
+    mut den = 1
+    mut dot = false
+    mut digits = 0
+    for i in irange(at, to) {
+        let c = d[i]
+        if c == 46 { dot = true }
+        else {
+            if c < 48 || c > 57 { return false }
+            digits += 1
+            if digits > 15 { return false }
+            num = num * 10 + c - 48
+            if dot { den *= 10 }
+        }
+    }
+    mut q = num / den
+    mut rem = num % den
+    mut e = 0
+    while rem != 0 && q < (1 << 57) {
+        let shift = min2(12, clz64(q) - 6)
+        rem = rem << shift
+        q = (q << shift) + rem / den
+        rem = rem % den
+        e -= shift
+    }
+    if rem != 0 { q = bor(q, 1) }
+    out.n = 0
+    ints_push(out, round_bits(q, e, 52, 0 - 1074, 971))
+    ints_push(out, round_bits(q, e, 23, 0 - 149, 104))
+    return true
+}
+
 // text d[at..to] holds digits, _ . e +- ; out: bits as f64, bits as f32
 fn dec_float(d: u8_buf, at: int, to: int, mut out: Ints) {
+    if dec_short(d, at, to, out) { return }
     mut num = ints_new(32)
     mut den = ints_new(32)
     mut digits = 0

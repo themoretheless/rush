@@ -4,6 +4,7 @@
 // e.each(|x| { body; true }), where the closure is a thing CT_ROUND that knows the loop; `break` leaves all loops of the expansion.
 
 struct Rounds {
+    fill: int, filler: int,             // a reserved list append and its activation (low_fill.r)
     node: Ints, act: Ints,              // the loop, the activation its body belongs to
     out: Ints, next: Ints,              // joins: behind the loop, next round
     dest: Ints,                         // where the value of `break` goes, 0 = nowhere: then `out`
@@ -19,10 +20,11 @@ struct Rounds {
 
 fn rounds_new() -> Rounds {
     let n = 64
-    return Rounds { node: ints_new(n), act: ints_new(n), out: ints_new(n), next: ints_new(n), dest: ints_new(n), en: ints_new(n), lev: ints_new(n), en2: ints_new(n), lev2: ints_new(n),
+    return Rounds { fill: 0, filler: 0, node: ints_new(n), act: ints_new(n), out: ints_new(n), next: ints_new(n), dest: ints_new(n), en: ints_new(n), lev: ints_new(n), en2: ints_new(n), lev2: ints_new(n),
                     st: ints_new(n), live: ints_new(n), muts: ints_new(n), cn: ints_new(n), at: ints_new(n), ac: ints_new(n), ac2: ints_new(n) }
 }
 fn rounds_begin(mut g: Low) {
+    g.s.lp.fill = 0
     g.s.lp.node.n = 0 ; g.s.lp.act.n = 0 ; g.s.lp.out.n = 0 ; g.s.lp.next.n = 0 ; g.s.lp.dest.n = 0 ; g.s.lp.en.n = 0 ; g.s.lp.lev.n = 0
     g.s.lp.ac.n = 0 ; g.s.lp.ac2.n = 0 ; g.s.lp.en2.n = 0 ; g.s.lp.lev2.n = 0 ; g.s.lp.st.n = 0 ; g.s.lp.live.n = 0 ; g.s.lp.muts.n = 0 ; g.s.lp.cn.n = 0 ; g.s.lp.at.n = 0
 }
@@ -194,6 +196,11 @@ fn go_loop(mut f: Front, mut g: Low, n: int, d: int) {
 fn do_for(mut f: Front, mut g: Low, n: int) {
     if g.dead == 1 { return }
     if product_loops(f, g, n) { return }
+    if shifted_loops(f, g, n) { return }
+    matrix_for(f, g, n)
+}
+
+fn matrix_for(mut f: Front, mut g: Low, n: int) {
     if turned_loops(f, g, n) { return }
     let mark = tensor_heads(f, g, n)
     if loop_rec(f.ast, f.ast.d.d[n], L_PAR()) == 2 { gpu_for(f, g, n) } else { for_go(f, g, n) }
@@ -284,6 +291,8 @@ fn for_count(mut f: Front, mut g: Low, n: int, v: int, upto: int) {
     let to = real(g, part(g, v, 1))
     let how = if g.dead == 1 { 0 } else { acc_counts(f, g, n) }
     mut count = 0 - 1
+    if upto == 0 && how == 0 && sweep_loop(f, g, n, from, to) { return }
+    if upto == 0 && how == 1 && twice_around(g) < 2 && fill_loop(f, g, n, from, to) { return }
     if how > 0 { count = iop(g, O_ADD(), T_I64(), iop(g, O_SUB(), T_I64(), to, from), num(g, upto)) }
     if how == 2 && !is_kst(g, count) {
         let c = twice_open(g, count)
@@ -369,6 +378,7 @@ fn for_run(mut f: Front, mut g: Low, n: int, ty: int) {
     if g.dead == 1 { return }
     let to = real(g, part(g, v, 1))
     part_set(g, v, 0, real(g, part(g, v, 0)))
+    if places { record_extent(f, g, ety, part(g, v, 0), to) }
     if acc_counts(f, g, n) == 2 && !is_kst(g, to) {
         let c = twice_open(g, to)
         run_loop(f, g, n, v, ety, places, to, 1)
@@ -656,7 +666,13 @@ fn go_block(mut f: Front, mut g: Low, n: int, d: int) {
     let list = f.ast.a.d[n]
     let last = f.ast.b.d[n]
     let level = g.s.ends.n
-    for i in irange(0, list_len(f.ast, list)) { if g.dead == 0 { st(f, g, list_at(f.ast, list, i)) } }
+    for i in irange(0, list_len(f.ast, list)) {
+        if g.dead == 0 {
+            let x = list_at(f.ast, list, i)
+            if i + 1 < list_len(f.ast, list) && border_bind(f, g, x, list_at(f.ast, list, i + 1), false) { continue }
+            st(f, g, x)
+        }
+    }
     if g.dead == 0 {
         if last != 0 && d != 0 && ty_of(f, g, n) != TY_UNIT() {
             go(f, g, last, if g.s.ends.n > level { dest_new(g, DK_EXIT(), level, 0, d) } else { d })

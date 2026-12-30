@@ -284,6 +284,9 @@ fn in_wanted(m: Ir, o: Opt, f: int, v: int, g: int, level: int) -> bool {
     if (attr & A_INLINE()) != 0 { return true }
     if level == 0 || (attr & A_NOINLINE()) != 0 || (attr & (A_NORET() + A_COLD())) != 0 { return false }
     if (m.ins.k[v] & (A_NORET() + A_COLD())) != 0 { return false }
+    // A large scratch buffer belongs to the path that uses it. Expanding
+    // such a call reserves the space even on every unrelated fast path.
+    if o.cg.room.d[g] > 32768 { return false }
     let size = o.cg.size.d[g]
     if size <= IN_SMALL() / 2 { return true }
     if o.cg.size.d[f] + size > IN_MOST() { return false }
@@ -458,6 +461,7 @@ fn in_put(mut m: Ir, mut o: Opt, f: int, v: int, g: int, first: int) {
         in_copy_block(m, o, f, v, q, base)
         q = m.blk.nx[q]
     }
+    if m.pushes.n > 0 { cp_clones(m, o, g, old_rows) }
     // Targets and operands of the copies
     q = old_blocks
     let end_blocks = m.blk.n
@@ -594,7 +598,13 @@ fn DEEP_SIZE() -> int { return 240 }    // a function does not grow beyond this
 
 // Levels that pay for function f, 0 = none
 fn deep_levels(mut m: Ir, mut o: Opt, f: int) -> int {
-    if m.ops.flags[O_NO_RECORDS()] == 0 || o.cg.loops.d[f] == 0 || (m.fun.attr[f] & A_NOINLINE()) != 0 { return 0 }
+    if o.cg.loops.d[f] == 0 || (m.fun.attr[f] & A_NOINLINE()) != 0 { return 0 }
+    // On ARM limit expansion to short traversals and routines
+    // passing state from one recursive call into the next.
+    let arm = m.ops.flags[O_NO_RECORDS()] == 0
+    mut threaded = false
+    mut loads = 0
+    mut first = 0 - 1
     // Every activation would pay for the slots of all levels
     if o.cg.room.d[f] > 0 { return 0 }
     mark_cold(m, o)
@@ -607,13 +617,27 @@ fn deep_levels(mut m: Ir, mut o: Opt, f: int) -> int {
         mut v = m.blk.first[b]
         while v >= 0 {
             if m.ins.op[v] == O_SLOT() { return 0 }
+            if m.ins.op[v] == O_LOAD() { loads += 1 }
             if called_fun(m, v) == f {
+                if arm && first >= 0 {
+                    if !dominates(o.g, m.ins.blk[first], b) { return 0 }
+                    for j in irange(0, m.ins.b[v]) {
+                        let x = use_at(m, v, j)
+                        if m.ins.op[x] == O_PROJ() && m.ins.a[x] == first { threaded = true }
+                    }
+                }
+                first = v
                 if o.fl.value.d[b] == 1 || o.g.depth.d[b] > 0 || !in_fits(m, v, f) || (m.ins.k[v] & (A_NORET() + A_COLD())) != 0 { return 0 }
                 sites += 1
             }
             v = m.ins.nx[v]
         }
         i += 1
+    }
+    if arm {
+        if sites != 2 || o.cg.size.d[f] > 48 { return 0 }
+        if !threaded && (m.fun.nrets[f] != 1 || loads < 2) { return 0 }
+        return 2
     }
     if sites < 2 { return 0 }
     mut levels = 0
@@ -629,8 +653,10 @@ fn deep_levels(mut m: Ir, mut o: Opt, f: int) -> int {
 }
 
 fn deepen(mut m: Ir, mut o: Opt, f: int) -> bool {
+    if rec_window(m, o, f) { return true }
     let levels = deep_levels(m, o, f)
     if levels == 0 { return false }
+    if m.ops.flags[O_NO_RECORDS()] == 0 && acc_tail_loop(m, o, f) { return true }
     m.curfn = f
     gather_projs(m, f)
     let body = deep_body(m, o, f)

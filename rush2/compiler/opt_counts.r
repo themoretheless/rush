@@ -9,7 +9,7 @@
 //     write:  the tables are added to the counts
 //     rest:   the loop itself with the last 1 to 8 rounds
 //
-// Only x86-64, where it was measured (docs/x64.md).
+// The running-sum pass here still targets x86-64.
 
 fn HC_LEAST() -> int { return 4096 }    // rounds from which on it pays
 
@@ -105,6 +105,7 @@ fn hc_loop(mut m: Ir, mut g: Cfg, f: int, r: int, slot: int) -> int {
     if (m.blk.facts[head] & (LF_DONE() + LF_COUNTS())) != 0 || !lp_one_exit(g, m, r) || lp_latch_cond(m, g, r) < 0 { return slot }
     let c = hc_find(m, g, r)
     if !c.ok { return slot }
+    if dt_counts(m, g, f, r, c) { return slot }
     let pre = g.w.t.pre.d[r]
     m.blk.facts[head] = bor(m.blk.facts[head], LF_COUNTS())
     lp_facts_of(m, g, r)
@@ -208,16 +209,32 @@ fn hc_loop(mut m: Ir, mut g: Cfg, f: int, r: int, slot: int) -> int {
 
 // All loops of the function; the graph is up to date and the loops are in canonical form
 fn hc_loops(mut m: Ir, mut g: Cfg, f: int) -> bool {
-    if m.ops.flags[O_NO_RECORDS()] == 0 { return false }
+    g.w.series.n = 0
+    let x64 = m.ops.flags[O_NO_RECORDS()] != 0
     mut slot = 0 - 1
+    mut words = 0 - 1
     mut any = false
     mut r = g.w.t.n - 1
     while r >= 0 {
         let n = m.blk.n
-        slot = hc_loop(m, g, f, r, slot)
-        if m.blk.n == n { rs_loop(m, g, r) }
-        if m.blk.n == n { sy_loop(m, g, r) }
-        if m.blk.n != n {
+        if dm_loop(m, g, r) { any = true ; r -= 1 ; continue }
+        let changed = ch_loop(m, g, r) || qf_loop(m, g, f, r)
+        if !changed {
+            if !x64 { ec_loop(m, g, r) }
+            if !x64 && m.blk.n == n { rr_loop(m, g, r) }
+            if !x64 && m.blk.n == n { rf_loop(m, g, f, r) }
+            if !x64 && m.blk.n == n { vt_loop(m, g, r) }
+            if m.blk.n == n { bs_loop(m, g, r) }
+            if !x64 && m.rings.n > 0 && m.blk.n == n { words = cq_loop(m, g, f, r, words) }
+            if !x64 && m.blk.n == n { batch_loop(m, g, r) }
+            if m.blk.n == n { dt_loop(m, g, r) }
+            if m.blk.n == n { cy_loop(m, g, r) }
+            if m.blk.n == n { pk_loop(m, g, r) }
+            if m.blk.n == n { slot = hc_loop(m, g, f, r, slot) }
+            if x64 && m.blk.n == n { rs_loop(m, g, r) }
+            if m.blk.n == n { sy_loop(m, g, r) }
+        }
+        if changed || m.blk.n != n {
             any = true
             lp_tidy(m, g, f)
             lp_canon(m, g, f)

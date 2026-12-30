@@ -153,6 +153,65 @@ Fact of a loop header: `independent` from the moment the loop is entered until i
 round reads or writes, calls included. Values may be carried by phis, and atomics do not count. A slot of the function that every
 round uses for its own purposes breaks the promise.
 
+The optimiser can group consecutive sweeps of `y[i] = fma(a, x[i], y[i])` on disjoint runs. The first
+sweep establishes the access range. Before grouping, both runs and each coefficient must be finite.
+A sample used between sweeps is replayed with all preceding multiply-adds on its original cell.
+Checks run before a group writes anything. A failed check returns to the first ordinary sweep of the group,
+so the original code reports the failure and its site. All cells receive every multiply-add in order.
+
+On ARM64, a reduction into a 128-bit integer can add pairs of 32-bit loads directly into 64-bit
+lanes, respecting the signedness of the load. A stage takes at most 2^30 elements. Its exact sum
+fits in a signed doubleword, which is added to the previous 128-bit total before the next stage.
+
+A private list of 64-bit integers passed to a task can store unsigned 32-bit words in the first
+half of its buffer. The optimiser checks the origin of the allocation, all stores including later
+updates, and the whole path through one capture to a single indexed load. A parallel loop also
+needs a separate calculation of the starting byte offset for each worker. The new stride applies
+to that calculation as well. Any other observation of the buffer or an unproved value keeps the
+original layout. The allocation size, growth, copying, index checks and the public list type stay
+unchanged. This transformation relies on information from lowering and runs only on ARM64.
+
+A repeated floating reduction into 32 private lanes can keep the lanes across a single element update.
+For a dot product the factors must cover identical or disjoint runs. Shifted overlap can invalidate two lanes.
+The changed lane starts again at its original seed and uses the original operand order. A NaN in that lane
+returns the dot product to the full scan, preserving the target's choice of NaN payload. The reduction tree
+and all scans that flush intermediate sums stay intact.
+
+On arm64 a nested vector loop that maps each value through a long, pure expression can reuse a previous
+result. Every operand after the key must be derived from that key and constants. All bits of every key in
+a group must match, including zero signs and NaN payloads. Loads precede stores only when the two ranges
+within the group are disjoint. Stores and any lane additions still run in order. A nonrecursive function
+with at most 16 KiB of existing slots can get one pair of 16 KiB buffers and a size field in its frame.
+Only a completed traversal validates that many bytes. A traversal with no hits after validation switches
+back to the ordinary loop for 30 traversals. Overlapping groups and larger maps take the ordinary path.
+
+A native Apple ARM64 matrix-vector product can compute a strided subset of its rows if the result
+has exactly one reader, a loop over every second to every 256th row starting at zero. The stride
+must be constant. The compiler verifies the private allocation, the kernel argument record, the
+replay test and the loop bounds. The kernel writes the selected rows contiguously, with the original
+dot product order. The allocation and index checks retain their original sizes. A shape mismatch,
+a NaN or a negative zero in the selected rows takes the original full scalar path. The pass is
+restricted to calls emitted by the tensor lowering step.
+
+The native Apple ARM64 compiler can lower a complete scalar SHA-256 compression function to one
+block of the runtime's `rk_sha256_blocks`. It matches the four counted loops, the private schedule,
+every byte of the immutable FIPS 180-4 table and every state update on the SSA graph. Any extra memory
+operation, check or call keeps the scalar implementation. The caller still handles padding. The
+interpreter, standalone RIR tools and other targets retain the source computation.
+
+A private record can stay in registers when a single conditional call to a `cold` function needs
+its address. The caller must initialize the fields before that branch. Both bodies can access the
+record only through fixed, disjoint integer fields. Passing its address twice, retaining it or
+observing it in any other way prevents the split. The call gets a temporary slot with those fields.
+On return only fields the callee could write are copied back. Padding is never read.
+
+On arm64 a loop of consecutive sends or a fold over a channel can claim several positions at once.
+This requires a standard channel recognised during lowering. The fast path must be a chain of total
+integer operations with no intervening effects or exits. The sending loop leaves at least its last round
+to the original code. A receive can stop only on the ordinary path. A successful claim is followed
+by all transfers in order and one release store to the final turn (see `docs/runtime.md`). Failure,
+including the interpreter declining the claim, leads back to the original single operation.
+
 Attributes of functions and calls: `pure` depends on the arguments only, neither reads nor writes memory;
 `reads` may read memory, writes nothing; both have no output. The slots of the function itself, memory it takes after the call
 begins, and read only data do not count as memory here. `total` always returns (no trap, no endless loop); `noret`; `cold`;
@@ -232,6 +291,12 @@ cosh tanh exp exp2 expm1 log log2 log10 log1p cbrt pow atan2 fmod hypot` with th
 calls. The interpreter refuses every other C function. NaN has no fixed bits, so programs replace it by one pattern before they print it or
 look at its bits.
 
+The runtime routine `rk_utf8_check(p, n)` reads exactly the indicated byte range or a prefix of it. It returns -1 for
+valid UTF-8 and the start of the first invalid sequence otherwise. In a loop over a private copy the optimiser can keep
+a successful result across checked, single-byte ASCII-to-ASCII writes. It reads the old byte only after the index check
+and a successful validation. A change involving a non-ASCII byte requires a new scan. An unknown write, a call or
+a barrier disables reuse along that path for the rest of the loop. An error position is never reused.
+
 The interpreter (`tool_interp`) is the reference. With `--strict` it also refuses programs that read bytes nobody wrote or break a promise:
 `pure`, `reads`, `total`, `noret`, `ro`, `nt`, `tag`, `independent`. Programs for `tests/rir` pass it, and so should what an optimiser makes
 of them. `tools/rirgen.rush` makes random programs that keep these rules, `tools/rirfuzz.rush` runs them through several tools.
@@ -255,7 +320,7 @@ Done, with all of these parts for ARM64: `qcget.i32`, `vsmull vumull.v.SHAPE %a,
 lower or, with 1, the upper half, twice as wide) and `vsadalp vuadalp.v.SHAPE %acc, %v` (SHAPE 16b, 8h or 4s is the shape of `v`; the sums of
 neighbours, twice as wide, are added to `acc` and wrap). x86-64 has them too.
 
-`vmulw.v.2d %a, %b`: products of the lower 32 bits of the lanes, taken as numbers without a sign (`vpmuludq`). x86-64 only.
+`vmulw.v.2d %a, %b`: products of the lower 32 bits of the lanes, taken as numbers without a sign. x86-64 uses `vpmuludq`. AArch64 narrows the operands with `xtn` and multiplies with `umull`.
 
 Records of 2 to 4 lanes in a row (`ld2` .. `st4`), SHAPE 16b, 8h, 4s or 2d, no alignment needed:
 

@@ -146,12 +146,26 @@ impl<n, k> Tensor<f32, [n, k]> {
     /// The product of two matrices; every element is a sum in rising order, whatever computes it:
     /// ```let a = Tensor<f32, [_, _]>.from([1.0, 2.0, 3.0, 4.0], [2, 2]); a.matmul(a).flatten() == [7.0, 10.0, 15.0, 22.0]```
     @alias("mm") pub fn matmul<m>(self, b: Tensor<f32, [k, m]>) -> Tensor<f32, [n, m]> {
+        if n > 0 && m > 0 && k > 0 {
+            mut out = List<f32>.with_capacity(n * m)
+            out.resize(n * m, 0.0)
+            if sys.rk_gemm_f32(n, m, k, self.items, k, b.items, m, mut out, m, 0, 0) == 0 {
+                return Tensor<f32, [n, m]>(items: out, shape: [n, m])
+            }
+        }
         let c[i, j] = sum[l](self[i, l] * b[l, j])
         c
     }
     /// The product with a vector, one `dot` for each row:
     /// ```Tensor<f32, [_, _]>.from([1.0, 2.0, 3.0, 4.0], [2, 2]).matvec([1.0, 1.0]).flatten() == [3.0, 7.0]```
     @alias("mul_vec", "mv", "gemv") pub fn matvec(self, x: Tensor<f32, [k]>) -> Tensor<f32, [n]> {
+        if n > 0 && k > 0 {
+            mut out = List<f32>.with_capacity(n)
+            out.resize(n, 0.0)
+            if sys.rk_gemv_f32(n, k, self.items, k, x.items, mut out) == 0 {
+                return Tensor<f32, [n]>(items: out, shape: [n])
+            }
+        }
         let y[i] = sum[j](self[i, j] * x[j])
         y
     }
@@ -184,6 +198,7 @@ impl<T: Real, s> Tensor<T, s> {
     pub fn gelu(self) -> Self { self.map(|x| x.gelu()) }
     pub fn softplus(self) -> Self { self.map(|x| x.softplus()) }
     pub fn abs(self) -> Self { self.map(|x| x.abs()) }
+    pub fn clamp(self, lo: T, hi: T) -> Self { self.map(|x| x.clamp(lo, hi)) }
 }
 
 impl<K: Packed, n, k> Tensor<K, [n, k]> {
@@ -209,6 +224,120 @@ impl Packed for bf16 {
     /// The nearest number, which has 8 bits of precision: ```bf16.pack([0.1]).get(0) == 0.100097656```
     fn pack(xs: [f32]) -> Self { bf16(xs[0]) }
     fn get(self, i: int) -> f32 { f32(self) }
+}
+
+/// OCP FP8 E4M3 (1 sign, 4 exponent bias 7, 3 mantissa, max finite 448.0, NaN = 0x7F / 0xFF, no Inf).
+@prelude @layout(c) pub struct f8e4m3 { pub bits: u8 }
+
+impl f8e4m3 {
+    pub fn from_f32(x: f32) -> f8e4m3 {
+        let b = u32.from_bits(x)
+        let sign = (b >> 24) & 0x80
+        let exp = int((b >> 23) & 0xFF)
+        let mant = b & 0x7FFFFF
+        if exp == 0xFF {
+            // NaN stays NaN (0x7F); Inf saturates to max finite (448.0 = 0x7E)
+            return f8e4m3(bits: u8(sign | (if mant != 0 { 0x7F } else { 0x7E })))
+        }
+        let mag = x.abs()
+        if mag == 0.0 { return f8e4m3(bits: u8(sign)) }
+        if mag > 448.0 { return f8e4m3(bits: u8(sign | 0x7E)) }
+        let e = exp - 127 + 7
+        if e >= 1 {
+            // Normal range in E4M3 (e in 1..15)
+            let round_bit = (mant >> 19) & 1
+            let sticky = if (mant & 0x7FFFF) != 0 { 1 } else { 0 }
+            let lsb = (mant >> 20) & 1
+            mut m = int(mant >> 20)
+            if round_bit != 0 && (sticky != 0 || lsb != 0) { m += 1 }
+            mut ee = e
+            if m == 8 { m = 0; ee += 1 }
+            if ee > 15 || (ee == 15 && m >= 7) { return f8e4m3(bits: u8(sign | 0x7E)) }
+            return f8e4m3(bits: u8(sign | u32((ee << 3) | m)))
+        }
+        // Subnormal range: value = mag / 2^-9
+        let scaled = mag * 512.0
+        let q = int(scaled.round_ties_even()).clamp(0, 7)
+        f8e4m3(bits: u8(sign | u32(q)))
+    }
+
+    pub fn to_f32(self) -> f32 {
+        let b = u32(self.bits)
+        let sign = (b & 0x80) << 24
+        let exp = int((b >> 3) & 0x0F)
+        let mant = int(b & 0x07)
+        if exp == 0 {
+            let v = f32(mant) * (1.0 / 512.0)
+            return if sign != 0 { -v } else { v }
+        }
+        if exp == 15 && mant == 7 { return f32.from_bits(sign | 0x7FC00000) }
+        let fexp = u32(exp - 7 + 127) << 23
+        let fmant = u32(mant) << 20
+        f32.from_bits(sign | fexp | fmant)
+    }
+}
+
+impl Packed for f8e4m3 {
+    fn block() -> int { 1 }
+    fn pack(xs: [f32]) -> Self { f8e4m3.from_f32(xs[0]) }
+    fn get(self, i: int) -> f32 { self.to_f32() }
+}
+
+/// OCP FP8 E5M2 (1 sign, 5 exponent bias 15, 2 mantissa, max finite 57344.0, IEEE Inf/NaN).
+@prelude @layout(c) pub struct f8e5m2 { pub bits: u8 }
+
+impl f8e5m2 {
+    pub fn from_f32(x: f32) -> f8e5m2 {
+        let b = u32.from_bits(x)
+        let sign = (b >> 24) & 0x80
+        let exp = int((b >> 23) & 0xFF)
+        let mant = b & 0x7FFFFF
+        if exp == 0xFF {
+            return f8e5m2(bits: u8(sign | 0x7C | (if mant != 0 { 0x02 } else { 0x00 })))
+        }
+        let mag = x.abs()
+        if mag == 0.0 { return f8e5m2(bits: u8(sign)) }
+        if mag > 57344.0 { return f8e5m2(bits: u8(sign | 0x7B)) }
+        let e = exp - 127 + 15
+        if e >= 1 {
+            let round_bit = (mant >> 20) & 1
+            let sticky = if (mant & 0xFFFFF) != 0 { 1 } else { 0 }
+            let lsb = (mant >> 21) & 1
+            mut m = int(mant >> 21)
+            if round_bit != 0 && (sticky != 0 || lsb != 0) { m += 1 }
+            mut ee = e
+            if m == 4 { m = 0; ee += 1 }
+            if ee >= 31 { return f8e5m2(bits: u8(sign | 0x7B)) }
+            return f8e5m2(bits: u8(sign | u32((ee << 2) | m)))
+        }
+        // Subnormal range: value = mant * 2^-16
+        let scaled = mag * 65536.0
+        let q = int(scaled.round_ties_even()).clamp(0, 3)
+        f8e5m2(bits: u8(sign | u32(q)))
+    }
+
+    pub fn to_f32(self) -> f32 {
+        let b = u32(self.bits)
+        let sign = (b & 0x80) << 24
+        let exp = int((b >> 2) & 0x1F)
+        let mant = int(b & 0x03)
+        if exp == 0 {
+            let v = f32(mant) * (1.0 / 65536.0)
+            return if sign != 0 { -v } else { v }
+        }
+        if exp == 31 {
+            return if mant != 0 { f32.from_bits(sign | 0x7FC00000) } else { f32.from_bits(sign | 0x7F800000) }
+        }
+        let fexp = u32(exp - 15 + 127) << 23
+        let fmant = u32(mant) << 21
+        f32.from_bits(sign | fexp | fmant)
+    }
+}
+
+impl Packed for f8e5m2 {
+    fn block() -> int { 1 }
+    fn pack(xs: [f32]) -> Self { f8e5m2.from_f32(xs[0]) }
+    fn get(self, i: int) -> f32 { self.to_f32() }
 }
 impl Packed for i8 {
     fn block() -> int { 1 }
@@ -439,6 +568,27 @@ enum Rounding { Exact, Any }
 /// The product of a and b into memory that exists. Exact gives the bits of the definition on every machine; Any allows kernels of the vendor
 /// whose last bits differ: ```let a = Tensor<f32, [_, _]>.full([2, 2], 1.0); mut c = a; tensor.matmul(a, a, mut c); c[1, 1] == 2.0```
 pub fn matmul<n, k, m>(a: Tensor<f32, [n, k]>, b: Tensor<f32, [k, m]>, mut out: Tensor<f32, [n, m]>, order: Rounding = Exact) noalloc {
+    if n == 0 || m == 0 || k == 0 { return }
+    if let Any = order {
+        let flops = n * m * k
+        if sys.mps_available() && flops >= 536_870_912 {
+            mut args = sys.MpsMatmulArgs(
+                trans_a: 0, trans_b: 0, m: n, n: m, k: k, dtype: 0, alpha: 1.0, beta: 0.0,
+                a: mem.ptr(a.items).cast<u8>(), b: mem.ptr(b.items).cast<u8>(), c: Ptr.of(mut out.items[0]).cast<u8>()
+            )
+            if sys.rt_mps_matmul(Ptr.of(mut args)) == 0 {
+                return
+            }
+        }
+        if sys.amx_available() && flops >= 65_536 {
+            if sys.amx_sgemm(false, false, n, m, k, 1.0, a.items, k, b.items, m, 0.0, mut out.items, m) == 0 {
+                return
+            }
+        }
+    }
+    if sys.rk_gemm_f32(n, m, k, a.items, k, b.items, m, mut out.items, m, 0, 0) == 0 {
+        return
+    }
     for (i, j) in (0..n, 0..m) { out[i, j] = sum[l](a[i, l] * b[l, j]) }
 }
 

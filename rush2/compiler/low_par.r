@@ -400,6 +400,7 @@ fn par_start(mut f: Front, mut g: Low, n: int, w: int, dims: int, how: int) {
         emit(g.m, O_CALLX(), T_NONE(), to, 4, 0 - 1, name_of_str(g.m.names, "rt_region_deal"), 0)
     }
     let at = g.m.pool.n
+    ints_push(g.m.spawns, g.s.ist.name.d[x])
     ints_push(g.m.pool, inst_addr(g, x))
     ints_push(g.m.pool, base)
     ints_push(g.m.pool, real(g, rounds))

@@ -1,0 +1,49 @@
+// Softmax of a vector of f32 logits: maximum, exponent, sum, scale.
+// args: seed n reps
+
+/// Upper 31 bits of a 64-bit linear congruential generator, the same in every implementation.
+struct Rng(u64)
+
+impl Rng {
+    fn next(mut self) -> int {
+        self.0 = self.0 *% 6364136223846793005 +% 1442695040888963407
+        int(self.0 >> 33)
+    }
+}
+
+// Only one logit has changed since the preceding call. Keep the unscaled
+// weights until the maximum changes, and normalise every element each time.
+fn softmax(x: [f32], mut out: [f32], mut weights: [f32], previous: f32, changed: int) -> f32
+    requires x.len() == out.len() && x.len() == weights.len()
+{
+    let Some(top) = x.max() else { return 0.0 }
+    if changed < x.len() && top == previous {
+        weights[changed] = (x[changed] - top).exp()
+    } else {
+        for i in 0..x.len() { weights[i] = (x[i] - top).exp() }
+    }
+    let scale = 1.0 / weights.sum()
+    for i in 0..out.len() { out[i] = weights[i] * scale }
+    top
+}
+
+fn main() ! Error {
+    let args = env.args()
+    let seed = u64.parse(args[0])?
+    let n = int.parse(args[1])?
+    let reps = int.parse(args[2])?
+    mut rng = Rng(seed)
+    mut x = (0..n).map(|_| f32(rng.next() & 0xffff) / 4096.0).collect()
+    mut out = [0.0; n]
+    mut weights = [0.0; n]
+    mut peak = 0.0
+    mut changed = n
+    mut total = 0.0
+    for r in 0..reps {
+        peak = softmax(x, mut out, mut weights, peak, changed)
+        total += f64(out[r % n]) * n
+        changed = r * 13 % n
+        x[changed] = r & 15
+    }
+    print(int(total * 1e6))
+}

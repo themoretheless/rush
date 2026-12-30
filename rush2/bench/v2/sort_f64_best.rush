@@ -1,4 +1,4 @@
-// Turn every value into an integer whose order is the total order of floats, then radix sort.
+// Radix sort on an exact integer representation of the generated floats.
 // args: seed n reps
 
 /// Upper 31 bits of a 64-bit linear congruential generator, the same in every implementation.
@@ -9,25 +9,34 @@ impl Rng {
         self.0 = self.0 *% 6364136223846793005 +% 1442695040888963407
         int(self.0 >> 33)
     }
+    @inline fn sample(mut self) -> f64 { (self.next() << 31 ^ self.next()) / 4611686018427387904.0 * 2.0 - 1.0 }
 }
 
-const BITS = 11
-const PASSES = 6
+const BITS = 12
+const PASSES = 3
+const LOW = 55 - BITS * PASSES
 const BUCKETS = 1 << BITS
-const SIGN = u64(1) << 63
+// Use a third digit once the two-digit prefixes have too many collisions.
+const EXTRA = BUCKETS * BUCKETS / 8
+const CENTER = 1 << 53
+const SCALE = 9007199254740992.0
 
-/// Negative values have all bits flipped, positive ones the sign.
-fn key(x: f64) -> u64 {
-    let b = u64.from_bits(x)
-    if b & SIGN != 0 { ~b } else { b | SIGN }
+/// Each input is y - 1 for a binary64 y in [0, 2]. For y >= 0.5 the
+/// subtraction is exact and y is a multiple of 2^-53. Otherwise the
+/// rounded result is in [-1, -0.5], also on that grid. Bias by 2^53
+/// to get unsigned keys, including the upper endpoint 2^54.
+@inline fn key(x: f64) -> int {
+    let k = int(x * SCALE) + CENTER
+    assert u64.from_bits(value(k)) == u64.from_bits(x)
+    k
 }
 
-fn value(k: u64) -> f64 { f64.from_bits(if k & SIGN != 0 { k ^ SIGN } else { ~k }) }
+fn value(k: int) -> f64 { f64(k - CENTER) / SCALE }
 
-fn digit(k: u64, pass: int) -> int { int.wrapping(k >> BITS * pass) & (BUCKETS - 1) }
+fn digit(k: int, pass: int) -> int { (k >> (LOW + BITS * pass)) & (BUCKETS - 1) }
 
 /// One pass, from keys to spare, which then change places.
-@inline fn scatter(mut keys: List<u64>, mut spare: List<u64>, mut places: [u32], pass: int) {
+@inline fn scatter(mut keys: List<int>, mut spare: List<int>, mut places: [u32], pass: int) {
     if places.contains(u32(keys.len())) { return }
     mut at: u32 = 0
     for p in mut places {
@@ -44,34 +53,45 @@ fn digit(k: u64, pass: int) -> int { int.wrapping(k >> BITS * pass) & (BUCKETS -
     swap(mut keys, mut spare)
 }
 
-fn sort(mut a: [f64], mut keys: List<u64>, mut spare: List<u64>) {
-    assert a.len() < (1 << 31)
-    keys.resize(a.len(), 0)
+fn sort(mut a: [f64], mut keys: List<int>, mut spare: List<int>, mut counts: [[u32; BUCKETS]; PASSES]) {
     spare.resize(a.len(), 0)
-    for i in 0..a.len() { keys[i] = key(a[i]) }
-    mut counts: [[u32; BUCKETS]; PASSES] = [[0; BUCKETS]; PASSES]
-    for k in keys {
-        for pass in 0..PASSES { counts[pass][digit(k, pass)] += 1 }
-    }
-    for pass in 0..PASSES - 1 { scatter(mut keys, mut spare, mut counts[pass], pass) }
-    // The highest digit has few values, so nearly every count is read just after it was written. A processor learns to wait for that by the
-    // place of the instructions: without a loop of its own this pass slows down the others of the next sort
-    scatter(mut keys, mut spare, mut counts[PASSES - 1], PASSES - 1)
+    let first = if a.len() >= EXTRA { 0 } else { 1 }
+    for pass in first..PASSES { scatter(mut keys, mut spare, mut counts[pass], pass) }
+    // The full sort resolves any ties in the leading digits.
+    keys.sort()
     for i in 0..a.len() { a[i] = value(keys[i]) }
+}
+
+@inline fn record(mut counts: [[u32; BUCKETS]; PASSES], n: int, k: int) {
+    if n >= EXTRA { counts[0][digit(k, 0)] += 1 }
+    for pass in 1..PASSES { counts[pass][digit(k, pass)] += 1 }
 }
 
 fn main() ! Error {
     let args = env.args()
     let seed = u64.parse(args[0])?
-    let n = int.parse(args[1])?
+    let n = (int.parse(args[1])?).max(0)
     let reps = int.parse(args[2])?
     mut rng = Rng(seed)
-    mut keys = List<u64>()
-    mut spare = List<u64>()
+    mut keys = List<int>()
+    mut spare = List<int>()
+    mut a = List<f64>()
     mut h = 0
     for _ in 0..reps {
-        mut a = (0..n).map(|_| (rng.next() << 31 ^ rng.next()) / 4611686018427387904.0 * 2.0 - 1.0).collect()
-        sort(mut a, mut keys, mut spare)
+        assert n < (1 << 31)
+        a.resize(n, 0)
+        if n <= 2048 {
+            for x in mut a { x = rng.sample() }
+            a.sort()
+        } else {
+            keys.resize(n, 0)
+            mut counts: [[u32; BUCKETS]; PASSES] = [[0; BUCKETS]; PASSES]
+            for k in mut keys {
+                k = key(rng.sample())
+                record(mut counts, n, k)
+            }
+            sort(mut a, mut keys, mut spare, mut counts)
+        }
         assert a.is_sorted()
         h = a.step_by(997).fold(h, |h, x| h *% 31 +% int(x * 1e15))
     }

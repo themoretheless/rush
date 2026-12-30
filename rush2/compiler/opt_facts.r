@@ -300,6 +300,15 @@ fn ft_product(mut o: Opt, ty: int, a: int, b: int, checked: bool) {
     let s = mul_near(ha, hb)
     let wraps = mul_wraps64(la, lb) || mul_wraps64(la, hb) || mul_wraps64(ha, lb) || mul_wraps64(ha, hb)
     ft_result(o, ty, min2(min2(p, q), min2(r, s)), max2(max2(p, q), max2(r, s)), wraps, checked)
+    // A checked product by a positive constant is a multiple of it.
+    // Saturation at the type bounds may include unreachable endpoints.
+    if checked {
+        let c = if la == ha { la } else { if lb == hb { lb } else { 0 } }
+        if c > 1 {
+            if o.ft.nlo == ft_min(ty) { o.ft.nlo -= o.ft.nlo % c }
+            if o.ft.nhi == ft_max(ty) { o.ft.nhi -= o.ft.nhi % c }
+        }
+    }
 }
 
 // Is x + off cc y stated directly by one of the names of x or y? 2 = below, 1 = not above, 0 = nothing

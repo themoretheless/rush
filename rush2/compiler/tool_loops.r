@@ -39,6 +39,16 @@ fn did_name(i: int) -> str {
     if i == LD_TWIN() { return "two rounds side by side" }
     if i == LD_COUNTS() { return "bytes counted in tables" }
     if i == LD_RUNNING() { return "running sums by fours" }
+    if i == LD_SAMPLES() { return "private maps sampled" }
+    if i == LD_QUADRATIC() { return "exact polynomial indices" }
+    if i == LD_ROUNDS() { return "repeated interval updates" }
+    if i == LD_FILTER() { return "record filters" }
+    if i == LD_CHANNEL() { return "grouped channel transfers" }
+    if i == LD_SWEEPS() { return "grouped pointwise updates" }
+    if i == LD_TEXT() { return "UTF-8 across byte edits" }
+    if i == LD_CHAIN() { return "reversed chains" }
+    if i == LD_BISECT() { return "batched binary search" }
+    if i == LD_DELTA() { return "incremental exact sums" }
     if i == LD_SYMBOLS() { return "symbols out of a table" }
     return "other"
 }

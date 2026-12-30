@@ -1,0 +1,62 @@
+// Reversing a private chain puts its elements back in creation order.
+// A retained copy of either chain must remain independently readable.
+struct Link { value: int, next: Link? }
+
+fn generate(n: int, seed: int) -> Link? {
+    mut head = None
+    mut x = seed
+    for _ in 0..n {
+        x = x *% 1051 +% 317
+        head = Link(x >> 8, head)
+    }
+    head
+}
+
+fn reverse(xs: Link?) -> Link? {
+    mut rest = xs
+    mut out = None
+    while let Some(mut item) = rest {
+        rest = item.next
+        item.next = out
+        out = item
+    }
+    out
+}
+
+fn fold(xs: Link?) -> int {
+    mut rest = xs
+    mut total = 17
+    while let Some(node) = rest {
+        total = (total *% 531) ^ node.value
+        rest = node.next
+    }
+    total
+}
+
+fn check(n: int, seed: int) {
+    mut x = seed
+    mut expected = 17
+    for _ in 0..n {
+        x = x *% 1051 +% 317
+        expected = (expected *% 531) ^ (x >> 8)
+    }
+    assert fold(reverse(generate(n, seed))) == expected
+}
+
+fn retained(n: int, seed: int) {
+    let original = generate(n, seed)
+    let backward = fold(original)
+    let flipped = reverse(original)
+    let forward = fold(flipped)
+    assert forward == fold(reverse(original))
+    assert fold(original) == backward
+    assert fold(reverse(flipped)) == backward
+}
+
+fn main() {
+    for n in [0, 1, 2, 5, 65, 251, 252, 253, 254, 255, 256, 511, 1024, 4097] {
+        check(n, n - 42)
+    }
+    for n in [0, 1, 2, 9, 254, 260] { retained(n, n - 42) }
+    print("ok")
+}

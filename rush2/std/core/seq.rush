@@ -128,7 +128,11 @@
     fn count(self) -> int {
         if Self.places() == 2 { return self.room() }
         mut n = 0
-        if Self.places() == 1 { for i in 0..self.room() { if self.pick(i) is Some(_) { n += 1 } } } else { for _ in self { n += 1 } }
+        // For views and owners, count during the visit. Returning every
+        // surviving element from pick can copy the contents of a window.
+        if Self.places() == 1 && mem.plain<T>() {
+            for i in 0..self.room() { if self.pick(i) is Some(_) { n += 1 } }
+        } else { for _ in self { n += 1 } }
         n
     }
     /// Does f hold for one of them, for all of them? ```[1, 2].any(|x| x == 2) && ![1, 2].all(|x| x == 2)```

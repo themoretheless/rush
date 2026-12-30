@@ -1,0 +1,30 @@
+// Long independent integer operations, including short arrays and tails.
+fn apply(mut v: [u64], k: u64) {
+    for x in mut v {
+        for _ in 0..7 {
+            x = x *% k +% 123456789013
+            x ^= x >> 17
+        }
+    }
+}
+
+@inline(never)
+fn one(a: u64, k: u64, times: int) -> u64 {
+    mut x = a
+    for _ in 0..times {
+        let y = x *% k +% 123456789013
+        x = (y >> 17) ^ y
+    }
+    x
+}
+
+fn main() {
+    for n in [0, 1, 2, 3, 5, 7, 8, 9, 15, 16, 17, 47, 64, 259] {
+        for k in [u64(0), u64(1), u64(0x7000000012ab), u64.MAX] {
+            mut v = (0..n).map(|i| u64(i) *% 0xffffffffffffffff).collect()
+            apply(mut v, k)
+            for i in 0..n { assert v[i] == one(u64(0) -% u64(i), k, 7) }
+        }
+    }
+    print("ok")
+}

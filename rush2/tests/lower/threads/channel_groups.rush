@@ -1,0 +1,67 @@
+// Some tasks publish or consume entire groups, others make individual transfers.
+fn data(cap: int, n: int, from: int, to: int, mixed: bool) {
+    let c = Channel<int>(cap)
+    let done = Channel<(int, int, int)>(to)
+    for t in 0..to {
+        spawn {
+            mut sum = 0
+            mut squares = 0
+            mut count = 0
+            if mixed && t % 2 == 0 {
+                mut prev = [-1; 16]
+                for x in c {
+                    let owner = x / n
+                    assert x > prev[owner]
+                    prev[owner] = x
+                    sum = sum +% x
+                    squares = squares +% x *% x
+                    count = count +% 1
+                }
+            } else {
+                for x in c {
+                    sum = sum +% x
+                    squares = squares +% x *% x
+                    count = count +% 1
+                }
+            }
+            done.send((sum, squares, count))
+        }
+    }
+    scope {
+        for p in 0..from {
+            spawn {
+                let first = n * p
+                if mixed && p % 2 == 0 {
+                    for i in 0..n {
+                        assert c.len() <= cap
+                        c.send(first +% i)
+                    }
+                } else {
+                    for i in 0..n { c.send(first +% i) }
+                }
+            }
+        }
+    }
+    c.close()
+    mut (v, s, k) = (0, 0, 0)
+    for _ in 0..to {
+        let (a, b, j) = done.recv().unwrap()
+        v += a
+        s += b
+        k += j
+    }
+    assert k == n * from
+    assert v == k * (k - 1) / 2
+    assert s == k * (k - 1) * (2 * k - 1) / 6
+    assert c.len() == 0
+    assert c.try_recv().is_none()
+}
+fn main() {
+    for cap in [256, 1024] {
+        for (senders, receivers) in [(1, 1), (1, 7), (8, 1), (4, 5), (11, 3), (3, 11)] {
+            data(cap, 4099, senders, receivers, false)
+            data(cap, 2039, senders, receivers, true)
+        }
+    }
+    print("ok")
+}

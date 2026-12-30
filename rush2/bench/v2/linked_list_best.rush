@@ -1,19 +1,45 @@
-// The same list as places in one buffer that keeps its capacity.
+// Build independent lists in adjacent lanes. Each consumes its original
+// sequence of values. Reverse every list, then walk all the reversed links.
 // args: seed n reps
+
+const FACTOR: u64 = 6364136223846793005
+const OFFSET: u64 = 1442695040888963407
 
 /// Upper 31 bits of a 64-bit linear congruential generator, the same in every implementation.
 struct Rng(u64)
 
 impl Rng {
     fn next(mut self) -> int {
-        self.0 = self.0 *% 6364136223846793005 +% 1442695040888963407
+        self.0 = self.0 *% FACTOR +% OFFSET
         int(self.0 >> 33)
     }
 }
 
 const NONE = u32.MAX
+const LANES = 8
 
-struct Node { value: int, next: u32 }
+// The generator returns 31 bits. Both fields fit in one eight-byte node.
+struct Node { value: u32, next: u32 }
+
+// State after exactly n draws. Compose powers of the affine
+// generator in the same wrapping arithmetic, low bit first.
+fn skip(n: int) -> (u64, u64) {
+    mut a = FACTOR
+    mut b = OFFSET
+    mut mul = u64(1)
+    mut add = u64(0)
+    mut k = n
+    while k > 0 {
+        if k & 1 != 0 {
+            mul = mul *% a
+            add = add *% a +% b
+        }
+        b = b *% a +% b
+        a = a *% a
+        k = k >> 1
+    }
+    (mul, add)
+}
 
 fn main() ! Error {
     let args = env.args()
@@ -21,25 +47,67 @@ fn main() ! Error {
     let n = int.parse(args[1])?
     let reps = int.parse(args[2])?
     mut rng = Rng(seed)
-    mut nodes = List<Node>.with_capacity(n)
+    // Leave room for the sentinel, even when indexing all the lists.
+    let batch = reps >= LANES && n <= int(NONE) / LANES
+    let size = if batch { n * LANES } else { n }
+    mut nodes = List<Node>.with_capacity(size)
+    nodes.resize(size, Node(value: 0, next: NONE))
     mut h = 0
-    for _ in 0..reps {
-        nodes.clear()
+    mut left = reps
+    let (mul, add) = skip(n)
+    while batch && left >= LANES {
+        mut heads = [NONE; LANES]
+        mut streams = [Rng(u64(0)); LANES]
+        // Each stream starts one complete list ahead of the previous one.
+        streams[0] = rng
+        for l in 1..LANES { streams[l] = Rng(streams[l - 1].0 *% mul +% add) }
+        for i in 0..n {
+            for l in 0..LANES {
+                let j = i * LANES + l
+                nodes[j] = Node(value: u32(streams[l].next()), next: heads[l])
+                heads[l] = u32(j)
+            }
+        }
+        rng = streams[LANES - 1]
+        mut done = [NONE; LANES]
+        // Each list has n links, so the sentinels arrive together.
+        while heads[0] != NONE {
+            for l in 0..LANES {
+                let p = heads[l]
+                heads[l] = nodes[p].next
+                nodes[p].next = done[l]
+                done[l] = p
+            }
+        }
+        mut sums = [0; LANES]
+        while done[0] != NONE {
+            for l in 0..LANES {
+                let p = done[l]
+                sums[l] = sums[l] *% 31 +% int(nodes[p].value)
+                done[l] = nodes[p].next
+            }
+        }
+        for sum in sums { h ^= sum }
+        left -= LANES
+    }
+    // A partial batch or a buffer too large for shared u32 offsets.
+    for _ in 0..left {
         mut head = NONE
         for i in 0..n {
-            nodes.push(Node(value: rng.next(), next: head))
+            nodes[i] = Node(value: u32(rng.next()), next: head)
             head = u32(i)
         }
         mut done = NONE
         while head != NONE {
-            let node = mut nodes[head]
-            (head, node.next, done) = (node.next, done, head)
+            let p = head
+            head = nodes[p].next
+            nodes[p].next = done
+            done = p
         }
         mut sum = 0
         while done != NONE {
-            let node = nodes[done]
-            sum = sum *% 31 +% node.value
-            done = node.next
+            sum = sum *% 31 +% int(nodes[done].value)
+            done = nodes[done].next
         }
         h ^= sum
     }

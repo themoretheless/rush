@@ -1,0 +1,204 @@
+//! Unified hardware acceleration dispatch: Apple SME/NEON, Apple AMX (Accelerate), Metal MPS,
+//! Metal simdgroup_matrix, cuBLAS, cuDNN, NCCL, and x86-64 AVX-512.
+
+pub enum Backend { Auto, CpuExact, AppleSme, AppleAmx, MetalMps, MetalSimdgroup, CuBlas, Avx512 }
+
+pub struct Caps {
+    pub sme: bool
+    pub bf16: bool
+    pub i8mm: bool
+    pub amx: bool
+    pub mps: bool
+    pub cublas: bool
+    pub cudnn: bool
+    pub nccl: bool
+    pub avx512: bool
+    pub avx512_bf16: bool
+    pub avx512_fp16: bool
+}
+
+/// Probes all available CPU/GPU ML hardware accelerators on this machine.
+pub fn caps() -> Caps {
+    let f = sys.rk_features()
+    let is_x64 = target.ARCH == "x86_64"
+    let is_arm = !is_x64
+    Caps(
+        sme: is_arm && (f & 1) != 0,
+        bf16: is_arm && (f & 2) != 0,
+        i8mm: is_arm && (f & 4) != 0,
+        amx: sys.amx_available(),
+        mps: sys.mps_available(),
+        cublas: sys.cublas_available(),
+        cudnn: sys.cudnn_available(),
+        nccl: sys.nccl_available(),
+        avx512: is_x64 && (f & (1 << 2)) != 0,
+        avx512_bf16: is_x64 && (f & (1 << 7)) != 0,
+        avx512_fp16: is_x64 && (f & (1 << 8)) != 0,
+    )
+}
+
+/// Raw Apple AMX / Accelerate cblas_sgemm wrapper: C = alpha * A @ B + beta * C (row-major).
+pub fn amx_sgemm(trans_a: bool, trans_b: bool, m: int, n: int, k: int, alpha: f32, a: [f32], lda: int, b: [f32], ldb: int, beta: f32, mut c: [f32], ldc: int) -> int {
+    sys.amx_sgemm(trans_a, trans_b, m, n, k, alpha, a, lda, b, ldb, beta, mut c, ldc)
+}
+
+/// Raw Metal MPS matrix multiply for f32 tensors: C = A @ B.
+pub fn mps_matmul_f32<n, k, m>(a: Tensor<f32, [n, k]>, b: Tensor<f32, [k, m]>) -> Tensor<f32, [n, m]> ! Error {
+    mut out = List<f32>.with_capacity(n * m)
+    out.resize(n * m, 0.0)
+    mut args = sys.MpsMatmulArgs(
+        trans_a: 0, trans_b: 0, m: n, n: m, k: k, dtype: 0, alpha: 1.0, beta: 0.0,
+        a: mem.ptr(a.items).cast<u8>(), b: mem.ptr(b.items).cast<u8>(), c: Ptr.of(mut out[0]).cast<u8>()
+    )
+    let st = sys.rt_mps_matmul(Ptr.of(mut args))
+    if st != 0 { return Err(Error(f"MPS matmul f32 failed (status {st})", Unsupported)) }
+    Ok(Tensor<f32, [n, m]>(items: out, shape: [n, m]))
+}
+
+/// Raw Metal MPS matrix multiply for f16 tensors: C = A @ B.
+pub fn mps_matmul_f16<n, k, m>(a: Tensor<f16, [n, k]>, b: Tensor<f16, [k, m]>) -> Tensor<f16, [n, m]> ! Error {
+    mut out = List<f16>.with_capacity(n * m)
+    out.resize(n * m, f16(0.0))
+    mut args = sys.MpsMatmulArgs(
+        trans_a: 0, trans_b: 0, m: n, n: m, k: k, dtype: 1, alpha: 1.0, beta: 0.0,
+        a: mem.ptr(a.items).cast<u8>(), b: mem.ptr(b.items).cast<u8>(), c: Ptr.of(mut out[0]).cast<u8>()
+    )
+    let st = sys.rt_mps_matmul(Ptr.of(mut args))
+    if st != 0 { return Err(Error(f"MPS matmul f16 failed (status {st})", Unsupported)) }
+    Ok(Tensor<f16, [n, m]>(items: out, shape: [n, m]))
+}
+
+/// Direct Metal simdgroup_float8x8 tiled GEMM kernel on Apple GPUs.
+pub fn metal_simdgroup_gemm_f32<n, k, m>(a: Tensor<f32, [n, k]>, b: Tensor<f32, [k, m]>) -> Tensor<f32, [n, m]> ! Error {
+    mut out = List<f32>.with_capacity(n * m)
+    out.resize(n * m, 0.0)
+    mut args = sys.MpsMatmulArgs(
+        trans_a: 0, trans_b: 0, m: n, n: m, k: k, dtype: 0, alpha: 1.0, beta: 0.0,
+        a: mem.ptr(a.items).cast<u8>(), b: mem.ptr(b.items).cast<u8>(), c: Ptr.of(mut out[0]).cast<u8>()
+    )
+    let st = sys.rt_metal_simdgroup_gemm(Ptr.of(mut args))
+    if st != 0 { return Err(Error(f"Metal simdgroup gemm f32 failed (status {st})", Unsupported)) }
+    Ok(Tensor<f32, [n, m]>(items: out, shape: [n, m]))
+}
+
+/// Direct Metal simdgroup_half8x8 tiled GEMM kernel on Apple GPUs (FP16 I/O, FP32 accum).
+pub fn metal_simdgroup_gemm_f16<n, k, m>(a: Tensor<f16, [n, k]>, b: Tensor<f16, [k, m]>) -> Tensor<f16, [n, m]> ! Error {
+    mut out = List<f16>.with_capacity(n * m)
+    out.resize(n * m, f16(0.0))
+    mut args = sys.MpsMatmulArgs(
+        trans_a: 0, trans_b: 0, m: n, n: m, k: k, dtype: 1, alpha: 1.0, beta: 0.0,
+        a: mem.ptr(a.items).cast<u8>(), b: mem.ptr(b.items).cast<u8>(), c: Ptr.of(mut out[0]).cast<u8>()
+    )
+    let st = sys.rt_metal_simdgroup_gemm(Ptr.of(mut args))
+    if st != 0 { return Err(Error(f"Metal simdgroup gemm f16 failed (status {st})", Unsupported)) }
+    Ok(Tensor<f16, [n, m]>(items: out, shape: [n, m]))
+}
+
+/// Metal MPSMatrixSoftMax along the last dimension.
+pub fn mps_softmax<n, m>(x: Tensor<f32, [n, m]>) -> Tensor<f32, [n, m]> {
+    mut out = List<f32>.with_capacity(n * m)
+    out.resize(n * m, 0.0)
+    if sys.mps_available() && n > 0 && m > 0 {
+        if sys.mps_softmax_f32(n, m, x.items, mut out) == 0 {
+            return Tensor<f32, [n, m]>(items: out, shape: [n, m])
+        }
+    }
+    nn.softmax(x)
+}
+
+/// Dispatched f32 matrix multiplication with automatic fallback across cuBLAS, Metal MPS, AMX, SME/AVX-512, and exact CPU.
+pub fn matmul_f32<n, k, m>(a: Tensor<f32, [n, k]>, b: Tensor<f32, [k, m]>, backend: Backend = Auto) -> Tensor<f32, [n, m]> {
+    if n == 0 || m == 0 || k == 0 {
+        return Tensor<f32, [n, m]>.zeros([n, m])
+    }
+    mut out = List<f32>.with_capacity(n * m)
+    out.resize(n * m, 0.0)
+    match backend {
+        CpuExact => {
+            mut t = Tensor<f32, [n, m]>(items: out, shape: [n, m])
+            for (i, j) in (0..n, 0..m) { t[i, j] = sum[l](a[i, l] * b[l, j]) }
+            return t
+        }
+        AppleSme | Avx512 => {
+            if sys.rk_gemm_f32(n, m, k, a.items, k, b.items, m, mut out, m, 0, 0) == 0 {
+                return Tensor<f32, [n, m]>(items: out, shape: [n, m])
+            }
+        }
+        AppleAmx => {
+            if sys.amx_available() && sys.amx_sgemm(false, false, n, m, k, 1.0, a.items, k, b.items, m, 0.0, mut out, m) == 0 {
+                return Tensor<f32, [n, m]>(items: out, shape: [n, m])
+            }
+        }
+        MetalMps => {
+            if let Ok(t) = mps_matmul_f32(a, b) { return t }
+        }
+        MetalSimdgroup => {
+            if let Ok(t) = metal_simdgroup_gemm_f32(a, b) { return t }
+        }
+        CuBlas => {
+            if sys.cublas_available() {
+                if let Ok(h) = cublas.Handle.create() {
+                    let st = h.gemm_f32(n, m, k, a.items, b.items, mut out, host_pointers: true)
+                    let _ = h.close()
+                    if st.is_ok() { return Tensor<f32, [n, m]>(items: out, shape: [n, m]) }
+                }
+            }
+        }
+        Auto => {
+            let flops = n * m * k
+            if sys.cublas_available() {
+                if let Ok(h) = cublas.Handle.create() {
+                    let st = h.gemm_f32(n, m, k, a.items, b.items, mut out, host_pointers: true)
+                    let _ = h.close()
+                    if st.is_ok() { return Tensor<f32, [n, m]>(items: out, shape: [n, m]) }
+                }
+            }
+            if sys.mps_available() && flops >= 2_000_000 {
+                if let Ok(t) = mps_matmul_f32(a, b) { return t }
+            }
+            if sys.amx_available() && flops >= 16_384 {
+                if sys.amx_sgemm(false, false, n, m, k, 1.0, a.items, k, b.items, m, 0.0, mut out, m) == 0 {
+                    return Tensor<f32, [n, m]>(items: out, shape: [n, m])
+                }
+            }
+            if sys.rk_gemm_f32(n, m, k, a.items, k, b.items, m, mut out, m, 0, 0) == 0 {
+                return Tensor<f32, [n, m]>(items: out, shape: [n, m])
+            }
+        }
+    }
+    mut t = Tensor<f32, [n, m]>(items: out, shape: [n, m])
+    for (i, j) in (0..n, 0..m) { t[i, j] = sum[l](a[i, l] * b[l, j]) }
+    t
+}
+
+/// Dispatched f16 matrix multiplication (MPS FP16 / Metal simdgroup_half8x8 / cuBLAS FP16 / CPU f32-accum fallback).
+pub fn matmul_f16<n, k, m>(a: Tensor<f16, [n, k]>, b: Tensor<f16, [k, m]>, backend: Backend = Auto) -> Tensor<f16, [n, m]> {
+    if n == 0 || m == 0 || k == 0 { return Tensor<f16, [n, m]>.zeros([n, m]) }
+    match backend {
+        MetalMps => { if let Ok(t) = mps_matmul_f16(a, b) { return t } }
+        MetalSimdgroup => { if let Ok(t) = metal_simdgroup_gemm_f16(a, b) { return t } }
+        Auto => {
+            if sys.mps_available() && n * m * k >= 65_536 {
+                if let Ok(t) = mps_matmul_f16(a, b) { return t }
+            }
+        }
+        _ => {}
+    }
+    mut out = List<f16>.with_capacity(n * m)
+    out.resize(n * m, f16(0.0))
+    for i in 0..n {
+        for j in 0..m {
+            mut s: f32 = 0.0
+            for l in 0..k { s += f32(a[i, l]) * f32(b[l, j]) }
+            out[i * m + j] = f16(s)
+        }
+    }
+    Tensor<f16, [n, m]>(items: out, shape: [n, m])
+}
+
+/// Mixed-precision f16 inputs with f32 output accumulator.
+pub fn matmul_f16_to_f32<n, k, m>(a: Tensor<f16, [n, k]>, b: Tensor<f16, [k, m]>, backend: Backend = Auto) -> Tensor<f32, [n, m]> {
+    let af = a.dequantize()
+    let bf = b.dequantize()
+    matmul_f32(af, bf, backend: backend)
+}

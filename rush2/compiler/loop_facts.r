@@ -317,6 +317,16 @@ fn lp_range_bin(m: Ir, mut g: Cfg, v: int) {
         if !lp_mul_wraps(al, bl) && !lp_mul_wraps(al, bh) && !lp_mul_wraps(ah, bl) && !lp_mul_wraps(ah, bh) {
             lp_set_sum(g, v, ty, min2(min2(al * bl, al * bh), min2(ah * bl, ah * bh)), max2(max2(al * bl, al * bh), max2(ah * bl, ah * bh)))
         }
+        // The loop bounds need the same endpoints as ft_product. This
+        // keeps an exact base + offset linear after its check goes away.
+        if op == O_SMULT() && ty == T_I64() {
+            let c = if al == ah { al } else { if bl == bh { bl } else { 0 } }
+            if c > 1 {
+                let left = LP_MIN() - LP_MIN() % c
+                let right = LP_MAX() - LP_MAX() % c
+                lp_set_range(g, v, max2(lp_lo(g, v), left), min2(lp_hi(g, v), right))
+            }
+        }
     } else if op == O_SMIN() {
         lp_set_range(g, v, min2(al, bl), min2(ah, bh))
     } else if op == O_SMAX() {
@@ -497,7 +507,10 @@ fn lp_row_add(mut g: Cfg, at: int, k: int, value: int) -> bool {
     while i < n && g.w.v.rows.d[at + 3 + 2 * i] < value { i += 1 }
     if i < n {
         if g.w.v.rows.d[at + 3 + 2 * i] == value {
-            g.w.v.rows.d[at + 2 + 2 * i] += k
+            // Coefficients of modular forms can wrap. Keep this a
+            // wrapping binary sum in the checked compiler build too.
+            let slot = at + 2 + 2 * i
+            g.w.v.rows.d[slot] = g.w.v.rows.d[slot] + k
             if g.w.v.rows.d[at + 2 + 2 * i] == 0 {
                 while i + 1 < n {
                     g.w.v.rows.d[at + 2 + 2 * i] = g.w.v.rows.d[at + 4 + 2 * i]

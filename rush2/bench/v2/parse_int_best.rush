@@ -1,5 +1,5 @@
-// The same over plain bytes: a multiplication and an addition for a digit, nothing else is checked. The first byte is taken as it is, so that where to
-// read next does not wait for the sign.
+// Parse every integer from its bytes. The line offsets used to choose
+// each suffix also give the end of each number. Inputs are well-formed.
 // args: seed n reps
 
 /// Upper 31 bits of a 64-bit linear congruential generator, the same in every implementation.
@@ -12,22 +12,36 @@ impl Rng {
     }
 }
 
-fn total(text: [u8]) -> int {
+/// Eight decimal digits in little-endian byte order, combined in pairs.
+@inline fn gather(x: u64) -> u64 noalloc {
+    let two = (x & 0x0f0f_0f0f_0f0f_0f0f) *% (10 << 8 | 1) >> 8 & 0xff_00ff_00ff_00ff
+    let four = two *% (100 << 16 | 1) >> 16 & 0xffff_0000_ffff
+    four *% (10_000 << 32 | 1) >> 32
+}
+
+fn total(text: [u8], starts: [int]) -> int {
     mut sum = 0
-    mut i = 0
-    while i < text.len() {
-        let first = text[i]
-        let negative = first == '-'
-        mut v = if negative { 0 } else { int(first -% '0') }
-        i += 1
-        while i < text.len() {
-            let d = text[i] -% u8('0')
-            if d > 9 { break }
-            v = v *% 10 +% d
-            i += 1
+    for j in 0..starts.len() - 1 {
+        let at = starts[j]
+        let end = starts[j + 1] -% 1
+        let neg = text[at] == '-'
+        let i = at +% int(neg)
+        let n = end -% i
+        mut v = 0
+        if end >= 10 && 1 <= n <= 10 {
+            // The window can begin in a previous line. Mask the bytes
+            // before the digits and use the leading pair only if present.
+            let x = u64.from_le_bytes(text[end -% 8..end])
+            let shift = (8 -% n).max(0) *% 8
+            let low = int.wrapping(gather(x & (u64.MAX << shift)))
+            let first = int(text[end -% 10] & 15)
+            let second = int(text[end -% 9] & 15)
+            let hi = if n > 9 { first *% 10 +% second } else if n == 9 { second } else { 0 }
+            v = hi *% 100_000_000 +% low
+        } else {
+            for j in i..end { v = v *% 10 +% int(text[j] -% '0') }
         }
-        sum +%= if negative { -v } else { v }
-        i += 1
+        sum +%= if neg { 0 -% v } else { v }
     }
     sum
 }
@@ -46,8 +60,9 @@ fn main() ! Error {
         let v = if x & 1 == 0 { x >> (x & 31) } else { -x }
         text += f"{v}\n"
     }
+    starts.push(text.len())
     let bytes = text.bytes()
     mut h = 0
-    for r in 0..reps { h = h *% 31 +% total(bytes[starts[r % n]..]) }
+    for r in 0..reps { h = h *% 31 +% total(bytes, starts[r % n..]) }
     print(h)
 }

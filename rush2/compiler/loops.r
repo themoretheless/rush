@@ -8,6 +8,7 @@
 fn LF_INDEPENDENT() -> int { return 1 } // rounds may run in any order
 fn LF_WHOLE() -> int { return 8 }       // a loop that was inside of one that is written out: it is written out as well
 fn LF_COUNTS() -> int { return 16 }     // another way stands in front of it: tables that count bytes (opt_counts.r), running sums by fours (opt_running.r), symbols out of a table (opt_symbols.r)
+fn LF_FILTER() -> int { return 32 }    // a second version with a vector filter already exists
 fn LF_DONE() -> int { return 2 }        // rest of a loop that was treated: leave it alone
 
 // ---- what was done ------------------------------------------------------------------------
@@ -28,7 +29,17 @@ fn LD_TWIN() -> int { return 13 }
 fn LD_COUNTS() -> int { return 14 }
 fn LD_RUNNING() -> int { return 15 }
 fn LD_SYMBOLS() -> int { return 16 }
-fn LD_LAST() -> int { return 17 }
+fn LD_DELTA() -> int { return 17 }
+fn LD_BISECT() -> int { return 18 }
+fn LD_SAMPLES() -> int { return 19 }
+fn LD_QUADRATIC() -> int { return 20 }
+fn LD_ROUNDS() -> int { return 21 }
+fn LD_FILTER() -> int { return 22 }
+fn LD_CHAIN() -> int { return 23 }
+fn LD_TEXT() -> int { return 24 }
+fn LD_SWEEPS() -> int { return 25 }
+fn LD_CHANNEL() -> int { return 26 }
+fn LD_LAST() -> int { return 27 }
 
 fn lp_did(mut g: Cfg, what: int) {
     lp_room(g.w.did, LD_LAST())

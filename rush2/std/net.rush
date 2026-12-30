@@ -134,7 +134,7 @@ fn ssl_drive_handshake(ssl: int, fd: int, deadline: int, name: str) ! Error {
 }
 
 /// A connection to another machine, a resource: it closes when its owner goes away.
-pub struct Socket { ssl: SysSsl, fd: SysFd, name: String, patience: int }
+pub struct Socket { ssl: SysSsl, fd: SysFd, name: String, patience: int, blocking: bool }
 
 /// A place where others can connect, a resource.
 pub struct Listener { fd: SysFd, name: String }
@@ -153,7 +153,7 @@ pub struct Listener { fd: SysFd, name: String }
 @cold pub fn connect(host: str, port: int, tls: bool = false, timeout: Duration = Duration.from_secs(30)) -> Socket ! Error uses net(host, port) {
     let deadline = time.limit(timeout)
     let fd = if tls { door.connect_tls(host, port, deadline, "connect to")? } else { door.connect(host, port, deadline, "connect to")? }
-    Ok(Socket(SysSsl(0), fd, f"{host}:{port}", timeout.ns.max(0)))
+    Ok(Socket(SysSsl(0), fd, f"{host}:{port}", timeout.ns.max(0), false))
 }
 
 /// Connects to a port over OpenSSL 3 TLS using `cfg` and optional SNI/verification host `sni`.
@@ -194,7 +194,7 @@ pub struct Listener { fd: SysFd, name: String }
         }
     }
     ssl_drive_handshake(ssl, fd.n, deadline, name)?
-    Ok(Socket(owner, fd, name, timeout.ns.max(0)))
+    Ok(Socket(owner, fd, name, timeout.ns.max(0), false))
 }
 
 /// Opens a port at which others can connect: `127.0.0.1:8080`, or `8080` alone for the same; `0.0.0.0:8080` lets other machines in. Port 0:
@@ -239,7 +239,8 @@ impl Listener {
             // Somebody has hung up before it was their turn: nothing that concerns this program
             if n == -53 || n == -54 { continue }
             sys.done(n, "accept a connection at", self.name)?
-            return Ok(Socket(SysSsl(0), SysFd(n), f"{door.addr_text(from)}:{from.port}", PATIENCE))
+            let _ = sys.net_option(n, 1, 1)
+            return Ok(Socket(SysSsl(0), SysFd(n), f"{door.addr_text(from)}:{from.port}", PATIENCE, false))
         }
     }
 
@@ -282,6 +283,13 @@ impl Socket {
         self.ssl = owner
     }
 
+    /// Switches a plain TCP socket into blocking mode with OS-level send/receive timeouts.
+    pub fn set_blocking(mut self, timeout_ms: int = 30_000) {
+        if self.ssl.at == 0 && sys.net_blocking(self.fd.n, timeout_ms) == 0 {
+            self.blocking = true
+        }
+    }
+
     /// Waits until something comes and gives how many bytes it has put into `into`, 0 when the other side has closed the connection.
     ///
     /// ```
@@ -296,6 +304,11 @@ impl Socket {
     @alias("recv", "receive")
     pub fn read(self, mut into: [u8]) -> int ! Error {
         if self.ssl.at == 0 {
+            if self.blocking {
+                let n = sys.io_recv(self.fd.n, mut into)
+                sys.done(n, "read from", self.name)?
+                return Ok(n)
+            }
             let n = sys.io_fill(self.fd.n, mut into, sys.after(self.patience))
             sys.done(n, "read from", self.name)?
             return Ok(n)
@@ -328,6 +341,28 @@ impl Socket {
     @alias("send", "write_all")
     pub fn write(self, data: [u8]) ! Error {
         if self.ssl.at == 0 {
+            if data.is_empty() { return Ok(()) }
+            if self.blocking {
+                mut off = 0
+                while off < data.len() {
+                    let end = (off + PIECE).min(data.len())
+                    let wrote = sys.io_put(self.fd.n, data[off..end])
+                    if wrote <= 0 {
+                        sys.done(wrote, "write to", self.name)?
+                        return Err(sys.refuse(Closed, "write to", self.name))
+                    }
+                    off += wrote
+                }
+                return Ok(())
+            }
+            if data.len() <= PIECE {
+                let wrote = sys.io_put(self.fd.n, data)
+                if wrote == data.len() { return Ok(()) }
+                if wrote > 0 {
+                    sys.done(sys.io_write(self.fd.n, data[wrote..data.len()], sys.after(self.patience)), "write to", self.name)?
+                    return Ok(())
+                }
+            }
             for part in data.chunks(PIECE) { sys.done(sys.io_write(self.fd.n, part, sys.after(self.patience)), "write to", self.name)? }
             return Ok(())
         }

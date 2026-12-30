@@ -1,0 +1,47 @@
+// Consecutive rounds over independent records. Some start outside,
+// some step past an endpoint, and the same counter can be changed twice.
+struct Pair { x: f64, y: f64, dx: f64, dy: f64, count: int }
+
+fn tick(mut points: [Pair], scale: f64) {
+    for p in mut points {
+        p.x += p.dx * scale
+        p.y += p.dy * scale
+        if p.x < -1.0 || p.x > 1.0 { p.dx = -p.dx; p.count += 1 }
+        if p.y < 0.0 || p.y > 2.0 { p.dy = -p.dy; p.count += 1 }
+    }
+}
+
+@inline(never)
+fn serial(mut p: Pair, dt: f64) {
+    p.x += p.dx * dt
+    p.y += p.dy * dt
+    if p.x < -1.0 || p.x > 1.0 { p.dx = -p.dx; p.count += 1 }
+    if p.y < 0.0 || p.y > 2.0 { p.dy = -p.dy; p.count += 1 }
+}
+
+fn check(n: int, rounds: int, scale: f64, initial: int) {
+    mut ps = (0..n).map(|i| Pair(f64(i % 9 - 5) / 4.0, f64(i % 7 - 1) / 2.0, f64(i % 17 - 8) / 9.0, f64(i % 19 - 8) / 5.0, initial)).collect()
+    if n > 1 { ps[1].dx = f64.from_bits(0x7ff8000000000142) }
+    mut copy = ps
+    for _ in 0..rounds { tick(mut ps, scale) }
+    for i in 0..n {
+        for _ in 0..rounds { serial(mut copy[i], scale) }
+        let p = ps[i]
+        let q = copy[i]
+        assert u64.from_bits(p.x) == u64.from_bits(q.x)
+        assert u64.from_bits(p.y) == u64.from_bits(q.y)
+        assert u64.from_bits(p.dx) == u64.from_bits(q.dx)
+        assert u64.from_bits(p.dy) == u64.from_bits(q.dy)
+        assert p.count == q.count
+    }
+}
+
+fn main() {
+    for r in [-1, 0, 1, 7, 8, 9, 15, 16, 17, 61, 119] {
+        check(0, r, 1.0, 0)
+        check(37, r, 0.012, -11)
+        check(24, r, -0.75, 4)
+        check(2, r, 1.0, int.MAX - 238)
+    }
+    print("ok")
+}

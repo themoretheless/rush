@@ -1,0 +1,41 @@
+// Counts in a moving half-open interval. A wrapping upper bound instead
+// makes an empty interval and must not become a modular range test.
+fn count(xs: [int], seed: int) -> int {
+    let lo = seed & 0x3fffffff
+    xs.filter(|x| lo <= x < lo + 0x40000000).count()
+}
+fn outside(xs: [int], seed: int) -> int {
+    let lo = seed & 0x3fffffff
+    xs.filter(|x| x >= lo + 0x40000000 || x < lo).count()
+}
+fn unsigned(xs: [u64], seed: u64) -> int {
+    let lo = seed & 0x7fff_ffff_ffff_ffff
+    xs.filter(|x| x >= lo && lo + 127 > x).count()
+}
+fn crossed(xs: [int], lo: int) -> int {
+    xs.filter(|x| lo <= x && x < lo +% 17).count()
+}
+fn crossed32(xs: [u32], lo: u32) -> int {
+    xs.filter(|x| lo <= x && x < lo +% 17).count()
+}
+fn main() {
+    for s in [0, 1, 7, 31, 0x3fffffff, -1, int.MIN, int.MAX] {
+        let lo = s & 0x3fffffff
+        let hi = lo + 0x40000000
+        let xs = [int.MIN, -1, lo - 1, lo, lo + 1, hi - 1, hi, hi + 1, int.MAX]
+        assert count(xs, s) == 3 && outside(xs, s) == 6
+        let more = (0..259).map(|i| xs[i % xs.len()]).collect()
+        assert count(more, s) == 87 && outside(more, s) == 172
+    }
+    for seed in [u64(0), u64(317), u64.MAX, u64(1) << 63] {
+        let lo = seed & 0x7fff_ffff_ffff_ffff
+        assert unsigned([lo -% 1, lo, lo + 1, lo + 126, lo + 127, u64.MAX], seed) == 3
+    }
+    let signed = [int.MIN, int.MIN + 1, int.MAX - 1, int.MAX]
+    assert crossed(signed, int.MAX - 1) == 0
+    assert crossed(signed, int.MIN) == 2
+    let small: [u32; 4] = [u32(0), u32(1), u32.MAX - 1, u32.MAX]
+    assert crossed32(small, u32.MAX - 1) == 0
+    assert crossed32(small, 0) == 2
+    print("ok")
+}

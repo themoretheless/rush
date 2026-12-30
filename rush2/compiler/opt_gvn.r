@@ -1013,7 +1013,8 @@ fn gv_meet(mut m: Ir, mut o: Opt, v: int) -> int {
     let b = m.ins.blk[v]
     let n = n_preds(o.g, b)
     let op = m.ins.op[v]
-    if n > 4 || o.g.header.d[b] == b || op < O_ADD() || op > O_SELECT() || m.ops.shape[op] > 3 || (m.ops.flags[op] & 2) != 0 { return 0 - 1 }
+    let extract = op == O_VEXT() && m.ins.op[m.ins.a[v]] == O_PHI() && m.ins.blk[m.ins.a[v]] == b
+    if n > 4 || o.g.header.d[b] == b || (!extract && (op < O_ADD() || op > O_SELECT())) || m.ops.shape[op] > 3 || (m.ops.flags[op] & 2) != 0 { return 0 - 1 }
     mut i = 0
     while i < m.ops.shape[op] {
         let u = use_at(m, v, i)
@@ -1028,7 +1029,7 @@ fn gv_meet(mut m: Ir, mut o: Opt, v: int) -> int {
         if o.g.num.d[p] >= o.g.num.d[b] { return 0 - 1 }
         let r = gv_there(m, o, v, i, p)
         if r < 0 {
-            if missing >= 0 || op == O_ICMP() || op == O_FCMP() || n_succ(m, p) != 1 { return 0 - 1 }
+            if extract || missing >= 0 || op == O_ICMP() || op == O_FCMP() || n_succ(m, p) != 1 { return 0 - 1 }
             missing = i
         }
         ints_push(o.list, r)
@@ -1073,6 +1074,8 @@ fn gv_there(mut m: Ir, mut o: Opt, v: int, i: int, p: int) -> int {
     if op == O_SELECT() {
         let c = m.ins.a[w]
         if is_constant(m, c) { r = if m.ins.x[c] != 0 { m.ins.b[w] } else { m.ins.c[w] } }
+    } else if op == O_VEXT() {
+        r = sm_extract(m, w)
     } else {
         r = sm_fold(m, o, w)
     }

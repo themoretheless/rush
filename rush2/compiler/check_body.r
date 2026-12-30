@@ -345,10 +345,16 @@ fn test_options(mut f: Front, cases: int, seed: int) {
 fn target_set(mut f: Front) {
     if f.opt.n == 2 { test_options(f, f.opt.d[0], f.opt.d[1]) }
     for d in irange(1, f.de.kind.n) {
-        if f.de.kind.d[d] == D_CONST() && f.de.own.d[d] == 0 {
+        if f.de.kind.d[d] == D_CONST() && f.de.own.d[d] == 0 && pkg_of(f, d) == 1 {
             let node = f.ix.mnode.d[f.de.mod.d[d]]
-            if pkg_of(f, d) == 1 && f.ix.nup.d[f.ix.nup.d[node]] <= 1 && name_is(f.nm, f.ix.nname.d[node], "target") {
+            let up = f.ix.nup.d[node]
+            let target = f.ix.nup.d[up] <= 1 && name_is(f.nm, f.ix.nname.d[node], "target")
+            // Tools also compile std/core on its own. Its low-level memory
+            // module gets the same architecture without importing std.target.
+            let core_mem = up > 1 && f.ix.nname.d[up] == word(f, WR_CORE()) && name_is(f.nm, f.ix.nname.d[node], "mem")
+            if target || (core_mem && name_is(f.nm, f.de.name.d[d], "ARCH")) {
                 let x = dec(f.ast, f.de.node.d[d], R_BODY())
+                if name_is(f.nm, f.de.name.d[d], "ENGINE") { target_text(f, x, if (f.va.target & 8) != 0 { "interp" } else { "native" }) }
                 if name_is(f.nm, f.de.name.d[d], "ARCH") { target_text(f, x, if (f.va.target & 1) == 1 { "x86_64" } else { "arm64" }) }
                 if name_is(f.nm, f.de.name.d[d], "OS") { target_text(f, x, if (f.va.target & 4) == 4 { "windows" } else if (f.va.target & 2) == 2 { "linux" } else { "macos" }) }
             }

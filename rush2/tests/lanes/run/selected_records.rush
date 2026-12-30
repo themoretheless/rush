@@ -1,0 +1,59 @@
+// One forward scan with two results. When the test rejects every
+// record, both initial values must make it to the caller. Include
+// unordered comparisons and ties at different positions.
+struct Entry { x: f64, y: f64, w: f64, s: f64 }
+
+@inline(never) fn choose(xs: [Entry], count: int, limit: int) -> int {
+    mut tag = 1
+    for t in 0..count {
+        let q = f64(t % 128 - 40) * 0.125
+        mut best = 1000000.0
+        mut at = -1
+        for i in 0..limit {
+            let item = xs[i]
+            let a = item.x * q + item.y
+            let d = a * a - (item.w * item.w + item.s)
+            if d >= 0.0 {
+                let v = a - d.sqrt()
+                if v > 0.0 && v < best { best = v; at = i }
+            }
+        }
+        tag = tag *% 31 +% at
+    }
+    tag
+}
+
+@inline(never) fn one(xs: [Entry], q: f64) -> int {
+    mut best = 1000000.0
+    mut at = -1
+    for i in 0..xs.len() {
+        let item = xs[i]
+        let a = item.x * q + item.y
+        let d = a * a - (item.w * item.w + item.s)
+        if !(d >= 0.0) { continue }
+        let v = a - d.sqrt()
+        if v > 0.0 && v < best { best = v; at = i }
+    }
+    at
+}
+
+fn check(xs: [Entry], count: int) {
+    mut want = 1
+    for t in 0..count { want = want *% 31 +% one(xs, f64(t % 128 - 40) * 0.125) }
+    assert choose(xs, count, xs.len()) == want
+}
+
+fn main() {
+    for n in [0, 1, 7, 8, 9, 15, 17, 31, 32, 33, 47, 55, 62, 63, 64, 65, 87] {
+        let a = (0..n).map(|i| Entry(f64(i % 5), f64(i % 3), 9.0, if i % 7 == 0 { f64.NAN } else { 0.5 })).collect()
+        check(a, 135)
+        let prefix = n / 2
+        assert choose(a, 64, prefix) == choose(a[..prefix], 64, prefix)
+        assert choose(a, 0, n + 1) == 1
+        let bad = attempt { choose(a, 64, n + 1) }
+        assert bad is Err(_)
+        check([Entry(1.0, 0.0, 50.0, 0.0); n], 64)
+        check([Entry(0.0, 3.0, 1.0, 1.0); n], 31)
+    }
+    print("ok")
+}

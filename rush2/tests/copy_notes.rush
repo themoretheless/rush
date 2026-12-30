@@ -81,6 +81,23 @@ fn main() ! Error {
     bad = check(r_sf.status == 0 && out_sf.contains("note[N106]"), f"soft copy expected N106: {out_sf}", bad)
     if r_sf.status == 0 && out_sf.contains("note[N106]") { ok += 1 }
 
+    // 8. `rush build` emits N101 on stderr for Rule S
+    let bin_rs = path.join(tmp, "cn_rule_s_bin")
+    let r_brs = proc.run(rush, ["build", p_rs, "-o", bin_rs], dir: tmp, check: false)?
+    bad = check(r_brs.status == 0 && r_brs.stderr.contains("note[N101]"), f"build rule S expected N101 on stderr: {r_brs.stderr}", bad)
+    if r_brs.status == 0 && r_brs.stderr.contains("note[N101]") { ok += 1 }
+
+    // 9. `rush run` emits N101 on stderr for Rule S
+    let r_rrs = proc.run(rush, ["run", p_rs], dir: tmp, check: false)?
+    bad = check(r_rrs.status == 0 && r_rrs.stderr.contains("note[N101]"), f"run rule S expected N101 on stderr: {r_rrs.stderr}", bad)
+    if r_rrs.status == 0 && r_rrs.stderr.contains("note[N101]") { ok += 1 }
+
+    // 10. `rush build` emits no N10x notes for zero-copy function
+    let bin_zero = path.join(tmp, "cn_zero_bin")
+    let r_bzero = proc.run(rush, ["build", p_zero, "-o", bin_zero], dir: tmp, check: false)?
+    bad = check(r_bzero.status == 0 && !has_copy_note(r_bzero.stderr), f"build zero-copy should emit no N10x: {r_bzero.stderr}", bad)
+    if r_bzero.status == 0 && !has_copy_note(r_bzero.stderr) { ok += 1 }
+
     print(f"copy_notes: {ok} passed, {bad} failed")
     if bad > 0 { exit(1) }
 }

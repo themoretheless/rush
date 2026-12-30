@@ -749,10 +749,30 @@ fn gpu_useless_phis(k: Gpu, mut m: Ir) -> bool {
     return again
 }
 
+// Workgroup shared-memory / barrier runtime intrinsics (lowered directly by MSL & PTX backends; CPU fallback in runtime)
+// 1=local_id, 2=group_id, 3=group_size, 4=barrier, 5=load_f32, 6=store_f32, 7=load_i32, 8=store_i32, 0=none
+fn gpu_is_wg(m: Ir, v: int) -> int {
+    if m.ins.op[v] != O_CALLX() { return 0 }
+    let name = m.ins.x[v]
+    if name_is(m.names, name, "rt_gpu_wg_local_id") { return 1 }
+    if name_is(m.names, name, "rt_gpu_wg_group_id") { return 2 }
+    if name_is(m.names, name, "rt_gpu_wg_group_size") { return 3 }
+    if name_is(m.names, name, "rt_gpu_wg_barrier") { return 4 }
+    if name_is(m.names, name, "rt_gpu_wg_load_f32") { return 5 }
+    if name_is(m.names, name, "rt_gpu_wg_store_f32") { return 6 }
+    if name_is(m.names, name, "rt_gpu_wg_load_i32") { return 7 }
+    if name_is(m.names, name, "rt_gpu_wg_store_i32") { return 8 }
+    return 0
+}
+
 // Does an instruction matter although nobody reads its result?
 fn gpu_keeps(m: Ir, v: int) -> bool {
     let op = m.ins.op[v]
-    if op == O_CALLX() { return (m.ins.k[v] & A_PURE()) == 0 }
+    if op == O_CALLX() {
+        let wg = gpu_is_wg(m, v)
+        if wg >= 4 { return true }
+        return (m.ins.k[v] & A_PURE()) == 0
+    }
     if op == O_PARAM() { return false }
     return (m.ops.flags[op] & OF_KEEP()) != 0
 }

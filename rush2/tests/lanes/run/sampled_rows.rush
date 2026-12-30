@@ -1,0 +1,48 @@
+// A row of a matrix-vector product can be omitted when only a strided
+// view ever reads the result. A second read may need an intervening row.
+@inline(never)
+fn every_fifth<m, n>(w: Tensor<f32, [m, n]>, x: Tensor<f32, [n]>, rounds: int) -> int {
+    mut v = x
+    mut h = 0
+    for r in 0..rounds {
+        let y[i] = sum[k](w[i, k] * v[k])
+        h = y.flatten().step_by(5).fold(h, |a, b| a *% 31 +% int(u32.from_bits(b)))
+        v[r % n] = r + 1
+    }
+    h
+}
+
+@inline(never)
+fn every_fourth<m, n>(w: Tensor<f64, [m, n]>, x: Tensor<f64, [n]>, rounds: int) -> int {
+    mut v = x
+    mut h = 0
+    for r in 0..rounds {
+        let y[i] = sum[k](w[i, k] * v[k])
+        h = y.flatten().step_by(4).fold(h, |a, b| a *% 31 +% int.from_bits(b))
+        v[r % n] = r + 1
+    }
+    h
+}
+
+@inline(never)
+fn another_row<m, n>(w: Tensor<f32, [m, n]>, x: Tensor<f32, [n]>) -> int {
+    let y[i] = sum[k](w[i, k] * x[k])
+    let sampled = y.flatten().step_by(5).fold(0, |h, b| h + int(b))
+    sampled + int(y[1])
+}
+
+fn main() {
+    for pair in [(2, 31), (2, 32), (6, 33), (17, 61), (65, 128), (74, 257)] {
+        let (m, n) = pair
+        let a = (0..m * n).map(|p| f32(p % 23 - 7)).collect()
+        let b = (0..m * n).map(|p| f64(p % 23 - 7)).collect()
+        let x = Tensor<f32, [_]>.full([n], 1.0)
+        let z = Tensor<f64, [_]>.full([n], 1.0)
+        print(every_fifth(Tensor.from(a, [m, n]), x, 3))
+        print(every_fourth(Tensor.from(b, [m, n]), z, 3))
+        print(another_row(Tensor.from(a, [m, n]), x))
+    }
+    let x = Tensor<f32, [_]>.full([64], 1.0)
+    print(every_fifth(Tensor.full([13, 64], f32.from_bits(0x7fc00125)), x, 2))
+    print(every_fifth(Tensor.full([13, 64], -0.0), x, 2))
+}

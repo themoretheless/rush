@@ -1,4 +1,5 @@
-// Eight interleaved searches without jumps: the loads of different queries overlap in time.
+// Check a linear estimate for a batch of searches. When it cannot bound every rank,
+// interleave eight ordinary binary searches to overlap their loads.
 // args: seed n queries
 
 /// Upper 31 bits of a 64-bit linear congruential generator, the same in every implementation.
@@ -11,9 +12,46 @@ impl Rng {
     }
 }
 
-const LANES = 8
+/// At each input value the monotone estimate falls in [i - 1, i + 1).
+/// If j is the insertion point, the values at j - 1 and j therefore
+/// bound the floor of the estimate between j - 2 and j. At the ends,
+/// clamp it to a pair inside the run. Only integer comparisons decide.
+fn fits(sorted: [int], first: f64, scale: f64) -> bool {
+    let n = sorted.len()
+    for i in 0..n {
+        let rank = (f64(sorted[i]) - first) * scale
+        if rank < f64(i - 1) || rank >= f64(i + 1) { return false }
+    }
+    true
+}
 
 fn find_all(sorted: [int], mut rng: Rng, queries: int) -> int
+    requires sorted.len() > 0
+{
+    let n = sorted.len()
+    let first = f64(sorted[0])
+    let last = f64(sorted[n - 1])
+    if n < 2 || n > (1 << 52) || queries < n || first == last {
+        return binary(sorted, mut rng, queries)
+    }
+    let scale = f64(n - 1) / (last - first)
+    if !fits(sorted, first, scale) { return binary(sorted, mut rng, queries) }
+    mut h = 0
+    for _ in 0..queries {
+        let key = rng.next()
+        let rank = (f64(key) - first) * scale
+        let base = int(rank.max(0.0).min(f64(n - 2)))
+        let a = sorted[base]
+        let b = sorted[base + 1]
+        let i = base + int(a < key) + int(b < key)
+        h += if sorted.get(i) == key { 2 * i } else { i }
+    }
+    h
+}
+
+const LANES = 8
+
+fn binary(sorted: [int], mut rng: Rng, queries: int) -> int
     requires sorted.len() > 0
 {
     mut h = 0

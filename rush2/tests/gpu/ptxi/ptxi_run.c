@@ -13,6 +13,16 @@
 #define NAN64 0x7fffffffffffffffull
 #define SMALL 0x1p-126f                         // the smallest normal f32
 
+// GCC on the Linux test host lacks Clang's bitreverse builtins.
+static uint64_t reverse_bits(uint64_t value, int width) {
+    uint64_t result = 0;
+    for (int bit = 0; bit < width; ++bit) {
+        result = (result << 1) | (value & 1);
+        value >>= 1;
+    }
+    return result;
+}
+
 typedef struct {
     PtxEntry *e; PtxLaunch *l;
     int n;                                      // threads of a block
@@ -346,7 +356,7 @@ static void execute(X *x, const Ins *i) {
     case I_MIN: if (IS_F) { if (TB(i->ty) == 32) T2(float, minf_(A, B)) else T2(double, mind_(A, B)) } else INT2(A < B ? A : B) break;
     case I_MAX: if (IS_F) { if (TB(i->ty) == 32) T2(float, maxf_(A, B)) else T2(double, maxd_(A, B)) } else INT2(A > B ? A : B) break;
     case I_POPC: case I_CLZ: count_bits(x, i); break;
-    case I_BREV: if (TB(i->ty) == 32) T1(uint32_t, __builtin_bitreverse32(A)) else T1(uint64_t, __builtin_bitreverse64(A)) break;
+    case I_BREV: if (TB(i->ty) == 32) T1(uint32_t, reverse_bits(A, 32)) else T1(uint64_t, reverse_bits(A, 64)) break;
     case I_AND: BITS2(A & B) break; case I_OR: BITS2(A | B) break; case I_XOR: BITS2(A ^ B) break;
     case I_NOT: if (TB(i->ty) == 1) T1(uint8_t, !A) else if (TB(i->ty) == 16) T1(uint16_t, ~A) else if (TB(i->ty) == 32) T1(uint32_t, ~A) else T1(uint64_t, ~A) break;
     case I_SHL: case I_SHR: shift(x, i); break;

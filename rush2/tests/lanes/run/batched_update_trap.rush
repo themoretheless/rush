@@ -1,0 +1,18 @@
+// The third observation is out of bounds. A speculative group must
+// resume at its first ordinary iteration and trap at the original read.
+fn update(mut y: [f32], x: [f32], rounds: int) -> int
+    requires y.len() == x.len()
+{
+    mut h = 7
+    for r in 0..rounds {
+        let a = [0.125, -1.5, 0.3, 0.7][h & 3]
+        for i in 0..y.len() { y[i] += a * x[i] }
+        h = h *% 31 +% int(y[(r *% 65) % 131])
+    }
+    h
+}
+fn main() {
+    let x = (0..129).map(|i| f32(3 * i - 42) / 7.0).collect()
+    mut y = (0..129).map(|i| f32(i - 6) / 11.0).collect()
+    print(update(mut y, x, 12))
+}

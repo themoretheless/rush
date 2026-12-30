@@ -1,0 +1,35 @@
+// Each intermediate state is observed. Combining two wrapping affine
+// maps may shorten the dependency, including across a word boundary.
+fn chain(a: u64) -> (u64, u64, u64) {
+    let b = a *% 0xff00ff00ff00ff01 +% 0x8cccc00012345678
+    let c = b *% 0xff131415fffffff9 +% 0xeecf23456789abcd
+    (b, c, c *% 17 +% 109)
+}
+fn step(x: u64, a: u64, b: u64) -> u64 { x *% a +% b }
+fn small(a: u32) -> (u32, u32) {
+    let b = a *% 0xfedcbaff +% 0x78abcdef
+    (b, b *% 303 +% 122)
+}
+fn checked(a: int) -> int {
+    let b = a * 17 + 3
+    let c = b * 3 + 7
+    b ^ c
+}
+fn main() {
+    mut a: u64 = 0xffffffffffffffff
+    for _ in 0..257 {
+        let (b, c, d) = chain(a)
+        let x = step(a, 0xff00ff00ff00ff01, 0x8cccc00012345678)
+        assert b == x
+        assert c == step(x, 0xff131415fffffff9, 0xeecf23456789abcd)
+        assert d == step(c, 17, 109)
+        let (p, q) = small(u32.wrapping(a))
+        let y = step(a, 0xfedcbaff, 0x78abcdef)
+        assert p == u32.wrapping(y) && q == u32.wrapping(step(y, 303, 122))
+        a = d
+    }
+    let first = attempt { checked(int.MAX / 17 + 1) }
+    let second = attempt { checked(int.MAX / 34) }
+    assert first is Err(_) && second is Err(_)
+    print("ok")
+}

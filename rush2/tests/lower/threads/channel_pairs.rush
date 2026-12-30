@@ -1,0 +1,90 @@
+// Both handles are copied to the same task. Every value has to
+// cross both queues, including the two ends of the integer range.
+fn exchange(n: int) {
+    let a = Channel<int>(1)
+    let b = Channel<int>(0)
+    let child = spawn {
+        for i in 0..n {
+            let v = a.recv().unwrap()
+            assert v == (if i % 2 == 0 { int.MIN + i } else { int.MAX - i })
+            b.send(~v)
+        }
+        assert a.recv().is_none()
+        b.close()
+        n
+    }
+    for i in 0..n {
+        let v = if i % 2 == 0 { int.MIN + i } else { int.MAX - i }
+        a.send(v)
+        assert b.recv() == Some(~v)
+    }
+    a.close()
+    assert b.recv().is_none()
+    assert child.join() == n && !a.try_send(7) && !b.try_send(8)
+}
+
+// These two channels are captured together, each has its own waiters.
+fn carry(n: int) {
+    let a = Channel<int>(1)
+    let b = Channel<int>(1)
+    let t = spawn {
+        for j in 0..n {
+            a.send(j)
+            assert a.len() == 1
+            assert b.try_send(~j)
+            assert a.recv() == Some(j)
+            assert b.recv() == Some(~j)
+        }
+        b.close()
+        a.close()
+        0
+    }
+    assert t.join() == 0
+    assert a.recv().is_none() && b.recv().is_none()
+}
+
+// An interrupted waiter must leave the other channel usable.
+fn cancel_one(k: int) {
+    let a = Channel<int>(1)
+    let b = Channel<int>(1)
+    let child = spawn {
+        b.send(77)
+        a.recv().is_none()
+    }
+    assert b.recv() == Some(77)
+    for _ in 0..k { task.yield_now() }
+    child.cancel()
+    assert child.join()
+    assert a.try_send(int.MIN) && b.try_send(int.MAX)
+    a.close()
+    b.close()
+    assert a.recv() == Some(int.MIN) && a.recv().is_none()
+    assert b.recv() == Some(int.MAX) && b.recv().is_none()
+}
+fn cancel_send(k: int) {
+    let a = Channel<int>(0)
+    let b = Channel<int>(1)
+    assert a.try_send(11)
+    let child = spawn {
+        b.send(77)
+        let r = attempt { a.send(12); 1 }
+        r.is_err()
+    }
+    assert b.recv() == Some(77)
+    for _ in 0..k { task.yield_now() }
+    child.cancel()
+    assert child.join()
+    assert a.recv() == Some(11) && a.try_recv().is_none()
+    assert a.try_send(int.MIN) && b.try_send(int.MAX)
+    a.close()
+    b.close()
+    assert a.recv() == Some(int.MIN) && a.recv().is_none()
+    assert b.recv() == Some(int.MAX) && b.recv().is_none()
+}
+
+fn main() {
+    for n in [0, 1, 2, 9, 511, 4097] { exchange(n) }
+    carry(1024)
+    for pause in [0, 64] { cancel_one(pause); cancel_send(pause) }
+    print("ok")
+}

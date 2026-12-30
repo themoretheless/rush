@@ -1,0 +1,14 @@
+fn main() ! Error {
+    let a = env.args()
+    let n = int.parse(a[1])?
+    let data: List<u8> = (0..n).map(|i| u8.wrapping(i)).collect()
+    let text = if a[0] == "hex" { hex.encode(data) } else { base64.encode(data) }
+    mut out: List<u8> = [0; n]
+    mut h = 0
+    for i in 0..2500 {
+        let written = if a[0] == "hex" { hex.decode_into(text, mut out)? } else { base64.decode_into(text, mut out)? }
+        h = h *% 31 +% written +% int(out[i % n])
+    }
+    assert out == data
+    print(h)
+}

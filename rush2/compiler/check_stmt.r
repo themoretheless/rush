@@ -58,10 +58,20 @@ fn st_do(mut f: Front, mut c: Check, n: int) {
     drop_value(f, c, x, t)
 }
 
+// A type may qualify a static member but has no runtime value to
+// discard or bind. Avoid suggesting another invalid binding as a fix.
+fn bare_type(mut f: Front, n: int, t: int) -> bool {
+    if f.ty.kind.d[ty_head(f.ty, t)] != K_META() || rk(f.ast.rf.d[n]) != RK_TYPE() { return false }
+    err_at(f, 327, n)
+    say(f, "a type name alone does not give a value")
+    return true
+}
+
 // The value of n (type t) is not used by anybody
 fn drop_value(mut f: Front, mut c: Check, n: int, t: int) {
     if t == TY_UNIT() || t == TY_NEVER() || t == TY_ERR() { return }
     let h = ty_head(f.ty, t)
+    if bare_type(f, n, t) { return }
     if is_res(f, h) { msg_unused_result(f, c, n, h) ; return }
     let k = f.ast.k.d[n]
     // Whether a call does something besides its result is known when all bodies have been read
@@ -149,6 +159,7 @@ fn st_let(mut f: Front, mut c: Check, n: int) {
         t = check_hint(f, c, v, 0)
         c.us.grow = 0
         if other == 0 { t = chain_named(f, c, n, p, v, t, first_node(f, v)) ; v = f.ast.c.d[n] }
+        if bare_type(f, v, t) { t = TY_ERR() }
         t = let_type(f, c, p, v, t)
         if f.ast.k.d[v] == N_INT() && f.ast.k.d[p] == P_BIND() { number_large(f, p, v, t) }
     }

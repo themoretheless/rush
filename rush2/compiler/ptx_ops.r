@@ -159,6 +159,58 @@ fn ptx_is_name(m: Ir, name: int, s: str) -> bool {
 // fraction is cut. 0.5 itself would lift 0.49999997 to 1
 fn pt_round_away() -> str { return "copysign.f32 $e0, $A, 0f3EFFFFFF;add.rn.ftz.f32 $e1, $A, $e0;cvt.rzi.ftz.f32.f32 $d, $e1" }
 
+fn ptx_wg_addr(mut p: Ptx, mut m: Ir, idx: int) -> int {
+    let r_i = ptx_new_reg(p, RC_R())
+    let r_o = ptx_new_reg(p, RC_R())
+    let rd_b = ptx_new_reg(p, RC_Q())
+    let rd_a = ptx_new_reg(p, RC_Q())
+    if ptx_is_const(m, idx) {
+        put_str(p.o, "	mov.b32 ") ; ptx_reg(p.o, RC_R(), r_i) ; put_str(p.o, ", ") ; put_int(p.o, ptx_const_of(m, idx) & 4095) ; ptx_end(p.o)
+    } else if m.ins.ty[idx] == T_I64() {
+        put_str(p.o, "	cvt.u32.u64 ") ; ptx_reg(p.o, RC_R(), r_i) ; put_str(p.o, ", ") ; ptx_put(p, m, idx) ; ptx_end(p.o)
+        put_str(p.o, "	and.b32 ") ; ptx_reg(p.o, RC_R(), r_i) ; put_str(p.o, ", ") ; ptx_reg(p.o, RC_R(), r_i) ; put_str(p.o, ", 4095") ; ptx_end(p.o)
+    } else {
+        put_str(p.o, "	and.b32 ") ; ptx_reg(p.o, RC_R(), r_i) ; put_str(p.o, ", ") ; ptx_put(p, m, idx) ; put_str(p.o, ", 4095") ; ptx_end(p.o)
+    }
+    put_str(p.o, "	shl.b32 ") ; ptx_reg(p.o, RC_R(), r_o) ; put_str(p.o, ", ") ; ptx_reg(p.o, RC_R(), r_i) ; put_str(p.o, ", 2") ; ptx_end(p.o)
+    put_str(p.o, "	cvt.u64.u32 ") ; ptx_reg(p.o, RC_Q(), rd_a) ; put_str(p.o, ", ") ; ptx_reg(p.o, RC_R(), r_o) ; ptx_end(p.o)
+    put_str(p.o, "	mov.u64 ") ; ptx_reg(p.o, RC_Q(), rd_b) ; put_str(p.o, ", rt_wg") ; ptx_end(p.o)
+    put_str(p.o, "	add.u64 ") ; ptx_reg(p.o, RC_Q(), rd_a) ; put_str(p.o, ", ") ; ptx_reg(p.o, RC_Q(), rd_b) ; put_str(p.o, ", ") ; ptx_reg(p.o, RC_Q(), rd_a) ; ptx_end(p.o)
+    return rd_a
+}
+
+fn ptx_wg(mut p: Ptx, mut m: Ir, v: int, wg: int) {
+    if wg == 4 {
+        put_str(p.o, "	bar.sync 0")
+        ptx_end(p.o)
+        return
+    }
+    if wg >= 1 && wg <= 3 {
+        let r_t = ptx_new_reg(p, RC_R())
+        let dst = ptx_num(p, m, v)
+        put_str(p.o, "	mov.u32 ") ; ptx_reg(p.o, RC_R(), r_t)
+        put_str(p.o, if wg == 1 { ", %tid.x" } else if wg == 2 { ", %ctaid.x" } else { ", %ntid.x" })
+        ptx_end(p.o)
+        put_str(p.o, "	cvt.u64.u32 ") ; ptx_reg(p.o, RC_Q(), dst) ; put_str(p.o, ", ") ; ptx_reg(p.o, RC_R(), r_t) ; ptx_end(p.o)
+        return
+    }
+    let idx = use_at(m, v, 0)
+    let rd_a = ptx_wg_addr(p, m, idx)
+    if wg == 5 {
+        let dst = ptx_num(p, m, v)
+        put_str(p.o, "	ld.shared.f32 ") ; ptx_reg(p.o, RC_F(), dst) ; put_str(p.o, ", [") ; ptx_reg(p.o, RC_Q(), rd_a) ; put_str(p.o, "]") ; ptx_end(p.o)
+    } else if wg == 6 {
+        let val = use_at(m, v, 1)
+        put_str(p.o, "	st.shared.f32 [") ; ptx_reg(p.o, RC_Q(), rd_a) ; put_str(p.o, "], ") ; ptx_put(p, m, val) ; ptx_end(p.o)
+    } else if wg == 7 {
+        let dst = ptx_num(p, m, v)
+        put_str(p.o, "	ld.shared.s32 ") ; ptx_reg(p.o, RC_R(), dst) ; put_str(p.o, ", [") ; ptx_reg(p.o, RC_Q(), rd_a) ; put_str(p.o, "]") ; ptx_end(p.o)
+    } else if wg == 8 {
+        let val = use_at(m, v, 1)
+        put_str(p.o, "	st.shared.s32 [") ; ptx_reg(p.o, RC_Q(), rd_a) ; put_str(p.o, "], ") ; ptx_put(p, m, val) ; ptx_end(p.o)
+    }
+}
+
 fn ptx_function(mut p: Ptx, mut m: Ir, v: int) {
     let op = ptx_known(m, m.ins.x[v])
     let n = n_uses(m, v)
@@ -293,8 +345,10 @@ fn pt_atomic(op: int, local: bool) -> str {
 fn ptx_ins(mut p: Ptx, mut m: Ir, v: int) {
     let op = m.ins.op[v]
     if op == O_CONST() || op == O_UNDEF() || op == O_PHI() || op == O_PREFETCH() || op == O_EXTENT() { return }
-    if p.wants.d[v] == 0 && (m.ops.flags[op] & 2) == 0 { return }
+    if p.wants.d[v] == 0 && (m.ops.flags[op] & 2) == 0 && !(op == O_CALLX() && gpu_is_wg(m, v) >= 4) { return }
     if op == O_CALLX() {
+        let wg = gpu_is_wg(m, v)
+        if wg > 0 { ptx_wg(p, m, v, wg) ; return }
         ptx_function(p, m, v)
         return
     }

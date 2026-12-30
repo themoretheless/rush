@@ -51,6 +51,7 @@ struct LoopWork {
     a: Ints, b: Ints, e: Ints, h: Ints,
     done: Ints,                         // heads of loops where nothing is left to do
     did: Ints,                          // how often each change was made, LD_*, for tests and reports
+    series: Ints,                       // exact quadratic expressions and their counters (opt_series.r)
     within: bool,                       // something inside asks for the sum of a chain so far
     x: VecWork
 }
@@ -117,7 +118,7 @@ fn loop_work_new() -> LoopWork {
         at: 0 - 1, grown: 0,
         p: ints_new(64), q: ints_new(64), s: ints_new(64), z: ints_new(64),
         a: ints_new(64), b: ints_new(64), e: ints_new(64), h: ints_new(64), did: ints_new(32), done: ints_new(64),
-        within: false,
+        series: ints_new(8), within: false,
         x: vec_work_new()
     }
 }

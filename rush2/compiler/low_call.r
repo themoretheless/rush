@@ -647,6 +647,21 @@ fn cl_go(mut f: Front, mut g: Low, c: int, d: int) -> int {
         g.s.ar.n = c
         return if d < 0 { none_of(f, g, ty) } else { no_val() }
     }
+    let cd = cl_d(g, c)
+    if n > 0 && n == g.s.lp.fill && g.s.act == g.s.lp.filler && cd == rnum(f.ast.rf.d[n]) {
+        fill_push(f, g, c)
+        g.s.ar.n = c
+        if d >= 0 { leave(f, g, d, no_val(), ty, n) }
+        return no_val()
+    }
+    if pkg_of(f, cd) == 1 && f.de.own.d[cd] == 0 && name_is(f.nm, f.de.name.d[cd], "keep") && in_module(f, cd, "gpu") && cl_np(g, c) == 1 {
+        let p0 = if cl_kind(g, c, 0) == 2 { cl_get(g, c, 0) } else { place_val(g, cl_get(g, c, 0), row(f, g, cl_ty(g, c, 0)), cl_ty(g, c, 0)) }
+        gpu_keep_emit(f, g, p0, 0)
+        g.s.ar.n = c
+        if d < 0 { return no_val() }
+        leave(f, g, d, no_val(), ty, n)
+        return no_val()
+    }
     if expand { args_twice(f, g, c, n) ; return cl_expand(f, g, c, d, ty) }
     let raw = builtin_no(f, cl_d(g, c))
     let v = if raw != 0 { prim_go(f, g, n, raw, c) } else { cl_emit(f, g, c) }

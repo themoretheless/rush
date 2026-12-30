@@ -1,0 +1,85 @@
+// Changing one element invalidates one lane. Subtracting the old value
+// from the sum would lose the low bits after cancellation.
+fn rolling(mut a: [f64], rounds: int) -> u64 {
+    mut h: u64 = 7
+    for r in 0..rounds {
+        mut s = 0.0
+        for x in a { s += x }
+        h = h *% 37 ^ u64.from_bits(s)
+        a[(r * 35) % a.len()] = f64(r - 8) / 7.0
+    }
+    h
+}
+
+// Record every intermediate sum so the reference has two writes.
+fn reference(mut a: [f64], rounds: int) -> u64 {
+    mut sums = List<f64>()
+    for r in 0..rounds {
+        mut s = 0.0
+        for x in a { s += x }
+        sums.push(s)
+        a[(r * 35) % a.len()] = f64(r - 8) / 7.0
+    }
+    mut h: u64 = 7
+    for s in sums { h = h *% 37 ^ u64.from_bits(s) }
+    h
+}
+
+fn value(i: int) -> f64 {
+    if i % 96 == 0 { 1.0e30 }
+    else if i % 96 == 64 { -1.0e30 }
+    else if i % 5 == 0 { -0.0 }
+    else { f64(i - 6) / 3.0 }
+}
+
+fn product32(mut a: [f32], rounds: int) -> u64 {
+    mut h: u64 = 3
+    for r in 0..rounds {
+        mut p: f32 = 1.0
+        for x in a { p *= x }
+        h = h *% 11 ^ u64(u32.from_bits(p))
+        a[(r * 7) % a.len()] = 1.0 + f32(r - 8) / 113.0
+    }
+    h
+}
+
+// Two changes can invalidate two different lanes.
+fn together(mut a: [f64], rounds: int) -> f64 {
+    mut last = 0.0
+    for r in 0..rounds {
+        mut s = 0.0
+        for x in a { s += x }
+        last = s
+        a[0] = f64(r)
+        a[1] = -f64(3 * r)
+    }
+    last
+}
+
+fn main() {
+    mut p = (0..129).map(|i| 1.0 + f32(i - 55) / 1500.0).collect()
+    mut q = (0..129).map(|i| 1.0 + f32(i - 55) / 1500.0).collect()
+    mut h: u64 = 3
+    mut seen = List<f32>()
+    for r in 0..48 {
+        mut z: f32 = 1.0
+        for x in q { z *= x }
+        h = h *% 11 ^ u64(u32.from_bits(z))
+        q[(r * 7) % q.len()] = 1.0 + f32(r - 8) / 113.0
+        seen.push(z)
+    }
+    assert product32(mut p, 48) == h && seen.len() == 48
+    mut changes = [1.0, 2.0, 3.0]
+    assert together(mut changes, 10) == -13.0
+    for n in [1, 15, 16, 31, 32, 33, 65, 1234, 16383, 16384, 16385] {
+        let rounds = if n < 128 { 70 } else { 4 }
+        mut a = (0..n).map(|i| value(i)).collect()
+        mut b = (0..n).map(|i| value(i)).collect()
+        assert rolling(mut a, rounds) == reference(mut b, rounds)
+        for i in 0..n { assert u64.from_bits(a[i]) == u64.from_bits(b[i]) }
+    }
+    mut x = [0.0, -0.0, f64.INFINITY, -1.0]
+    mut y = [0.0, -0.0, f64.INFINITY, -1.0]
+    assert rolling(mut x, 12) == reference(mut y, 12)
+    print("ok")
+}

@@ -98,12 +98,22 @@ fn sum_of(x: Tensor<f32, [_]>) -> f32 { let three = Tensor<f32, [_]>.full([x.sha
     if check > 0.02 || got.len() < 3 || got[1] != "true" || got[2] != "2.5 [0.0, 0.0]" {
         return Err(Error(f"unexpected output: {got}"))
     }
+    let newly_ok: [(str, str)] = [
+        ("if x.sum() > 0 { x.sum() } else { 0 }", "cmp"),
+        ("let y[i, j] = x[i, j] * 2.0; y.sum()", "index_notation"),
+        ("x[0, 0]", "single_elem"),
+        ("x.max()", "max"),
+        ("(x * x.sum()).sum()", "scalar_tensor"),
+    ]
+    for (body, label) in newly_ok {
+        let src = f"fn f(x: Tensor<f32, [_, _]>) -> f32 {{ {body} }}\nfn main() {{ let t = Tensor<f32, [_, _]>.from([1.5, -0.5, 0.8, 2.0], [2, 2]); print(nn.check_grad(f, t, 1e-2)) }}\n"
+        let res = run_rush(src, f"ok_{label}")?
+        let err_v = f64.parse(res[0])?
+        if err_v > 0.02 {
+            return Err(Error(f"{label}: check_grad={err_v} > 0.02"))
+        }
+    }
     let refused: [(str, str)] = [
-        ("if x.sum() > 0 { x.sum() } else { 0 }", "x.sum() > 0"),
-        ("let y[i, j] = x[i, j] * 2.0; y.sum()", "let y[i, j] = x[i, j] * 2.0"),
-        ("x[0, 0]", "x[0, 0]"),
-        ("x.max()", "x.max()"),
-        ("(x * x.sum()).sum()", "x * x.sum()"),
         ("print(f\"{x.sum()}\"); x.sum()", "{x.sum()}"),
         ("x.flatten().sum()", "x.flatten()"),
     ]

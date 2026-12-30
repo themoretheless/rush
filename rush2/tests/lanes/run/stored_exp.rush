@@ -1,0 +1,52 @@
+// The vectorised loop must implement the expression as written, including
+// the exact exp polynomial, the scale for subnormals and any following work.
+fn stored(x: [f32], mut y: [f32], top: f32) -> f32
+    requires x.len() == y.len()
+{
+    mut sum = 0.0
+    for i in 0..x.len() {
+        y[i] = (x[i] - top).exp()
+        sum += y[i]
+    }
+    sum
+}
+
+fn shifted(x: [f32], mut y: [f32], top: f32) -> f32
+    requires x.len() == y.len()
+{
+    mut sum = 0.0
+    for i in 0..x.len() {
+        y[i] = (x[i] - top).exp() + 1.0
+        sum += y[i]
+    }
+    sum
+}
+
+fn check(x: [f32], top: f32) {
+    mut y = [0.0; x.len()]
+    let total = shifted(x, mut y, top)
+    for i in 0..x.len() {
+        let v = (x[i] - top).exp() + 1.0
+        assert u32.from_bits(v) == u32.from_bits(y[i])
+    }
+    assert u32.from_bits(total) == u32.from_bits(y.sum())
+    let score = stored(x, mut y, top)
+    for i in 0..x.len() {
+        let v = (x[i] - top).exp()
+        assert u32.from_bits(v) == u32.from_bits(y[i])
+    }
+    assert u32.from_bits(score) == u32.from_bits(y.sum())
+}
+
+fn main() {
+    for n in [1, 15, 16, 31, 32, 33, 65, 257, 512] {
+        let x = (0..n).map(|i| f32(i % 991) / 75.0).collect()
+        check(x, 8.0)
+        check(x, 97.0)
+        check(x, -82.0)
+    }
+    let edges: [f32] = [-1.0 / 0.0, -104.0, -103.95, -103.8, -90.0, -87.0, -0.0, 0.0, 88.4, 88.72284, 89.0, 1.0 / 0.0]
+    let extremes = (0..129).map(|i| edges[i % edges.len()]).collect()
+    check(extremes, 0.0)
+    print("ok")
+}

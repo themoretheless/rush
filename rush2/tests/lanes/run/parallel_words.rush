@@ -1,0 +1,36 @@
+// The start index belongs to the whole slice. A worker starting in
+// the middle of the buffer must see every element once.
+fn total(a: [int], parts: int) -> int {
+    mut sum = 0
+    par(threads: parts) for value in a { sum += value }
+    sum
+}
+
+fn separate(a: [int], parts: int) -> int {
+    mut sum = 0
+    par(threads: parts) for value in a { sum += value }
+    sum
+}
+
+fn main() ! Error {
+    for n in [0, 1, 2, 4, 7, 8, 15, 16, 17, 47, 161, 513, 8195] {
+        mut xs = (0..n).map(|i| (i *% 134292719 +% 3) & 0xffffffff).collect()
+        mut check = 0
+        for i in 0..n { check += (i *% 134292719 +% 3) & 0xffffffff }
+        mut prev = 0
+        for k in [1, 2, 4, 7, 13] {
+            let got = total(xs, k)
+            assert got == check
+            if n > 0 {
+                let idx = n / 2
+                let last = if k == 1 { (idx *% 134292719 +% 3) & 0xffffffff } else { prev }
+                prev = (got ^ k) & 0xffffffff
+                xs[idx] = prev
+                check = check - last + prev
+            }
+        }
+        let wide = [-5000000000, 5000000002, -9]
+        assert separate(wide, 2) == -7
+    }
+    print("ok")
+}

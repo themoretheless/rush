@@ -1,0 +1,18 @@
+// There is a safe first scan. The next one must trap at the original
+// addition even though its final mathematical sum would fit.
+fn scan(mut a: [int], mut out: [int], n: int, reps: int) {
+    for r in 0..reps {
+        mut s = 0
+        for i in 0..n {
+            s += a[i]
+            out[i] = s
+        }
+        a[r % n] = int.MAX
+    }
+}
+fn main() {
+    mut a = [0, 1, -1]
+    mut b = [0; 3]
+    scan(mut a, mut b, a.len(), 2)
+    print(b)
+}

@@ -1,0 +1,51 @@
+// Both ends stay intact, even with a 28-byte view into an odd address.
+fn check(x: u64) {
+    mut buf: [u8; 30] = [165; 30]
+    let n = decimal.write_u64(x, mut buf[1..29])
+    assert buf[0] == 165 && buf[29] == 165
+    assert n == decimal.width(x)
+    mut t = x
+    for i in 0..n {
+        assert buf[n - i] == 48 + u8(t % 10)
+        t /= 10
+    }
+    assert t == 0
+}
+fn main() {
+    check(0)
+    check(u64.MAX)
+    for p in decimal.TENS {
+        check(p - 1)
+        check(p)
+        check(p + 1)
+    }
+    // Every two-digit group in each position, including internal zeros.
+    for j in 0..4 {
+        for pair in 0..100 {
+            let digits = u64(pair) * decimal.TENS[2 * j]
+            check(digits)
+            check(digits * 100_000_000 + 101)
+        }
+    }
+    // Both sides of the binary width changes and all possible carries.
+    for i in 0..27 {
+        let q = u64(1) << i
+        check(q - 1)
+        check(q)
+        check(q + 1)
+    }
+    for i in 1..101 {
+        let q = u64(i) * 100000000
+        check(q)
+        check(q + 1)
+        check(q - 1)
+        check(q + 12345678)
+        check(q + 99999999)
+    }
+    mut b: [u8; 64] = [0; 64]
+    let n = decimal.write_int(int.MIN, mut b)
+    assert b[..n] == b"-9223372036854775808"
+    let k = decimal.write_u64(u64.MAX, mut b, 16, true)
+    assert b[..k] == b"FFFFFFFFFFFFFFFF"
+    print("ok")
+}

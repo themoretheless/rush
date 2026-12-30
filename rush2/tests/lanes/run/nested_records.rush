@@ -1,0 +1,36 @@
+// Fields of a list or slice may still be deferred loads when the
+// descriptor is bound. An extent must have two real operands.
+struct Entry { a: int, b: int }
+struct Table { name: str, items: List<Entry> }
+struct View { items: [Entry] }
+
+fn peek(tables: [Table], views: [View]) {
+    let v = tables[0].items
+    let s = views[0].items
+    assert v[0].a == 9
+    assert s[0].b == 5
+    assert s.len() == 1
+}
+
+fn main() {
+    let rows = [Entry(9, 5)]
+    peek([Table("q", rows)], [View(rows)])
+    mut lists = List<List<Entry>>()
+    lists.push(rows)
+    lists.push([])
+    let inner = lists[0]
+    assert inner[0].a == 9
+    mut count = 0
+    for s in lists { count += s.len() }
+    assert count == 1
+
+    mut index = Map<int, List<Entry>>()
+    index[1] = rows
+    let Some(hit) = index.get(1) else { return }
+    let empty = index.get(2) ?? List<Entry>()
+    assert empty.len() == 0
+    for (i, s) in index { assert i == 1 && s[0].b == 5 }
+    index[1] = [Entry(13, 17)]
+    assert hit[0].a == 9
+    print("ok")
+}

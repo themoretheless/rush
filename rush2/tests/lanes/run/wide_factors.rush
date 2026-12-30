@@ -1,0 +1,76 @@
+// A watched sum can use the low words only if every factor fits.
+// Small signed inputs fit packed words. Large magnitudes require replay.
+@inline(never)
+fn weighted(a: [int], b: [int]) -> int {
+    mut total = 0
+    for i in 0..a.len() { total += a[i] * b[i] }
+    total
+}
+
+@inline(never)
+fn squares(a: [int]) -> int {
+    mut total = 0
+    for x in a { total += x * x }
+    total
+}
+
+@inline(never)
+fn mixed(a: [int], b: [int], k: int) -> int {
+    mut total = 0
+    for i in 0..a.len() {
+        let x = a[i]
+        total += x * b[i] - (x + 5) * k + x
+    }
+    total
+}
+
+@inline(never)
+fn mul(x: int, y: int) -> int { x * y }
+
+fn check(a: [int], b: [int]) {
+    mut dot = 0
+    mut square = 0
+    mut more = 0
+    for i in 0..a.len() {
+        dot += mul(a[i], b[i])
+        square += mul(a[i], a[i])
+        more += mul(a[i], b[i]) - mul(a[i] + 5, -17) + a[i]
+    }
+    assert dot == weighted(a, b)
+    assert square == squares(a)
+    assert more == mixed(a, b, -17)
+}
+
+fn main() {
+    for n in [0, 1, 2, 7, 8, 15, 16, 17, 31, 32, 63, 128, 1031, 4097, 65539] {
+        mut xs = (0..n).map(|i| (i * 193) & 8191).collect()
+        mut ys = (0..n).map(|i| (i * 389) & 65535).collect()
+        check(xs, ys)
+        if n == 0 { continue }
+        for j in 0..n {
+            if j & 1 == 0 { xs[j] = -xs[j] }
+            if j & 2 != 0 { ys[j] = -ys[j] }
+        }
+        check(xs, ys)
+        for i in [0, n / 2, n - 1] {
+            xs[i] = -51
+            ys[i] = (1 << 35) + 99
+            check(xs, ys)
+            ys[i] = -7
+            xs[i] = (1 << 30) - 1
+            check(xs, ys)
+            xs[i] = 3
+            ys[i] = 9
+        }
+    }
+    mut small = [0; 1024]
+    mut large = [0; 1024]
+    for v in [int.MIN, int.MAX, -(1 << 40), (1 << 40) + 1] {
+        large[7] = v
+        small[7] = 1
+        assert weighted(small, large) == v
+        small[7] = 0
+        assert weighted(small, large) == 0
+    }
+    print("ok")
+}

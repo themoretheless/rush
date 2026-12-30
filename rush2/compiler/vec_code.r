@@ -332,11 +332,11 @@ fn vc_counter_new(mut m: Ir, mut g: Cfg, v: int, w: int, step: int) -> int {
     return p
 }
 
-// f64(j) of a counter of 64 bits: x86-64 has no instruction for the lanes, so the counter itself is one of floats. Every number up to 2^53 is
+// f64(j) of a 64-bit counter: count in floats to avoid repeated conversions. Every number up to 2^53 is
 // exact as a float; vec_loop asks in front of the loop whether the counter stays below 2^52 (vc_float_fits)
 fn VC_FLOATS() -> int { return 1 << 52 }
 fn vc_is_float_counter(m: Ir, g: Cfg, v: int) -> bool {
-    if !ve_flagged(m) || g.w.x.now.scalar || m.ins.op[v] != O_SITOF() || m.ins.ty[v] != T_F64() { return false }
+    if g.w.x.now.scalar || m.ins.op[v] != O_SITOF() || m.ins.ty[v] != T_F64() { return false }
     let a = m.ins.a[v]
     return ve_kind(g, a) == VK_IV() && m.ins.ty[a] == T_I64()
 }
@@ -414,8 +414,15 @@ fn vc_float_fits(mut m: Ir, mut g: Cfg, r: int, ok0: int) -> int {
         let a = m.ins.a[v]
         if a == last { continue }
         last = a
-        lp_iv(m, g, r, a)
+        if lp_iv(m, g, r, a) != 1 { return lp_int(m, g, T_I32(), 0) }
         let step = g.w.v.step
+        // Endpoints alone miss counters whose step times the trip count
+        // wraps. Bound the total distance before forming the endpoint.
+        if step < 0 - VC_FLOATS() || step > VC_FLOATS() { return lp_int(m, g, T_I32(), 0) }
+        if step != 0 {
+            let span = 2 * VC_FLOATS() / max2(step, 0 - step)
+            ok = lp_both(m, g, ok, lp_cmp(m, g, C_ULE(), g.w.x.now.trip, lp_int(m, g, T_I64(), span)))
+        }
         let start = lp_addi(m, g, lp_phi_of(m, a, g.w.t.pre.d[r]), VC_FLOATS())
         let end = lp_add(m, g, start, lp_muli(m, g, g.w.x.now.trip, step))
         let most = lp_int(m, g, T_I64(), 2 * VC_FLOATS())
@@ -752,6 +759,14 @@ fn vc_extreme(mut m: Ir, mut g: Cfg, op: int, signed: bool, w: int, a: int, b: i
 fn vc_shift(mut m: Ir, mut g: Cfg, v: int) -> int {
     let w = g.w.x.wide.d[v]
     let x = m.ins.a[v]
+    if w == 16 && ve_swap16(m, g, v) {
+        let start = vc_new(g, vc_count(g, w))
+        for i in irange(0, vc_count(g, w)) {
+            let item = vc_reg(m, g, m.ins.a[x], w, i)
+            g.w.x.parts.d[start + i] = vc_op(m, g, O_VREV(), VC_16B(), item, 0 - 1, 0 - 1, 16)
+        }
+        return start
+    }
     mut lane = ve_shift_lane(m, g, v, w)
     let bits = ve_type_bits(m.ins.ty[v])
     mut count = m.ins.x[m.ins.b[v]] & (bits - 1)
@@ -928,6 +943,7 @@ fn vc_number(mut m: Ir, mut g: Cfg, v: int, j: int) -> int {
     if op == O_NOT() { return vc_op1(m, g, O_VNOT(), VC_16B(), x) }
     if op == O_ABS() { return vc_op1(m, g, O_VABS(), s, x) }
     if op == O_POPCNT() { return vc_ones(m, g, x, w) }
+    if op == O_BSWAP() { return vc_op(m, g, O_VREV(), VC_16B(), x, 0 - 1, 0 - 1, w) }
     if op == O_SHL() {
         let count = m.ins.x[b] & (ve_type_bits(m.ins.ty[v]) - 1)
         if count == 0 { return x }
@@ -1000,6 +1016,10 @@ fn vc_float(mut m: Ir, mut g: Cfg, v: int, j: int) -> int {
         return vc_op2(m, g, O_VFCUT(), VC_4S(), low, vc_reg(m, g, a, 64, 2 * j + 1))
     }
     if vc_is_float_counter(m, g, v) { return vc_float_counter(m, g, a, j) }
+    if g.w.series.n > 0 && w == 64 {
+        let q = vq_value(m, g, v, j)
+        if q >= 0 { return q }
+    }
     let x = vc_reg(m, g, a, w, j)
     if op == O_BITS() { return x }
     if op == O_SITOF() { return vc_op1(m, g, if w == 32 && !ve_signed(m, g, a, 32) { O_VUITOF() } else { O_VSITOF() }, s, x) }

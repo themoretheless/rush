@@ -1,0 +1,30 @@
+// Validation of a private buffer across a sequence of checked writes.
+// The byte at pos may be the lead byte or an interior byte of a rune.
+fn statuses(text: str, pos: int, changes: [u8]) -> int {
+    mut data = text.bytes()
+    mut mask = 0
+    for c in changes {
+        mask = mask *% 2 +% int(str.from_utf8(data).is_ok())
+        data[pos] = c
+    }
+    mask
+}
+
+fn main() {
+    for n in [0, 62, 126, 127, 128, 191, 1024] {
+        mut text = ""
+        for _ in 0..n { text += 'x' }
+        for k in 0..4 {
+            let suffix = if k == 0 { "x" } else if k == 3 { "🙂" } else { "Я" }
+            let changes: [u8] = match k {
+                0 => b"a\x00\x7f\x80x!",
+                1 => b"\xd0a\xd0!",
+                2 => b"x\x80\xff\xaf!",
+                _ => b"x\x9a\xff\x99!",
+            }
+            let got = statuses(text + suffix, n + int(k >= 2) + int(k == 3), changes)
+            assert got == (if k == 0 { 61 } else if k == 1 { 13 } else { 21 })
+        }
+    }
+    print("ok")
+}

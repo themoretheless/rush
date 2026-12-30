@@ -91,6 +91,26 @@ static void check_text(const u8 *p, i64 n) {
 }
 
 static void test_utf8(void) {
+  // Cross the transition between mixed blocks and ASCII in both directions.
+  // Include all cuts of a four-byte sequence at the ends of the groups.
+  static u8 mixed[4096];
+  for (int prefix = 0; prefix <= 1024; prefix += 512) {
+    for (int n = 64; n <= 2048; n += 64) {
+      memset(mixed, ' ', sizeof mixed);
+      for (int i = prefix; i < prefix + n; i += 4) put(mixed + i, 0x1f603);
+      check_text(mixed, sizeof mixed);
+      for (int k = -4; k <= 4; k++) {
+        int at = prefix + n + k;
+        u8 saved = mixed[at];
+        for (int ch = 0; ch < 256; ch += 7) {
+          mixed[at] = (u8)ch;
+          check_text(mixed, sizeof mixed);
+          check_text(mixed, at + 1);
+        }
+        mixed[at] = saved;
+      }
+    }
+  }
   // every sequence of two and three bytes, behind other text and across the borders of blocks
   static u8 text[256];
   for (int before = 58; before <= 64; before += 3) for (int first = 0; first < 2; first++) {

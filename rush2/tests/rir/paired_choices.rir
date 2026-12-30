@@ -1,0 +1,39 @@
+; Consecutive choices: the first two use both comparisons.
+; Changing just the second comparison must refresh the flags.
+; out: 106
+; out: 201
+; out: -3
+; out: -5
+; expect: 0
+func @choose(i64, i64, i64) -> (i64) noinline {
+b0:
+  %0 = param.i64 0
+  %1 = param.i64 1
+  %2 = param.i64 2
+  %3 = icmp.gt.i64 %0, 0
+  %4 = icmp.lt.i64 %0, %1
+  %5 = and.i32 %3, %4
+  %6 = icmp.gt.i64 %0, 0
+  %7 = icmp.lt.i64 %0, %2
+  %8 = and.i32 %6, %7
+  %9 = select.i64 %5, %0, -5
+  %10 = select.i64 %5, 100, 0
+  %11 = select.i64 %8, %1, %2
+  %12 = select.i64 %8, 200, 0
+  %13 = add.i64 %9, %10
+  %14 = add.i64 %11, %12
+  %15 = add.i64 %13, %14
+  ret %15
+}
+func @main() -> (i64) {
+b0:
+  %0 = call.i64 @choose(4, 9, 2)
+  callx @rt_test_print(%0)
+  %1 = call.i64 @choose(7, 6, 8)
+  callx @rt_test_print(%1)
+  %2 = call.i64 @choose(-1, -3, 2)
+  callx @rt_test_print(%2)
+  %3 = call.i64 @choose(3, 3, 0)
+  callx @rt_test_print(%3)
+  ret 0
+}

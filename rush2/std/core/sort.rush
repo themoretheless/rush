@@ -18,20 +18,59 @@ impl<T> mut [T] {
     pub fn sort_by<O: Order>(mut self, before: fn(T, T) -> O) { merge_sort(mem.ptr(self), self.len(), |a: T, b: T| before(a, b).less()); mem.touch(mut self) }
     /// By the value of f, which may be called several times for one element: ```mut xs = [-3, 1, 2]; xs.sort_by_key(|x| x.abs()); xs == [1, 2, -3]```
     pub fn sort_by_key<K: Ord>(mut self, f: fn(T) -> K) {
-        if const mem.owned<K>() {
-            // Keys that need memory are made once for each element
-            let (p, n) = (mem.ptr(self), self.len())
-            mut keys: List<(K, int)> = self.enumerate().map(|(i, x)| (f(x), i)).collect()
-            keys.sort_by(|a, b| a.0.below(b.0))
-            let old = List<T>.with_capacity(n)
-            mem.copy(old.ptr, p, n)
-            for i in 0..n { mem.set(p, i, old.ptr, keys[i].1) }
-            mem.touch(mut self)
-        } else { self.sort_by(|a, b| f(a).below(f(b))) }
+        if const mem.owned<K>() { self.sort_by_cached_key(f) }
+        else { self.sort_by(|a, b| f(a).below(f(b))) }
+    }
+    /// Stable order with one evaluation per element, including numeric keys.
+    pub fn sort_by_cached_key<K: Ord>(mut self, f: fn(T) -> K) {
+        let (p, n) = (mem.ptr(self), self.len())
+        mut keys: List<(K, int)> = self.enumerate().map(|(i, x)| (f(x), i)).collect()
+        keys.sort_by(|a, b| a.0.below(b.0))
+        let old = List<T>.with_capacity(n)
+        mem.copy(old.ptr, p, n)
+        for i in 0..n { mem.set(p, i, old.ptr, keys[i].1) }
+        mem.touch(mut self)
     }
 }
 
 // ---- numbers
+
+/// Complete a nearly sorted run. Stop after a linear amount of
+/// movement, always after putting the key back. On failure the
+/// original sorter can continue with the same multiset of keys.
+fn finish_order<T: Int>(p: Ptr<T>, n: int, from: int) -> bool {
+    mut room = n / 4
+    for i in from..n {
+        let x = p.load(i)
+        if p.load(i -% 1) <= x { continue }
+        mut j = i
+        while j > 0 && x < p.load(j -% 1) {
+            p.store(j, p.load(j -% 1))
+            j = j -% 1
+        }
+        p.store(j, x)
+        room = room -% (i -% j)
+        if room <= 0 { return false }
+    }
+    true
+}
+fn nearly_sorted<T: Int>(p: Ptr<T>, n: int) -> bool {
+    let step = n / 32
+    mut falls = 0
+    for i in 0..32 {
+        let at = i *% step
+        falls = falls +% int(p.load(at +% 1) < p.load(at))
+    }
+    if falls <= 8 { return true }
+    if falls > 14 { return false }
+    // A few inversions per prefix can put more local pairs out of
+    // order while distant pairs still rise. The movement limit also
+    // applies if this sample happens to miss a large displacement.
+    for i in 1..32 {
+        if p.load(i *% step) <= p.load((i -% 1) *% step) { return false }
+    }
+    true
+}
 
 /// Quicksort: the partition has no branch that depends on an element, parts of up to 32 elements go through a network, long runs are split by digits first, and after too many bad pivots a heap ends it
 fn quick_sort<T: Int>(p: Ptr<T>, n: int) {
@@ -41,6 +80,10 @@ fn quick_sort<T: Int>(p: Ptr<T>, n: int) {
     mut m = 2
     while m < n && (p.load(m) < p.load(m -% 1)) == down { m = m +% 1 }
     if m < n {
+        if n >= 128 && ((!down && m >= 16) || nearly_sorted(p, n)) {
+            if finish_order(p, n, if down { 1 } else { m }) { return }
+        }
+        if T.BITS >= 32 && n >= GROUP_MIN && n <= GROUP_LIMIT && digits_help(p, n) && finish_digits(p, n) { return }
         if n <= 32 { small_sort(p, n); return }
         mut room: [T; 80] = [T.MAX; 80]
         quick_part(p, n, 2 * n.ilog2(), None, Ptr.of(mut room[0]))
@@ -78,7 +121,14 @@ fn digits_help<T: Int>(p: Ptr<T>, n: int) -> bool {
         (least, most) = (least.min(x), most.max(x))
         falls = falls +% int(p.load(i *% step +% 1) < x)
     }
-    if falls < 8 { return false }
+    // Repeated short ascending runs can hide the disorder from adjacent pairs.
+    if falls < 8 {
+        mut descents = 0
+        for i in 1..64 {
+            descents = descents +% int(p.load(i *% step) < p.load((i -% 1) *% step))
+        }
+        if descents < 12 { return false }
+    }
     let shift = (T.BITS - 4 - (most -% least).leading_zeros()).max(0)
     mut counts: [int; 16] = [0; 16]
     let c = Ptr.of(mut counts[0])
@@ -90,20 +140,50 @@ fn digits_help<T: Int>(p: Ptr<T>, n: int) -> bool {
     }
     many <= 24
 }
-/// From so many elements on a digit of eight bits splits better than a pivot
+// A digit can split better than a pivot above this size.
 const DIGITS: int = 1500
-/// Radix sort in place: the elements go to one of 256 parts by the eight highest bits in which the numbers from the least to the greatest differ, and
-/// each part is sorted on its own
+// Aim for a few thousand keys per group to use the local buffer.
+fn group_width(n: int) -> int { ((n + n / 2).ilog2() - 11).max(3).min(8) }
+
+fn try_dense<T: Int>(p: Ptr<T>, n: int, least: T, most: T) -> bool {
+    // A signed distance that wrapped becomes a large unsigned value.
+    let span = u64.wrapping(most -% least)
+    if span >= 4096 || n < 2 * (int(span) + 1) { return false }
+    dense_digits(p, n, least, int(span) + 1)
+    true
+}
+/// Reconstruct a dense interval from its histogram. The range is at
+/// most 4096 here, so all differences fit even for signed T.
+fn dense_digits<T: Int>(p: Ptr<T>, n: int, least: T, span: int) {
+    mut counts: [int; 4096] = [0; 4096]
+    for i in 0..n { counts[int(p.load(i) -% least)] += 1 }
+    mut at = 0
+    for d in 0..span {
+        let count = counts[d]
+        for i in at..at +% count { p.store(i, least +% T.wrapping(d)) }
+        at = at +% count
+    }
+}
+/// Split by up to eight high bits of the distance from the least key,
+/// then sort each part independently.
 fn digit_sort<T: Int>(p: Ptr<T>, n: int, tries: int, room: Ptr<T>) {
     mut (least, most) = (p.load(0), p.load(0))
     for i in 0..n { let x = p.load(i); least = least.min(x); most = most.max(x) }
-    // For signed numbers the difference may not fit: its bits are right, and so are the eight that are cut out
+    // Signed subtraction may wrap. The bit pattern still gives the
+    // unsigned distance and a sign-extended high digit stays monotone.
     let bits = T.BITS - (most -% least).leading_zeros()
     if bits == 0 { return }
-    let shift = (bits - 8).max(0)
+    if T.BITS >= 32 && try_dense(p, n, least, most) { return }
+    let width = if T.BITS >= 32 && n > GROUP_LIMIT && bits > 24 { group_width(n) } else { 8 }
+    let shift = (bits - width).max(0)
+    buckets(p, n, tries, room, shift, |x: T| digit(x, least, shift))
+}
+/// Both projections are monotone and take values in 0..256. When a
+/// digit covers the entire key, all elements of its group are equal.
+fn buckets<T: Int>(p: Ptr<T>, n: int, tries: int, room: Ptr<T>, left_bits: int, by: fn(T) -> int) {
     mut tables: [[int; 256]; 4] = [[0; 256]; 4]
     let (starts, places, ends, open) = (Ptr.of(mut tables[0][0]), Ptr.of(mut tables[1][0]), Ptr.of(mut tables[2][0]), Ptr.of(mut tables[3][0]))
-    for i in 0..n { let d = digit(p.load(i), least, shift); ends.store(d, ends.load(d) +% 1) }
+    for i in 0..n { let d = by(p.load(i)); ends.store(d, ends.load(d) +% 1) }
     mut (at, left) = (0, 0)
     for d in 0..256 {
         starts.store(d, at)
@@ -121,7 +201,7 @@ fn digit_sort<T: Int>(p: Ptr<T>, n: int, tries: int, room: Ptr<T>) {
             let to = ends.load(part)
             for i in places.load(part)..to {
                 let x = p.load(i)
-                let d = digit(x, least, shift)
+                let d = by(x)
                 let q = places.load(d)
                 places.store(d, q +% 1)
                 p.store(i, p.load(q))
@@ -132,14 +212,120 @@ fn digit_sort<T: Int>(p: Ptr<T>, n: int, tries: int, room: Ptr<T>) {
         }
         left = still
     }
-    if shift == 0 { return }
+    if left_bits == 0 { return }
     for d in 0..256 {
-        let from = starts.load(d)
-        let m = ends.load(d) -% from
-        if m > 1 { quick_part(p.add(from), m, tries, None, room) }
+        let start = starts.load(d)
+        let m = ends.load(d) -% start
+        if m < 2 { continue }
+        let at = p.add(start)
+        if T.BITS >= 32 && left_bits >= 16 && m >= GROUP_MIN && m <= GROUP_LIMIT && finish_digits(at, m) { continue }
+        quick_part(at, m, tries, None, room)
     }
 }
 @inline fn digit<T: Int>(x: T, least: T, shift: int) -> int { int(u8.wrapping((x -% least) >> shift)) }
+
+// Skip narrow or sparse keys that put most of the work in a few bins.
+const GROUP_MIN: int = 384
+const GROUP_LIMIT: int = 6144
+fn finish_digits<T: Int>(p: Ptr<T>, n: int) -> bool {
+    mut (lo, hi) = (p.load(0), p.load(0))
+    for i in 0..n { let x = p.load(i); lo = lo.min(x); hi = hi.max(x) }
+    let bits = T.BITS - (hi -% lo).leading_zeros()
+    if bits == 0 { return true }
+    if bits < 16 { return false }
+    mut test = 0
+    let step = n / 16
+    for i in 0..16 {
+        let d = int(u8.wrapping((p.load(i *% step) -% lo) >> (bits -% 5))) & 31
+        test |= 1 << d
+    }
+    if test.count_ones() < 6 { return false }
+    prefix_digits(p, n, |x: T| int.wrapping((x -% lo) >> (bits -% 18).max(0)))
+}
+
+/// Two stable passes order up to 18 high bits of a monotone key. Each
+/// counter, including the final one-past position, fits in u16. Keep
+/// the temporary arrays (at most 50 KiB) out of recursion. All keys
+/// are back in p before the bounded insertion sort checks full values.
+fn prefix_digits<T: Int>(p: Ptr<T>, n: int, by: fn(T) -> int) -> bool {
+    mut buf: [T; GROUP_LIMIT] = [T.MAX; GROUP_LIMIT]
+    let scratch = Ptr.of(mut buf[0])
+    mut (src, dst) = (p, scratch)
+    mut counts: [u16; 2 * 512] = [0; 2 * 512]
+    let table = Ptr.of(mut counts[0])
+    for i in 0..n {
+        let x = by(p.load(i))
+        for t in 0..2 {
+            let shift = t *% 9
+            let d = t *% 512 +% (x >> shift & 511)
+            table.store(d, table.load(d) +% 1)
+        }
+    }
+    for t in 0..2 {
+        let shift = t *% 9
+        let place = table.add(t *% 512)
+        mut at = 0
+        for d in 0..512 {
+            let size = int(place.load(d))
+            place.store(d, u16.wrapping(at))
+            at = at +% size
+        }
+        for i in 0..n {
+            let x = src.load(i)
+            let d = by(x) >> shift & 511
+            let j = place.load(d)
+            dst.store(int(j), x)
+            place.store(d, j +% 1)
+        }
+        (src, dst) = (dst, src)
+    }
+    finish_order(p, n, 1)
+}
+
+/// After turn_bits the magnitude is x for positives, ~x for negatives.
+/// Align the leading fraction bits using the greatest exponent.
+/// Each exponent spans a disjoint interval or collapses to zero. This
+/// is monotone even for subnormals, infinities and the two zeros. The
+/// sort inside each bucket still compares all the original bits.
+@inline fn float_digit(x: int, top: int, fraction: int, width: int) -> int {
+    let sign = x >> 63
+    let bits = x ^ sign
+    let gap = (top -% (bits >> fraction)).min(width -% 1) +% 1
+    let bias = 1 << (width -% 1)
+    let mantissa = bias | (bits >> (fraction -% width +% 1) & (bias -% 1))
+    ((mantissa >> gap) ^ sign) +% bias
+}
+/// Split a long, unsorted run only when the sample also spreads over
+/// several magnitude bins. Fall back immediately on ordered samples.
+fn float_groups<T: Int>(p: Ptr<T>, n: int) -> bool {
+    let step = n / 64
+    mut falls = 0
+    for i in 0..64 {
+        let k = i *% step
+        falls = falls +% int(p.load(k) > p.load(k +% 1))
+    }
+    if falls < 8 || falls > 56 { return false }
+    mut (least, most) = (p.load(0), p.load(0))
+    for i in 0..n { let x = p.load(i); least = least.min(x); most = most.max(x) }
+    let fraction = if T.BITS == 64 { 52 } else { 23 }
+    let top = int.wrapping(most.max(~least)) >> fraction
+    // Subnormal magnitudes already form a uniform grid.
+    if top == 0 { return try_dense(p, n, least, most) }
+    mut frequencies: [int; 16] = [0; 16]
+    mut many = 0
+    for i in 0..64 {
+        let k = i *% step
+        let d = float_digit(int.wrapping(p.load(k)), top, fraction, 8) >> 4
+        frequencies[d] +%= 1
+        many = many.max(frequencies[d])
+    }
+    if many > 24 { return false }
+    if n <= GROUP_LIMIT { return prefix_digits(p, n, |x: T| float_digit(int.wrapping(x), top, fraction, 18)) }
+    let extra = 8 - group_width(n)
+    mut room: [T; 80] = [T.MAX; 80]
+    buckets(p, n, 2 * n.ilog2(), Ptr.of(mut room[0]), T.BITS, |x: T| float_digit(int.wrapping(x), top, fraction, 8) >> extra)
+    true
+}
 /// About the middle: the median of three, of three medians of three …
 fn middle<T: Int>(p: Ptr<T>, n: int) -> T {
     let step = n / 8
@@ -206,7 +392,7 @@ fn merge_ends<T: Int>(a: Ptr<T>, to: Ptr<T>, k: int) {
 /// The bits of floats as numbers in the total order, and back
 fn signed_sort<T: Int>(p: Ptr<T>, n: int, turn: bool) {
     if turn { turn_bits(p, n) }
-    quick_sort(p, n)
+    if !turn || T.BITS < 32 || n < GROUP_MIN || !float_groups(p, n) { quick_sort(p, n) }
     if turn { turn_bits(p, n) }
 }
 fn turn_bits<T: Int>(p: Ptr<T>, n: int) { for i in 0..n { let x = p.load(i); p.store(i, x ^ (x >> (T.BITS - 1) & T.MAX)) } }

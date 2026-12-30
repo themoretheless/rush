@@ -1,0 +1,57 @@
+; Unsigned low words of doublewords and both halves of packed words.
+; Exercise addition in both orders, subtraction and repeated factors.
+; out: -9223371957273804379
+; out: 11042838134
+; out: -81480301773
+; out: 4573104591920641093
+; out: 9223372032683885327
+; out: 5721203423245072555
+; expect: 6
+data @d0 align 16 x"ffffffff0000008001000080ffffff7f"
+data @d1 align 16 x"13000000674523f1ffffffff33221170"
+data @d2 align 16 x"21436587ffffff7f7856341200000080"
+
+func @terms(v, v, v) -> (v, v, v) noinline {
+b0:
+  %0 = param.v 0
+  %1 = param.v 1
+  %2 = param.v 2
+  %3 = vmulw.v.2d %0, %1
+  %4 = vadd.v.2d %3, %2
+  %5 = vmulw.v.2d %1, %1
+  %6 = vsub.v.2d %4, %5
+  %7 = vumull.v.4s %0, %1, 0
+  %8 = vsub.v.2d %2, %7
+  %9 = vumull.v.4s %0, %1, 1
+  %10 = vadd.v.2d %8, %9
+  %11 = vsmull.v.4s %0, %1, 0
+  %12 = vadd.v.2d %11, %2
+  %13 = vsmull.v.4s %0, %1, 1
+  %14 = vsub.v.2d %12, %13
+  ret %6, %10, %14
+}
+func @main() -> (i64) {
+b0:
+  %1 = addr.i64 @d0
+  %2 = load.v %1[0]
+  %3 = addr.i64 @d1
+  %4 = load.v %3[0]
+  %5 = addr.i64 @d2
+  %6 = load.v %5[0]
+  %7 = call.v @terms(%2, %4, %6)
+  %8 = proj.v %7, 1
+  %9 = proj.v %7, 2
+  %10 = vext.i64.2d %7, 0
+  callx @rt_test_print(%10)
+  %11 = vext.i64.2d %7, 1
+  callx @rt_test_print(%11)
+  %12 = vext.i64.2d %8, 0
+  callx @rt_test_print(%12)
+  %13 = vext.i64.2d %8, 1
+  callx @rt_test_print(%13)
+  %14 = vext.i64.2d %9, 0
+  callx @rt_test_print(%14)
+  %15 = vext.i64.2d %9, 1
+  callx @rt_test_print(%15)
+  ret 6
+}

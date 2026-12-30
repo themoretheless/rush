@@ -1,0 +1,69 @@
+; A private record is needed by reference only on the rare branch.
+; Two adjacent bytes, padding and a field the callee does not change.
+; out: 0
+; out: 7662
+; out: 17204710
+; expect: 0
+func @adjust(i64, i64) -> () cold noinline {
+b0:
+  %0 = param.i64 0
+  %1 = param.i64 1
+  %2 = load.i64 %1[+0]
+  %3 = load.i64 %1[+8]
+  %4 = load.u8.i64 %1[+16]
+  %5 = load.u8.i64 %1[+17]
+  %6 = mul.i64 %2, 3
+  %7 = add.i64 %3, %4
+  %8 = xor.i64 %5, %0
+  store.i64 %6, %1[+0]
+  store.i64 %7, %1[+8]
+  store.u8 %8, %1[+17]
+  ret
+}
+func @visit(i64) -> (i64) noinline {
+b0:
+  %0 = param.i64 0
+  %1 = slot.i64 24 align 8
+  jmp b1
+b1:
+  %2 = phi.i64 [b0 0] [b4 %17]
+  %3 = phi.i64 [b0 0] [b4 %16]
+  %4 = icmp.lt.i64 %2, %0
+  br %4, b2, b5
+b2:
+  %5 = add.i64 %2, 251
+  %6 = mul.i64 %2, 17
+  store.i64 %3, %1[+0]
+  store.i64 %2, %1[+8]
+  store.u8 %5, %1[+16]
+  store.u8 %6, %1[+17]
+  %7 = and.i64 %2, 3
+  %8 = icmp.eq.i64 %7, 2
+  br %8, b3, b4
+b3:
+  call @adjust(%2, %1)
+  jmp b4
+b4:
+  %9 = load.i64 %1[+0]
+  %10 = load.i64 %1[+8]
+  %11 = load.u8.i64 %1[+16]
+  %12 = load.u8.i64 %1[+17]
+  %13 = add.i64 %9, %10
+  %14 = add.i64 %11, %12
+  %15 = xor.i64 %13, %14
+  %16 = add.i64 %15, 11
+  %17 = add.i64 %2, 1
+  jmp b1
+b5:
+  ret %3
+}
+func @main() -> (i64) {
+b0:
+  %0 = call.i64 @visit(0)
+  %1 = call.i64 @visit(19)
+  %2 = call.i64 @visit(49)
+  callx @rt_test_print(%0)
+  callx @rt_test_print(%1)
+  callx @rt_test_print(%2)
+  ret 0
+}

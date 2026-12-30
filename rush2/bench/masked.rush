@@ -1,0 +1,11 @@
+fn main() ! Error {
+    let n = int.parse(env.args()[0])?
+    let data: List<int> = (0..n).collect()
+    let mask = BitSet.mask(data, |v| v % 127 == 0)
+    mut h = 0
+    for i in 0..8 {
+        let out = mask.compact(data)
+        for v in out { h = h *% 31 +% (v ^ i) }
+    }
+    print(h)
+}

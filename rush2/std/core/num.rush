@@ -104,7 +104,7 @@ impl<T: Int> T {
     /// The smaller, the greater of two, self when they are equal; the nearest value in least..=most: ```3.min(2) == 2 && 3.max(2) == 3 && 12.clamp(0, 9) == 9```
     pub fn min(self, o: T) -> T { if o < self { o } else { self } }
     pub fn max(self, o: T) -> T { if self < o { o } else { self } }
-    pub fn clamp(self, least: T, most: T) -> T { self.min(most).max(least) }
+    pub fn clamp(self, least: T, most: T) -> T requires !(least > most) { self.max(least).min(most) }
     /// Without its sign; the task ends for the smallest number, which has no counterpart: ```(-5).abs() == 5```
     pub fn abs(self) -> T { if self < T(0) { T(-int(self)) } else { self } }
     /// -1, 0 or 1: ```(-5).sign() == -1```
@@ -140,16 +140,22 @@ impl<T: Int> T {
     pub fn rem_euclid(self, o: T) -> T { let r = self % o; if r < T(0) { if o < T(0) { r - o } else { r + o } } else { r } }
     /// The greatest number that divides both: ```12.gcd(18) == 6```
     pub fn gcd(self, o: T) -> T {
-        mut (a, b) = (u64(self.abs()), u64(o.abs()))
-        if a == 0 { return T(b) }
-        if b == 0 { return T(a) }
-        let twos = (a | b).trailing_zeros()
-        a = a >> a.trailing_zeros()
-        while b != 0 {
-            b = b >> b.trailing_zeros()
-            (a, b) = (a.min(b), a.abs_diff(b))
-        }
-        T(a << twos)
+        // Shift negative values one step toward zero before negation, including MIN.
+        mut a = if self < T(0) { u64(-(int(self) + 1)) + 1 } else { u64(self) }
+        mut b = if o < T(0) { u64(-(int(o) + 1)) + 1 } else { u64(o) }
+        if a != 0 && b != 0 {
+            let twos = (a | b).trailing_zeros()
+            a = a >> a.trailing_zeros()
+            while b != 0 {
+                b = b >> b.trailing_zeros()
+                (a, b) = (a.min(b), a.abs_diff(b))
+            }
+            a = a << twos
+        } else { a = a | b }
+        // Only |MIN| exceeds MAX. Use checked int addition for kind 2,
+        // since narrow addition reports a conversion failure (kind 6).
+        if a > u64(T.MAX) { return T(int.MAX + int(a - u64(T.MAX))) }
+        T(a)
     }
 }
 
@@ -220,7 +226,7 @@ impl<T: Float> T {
     @builtin("fmin") @alias("fmin", "minimum", "minnum") pub extern fn min(self, o: T) -> T
     @builtin("fmax") @alias("fmax", "maximum", "maxnum") pub extern fn max(self, o: T) -> T
     /// The nearest value in least..=most: ```1.5.clamp(0.0, 1.0) == 1.0```
-    pub fn clamp(self, least: T, most: T) -> T { self.min(most).max(least) }
+    pub fn clamp(self, least: T, most: T) -> T requires !(least > most) { self.max(least).min(most) }
     /// Without its sign: ```(-3.5).abs() == 3.5```
     @builtin("fabs") @alias("fabs") pub extern fn abs(self) -> T
     /// ```2.25.sqrt() == 1.5 && (-1.0).sqrt().is_nan()```

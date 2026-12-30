@@ -1,0 +1,36 @@
+//! atomic_wait.rush: verifies `sync.atomic_wait` and `sync.atomic_wake` semantics.
+
+fn waker(a: Atomic<u32>) uses shared, waits {
+    time.sleep(Duration.from_millis(5))
+    a.store(u32(2))
+    sync.atomic_wake(a, true)
+}
+
+fn main() uses shared, waits {
+    let a = Atomic(u32(1))
+
+    // 1. Mismatched expected value returns immediately without blocking for timeout.
+    let t0 = time.now()
+    let _ = sync.atomic_wait(a, u32(0), 50_000_000)
+    let ms0 = t0.elapsed().as_millis()
+    assert ms0 < 20, f"expected immediate return on mismatch, took {ms0} ms"
+
+    // 2. Matching expected value waits until timeout expires.
+    let t1 = time.now()
+    let _ = sync.atomic_wait(a, u32(1), 5_000_000)
+    let ms1 = t1.elapsed().as_millis()
+    assert ms1 >= 3 && ms1 < 200, f"expected ~5 ms timeout, took {ms1} ms"
+
+    // 3. Cross-task wake unblocks waiter promptly.
+    let t2 = time.now()
+    let h = spawn waker(a)
+    while a.load() == u32(1) {
+        let _ = sync.atomic_wait(a, u32(1), 2_000_000_000)
+    }
+    h.join()
+    let ms2 = t2.elapsed().as_millis()
+    assert a.load() == u32(2), "expected updated value 2"
+    assert ms2 < 500, f"expected prompt wake, took {ms2} ms"
+
+    print("atomic_wait: 3 passed, 0 failed")
+}

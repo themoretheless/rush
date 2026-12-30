@@ -1,0 +1,50 @@
+// A view can be consumed in place, saved, or returned from a closure.
+// A later write to the source must not change any earlier view.
+fn groups(xs: [str]) -> List<[str]> {
+    xs.windows(2).filter(|w| w[0] != w[1]).map(|w| w).collect()
+}
+fn middle(xs: [str]) -> str {
+    for w in xs.windows(3) { if w[0] == w[2] { return w[1] } }
+    ""
+}
+fn reassign(mut xs: List<str>) -> List<str> {
+    mut saved = List<str>()
+    for s in xs {
+        xs[saved.len()] = "changed"
+        saved.push(s)
+    }
+    saved
+}
+fn adjust(mut xs: List<int>) -> List<[int]> {
+    mut out = List<[int]>()
+    for w in xs.windows(3) {
+        xs[out.len()] += 100
+        out.push(w)
+    }
+    out
+}
+fn main() {
+    mut xs = (0..5).map(|i| f"key-{i % 2}").collect()
+    let keep = groups(xs)
+    let name = middle(xs)
+    let same = xs.windows(2).filter(|w| w[0] == w[1]).count()
+    assert same == 0
+    mut seen = 0
+    let selected = xs.windows(2).filter(|w| {
+        seen += 1
+        w[0] == "key-0"
+    }).filter(|w| w[1] == "key-1").count()
+    assert selected == 2 && seen == 4
+    let empty = xs.windows(8).filter(|w| { seen += 1; w[0].len() > 0 }).count()
+    assert empty == 0 && seen == 4
+    let before = reassign(mut xs)
+    assert xs[0] == "changed" && xs[4] == "changed"
+    xs.clear()
+    assert keep.len() == 4 && keep[0][1] == "key-1" && keep[3][1] == "key-0"
+    assert name == "key-1" && before[2] == "key-0" && before[3] == "key-1"
+    mut ns = (0..17).collect()
+    let ws = adjust(mut ns)
+    assert ns[8] == 108 && ns[16] == 16 && ws.len() == 15
+    for i in 0..15 { for j in 0..3 { assert ws[i][j] == i + j } }
+    print("ok")
+}

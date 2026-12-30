@@ -712,11 +712,30 @@ fn mx_convert(mut x: Msl, mut k: Gpu, m: Ir, v: int, t: int) {
     put(x.o, 41)
 }
 
-// The functions of C that are exact
+// The functions of C that are exact, plus workgroup shared-memory / barrier intrinsics
 fn mx_callx(mut x: Msl, mut k: Gpu, m: Ir, v: int) {
     let name = m.ins.x[v]
     let n = m.ins.b[v]
     let at = m.ins.a[v]
+    let wg = gpu_is_wg(m, v)
+    if wg > 0 {
+        if wg == 1 { put_str(x.o, "(i64)tid.x") ; return }
+        if wg == 2 { put_str(x.o, "(i64)gid.x") ; return }
+        if wg == 3 { put_str(x.o, "(i64)tgs.x") ; return }
+        if wg == 5 {
+            put_str(x.o, "rt_wg[(uint)(")
+            mx(x, k, m, m.pool.d[at], CT_INT(), 0)
+            put_str(x.o, ") & 4095u]")
+            return
+        }
+        if wg == 7 {
+            put_str(x.o, "as_type<i32>(rt_wg[(uint)(")
+            mx(x, k, m, m.pool.d[at], CT_INT(), 0)
+            put_str(x.o, ") & 4095u])")
+            return
+        }
+        return
+    }
     let f = msl_function(m, name)
     if f == 0 || n != (if f >= 8 { 3 } else if f >= 6 { 2 } else { 1 }) {
         gpu_fail_name(k, m, v, "the function ", name, " does not exist in a kernel; the functions of math are written in Rush and can be used")

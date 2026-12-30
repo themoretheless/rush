@@ -1,0 +1,52 @@
+// Allocate independent subtrees in a growing region. Update one
+// descendant and check both it and its siblings after the update.
+struct Fork { x: Fork?, y: Fork? }
+struct Three { a: Three?, b: Three?, c: Three? }
+
+fn fork(h: int) -> Fork
+    requires h >= 0
+{
+    if h == 0 { return Fork(None, None) }
+    Fork(fork(h - 1), fork(h - 1))
+}
+
+fn tree(h: int) -> Three {
+    if h == 0 { return Three(None, None, None) }
+    Three(tree(h - 1), tree(h - 1), tree(h - 1))
+}
+
+fn size(t: Fork) -> int {
+    match (t.x, t.y) {
+        (Some(a), Some(b)) => size(a) + size(b) + 1,
+        (None, None) => 1,
+        _ => -1,
+    }
+}
+
+fn nodes(t: Three) -> int {
+    match (t.a, t.b, t.c) {
+        (Some(a), Some(b), Some(c)) => nodes(a) + nodes(b) + nodes(c) + 1,
+        (None, None, None) => 1,
+        _ => -1,
+    }
+}
+
+fn main() {
+    mut n = 1
+    for i in 0..7 {
+        let t = tree(i)
+        assert nodes(t) == n
+        n = n * 3 + 1
+    }
+    for i in 0..11 {
+        mut t = fork(i)
+        assert size(t) == (2 << i) - 1
+        if i >= 2 {
+            t.x = fork(1)
+            assert size(t) == (1 << i) + 3
+        }
+    }
+    let bad = attempt { fork(-1) }
+    assert bad is Err(_)
+    print("ok")
+}

@@ -52,3 +52,35 @@ pub fn stats() -> GpuStats uses gpu {
 /// gpu.keep([1.0, 2.0])
 /// ```
 pub fn keep<T>(x: T) uses gpu { }
+
+/// Explicitly pins a byte buffer on discrete GPU memory.
+pub fn keep_bytes(data: [u8]) uses gpu { sys.gpu_keep_bytes(data) }
+
+/// Explicitly pins an f32 buffer on discrete GPU memory.
+pub fn keep_f32(data: [f32]) uses gpu { sys.gpu_keep_f32(data) }
+
+// ---- workgroup shared memory and barriers (valid inside `par(gpu) for` loops) ---------------------------------------
+
+/// Thread index within the current workgroup (0..group_size()).
+pub fn local_id() -> int { sys.gpu_wg_local_id() }
+
+/// Workgroup index within the grid.
+pub fn group_id() -> int { sys.gpu_wg_group_id() }
+
+/// Number of threads per workgroup.
+pub fn group_size() -> int { sys.gpu_wg_group_size() }
+
+/// Workgroup execution & shared-memory barrier (`threadgroup_barrier` on Metal, `bar.sync 0` on CUDA).
+pub fn barrier() { sys.gpu_wg_barrier() }
+
+/// Reads an `f32` from workgroup shared memory (zero-initialized at kernel start, 4096 slots).
+pub fn shared_load_f32(idx: int) -> f32 { sys.gpu_wg_load_f32(idx) }
+
+/// Writes an `f32` to workgroup shared memory (zero-initialized at kernel start, 4096 slots).
+pub fn shared_store_f32(idx: int, v: f32) { sys.gpu_wg_store_f32(idx, v) }
+
+/// Reads an `i32` from workgroup shared memory (zero-initialized at kernel start, 4096 slots).
+pub fn shared_load_i32(idx: int) -> i32 { sys.gpu_wg_load_i32(idx) }
+
+/// Writes an `i32` to workgroup shared memory (zero-initialized at kernel start, 4096 slots).
+pub fn shared_store_i32(idx: int, v: i32) { sys.gpu_wg_store_i32(idx, v) }

@@ -1874,6 +1874,48 @@ FUNC rt_gpu_info
 // rt_gpu_keep(address, bytes): nobody changes this memory any more. There is only one memory, so nothing has to be done
 FUNC rt_gpu_keep
     ret
+
+// Workgroup shared-memory CPU fallback (16 KiB = 4096 * 4 bytes, zero-initialized)
+ZEROS Lwg_cpu_mem, 16384, 4
+
+FUNC rt_gpu_wg_local_id
+    mov x0, #0
+    ret
+
+FUNC rt_gpu_wg_group_id
+    mov x0, #0
+    ret
+
+FUNC rt_gpu_wg_group_size
+    mov x0, #1
+    ret
+
+FUNC rt_gpu_wg_barrier
+    ret
+
+FUNC rt_gpu_wg_load_f32
+    and x0, x0, #4095
+    ADDRESS x9, Lwg_cpu_mem
+    ldr s0, [x9, x0, lsl #2]
+    ret
+
+FUNC rt_gpu_wg_store_f32
+    and x0, x0, #4095
+    ADDRESS x9, Lwg_cpu_mem
+    str s0, [x9, x0, lsl #2]
+    ret
+
+FUNC rt_gpu_wg_load_i32
+    and x0, x0, #4095
+    ADDRESS x9, Lwg_cpu_mem
+    ldr w0, [x9, x0, lsl #2]
+    ret
+
+FUNC rt_gpu_wg_store_i32
+    and x0, x0, #4095
+    ADDRESS x9, Lwg_cpu_mem
+    str w1, [x9, x0, lsl #2]
+    ret
 // ---- the launch and the wait ----------------------------------------------------------------------------------------------------
 LOCAL Lkey
     b _CC_SHA256

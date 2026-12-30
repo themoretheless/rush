@@ -1,0 +1,53 @@
+// Repeated searches over a read-only table. Reject most records with
+// a floating expression and keep the first candidate in case of a tie.
+struct Point { x: f64, y: f64, z: f64, cost: f64 }
+fn points(n: int) -> List<Point> {
+    (0..n).map(|i| Point(f64(i % 7), f64(i % 3), f64(i % 2), f64(i % 13))).collect()
+}
+fn key(p: Point, k: f64) -> f64? {
+    let a = p.x * p.x + p.y * p.y + p.z * p.z - p.cost * p.cost
+    let b = p.x * k + p.y * 0.125 + p.z
+    let u = b * b - a
+    if u < 0.0 { return None }
+    let q = b - u.sqrt()
+    if q > 0.0 { Some(q) } else { None }
+}
+fn pick(xs: [Point], k: f64) -> f64 {
+    let hits = xs.filter_map(|p| key(p, k).map(|v| (v, p)))
+    match hits.min_by(|a, b| a.0 < b.0) {
+        Some((d, p)) => (p.x + p.y + p.z) * d + p.cost,
+        None => -123.0,
+    }
+}
+@inline(never) fn reference(xs: [Point], k: f64) -> f64 {
+    mut best = f64.INFINITY
+    mut result = -123.0
+    for p in xs {
+        if let Some(q) = key(p, k) {
+            if q < best { best = q; result = (p.x + p.y + p.z) * q + p.cost }
+        }
+    }
+    result
+}
+fn probe(n: int, rounds: int) {
+    let xs = points(n)
+    mut answer = 0.0
+    for j in 0..rounds {
+        let k = f64(j % 201 - 30) * 0.015625
+        answer += pick(xs, k)
+    }
+    mut want = 0.0
+    for j in 0..rounds {
+        let k = f64(j % 201 - 30) * 0.015625
+        want += reference(xs, k)
+    }
+    assert answer == want
+}
+fn main() {
+    for n in [0, 1, 2, 3, 5, 6, 7, 8, 9, 15, 16, 29, 31, 32, 33, 54, 62, 63, 64, 65, 143] {
+        probe(n, 207)
+    }
+    probe(32, 0)
+    probe(24, 1)
+    print("ok")
+}

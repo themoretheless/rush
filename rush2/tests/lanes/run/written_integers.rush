@@ -1,0 +1,57 @@
+// The integer receiver is evaluated exactly once. User formatting,
+// borrowed prefixes and assignments with an aliased suffix stay visible.
+struct Ticket { value: int }
+impl Ticket {
+    fn to_string(self) -> String { f"[{self.value}]" }
+}
+
+fn next(mut i: int) -> int {
+    i += 1
+    i
+}
+
+fn mixed(mut start: String, k: int) {
+    // All four receivers may need scratch space in the same expression.
+    let old = start
+    start = start + k.to_string() + int.MIN.to_string() + u64.MAX.to_string() + k.to_string()
+    assert start == old + f"{k}-922337203685477580818446744073709551615{k}"
+}
+
+fn main() {
+    // A constant with no owned storage need not be empty.
+    mut literal = "value="
+    literal += int.MIN.to_string()
+    assert literal == "value=-9223372036854775808"
+    mut long = "0123456789abcdef0123456789abcdef:"
+    long = long + u64.MAX.to_string() + "!"
+    assert long == "0123456789abcdef0123456789abcdef:18446744073709551615!"
+    for size in 0..68 {
+        mut t = String()
+        for _ in 0..size { t += 'a' }
+        mixed(mut t, -size)
+        mixed(mut t, 10000000 + size)
+    }
+    for cap in [0, 1, 28, 29, 30, 32, 63, 128, 4096] {
+        mut actual = String.with_capacity(cap)
+        mut expected = String()
+        for i in [int.MIN, -10000000, -123, -1, 0, 7, 85, 10000000, int.MAX] {
+            actual = actual + i.to_string() + "/"
+            expected += f"{i}/"
+            assert actual == expected
+        }
+        let before = actual
+        let u = u64.MAX
+        actual += u.to_string()
+        actual = actual + Ticket(value: -3).to_string() + "."
+        assert actual == before + "18446744073709551615[-3]."
+        assert before == expected
+        mut i = 9
+        actual.clear()
+        actual = actual + next(mut i).to_string() + "," + next(mut i).to_string()
+        actual += next(mut i).to_string()
+        assert actual == "10,1112" && i == 12
+        actual = actual + i.to_string() + actual
+        assert actual == "10,11121210,1112"
+    }
+    print("ok")
+}

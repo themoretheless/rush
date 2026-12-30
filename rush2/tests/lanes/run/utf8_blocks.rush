@@ -1,0 +1,31 @@
+// Validation must report the start of the first invalid sequence,
+// including a sequence that crosses the boundary of a vector block.
+fn invalid(prefix: int, bad: [u8], suffix: int) {
+    mut bytes: List<u8> = [97; prefix]
+    bytes.extend(bad)
+    for _ in 0..suffix { bytes.push(98) }
+    match str.from_utf8(bytes) {
+        Ok(_) => { assert false },
+        Err(e) => { assert e.kind == Format && e.text == f"no text in UTF-8: byte {prefix} does not belong there" },
+    }
+}
+
+fn main() {
+    for n in [0, 1, 15, 16, 61, 62, 63, 64, 125, 126, 127, 128, 191, 192, 253] {
+        invalid(n, b"\xe2\x82", 0)
+        invalid(n, b"\xf0\x80\x80\x80", 130)
+        invalid(n, b"\xc0\xbf", 130)
+        invalid(n, b"\xed\xa0\x80", 130)
+        invalid(n, b"\xf4\x90\x80\x80", 130)
+        invalid(n, b"\x80", 130)
+        mut a: List<u8> = [97; n]
+        a.extend(b"\xc2\x80\xe0\xa0\x80\xed\x9f\xbf\xf4\x8f\xbf\xbf")
+        for _ in 0..140 { a.push(122) }
+        assert str.from_utf8(a).is_ok()
+        a.push(255)
+        a.extend(b"\xe2\x82x\x80y")
+        let s = str.from_utf8_lossy(a)
+        assert s.ends_with("z\u{fffd}\u{fffd}x\u{fffd}y")
+    }
+    print("ok")
+}

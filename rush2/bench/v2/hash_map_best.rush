@@ -31,16 +31,21 @@ impl Table {
         Table(tags: [0; size + 16], slots: [Slot(); size])
     }
 
-    fn find(self, key: int) -> Place {
-        let (lo, hi) = u64.widening_mul(u64.wrapping(key), 0x9e37_79b9_7f4a_7c15)
-        let hash = hi ^ lo
-        let tag = u8.wrapping(hash >> 57) | 128
+    @inline fn find(self, key: int) -> Place {
+        // Use the upper half of the product for the starting slot. Mix
+        // in the top word separately for keys with many low zero bits.
+        let k = u64.wrapping(key)
+        let x = k *% 0x9e37_79b9_7f4a_7c15
+        let hash = x.rotate_right(32) ^ ((k >> 48) *% 0x9e37)
+        let tag = u8.wrapping(x >> 57) | 128
         let mask = self.slots.len() - 1
         mut start = int.wrapping(hash) & mask
         loop {
             let group = u8x16.load(self.tags, start)
             if let Some(first) = (group == tag).first_true() {
-                for k in first..16 {
+                let pos = (start + first) & mask
+                if self.slots[pos].key == key { return Place(pos, tag, found: true) }
+                for k in first + 1..16 {
                     let at = (start + k) & mask
                     if group[k] == tag && self.slots[at].key == key { return Place(at, tag, found: true) }
                 }

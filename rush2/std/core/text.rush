@@ -14,13 +14,13 @@ impl Ord for String { fn cmp(self, other: String) -> Ordering { let s: str = sel
 impl str {
     /// Bytes as text, when they are valid UTF-8: ```str.from_utf8([104, 105]) == Ok("hi")```
     pub fn from_utf8(bytes: [u8]) -> str ! Error {
-        let i = valid(mem.ptr(bytes), 0, bytes.len())
+        let i = first_bad(mem.ptr(bytes), bytes.len())
         if i < bytes.len() { Err(Error(f"no text in UTF-8: byte {i} does not belong there", Format)) } else { Ok(mem.text(mem.ptr(bytes), bytes.len())) }
     }
     /// The same, but what is wrong becomes U+FFFD: ```str.from_utf8_lossy([97, 255]) == "a\u{fffd}"```
     pub fn from_utf8_lossy(bytes: [u8]) -> str {
         let (p, n) = (mem.ptr(bytes), bytes.len())
-        mut i = valid(p, 0, n)
+        mut i = first_bad(p, n)
         if i == n { return mem.text(p, n) }
         mut (out, from) = (String.with_capacity(n +% 8), 0)
         while i < n {
@@ -46,11 +46,11 @@ impl str {
     @alias("substring", "cut") pub fn slice(self, from: int, to: int = int.MAX) -> str { let (a, b) = (border(self, from), border(self, to)); if a < b { part(self, a, b) } else { "" } }
 
     /// The position of the first place where s stands: ```"banana".find("an") == Some(1)```
-    @alias("index_of") pub fn find(self, s: str) -> int? { let i = search(self, s, 0); if i < 0 { None } else { Some(i) } }
+    @alias("index_of") pub fn find(self, s: str) -> int? { let i = first_match(self, s); if i < 0 { None } else { Some(i) } }
     /// The position of the last one: ```"banana".rfind("an") == Some(3)```
     @alias("last_index_of") pub fn rfind(self, s: str) -> int? { let i = search_back(self, s); if i < 0 { None } else { Some(i) } }
     /// ```"banana".contains("nan")```
-    @alias("includes") pub fn contains(self, s: str) -> bool { search(self, s, 0) >= 0 }
+    @alias("includes") pub fn contains(self, s: str) -> bool { first_match(self, s) >= 0 }
     /// ```"main.rush".starts_with("main") && "main.rush".ends_with(".rush")```
     @alias("startswith", "has_prefix") pub fn starts_with(self, s: str) -> bool { stands(self, s, 0) }
     @alias("endswith", "has_suffix") pub fn ends_with(self, s: str) -> bool { stands(self, s, self.len() - s.len()) }
@@ -85,6 +85,20 @@ impl str {
     @alias("replace_all") pub fn replace(self, old: str, new: str) -> String {
         assert !old.is_empty(), "replace needs a text to look for"
         mut (out, from) = (String(), 0)
+        if new.len() >= old.len() { out.reserve(self.len()) }
+        if new.len() == old.len() {
+            // Search the original bytes. Every hit has identical byte
+            // boundaries in the fresh output, even for multibyte text.
+            out += self
+            loop {
+                let i = search(self, old, from)
+                if i < 0 { break }
+                mem.copy(out.ptr.add(i), mem.text_ptr(new), new.len())
+                from = i +% old.len()
+            }
+            mem.touch(mut out)
+            return out
+        }
         loop {
             let i = search(self, old, from)
             if i < 0 { break }
@@ -220,33 +234,79 @@ impl Iter<str> for Split {
     }
 }
 pub struct Lines { s: str, i: int = 0 }
+// Compute the offsets once. visit passes each part directly to its
+// callback. It consumes the line even when the callback stops.
+@inline fn line_bounds(s: str, from: int) -> (int, int) {
+    let at = find_byte(s, '\n', from)
+    let to = if at < 0 { s.len() } else { at }
+    (if at > from && s.byte_at(at - 1) == '\r' { at -% 1 } else { to }, to +% 1)
+}
 impl Iter<str> for Lines {
     fn next(mut self) -> str? {
-        if self.i >= self.s.len() { return None }
         let from = self.i
-        let at = find_byte(self.s, '\n', from)
-        let to = if at < 0 { self.s.len() } else { at }
-        self.i = to +% 1
-        // The end of a line may be \r\n
-        Some(part(self.s, from, if at > from && self.s.byte_at(at - 1) == '\r' { at -% 1 } else { to }))
+        if from >= self.s.len() { return None }
+        let (end, next) = line_bounds(self.s, from)
+        self.i = next
+        Some(part(self.s, from, end))
+    }
+    fn visit(mut self, f: fn(str) -> bool) -> bool {
+        let p = mem.text_ptr(self.s)
+        let n = self.s.len()
+        // Look for either LF or CRLF in two words together. On a
+        // longer line continue with the same search used by next.
+        while self.i < n {
+            let from = self.i
+            let pos = if from <= n -% 16 {
+                let a = zeros(mem.word(p, from) ^ 0x0a0a_0a0a_0a0a_0a0a)
+                let b = zeros(mem.word(p, from +% 8) ^ 0x0a0a_0a0a_0a0a_0a0a)
+                if a == 0 { 8 +% (b.trailing_zeros() >> 3) } else { a.trailing_zeros() >> 3 }
+            } else { 16 }
+            let (to, next) = if pos == 16 {
+                line_bounds(self.s, from)
+            } else {
+                let at = from +% pos
+                (if pos > 0 && p.load(at -% 1) == '\r' { at -% 1 } else { at }, at +% 1)
+            }
+            self.i = next
+            if !f(part(self.s, from, to)) { return false }
+        }
+        true
     }
 }
 struct Words { s: str, i: int = 0 }
+// While there are only ordinary ASCII characters, the word is a run
+// between blanks. A control character or UTF-8 needs its character test.
+@inline fn word_bounds(s: str, from: int) -> (int, int) {
+    let n = s.len()
+    let p = mem.text_ptr(s)
+    mut i = from
+    while i < n && p.load(i).is_whitespace() { i = i +% 1 }
+    mut start = i
+    loop {
+        i = plain_end(s, i)
+        if i == n || p.load(i).is_whitespace() { return (start, i) }
+        let (c, size) = decode(s, i)
+        if c.is_whitespace() {
+            if start != i { return (start, i) }
+            i = i +% size
+            while i < n && p.load(i).is_whitespace() { i = i +% 1 }
+            start = i
+        } else { i = i +% size }
+    }
+}
 impl Iter<str> for Words {
     fn next(mut self) -> str? {
-        // No second name for the text: without the memory analysis that would be a copy for every word
-        mut i = self.i
-        while i < self.s.len() { let (c, n) = decode(self.s, i); if !c.is_whitespace() { break }; i = i +% n }
-        let from = i
-        while i < self.s.len() {
-            i = plain_end(self.s, i)
-            if i == self.s.len() { break }
-            let (c, n) = decode(self.s, i)
-            if c.is_whitespace() { break }
-            i = i +% n
+        let (from, end) = word_bounds(self.s, self.i)
+        self.i = end
+        if from < end { Some(part(self.s, from, end)) } else { None }
+    }
+    fn visit(mut self, f: fn(str) -> bool) -> bool {
+        loop {
+            let (from, end) = word_bounds(self.s, self.i)
+            self.i = end
+            if from == end { return true }
+            if !f(part(self.s, from, end)) { return false }
         }
-        self.i = i
-        if from < i { Some(part(self.s, from, i)) } else { None }
     }
 }
 
@@ -295,6 +355,18 @@ const ONES: u64 = 0x0101_0101_0101_0101
 const TOPS: u64 = 0x8080_8080_8080_8080
 /// The top bit of every byte that is 0; above the lowest of them there may be wrong ones
 @inline fn zeros(x: u64) -> u64 { (x -% ONES) & ~x & TOPS }
+@trusted("runtime/arm64/kernels_bytes.S") @reads(p) extern fn rk_find_byte(p: Ptr<u8>, n: int, b: int) -> int uses none
+@trusted("runtime/arm64/kernels_bytes.S") @reads(p) extern fn rk_find_pair(p: Ptr<u8>, n: int, a: int, b: int, distance: int) -> int uses none
+// Keep repeated short searches (split, lines and replace) on the inline word path.
+fn first_match(s: str, q: str) -> int {
+    if const mem.ARCH == "arm64" {
+        if s.len() >= 128 && !mem.computing() {
+            if q.len() == 1 { return rk_find_byte(mem.text_ptr(s), s.len(), int(q.byte_at(0))) }
+            if q.len() == 2 { return rk_find_pair(mem.text_ptr(s), s.len(), int(q.byte_at(0)), int(q.byte_at(1)), 1) }
+        }
+    }
+    search(s, q, 0)
+}
 /// The first place of a byte from position i on, -1 = nowhere
 fn find_byte(s: str, b: u8, i: int) -> int {
     let (p, n, all) = (mem.text_ptr(s), s.len(), ONES *% u64(b))
@@ -367,6 +439,20 @@ fn suffix(q: Ptr<u8>, m: int, small: bool) -> (int, int) {
     }
     (i, period)
 }
+@trusted("runtime/arm64/kernels_bytes.S") @reads(p) extern fn rk_utf8_check(p: Ptr<u8>, n: int) -> int uses none
+
+/// Use the vector check once per input. The scalar scanner also handles
+/// short runs and restarts after each replacement in from_utf8_lossy.
+fn first_bad(p: Ptr<u8>, n: int) -> int {
+    if const mem.ARCH == "arm64" {
+        if n >= 128 && !mem.computing() {
+            let i = rk_utf8_check(p, n)
+            return if i < 0 { n } else { i }
+        }
+    }
+    valid(p, 0, n)
+}
+
 /// The position of the first byte from i on that does not belong to a text in UTF-8, n when there is none
 fn valid(p: Ptr<u8>, i: int, n: int) -> int {
     mut i = i

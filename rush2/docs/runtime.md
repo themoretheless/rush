@@ -189,13 +189,38 @@ A pool of one thread per performance core and one per efficiency core, started a
 | `rt_worker() -> i` | number of the current thread in the loop that runs, 0..rt_threads(), also below `threads`. Two pieces that run at the same time have different numbers: room for one accumulator each. 0 outside of loops |
 | `rt_wait(address, expected, nanoseconds) -> 0, 1, 2` | sleeps while the 32 bits at the address are `expected`. 0 = woken, or the value differs, or nothing at all: look again; 1 = time is over; 2 = the task was asked to end. Less than 0 nanoseconds = no limit. A deadline of the scope counts as well |
 | `rt_wake(address, all)` | one thread that sleeps there, or all of them |
-| `rt_ring_put(ring, value, wait)`, `rt_ring_take(ring, to, wait)` | a value of up to 8 bytes goes into the ring of a channel or out of it. 0 done, 2 full or empty, 10 the same, but somebody who claimed before we asked to be woken is about to change it: sleep for a short time only, 3 closed; + 1: one of the other side has to be woken, + 4: one of the own side. `wait`: 0 the caller does not wait, 1 it will sleep when this fails, 2 it has slept and tries again. Nobody waits for a task of its own side, so with more tasks than cores none is held up longer than the one whose place it needs |
+| `rt_ring_put(ring, value, wait)`, `rt_ring_take(ring, to, wait)` | a value of up to 8 bytes goes into the ring of a channel or out of it. 0 done, 2 full or empty, 10 the same, but somebody who claimed before we asked to be woken is about to change it: sleep for a short time only, 3 closed; + 1: one of the other side has to be woken, + 4: one of the own side. `wait`: 0 the caller does not wait, 1 it will sleep when this fails, 2 it has slept and tries again. On arm64 a first blocking take can pass 3 for a bounded poll with no waiter registration. A ring of capacity one there exchanges its state and its value together. Closing it leaves the last value available. Nobody waits for a task of its own side, so with more tasks than cores none is held up longer than the one whose place it needs |
+| `rt_ring_write128(ring, turn)`, `rt_ring_read128(ring, turn)` | arm64 only. Try to claim 128 successive words. On failure return 0 without touching any cell, position or output word. The caller uses the single operation. On success write the release value at `turn` and return the first payload address. The caller must transfer all 128 words at stride 16 and store the release value with release ordering 8 bytes before the last payload. No checks, calls or exits can intervene |
 | `rt_ring_look(ring, room)` | stays with this ring for 50 microseconds at most, 1: look again, 0: nothing happened, sleep |
 | `rt_ring_leave(ring, room)` | a task that waited for a value (0) or for room (1) was asked to end |
 | `rt_ring_close(ring)`, `rt_ring_len(ring)` | nothing more is put in; values in it at some moment of the call |
 | `rt_yield()`, `rt_spin()` | other work goes first; one round of a loop that waits for a word to change |
 | `rt_block_begin()`, `rt_block_end()` | around calls that may sleep: the pool may start another thread meanwhile |
 | `rt_stalls(on)` | see below |
+
+On arm64 the compiler may reserve two single-slot rings together when a single spawned
+task captures both local handles. Each ring still supports multiple senders, multiple
+receivers, waits, cancellation and close. A task owns the 464-byte block. Its first base
+is 64-byte aligned and the second is 48 bytes later. Relative to each base, the state and
+value use bytes 0–15, the VM read counter uses 128–135, and the mask, capacity, waiter
+counts and group flags use 256–295. The VM also uses two turns with values at 384–415.
+These ranges must stay disjoint between the two bases. Both state pairs are 16-byte aligned.
+
+The private initial value of `Channel.place` can be a negated reservation address.
+The first operation under the creation lock publishes the positive address if the
+effective capacity is still one. Otherwise it allocates an ordinary ring. Zero means
+no reservation. A failed reservation never forces a new chunk. Ordinary rings have
+128-byte alignment.
+
+A group starts at a multiple of 128 on a power-of-two ring. The word at byte 288 records which sides
+have tried a group, bit 0 for sending and bit 1 for receiving. These are hints. Each successful claim
+checks all turns or a group mark and moves the whole counter with a compare and swap. A waiter mark
+on that counter forces the original single operation, as does a close on the sending side.
+
+The last turn with bit 63 set publishes a whole group. Individual operations still take one position at
+a time. The skipped turns are older than the next turn needed there. The last turn cannot be replaced
+until the corresponding side has claimed through the last position, so it remains valid for the suffix.
+An ordinary last turn gives no such guarantee. Earlier claims may still be in flight.
 
 A thread that waits for a task runs others that belong to it meanwhile, never foreign ones: those could wait for something the thread itself holds.
 

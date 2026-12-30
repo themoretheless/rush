@@ -488,3 +488,145 @@ fn XC_LE() -> int { return 14 }
 fn XC_G() -> int { return 15 }
 fn XC_EQF() -> int { return 16 }        // floats: equal and not P. The opposite is, as always, the number ^ 1
 fn XC_NEF() -> int { return 17 }
+
+// ---- AVX-512 (EVEX: AVX512F, AVX512_BF16, AVX512_FP16, AVX512_VNNI) ------------------------------
+// Encodes an EVEX descriptor word:
+//   bits 0..7   opcode
+//   bits 8..10  map (1=0F, 2=0F38, 3=0F3A, 5=MAP5, 6=MAP6)
+//   bits 11..12 pp  (0=none, 1=66, 2=F3, 3=F2)
+//   bit  13     W
+//   bits 14..20 disp8 tuple size N (1, 2, 4, 8, 16, 32, 64)
+fn xe_evex_op(opc: int, mm: int, pp: int, w_bit: int, tuple_n: int) -> int {
+    return (opc & 255) + ((mm & 7) << 8) + ((pp & 3) << 11) + ((w_bit & 1) << 13) + ((tuple_n & 127) << 14)
+}
+
+// EVEX ZMM register-register opmask/zeroing/broadcast prefix emitter (4-byte 0x62 P0 P1 P2 + opcode)
+// r, v, m: 0..31 (zmm/ymm/xmm or gpr 0..15); x: index register (0..31) or 0 when reg-reg without bit 4
+// evf: (k_mask & 7) + ((zeroing & 1) << 3) + ((bcast & 1) << 4) + ((ll & 3) << 5)
+fn xe_evex_head(mut b: Bytes, opw: int, r: int, v: int, x: int, m: int, evf: int) {
+    let mm = (opw >> 8) & 7
+    let pp = (opw >> 11) & 3
+    let wb = (opw >> 13) & 1
+    let k_mask = evf & 7
+    let zeroing = (evf >> 3) & 1
+    let bcast = (evf >> 4) & 1
+    let ll = (evf >> 5) & 3
+    let p0 = (if (r & 8) == 0 { 0x80 } else { 0 })
+           + (if (x & 8) == 0 { 0x40 } else { 0 })
+           + (if (m & 8) == 0 { 0x20 } else { 0 })
+           + (if (r & 16) == 0 { 0x10 } else { 0 })
+           + mm
+    let p1 = (wb << 7) + (((15 - (v & 15)) & 15) << 3) + 0x04 + pp
+    let p2 = (zeroing << 7) + (ll << 5) + (bcast << 4)
+           + (if (v & 16) == 0 { 0x08 } else { 0 }) + k_mask
+    put(b, 0x62)
+    put(b, p0)
+    put(b, p1)
+    put(b, p2)
+    put(b, opw & 255)
+}
+
+// EVEX register-register: in Intel EVEX reg-reg encoding, rm[4] is stored inverted in P0.X (bit 6).
+fn xe_evex_rr(mut b: Bytes, opw: int, r: int, v: int, m: int, k_mask: int, zeroing: int, ll: int) {
+    let x_enc = if (m & 16) != 0 { 8 } else { 0 }
+    let evf = (k_mask & 7) + ((zeroing & 1) << 3) + ((ll & 3) << 5)
+    xe_evex_head(b, opw, r, v, x_enc, m, evf)
+    put(b, 192 + ((r & 7) << 3) + (m & 7))
+}
+
+// EVEX register-register with immediate byte (e.g. vcmpps). evf packs k_mask/zeroing/ll as in xe_evex_head.
+fn xe_evex_rr_imm(mut b: Bytes, opw: int, r: int, v: int, m: int, evf: int, imm: int) {
+    let x_enc = if (m & 16) != 0 { 8 } else { 0 }
+    xe_evex_head(b, opw, r, v, x_enc, m, evf)
+    put(b, 192 + ((r & 7) << 3) + (m & 7))
+    put(b, imm & 255)
+}
+
+// EVEX register-memory with compressed disp8 * N tuple scaling (or broadcast scalar N=4/8).
+// k_mask: bits 0..2 = k0..k7, optional bit 3 = zeroing.
+fn xe_evex_rm(mut b: Bytes, opw: int, r: int, v: int, a: XMem, k_mask: int, bcast: int, ll: int) {
+    let base_reg = if a.rip == 1 { 0 } else { max2(a.base, 0) }
+    let idx_reg = max2(a.index, 0)
+    let evf = (k_mask & 15) + ((bcast & 1) << 4) + ((ll & 3) << 5)
+    xe_evex_head(b, opw, r, v, idx_reg, base_reg, evf)
+    let field = (r & 7) << 3
+    if a.rip == 1 {
+        put(b, field + 5)
+        put_u32(b, a.disp)
+        return
+    }
+    if a.base < 0 {
+        put(b, field + 4)
+        put(b, (a.scale << 6) + ((if a.index < 0 { 4 } else { a.index & 7 }) << 3) + 5)
+        put_u32(b, a.disp)
+        return
+    }
+    let wb = (opw >> 13) & 1
+    mut t_n = (opw >> 14) & 127
+    if bcast != 0 { t_n = if wb != 0 { 8 } else { 4 } }
+    if t_n == 0 { t_n = 1 }
+    let base = a.base & 7
+    let fits_c8 = (a.disp % t_n) == 0 && xe_short(a.disp / t_n)
+    let mode = if a.disp == 0 && base != 5 { 0 } else if fits_c8 { 64 } else { 128 }
+    if a.index >= 0 {
+        put(b, mode + field + 4)
+        put(b, (a.scale << 6) + ((a.index & 7) << 3) + base)
+    } else {
+        put(b, mode + field + base)
+        if base == 4 { put(b, 0x24) }
+    }
+    if mode == 64 { put(b, a.disp / t_n) }
+    if mode == 128 { put_u32(b, a.disp) }
+}
+
+// EVEX memory store (vmovups [mem], zmm): opcode 0x11 with r=src, m=mem
+fn xe_evex_mr(mut b: Bytes, opw: int, src: int, a: XMem, k_mask: int, ll: int) {
+    xe_evex_rm(b, opw, src, 0, a, k_mask, 0, ll)
+}
+
+// Opmask kmovw (VEX.L0.0F 90 /r and 92 /r)
+fn xe_kmovw_k_r(mut b: Bytes, k_dst: int, r_src: int) {
+    put(b, 0xC5)
+    put(b, 0xF8)
+    put(b, 0x92)
+    put(b, 192 + ((k_dst & 7) << 3) + (r_src & 7))
+}
+fn xe_kmovw_r_k(mut b: Bytes, r_dst: int, k_src: int) {
+    put(b, 0xC5)
+    put(b, 0xF8)
+    put(b, 0x93)
+    put(b, 192 + ((r_dst & 7) << 3) + (k_src & 7))
+}
+
+// AVX512F / BW / DQ / VNNI / BF16 / FP16 instruction words (tuple size set for 512-bit ZMM; pass ll=2 for 512b)
+fn XW_EVEX_MOVUPS() -> int { return xe_evex_op(0x10, 1, 0, 0, 64) }
+fn XW_EVEX_MOVUPSS() -> int { return xe_evex_op(0x11, 1, 0, 0, 64) }
+fn XW_EVEX_MOVAPS() -> int { return xe_evex_op(0x28, 1, 0, 0, 64) }
+fn XW_EVEX_MOVAPSS() -> int { return xe_evex_op(0x29, 1, 0, 0, 64) }
+fn XW_EVEX_ADDPS() -> int { return xe_evex_op(0x58, 1, 0, 0, 64) }
+fn XW_EVEX_ADDPD() -> int { return xe_evex_op(0x58, 1, 1, 1, 64) }
+fn XW_EVEX_SUBPS() -> int { return xe_evex_op(0x5C, 1, 0, 0, 64) }
+fn XW_EVEX_MULPS() -> int { return xe_evex_op(0x59, 1, 0, 0, 64) }
+fn XW_EVEX_MULPD() -> int { return xe_evex_op(0x59, 1, 1, 1, 64) }
+fn XW_EVEX_DIVPS() -> int { return xe_evex_op(0x5E, 1, 0, 0, 64) }
+fn XW_EVEX_MAXPS() -> int { return xe_evex_op(0x5F, 1, 0, 0, 64) }
+fn XW_EVEX_MINPS() -> int { return xe_evex_op(0x5D, 1, 0, 0, 64) }
+fn XW_EVEX_FMADD132PS() -> int { return xe_evex_op(0x98, 2, 1, 0, 64) }
+fn XW_EVEX_FMADD213PS() -> int { return xe_evex_op(0xA8, 2, 1, 0, 64) }
+fn XW_EVEX_FMADD231PS() -> int { return xe_evex_op(0xB8, 2, 1, 0, 64) }
+fn XW_EVEX_FMADD231PD() -> int { return xe_evex_op(0xB8, 2, 1, 1, 64) }
+fn XW_EVEX_BROADCASTSS() -> int { return xe_evex_op(0x18, 2, 1, 0, 4) }
+fn XW_EVEX_BROADCASTSD() -> int { return xe_evex_op(0x19, 2, 1, 1, 8) }
+fn XW_EVEX_PADDD() -> int { return xe_evex_op(0xFE, 1, 1, 0, 64) }
+fn XW_EVEX_PMULLD() -> int { return xe_evex_op(0x40, 2, 1, 0, 64) }
+fn XW_EVEX_CMPPS() -> int { return xe_evex_op(0xC2, 1, 0, 0, 64) }
+// AVX512_VNNI
+fn XW_EVEX_DPBUSD() -> int { return xe_evex_op(0x50, 2, 1, 0, 64) }
+// AVX512_BF16
+fn XW_EVEX_DPBF16PS() -> int { return xe_evex_op(0x52, 2, 2, 0, 64) }
+fn XW_EVEX_CVTNE2PS2BF16() -> int { return xe_evex_op(0x72, 2, 3, 0, 64) }
+fn XW_EVEX_CVTNEPS2BF16() -> int { return xe_evex_op(0x72, 2, 2, 0, 64) }
+// AVX512_FP16
+fn XW_EVEX_ADDPH() -> int { return xe_evex_op(0x58, 5, 0, 0, 64) }
+fn XW_EVEX_MULPH() -> int { return xe_evex_op(0x59, 5, 0, 0, 64) }
+fn XW_EVEX_FMADD231PH() -> int { return xe_evex_op(0xB8, 6, 1, 0, 64) }

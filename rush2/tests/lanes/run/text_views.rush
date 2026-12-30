@@ -1,0 +1,46 @@
+// Partially consume an iterator, stop a visitor and resume with next.
+// Aliases, saved parts and a trailing CR all have to survive.
+fn check(s: str) {
+    mut lines = s.lines()
+    mut expected = List<str>()
+    while let Some(x) = lines.next() { expected.push(x) }
+    mut out = List<str>()
+    for line in s.lines() { out.push(line) }
+    assert expected == out
+    mut it = s.lines()
+    mut i = 0
+    while i < expected.len() {
+        let v = it.visit(|x| { assert x == expected[i]; false })
+        assert !v
+        i += 1
+        if i < expected.len() { assert it.next() == Some(expected[i]); i += 1 }
+    }
+    assert it.visit(|x| false)
+    assert it.next() == None
+    mut words = s.split_whitespace()
+    mut want = List<str>()
+    while let Some(x) = words.next() { want.push(x) }
+    mut got = List<str>()
+    for w in s.split_whitespace() { got.push(w) }
+    assert want == got
+    mut more = s.split_whitespace()
+    for p in 0..want.len() {
+        let v = more.visit(|w| { assert w == want[p]; false })
+        assert !v
+    }
+    assert more.visit(|x| false)
+    assert more.next() == None
+}
+fn main() {
+    for s in ["", "\r", "\n", "\n\n", "a\n\r\n\rb\r", "α\r\n⚙\t\n文", "a b\t\n\n\n z\r", "aa\r\n\n\r\nbb\n"] { check(s) }
+    let mixed = "  a\u{85}é\u{a0}\u{1680}あ\u{200a}b\u{200b}\u{2028}\u{2029}\u{202f}a\u{205f}🐟\u{3000}"
+    check(mixed)
+    assert mixed.split_whitespace().collect() == ["a", "é", "あ", "b\u{200b}", "a", "🐟"]
+    for i in 0..65 {
+        mut t = ""
+        for _ in 0..i { t += 'z' }
+        t += "\r\n\n\u{b}\n🌊\tω\n\n\nabcdefghijk\r\nxyz\r"
+        check(t)
+    }
+    print("ok")
+}

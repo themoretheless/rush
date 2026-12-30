@@ -1,0 +1,47 @@
+// Repeated h = h*k + x with wrapping arithmetic. All output prefixes
+// must match, even for an even or negative k and after word overflow.
+fn fold(a: [int], seed: int) -> int {
+    mut h = seed
+    for x in a { h = h *% -7906 +% x }
+    h
+}
+fn narrow(a: [int]) -> u32 {
+    mut h: u32 = 0xffeffeed
+    for x in a { h = u32.wrapping(x) +% h *% 0xffff1235 }
+    h
+}
+fn trace(mut a: [int]) {
+    mut h = 0
+    for x in mut a {
+        h = h *% 37 +% x
+        x = h
+    }
+}
+fn checked(a: [int]) -> int {
+    mut h = 0
+    for x in a { h = h * 37 + x }
+    h
+}
+fn main() {
+    mut a = List<int>()
+    mut h = int.MIN
+    mut k: u32 = 0xffeffeed
+    mut x = 1
+    for n in 0..151 {
+        assert fold(a, int.MIN) == h && narrow(a) == k
+        x = x *% 987654321 +% 123456789
+        a.push(x)
+        h = h *% -7906 +% x
+        k = k *% 0xffff1235 +% u32.wrapping(x)
+    }
+    mut b = a
+    trace(mut b)
+    mut t = 0
+    for i in 0..a.len() {
+        t = t *% 37 +% a[i]
+        assert b[i] == t
+    }
+    let bad = attempt { checked([int.MAX, -1, 0, 0, 0, 0, 0, 0]) }
+    assert bad is Err(_)
+    print("ok")
+}

@@ -754,7 +754,302 @@ static void test_ring_held(i64 places) {
     if (places == 4) { SAME(rt_ring_put(ring, 7, 0) & ~1, 0); SAME(rt_ring_put(ring, 8, 0), 0); SAME(rt_ring_put(ring, 9, 0), 2); }
     CHECK(rt_now() - begin < 20000000000ull);
 }
+// All 64 bits belong to the value. Closing while it is present leaves
+// exactly that value to be taken. Check the wait and leave protocol too.
+static void test_ring_word(void) {
+    _Alignas(128) i64 ring[48 + 4];
+    i64 v, values[] = {0, 1, -1, 0x7fffffffffffffffLL, -0x7fffffffffffffffLL - 1, 0x6000000000000000LL};
+    for (unsigned i = 0; i < sizeof values / sizeof *values; i++) {
+        ring_new(ring, 2, 1);
+        SAME(rt_ring_len(ring), 0);
+        SAME(rt_ring_take(ring, &v, 0), 2);
+        SAME(rt_ring_put(ring, values[i], 0), 0);
+        SAME(rt_ring_len(ring), 1);
+        SAME(rt_ring_put(ring, values[i] ^ 3, 0), 2);
+        rt_ring_close(ring);
+        rt_ring_close(ring);
+        SAME(rt_ring_len(ring), 1);
+        SAME(rt_ring_put(ring, 47, 0), 3);
+        SAME(rt_ring_take(ring, &v, 0), 0);
+        SAME(v, values[i]);
+        SAME(rt_ring_len(ring), 0);
+        SAME(rt_ring_take(ring, &v, 0), 3);
+        SAME(rt_ring_put(ring, 0, 0), 3);
+    }
+    ring_new(ring, 2, 1);
+    SAME(rt_ring_take(ring, &v, 1), 2);
+    SAME(rt_ring_take(ring, &v, 2), 2);
+    SAME(ring[34], 1);
+    SAME(rt_ring_put(ring, -1, 0), 1);
+    SAME(rt_ring_take(ring, &v, 2), 0);
+    SAME(v, -1);
+    SAME(ring[34], 0);
+    SAME(rt_ring_put(ring, 13, 0), 0);
+    SAME(rt_ring_put(ring, 17, 1), 2);
+    SAME(rt_ring_put(ring, 17, 2), 2);
+    SAME(ring[35], 1);
+    SAME(rt_ring_take(ring, &v, 0), 1);
+    SAME(v, 13);
+    SAME(rt_ring_put(ring, 17, 2), 0);
+    SAME(ring[35], 0);
+    SAME(rt_ring_put(ring, 83, 1), 2);
+    rt_ring_leave(ring, 1);
+    SAME(ring[35], 0);
+    SAME(rt_ring_take(ring, &v, 0) & ~1, 0);
+    SAME(v, 17);
+    SAME(rt_ring_take(ring, &v, 1), 2);
+    rt_ring_leave(ring, 0);
+    SAME(ring[34], 0);
+#if defined(__aarch64__)
+    // First poll of a blocking receive. Even on a larger ring this hint
+    // must never register a waiter or consume somebody else's count.
+    for (i64 capacity = 1; capacity <= 2; capacity++) {
+        ring_new(ring, 2, capacity);
+        SAME(rt_ring_take(ring, &v, 3), 2);
+        SAME(ring[34], 0);
+        SAME(rt_ring_take(ring, &v, 1), 2);
+        SAME(rt_ring_take(ring, &v, 3), 2);
+        SAME(ring[34], 1);
+        SAME(rt_ring_put(ring, -1, 0), 1);
+        rt_ring_close(ring);
+        SAME(rt_ring_take(ring, &v, 3), 0);
+        SAME(v, -1);
+        SAME(rt_ring_take(ring, &v, 3), 3);
+        SAME(ring[34], 1);
+        SAME(rt_ring_take(ring, &v, 2), 3);
+        SAME(ring[34], 0);
+    }
+#endif
+}
+
+#if defined(__aarch64__)
+enum { GROUP_WORDS = 128 };
+// The same accesses the compiler emits between a claim and the
+// release store. The pointer starts at the first value, one word
+// after its turn. No other thread can use those cells until release.
+static int put_batch(i64 *ring, const i64 *values) {
+    i64 turn;
+    i64 *p = rt_ring_write128(ring, &turn);
+    if (!p) return 0;
+    for (int i = 0; i < GROUP_WORDS; i++) p[2 * i] = values[i];
+    if ((((u64)turn / GROUP_WORDS) & 7) == 0) rt_yield();
+    __atomic_store_n(p + 2 * GROUP_WORDS - 3, turn, __ATOMIC_RELEASE);
+    return 1;
+}
+static int take_batch(i64 *ring, i64 *values) {
+    i64 turn;
+    i64 *p = rt_ring_read128(ring, &turn);
+    if (!p) return 0;
+    for (int i = 0; i < GROUP_WORDS; i++) values[i] = p[2 * i];
+    if ((((u64)turn / GROUP_WORDS) & 7) == 0) rt_yield();
+    __atomic_store_n(p + 2 * GROUP_WORDS - 3, turn, __ATOMIC_RELEASE);
+    return 1;
+}
+// A failed attempt leaves the sequence and the destination unchanged.
+// In particular an individual release of the last cell does not
+// prove that earlier turns are ready.
+static void test_ring_batch(void) {
+    _Alignas(128) i64 ring[48 + 4 * GROUP_WORDS];
+    i64 a[GROUP_WORDS], b[GROUP_WORDS];
+    for (int i = 0; i < GROUP_WORDS; i++) { a[i] = i & 1 ? i : -i; b[i] = 77; }
+    a[0] = INT64_MIN;
+    a[9] = INT64_MAX;
+    for (int i = 0; i < 4; i++) {
+        const int cap[4] = {1, 16, GROUP_WORDS - 1, 2 * GROUP_WORDS - 1};
+        ring_new(ring, 2 * GROUP_WORDS, cap[i]);
+        SAME(take_batch(ring, b), 0);
+        SAME(put_batch(ring, a), 0);
+        SAME(rt_ring_len(ring), 0);
+    }
+    ring_new(ring, 2 * GROUP_WORDS, 2 * GROUP_WORDS);
+    SAME(take_batch(ring, b), 0);
+    ring[48 + 2 * 17] = 16;
+    SAME(put_batch(ring, a), 0);
+    SAME(rt_ring_len(ring), 0);
+    ring[48 + 2 * 17] = 17;
+    SAME(put_batch(ring, a), 1);
+    // Standalone completions in arbitrary order, with a claim still in flight.
+    for (int i = 0; i < GROUP_WORDS; i++) ring[48 + 2 * i] = i + 1;
+    ring[48 + 2 * 17] = 17;
+    SAME(take_batch(ring, b), 0);
+    SAME(rt_ring_len(ring), GROUP_WORDS);
+    for (int i = 0; i < GROUP_WORDS; i++) SAME(b[i], 77);
+    ring[48 + 2 * 17] = 18;
+    SAME(put_batch(ring, a), 1);
+    SAME(put_batch(ring, a), 0);
+    SAME(rt_ring_len(ring), 2 * GROUP_WORDS);
+    SAME(take_batch(ring, b), 1);
+    for (int i = 0; i < GROUP_WORDS; i++) SAME(b[i], a[i]);
+    for (int i = 0; i < GROUP_WORDS; i++) { i64 v; SAME(rt_ring_take(ring, &v, 0), 0); SAME(v, a[i]); }
+    for (int i = 0; i < GROUP_WORDS; i++) SAME(rt_ring_put(ring, a[i], 0), 0);
+    rt_ring_close(ring);
+    SAME(put_batch(ring, a), 0);
+    SAME(take_batch(ring, b), 1);
+    for (int i = 0; i < GROUP_WORDS; i++) SAME(b[i], a[i]);
+    SAME(take_batch(ring, b), 0);
+    SAME(rt_ring_len(ring), 0);
+
+    // Registration of an opposite waiter forces the single-word path.
+    ring_new(ring, GROUP_WORDS, GROUP_WORDS);
+    SAME(take_batch(ring, b), 0);
+    i64 v;
+    SAME(rt_ring_take(ring, &v, 1), 2);
+    SAME(put_batch(ring, a), 0);
+    SAME(rt_ring_put(ring, 5, 0), 1);
+    SAME(rt_ring_take(ring, &v, 2), 0);
+    SAME(v, 5);
+    SAME(put_batch(ring, a), 0);   // would cross the end
+    for (int i = 0; i < GROUP_WORDS - 1; i++) {
+        SAME(rt_ring_put(ring, i, 0), 0);
+        SAME(rt_ring_take(ring, &v, 0), 0);
+        SAME(v, i);
+    }
+    SAME(put_batch(ring, a), 1);
+    SAME(rt_ring_put(ring, 37, 1), 2);
+    SAME(take_batch(ring, b), 0);
+    SAME(rt_ring_take(ring, &v, 0), 1);
+    SAME(v, a[0]);
+    SAME(rt_ring_put(ring, 37, 2), 0);
+    SAME(rt_ring_len(ring), GROUP_WORDS);
+    SAME(ring[34], 0);
+    SAME(ring[35], 0);
+
+    // A group claimed just before close still belongs to the queue.
+    // The waiter that arrived after the claim must get a bounded retry.
+    ring_new(ring, GROUP_WORDS, GROUP_WORDS);
+    ring[0] = GROUP_WORDS;
+    rt_ring_close(ring);
+    SAME(rt_ring_take(ring, &v, 0), 2);
+    SAME(rt_ring_take(ring, &v, 1), 10);
+    for (int i = 0; i < GROUP_WORDS; i++) ring[48 + 2 * i + 1] = a[i];
+    ring[48 + 2 * (GROUP_WORDS - 1)] = INT64_MIN + GROUP_WORDS;
+    SAME(rt_ring_take(ring, &v, 2), 0);
+    SAME(v, a[0]);
+    for (int i = 1; i < GROUP_WORDS; i++) {
+        SAME(rt_ring_take(ring, &v, 0), 0);
+        SAME(v, a[i]);
+    }
+    SAME(rt_ring_take(ring, &v, 0), 3);
+    SAME(ring[34], 0);
+    SAME(rt_ring_len(ring), 0);
+
+    // Full groups and individual claims can alternate. Drain a prefix
+    // of a published group, wrap, and fill the vacated places again.
+    // The remaining suffix must still be readable after each wrap.
+    for (int n = 1; n <= GROUP_WORDS; n++) {
+        ring_new(ring, 2 * GROUP_WORDS, 2 * GROUP_WORDS);
+        SAME(put_batch(ring, a), 0);
+        SAME(rt_ring_len(ring), 0);
+        SAME(take_batch(ring, b), 0);
+        SAME(put_batch(ring, a), 1);
+        SAME(put_batch(ring, a), 1);
+        for (int i = 0; i < n; i++) {
+            SAME(rt_ring_take(ring, &v, 0), 0);
+            SAME(v, a[i]);
+            SAME(rt_ring_put(ring, ~v, 0), 0);
+        }
+        for (int i = n; i < GROUP_WORDS; i++) {
+            SAME(rt_ring_take(ring, &v, 0), 0);
+            SAME(v, a[i]);
+        }
+        SAME(take_batch(ring, b), 1);
+        for (int i = 0; i < GROUP_WORDS; i++) SAME(b[i], a[i]);
+        for (int i = n; i < GROUP_WORDS; i++) SAME(rt_ring_put(ring, ~a[i], 0), 0);
+        SAME(take_batch(ring, b), 1);
+        for (int i = 0; i < GROUP_WORDS; i++) SAME(b[i], ~a[i]);
+        for (int i = 0; i < GROUP_WORDS; i++) {
+            SAME(rt_ring_put(ring, a[i], 0), 0);
+            SAME(rt_ring_take(ring, &v, 0), 0);
+            SAME(v, a[i]);
+        }
+        SAME(put_batch(ring, a), 1);
+        SAME(take_batch(ring, b), 1);
+        for (int i = 0; i < GROUP_WORDS; i++) SAME(b[i], a[i]);
+        SAME(rt_ring_len(ring), 0);
+    }
+}
+
+// Mix single operations, failed claims and full groups. Each value
+// identifies its sender and sequence. A receiver must see each sender
+// in increasing order and together they must see each value once.
+typedef struct {
+    i64 *ring;
+    int senders, n;
+    u32 came, room;
+    atomic_int left, wrong;
+    atomic_uchar *seen;
+} Traffic;
+typedef struct { Traffic *q; int id; } Stream;
+
+static void *ring_group_thread(void *env) {
+    Stream *s = env;
+    Traffic *q = s->q;
+    i64 batch[GROUP_WORDS];
+    if (s->id < q->senders) {
+        for (int i = 0; i < q->n;) {
+            i64 x = (i64)s->id * q->n + i;
+            if (i + GROUP_WORDS <= q->n && (i + s->id) % 7 != 5) {
+                for (int j = 0; j < GROUP_WORDS; j++) batch[j] = x + j;
+                if (put_batch(q->ring, batch)) { i += GROUP_WORDS; continue; }
+            }
+            if (!ring_send(q->ring, x, &q->came, &q->room)) { atomic_fetch_add(&q->wrong, 1); break; }
+            i++;
+        }
+        if (atomic_fetch_sub(&q->left, 1) == 1) {
+            rt_ring_close(q->ring);
+            ring_signal(&q->came, 1);
+            ring_signal(&q->room, 1);
+        }
+    } else {
+        int last[16] = {0};
+        for (int i = 0;; i++) {
+            int k = GROUP_WORDS;
+            if ((i + s->id) % 11 == 0 || !take_batch(q->ring, batch)) {
+                if (!ring_recv(q->ring, batch, &q->came, &q->room)) break;
+                k = 1;
+            }
+            for (int j = 0; j < k; j++) {
+                i64 x = batch[j];
+                if (x < 0 || x >= q->senders * q->n) { atomic_fetch_add(&q->wrong, 1); continue; }
+                int sender = (int)(x / q->n);
+                int number = (int)(x % q->n) + 1;
+                if (atomic_exchange(q->seen + x, 1) || number <= last[sender]) atomic_fetch_add(&q->wrong, 1);
+                last[sender] = number;
+            }
+        }
+    }
+    return NULL;
+}
+static void ring_mix(int senders, int takers, int places, int n) {
+    _Alignas(128) i64 ring[48 + 2048];
+    ring_new(ring, places, places);
+    Traffic q = {.ring = ring, .senders = senders, .n = n, .left = senders, .seen = calloc(senders * n, sizeof(atomic_uchar))};
+    pthread_t threads[32];
+    Stream s[32];
+    for (int i = 0; i < senders + takers; i++) {
+        s[i] = (Stream){&q, i};
+        SAME(pthread_create(&threads[i], NULL, ring_group_thread, &s[i]), 0);
+    }
+    for (int i = 0; i < senders + takers; i++) pthread_join(threads[i], NULL);
+    SAME(q.wrong, 0);
+    int missing = 0;
+    for (int i = 0; i < senders * n; i++) if (!atomic_load(q.seen + i)) missing++;
+    SAME(missing, 0);
+    free(q.seen);
+    SAME(rt_ring_len(ring), 0);
+    SAME(ring[34], 0);
+    SAME(ring[35], 0);
+}
+#endif
+
 static void test_ring(void) {
+    test_ring_word();
+#if defined(__aarch64__)
+    test_ring_batch();
+    ring_mix(1, 1, GROUP_WORDS, 4097);
+    ring_mix(3, 5, 2 * GROUP_WORDS, 8191);
+    ring_mix(7, 3, 1024, 4099);
+#endif
     i64 n = 3000 * scale;
     int sides[][2] = {{1, 1}, {1, 4}, {4, 1}, {3, 3}, {6, 6}};
     i64 rings[][2] = {{2, 1}, {2, 2}, {4, 3}, {64, 40}, {1024, 1024}};

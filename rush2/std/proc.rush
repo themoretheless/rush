@@ -143,11 +143,11 @@ fn pass_on(mut out: List<u8>, mut errors: List<u8>) {
     errors.clear()
 }
 
-/// A program started with interactive stdin/stdout pipes. Closes/kills on drop.
+/// A program started with interactive stdin/stdout pipes. Stderr is discarded. Closes/kills on drop.
 pub struct PipedChild { running: DoorRunning }
 
 pub fn spawn_piped(program: str, args: [str] = [], dir: str = ".") -> PipedChild ! Error uses proc(program) {
-    let running = door.start(program, args, dir, true, "start")?
+    let running = door.start(program, args, dir, true, "start", interactive: true)?
     if running.pipes.len() < 2 {
         sys.proc_signal(running.process.id, KILLED)
         return Err(sys.refuse(Other, "start", program, "interactive pipes unavailable"))

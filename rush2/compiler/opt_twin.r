@@ -441,10 +441,12 @@ fn tw_loop(mut m: Ir, mut g: Cfg, r: int) -> bool {
     // What lp_trip asks for may use the list
     tw_early(m, g, t)
     let trip = g.w.v.trip
-    let rounds = lp_bin(m, g, O_AND(), T_I64(), trip, lp_int(m, g, T_I64(), 0 - 2))
+    let rem = twr_shape(m, g, t)
+    let width = if rem >= 0 { TWR_WIDTH() } else { 2 }
+    let rounds = lp_bin(m, g, O_AND(), T_I64(), trip, lp_int(m, g, T_I64(), 0 - width))
     let ok = lp_cmp(m, g, C_NE(), rounds, lp_int(m, g, T_I64(), 0))
     if lp_const_is(m, ok, 0) { return false }
-    g.w.grown += 2 * lp_size(g, m, r) + 2 * step
+    g.w.grown += width * lp_size(g, m, r) + width * step
     g.w.a.n = 0
     g.w.b.n = 0
     g.w.s.n = 0
@@ -464,7 +466,7 @@ fn tw_loop(mut m: Ir, mut g: Cfg, r: int) -> bool {
     // The way into the loop itself: from the front, or from behind the new one
     let rest = lp_block_before(m, t.head)
     let front = lp_block_before(m, rest)
-    let out = tw_write(m, g, t, front, rest, rounds)
+    let out = if rem >= 0 { twr_write(m, g, t, front, rest, rounds, rem) } else { tw_write(m, g, t, front, rest, rounds) }
     lp_jmp(m, front, m.blk.nx[front])
     let exit = ve_exit(m, g, r)
     p = m.blk.first[t.head]
@@ -494,7 +496,6 @@ fn tw_loop(mut m: Ir, mut g: Cfg, r: int) -> bool {
 
 // All loops of the function; the graph is up to date and the loops are in canonical form
 fn tw_loops(mut m: Ir, mut g: Cfg, f: int) -> bool {
-    if m.ops.flags[O_NO_RECORDS()] == 0 { return false }
     mut any = false
     mut r = g.w.t.n - 1
     while r >= 0 {

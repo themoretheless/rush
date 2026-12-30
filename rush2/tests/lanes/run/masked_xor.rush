@@ -1,0 +1,33 @@
+// Three independent inputs. The mask can have bits set inside a byte.
+// A selected zero and a selected nonzero byte must stay distinct.
+@inline(never) fn check(x: u8x16, y: u8x16, z: u8x16) -> bool {
+    let a = x ^ (y ^ z)
+    let b = (y & ~z) ^ x
+    let c = y ^ (~x & z)
+    let d = x ^ (y < z).select(u8x16.splat(0), y)
+    let e = (y >= z).select(u8x16.splat(1), z) ^ y
+    let f = (y < x).select(z, u8x16.splat(0)) ^ x
+    let g = y ^ (x | ~z)
+    let h = z ^ (x & y)
+    for i in 0..16 {
+        let p = x[i]
+        let q = y[i]
+        let r = z[i]
+        if a[i] != (p ^ q ^ r) || b[i] != (p ^ (q & ~r)) { return false }
+        if c[i] != (q ^ (r & ~p)) || d[i] != (p ^ (if q < r { 0 } else { q })) { return false }
+        if e[i] != (q ^ (if q >= r { 1 } else { r })) { return false }
+        if f[i] != (p ^ (if q < p { r } else { 0 })) { return false }
+        if g[i] != (q ^ (p | ~r)) || h[i] != (r ^ (p & q)) { return false }
+    }
+    true
+}
+
+fn main() {
+    for s in 0..256 {
+        let a = u8x16.from((0..16).map(|i| u8.wrapping(s + i * 31)).collect())
+        let b = u8x16.from((0..16).map(|i| u8.wrapping(3 * s + 7 - i)).collect())
+        let c = u8x16.from((0..16).map(|i| u8.wrapping(s * i * 9)).collect())
+        assert check(a, b, c)
+    }
+    print("ok")
+}

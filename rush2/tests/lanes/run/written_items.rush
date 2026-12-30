@@ -1,0 +1,31 @@
+// A write to memory behind a list in a closure changes the outer list,
+// even though it does not change the address, length or capacity.
+fn run(mut xs: List<int>) -> List<[int]> {
+    mut at = 0
+    let keep = xs.windows(2).map(|w| {
+        xs[at] = -999
+        at += 1
+        w
+    }).collect()
+    assert at == 3
+    keep
+}
+fn adjust(mut x: int) { x += 7 }
+fn call(f: fn(int), i: int) { f(i) }
+fn main() {
+    mut xs = (1..5).collect()
+    let keep = run(mut xs)
+    assert xs[0] == -999 && xs[2] == -999 && xs[3] == 4
+    for i in 0..3 {
+        assert keep[i][0] == i + 1 && keep[i][1] == i + 2
+    }
+    mut nums = (0..5).collect()
+    call(|i| nums[i] += 9, 2)
+    call(|i| adjust(mut nums[i]), 4)
+    call(|i| call(|j| nums[j] *= 3, i), 2)
+    assert nums[2] == 33 && nums[4] == 11
+    let read = |i: int| nums[i]
+    nums[2] = 18
+    assert read(2) == 33 && nums[2] == 18
+    print("ok")
+}

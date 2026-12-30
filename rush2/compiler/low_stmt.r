@@ -218,7 +218,10 @@ fn do_let(mut f: Front, mut g: Low, n: int) {
             return
         }
     }
+    let before = g.s.me.rings.bind
+    g.s.me.rings.bind = if one { ring_binding(f, g, v, p) } else { 0 }
     let w = ex(f, g, v)
+    g.s.me.rings.bind = before
     if g.dead == 1 { return }
     if one {
         let x = rnum(f.ast.rf.d[p])
@@ -258,6 +261,22 @@ fn raw_bound(mut f: Front, mut g: Low, v: int, ty: int, n: int) -> int {
     place_set(f, g, q, v, ty, n)
     return make_val(g, q)
 }
+// A for-loop or a closure gets an immutable view for one invocation.
+// Give it the same lifetime as an ordinary function argument. Storing
+// or returning the view still goes through the rules for shared values.
+fn visit_view(f: Front, g: Low, v: int, n: int, ty: int) -> bool {
+    if f.ast.k.d[n] != P_BIND() || f.ast.b.d[n] != 0 { return false }
+    if ty != TY_STR() {
+        if ty_kind(f, ty) != K_RUN() { return false }
+        let et = run_elem(f, ty)
+        if et != TY_STR() && !is_int_ty(et) && !is_float_ty(et) { return false }
+    }
+    if f.lo.kind.d[v] == LK_PARAM() && f.lo.own.d[v] < 0 { return true }
+    if g.s.lp.st.n == 0 { return false }
+    let x = g.s.lp.st.d[g.s.lp.st.n - 1]
+    return f.ast.a.d[g.s.lp.node.d[x]] == n
+}
+
 fn var_bind_new(mut f: Front, mut g: Low, v: int, value0: int, ty: int, mu: int, n: int) {
     let value = raw_bound(f, g, value0, ty, n)
     let r = var_row(f, g, v)
@@ -267,9 +286,13 @@ fn var_bind_new(mut f: Front, mut g: Low, v: int, value0: int, ty: int, mu: int,
     if g.dead == 1 { g.s.vr.pl.d[r] = place_val(g, none_of(f, g, ty), rw, ty) ; return }
     // The owner of a resource needs a place that can be emptied when the resource goes to somebody else
     if mu == 0 && (read || (mem_bits(f, g, ty) & MV_RES()) == 0) {
-        let kept = mem_let(f, g, value, ty, MK_LOCAL(), n, f.lo.name.d[v])
+        let kind = if visit_view(f, g, v, n, ty) { MK_TEMP() } else { MK_LOCAL() }
+        let kept = mem_let(f, g, value, ty, kind, n, f.lo.name.d[v])
         g.s.vr.pl.d[r] = place_val(g, kept, rw, ty)
         g.s.pl.who.d[g.s.vr.pl.d[r]] = holder(g, kept)
+        if kept != no_val() && (of_lang(f, ty, LANG_LIST()) || ty_kind(f, ty) == K_RUN()) {
+            record_extent(f, g, run_elem(f, ty), part(g, kept, 0), part(g, kept, 1))
+        }
         return
     }
     let x = mem_var(f, g, MK_LOCAL(), ty, n, f.lo.name.d[v])
@@ -309,6 +332,7 @@ fn text_grows(mut f: Front, mut g: Low, p: int, v: int) -> bool {
 fn text_chain(mut f: Front, mut g: Low, n: int, p: int, v: int) {
     if f.ast.k.d[f.ast.b.d[v]] == N_BIN() { text_chain(f, g, n, p, f.ast.b.d[v]) }
     let c = f.ast.c.d[v]
+    if text_integer(f, g, n, p, c) { return }
     let ty = ty_after(f, g, c)
     let x = mem_snap(f, g, ex(f, g, c), ty, c)
     if g.dead == 1 { return }
@@ -473,6 +497,7 @@ fn part_put(mut f: Front, mut g: Low, p: int, v: int, n: int) {
 // p op= v: the indices of the place, the value, then the place is looked up once, read and changed
 fn assign_change(mut f: Front, mut g: Low, n: int, p: int, op: int, v: int) {
     if acc_add(f, g, n, p, op, v) { return }
+    if op == OP_ADD() && f.ast.rf.d[n] == 0 && text_integer(f, g, n, p, v) { return }
     let base = g.s.kept.n
     let own = g.s.wk.n
     let vty = ty_after(f, g, v)

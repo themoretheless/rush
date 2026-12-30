@@ -1,0 +1,71 @@
+// The order of a floating dot product matters unless every term and
+// every partial sum is exact. A write can end that guarantee at any step.
+fn dot(a: [f64], b: [f64]) -> f64 {
+    mut sum = 0.0
+    mut i = 0
+    while i < a.len() {
+        sum += a[i] * b[i]
+        i += 1
+    }
+    sum
+}
+
+fn update(mut a: [f64], b: [f64], edits: [f64]) -> u64 {
+    mut h: u64 = 7
+    for r in 0..edits.len() {
+        h = h *% 37 ^ u64.from_bits(dot(a, b))
+        a[r % a.len()] = edits[r]
+    }
+    h
+}
+
+// The changed index can itself be scaled.
+fn stride(mut a: [f64], b: [f64], edits: [f64]) -> u64 {
+    mut h: u64 = 7
+    for r in 0..edits.len() {
+        h = h *% 37 ^ u64.from_bits(dot(a, b))
+        a[(r % (a.len() / 2)) << 1] = edits[r]
+    }
+    h
+}
+
+// Store all the totals so there is no single-update recurrence.
+fn reference(mut a: [f64], b: [f64], edits: [f64]) -> u64 {
+    mut seen = List<f64>()
+    for r in 0..edits.len() {
+        seen.push(dot(a, b))
+        a[r % a.len()] = edits[r]
+    }
+    mut h: u64 = 7
+    for x in seen { h = h *% 37 ^ u64.from_bits(x) }
+    h
+}
+
+fn check(values: [f64], b: [f64], edits: [f64]) {
+    mut a = values
+    mut c = values
+    assert update(mut a, b, edits) == reference(mut c, b, edits)
+    for i in 0..a.len() { assert u64.from_bits(a[i]) == u64.from_bits(c[i]) }
+}
+
+fn main() {
+    let changes = [65536.0, -65536.0, 0.0, -0.0, 8.0, 1.0, -3.0, 1.0e30, 2.0, 0.1, 0.2, 0.3, 0.0]
+    mut even = [1.0, 3.0, 5.0, 7.0]
+    let weights = [3.0, 5.0, 7.0, 9.0]
+    let edits = [17.0, 18.0, 19.0, 20.0]
+    mut h: u64 = 7
+    for sum in [116.0, 164.0, 255.0, 261.0] { h = h *% 37 ^ u64.from_bits(sum) }
+    assert stride(mut even, weights, edits) == h
+    for n in [1, 2, 15, 16, 31, 32, 33, 257, 2048] {
+        let a = (0..n).map(|i| f64(i - 15)).collect()
+        let b = (0..n).map(|i| f64(2 * i - 33)).collect()
+        check(a, b, changes)
+        check(a, b, [])
+    }
+    check([0.0, -0.0], [1.0, -1.0], changes)
+    check([0.1, 0.2, -0.3], [3.0, 1.0, 1.0], changes)
+    check([3.0, 1.0, 1.0], [0.1, 0.2, -0.3], changes)
+    check([1.0e30, 2.0, -1.0e30], [1.0, 2.0, 1.0], changes)
+    check([f64.INFINITY, 2.0, 1.0], [1.0, 2.0, 1.0], changes)
+    print("ok")
+}

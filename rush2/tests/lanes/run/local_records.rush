@@ -1,0 +1,42 @@
+// The view of a locally grown table is first made inside the query
+// loop. A conditional reduction can precede that first use.
+struct Item { a: f64, b: f64, width: f64, offset: f64 }
+
+fn select_one(xs: [Item], q: f64) -> f64 {
+    mut best = 1000000.0
+    mut which = -1
+    for i in 0..xs.len() {
+        let v = xs[i]
+        let t = q * v.a + v.b
+        let d = t * t - (v.width * v.width + v.offset)
+        if d >= 0.0 {
+            let r = t - d.sqrt()
+            if r > 0.0 && r < best { best = r; which = i }
+        }
+    }
+    if which < 0 { 0.0 } else { xs[which].a }
+}
+
+@inline(never) fn reference(xs: [Item], q: f64) -> f64 { select_one(xs, q) }
+
+@inline(never) fn check(n: int, count: int) {
+    mut xs = List<Item>()
+    for i in 0..n {
+        xs.push(Item(f64(i % 7), f64(i % 3), 9.0, if i % 5 == 0 { f64.NAN } else { 0.5 }))
+    }
+    mut total = 0.0
+    for j in 0..count {
+        let q = f64(j) * 0.03125 - 1.0
+        total += select_one(xs, q)
+    }
+    mut want = 0.0
+    for j in 0..count { want += reference(xs, f64(j) * 0.03125 - 1.0) }
+    assert total == want
+}
+
+fn main() {
+    for n in [0, 3, 7, 8, 15, 16, 29, 33, 63, 64, 65] {
+        for count in [0, 1, 31, 32, 33, 97, 257] { check(n, count) }
+    }
+    print("ok")
+}

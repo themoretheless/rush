@@ -1,0 +1,54 @@
+// Recursive calls can return two pointers. The children need not have
+// the same depth or value. Check the order of the separately read leaves.
+struct Branch { left: Branch?, right: Branch? }
+
+fn make(level: int, skip: int) -> Branch {
+    if level <= 0 { return Branch(None, None) }
+    Branch(make(level - 1, skip), make(level - skip, skip))
+}
+
+fn tag(branch: Branch) -> int {
+    match (branch.left, branch.right) {
+        (Some(a), Some(b)) => tag(a) *% 37 +% tag(b) +% 1,
+        (Some(a), None) => -tag(a),
+        (None, Some(b)) => tag(b) + 1,
+        _ => 13,
+    }
+}
+
+fn reference(level: int, skip: int) -> int {
+    mut tags = [13]
+    for i in 1..level + 1 {
+        tags.push(tags[i - 1] *% 37 +% tags[max(0, i - skip)] +% 1)
+    }
+    tags[level]
+}
+
+struct Pair { a: int, b: int }
+
+fn append(mut pairs: List<Pair>, n: int, skip: int) -> int {
+    mut p = Pair(-1, -1)
+    if n > 0 { p = Pair(append(mut pairs, n - 1, skip), append(mut pairs, n - skip, skip)) }
+    pairs.push(p)
+    pairs.len() - 1
+}
+
+fn read(pairs: [Pair], at: int) -> int {
+    let pair = pairs[at]
+    if pair.a < 0 { 13 } else { read(pairs, pair.a) *% 37 +% read(pairs, pair.b) +% 1 }
+}
+
+fn main() {
+    for skip in [1, 2, 3, 5] {
+        for level in 0..10 {
+            let value = reference(level, skip)
+            assert tag(make(level, skip)) == value
+            mut pairs = List<Pair>()
+            let root = append(mut pairs, level, skip)
+            assert read(pairs, root) == value
+        }
+    }
+    assert tag(Branch(make(3, 2), None)) == -reference(3, 2)
+    assert tag(Branch(None, make(2, 3))) == reference(2, 3) + 1
+    print("ok")
+}

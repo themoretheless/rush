@@ -1,0 +1,25 @@
+// A 32-bit link starts as the low word of an arbitrary 64-bit value.
+// Subsequent links come from unsigned loads. Check high bits on entry,
+// throughout the chain, and after the sentinel.
+@inline(never) fn walk(links: [u32], start: int) -> int {
+    mut p = u32.wrapping(start)
+    mut h = 0
+    while p != u32.MAX {
+        h = h *% 5 +% int(p)
+        p = links[p]
+    }
+    h
+}
+
+fn main() {
+    let a: [u32; 5] = [3, 0, u32.MAX, 4, 2]
+    for prefix in [0, 3, -1, 0x7fffffff] {
+        let start = prefix << 32
+        assert walk(a, start | 1) == 722
+        assert walk(a, start | 4) == 22
+        assert walk(a, start | 0xffffffff) == 0
+        let bad = attempt { walk(a, start | 5) }
+        assert bad is Err(_)
+    }
+    print("ok")
+}

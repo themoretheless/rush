@@ -27,6 +27,27 @@ fn char_text(mut f: Front, mut g: Low, v: int, n: int) -> int {
     return string_seen(g, w)
 }
 
+// Initial capacity of a fresh interpolated string. Match mem.grow's
+// 32-byte minimum. A plain integer requests another 29 bytes in
+// fmt.write_whole, which may force a second allocation immediately.
+// Leave unknown Show implementations and format options alone.
+fn ftext_capacity(mut f: Front, mut g: Low, list: int) -> int {
+    let count = list_len(f.ast, list)
+    if count == 0 { return 0 }
+    let first = list_at(f.ast, list, 0)
+    let chars = f.ast.k.d[first] != N_FMT()
+    let prefix = if chars { f.ast.b.d[first] } else { 0 }
+    if prefix > 2048 { return 0 }
+    mut room = if prefix > 0 { max2(32, prefix) } else { 0 }
+    if count > b2i(chars) {
+        let p = list_at(f.ast, list, b2i(chars))
+        if f.ast.k.d[p] == N_FMT() && f.ast.b.d[p] == 0 && is_int_ty(ty_after(f, g, f.ast.a.d[p])) {
+            if prefix + 29 > room { room = max2(32, max2(room * 2, prefix + 29)) }
+        }
+    }
+    return room
+}
+
 // The place of a String with the text. All values are there before the first piece of the text is written
 fn ftext_string(mut f: Front, mut g: Low, n: int) -> int {
     let list = f.ast.a.d[n]
@@ -34,6 +55,15 @@ fn ftext_string(mut f: Front, mut g: Low, n: int) -> int {
     ftext_values(f, g, list)
     let sty = ty_make(f.ty, K_NOM(), lang_of(f, LANG_STRING()), 0)
     let w = temp_place(f, g, list_empty(g), sty, n)
+    if g.dead == 0 {
+        let cap = ftext_capacity(f, g, list)
+        if cap > 0 {
+            let home = region_of_place(g, w, n)
+            let data = mem_array(f, g, part(g, home, 0), num(g, cap), 1)
+            place_put(g, part_place(f, g, w, 0), val1(g, data))
+            place_put(g, part_place(f, g, w, 2), val1(g, num(g, cap)))
+        }
+    }
     ftext_pieces(f, g, w, list, at, n)
     return w
 }
@@ -146,6 +176,75 @@ fn format_field(mut f: Front, mut g: Low, p: int, name: str, v: int, x: int) {
     if i < 0 { ice(f, g, "Format lacks a field", g.m.pos) ; return }
     let ty = g.l.f.ty.d[g.l.r.fs.d[g.s.pl.row.d[p]] + i]
     make_field(f, g, p, i, if x != 0 { x } else { val1(g, num(g, v)) }, ty, g.m.pos)
+}
+
+// Append the default Show.to_string of an integer directly when the
+// destination already has the space used by fmt.write_whole. Otherwise
+// first write into a private word-aligned buffer. Appending just its
+// used bytes preserves the original growth of the destination.
+// A user-defined conversion may do more than just print the receiver.
+fn text_integer(mut f: Front, mut g: Low, n: int, p: int, v: int) -> bool {
+    if f.ast.k.d[v] != N_CALL() || rk(f.ast.rf.d[v]) != RK_METHOD() || f.ast.k.d[p] != N_NAME() || rk(f.ast.rf.d[p]) != RK_LOCAL() { return false }
+    let d = rnum(f.ast.rf.d[v])
+    if f.de.own.d[d] != lang_of(f, LANG_SHOW()) || pkg_of(f, d) != 1 || !name_is(f.nm, f.de.name.d[d], "to_string") { return false }
+    if g.dead == 1 || !of_lang(f, ty_after(f, g, p), LANG_STRING()) || list_len(f.ast, f.ast.b.d[v]) != 0 { return false }
+    let receiver = f.ast.a.d[callee(f, v)]
+    let ty = ty_after(f, g, receiver)
+    if !is_int_ty(ty) { return false }
+    if fn_real(f, g, d, ctl(f, g, f.ast.xt.d[v])) != d { return false }
+    let show = trait_member(f, g, LANG_SHOW(), "show", tl_one(f.ty, ty))
+    if show <= 0 || pkg_of(f, show) != 1 { return false }
+    let types = g.s.real
+    let x = ex(f, g, receiver)
+    if g.dead == 1 { return true }
+    let q = target(f, g, p)
+    let used = real(g, place_part(g, part_place(f, g, q, 1), 0))
+    let cap = real(g, place_part(g, part_place(f, g, q, 2), 0))
+    let direct = join_open(g, 0)
+    let grow = join_open(g, 0)
+    let done = join_open(g, 0)
+    // With no storage and no bytes, reserve mem.grow's minimum once.
+    // A nonempty literal may also have capacity zero. Keep its bytes.
+    let fits = icmp(g, C_GE(), T_I64(), iop(g, O_SUB(), T_I64(), cap, used), num(g, 29))
+    let small = join_open(g, 0)
+    edge_pair(g, fits, direct, small)
+    join_close(g, small)
+    let fresh = icmp(g, C_EQ(), T_I64(), iop(g, O_OR(), T_I64(), used, cap), num(g, 0))
+    let start = join_open(g, 0)
+    edge_pair(g, fresh, start, grow)
+    join_close(g, start)
+    if g.dead == 0 {
+        let home = region_of_place(g, q, v)
+        let data = mem_array(f, g, part(g, home, 0), num(g, 32), 1)
+        place_put(g, part_place(f, g, q, 0), val1(g, data))
+        place_put(g, part_place(f, g, q, 2), val1(g, num(g, 32)))
+        edge_to(g, direct, no_val())
+    }
+    join_close(g, direct)
+    if g.dead == 0 {
+        text_show_int(f, g, show, types, v, x, ty, q)
+        edge_to(g, done, no_val())
+    }
+    join_close(g, grow)
+    if g.dead == 0 {
+        // The built-in decimal show requests 29 bytes once and stores
+        // at most 20 digits. It cannot grow or retain this buffer.
+        let w = temp_place(f, g, list_empty(g), ty_of(f, g, v), v)
+        place_put(g, part_place(f, g, w, 0), val1(g, slot_new(g, 32, 8)))
+        place_put(g, part_place(f, g, w, 2), val1(g, num(g, 32)))
+        text_show_int(f, g, show, types, v, x, ty, w)
+        if g.dead == 0 { text_add(f, g, q, string_seen(g, w), TY_STR(), n) }
+        edge_to(g, done, no_val())
+    }
+    join_close(g, done)
+    return true
+}
+
+fn text_show_int(mut f: Front, mut g: Low, show: int, types: int, v: int, x: int, ty: int, dest: int) {
+    let c = cl_open(f, g, show, types, v)
+    cl_val(f, g, c, 0, x, ty, f.ast.a.d[callee(f, v)])
+    cl_place(g, c, 1, dest, v)
+    cl_go(f, g, c, 0)
 }
 
 // The text v (str, String or char) behind the String at q

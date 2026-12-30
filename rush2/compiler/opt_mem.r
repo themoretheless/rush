@@ -693,6 +693,43 @@ fn idle_from(m: Ir, o: Opt, w: int) -> int {
     return 0
 }
 
+// A comparison of addresses can control something observable. A branch
+// can disappear with the region only when the paths immediately rejoin
+// and differ exclusively in operations that disappear with it.
+fn idle_arm(m: Ir, o: Opt, b: int, r: int) -> int {
+    let last = m.blk.last[b]
+    if m.ins.op[last] != O_JMP() { return 0 - 1 }
+    mut v = m.blk.first[b]
+    while v != last {
+        if idle_part(m, o, v) != r { return 0 - 1 }
+        v = m.ins.nx[v]
+    }
+    return m.ins.b[last]
+}
+
+fn idle_branch(m: Ir, o: Opt, w: int, r: int) -> bool {
+    let b = m.ins.blk[w]
+    let yes = m.ins.b[w]
+    let no = m.ins.c[w]
+    if b == yes || b == no { return false }
+    if yes == no { return true }
+    let a = idle_arm(m, o, yes, r)
+    let c = idle_arm(m, o, no, r)
+    mut join = a
+    mut left = yes
+    mut right = no
+    if a == no { right = b }
+    else if c == yes { join = c ; left = b }
+    else if a != c { return false }
+    if join < 0 || join == b { return false }
+    mut v = m.blk.first[join]
+    while lp_is_phi(m, v) {
+        if idle_root(o, v) != r && lp_phi_of(m, v, left) != lp_phi_of(m, v, right) { return false }
+        v = m.ins.nx[v]
+    }
+    return true
+}
+
 // w uses y, which comes from a record, as operand number u. Is that part of taking memory, writing into it and giving it back?
 fn idle_use(m: Ir, o: Opt, w: int, u: int, y: int) -> bool {
     let op = m.ins.op[w]
@@ -726,7 +763,7 @@ fn idle_use(m: Ir, o: Opt, w: int, u: int, y: int) -> bool {
         for i in irange(0, m.ins.b[w]) { if !idle_mate(m, o, m.pool.d[m.ins.a[w] + 2 * i + 1], r) { return false } }
         return true
     }
-    return op == O_BR() && u == 0 && m.ins.op[y] == O_ICMP()
+    return op == O_BR() && u == 0 && m.ins.op[y] == O_ICMP() && idle_branch(m, o, w, r)
 }
 
 fn idle_mate(m: Ir, o: Opt, x: int, r: int) -> bool {

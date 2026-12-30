@@ -1,0 +1,73 @@
+// The first two squares are added separately. The third may use
+// a fused multiply-add. The order and all three components matter.
+struct P { x: f64, y: f64, z: f64 }
+impl P {
+    fn norm2(self) -> f64 {
+        self.x * self.x + self.y * self.y + self.z * self.z
+    }
+    fn step(self, m: f64) -> P {
+        P(self.x - self.x * m, self.y - self.y * m, self.z - self.z * m)
+    }
+}
+
+@inline(never)
+fn serial(p: P) -> P {
+    let n = p.norm2()
+    p.step(0.01 / (n * n.sqrt()))
+}
+
+@inline(never)
+fn update(u: P, v: P, rounds: int) -> (P, P) {
+    mut a = u
+    mut b = v
+    for _ in 0..rounds {
+        let n = a.norm2()
+        let m = b.norm2()
+        a = a.step(0.01 / (n * n.sqrt()))
+        b = b.step(0.01 / (m * m.sqrt()))
+    }
+    (a, b)
+}
+
+fn same(a: P, b: P) {
+    assert u64.from_bits(a.x) == u64.from_bits(b.x)
+    assert u64.from_bits(a.y) == u64.from_bits(b.y)
+    assert u64.from_bits(a.z) == u64.from_bits(b.z)
+}
+
+fn check(u: P, v: P, rounds: int) {
+    let (a, b) = update(u, v, rounds)
+    mut x = u
+    mut y = v
+    for _ in 0..rounds {
+        x = serial(x)
+        y = serial(y)
+    }
+    same(a, x)
+    same(b, y)
+}
+
+// Two sums may be packed by one pairwise add. Multiplying by the
+// upper element still needs the lane index, including for f32.
+@inline(never)
+fn lanes(v: f64x2, w: f64x2, f: f32x4) {
+    let pair = f64x2.from([v.sum(), w.sum()])
+    assert pair.lane(0) == 1.75 && pair.lane(1) == -2.0
+    assert u64.from_bits(w.lane(0) * v.lane(1)) == u64.from_bits(0.0)
+    assert u64.from_bits(v.lane(0) * w.lane(0)) == u64.from_bits(-0.0)
+    assert v.lane(0) * w.lane(1) == -4.0
+    assert f.lane(0) * f.lane(1) == 6.0
+    assert f.lane(0) * f.lane(2) == -8.0
+    assert f.lane(0) * f.lane(3) == 10.0
+}
+
+fn main() {
+    lanes(f64x2.from([2.0, -0.25]), f64x2.from([-0.0, -2.0]), f32x4.from([2, 3, -4, 5]))
+    for rounds in [0, 1, 2, 5, 17, 127] {
+        check(P(2.0, -3.1, 4.2), P(-1.25, 0.0001, -0.75), rounds)
+        check(P(-0.0, 1.0, 1.0), P(1.0, -0.0, 0.0), rounds)
+        check(P(1.0e120, 0.1, 0.25), P(0.01, 0.0625, 1.0e-9), rounds)
+        check(P(1.0, 0.1, 2.0e-8), P(0.1, 0.9, 1.0e-8), rounds)
+    }
+    print("ok")
+}

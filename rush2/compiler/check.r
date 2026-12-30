@@ -326,6 +326,11 @@ fn refer(mut f: Front, mut c: Check, n: int, ref: int, ty: int) -> int {
 fn fresh(mut f: Front, class: int, n: int) -> int { return ty_var(f.ty, class, f.ast.at.d[n]) }
 
 // The type the parent of n sees
+// Shared by recording and lowering. The standalone prover includes only the front end.
+fn is_tensor(f: Front, ty: int) -> bool {
+    return f.ty.kind.d[ty] == K_NOM() && f.ty.a.d[ty] == f.lang.d[LANG_TENSOR()] && f.lang.d[LANG_TENSOR()] != 0
+}
+
 fn seen_type(f: Front, n: int) -> int {
     let v = f.ast.cv.d[n]
     if v == 0 { return f.ast.ty.d[n] }

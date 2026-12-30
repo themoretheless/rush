@@ -91,22 +91,89 @@ impl Weight {
 
     /// The products with many vectors, which lie one behind the other in x: out[i, j] = sum[k](x[i, k] * w[j, k]). Each is the product of
     /// matrices of 6.4, so a vector gives the same bits alone and among others
-    fn products(self, x: [f32], mut out: [f32]) noalloc {
+    pub fn products(self, x: [f32], mut out: [f32]) noalloc {
         let (cols, rows) = self.columns()
         assert x.len() * rows == out.len() * cols, f"{self.name}: {rows} x {cols} times {x.len()} into {out.len()}"
+        if rows == 0 || cols == 0 || out.is_empty() { return }
+        let batch = out.len() / rows
         match self.kind {
             F32 => {
+                if let Some(_t) = Tensor<f32, [_, _]>.of_bytes(self.data, [rows, cols]) {
+                    if batch == 1 {
+                        if sys.rk_gemv_f32_bytes(rows, cols, self.data, cols, x, mut out) == 0 { return }
+                    } else if sys.rk_gemm_f32_bytes(batch, rows, cols, x, cols, self.data, cols, mut out, rows, 0, 2) == 0 {
+                        return
+                    }
+                }
                 let w = Tensor<f32, [_, _]>.of_bytes(self.data, [rows, cols]).expect("a tensor of f32")
-                for (i, j) in (0..out.len() / rows.max(1), 0..rows) { out[i * rows + j] = sum[k in 0..cols](x[i * cols + k] * w[j, k]) }
+                for (i, j) in (0..batch, 0..rows) { out[i * rows + j] = sum[k in 0..cols](x[i * cols + k] * w[j, k]) }
             }
-            F16 => products_as<f16>(self.data, rows, cols, x, mut out)
-            BF16 => products_as<bf16>(self.data, rows, cols, x, mut out)
+            F16 => {
+                if let Some(_t) = Tensor<f16, [_, _]>.of_bytes(self.data, [rows, cols]) {
+                    mut ok = true
+                    for i in 0..batch {
+                        if sys.rk_gemv_f16_bytes(rows, cols, self.data, cols, x[i * cols..i * cols + cols], mut out[i * rows..i * rows + rows]) != 0 { ok = false; break }
+                    }
+                    if ok { return }
+                }
+                products_as<f16>(self.data, rows, cols, x, mut out)
+            }
+            BF16 => {
+                if let Some(_t) = Tensor<bf16, [_, _]>.of_bytes(self.data, [rows, cols]) {
+                    mut ok = true
+                    for i in 0..batch {
+                        if sys.rk_gemv_bf16_bytes(rows, cols, self.data, cols, x[i * cols..i * cols + cols], mut out[i * rows..i * rows + rows]) != 0 { ok = false; break }
+                    }
+                    if ok { return }
+                }
+                products_as<bf16>(self.data, rows, cols, x, mut out)
+            }
             I8 => products_as<i8>(self.data, rows, cols, x, mut out)
-            Q8_0 => products_as<q8_0>(self.data, rows, cols, x, mut out)
-            Q6_K => products_as<q6_k>(self.data, rows, cols, x, mut out)
+            Q8_0 => {
+                if cols % 32 == 0 {
+                    let stride = (cols / 32) * 34
+                    mut ok = true
+                    for i in 0..batch {
+                        if sys.rk_gemv_quant(0, rows, cols, self.data, stride, x[i * cols..i * cols + cols], mut out[i * rows..i * rows + rows]) != 0 { ok = false; break }
+                    }
+                    if ok { return }
+                }
+                products_as<q8_0>(self.data, rows, cols, x, mut out)
+            }
+            Q6_K => {
+                if cols % 256 == 0 {
+                    let stride = (cols / 256) * 210
+                    mut ok = true
+                    for i in 0..batch {
+                        if sys.rk_gemv_quant(3, rows, cols, self.data, stride, x[i * cols..i * cols + cols], mut out[i * rows..i * rows + rows]) != 0 { ok = false; break }
+                    }
+                    if ok { return }
+                }
+                products_as<q6_k>(self.data, rows, cols, x, mut out)
+            }
             Q5_K => products_as<q5_k>(self.data, rows, cols, x, mut out)
-            Q4_K => products_as<q4_k>(self.data, rows, cols, x, mut out)
-            Q4_0 => products_as<q4_0>(self.data, rows, cols, x, mut out)
+            Q4_K => {
+                if cols % 256 == 0 {
+                    let stride = (cols / 256) * 144
+                    mut ok = true
+                    for i in 0..batch {
+                        if sys.rk_gemv_quant(2, rows, cols, self.data, stride, x[i * cols..i * cols + cols], mut out[i * rows..i * rows + rows]) != 0 { ok = false; break }
+                    }
+                    if ok { return }
+                }
+                products_as<q4_k>(self.data, rows, cols, x, mut out)
+            }
+            Q4_0 => {
+                if cols % 32 == 0 {
+                    let stride = (cols / 32) * 18
+                    mut ok = true
+                    for i in 0..batch {
+                        if sys.rk_gemv_quant(1, rows, cols, self.data, stride, x[i * cols..i * cols + cols], mut out[i * rows..i * rows + rows]) != 0 { ok = false; break }
+                    }
+                    if ok { return }
+                }
+                products_as<q4_0>(self.data, rows, cols, x, mut out)
+            }
             MXFP4 => products_as<mxfp4>(self.data, rows, cols, x, mut out)
             I32 => panic(f"{self.name}: a product with whole numbers")
             Other(n) => panic(f"{self.name}: the kind {n} cannot be read")

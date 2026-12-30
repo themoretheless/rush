@@ -28,8 +28,19 @@ const HOLE: u32 = 0xffff_ffff
 impl<K, V> Map<K, V> {
     /// ```Map<str, int>.new().is_empty()```
     pub fn new() -> Map<K, V> { Map() }
+    /// Reserve slots for at least n distinct keys.
+    pub fn with_capacity(n: int) -> Map<K, V> {
+        assert n >= 0
+        mut m = Map<K, V>()
+        if n > 0 {
+            mut size = 16
+            while room(size) < n && size <= 1 << 32 { size *= 2 }
+            m.rebuild(size, false)
+        }
+        m
+    }
     /// Of equal keys the last value stays: ```Map.from([("a", 1), ("b", 2)]).len() == 2```
-    pub fn from(pairs: [(K, V)]) -> Map<K, V> { mut m = Map<K, V>(); for (k, v) in pairs { m.insert(k, v) } m }
+    pub fn from(pairs: [(K, V)]) -> Map<K, V> { mut m = Map<K, V>.with_capacity(pairs.len().min(131072)); for (k, v) in pairs { m.insert(k, v) } m }
     /// ```Map<str, int>().len() == 0```
     @inline @alias("size", "length") pub fn len(self) -> int { self.len }
     pub fn is_empty(self) -> bool { self.len == 0 }
@@ -38,16 +49,15 @@ impl<K, V> Map<K, V> {
     /// Is there an entry for k? ```{"a": 1}.contains("a")```
     @alias("contains_key", "has", "has_key") pub fn contains(self, k: K) -> bool { self.find(k) >= 0 }
     /// The value of k to read and to change, `or` when there was none: ```mut m = Map<str, int>(); for w in ["a", "b", "a"] { m.entry(w, 0) += 1 }; m["a"] == 2```
-    @alias("get_or_insert", "setdefault") pub fn entry(mut self, k: K, or: V) -> mut V {
-        let h = self.key_hash(k)
-        mut i = self.seek(k, h)
+    @inline @alias("get_or_insert", "setdefault") pub fn entry(mut self, k: K, or: V) -> mut V {
+        let (found, h) = self.for_insert(k)
+        mut i = found
         if i < 0 { i = self.put(k, or, h, ~i) }
         return mut self.entries.at(i).value
     }
     /// Sets the value of k and gives the old one: ```mut m = {"a": 1}; m.insert("a", 2) == Some(1) && m.insert("b", 3) == None```
-    @alias("put", "set") pub fn insert(mut self, k: K, v: V) -> V? {
-        let h = self.key_hash(k)
-        let i = self.seek(k, h)
+    @inline @alias("put", "set") pub fn insert(mut self, k: K, v: V) -> V? {
+        let (i, h) = self.for_insert(k)
         if i < 0 { self.put(k, v, h, ~i); return None }
         let p = Ptr.of(mut self.entries.at(i).value)
         let old = p.take(0)
@@ -58,8 +68,7 @@ impl<K, V> Map<K, V> {
     /// Takes the entry of k out: ```mut m = {"a": 1}; m.remove("a") == Some(1) && m.is_empty()```
     @alias("delete") pub fn remove(mut self, k: K) -> V? {
         if self.len == 0 { return None }
-        let h = self.hash(k)
-        let i = self.seek(k, h)
+        let (i, h) = self.locate(k)
         if i < 0 { return None }
         let e = self.entries.take(i)
         self.leave(i, h)
@@ -101,30 +110,50 @@ impl<K, V> Map<K, V> {
     @inline fn hole(self, i: int) -> bool { self.used != self.len && self.state.load(i) == HOLE }
     /// Whole numbers: the product with a secret odd number. Only its highest bits are used, and keys at equal distances spread evenly
     @inline fn hash(self, k: K) -> u64 {
-        if K.one_word() && !self.hard { return k.key_word() *% (self.a | 1) }
-        mut h = Hasher.begin(self.a, self.b, self.hard); k.hash(mut h); h.finish()
+        Self.seeded(k, self.a, self.b, self.hard)
+    }
+    @inline fn seeded(k: K, a: u64, b: u64, hard: bool) -> u64 {
+        if K.one_word() && !hard { return k.key_word() *% (a | 1) }
+        mut state = Hasher.begin(a, b, hard)
+        k.hash(mut state)
+        state.finish()
     }
     /// The slot where the search for a hash begins; size is a power of two, 16 at least
-    @inline fn first(self, h: u64) -> int { int.wrapping(h >> self.size.leading_zeros() +% 1) }
-    /// The hash of a key that may become the first one
-    @inline fn key_hash(mut self, k: K) -> u64 { if self.size == 0 { self.rebuild(16, false) }; self.hash(k) }
-    @inline fn find(self, k: K) -> int { if self.len == 0 { -1 } else { self.seek(k, self.hash(k)) } }
+    @inline fn slot(size: int, h: u64) -> int { int.wrapping(h >> size.leading_zeros() +% 1) }
+    @inline fn first(self, h: u64) -> int { Self.slot(self.size, h) }
+    @inline fn for_insert(mut self, k: K) -> (int, u64) {
+        if self.size == 0 { self.rebuild(16, false) }
+        self.locate(k)
+    }
+    @inline fn find(self, k: K) -> int {
+        // The size check lets a following insertion reuse this same lookup on a hit.
+        if self.len == 0 || self.size == 0 { return -1 }
+        self.locate(k).0
+    }
+    // Read the table through its component pointers. Repeated lookups on
+    // an unchanged table then have identical arguments, even if a caller
+    // keeps the Map itself in registers. A hit can reuse the entry number
+    // and a miss leaves the full hash available to put.
+    @inline fn locate(self, k: K) -> (int, u64) {
+        Self.probe(self.marks, self.entries, self.size, k, self.a, self.b, self.hard)
+    }
     /// The number of the entry of k; ~s when there is none and the search ended at the free slot s. Three eighths of the slots or more are always free,
     /// whatever `hash` and `same` answer
-    fn seek(self, k: K, h: u64) -> int {
-        let (marks, mask) = (self.marks, self.size -% 1)
-        mut s = self.first(h)
+    fn probe(marks: Ptr<u64>, entries: Ptr<Entry<K, V>>, size: int, k: K, a: u64, b: u64, hard: bool) -> (int, u64) {
+        let h = Self.seeded(k, a, b, hard)
+        let mask = size -% 1
+        mut s = Self.slot(size, h)
         // Two slots at once: nearly every search ends in them, and how many it takes is what the processor cannot guess
         let (m0, m1, t) = (marks.load(s), marks.load(s +% 1 & mask), s +% 1 & mask)
         let (at0, at1) = ((m0 ^ h) >> 32 == 0, (m1 ^ h) >> 32 == 0)
         if at0 | at1 {
             let i = int(if at0 { m0 } else { m1 } & 0xffff_ffff) -% 2
-            if i >= 0 && self.entries.at(i).key.same(k) { return i }
-        } else if (m0 == FREE) | (m1 == FREE) { return ~(if m0 == FREE { s } else { t }) }
+            if i >= 0 && entries.at(i).key.same(k) { return (i, h) }
+        } else if (m0 == FREE) | (m1 == FREE) { return (~(if m0 == FREE { s } else { t }), h) }
         loop {
             let m = marks.load(s)
-            if m == FREE { return ~s }
-            if (m ^ h) >> 32 == 0 { let i = int(m & 0xffff_ffff) -% 2; if i >= 0 && self.entries.at(i).key.same(k) { return i } }
+            if m == FREE { return (~s, h) }
+            if (m ^ h) >> 32 == 0 { let i = int(m & 0xffff_ffff) -% 2; if i >= 0 && entries.at(i).key.same(k) { return (i, h) } }
             s = s +% 1 & mask
         }
     }
@@ -313,13 +342,14 @@ impl<K, V> Iter<V> for Values<K, V> {
 impl<T> Set<T> {
     /// ```Set<int>.new().is_empty()```
     pub fn new() -> Set<T> { Set() }
+    pub fn with_capacity(n: int) -> Set<T> { Set<T>(map: Map<T, ()>.with_capacity(n)) }
     /// Of equal values the first one stays: ```Set.from([2, 1, 2]).len() == 2```
-    pub fn from(xs: [T]) -> Set<T> { mut s = Set<T>(); for x in xs { s.insert(x) } s }
+    pub fn from(xs: [T]) -> Set<T> { mut s = Set<T>.with_capacity(xs.len().min(131072)); for x in xs { s.insert(x) } s }
     /// ```Set.from([1]).len() == 1```
     @inline @alias("size", "length") pub fn len(self) -> int { self.map.len }
     pub fn is_empty(self) -> bool { self.map.len == 0 }
     /// Puts v in; was it new? ```mut s = Set.from([1]); s.insert(2) && !s.insert(1)```
-    @alias("add") pub fn insert(mut self, v: T) -> bool { let h = self.map.key_hash(v); let i = self.map.seek(v, h); if i >= 0 { return false }; self.map.put(v, (), h, ~i); true }
+    @alias("add") pub fn insert(mut self, v: T) -> bool { let (i, h) = self.map.for_insert(v); if i >= 0 { return false }; self.map.put(v, (), h, ~i); true }
     /// Takes v out; was it there? ```mut s = Set.from([1]); s.remove(1) && !s.remove(1)```
     @alias("delete", "discard") pub fn remove(mut self, v: T) -> bool { self.map.remove(v) is Some(_) }
     /// ```Set.from([1]).contains(1)```

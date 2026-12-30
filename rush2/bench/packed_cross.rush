@@ -1,0 +1,78 @@
+// Same public API workload on each target, including wrapper overhead.
+// Keep the result of every call and check the output against the other targets.
+fn main() {
+    let n = 256
+    mut raw = List<u8>()
+    mut pairs = List<u8>()
+    mut dense = List<u8>()
+    mut values = List<f64>()
+    mut gate = List<f32>()
+    mut ids = List<int>()
+    mut table: List<int> = [1, 0]
+    for i in 0..n {
+        raw.push(b"ab cdef\n"[i % 8])
+        ids.push(n - 1 - i)
+        table.push((i << 32) | 1)
+        let v = f32(i % 43 - 21) / 32.0
+        pairs.push_le(u32(i))
+        pairs.push_le(v)
+        dense.push_le(v)
+        values.push(f64(v))
+        gate.push(v)
+    }
+    let names = ["gather8", "ramp64", "concat8", "token8", "words8", "records", "gram", "scatter32", "sparse_tile8", "tile8", "tile8x4", "matvec8", "swiglu", "doti8", "pack_i8", "unit8", "normalize32", "filter", "gather", "scatter_add", "gather2", "join3", "crc", "skip_ws", "scan_ident"]
+    print("kernel,round,ns,checksum")
+    for id in 0..names.len() {
+        for r in 0..6 {
+            mut a: [int; 256] = [0; 256]
+            mut b: [int; 256] = [0; 256]
+            mut c: [int; 768] = [0; 768]
+            mut out: [u8; 1024] = [0; 1024]
+            mut y: [f64; 256] = [0; 256]
+            mut act: [f32; 256] = [0; 256]
+            let spaces: [u8; 256] = [32; 256]
+            let letters: [u8; 256] = [97; 256]
+            mut check = 0
+            let start = time.now()
+            for _ in 0..256 {
+                let v = match id {
+                    0 => packed.gather8(raw, table, ids, 0, n, mut out, mut a, mut b)
+                    1 => packed.ramp64(mut a, 0, n, 3, 7, 13)
+                    2 => packed.concat8(mut out, 0, raw, table[2..])
+                    3 => packed.token8(raw, 0, n, b"zz")
+                    4 => packed.words8(raw, 0, n, mut a)
+                    5 => packed.u8_count_records(raw, n, 10, b"ab")
+                    6 => packed.u8_gram_add(raw, 0, n, 3, 1, mut a, mut b, mut c)
+                    7 => packed.scatter32(pairs, 0, n, mut out, 0, n)
+                    8 => int.from_bits(packed.sparse_tile8(pairs, 0, n, mut out, 0, 4, n))
+                    9 => packed.tile8(raw, 0, mut out, 0, 4, n)
+                    10 => packed.tile8x4(dense, 0, mut out, 0, 4, n)
+                    11 => packed.matvec8(raw, 0, dense, 4, 4, n, values, mut y)
+                    12 => packed.f32_swiglu(gate, gate, mut act)
+                    13 => packed.doti8(raw, 0, raw, 0, n)
+                    14 => packed.pack_i8(dense, 0, mut out, 0, n)
+                    15 => int.from_bits(packed.unit8(dense, 0, mut out, 0, n))
+                    16 => packed.normalize32(values, mut out, 0, n)
+                    17 => packed.f64_filter_gt(values, 0.0, mut a)
+                    18 => packed.buf_gather(mut a, ids, ids, n)
+                    19 => packed.f64_scatter_add(mut y, ids, values, n)
+                    20 => packed.buf_gather2(mut a, ids, ids, ids, n)
+                    21 => packed.buf_gather_join3(mut a, mut b, mut c, ids, ids, ids, ids, ids)
+                    22 => int.from_bits(packed.crc32_hash(raw))
+                    23 => packed.skip_ws(spaces, 0)
+                    _ => packed.scan_ident(letters, 0)
+                }
+                check = check *% 31 +% v
+            }
+            let ns = (time.now() - start).as_nanos() / 256
+            for v in out { check = check *% 31 +% int(v) }
+            for v in a { check = check *% 31 +% v }
+            for v in b { check = check *% 31 +% v }
+            for v in c { check = check *% 31 +% v }
+            for v in y { check = check *% 31 +% int.from_bits(v) }
+            // SwiGLU uses an approximate vector exponential on ARM.
+            for v in act { check = check *% 31 +% int((v * 10000.0).round()) }
+            if r > 0 { print(f"{names[id]},{r},{ns},{check}") }
+        }
+    }
+}

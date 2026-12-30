@@ -1,0 +1,101 @@
+// One position changes between complete scans. Losing the minimum or
+// maximum may expose any other value, even when the bounds were equal.
+fn bounds(mut xs: [int], edits: [int]) -> int {
+    mut code = 0
+    for i in 0..edits.len() {
+        mut lo = int.MAX
+        mut hi = int.MIN
+        for x in xs { lo = lo.min(x); hi = hi.max(x) }
+        code = code *% 31 +% lo *% 7 +% hi
+        xs[i % xs.len()] = edits[i]
+    }
+    code
+}
+
+fn from_first(mut xs: [int], edits: [int]) -> int {
+    mut code = 0
+    for i in 0..edits.len() {
+        mut lo = xs[0]
+        mut hi = xs[0]
+        for j in 1..xs.len() {
+            if xs[j] > hi { hi = xs[j] }
+            if xs[j] < lo { lo = xs[j] }
+        }
+        code = code *% 31 +% lo *% 7 +% hi
+        xs[i % xs.len()] = edits[i]
+    }
+    code
+}
+
+@inline(never) fn reference(mut xs: [int], edits: [int]) -> int {
+    mut h = 0
+    for i in 0..edits.len() {
+        mut hi = int.MIN
+        mut lo = int.MAX
+        mut j = xs.len()
+        while j > 0 {
+            j -= 1
+            if xs[j] > hi { hi = xs[j] }
+            if xs[j] < lo { lo = xs[j] }
+        }
+        h = h *% 31 +% lo *% 7 +% hi
+        xs[i % xs.len()] = edits[i]
+    }
+    h
+}
+
+fn high(mut a: [u64], changes: [u64]) -> u64 {
+    mut total = u64(0)
+    for i in 0..changes.len() {
+        mut hi = u64(0)
+        for v in a { hi = hi.max(v) }
+        total +%= hi
+        a[i % a.len()] = changes[i]
+    }
+    total
+}
+
+fn two(mut a: [int]) -> int {
+    mut sum = 0
+    for i in 0..5 {
+        mut lo = int.MAX
+        for v in a { lo = lo.min(v) }
+        sum += lo
+        a[0] = 2 * i
+        a[1] = -i
+    }
+    sum
+}
+
+fn limit(mut a: [int]) -> int {
+    mut sum = 0
+    for i in 0..8 {
+        mut lo = i
+        for v in a { lo = lo.min(v) }
+        sum += lo
+        a[i % a.len()] = 6
+    }
+    sum
+}
+
+fn main() {
+    let edits = [0, int.MAX, int.MIN, 5, 5, 5, 5, 5, 5, 5, -1, 2, 1, 0, int.MIN, int.MAX, 4]
+    for n in [1, 2, 3, 5, 7, 16, 33, 65, 257] {
+        for same in [false, true] {
+            mut a = (0..n).map(|i| if same { 5 } else { i * 31 % 17 - 8 }).collect()
+            mut b = a
+            mut c = a
+            let expected = reference(mut a, edits)
+            assert bounds(mut b, edits) == expected
+            assert from_first(mut c, edits) == expected
+            for i in 0..n { assert a[i] == b[i] && a[i] == c[i] }
+        }
+    }
+    mut u = [u64.MAX, u64(3), u64(7)]
+    assert high(mut u, [u64(0), u64(1) << 63, u64(2), u64(1)]) == u64.MAX +% 7
+    mut xs = [4, 6, 8]
+    assert two(mut xs) == -2
+    mut ys = [10, 11, 12]
+    assert limit(mut ys) == 27
+    print("ok")
+}

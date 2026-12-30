@@ -1,0 +1,78 @@
+// Repeated inclusive prefix scans. A change at k changes all entries
+// from k onward, even if the outer loop only observes some of them.
+fn scan(mut a: [int], mut out: [int], rounds: int, limit: int) -> int
+    requires a.len() == out.len()
+{
+    mut h = 0
+    for r in 0..rounds {
+        mut s = 0
+        for i in 0..a.len() {
+            s += a[i]
+            out[i] = s
+        }
+        let k = (r *% 13 +% 1) % a.len()
+        h = h *% 31 +% (out[^1] ^ out[k])
+        a[k] = h & limit
+    }
+    h
+}
+
+fn reference(mut a: [int], mut out: [int], rounds: int, limit: int) -> int {
+    mut h = 0
+    for r in 0..rounds {
+        out[0] = a[0]
+        for i in 1..a.len() { out[i] = out[i - 1] + a[i] }
+        let k = (r * 13 + 1) % a.len()
+        h = h *% 31 +% (out[^1] ^ out[k])
+        a[k] = h & limit
+    }
+    h
+}
+
+fn modular(mut xs: [int], mut dst: [int], n: int, rounds: int, seed: int) {
+    for r in 0..rounds {
+        mut sum = seed
+        for i in 0..n { sum +%= xs[i]; dst[i] = sum }
+        xs[r % xs.len()] = dst[n - 1]
+    }
+}
+
+fn changing(mut a: [int], mut dst: [int], rounds: int) {
+    for r in 0..rounds {
+        mut s = r
+        for i in 0..a.len() { s +%= a[i]; dst[i] = s }
+        a[r % a.len()] = 1
+    }
+}
+
+fn main() {
+    for n in [1, 2, 3, 5, 16, 33, 75] {
+        for r in [0, 1, 2, 7, 45, 99] {
+            for mask in [2147483647, 8589934591] {
+                mut a = (0..n).map(|i| i * 17 - 2147483648).collect()
+                mut b = a
+                mut x = [13; n]
+                mut y = x
+                assert scan(mut a, mut x, r, mask) == reference(mut b, mut y, r, mask)
+                assert a == b && x == y
+            }
+        }
+    }
+    // The replacement is small but an unchanged term is not. Reusing
+    // without validating all the terms would hide an intermediate trap.
+    let bad = attempt {
+        mut big = [int.MAX - 2, 1, -1]
+        mut result = [0; 3]
+        scan(mut big, mut result, 2, 7)
+    }
+    assert bad is Err(_)
+    mut a = [int.MAX, int.MIN, 5, 6]
+    mut b = [0; 4]
+    modular(mut a, mut b, 3, 6, 9)
+    print(a)
+    print(b)
+    mut c = [1, 1, 1, 1]
+    changing(mut c, mut b, 5)
+    assert b == [5, 6, 7, 8]
+    print("ok")
+}

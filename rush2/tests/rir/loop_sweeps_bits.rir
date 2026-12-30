@@ -1,0 +1,44 @@
+; Reading a sampled f32 as a signed word also extends it to 64 bits.
+; out: -15774777344
+; expect: 0
+func @sum(i64, i64, i64, i64) -> (i64) noinline {
+b0:
+  %0 = param.i64 0
+  %1 = param.i64 1
+  %2 = param.i64 2
+  %3 = param.i64 3
+  jmp b1
+b1:
+  %4 = phi.i64 [b0 0] [b3 %16]
+  %5 = phi.i64 [b0 0] [b3 %15]
+  jmp b2
+b2:
+  %6 = phi.i64 [b1 0] [b2 %10]
+  %7 = load.f32 %0[%6*4]
+  %8 = load.f32 %1[%6*4]
+  %9 = fma.f32 %7, 1073741824, %8
+  store.f32 %9, %1[%6*4]
+  %10 = add.i64 %6, 1
+  %11 = icmp.lt.i64 %10, %2
+  br %11, b2, b3
+b3:
+  %12 = and.i64 %4, 1
+  %13 = load.i32 %1[%12*4]
+  %15 = add.i64 %5, %13
+  %16 = add.i64 %4, 1
+  %17 = icmp.lt.i64 %16, %3
+  br %17, b1, b4
+b4:
+  ret %15
+}
+func @main() -> (i64) {
+b0:
+  %0 = slot.i64 512 align 16
+  %1 = add.i64 %0, 256
+  mfill %0, 0, 512
+  store.f32 3212836864, %0[+0]
+  store.f32 3212836864, %0[+4]
+  %2 = call.i64 @sum(%0, %1, 64, 15)
+  callx @rt_test_print(%2)
+  ret 0
+}

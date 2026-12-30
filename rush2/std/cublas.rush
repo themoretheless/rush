@@ -1,0 +1,199 @@
+//! Direct cuBLAS bindings (loaded dynamically at runtime via dlopen; override with RUSH_CUBLAS_LIB).
+
+pub fn is_available() -> bool { sys.cublas_available() }
+
+pub enum DType { F32, F64, F16, BF16, FP8E4M3, FP8E5M2, I8, I32 }
+
+impl DType {
+    pub fn code(self) -> int {
+        match self {
+            F32 => 0
+            F64 => 1
+            F16 => 2
+            BF16 => 14
+            FP8E4M3 => 28
+            FP8E5M2 => 29
+            I8 => 3
+            I32 => 10
+        }
+    }
+}
+
+pub enum ComputeType { Default, F16, F32, F32Fast16F, F32FastTF32, F64, I32 }
+
+impl ComputeType {
+    pub fn code(self) -> int {
+        match self {
+            Default => 68       // CUBLAS_COMPUTE_32F
+            F16 => 64           // CUBLAS_COMPUTE_16F
+            F32 => 68           // CUBLAS_COMPUTE_32F
+            F32Fast16F => 74    // CUBLAS_COMPUTE_32F_FAST_16F
+            F32FastTF32 => 77   // CUBLAS_COMPUTE_32F_FAST_TF32
+            F64 => 70           // CUBLAS_COMPUTE_64F
+            I32 => 72           // CUBLAS_COMPUTE_32I
+        }
+    }
+}
+
+pub enum MathMode { Default, TensorOp, Pedantic, Tf32TensorOp }
+
+impl MathMode {
+    pub fn code(self) -> int {
+        match self {
+            Default => 0
+            TensorOp => 1
+            Pedantic => 2
+            Tf32TensorOp => 3
+        }
+    }
+}
+
+pub struct Handle { raw: int }
+
+impl Handle {
+    pub fn create() -> Handle ! Error {
+        let h = sys.rt_cublas_create()
+        if h <= 0 { return Err(Error(f"cublasCreate failed (status {h})", Unsupported)) }
+        Ok(Handle(raw: h))
+    }
+
+    pub fn close(self) -> int {
+        sys.rt_cublas_destroy(self.raw)
+    }
+
+    pub fn set_math_mode(self, mode: MathMode) ! Error {
+        let st = sys.rt_cublas_set_math_mode(self.raw, mode.code())
+        if st != 0 { return Err(Error(f"cublasSetMathMode failed (status {st})", Other)) }
+    }
+
+    /// Raw cublasGemmEx call (row-major convenience: swaps A and B operands internally for cuBLAS column-major ABI).
+    pub fn gemm_ex(
+        self,
+        m: int, n: int, k: int,
+        a: [u8], a_type: DType,
+        b: [u8], b_type: DType,
+        mut c: [u8], c_type: DType,
+        compute: ComputeType = F32,
+        alpha: f32 = 1.0,
+        beta: f32 = 0.0,
+        host_pointers: bool = false,
+        algo: int = -1,
+    ) ! Error {
+        mut alpha_v = alpha
+        mut beta_v = beta
+        // Row-major C[m,n] = A[m,k]*B[k,n] is equivalent to column-major C^T[n,m] = B^T[n,k]*A^T[k,m]
+        mut args = sys.CuBlasGemmExArgs(
+            handle: self.raw, trans_a: 0, trans_b: 0,
+            m: n, n: m, k: k,
+            a_type: b_type.code(), b_type: a_type.code(), c_type: c_type.code(),
+            lda: n, ldb: k, ldc: n,
+            compute_type: compute.code(), algo: algo,
+            host_pointers: if host_pointers { 1 } else { 0 },
+            alpha: Ptr.of(mut alpha_v).cast<u8>(),
+            beta: Ptr.of(mut beta_v).cast<u8>(),
+            a: mem.ptr(b), b: mem.ptr(a), c: Ptr.of(mut c[0]),
+        )
+        let st = sys.rt_cublas_gemm_ex(Ptr.of(mut args))
+        if st != 0 { return Err(Error(f"cublasGemmEx failed (status {st})", Other)) }
+    }
+
+    pub fn gemm_f32(self, m: int, n: int, k: int, a: [f32], b: [f32], mut c: [f32], alpha: f32 = 1.0, beta: f32 = 0.0, host_pointers: bool = false) ! Error {
+        mut alpha_v = alpha
+        mut beta_v = beta
+        mut args = sys.CuBlasGemmExArgs(
+            handle: self.raw, trans_a: 0, trans_b: 0,
+            m: n, n: m, k: k,
+            a_type: 0, b_type: 0, c_type: 0,
+            lda: n, ldb: k, ldc: n,
+            compute_type: ComputeType.F32.code(), algo: -1,
+            host_pointers: if host_pointers { 1 } else { 0 },
+            alpha: Ptr.of(mut alpha_v).cast<u8>(),
+            beta: Ptr.of(mut beta_v).cast<u8>(),
+            a: mem.ptr(b).cast<u8>(), b: mem.ptr(a).cast<u8>(), c: Ptr.of(mut c[0]).cast<u8>(),
+        )
+        let st = sys.rt_cublas_gemm_ex(Ptr.of(mut args))
+        if st != 0 { return Err(Error(f"cublasGemmEx f32 failed (status {st})", Other)) }
+    }
+
+    pub fn gemm_f16(self, m: int, n: int, k: int, a: [f16], b: [f16], mut c: [f16], alpha: f32 = 1.0, beta: f32 = 0.0, host_pointers: bool = false) ! Error {
+        mut alpha_v = alpha
+        mut beta_v = beta
+        mut args = sys.CuBlasGemmExArgs(
+            handle: self.raw, trans_a: 0, trans_b: 0,
+            m: n, n: m, k: k,
+            a_type: 2, b_type: 2, c_type: 2,
+            lda: n, ldb: k, ldc: n,
+            compute_type: ComputeType.F32.code(), algo: -1,
+            host_pointers: if host_pointers { 1 } else { 0 },
+            alpha: Ptr.of(mut alpha_v).cast<u8>(),
+            beta: Ptr.of(mut beta_v).cast<u8>(),
+            a: mem.ptr(b).cast<u8>(), b: mem.ptr(a).cast<u8>(), c: Ptr.of(mut c[0]).cast<u8>(),
+        )
+        let st = sys.rt_cublas_gemm_ex(Ptr.of(mut args))
+        if st != 0 { return Err(Error(f"cublasGemmEx f16 failed (status {st})", Other)) }
+    }
+
+    pub fn gemm_bf16(self, m: int, n: int, k: int, a: [bf16], b: [bf16], mut c: [bf16], alpha: f32 = 1.0, beta: f32 = 0.0, host_pointers: bool = false) ! Error {
+        mut alpha_v = alpha
+        mut beta_v = beta
+        mut args = sys.CuBlasGemmExArgs(
+            handle: self.raw, trans_a: 0, trans_b: 0,
+            m: n, n: m, k: k,
+            a_type: 14, b_type: 14, c_type: 14,
+            lda: n, ldb: k, ldc: n,
+            compute_type: ComputeType.F32.code(), algo: -1,
+            host_pointers: if host_pointers { 1 } else { 0 },
+            alpha: Ptr.of(mut alpha_v).cast<u8>(),
+            beta: Ptr.of(mut beta_v).cast<u8>(),
+            a: mem.ptr(b).cast<u8>(), b: mem.ptr(a).cast<u8>(), c: Ptr.of(mut c[0]).cast<u8>(),
+        )
+        let st = sys.rt_cublas_gemm_ex(Ptr.of(mut args))
+        if st != 0 { return Err(Error(f"cublasGemmEx bf16 failed (status {st})", Other)) }
+    }
+
+    pub fn gemm_fp8(self, m: int, n: int, k: int, a: [f8e4m3], b: [f8e4m3], mut c: [f32], alpha: f32 = 1.0, beta: f32 = 0.0, host_pointers: bool = false) ! Error {
+        mut alpha_v = alpha
+        mut beta_v = beta
+        mut args = sys.CuBlasGemmExArgs(
+            handle: self.raw, trans_a: 0, trans_b: 0,
+            m: n, n: m, k: k,
+            a_type: 28, b_type: 28, c_type: 0,
+            lda: n, ldb: k, ldc: n,
+            compute_type: ComputeType.F32.code(), algo: -1,
+            host_pointers: if host_pointers { 1 } else { 0 },
+            alpha: Ptr.of(mut alpha_v).cast<u8>(),
+            beta: Ptr.of(mut beta_v).cast<u8>(),
+            a: mem.ptr(b).cast<u8>(), b: mem.ptr(a).cast<u8>(), c: Ptr.of(mut c[0]).cast<u8>(),
+        )
+        let st = sys.rt_cublas_gemm_ex(Ptr.of(mut args))
+        if st != 0 { return Err(Error(f"cublasGemmEx fp8 failed (status {st})", Other)) }
+    }
+
+    pub fn gemm_strided_batched_f32(
+        self,
+        m: int, n: int, k: int,
+        a: [f32], stride_a: int,
+        b: [f32], stride_b: int,
+        mut c: [f32], stride_c: int,
+        batch_count: int,
+        alpha: f32 = 1.0,
+        beta: f32 = 0.0,
+    ) ! Error {
+        mut alpha_v = alpha
+        mut beta_v = beta
+        mut args = sys.CuBlasBatchedArgs(
+            handle: self.raw, trans_a: 0, trans_b: 0,
+            m: n, n: m, k: k,
+            a_type: 0, b_type: 0, c_type: 0,
+            lda: n, ldb: k, ldc: n,
+            stride_a: stride_b, stride_b: stride_a, stride_c: stride_c,
+            batch_count: batch_count,
+            compute_type: ComputeType.F32.code(), algo: -1,
+            alpha: Ptr.of(mut alpha_v).cast<u8>(),
+            beta: Ptr.of(mut beta_v).cast<u8>(),
+            a: mem.ptr(b).cast<u8>(), b: mem.ptr(a).cast<u8>(), c: Ptr.of(mut c[0]).cast<u8>(),
+        )
+        let st = sys.rt_cublas_gemm_strided_batched_ex(Ptr.of(mut args))
+        if st != 0 { return Err(Error(f"cublasGemmStridedBatchedEx failed (status {st})", Other)) }
+    }
+}

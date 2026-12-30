@@ -1,0 +1,81 @@
+fn sweep(a: Tensor<f64, [_, _]>, rows: int, cols: int) -> Tensor<f64, [_, _]> {
+    mut b = a
+    for j in 1..cols - 2 {
+        for i in 2..rows - 1 {
+            b[i, j] = a[i, j - 1] + a[i - 1, j]
+        }
+    }
+    b
+}
+
+fn full(a: Tensor<f64, [_, _]>, rows: int, cols: int) -> Tensor<f64, [_, _]> {
+    mut b = a
+    for i in 0..rows {
+        for j in 0..cols { b[i, j] = a[i, j] + 1.0 }
+    }
+    b
+}
+
+fn chain(a: Tensor<f32, [_, _]>, n: int) -> Tensor<f32, [_, _]> {
+    mut b = a
+    for i in 1..n - 1 {
+        for j in 1..n - 1 { b[i, j] = a[i, j] + b[i, j + 1] }
+    }
+    b
+}
+
+fn partial(a: Tensor<f32, [_, _]>, n: int) -> Tensor<f32, [_, _]> {
+    mut b = a
+    for i in 0..n {
+        for j in 0..i { b[i, j] = -a[i, j] }
+    }
+    b
+}
+
+fn verify(rows: int, cols: int, dy: int, dx: int) {
+    let a = Tensor.from((0..rows * cols).map(|p| f64(p + 5)).collect(), [rows, cols])
+    let h = rows - dy
+    let w = cols - dx
+    let b = sweep(a, h, w)
+    let c = full(a, h, w)
+    for i in 0..rows {
+        for j in 0..cols {
+            let at = i * cols + j
+            let inside = i >= 2 && i < h - 1 && j >= 1 && j < w - 2
+            let v = f64(at + 5)
+            assert a[i, j] == v
+            assert b[i, j] == (if inside { v + v - 1.0 - f64(cols) } else { v })
+            assert c[i, j] == (if i < h && j < w { v + 1.0 } else { v })
+        }
+    }
+}
+
+fn shifted(a: Tensor<f32, [_, _]>, n: int) -> Tensor<f32, [_, _]> {
+    mut b = a
+    for i in 1..n - 1 {
+        for j in 1..n - 1 { b[i, j] = a[i, j - 1] + a[i, j + 1] }
+    }
+    b
+}
+
+fn main() {
+    for h in [0, 1, 2, 3, 4, 5, 6, 31, 32, 33, 155] {
+        for w in [0, 1, 2, 3, 4, 7, 16, 33, 79] {
+            verify(h, w, 0, 0)
+            verify(h, w, 1, 2)
+        }
+    }
+    let a = Tensor.from((0..64).map(|p| f32(p)).collect(), [8, 8])
+    let b = chain(a, 8)
+    let c = partial(a, 8)
+    let d = shifted(a, 8)
+    for i in 0..8 {
+        for j in 0..8 {
+            let v = f32(i * 8 + j)
+            assert b[i, j] == (if i >= 1 && i < 7 && j >= 1 && j < 7 { 2 * v + 1 } else { v })
+            assert c[i, j] == (if j < i { -v } else { v })
+            assert d[i, j] == (if i >= 1 && i < 7 && j >= 1 && j < 7 { v + v } else { v })
+        }
+    }
+    print("ok")
+}

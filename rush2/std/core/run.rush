@@ -74,7 +74,37 @@ impl<T> [T] {
         at +% int(f(p.load(at)))
     }
     /// In a sorted run the first position whose element is not below v: ```[1, 3, 3, 7].lower_bound(3) == 1```
-    @alias("bisect_left") pub fn lower_bound(self, v: T) -> int ensures 0 <= result && result <= self.len() { self.partition_point(|x| x < v) }
+    @alias("bisect_left") pub fn lower_bound(self, v: T) -> int ensures 0 <= result && result <= self.len() {
+        // On long, nearly evenly spaced integer runs, try one interpolation
+        // step. Two samples keep skewed runs on the ordinary binary search.
+        // Differences of ordered unsigned keys keep the full signed range.
+        if const T.is_number && size_of<T>() <= 8 {
+            let n = self.len()
+            if n == 0 { return 0 }
+            if n >= 512 && (T.sorts_as() == 1 || T.sorts_as() == 2) {
+                let p = mem.ptr(self)
+                let first = p.load(0).key()
+                let last = p.load(n -% 1).key()
+                if first == last { return if v.key() <= first { 0 } else { n } }
+                let scale = f64(n -% 1) / f64(last -% first)
+                let q = n >> 2
+                let left = f64(p.load(q).key() -% first) * scale
+                let right = f64(last -% p.load(n -% 1 -% q).key()) * scale
+                if (left - f64(q)).abs() <= 2.0 && (right - f64(q)).abs() <= 2.0 {
+                    let guess = f64(v.key() -% first) * scale
+                    // Only comparisons on T decide the answer. Even if the
+                    // estimate was rounded, i..=i+2 must contain the boundary.
+                    if guess >= 1.0 && guess < f64(n -% 2) {
+                        let i = int(guess)
+                        if p.load(i -% 1) < v && !(p.load(i +% 2) < v) {
+                            return i +% int(p.load(i) < v) +% int(p.load(i +% 1) < v)
+                        }
+                    }
+                }
+            }
+        }
+        self.partition_point(|x| x < v)
+    }
     /// The first position whose element is above v: ```[1, 3, 3, 7].upper_bound(3) == 3```
     @alias("bisect_right") pub fn upper_bound(self, v: T) -> int ensures 0 <= result && result <= self.len() { self.partition_point(|x| !(v < x)) }
     /// The first position of v in a sorted run: ```[1, 3, 3, 7].binary_search(3) == Some(1)```

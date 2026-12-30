@@ -1,0 +1,45 @@
+// The internal count may advance several steps within a list allocation.
+// The list, every loop-carried value and the next push remain observable.
+fn fill(n: int, seed: u64) -> (List<u64>, u64) {
+    mut a = List<u64>()
+    mut x = seed
+    for _ in 0..n {
+        x = x *% 0xfc1534daf51353ed +% 0xe7fb3f04582fca17
+        a.push(x >> 9)
+    }
+    (a, x)
+}
+
+fn series(n: int, seed: int) -> (List<int>, int, int) {
+    mut a = List<int>()
+    mut x = 1
+    mut y = seed
+    for i in 0..n {
+        (x, y) = (y, x +% y)
+        a.push(y ^ i)
+    }
+    (a, x, y)
+}
+
+fn main() {
+    for s in [0, -1, int.MIN, int.MAX] {
+        for n in [-1, 0, 1, 2, 7, 8, 9, 15, 16, 17, 24, 31, 32, 33, 99, 512] {
+            mut (a, last) = fill(n, u64.wrapping(s))
+            let (b, x, y) = series(n, s)
+            a.push(last)
+            mut z = u64.wrapping(s)
+            mut u = 1
+            mut v = s
+            assert a.len() == n.max(0) + 1 && b.len() == n.max(0)
+            for i in 0..n {
+                z = z *% 0xfc1534daf51353ed +% 0xe7fb3f04582fca17
+                let t = u +% v
+                u = v
+                v = t
+                assert a[i] == z >> 9 && b[i] == v ^ i
+            }
+            assert z == last && z == a[n.max(0)] && x == u && y == v
+        }
+    }
+    print("ok")
+}

@@ -1,0 +1,654 @@
+//! Packed column, text and vector primitives for ARM64 and x86-64.
+//! Byte offsets refer to u8 slices. Tables hold 64-bit words. Outputs are
+//! borrowed for one call. Discard partial results on a negative status.
+
+struct Span { data: Ptr<u8>, count: int, width: int }
+@inline fn span<T>(data: [T]) -> Span {
+    Span(mem.ptr(data).cast<u8>(), data.len(), size_of<T>())
+}
+
+@trusted("runtime/arm64/packed_spans.S") @reads(raw) @reads(spans) @reads(ids) @writes(out) @writes(x) @writes(y)
+extern fn rk_io_gather8(raw: Ptr<Span>, spans: Ptr<Span>, ids: Ptr<Span>, start: int, count: int, out: Ptr<Span>, x: Ptr<Span>, y: Ptr<Span>) -> int uses none
+/// Gather selected rows after a common prefix. Span words are offset << 32 | length.
+pub fn gather8(raw: [u8], spans: [int], ids: [int], start: int, count: int, mut out: [u8], mut x: [int], mut y: [int]) -> int {
+    if const target.ARCH == "x86_64" || target.ENGINE == "interp" {
+        if !fits(ids.len(), start, count) || spans.len() < 2 || spans[0] < 0 { return -22 }
+        let stride = spans[0] & 0xffffffff
+        let base = spans[0] >> 32
+        let prefix = spans[1]
+        let capacity = x.len().min(y.len())
+        if stride < 1 || stride > 0x7fffffff || !fits(spans.len(), 2, prefix) || prefix > capacity || count > (capacity - prefix) / stride { return -22 }
+        mut at = 0
+        for i in 0..prefix + count * stride {
+            mut pos = i
+            if i >= prefix {
+                let id = ids[start + (i - prefix) / stride]
+                if id < base || id - base >= (spans.len() - 2 - prefix) / stride { return -22 }
+                pos = prefix + (id - base) * stride + (i - prefix) % stride
+            }
+            let next = append_span(mut out, at, raw, spans[2 + pos])
+            if next < 0 { return -22 }
+            x[i] = at
+            y[i] = next - at
+            at = next
+        }
+        at
+    } else {
+        mut v_raw = span(raw)
+        mut v_spans = span(spans)
+        mut v_ids = span(ids)
+        mut v_out = span(out)
+        mut v_x = span(x)
+        mut v_y = span(y)
+        let result = rk_io_gather8(Ptr.of(mut v_raw), Ptr.of(mut v_spans), Ptr.of(mut v_ids), start, count, Ptr.of(mut v_out), Ptr.of(mut v_x), Ptr.of(mut v_y))
+        mem.touch(mut out)
+        mem.touch(mut x)
+        mem.touch(mut y)
+        result
+    }
+}
+
+@trusted("runtime/arm64/packed_spans.S") @writes(out)
+extern fn rk_io_ramp64(out: Ptr<Span>, start: int, count: int, value: int, step: int, period: int) -> int uses none
+/// Write a progression, repeating after period entries when period is positive.
+pub fn ramp64(mut out: [int], start: int, count: int, value: int, step: int, period: int) -> int {
+    if const target.ARCH == "x86_64" || target.ENGINE == "interp" {
+        if !fits(out.len(), start, count) || period < 0 { return -22 }
+        mut v = value
+        mut left = period
+        for i in 0..count {
+            out[start + i] = v
+            v = v +% step
+            left -= 1
+            if left == 0 { v = value; left = period }
+        }
+        count
+    } else {
+        mut v_out = span(out)
+        let result = rk_io_ramp64(Ptr.of(mut v_out), start, count, value, step, period)
+        mem.touch(mut out)
+        result
+    }
+}
+
+@trusted("runtime/arm64/packed_spans.S") @writes(out) @reads(data) @reads(spans)
+extern fn rk_io_concat8(out: Ptr<Span>, offset: int, data: Ptr<Span>, spans: Ptr<Span>) -> int uses none
+/// Concatenate packed spans and return the byte count.
+pub fn concat8(mut out: [u8], offset: int, data: [u8], spans: [int]) -> int {
+    if const target.ARCH == "x86_64" || target.ENGINE == "interp" {
+        if !fits(out.len(), offset, 0) { return -22 }
+        mut at = offset
+        for item in spans {
+            at = append_span(mut out, at, data, item)
+            if at < 0 { return -22 }
+        }
+        at
+    } else {
+        mut v_out = span(out)
+        mut v_data = span(data)
+        mut v_spans = span(spans)
+        let result = rk_io_concat8(Ptr.of(mut v_out), offset, Ptr.of(mut v_data), Ptr.of(mut v_spans))
+        mem.touch(mut out)
+        result
+    }
+}
+
+@trusted("runtime/arm64/packed_spans.S") @reads(data) @reads(token)
+extern fn rk_io_token8(data: Ptr<Span>, start: int, count: int, token: Ptr<Span>) -> int uses none
+/// Match a whole ASCII token against a lowercase key.
+pub fn token8(data: [u8], start: int, count: int, token: [u8]) -> int {
+    if const target.ARCH == "x86_64" || target.ENGINE == "interp" {
+        if !fits(data.len(), start, count) || token.is_empty() { return -22 }
+        mut n = 0
+        for c in data[start..start + count] {
+            if c >= 128 { return -1 }
+            if separator(c) {
+                if n == token.len() { return 1 }
+                n = 0
+            } else if n >= 0 {
+                if n >= token.len() || lower(c) != token[n] { n = -1 } else { n += 1 }
+            }
+        }
+        if n == token.len() { 1 } else { 0 }
+    } else {
+        mut v_data = span(data)
+        mut v_token = span(token)
+        let result = rk_io_token8(Ptr.of(mut v_data), start, count, Ptr.of(mut v_token))
+        result
+    }
+}
+
+@trusted("runtime/arm64/packed_spans.S") @reads(data) @writes(out)
+extern fn rk_io_words8(data: Ptr<Span>, start: int, count: int, out: Ptr<Span>) -> int uses none
+/// Pack ASCII words of one to seven bytes, skipping longer words.
+pub fn words8(data: [u8], start: int, count: int, mut out: [int]) -> int {
+    if const target.ARCH == "x86_64" || target.ENGINE == "interp" {
+        if !fits(data.len(), start, count) { return -22 }
+        mut key = 1
+        mut n = 0
+        mut used = 0
+        for i in start..start + count + 1 {
+            let c = if i == start + count { u8(32) } else { data[i] }
+            if c >= 128 { return -1 }
+            if separator(c) {
+                if n > 0 && n <= 7 {
+                    if used == out.len() { return -22 }
+                    out[used] = key
+                    used += 1
+                }
+                n = 0
+                key = 1
+            } else {
+                n += 1
+                if n <= 7 { key = (key << 8) | int(lower(c)) }
+            }
+        }
+        used
+    } else {
+        mut v_data = span(data)
+        mut v_out = span(out)
+        let result = rk_io_words8(Ptr.of(mut v_data), start, count, Ptr.of(mut v_out))
+        mem.touch(mut out)
+        result
+    }
+}
+
+@trusted("runtime/arm64/packed_spans.S") @reads(data) @reads(needle)
+extern fn rk_asm_u8_count_records(data: Ptr<Span>, end: int, separator: int, needle: Ptr<u8>) -> int uses none
+/// Count records containing the needle once each, including an unterminated tail.
+pub fn u8_count_records(data: [u8], end: int, separator: int, needle: [u8]) -> int {
+    if const target.ARCH == "x86_64" || target.ENGINE == "interp" {
+        let limit = end.min(data.len())
+        mut first = 0
+        mut hits = 0
+        for i in 0..limit.max(0) {
+            if int(data[i]) == (separator & 255) {
+                if contains_key(data[first..i], needle) { hits += 1 }
+                first = i + 1
+            }
+        }
+        if first < limit && contains_key(data[first..limit], needle) { hits += 1 }
+        hits
+    } else {
+        mut v_data = span(data)
+        mut key = List<u8>.with_capacity(8 + needle.len())
+        key.push_le(needle.len())
+        key.extend(needle)
+        let result = rk_asm_u8_count_records(Ptr.of(mut v_data), end, separator, mem.ptr(key))
+        result
+    }
+}
+
+@trusted("runtime/arm64/packed_spans.S") @reads(data) @writes(keys) @writes(counts) @writes(state)
+extern fn rk_asm_u8_gram_add(data: Ptr<Span>, start: int, end: int, width: int, mask: int, keys: Ptr<Span>, counts: Ptr<Span>, state: Ptr<Span>) -> int uses none
+/// Index one record, width 1 to 3. Start with zeroed tables and visit records in order.
+pub fn u8_gram_add(data: [u8], start: int, end: int, width: int, mask: int, mut keys: [int], mut counts: [int], mut state: [int]) -> int {
+    if const target.ARCH == "x86_64" || target.ENGINE == "interp" {
+        let n = keys.len()
+        if start < 0 || start > end || end > data.len() || width < 1 || width > 3 || n == 0 || (n & (n - 1)) != 0 || counts.len() != n || (width == 1 && n < 256) || state.len() < n || (mask != 0 && state.len() < 3 * n) { return -1 }
+        let total = (end - start - width + 1).max(0)
+        for i in start..start + total {
+            mut key = 0
+            for j in 0..width { key = (key << 8) | int(data[i + j]) }
+            let slot = if width == 1 { key } else { int(crc_word(0, key)) & (n - 1) }
+            if mask != 0 { state[n + slot] = state[n + slot] | mask }
+            if counts[slot] == 0 {
+                keys[slot] = key
+                if mask != 0 { state[2 * n + slot] = (i << 4) | (end - i).min(15) }
+            }
+            if keys[slot] != key { continue }
+            if state[slot] != end { counts[slot] = counts[slot] +% 1; state[slot] = end }
+            if mask != 0 {
+                let prior = state[2 * n + slot]
+                let origin = prior >> 4
+                if origin < 0 || origin > i { return -1 }
+                let limit = (prior & 15).min(end - i)
+                mut same = width
+                while same < limit && data[origin + same] == data[i + same] { same += 1 }
+                state[2 * n + slot] = (origin << 4) | same
+            }
+        }
+        total
+    } else {
+        mut v_data = span(data)
+        mut v_keys = span(keys)
+        mut v_counts = span(counts)
+        mut v_state = span(state)
+        let result = rk_asm_u8_gram_add(Ptr.of(mut v_data), start, end, width, mask, Ptr.of(mut v_keys), Ptr.of(mut v_counts), Ptr.of(mut v_state))
+        mem.touch(mut keys)
+        mem.touch(mut counts)
+        mem.touch(mut state)
+        result
+    }
+}
+
+@trusted("runtime/arm64/packed_tiles.S") @reads(pairs) @writes(out)
+extern fn rk_io_scatter32(pairs: Ptr<Span>, offset: int, count: int, out: Ptr<Span>, dest: int, dim: int) -> int uses none
+/// Expand sorted (u32, u32) pairs to a zero-filled row.
+pub fn scatter32(pairs: [u8], offset: int, count: int, mut out: [u8], dest: int, dim: int) -> int {
+    if const target.ARCH == "x86_64" || target.ENGINE == "interp" {
+        if !room(pairs.len(), offset, count, 8) || !room(out.len(), dest, dim, 4) || count > dim { return -22 }
+        for i in dest..dest + dim * 4 { out[i] = 0 }
+        mut last = -1
+        for i in 0..count {
+            let p = offset + 8 * i
+            let j = int(word(pairs, p))
+            if j <= last || j >= dim { return -22 }
+            last = j
+            for k in 0..4 { out[dest + 4 * j + k] = pairs[p + 4 + k] }
+        }
+        0
+    } else {
+        mut v_pairs = span(pairs)
+        mut v_out = span(out)
+        let result = rk_io_scatter32(Ptr.of(mut v_pairs), offset, count, Ptr.of(mut v_out), dest, dim)
+        mem.touch(mut out)
+        result
+    }
+}
+
+@trusted("runtime/arm64/packed_tiles.S") @reads(pairs) @writes(matrix)
+extern fn rk_io_sparse_tile8(pairs: Ptr<Span>, offset: int, count: int, matrix: Ptr<Span>, row: int, pitch: int, dim: int) -> f64 uses none
+/// Fill a zeroed tiled row from sorted (u32, f32) pairs and return its scale.
+pub fn sparse_tile8(pairs: [u8], offset: int, count: int, mut matrix: [u8], row: int, pitch: int, dim: int) -> f64 {
+    if const target.ARCH == "x86_64" || target.ENGINE == "interp" {
+        if !tile_room(matrix.len(), row, pitch, dim, 1) { return -1.0 }
+        mut dense = List<u8>()
+        for _ in 0..dim * 4 { dense.push(0) }
+        if scatter32(pairs, offset, count, mut dense, 0, dim) != 0 { return -1.0 }
+        mut bytes = List<u8>()
+        for _ in 0..dim { bytes.push(0) }
+        let scale = unit8(dense, 0, mut bytes, 0, dim)
+        if scale > 0.0 {
+            for i in 0..count {
+                let j = int(word(pairs, offset + 8 * i))
+                matrix[tile_at(row, pitch, j)] = bytes[j]
+            }
+        }
+        scale
+    } else {
+        mut v_pairs = span(pairs)
+        mut v_matrix = span(matrix)
+        let result = rk_io_sparse_tile8(Ptr.of(mut v_pairs), offset, count, Ptr.of(mut v_matrix), row, pitch, dim)
+        mem.touch(mut matrix)
+        result
+    }
+}
+
+@trusted("runtime/arm64/packed_tiles.S") @reads(data) @writes(matrix)
+extern fn rk_io_tile8(data: Ptr<Span>, offset: int, matrix: Ptr<Span>, row: int, pitch: int, dim: int) -> int uses none
+/// Pack one signed-byte vector into groups of four columns.
+pub fn tile8(data: [u8], offset: int, mut matrix: [u8], row: int, pitch: int, dim: int) -> int {
+    if const target.ARCH == "x86_64" || target.ENGINE == "interp" {
+        tile_rows(data, offset, mut matrix, row, pitch, dim, 1)
+    } else {
+        mut v_data = span(data)
+        mut v_matrix = span(matrix)
+        let result = rk_io_tile8(Ptr.of(mut v_data), offset, Ptr.of(mut v_matrix), row, pitch, dim)
+        mem.touch(mut matrix)
+        result
+    }
+}
+
+@trusted("runtime/arm64/packed_tiles.S") @reads(data) @writes(matrix)
+extern fn rk_io_tile8x4(data: Ptr<Span>, offset: int, matrix: Ptr<Span>, row: int, pitch: int, dim: int) -> int uses none
+/// Pack four adjacent rows, each dim bytes.
+pub fn tile8x4(data: [u8], offset: int, mut matrix: [u8], row: int, pitch: int, dim: int) -> int {
+    if const target.ARCH == "x86_64" || target.ENGINE == "interp" {
+        tile_rows(data, offset, mut matrix, row, pitch, dim, 4)
+    } else {
+        mut v_data = span(data)
+        mut v_matrix = span(matrix)
+        let result = rk_io_tile8x4(Ptr.of(mut v_data), offset, Ptr.of(mut v_matrix), row, pitch, dim)
+        mem.touch(mut matrix)
+        result
+    }
+}
+
+@trusted("runtime/arm64/packed_tiles.S") @reads(query) @reads(matrix) @reads(scales) @writes(out)
+extern fn rk_io_matvec8(query: Ptr<Span>, offset: int, matrix: Ptr<Span>, pitch: int, rows: int, dim: int, scales: Ptr<Span>, out: Ptr<Span>) -> int uses none
+/// Signed-byte tiled matrix-vector product with per-row f64 scales.
+pub fn matvec8(query: [u8], offset: int, matrix: [u8], pitch: int, rows: int, dim: int, scales: [f64], mut out: [f64]) -> int {
+    if const target.ARCH == "x86_64" || target.ENGINE == "interp" {
+        if rows < 0 || rows > 0x7fffffff || !tile_room(matrix.len(), 0, pitch, dim, (rows + 3) & -4) || !fits(query.len(), offset, dim) || out.len() < rows || scales.len() < rows || out.len() * 2 < ((rows + 3) & -4) { return -22 }
+        for i in 0..rows {
+            mut acc = 0
+            for j in 0..dim { acc += signed(query[offset + j]) * signed(matrix[tile_at(i, pitch, j)]) }
+            out[i] = f64(acc) * scales[i]
+        }
+        0
+    } else {
+        mut v_query = span(query)
+        mut v_matrix = span(matrix)
+        mut v_scales = span(scales)
+        mut v_out = span(out)
+        let result = rk_io_matvec8(Ptr.of(mut v_query), offset, Ptr.of(mut v_matrix), pitch, rows, dim, Ptr.of(mut v_scales), Ptr.of(mut v_out))
+        mem.touch(mut out)
+        result
+    }
+}
+
+@trusted("runtime/arm64/packed_activation.S") @reads(gate) @reads(up) @writes(out)
+extern fn rk_asm_f32_swiglu(gate: Ptr<Span>, up: Ptr<Span>, out: Ptr<Span>) -> int uses none
+/// Write SiLU(gate) times up. Return 1 on success.
+pub fn f32_swiglu(gate: [f32], up: [f32], mut out: [f32]) -> int {
+    if const target.ARCH == "x86_64" || target.ENGINE == "interp" {
+        if gate.is_empty() || up.len() < gate.len() || out.len() < gate.len() { return 0 }
+        for i in 0..gate.len() {
+            let g = f64(gate[i])
+            out[i] = f32(g / (1.0 + (-g).exp()) * f64(up[i]))
+        }
+        1
+    } else {
+        mut v_gate = span(gate)
+        mut v_up = span(up)
+        mut v_out = span(out)
+        let result = rk_asm_f32_swiglu(Ptr.of(mut v_gate), Ptr.of(mut v_up), Ptr.of(mut v_out))
+        mem.touch(mut out)
+        result
+    }
+}
+
+@trusted("runtime/arm64/packed_quantize.S") @reads(a) @reads(b)
+extern fn rk_io_doti8(a: Ptr<Span>, start: int, b: Ptr<Span>, offset: int, count: int) -> int uses none
+/// Signed-byte dot with a 64-bit accumulator.
+pub fn doti8(a: [u8], start: int, b: [u8], offset: int, count: int) -> int {
+    if const target.ARCH == "x86_64" || target.ENGINE == "interp" {
+        if !fits(a.len(), start, count) || !fits(b.len(), offset, count) { return 0 }
+        mut acc = 0
+        for i in 0..count { acc += signed(a[start + i]) * signed(b[offset + i]) }
+        acc
+    } else {
+        mut v_a = span(a)
+        mut v_b = span(b)
+        let result = rk_io_doti8(Ptr.of(mut v_a), start, Ptr.of(mut v_b), offset, count)
+        result
+    }
+}
+
+@trusted("runtime/arm64/packed_quantize.S") @reads(data) @writes(out)
+extern fn rk_io_pack_i8(data: Ptr<Span>, start: int, out: Ptr<Span>, offset: int, count: int) -> int uses none
+/// Pack f32 bytes as signed bytes with saturation and ties away from zero.
+pub fn pack_i8(data: [u8], start: int, mut out: [u8], offset: int, count: int) -> int {
+    if const target.ARCH == "x86_64" || target.ENGINE == "interp" {
+        if !room(data.len(), start, count, 4) || !fits(out.len(), offset, count) { return -22 }
+        pack_scaled(data, start, mut out, offset, count, 127.0)
+        count
+    } else {
+        mut v_data = span(data)
+        mut v_out = span(out)
+        let result = rk_io_pack_i8(Ptr.of(mut v_data), start, Ptr.of(mut v_out), offset, count)
+        mem.touch(mut out)
+        result
+    }
+}
+
+@trusted("runtime/arm64/packed_quantize.S") @reads(data) @writes(out)
+extern fn rk_io_unit8(data: Ptr<Span>, start: int, out: Ptr<Span>, offset: int, count: int) -> f64 uses none
+/// Normalize and quantize f32 bytes, returning the reconstruction multiplier.
+pub fn unit8(data: [u8], start: int, mut out: [u8], offset: int, count: int) -> f64 {
+    if const target.ARCH == "x86_64" || target.ENGINE == "interp" {
+        if !room(data.len(), start, count, 4) || !fits(out.len(), offset, count) { return -1.0 }
+        mut lanes: [f64; 4] = [0; 4]
+        mut peak = 0.0
+        let bulk = count - count % 4
+        for i in 0..bulk {
+            let v = f64(f32.from_bits(word(data, start + 4 * i)))
+            peak = peak.max(v.abs())
+            lanes[i % 4] += v * v
+        }
+        mut norm = (lanes[0] + lanes[1]) + (lanes[2] + lanes[3])
+        for i in bulk..count {
+            let v = f64(f32.from_bits(word(data, start + 4 * i)))
+            peak = peak.max(v.abs())
+            norm += v * v
+        }
+        if !(norm > 1e-18) || !peak.is_finite() {
+            for i in 0..count { out[offset + i] = 0 }
+            return 0.0
+        }
+        pack_scaled(data, start, mut out, offset, count, f32(127.0 / peak))
+        f64(f32(peak / (norm.sqrt() * 127.0)))
+    } else {
+        mut v_data = span(data)
+        mut v_out = span(out)
+        let result = rk_io_unit8(Ptr.of(mut v_data), start, Ptr.of(mut v_out), offset, count)
+        mem.touch(mut out)
+        result
+    }
+}
+
+@trusted("runtime/arm64/packed_quantize.S") @reads(data) @writes(out)
+extern fn rk_io_normalize32(data: Ptr<Span>, out: Ptr<Span>, offset: int, count: int) -> int uses none
+/// Normalize f64 values into f32 bytes, retaining source order.
+pub fn normalize32(data: [f64], mut out: [u8], offset: int, count: int) -> int {
+    if const target.ARCH == "x86_64" || target.ENGINE == "interp" {
+        if !room(out.len(), offset, count, 4) || count > data.len() { return -22 }
+        mut sum: f32 = 0
+        for i in 0..count { sum += f32(data[i] * data[i]) }
+        let scale = if sum > 0 { f64(f32(1.0 / f64(f32(f64(sum).sqrt())))) } else { 0.0 }
+        for i in 0..count {
+            let v = u32.from_bits(f32(data[i] * scale))
+            for j in 0..4 { out[offset + 4 * i + j] = u8((v >> (8 * j)) & 255) }
+        }
+        count
+    } else {
+        mut v_data = span(data)
+        mut v_out = span(out)
+        let result = rk_io_normalize32(Ptr.of(mut v_data), Ptr.of(mut v_out), offset, count)
+        mem.touch(mut out)
+        result
+    }
+}
+
+@trusted("runtime/arm64/packed_index.S") @reads(data) @writes(out)
+extern fn rk_asm_f64_filter_gt(data: Ptr<Span>, minimum: int, out: Ptr<Span>) -> int uses none
+/// Write the indices of values strictly greater than minimum.
+pub fn f64_filter_gt(data: [f64], minimum: f64, mut out: [int]) -> int {
+    if const target.ARCH == "x86_64" || target.ENGINE == "interp" {
+        if out.len() < data.len() { return -1 }
+        mut n = 0
+        for i in 0..data.len() {
+            if data[i] > minimum { out[n] = i; n += 1 }
+        }
+        n
+    } else {
+        mut v_data = span(data)
+        mut v_out = span(out)
+        let result = rk_asm_f64_filter_gt(Ptr.of(mut v_data), int.from_bits(minimum), Ptr.of(mut v_out))
+        mem.touch(mut out)
+        result
+    }
+}
+
+@trusted("runtime/arm64/packed_index.S") @writes(out) @reads(data) @reads(ids)
+extern fn rk_asm_buf_gather(out: Ptr<Span>, data: Ptr<Span>, ids: Ptr<Span>, count: int) -> int uses none
+/// Collect 64-bit words at the given indices.
+pub fn buf_gather(mut out: [int], data: [int], ids: [int], count: int) -> int {
+    if const target.ARCH == "x86_64" || target.ENGINE == "interp" {
+        if count < 0 || count > out.len() || count > ids.len() { return -1 }
+        for i in 0..count {
+            if ids[i] < 0 || ids[i] >= data.len() { return -1 }
+            out[i] = data[ids[i]]
+        }
+        count
+    } else {
+        mut v_out = span(out)
+        mut v_data = span(data)
+        mut v_ids = span(ids)
+        let result = rk_asm_buf_gather(Ptr.of(mut v_out), Ptr.of(mut v_data), Ptr.of(mut v_ids), count)
+        mem.touch(mut out)
+        result
+    }
+}
+
+@trusted("runtime/arm64/packed_index.S") @writes(out) @reads(ids) @reads(values)
+extern fn rk_asm_f64_scatter_add(out: Ptr<Span>, ids: Ptr<Span>, values: Ptr<Span>, count: int) -> int uses none
+/// Add in input order, including repeated destinations.
+pub fn f64_scatter_add(mut out: [f64], ids: [int], values: [f64], count: int) -> int {
+    if const target.ARCH == "x86_64" || target.ENGINE == "interp" {
+        if count < 0 || count > ids.len() || count > values.len() { return -1 }
+        for i in 0..count {
+            if ids[i] < 0 || ids[i] >= out.len() { return -1 }
+            out[ids[i]] += values[i]
+        }
+        count
+    } else {
+        mut v_out = span(out)
+        mut v_ids = span(ids)
+        mut v_values = span(values)
+        let result = rk_asm_f64_scatter_add(Ptr.of(mut v_out), Ptr.of(mut v_ids), Ptr.of(mut v_values), count)
+        mem.touch(mut out)
+        result
+    }
+}
+
+@trusted("runtime/arm64/packed_index.S") @writes(out) @reads(data) @reads(first) @reads(second)
+extern fn rk_asm_buf_gather2(out: Ptr<Span>, data: Ptr<Span>, first: Ptr<Span>, second: Ptr<Span>, count: int) -> int uses none
+/// Read data[first[second[i]]].
+pub fn buf_gather2(mut out: [int], data: [int], first: [int], second: [int], count: int) -> int {
+    if const target.ARCH == "x86_64" || target.ENGINE == "interp" {
+        if count < 0 || count > out.len() || count > second.len() { return -1 }
+        for i in 0..count {
+            let j = second[i]
+            if j < 0 || j >= first.len() || first[j] < 0 || first[j] >= data.len() { return -1 }
+            out[i] = data[first[j]]
+        }
+        count
+    } else {
+        mut v_out = span(out)
+        mut v_data = span(data)
+        mut v_first = span(first)
+        mut v_second = span(second)
+        let result = rk_asm_buf_gather2(Ptr.of(mut v_out), Ptr.of(mut v_data), Ptr.of(mut v_first), Ptr.of(mut v_second), count)
+        mem.touch(mut out)
+        result
+    }
+}
+
+@trusted("runtime/arm64/packed_index.S") @writes(ids) @writes(totals) @writes(emails) @reads(orders) @reads(amounts) @reads(addresses) @reads(users) @reads(selected)
+extern fn rk_asm_buf_gather_join3(ids: Ptr<Span>, totals: Ptr<Span>, emails: Ptr<Span>, orders: Ptr<Span>, amounts: Ptr<Span>, addresses: Ptr<Span>, users: Ptr<Span>, selected: Ptr<Span>) -> int uses none
+/// Gather two order columns and a user column in one pass.
+pub fn buf_gather_join3(mut ids: [int], mut totals: [int], mut emails: [int], orders: [int], amounts: [int], addresses: [int], users: [int], selected: [int]) -> int {
+    if const target.ARCH == "x86_64" || target.ENGINE == "interp" {
+        let n = ids.len()
+        if totals.len() < n || emails.len() < n || selected.len() < n { return -1 }
+        for i in 0..n {
+            let j = selected[i]
+            if j < 0 || j >= orders.len() || j >= amounts.len() || j >= users.len() || users[j] < 0 || users[j] >= addresses.len() { return -1 }
+            ids[i] = orders[j]
+            totals[i] = amounts[j]
+            emails[i] = addresses[users[j]]
+        }
+        n
+    } else {
+        mut v_ids = span(ids)
+        mut v_totals = span(totals)
+        mut v_emails = span(emails)
+        mut v_orders = span(orders)
+        mut v_amounts = span(amounts)
+        mut v_addresses = span(addresses)
+        mut v_users = span(users)
+        mut v_selected = span(selected)
+        let result = rk_asm_buf_gather_join3(Ptr.of(mut v_ids), Ptr.of(mut v_totals), Ptr.of(mut v_emails), Ptr.of(mut v_orders), Ptr.of(mut v_amounts), Ptr.of(mut v_addresses), Ptr.of(mut v_users), Ptr.of(mut v_selected))
+        mem.touch(mut ids)
+        mem.touch(mut totals)
+        mem.touch(mut emails)
+        result
+    }
+}
+
+@trusted("runtime/arm64/packed_index.S") @reads(p) extern fn rk_crc32_hash(p: Ptr<u8>, n: int) -> u64 uses none
+@trusted("runtime/arm64/packed_index.S") @reads(p) extern fn rk_simd_skip_ws(p: Ptr<u8>, n: int, pos: int) -> int uses none
+@trusted("runtime/arm64/packed_index.S") @reads(p) extern fn rk_simd_scan_ident(p: Ptr<u8>, n: int, pos: int) -> int uses none
+
+/// Length-mixed CRC32C for table indexing.
+pub fn crc32_hash(data: [u8]) -> u64 {
+    if const target.ARCH == "x86_64" || target.ENGINE == "interp" {
+        mut crc = crc_word(0xffffffff, data.len() ^ 0x9e3779b9)
+        for c in data { crc = crc_byte(crc, c) }
+        let h = u64(crc ^ 0xffffffff)
+        (h << 32) | h
+    } else {
+        rk_crc32_hash(mem.ptr(data), data.len())
+    }
+}
+/// First position outside space, tab, CR and LF.
+pub fn skip_ws(data: [u8], pos: int) -> int {
+    if const target.ARCH == "x86_64" || target.ENGINE == "interp" {
+        assert 0 <= pos <= data.len()
+        mut i = pos
+        while i < data.len() && (data[i] == 32 || data[i] == 9 || data[i] == 13 || data[i] == 10) { i += 1 }
+        i
+    } else {
+        assert 0 <= pos <= data.len()
+        rk_simd_skip_ws(mem.ptr(data), data.len(), pos)
+    }
+}
+/// First position outside ASCII letters, digits and underscore.
+pub fn scan_ident(data: [u8], pos: int) -> int {
+    if const target.ARCH == "x86_64" || target.ENGINE == "interp" {
+        assert 0 <= pos <= data.len()
+        mut i = pos
+        while i < data.len() {
+            let c = lower(data[i])
+            if !(97 <= c <= 122 || 48 <= c <= 57 || c == 95) { break }
+            i += 1
+        }
+        i
+    } else {
+        assert 0 <= pos <= data.len()
+        rk_simd_scan_ident(mem.ptr(data), data.len(), pos)
+    }
+}
+
+// Portable implementation helpers. Test the bounds before multiplying counts.
+fn fits(size: int, start: int, n: int) -> bool { start >= 0 && start <= size && n >= 0 && n <= size - start }
+fn room(size: int, start: int, n: int, width: int) -> bool {
+    start >= 0 && start <= size && n >= 0 && n <= (size - start) / width
+}
+fn append_span(mut out: [u8], at: int, data: [u8], item: int) -> int {
+    let pos = item >> 32
+    let n = item & 0xffffffff
+    if !fits(out.len(), at, n) || !fits(data.len(), pos, n) { return -22 }
+    for i in 0..n { out[at + i] = data[pos + i] }
+    at + n
+}
+fn separator(c: u8) -> bool { c == 32 || 9 <= c <= 13 }
+fn lower(c: u8) -> u8 { if 65 <= c <= 90 { c + 32 } else { c } }
+fn contains_key(data: [u8], key: [u8]) -> bool {
+    if key.is_empty() { return true }
+    for part in data.windows(key.len()) { if part == key { return true } }
+    false
+}
+fn crc_byte(seed: u32, c: u8) -> u32 {
+    mut v = seed ^ u32(c)
+    for _ in 0..8 { v = (v >> 1) ^ (if (v & 1) == 1 { u32(0x82f63b78) } else { u32(0) }) }
+    v
+}
+fn crc_word(seed: u32, key: int) -> u32 {
+    mut v = seed
+    for i in 0..8 { v = crc_byte(v, u8((key >> (8 * i)) & 255)) }
+    v
+}
+fn signed(c: u8) -> int { int(i8.from_bits(c)) }
+fn word(data: [u8], at: int) -> u32 {
+    u32(data[at]) | (u32(data[at + 1]) << 8) | (u32(data[at + 2]) << 16) | (u32(data[at + 3]) << 24)
+}
+fn tile_room(size: int, row: int, pitch: int, dim: int, rows: int) -> bool {
+    dim > 0 && dim < 131072 && dim % 4 == 0 && pitch < 0x80000000 && fits(pitch, row, rows) && pitch * dim <= size
+}
+fn tile_at(row: int, pitch: int, j: int) -> int { (j - j % 4) * pitch + 4 * row + j % 4 }
+fn tile_rows(data: [u8], offset: int, mut matrix: [u8], row: int, pitch: int, dim: int, rows: int) -> int {
+    if !tile_room(matrix.len(), row, pitch, dim, rows) || !fits(data.len(), offset, rows * dim) { return -22 }
+    for i in 0..rows {
+        for j in 0..dim { matrix[tile_at(row + i, pitch, j)] = data[offset + i * dim + j] }
+    }
+    0
+}
+fn pack_scaled(data: [u8], start: int, mut out: [u8], offset: int, count: int, scale: f32) {
+    for i in 0..count {
+        let v = f32.from_bits(word(data, start + 4 * i)) * scale
+        out[offset + i] = if v.is_nan() { 0 } else { u8.from_bits(i8(v.round().max(-127.0).min(127.0))) }
+    }
+}

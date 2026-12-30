@@ -288,6 +288,31 @@ fn lp_has_call(m: Ir, g: Cfg, r: int) -> bool {
     return false
 }
 
+// The first trip sometimes bypasses an entire side block, e.g. a
+// periodic reduction for all trips except zero. An extent on the other
+// edge can then be reached before any check, even when the bypassed
+// block contains a call that might fail. Require both operands to be
+// loop invariant at the destination (lp_steady in the caller).
+fn lp_first_extent(m: Ir, g: Cfg, r: int, b: int, e: int) -> bool {
+    let h = g.w.t.head.d[r]
+    let t = m.blk.last[h]
+    if h == b || m.ins.op[t] != O_BR() || m.ins.c[t] != b { return false }
+    mut test = m.ins.a[t]
+    if m.ins.op[test] == O_AND() { test = m.ins.b[test] }
+    if m.ins.op[test] != O_ICMP() || (m.ins.k[test] & 255) != C_NE() { return false }
+    let p = m.ins.a[test]
+    if !lp_is_phi(m, p) || m.ins.blk[p] != h || lp_phi_of(m, p, g.w.t.pre.d[r]) != m.ins.b[test] { return false }
+    mut v = m.blk.first[h]
+    while v != e {
+        if v == t { v = m.blk.first[b] }
+        else {
+            if lp_is_guard(m, v) || lp_effect(m, v) != 0 || lp_is_call(m.ins.op[v]) { return false }
+            v = m.ins.nx[v]
+        }
+    }
+    return true
+}
+
 // Moves what gives the same result in every round to the block in front
 fn lp_hoist(mut m: Ir, mut g: Cfg, r: int) -> bool {
     let effects = lp_effects(m, g, r)
@@ -325,7 +350,7 @@ fn lp_hoist(mut m: Ir, mut g: Cfg, r: int) -> bool {
                     if (sure && !guarded) || (m.ins.k[v] & MF_NT()) != 0 || lp_valid(m, g, r, v) { moves = lp_load_moves(m, g, r, v, effects) }
                 } else if op == O_EXTENT() {
                     // What it says holds from its place on
-                    moves = sure && !guarded
+                    moves = sure && (!guarded || lp_first_extent(m, g, r, b, v))
                 } else if lp_is_call(op) {
                     let total = (m.ins.k[v] & A_TOTAL()) != 0
                     moves = sure && (total || clean) && (effect == 0 || (effect == EF_READS() && (effects & (EF_STORE() + EF_WRITES())) == 0))
@@ -947,7 +972,13 @@ fn lp_unswitch(mut m: Ir, mut g: Cfg, r: int) -> bool {
                 let yes = m.ins.b[t]
                 let no = m.ins.c[t]
                 let small = min2(lp_size_when(g, m, r, b, yes), lp_size_when(g, m, r, b, no))
-                if small <= 60 && g.w.grown + small <= 600 {
+                // A fixed choice in front of an inner loop can unlock more
+                // invariant loads and avoid repeating a search strategy test.
+                let nested = !lp_is_inner(g.w.t, r) && m.ops.flags[O_NO_RECORDS()] == 0
+                let alloc = m.blk.first[no]
+                let local = m.ins.op[alloc] == O_CALLX() && name_is(m.names, m.ins.x[alloc], "rt_region_more")
+                let limit = if nested && local { 192 } else if nested { 96 } else { 60 }
+                if small <= limit && g.w.grown + small <= 600 {
                     g.w.grown += small
                     lp_did(g, LD_UNSWITCH())
                     lp_split_on(m, g, r, b, yes, no)
@@ -1238,6 +1269,7 @@ fn lp_delete(mut m: Ir, mut g: Cfg, r: int) -> bool {
     let pre = g.w.t.pre.d[r]
     let t = m.blk.last[latch]
     let out = if m.ins.b[t] == g.w.t.head.d[r] { m.ins.c[t] } else { m.ins.b[t] }
+    if per_reduce(m, g, r, out) { return true }
     // Results must not depend on the loop, or on counters only
     mut need = false
     mut p = m.blk.first[out]

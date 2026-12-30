@@ -1,0 +1,62 @@
+// The enclosing function waits on every return. Each worker reads the
+// same immutable parameter, but the loop index belongs to the task.
+fn split(a: [int], parts: int, total: Atomic<int>) {
+    assert parts > 0
+    if a.len() == 0 { return }
+    for k in 0..parts {
+        spawn {
+            mut sum = 0
+            mut i = k
+            while i < a.len() {
+                sum += a[i]
+                i += parts
+            }
+            if k < a.len() { total.fetch_add(sum) }
+        }
+    }
+}
+
+fn first(a: [int], done: Atomic<int>) -> int {
+    if a.len() == 0 { return 0 }
+    spawn { done.store(a[0]) }
+    if a.len() == 1 { return 1 }
+    a[1]
+}
+
+// The caller can change its input before the child reads it.
+fn later(a: [int], gate: Channel<int>) -> Task<int> {
+    spawn { gate.recv(); a[0] + a.len() }
+}
+
+// A mutable parameter and a local variable both need snapshots.
+fn change(mut a: [int]) -> int {
+    let gate = Channel<int>(1)
+    let t = spawn { gate.recv(); a[0] }
+    a[0] = 100
+    gate.send(1)
+    t.join()
+}
+
+fn main() {
+    let total = Atomic(0)
+    mut a = (0..4097).map(|i| i - 4).collect()
+    split([], 4, total)
+    split(a, 7, total)
+    print(total.load())
+    let done = Atomic(0)
+    assert first([], done) == 0
+    print(first([3], done))
+    print(done.load())
+    let gate = Channel<int>(1)
+    let t = later(a, gate)
+    a[0] = 17
+    gate.send(1)
+    print(t.join())
+    print(change(mut a))
+    let open = Channel<int>(1)
+    let late = spawn { open.recv(); a[0] }
+    a[0] = 400
+    open.send(0)
+    print(late.join())
+    print(a[0])
+}

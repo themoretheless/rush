@@ -1,0 +1,17 @@
+//! Blocking TCP socket read, write, EOF, and OS receive timeout test.
+fn main() ! Error {
+    let l = net.listen("127.0.0.1:0")?
+    mut a = net.connect("127.0.0.1", l.port())?
+    mut b = l.accept()?
+    b.set_blocking(50)
+    a.set_blocking(50)
+    a.write(b"ping")?
+    mut buf = [u8(0); 16]
+    assert b.read(mut buf)? == 4 && buf[..4] == b"ping"
+    assert b.read(mut buf) is Err(_)
+    a.close()
+    assert b.read(mut buf)? == 0
+    b.close()
+    l.close()
+    print("ok")
+}

@@ -1,0 +1,72 @@
+// Two bounded recurrences with different quadratic terms. Each lane
+// must give the first failing step, even if a neighbour never stops.
+fn coupled(u: f64, v: f64, n: int) -> int {
+    mut x = 0.0
+    mut y = 0.0
+    for i in 0..n {
+        let a = x * x
+        let b = y * y
+        if a + b > 1.0 { return i }
+        y = (x + x) * y + v
+        x = a - b + u
+    }
+    n
+}
+
+fn separate(u: f64, v: f64, n: int) -> int {
+    mut x = 0.0625
+    mut y = -0.125
+    mut i = 0
+    while i < n && x * x + y * y <= 2.0 {
+        (x, y) = (y * y + u, x * x + v)
+        i += 1
+    }
+    i
+}
+
+// Doubling this coefficient breaks the bound on the homogeneous part.
+fn larger(u: f64, v: f64, n: int) -> int {
+    mut x = 0.0
+    mut y = 0.0
+    for i in 0..n {
+        let a = x * x
+        let b = y * y
+        if a + b > 1.0 { return i }
+        y = b + v
+        x = (a + a) + u
+    }
+    n
+}
+
+@inline(never) fn check(n: int, offset: f64, c: f64, w: int) {
+    mut a = 1
+    mut b = 2
+    mut d = 3
+    for i in 0..w { a = a *% 31 +% coupled(offset + f64(i) * 0.003, c, n) }
+    for i in 0..w { b = b *% 37 +% separate(offset + f64(i) * 0.003, c, n) }
+    for i in 0..w { d = d *% 43 +% larger(offset + f64(i) * 0.003, c, n) }
+    mut ra = 1
+    mut rb = 2
+    mut rd = 3
+    for i in 0..w {
+        let u = offset + f64(i) * 0.003
+        ra = ra *% 31 +% coupled(u, c, n)
+        rb = rb *% 37 +% separate(u, c, n)
+        rd = rd *% 43 +% larger(u, c, n)
+    }
+    assert a == ra
+    assert b == rb
+    assert d == rd
+}
+
+fn main() {
+    for n in [1, 23, 24, 25, 57, 91] {
+        check(n, 0.0, 0.125, 9)
+        check(n, 0.088, 0.0, 24)
+        check(n, 0.24, 0.0, 17)
+        check(n, -0.75, 0.1, 22)
+    }
+    check(33, 0.0 / 0.0, 0.0, 12)
+    check(44, 1.0 / 0.0, 0.0, 15)
+    print("ok")
+}

@@ -678,6 +678,52 @@ fn vc_round(mut m: Ir, g: Cfg) -> int {
     return k
 }
 
+// Two loads through the same pointer with offsets one turn apart.
+// Keep one vector across the back edge of a short arm64 loop.
+fn vc_slide_pair(mut m: Ir, g: Cfg, v: int) -> bool {
+    if m.ins.op[v] != O_LOAD() || m.ins.ty[v] != T_V() || m.ins.b[v] >= 0 || (m.ins.k[v] & MF_ANY()) != 0 { return false }
+    let h = g.w.x.now.head
+    let from = g.w.x.now.enter
+    let p = m.ins.a[v]
+    if !lp_is_phi(m, p) || m.ins.blk[p] != h { return false }
+    let step = lp_phi_of(m, p, h)
+    let first = lp_phi_of(m, p, from)
+    if first < 0 || step < 0 || m.ins.op[step] != O_ADD() || m.ins.a[step] != p || !lp_const_is(m, m.ins.b[step], 32) { return false }
+    mut w = m.blk.first[h]
+    while w >= 0 {
+        if m.ins.op[w] == O_LOAD() && m.ins.ty[w] == T_V() && m.ins.a[w] == p && m.ins.b[w] < 0 && m.ins.k[w] == m.ins.k[v] && m.ins.x[w] == m.ins.x[v] + 32 {
+            // The edge from enter to head always runs a full turn. Read
+            // the first vector there, then use the previous turn's load.
+            m.pos = m.ins.pos[v]
+            let start = ins_free(m, O_LOAD(), T_V(), first, 0 - 1, 0 - 1, m.ins.x[v], m.ins.k[v])
+            ins_link_before(m, start, m.blk.last[from])
+            ins_unlink(m, v)
+            m.ins.op[v] = O_PHI()
+            m.ins.a[v] = m.pool.n
+            m.ins.b[v] = 0
+            m.ins.x[v] = 0
+            m.ins.k[v] = 0
+            lp_phi_add(m, v, from, start)
+            lp_phi_add(m, v, h, w)
+            ins_link_before(m, v, m.blk.first[h])
+            return true
+        }
+        w = m.ins.nx[w]
+    }
+    return false
+}
+
+fn vc_slide(mut m: Ir, g: Cfg) {
+    // LV_AGAIN excludes dependencies on stores, including through aliases.
+    if m.ops.flags[O_NO_RECORDS()] != 0 || g.w.x.now.last != LV_AGAIN() || g.w.x.now.block != g.w.x.now.head { return }
+    if g.w.x.now.scalar || g.w.x.now.wait || g.w.x.bad.n != 0 || g.w.x.red.n != 0 || g.w.x.now.ops > 16 { return }
+    mut v = m.blk.first[g.w.x.now.head]
+    while v >= 0 {
+        if vc_slide_pair(m, g, v) { return }
+        v = m.ins.nx[v]
+    }
+}
+
 // The end of a turn: pointers and counters move by n rounds
 fn vc_turn(mut m: Ir, mut g: Cfg, n: int, to: int) {
     let h = g.w.x.now.head
@@ -722,7 +768,8 @@ fn vc_turn(mut m: Ir, mut g: Cfg, n: int, to: int) {
     while i < g.w.x.ivs.n {
         let p = g.w.x.ivs.d[i + 2]
         let w = g.w.x.ivs.d[i + 1]
-        lp_phi_add(m, p, b, if w > 64 { vc_float_next(m, g, i, n) } else { vc_op2(m, g, O_VADD(), vc_shape(w), p, vc_same(m, g, n * g.w.x.ivs.d[i + 3], w)) })
+        let next = if w >= VQ_PAIR() { g.w.x.ivs.d[i + 4] } else if w > 64 { vc_float_next(m, g, i, n) } else { vc_op2(m, g, O_VADD(), vc_shape(w), p, vc_same(m, g, n * g.w.x.ivs.d[i + 3], w)) }
+        lp_phi_add(m, p, b, next)
         i += IV_ROW()
     }
     i = 0
@@ -730,6 +777,7 @@ fn vc_turn(mut m: Ir, mut g: Cfg, n: int, to: int) {
         lp_phi_add(m, g.w.x.acc.d[i + 1], b, g.w.x.acc.d[i])
         i += 2
     }
+    vc_slide(m, g)
     let e = vc_block(m, g)
     lp_branch(m, b, on, h, e)
     vc_stand(m, g, e)

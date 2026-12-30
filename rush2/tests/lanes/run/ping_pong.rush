@@ -1,0 +1,55 @@
+fn sweep(a: Tensor<f64, [_, _]>) -> Tensor<f64, [_, _]> {
+    let h = a.shape[0]
+    let w = a.shape[1]
+    mut b = a
+    for j in 1..w - 2 {
+        for i in 2..h - 1 {
+            b[i, j] = a[i, j - 1] + a[i - 1, j]
+        }
+    }
+    b
+}
+
+fn repeat(a: Tensor<f64, [_, _]>, start: int, end: int) -> Tensor<f64, [_, _]> {
+    mut grid = a
+    let before = grid
+    for _ in start..end { grid = sweep(grid) }
+    assert before == a
+    grid
+}
+
+fn check(h: int, w: int, rounds: int) {
+    let n = h * w
+    mut grid = Tensor.from((0..n).map(|p| f64(p + 1)).collect(), [h, w])
+    let old = grid
+    let copy = repeat(grid, -2, rounds - 2)
+    for _ in 0..rounds { grid = sweep(grid) }
+    mut values = (0..n).map(|p| p + 1).collect()
+    for _ in 0..rounds {
+        mut next = values
+        for i in 2..h - 1 {
+            for j in 1..w - 2 {
+                let k = i * w + j
+                next[k] = values[k - 1] + values[k - w]
+            }
+        }
+        values = next
+    }
+    for i in 0..h {
+        for j in 0..w {
+            let at = i * w + j
+            assert old[i, j] == f64(at + 1)
+            assert grid[i, j] == f64(values[at])
+            assert copy[i, j] == grid[i, j]
+        }
+    }
+}
+
+fn main() {
+    for k in -1..8 {
+        check(1, 3, k)
+        check(9, 15, k)
+        check(6, 7, k)
+    }
+    print("ok")
+}

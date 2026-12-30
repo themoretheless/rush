@@ -1,0 +1,29 @@
+// The same argument reaches a pure function through many paths. Check the
+// register window against an independent forward calculation, including the
+// boundary and uses of the current argument outside of recursive calls.
+fn two(n: int) -> int {
+    if n < 3 { n } else { two(n - 1) * 2 - two(n - 2) + n }
+}
+
+fn four(n: int) -> int {
+    if n < 1 { -7 } else { four(n - 1) +% four(n - 4) *% 5 -% n }
+}
+
+fn descend(n: int, mut seen: List<int>) -> int {
+    seen.push(n)
+    if n < 2 { 1 } else { descend(n - 1, mut seen) + descend(n - 2, mut seen) }
+}
+
+fn main() {
+    mut xs = [1, 2]
+    mut ys = [-7, -7, -7, -7]
+    for i in 1..16 {
+        if i >= 3 { xs.push(xs[i - 2] * 2 - xs[i - 3] + i) }
+        ys.push(ys[i + 2] +% ys[i - 1] *% 5 -% i)
+        assert two(i) == xs[i - 1] && four(i) == ys[i + 3]
+    }
+    assert two(-11) == -11 && four(-1) == -7
+    mut seen = []
+    assert descend(4, mut seen) == 5
+    print(seen)
+}

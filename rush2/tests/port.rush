@@ -1,0 +1,68 @@
+// References deliberately use different algorithms from the optimized paths.
+fn main() {
+    let left = [2, 1, 4]
+    let right = [11, 12, 21, 13]
+    assert join.inner(left, right, |x| x, |x| x % 10) == [(2, 12), (1, 11), (1, 21)]
+    assert join.left(left, right, |x| x, |x| x % 10) == [(2, Some(12)), (1, Some(11)), (1, Some(21)), (4, None)]
+    assert join.right(left, right, |x| x, |x| x % 10) == [(Some(1), 11), (Some(2), 12), (Some(1), 21), (None, 13)]
+    let groups: List<(int, List<int>)> = [(2, [12]), (1, [11, 21]), (4, [])]
+    assert join.group(left, right, |x| x, |x| x % 10) == groups
+    mut names: List<String> = ["one", "one", "two", "one"]
+    names.dedup_in_place()
+    assert names == ["one", "two", "one"]
+    for n in [0, 1, 63, 64, 65, 127, 128, 129] {
+        let data: List<int> = (0..n).collect()
+        let mask = BitSet.mask(data, |v| v % 3 == 0)
+        assert mask.compact(data) == data.filter(|v| v % 3 == 0).collect<List<int>>()
+        mut bits = BitSet.new(n)
+        assert !bits.set(-1) && !bits.unset(n) && !bits.contains(n)
+        for i in 0..n { assert bits.set(i) && bits.set(i) && bits.contains(i) }
+        assert bits.count() == n
+        for i in 0..n { if i % 2 == 0 { assert bits.unset(i) && !bits.contains(i) } }
+        assert bits.count() == n / 2
+        bits.clear()
+        assert bits.count() == 0
+    }
+    mut scores: List<f32> = [f32.NAN, -0.0, 0.0, f32.INFINITY, -f32.INFINITY]
+    for i in 0..400 {
+        scores.push(if i % 11 == 0 { f32.NAN } else { f32(i % 13 - 6) })
+    }
+    let ids: List<int> = (0..scores.len()).filter(|i| !scores[i].is_nan()).collect()
+    mut ordered = ids
+    ordered.sort_by(|i, j| scores[i] > scores[j])
+    for k in [0, 1, 32, 127, 128, 129, 300, 405, 500] {
+        assert nn.top_k(scores, k) == ordered[0..k.min(ordered.len())]
+    }
+    assert nn.top_k([f32.NAN; 130], 128).is_empty()
+    mut xs = [9, 3, 5, 6, 8, 2]
+    xs.sort_by_cached_key(|x| x % 3)
+    assert xs == [9, 3, 6, 5, 8, 2]
+    for n in [0, 1, 7, 8, 9, 65, 4097] {
+        let pairs: List<(int, int)> = (0..n).map(|i| (i % 37, i)).collect()
+        let m = Map.from(pairs)
+        let s = Set.from(pairs.map(|p| p.0).collect())
+        assert m.len() == n.min(37) && s.len() == m.len()
+        for (i, (key, value)) in m.enumerate() {
+            assert key == i && s.contains(key) && value == i + (n - 1 - i) / 37 * 37
+        }
+    }
+    let source = "ёжёж😀"
+    assert source.replace("ё", source[2..4]) == "жжжж😀"
+    assert source.replace("ёж", "😀") == "😀😀😀"
+    assert source == "ёжёж😀"
+    assert "aaaaa".replace("aa", "ab") == "ababa"
+    assert "abc".replace("z", "x") == "abc"
+    assert "abc".replace("b", "123") == "a123c"
+    assert "abc".replace("b", "") == "ac"
+    for n in 110..300 {
+        let text = "a".repeat(n) + "ёж!"
+        assert text.find("!") == Some(n + 4)
+        assert text.find("ж") == Some(n + 2)
+        assert text.find("aa") == Some(0) && text.find("ab") == None
+        assert text.replace("a", "x") == "x".repeat(n) + "ёж!"
+    }
+    let d: f64 = 0.1
+    let f: f32 = 16777217.0
+    assert u64.from_bits(d) == 0x3fb999999999999a && u32.from_bits(f) == 0x4b800000
+    print("ok")
+}

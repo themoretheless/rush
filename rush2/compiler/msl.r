@@ -273,6 +273,7 @@ fn msl_free(x: Msl, m: Ir, v: int) -> bool {
 
 fn msl_writes(m: Ir, v: int) -> bool {
     let op = m.ins.op[v]
+    if op == O_CALLX() && gpu_is_wg(m, v) >= 4 { return true }
     return op == O_STORE() || op == O_MCOPY() || op == O_MFILL() || (op >= O_ASTORE() && op <= O_FENCE())
 }
 
@@ -294,12 +295,17 @@ fn msl_ways(mut x: Msl, k: Gpu, m: Ir) {
     ints_fill(x.u.place, n, 0 - 1)
     ints_fill(x.u.epoch, n, 0)
     ints_fill(x.u.ends, m.blk.n, 0)
+    x.axis.d[3] = 0
     mut i = 0
     while i < k.g.order.n {
         let b = k.g.order.d[i]
         mut writes = 0
         mut v = m.blk.first[b]
         while v >= 0 {
+            let wg = gpu_is_wg(m, v)
+            if wg > 0 {
+                x.axis.d[3] = bor(x.axis.d[3], if wg >= 5 { 3 } else { 1 })
+            }
             x.u.epoch.d[v] = writes
             if msl_writes(m, v) { writes += 1 }
             if m.ins.op[v] == O_PHI() { msl_phi_uses(x, m, v) }
@@ -1101,7 +1107,37 @@ fn msl_statement(mut x: Msl, mut k: Gpu, m: Ir, v: int) {
         msl_atomic(x, k, m, v)
     } else if op >= O_VSPLAT() {
         gpu_fail(k, m, v, "a vector in a kernel; the lowering for the GPU works with single numbers")
-    } else if op >= O_CALL() && (op != O_CALLX() || how != MW_VAR() || (m.ins.k[v] & A_PURE()) == 0) {
+    } else if op == O_CALLX() && gpu_is_wg(m, v) >= 4 {
+        let wg = gpu_is_wg(m, v)
+        if wg == 4 {
+            msl_line(x)
+            put_str(x.o, "threadgroup_barrier(mem_flags::mem_threadgroup)")
+            msl_done(x)
+        } else if wg == 6 {
+            let at = m.ins.a[v]
+            msl_line(x)
+            put_str(x.o, "rt_wg[(uint)(")
+            mx(x, k, m, m.pool.d[at], CT_INT(), 0)
+            put_str(x.o, ") & 4095u] = ")
+            mx(x, k, m, m.pool.d[at + 1], CT_FLOAT(), 0)
+            msl_done(x)
+        } else if wg == 8 {
+            let at = m.ins.a[v]
+            msl_line(x)
+            put_str(x.o, "rt_wg[(uint)(")
+            mx(x, k, m, m.pool.d[at], CT_INT(), 0)
+            put_str(x.o, ") & 4095u] = as_type<f32>((i32)(")
+            mx(x, k, m, m.pool.d[at + 1], CT_INT(), 0)
+            put_str(x.o, "))")
+            msl_done(x)
+        } else {
+            msl_set(x, v)
+            x.how.d[v] = MW_EXPR()
+            mx(x, k, m, v, CT_ANY(), 0)
+            x.how.d[v] = MW_VAR()
+            msl_done(x)
+        }
+    } else if op >= O_CALL() && (op != O_CALLX() || how != MW_VAR() || ((m.ins.k[v] & A_PURE()) == 0 && gpu_is_wg(m, v) == 0)) {
         if op == O_CALLX() { gpu_fail_name(k, m, v, "the function ", m.ins.x[v], " cannot run on a GPU; call it outside of the loop") } else { gpu_fail(k, m, v, "a call that could not be expanded; a kernel has no functions") }
     } else {
         // The value itself, not its name

@@ -1,0 +1,62 @@
+//! A fixed domain of integer positions, one bit per position.
+
+/// Positions from 0 to len (exclusive). Out-of-range positions are absent.
+pub struct BitSet { words: List<u64>, size: int }
+impl BitSet {
+    pub fn new(n: int) -> BitSet {
+        assert n >= 0
+        mut words = List<u64>()
+        words.resize(n / 64 + int(n % 64 != 0), 0)
+        BitSet(words, n)
+    }
+    pub fn len(self) -> int { self.size }
+    pub fn contains(self, i: int) -> bool {
+        i >= 0 && i < self.size && (self.words[i / 64] & (u64(1) << (i & 63))) != 0
+    }
+    /// True if i is in bounds, including when it was already set.
+    pub fn set(mut self, i: int) -> bool {
+        if i < 0 || i >= self.size { return false }
+        self.words[i / 64] |= u64(1) << (i & 63)
+        true
+    }
+    pub fn unset(mut self, i: int) -> bool {
+        if i < 0 || i >= self.size { return false }
+        self.words[i / 64] &= ~(u64(1) << (i & 63))
+        true
+    }
+    pub fn count(self) -> int {
+        mut n = 0
+        for word in self.words { n += word.count_ones() }
+        n
+    }
+    pub fn clear(mut self) { self.words.fill(0) }
+}
+
+impl BitSet {
+    /// Build a mask in whole words. The unused high bits stay clear.
+    pub fn mask<T>(xs: [T], keep: fn(T) -> bool) -> BitSet {
+        mut bits = BitSet.new(xs.len())
+        for w in 0..bits.words.len() {
+            let from = w * 64
+            mut word: u64 = 0
+            for i in 0..(xs.len() - from).min(64) {
+                word |= u64(keep(xs[from + i])) << i
+            }
+            bits.words[w] = word
+        }
+        bits
+    }
+    /// Gather in source order, visiting only the set positions of each word.
+    pub fn compact<T>(self, xs: [T]) -> List<T> {
+        assert xs.len() == self.size
+        mut out = List<T>.with_capacity(self.count())
+        for (i, bits) in self.words.enumerate() {
+            mut word = bits
+            while word != 0 {
+                out.push(xs[i * 64 + word.trailing_zeros()])
+                word &= word -% 1
+            }
+        }
+        out
+    }
+}
