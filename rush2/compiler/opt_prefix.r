@@ -127,7 +127,8 @@ fn dp_prefix(mut m: Ir, mut g: Cfg, t: Twin, mut d: Delta) -> bool {
     let value = m.ins.c[d.put]
     // Element zero was read even when the update lies outside the scan.
     let old = lp_twin(m, read)
-    m.ins.b[old] = lp_select(m, g, ok, d.index, zero)
+    let safe_index = lp_select(m, g, ok, d.index, zero)
+    m.ins.b[old] = safe_index
     ins_link_before(m, old, d.put)
     lp_phi_add(m, reuse, t.last, ok)
     lp_phi_add(m, index, t.last, d.index)

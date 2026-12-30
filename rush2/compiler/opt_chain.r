@@ -293,7 +293,8 @@ fn ch_apply(mut m: Ir, mut g: Cfg, p: ChainBuild, q: ChainBuild, a: ChainFold) {
     lp_at_end(g, m, q.last)
     let rest = lp_sub(m, g, left, taken)
     lp_phi_add(m, left, q.last, rest)
-    m.ins.a[m.blk.last[q.last]] = lp_cmp(m, g, C_EQ(), rest, m.ins.b[q.test])
+    let finished = lp_cmp(m, g, C_EQ(), rest, m.ins.b[q.test])
+    m.ins.a[m.blk.last[q.last]] = finished
     let value = m.ins.c[q.data]
     let next = m.ins.a[q.test]
     let cursor = m.ins.a[value]

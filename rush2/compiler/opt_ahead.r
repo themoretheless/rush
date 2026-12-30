@@ -340,7 +340,8 @@ fn ah_select(mut m: Ir, mut o: Opt, h: int, t: int) {
         // keeps it at zero without introducing a failing operation.
         m.ins.op[choose] = op
         m.ins.a[choose] = pick
-        m.ins.b[choose] = put_in(m, choose, O_AND(), T_I64(), zeros, put_number(m, choose, T_I64(), 63), 0, 0)
+        let distance = put_in(m, choose, O_AND(), T_I64(), zeros, put_number(m, choose, T_I64(), 63), 0, 0)
+        m.ins.b[choose] = distance
         m.ins.c[choose] = 0 - 1
         let odd = put_in(m, t, O_AND(), T_I64(), x, m.ins.b[near], 0, 0)
         let rounds = put_in(m, t, O_ADD(), T_I64(), zeros, odd, 0, 0)

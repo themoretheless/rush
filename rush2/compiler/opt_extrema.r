@@ -58,7 +58,8 @@ fn de_extrema(mut m: Ir, mut g: Cfg, t: Twin, mut d: Delta) -> bool {
     let short = lp_cmp(m, g, C_ULE(), d.end, lp_int(m, g, ty, 1 << 59))
     let inside = lp_both(m, g, short, lp_cmp(m, g, C_ULT(), d.index, d.end))
     let old = lp_twin(m, read)
-    m.ins.b[old] = lp_select(m, g, inside, d.index, zero)
+    let safe_index = lp_select(m, g, inside, d.index, zero)
+    m.ins.b[old] = safe_index
     ins_link_before(m, old, d.put)
     mut ok = inside
     mut join = ints_new(2)

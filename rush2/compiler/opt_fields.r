@@ -306,7 +306,8 @@ fn fd_squares(mut m: Ir, b: int) {
             if m.ins.op[x] == O_VEXT() && m.ins.op[y] == O_VEXT() && m.ins.a[x] == m.ins.a[y] && m.ins.x[x] == 0 && m.ins.x[y] == 1 && m.ins.k[x] == VC_2D() && m.ins.k[y] == VC_2D() {
                 let p = m.ins.a[x]
                 m.pos = m.ins.pos[v]
-                m.ins.a[v] = put_in(m, v, O_VFMUL(), T_V(), p, p, 0, VC_2D())
+                let squares = put_in(m, v, O_VFMUL(), T_V(), p, p, 0, VC_2D())
+                m.ins.a[v] = squares
                 m.ins.b[v] = 0 - 1
                 m.ins.op[v] = O_VFADDV()
                 m.ins.k[v] = VC_2D()

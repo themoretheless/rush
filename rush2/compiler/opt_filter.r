@@ -409,7 +409,8 @@ fn rf_advance(mut m: Ir, mut g: Cfg, p: RecordScan, pre: int, first: int, zero: 
     let t = m.blk.last[p.last]
     lp_at(g, t)
     let cc = if m.ins.b[t] == p.head { C_NE() } else { C_EQ() }
-    m.ins.a[t] = lp_cmp(m, g, cc, next, zero)
+    let again = lp_cmp(m, g, cc, next, zero)
+    m.ins.a[t] = again
     if !exact { return next }
     let branch = m.blk.last[p.head]
     if p.skip { lp_settle_branch(m, p.head, m.ins.c[branch], m.ins.b[branch]) }

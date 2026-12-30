@@ -197,7 +197,8 @@ fn dm_loop(mut m: Ir, mut g: Cfg, r: int) -> bool {
     let in_range = lp_both(m, g, lp_cmp(m, g, C_ULT(), now, d.len), lp_cmp(m, g, C_ULT(), next, d.len))
     let use = lp_both(m, g, lp_both(m, g, ab, ba), lp_both(m, g, small, in_range))
     let count = lp_select(m, g, lp_cmp(m, g, C_EQ(), now, next), one, lp_int(m, g, ty, 2))
-    m.ins.b[d.test] = lp_select(m, g, use, count, d.len)
+    let limit = lp_select(m, g, use, count, d.len)
+    m.ins.b[d.test] = limit
     let original = m.ins.nx[d.iv]
     lp_at(g, original)
     let index = lp_select(m, g, use, lp_select(m, g, lp_cmp(m, g, C_EQ(), d.iv, zero), now, next), d.iv)
