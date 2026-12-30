@@ -1,5 +1,5 @@
 // Runs the programs that "tool_x64 pack" wrote, each in a process of its own, and prints what the interpreter would print.
-// clang -arch x86_64 -mavx2 loader.c -o loader; arch -x86_64 ./loader PACK [--operands]
+// clang -arch x86_64 -mavx2 loader.c vector_ops.S -o loader; arch -x86_64 ./loader PACK [--operands]
 // For every program: "== PATH", its output, "= VALUE" for each result or "trap site N", then "exit N".
 #include <dlfcn.h>
 #include <signal.h>

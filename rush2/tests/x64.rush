@@ -25,8 +25,12 @@ fn x64_stale(root: str) -> bool ! Error {
     for e in fs.walk(path.join(root, "compiler"), skip: [])? {
         if !e.is_dir && e.name.ends_with(".r") && fs.metadata(e.path)?.modified > mt { return true }
     }
-    let loader = path.join(root, "tests/x64/loader.c")
-    if fs.is_file(loader) && fs.metadata(loader)?.modified > mt { return true }
+    let loader = path.join(root, "build/x64_loader")
+    if !fs.is_file(loader) { return true }
+    let built = fs.metadata(loader)?.modified
+    for src in ["tests/x64/loader.c", "tests/x64/vector_ops.S", "runtime/x64/vector_ops.inc"] {
+        if fs.metadata(path.join(root, src))?.modified > built { return true }
+    }
     Ok(false)
 }
 

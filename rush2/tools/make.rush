@@ -738,7 +738,7 @@ fn build_a64(nodbg: bool) ! Error {
 }
 
 fn build_x64(sets: FileSets, nodbg: bool) ! Error {
-    run_checked(tool("clang"), ["-arch", "x86_64", "-O1", "-mavx2", "tests/x64/loader.c", "-o", "build/x64_loader"])?
+    run_checked(tool("clang"), ["-arch", "x86_64", "-O1", "-mavx2", "tests/x64/loader.c", "tests/x64/vector_ops.S", "-o", "build/x64_loader"])?
     mut files = List<String>()
     push_all(mut files, sets.base)
     push_all(mut files, sets.ir)
