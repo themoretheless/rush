@@ -4,7 +4,7 @@
 //! On Windows `rush` is made by a rush.exe that is there already (RUSH_BIN, build/rush.exe): it compiles its own sources. The other tools
 //! come from the seed, which only runs on macOS.
 //!
-//!   rush (default) | rirc | opt | interp | prove | a64 | x64 | pe | mcp | all
+//!   rush (default) | rush-fast | rirc | opt | interp | prove | a64 | x64 | pe | mcp | all
 //!   runtime | library | library-folder DIR | home | snap | front-copy
 //!   values RUSH_BIN
 //!   self NEWFOLDER [rush|rirc|rushc]
@@ -209,7 +209,7 @@ fn rush_bin_path() -> String {
     "build/rush"
 }
 
-fn run_rush_tool(script: str, extra_args: [str]) ! Error {
+fn run_rush_tool(script: str, extra_args: [str], parts: int? = None) ! Error {
     let rb = rush_bin_path()
     mut args = List<str>()
     if let Some(s) = env.get("RUSH_STD") {
@@ -224,6 +224,11 @@ fn run_rush_tool(script: str, extra_args: [str]) ! Error {
     }
     args.push(script)
     for a in extra_args { args.push(a) }
+    if let Some(n) = parts {
+        mut cmd: List<str> = [f"PARTS={n}", rb]
+        for a in args { cmd.push(a) }
+        return run_checked("env", cmd)
+    }
     run_checked(rb, args)
 }
 
@@ -527,6 +532,17 @@ fn rush1_root() -> String {
     "build/seed"
 }
 
+fn compiler_c(tmp: str, files: [String], parts: int) -> String ! Error {
+    let tail_r = f"{tmp}/tail.r"
+    fs.write_text(tail_r, "main()\n")?
+    let all_c = f"{tmp}/all.c"
+    mut args: List<str> = [all_c]
+    for f in files { args.push(f) }
+    args.push(tail_r)
+    run_rush_tool("tools/sub2c.rush", args, parts: Some(parts))?
+    Ok(all_c)
+}
+
 fn build_target(out: str, files: [String], extra: [String], with_values: bool, nodbg: bool) ! Error {
     let r1 = rush1_root()
     let tmp = f"build/tmp_build_{out.replace("/", "_")}"
@@ -581,32 +597,11 @@ fn build_target(out: str, files: [String], extra: [String], with_values: bool, n
     }
 
     if !nodbg {
-        let tail_r = f"{tmp}/tail.r"
-        fs.write_text(tail_r, "main()\n")?
         let parts_n = match env.get("PARTS") {
             Some(p) if !p.is_empty() => int.parse(p) ?? 1
             _ => if all_bytes.len() > 2000000 { 8 } else { 1 }
         }
-        let all_c = f"{tmp}/all.c"
-        mut sub_args: List<str> = [all_c]
-        for f in files { sub_args.push(f) }
-        sub_args.push(tail_r)
-        // Invoke sub2c.rush with PARTS via env
-        let rb = rush_bin_path()
-        mut sargs: List<str> = []
-        if let Some(s) = env.get("RUSH_STD") {
-            if !s.is_empty() { sargs.push("--std"); sargs.push(s) }
-        }
-        for rt in ["fs.read", "fs.write", "proc", "env"] { sargs.push("--allow"); sargs.push(rt) }
-        sargs.push("tools/sub2c.rush")
-        for a in sub_args { sargs.push(a) }
-        if parts_n > 1 {
-            mut env_args: List<str> = [f"PARTS={parts_n}", rb]
-            for a in sargs { env_args.push(a) }
-            run_checked("env", env_args)?
-        } else {
-            run_checked(rb, sargs)?
-        }
+        let all_c = compiler_c(tmp, files, parts_n)?
         mut cflags: List<str> = ["-std=gnu2x", "-g", "-O1", "-fsanitize=address,undefined", "-Wno-everything"]
         if fs.is_file(all_c) {
             mut cmd = cflags
@@ -672,7 +667,34 @@ fn driver_sources(sets: FileSets) -> List<String> {
     files
 }
 
-fn build_rush(sets: FileSets, nodbg: bool) ! Error {
+// A separate host binary for repeated builds. The same compiler sources, checked
+// buffer accesses and target runtime as in the debug translation. One translation
+// unit lets Clang inline the small IR accessors across files.
+fn build_fast_driver(files: [String], extra: [String]) ! Error {
+    let tmp = "build/tmp_build_rush_fast"
+    fs.create_dir(tmp)?
+    let source = compiler_c(tmp, files, 1)?
+    let obj = f"{tmp}/driver.o"
+    let stage = f"{tmp}/stage"
+    let clang = tool("clang")
+    run_checked(clang, ["-arch", "arm64", "-std=gnu2x", "-O2", "-ffp-contract=off",
+        "-fno-strict-aliasing", "-c", source, "-o", obj])?
+    mut cmd: List<str> = ["-arch", "arm64", obj, "tools/host_arm64.S", "tools/sha256_arm64.S"]
+    for x in extra { cmd.push(x) }
+    cmd.push("-lcompression")
+    cmd.push("-o")
+    cmd.push(stage)
+    run_checked(clang, cmd)?
+    let tables = build_values(stage)?
+    if tables.len() != 2 { return Err(Error("cannot build embedded values and tables for rush-fast")) }
+    for x in tables { cmd.push(x) }
+    run_checked(clang, cmd)?
+    fs.rename(stage, "build/rush-fast")?
+    fs.remove(tmp, all: true)?
+}
+
+fn build_rush(sets: FileSets, nodbg: bool, fast: bool = false) ! Error {
+    if fast && target.OS != "macos" { return Err(Error("rush-fast needs macOS on Apple Silicon", Unsupported)) }
     runtime_objects()?
     library_object()?
     snap_source(sets)?
@@ -680,6 +702,7 @@ fn build_rush(sets: FileSets, nodbg: bool) ! Error {
     let files = driver_sources(sets)
     mut extra = runtime_obj_list()?
     push_strs(mut extra, ["build/inside.o", "build/library.o", "build/home.o", "build/cell.o"])
+    if fast { return build_fast_driver(files, extra) }
     build_target("build/rush", files, extra, true, nodbg)
 }
 
@@ -877,6 +900,7 @@ fn main() ! Error {
     let sets = load_sets()?
     match cmd {
         "rush" => if target.OS == "windows" { build_by_itself(sets)? } else { build_rush(sets, nodbg)? }
+        "rush-fast" => build_rush(sets, nodbg, fast: true)?
         "rirc" => build_rirc(sets, nodbg)?
         "opt" => build_opt(sets, nodbg)?
         "interp" => build_interp(nodbg)?

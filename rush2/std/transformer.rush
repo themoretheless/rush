@@ -1,0 +1,370 @@
+//! A small causal decoder trained on token sequences. The training and inference paths share a tokenizer, the layout
+//! of the attention heads and the GGUF names of a Qwen2 block. All parameters and optimizer state live in Rush.
+
+type Matrix = Tensor<f32, [_, _]>
+type Recorded = record.Rec<[_, _]>
+struct Block<T> { q: T, k: T, v: T, o: T, up: T, gate: T, down: T }
+struct Network<T> { table: T, blocks: List<Block<T>>, out: T }
+
+/// A decoder and its AdamW moments. Repeated calls to step and fit continue the same optimization.
+pub struct Trainer {
+    tokenizer: token.Tokenizer, heads: int, context: int, rng: Rng
+    net: Network<Matrix>, opt: nn.AdamW<Network<Matrix>>
+    device: Device = Cpu
+}
+
+/// Mean negative log likelihood in nats, its exponential and the number of predictions.
+pub struct Metrics { pub loss: f64, pub perplexity: f64, pub tokens: int }
+
+fn matrix(n: int, m: int, mut rng: Rng) -> Matrix {
+    Tensor<f32, [_, _]>.randn([n, m], mut rng, scale: 1.0 / f32(n).sqrt())
+}
+
+fn check_config(tokenizer: token.Tokenizer, dim: int, heads: int, layers: int, context: int, lr: f32) ! Error {
+    if dim <= 0 || heads <= 0 || dim % heads != 0 || (dim / heads) % 2 != 0 {
+        return Err(Error("dim must give each attention head a positive even width"))
+    }
+    if layers <= 0 || context <= 0 || tokenizer.len() < 2 { return Err(Error("need at least one layer, one position and two tokens")) }
+    if !tokenizer.can_export() { return Err(Error("training requires a byte-pair tokenizer", Unsupported)) }
+    if dim > 1 << 20 || heads > 4096 || layers > 4096 || dim / heads > 1 << 16 || context > 1 << 40 { return Err(Error("decoder exceeds model limits", TooBig)) }
+    if !(lr > 0) || !lr.is_finite() { return Err(Error("learning rate must be finite and positive")) }
+}
+
+/// A randomly initialized decoder. Each attention head uses two equal halves for rotary positions.
+pub fn new(tokenizer: token.Tokenizer, dim: int = 64, heads: int = 4, layers: int = 2,
+           context: int = 128, lr: f32 = 0.003, seed: int = 0) -> Trainer ! Error {
+    check_config(tokenizer, dim, heads, layers, context, lr)?
+    mut rng = Rng(seed: seed)
+    mut blocks: List<Block<Matrix>> = []
+    for _ in 0..layers {
+        blocks.push(Block(q: matrix(dim, dim, mut rng), k: matrix(dim, dim, mut rng), v: matrix(dim, dim, mut rng), o: matrix(dim, dim, mut rng),
+                          up: matrix(dim, 2 * dim, mut rng), gate: matrix(dim, 2 * dim, mut rng), down: matrix(2 * dim, dim, mut rng)))
+    }
+    let net = Network(table: matrix(tokenizer.len(), dim, mut rng), blocks: blocks, out: matrix(dim, tokenizer.len(), mut rng))
+    Ok(Trainer(tokenizer: tokenizer, heads: heads, context: context, rng: rng, net: net, opt: nn.AdamW<Network<Matrix>>(lr: lr)))
+}
+
+// Tape leaves must follow the field order used by nn.derivative and AdamW.
+fn enter(t: record.Recorder, net: Network<Matrix>) -> Network<Recorded> {
+    let table = t.enter(net.table, true)
+    mut blocks: List<Block<Recorded>> = []
+    for b in net.blocks {
+        blocks.push(Block(q: t.enter(b.q, true), k: t.enter(b.k, true), v: t.enter(b.v, true), o: t.enter(b.o, true),
+                          up: t.enter(b.up, true), gate: t.enter(b.gate, true), down: t.enter(b.down, true)))
+    }
+    Network(table: table, blocks: blocks, out: t.enter(net.out, true))
+}
+
+fn loss(net: Network<Recorded>, heads: int, ids: [int]) -> record.Rec<[1]> {
+    let (n, dim) = (ids.len() - 1, net.table.shape[1])
+    let shape = [n, heads, dim / heads]
+    mut x = record.embedding(net.table, ids[..n])
+    for b in net.blocks {
+        let a = record.rms_norm(x, eps: 1e-5)
+        let q = record.rope(a.matmul(b.q).reshape(shape))
+        let k = record.rope(a.matmul(b.k).reshape(shape))
+        x = x + record.attention(q, k, a.matmul(b.v).reshape(shape), causal: true).reshape([n, dim]).matmul(b.o)
+        let m = record.rms_norm(x, eps: 1e-5)
+        x = x + (m.matmul(b.gate).silu() * m.matmul(b.up)).matmul(b.down)
+    }
+    record.cross_entropy(record.rms_norm(x, eps: 1e-5).matmul(net.out), ids[1..])
+}
+
+impl Trainer {
+    /// Tokenize new documents with exactly the vocabulary the decoder was trained on.
+    pub fn encode(self, text: str) -> List<int> { self.tokenizer.encode(text) }
+
+    /// Total number of successful optimizer updates, including those before a restart.
+    pub fn steps(self) -> int { self.opt.steps }
+
+    /// Select this rank's device for recorded f32 matrix products and their gradients.
+    pub fn use_device(mut self, device: Device) ! Error { self.device = nn.training_device(device)? }
+    pub fn device(self) -> Device { self.device }
+
+    fn validate(self, ids: [int]) ! Error {
+        if ids.len() < 2 { return Err(Error("next-token training needs at least two tokens")) }
+        let size = self.tokenizer.len()
+        if let Some(id) = ids.find(|i| i < 0 || i >= size) { return Err(Error(f"token {id} is outside 0..{size}")) }
+    }
+
+    fn window_size(self, ids: [int], window: int?) -> int ! Error {
+        self.validate(ids)?
+        let n = window ?? self.context.min(ids.len() - 1)
+        if n <= 0 || n > self.context || n >= ids.len() { return Err(Error("window must fit the context and leave one target token")) }
+        Ok(n)
+    }
+
+    /// Evaluate held-out tokens without advancing the optimizer or random generator.
+    /// Each target occurs once. The last, possibly shorter window has its actual weight.
+    pub fn evaluate(self, ids: [int], window: int? = None) -> Metrics ! Error {
+        let n = self.window_size(ids, window)?
+        let (heads, count) = (self.heads, ids.len() - 1)
+        mut total = 0.0
+        mut at = 0
+        while at < count {
+            let size = n.min(count - at)
+            let chunk = ids[at..at + size + 1]
+            let value = record.forward(|t, net| loss(net, heads, chunk), self.net, enter, self.device)
+            total += f64(value) * f64(size)
+            at += size
+        }
+        let mean = total / f64(count)
+        let ppl = mean.exp()
+        if !ppl.is_finite() { return Err(Error("nonfinite validation loss or perplexity")) }
+        Ok(Metrics(loss: mean, perplexity: ppl, tokens: count))
+    }
+
+    fn gradient(self, ids: [int]) -> (f32, Network<Matrix>) {
+        let heads = self.heads
+        record.run(|t, net| loss(net, heads, ids), self.net, enter, self.device)
+    }
+
+    fn apply(mut self, value: f32, mut grad: Network<Matrix>) ! Error {
+        if self.opt.steps == int.MAX { return Err(Error("optimizer step counter is full", TooBig)) }
+        if !value.is_finite() || !nn.clip_grad_norm(mut grad, 1).is_finite() { return Err(Error("nonfinite loss or gradient")) }
+        self.opt.try_step(mut self.net, grad)?
+    }
+
+    fn update(mut self, ids: [int]) -> f32 ! Error {
+        if self.opt.steps == int.MAX { return Err(Error("optimizer step counter is full", TooBig)) }
+        let (value, mut grad) = self.gradient(ids)
+        self.apply(value, mut grad)?
+        Ok(value)
+    }
+
+    /// One update on a sequence including its last target. Returns mean next-token loss before the update.
+    pub fn step(mut self, ids: [int]) -> f32 ! Error {
+        self.validate(ids)?
+        if ids.len() - 1 > self.context { return Err(Error("the training sequence exceeds the context", TooBig)) }
+        self.update(ids)
+    }
+
+    /// Samples contiguous windows from a corpus. The callback receives the step number starting at one and its loss.
+    pub fn fit(mut self, ids: [int], steps: int, window: int? = None, on: fn(int, f32) = |i, value| {}) -> f32 ! Error {
+        let n = self.window_size(ids, window)?
+        if steps <= 0 { return Err(Error("steps must be positive")) }
+        mut last: f32 = 0
+        for i in 0..steps {
+            let at = self.rng.range(0..ids.len() - n)
+            last = self.update(ids[at..at + n + 1])?
+            on(i + 1, last)
+        }
+        Ok(last)
+    }
+
+    /// Inference weights, including the tokenizer. GGUF stores each projection with output rows.
+    pub fn weights(self) -> weights.Weights {
+        let dim = self.net.table.shape[1]
+        mut w = weights.Weights()
+        w.set_metadata("general.architecture", "qwen2")
+        for (k, n) in [("block_count", self.net.blocks.len()), ("context_length", self.context), ("embedding_length", dim),
+                       ("feed_forward_length", 2 * dim), ("attention.head_count", self.heads)] { w.set_metadata(f"qwen2.{k}", n) }
+        w.set_metadata("qwen2.attention.layer_norm_rms_epsilon", 1e-5)
+        self.tokenizer.to_gguf(mut w)
+        let ones = Tensor<f32, [_]>.full([dim], 1)
+        w.add("token_embd.weight", self.net.table)
+        w.add("output.weight", self.net.out.transpose())
+        w.add("output_norm.weight", ones)
+        for (i, b) in self.net.blocks.enumerate() {
+            w.add(f"blk.{i}.attn_norm.weight", ones)
+            w.add(f"blk.{i}.ffn_norm.weight", ones)
+            for (name, m) in [("attn_q", b.q), ("attn_k", b.k), ("attn_v", b.v), ("attn_output", b.o),
+                              ("ffn_up", b.up), ("ffn_gate", b.gate), ("ffn_down", b.down)] {
+                w.add(f"blk.{i}.{name}.weight", m.transpose())
+            }
+        }
+        w
+    }
+
+    /// Saves a standalone F32 GGUF for llm.open. AdamW moments stay with the trainer.
+    pub fn save(self, path: str) ! Error uses fs.write(path) { fs.replace_bytes(path, gguf.encode(self.weights())) }
+
+    fn snapshot(self) -> weights.Weights {
+        let state = State(dim: self.net.table.shape[1], layers: self.net.blocks.len(), heads: self.heads, context: self.context,
+                          steps: self.opt.steps, lr: self.opt.lr, decay: self.opt.weight_decay, beta1: self.opt.beta1, beta2: self.opt.beta2, eps: self.opt.eps,
+                          seed: self.rng.seed, stream: int.from_bits(self.rng.stream), lane: int.from_bits(self.rng.lane),
+                          drawn: int.from_bits(self.rng.drawn), spare: int.from_bits(self.rng.spare))
+        mut w = weights.Weights()
+        self.tokenizer.to_gguf(mut w)
+        w.set_metadata("rush.training.state", json.stringify(state))
+        w
+    }
+
+    /// Save a resumable training checkpoint, including the tokenizer, optimizer and
+    /// random generator. Keep the corpus separately. Use save for an inference file.
+    pub fn checkpoint(self, path: str) ! Error uses fs.write(path) {
+        mut w = self.snapshot()
+        put_net(mut w, "net", self.net)
+        if let Some(mean) = self.opt.mean { put_net(mut w, "mean", mean) }
+        if let Some(square) = self.opt.square { put_net(mut w, "square", square) }
+        let data = gguf.encode(w)
+        mut out = List.from(MAGIC)
+        out.extend(crypto.sha256(data))
+        out.extend(data)
+        fs.replace_bytes(path, out)
+    }
+}
+
+// Checkpoints are distinct from inference files. The enclosed GGUF stores
+// the matrices in training order, with no transpose, quantization or cast.
+const MAGIC: [u8] = b"RUSHTRN\x01"
+struct State {
+    dim: int, layers: int, heads: int, context: int
+    steps: int, lr: f32, decay: f32, beta1: f32, beta2: f32, eps: f32
+    seed: int, stream: int, lane: int, drawn: int, spare: int
+}
+
+fn put_net(mut w: weights.Weights, name: str, net: Network<Matrix>) {
+    w.add(f"{name}.table", net.table)
+    for (i, b) in net.blocks.enumerate() {
+        for (k, m) in [("q", b.q), ("k", b.k), ("v", b.v), ("o", b.o), ("up", b.up), ("gate", b.gate), ("down", b.down)] {
+            w.add(f"{name}.{i}.{k}", m)
+        }
+    }
+    w.add(f"{name}.out", net.out)
+}
+
+fn get_matrix(w: weights.Weights, key: str, rows: int, cols: int) -> Matrix ! Error {
+    let Some(i) = w.places.get(key) else { return Err(Error(f"missing checkpoint tensor {key}", Format)) }
+    let e = w.entries[i]
+    if e.kind != F32 || e.shape != [rows, cols] {
+        return Err(Error(f"{key} must be an f32 matrix of shape [{rows}, {cols}]", Format))
+    }
+    if rows < 0 || cols < 0 || rows > int.MAX / 4 || cols > int.MAX / 4 / rows.max(1) ||
+       e.kind.bytes(cols) == None || e.kind.bytes(rows * cols) != Some(e.len) {
+        return Err(Error(f"invalid checkpoint dimensions or byte count for {key}", Format))
+    }
+    // A restored matrix is writable and independent of the file. Read
+    // directly into its final buffer, even for an unaligned checkpoint.
+    mut x = Matrix.zeros([rows, cols])
+    if e.len > 0 { mem.copy(x.items.ptr.cast<u8>(), mem.ptr(w.entry_bytes(e)), e.len) }
+    if !x.flatten().all(|v| v.is_finite()) || key.starts_with("square.") && x.flatten().any(|v| v < 0) {
+        return Err(Error(f"invalid values in {key}", Format))
+    }
+    Ok(x)
+}
+
+fn get_net(w: weights.Weights, name: str, c: State, vocab: int) -> Network<Matrix> ! Error {
+    let d = c.dim
+    let table = get_matrix(w, f"{name}.table", vocab, d)?
+    mut blocks: List<Block<Matrix>> = []
+    for i in 0..c.layers {
+        let p = f"{name}.{i}"
+        blocks.push(Block(q: get_matrix(w, f"{p}.q", d, d)?, k: get_matrix(w, f"{p}.k", d, d)?,
+                          v: get_matrix(w, f"{p}.v", d, d)?, o: get_matrix(w, f"{p}.o", d, d)?,
+                          up: get_matrix(w, f"{p}.up", d, 2 * d)?, gate: get_matrix(w, f"{p}.gate", d, 2 * d)?,
+                          down: get_matrix(w, f"{p}.down", 2 * d, d)?))
+    }
+    Ok(Network(table: table, blocks: blocks, out: get_matrix(w, f"{name}.out", d, vocab)?))
+}
+
+/// Reopen a checkpoint. Pass the original corpus to fit again to keep sampling the same sequence of windows.
+pub fn resume(path: str) -> Trainer ! Error uses fs.read(path) {
+    let data = fs.mmap(path)?
+    if data.len() < MAGIC.len() + 32 || !data.starts_with(MAGIC) { return Err(Error("expected a Rush training checkpoint v1", Format)) }
+    let payload = data[MAGIC.len() + 32..]
+    if crypto.sha256(payload) != data[MAGIC.len()..MAGIC.len() + 32] { return Err(Error("damaged training checkpoint", Format)) }
+    restore(gguf.decode(payload)?)
+}
+
+fn restore(w: weights.Weights) -> Trainer ! Error {
+    let raw = w.metadata("rush.training.state").and_then(|j| j.as_str()).ok_or(Error("missing training state", Format))?
+    let c = json.parse<State>(raw, strict: true)?
+    let tokenizer = token.Tokenizer.from_gguf(w)?
+    check_config(tokenizer, c.dim, c.heads, c.layers, c.context, c.lr)?
+    if c.steps < 0 || !c.decay.is_finite() || c.decay < 0 || !(0 <= c.beta1 < 1) || !(0 <= c.beta2 < 1) || !c.eps.is_finite() || !(c.eps > 0) {
+        return Err(Error("invalid AdamW state", Format))
+    }
+    let copies = if c.steps == 0 { 1 } else { 3 }
+    if w.entries.len() != copies * (2 + 7 * c.layers) { return Err(Error("wrong number of checkpoint tensors", Format)) }
+    let rng = Rng(seed: c.seed, stream: u64.from_bits(c.stream), lane: u64.from_bits(c.lane),
+                  drawn: u64.from_bits(c.drawn), spare: u64.from_bits(c.spare))
+    let net = get_net(w, "net", c, tokenizer.len())?
+    mut opt = nn.AdamW<Network<Matrix>>(lr: c.lr, weight_decay: c.decay, beta1: c.beta1, beta2: c.beta2, eps: c.eps, steps: c.steps)
+    if c.steps > 0 {
+        opt.mean = Some(get_net(w, "mean", c, tokenizer.len())?)
+        opt.square = Some(get_net(w, "square", c, tokenizer.len())?)
+    }
+    Ok(Trainer(tokenizer: tokenizer, heads: c.heads, context: c.context, rng: rng, net: net, opt: opt))
+}
+
+test "a well-formed file still needs a complete, usable optimizer and network" {
+    let tok = token.Tokenizer.train("abc", vocabulary: 256)
+    let t = new(tok, dim: 8, heads: 2, layers: 1).unwrap()
+    mut w = weights.Weights()
+    tok.to_gguf(mut w)
+    let state = State(dim: 8, layers: 1, heads: 2, context: 8, steps: 1, lr: 0.01, decay: 0.01, beta1: 0.9, beta2: 0.999,
+                      eps: 1e-8, seed: 1, stream: 0, lane: 0, drawn: 0, spare: 0)
+    w.set_metadata("rush.training.state", json.stringify(state))
+    put_net(mut w, "net", t.net)
+    assert restore(w).is_err()
+    let zero = nn.zeros_like(t.net)
+    put_net(mut w, "mean", zero)
+    assert restore(w).is_err()
+    put_net(mut w, "square", zero)
+    assert restore(w).unwrap().steps() == 1
+    mut bad = state
+    bad.beta2 = 1
+    w.set_metadata("rush.training.state", json.stringify(bad))
+    assert restore(w).is_err()
+    w.set_metadata("rush.training.state", json.stringify(state))
+    w.add("square.0.q", Tensor<f32, [8, 8]>.full([8, 8], -0.5))
+    assert restore(w).is_err()
+    w.add("square.0.q", Tensor<f32, [8, 8]>.full([8, 8], f32.INFINITY))
+    assert restore(w).is_err()
+    w.add("square.0.q", Tensor<f32, [4, 16]>.zeros([4, 16]))
+    assert restore(w).is_err()
+    w.add("square.0.q", Tensor<f16, [8, 8]>.zeros([8, 8]))
+    assert restore(w).is_err()
+}
+
+fn append_hashes(mut key: List<u8>, net: Network<Matrix>) {
+    key.extend(crypto.sha256(net.table.bytes()))
+    for b in net.blocks {
+        for x in [b.q, b.k, b.v, b.o, b.up, b.gate, b.down] { key.extend(crypto.sha256(x.bytes())) }
+    }
+    key.extend(crypto.sha256(net.out.bytes()))
+}
+
+impl distributed.Trainable<Network<Matrix>> for Trainer {
+    fn training_key(self, data: [u8; 32]) -> [u8; 32] {
+        mut key = List.from(data)
+        key.extend(crypto.sha256(gguf.encode(self.snapshot())))
+        append_hashes(mut key, self.net)
+        if let Some(mean) = self.opt.mean { append_hashes(mut key, mean) }
+        if let Some(square) = self.opt.square { append_hashes(mut key, square) }
+        crypto.sha256(key)
+    }
+    fn corpus_context(self, ids: [int]) -> int ! Error { self.validate(ids)?; Ok(self.context) }
+    fn training_rng(self) -> Rng { self.rng }
+    fn set_training_rng(mut self, rng: Rng) { self.rng = rng }
+    fn local_gradient(self, ids: [int], start: int) -> (f32, Network<Matrix>) ! Error {
+        if self.opt.steps == int.MAX { return Err(Error("optimizer step counter is full", TooBig)) }
+        self.validate(ids)?
+        if start != 1 || ids.len() - 1 > self.context { return Err(Error("the training sequence exceeds the context", TooBig)) }
+        Ok(self.gradient(ids))
+    }
+
+    fn apply_gradient(mut self, value: f32, mut grad: Network<Matrix>) ! Error { self.apply(value, mut grad) }
+}
+
+impl Trainer {
+    /// One optimizer step on independent sequences. Each prediction has
+    /// the same weight. This is the serial equivalent of step_distributed.
+    pub fn step_batch(mut self, batch: [List<int>]) -> f32 ! Error {
+        distributed.batch(mut self, batch)
+    }
+
+    /// One synchronous update from one local sequence per rank.
+    /// Rank-local lengths may differ. Returns the global mean loss.
+    pub fn step_distributed(mut self, mut group: distributed.Group, ids: [int]) -> f32 ! Error {
+        distributed.step(mut self, mut group, ids, 1)
+    }
+
+    /// Every rank supplies the same corpus. Each step samples disjoint
+    /// target windows, then averages gradients before clipping and AdamW.
+    pub fn fit_distributed(mut self, mut group: distributed.Group, ids: [int], steps: int,
+                           window: int? = None, on: fn(int, f32) = |i, value| {}) -> f32 ! Error {
+        distributed.fit(mut self, mut group, ids, steps, window, on)
+    }
+}

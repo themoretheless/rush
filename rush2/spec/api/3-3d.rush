@@ -87,7 +87,7 @@ impl Mesh {
     fn meshlets(self, vertices: int = 64, triangles: int = 126) -> Meshlets      // [2]
     fn subtract(self, o: Mesh) -> Mesh ! Error                    // [3] exact difference of meshes, union and intersect alike
 }
-struct Finding { rule: str, node: str, at: Vec3, value: f64, text: str, fix: str }
+struct Finding { rule: str, node: str, at: Vec3, value: f64, text: str, fix: str, blocking: bool = true }
 enum Unwrap { Box, Cylinder, Planar }                             // [2]
 struct Meshlets { vertices: List<u32>, triangles: List<u8>, ranges: List<[u32; 4]>, bounds: List<Aabb> }      // [2]
 
@@ -109,6 +109,7 @@ impl Bvh {
 struct Sdf
 fn box(size: Vec3, round: f32 = 0) -> Sdf requires within: 0 <= round && 2 * round <= size.x.min(size.y).min(size.z) * 1.000001      // round: the radius of all edges
 fn plate(size: Vec3, round: f32) -> Sdf requires within: 0 <= round && 2 * round <= size.x.min(size.z) * 1.000001      // a box whose four edges along Y are round; geo has none
+fn rounded_box(size: Vec3, corners: f32 = 0, round: f32 = 0) -> Sdf      // corners in XZ, round on every edge
 fn sphere(radius: f32) -> Sdf
 fn cylinder(radius: f32, height: f32, round: f32 = 0) -> Sdf requires within: 0 <= round && round <= radius * 1.000001 && 2 * round <= height * 1.000001      // upright: axis Y, from -height / 2 to height / 2
 fn cone(radius: f32, height: f32, top: f32 = 0) -> Sdf      // upright: axis Y, from -height / 2 to height / 2
@@ -144,6 +145,7 @@ impl Color {
     fn luminance(self) -> f32
     fn lerp(self, o: Color, t: f32) -> Color
 }
+type Rgb = Color
 struct Rgba8 { r: u8, g: u8, b: u8, a: u8 = 255 }                 // sRGB
 impl Rgba8 { fn to_linear(self) -> Color }
 
@@ -191,13 +193,15 @@ impl Camera {
     fn fit(b: Aabb, azimuth: f32 = radians(35), elevation: f32 = radians(20), fov: f32 = radians(40)) -> Camera
     fn ray(self, x: f32, y: f32, width: int, height: int) -> Ray noalloc      // pixels, the middle of the first one is (0.5, 0.5)
 }
-struct Scene { nodes: Pool<Node> = Pool(), meshes: Pool<Mesh> = Pool(), materials: Pool<Material> = Pool(), images: Pool<Image<Rgba8>> = Pool(), lights: List<Light> = [], sky: Sky? = None, camera: Camera? = None }
+struct Scene { nodes: Pool<Node> = Pool(), meshes: Pool<Mesh> = Pool(), materials: Pool<Material> = Pool(), images: Pool<Image<Rgba8>> = Pool(), lights: List<Light> = [], sky: Sky? = None, camera: Camera? = None, light_names: Map<int, str> = Map() }
 impl Scene {                                                      // s[node] is s.nodes[node]
     fn from_mesh(m: Mesh, material: Material = Material()) -> Scene
     fn add(mut self, name: str, mesh: Mesh, material: Material = Material(), at: Vec3 = Vec3.ZERO, turn: Quat = Quat(), scale: Vec3 = Vec3.ONE, parent: Handle<Node>? = None) -> Handle<Node>
     fn instance(mut self, node: Handle<Node>, name: str, at: Vec3 = Vec3.ZERO, turn: Quat = Quat(), scale: Vec3 = Vec3.ONE, parent: Handle<Node>? = None) -> Handle<Node>      // the same mesh once more
     fn add_group(mut self, name: str, at: Vec3 = Vec3.ZERO, turn: Quat = Quat(), parent: Handle<Node>? = None) -> Handle<Node>
     fn add_light(mut self, light: Light)
+    fn add_named_light(mut self, name: str, light: Light)
+    fn add_point_light(mut self, at: Vec3, power: f32, color: Color = Color.WHITE, radius: f32 = 0)
     fn find(self, name: str) -> Handle<Node>?
     fn world_transform(self, node: Handle<Node>) -> Affine3       // always up to date
     fn bounds(self) -> Aabb
@@ -208,7 +212,8 @@ struct Flat { mesh: Mesh, bvh: Bvh, owner: List<u32>, materials: List<Material>,
 
 // module png: layer 3. Every binary format has decode and encode, on bytes; files are the business of fs. max: bytes of the unpacked result
 fn decode(data: [u8], max: int = 256 * MIB) -> Image<Rgba8> ! Error
-fn encode(img: Image<Rgba8>) -> List<u8>
+trait PngSource { fn png_pixels(self) -> Image<Rgba8> }
+fn encode<T: PngSource>(img: T) -> List<u8>                        // Image<Rgba8> or Tensor<u8, [_, _, 3]>
 fn animate(frames: [Image<Rgba8>], fps: int = 30) -> List<u8>     // [2]
 // module jpeg: layer 3
 fn decode(data: [u8], max: int = 256 * MIB) -> Image<Rgba8> ! Error      // baseline and progressive, turned upright by its EXIF mark
@@ -240,7 +245,8 @@ struct Measures { size: Vec3, center: Vec3, volume: f64, area: f64, components: 
 enum Rule { Closed(str), OnePart(str), Touches(str, str, within: f32), Apart(str, str, by: f32), Inside(str, str), Size(str, least: Vec3, most: Vec3), Thickness(str, least: f32) }
 fn measure(m: Mesh) -> Measures
 fn sheet(s: Scene, views: int = 6) -> Image<Rgba8>                // one picture: front, right, top, two corners, a section; back faces red, scale bar, names
-fn check(s: Scene, rules: [Rule] = []) -> List<Finding>           // always: finite numbers, no triangle without area, closed meshes face outwards, gaps below 5 % of a part, light that is far too strong or too weak (10.9)
+trait Inspectable { fn findings(self, rules: [Rule]) -> List<Finding> }
+fn check<S: Inspectable>(s: S, rules: [Rule] = []) -> List<Finding>           // always: finite numbers, no triangle without area, closed meshes face outwards, gaps below 5 % of a part, light that is far too strong or too weak (10.9)
 fn printable(m: Mesh, wall: f32 = 0.8 * MM) -> List<Finding>      // for a 3D printer: closed, one body, faces outwards, no wall thinner than `wall`, a flat face at the bottom
 fn diff(a: Scene, b: Scene) -> Difference                         // [2]
 struct Difference { moved: List<str>, resized: List<str>, added: List<str>, removed: List<str>, picture: Image<Rgba8> }      // [2]

@@ -1,0 +1,17 @@
+//! spec: 6.4 the first argument can be empty, the last element must still agree
+//! expect:
+//! | (2, 2)
+//! trap: slice at 10
+//! stderr: tensor dimensions differ
+//! stderr: expected equal sizes for dimension n (x.shape[0] == layers[].Some.0.w.shape[0])
+use nn.Mat
+struct Dense<i, o> { w: Mat<i, o> }
+impl<i, o> Dense<i, o> { fn size(self) -> int { i * 10 + o } }
+fn check<n>(layers: List<Dense<n, 3>?>, x: Mat<n, 3>) -> int { n }
+fn main() {
+    let x = Mat.zeros([2, 3])
+    let a: Dense<_, 3> = Dense(x)
+    let b: Dense<_, 3> = Dense(Mat.zeros([4, 3]))
+    print((check([], x), check([None, Some(a)], x)))
+    print(check([Some(a), None, Some(b)], x))
+}

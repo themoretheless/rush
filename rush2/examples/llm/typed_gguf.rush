@@ -1,0 +1,41 @@
+//! Train just the factors of two GGUF projections. No download is needed.
+//! Run with --allow fs.read --allow fs.write to check a round trip.
+use nn.Mat
+
+fn network(job: finetune.DenseModel) -> nn.Projection<2, 1> ! Error {
+    let hidden = job.adapter_layer<2, 8>(0)?
+    let readout = job.adapter_layer<8, 1>(1)?
+    Ok(hidden.then(readout))
+}
+
+fn main() ! Error {
+    mut rng = Rng(seed: 37)
+    mut w = weights.Weights()
+    w.add("features.weight", Mat<8, 2>.randn([8, 2], mut rng, scale: 0.3))
+    w.add("features.bias", nn.Vector<8>.zeros([8]))
+    w.add("output.weight", Mat<1, 8>.randn([1, 8], mut rng, scale: 0.3))
+    w.set_metadata("rush.graph.layers", ["features.weight", "output.weight"])
+    w.set_metadata("rush.graph.activation", "tanh")
+    let base = gguf.decode(gguf.encode(w))?
+    let job = finetune.dense(base, finetune.Config(method: QLoRA, rank: 2, alpha: 4))?
+    mut net = network(job)?
+    assert nn.parameter_count(net) == job.plan().parameters
+    let x = Mat.from([0.0, 0.0, 1.0, 0.0, 0.0, 1.0, 1.0, 1.0], [4, 2])
+    let y = Mat.from([0.0, 1.0, -1.0, 0.0], [4, 1])
+    let initial = job.loss(x, y)?
+    mut opt = nn.AdamW(lr: 0.02)
+    for _ in 0..32 {
+        let g = nn.grad(|m| { let d = m(x) - y; (d * d).mean() }, net)
+        opt.try_step(mut net, g)?
+    }
+    let dir = fs.temp_dir()?
+    let path = f"{dir}/delta.gguf"
+    job.with_adapters(net)?.save_adapter(path)?
+    let loaded = finetune.dense_adapter(base, path)?
+    let final_loss = loaded.loss(x, y)?
+    assert final_loss < initial * 0.05 && job.loss(x, y)? == initial
+    assert loaded.predict(x)? == net(x)
+    assert safetensors.encode(network(loaded)?) == safetensors.encode(net)
+    print(f"{nn.parameter_count(net)} parameters, MSE {initial:.6} -> {final_loss:.6}")
+    fs.remove(dir, all: true)?
+}

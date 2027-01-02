@@ -98,6 +98,17 @@ FUNC rt_rk_gemv_bf16
     LEAVE_5
     ret
 
+// Use the portable exact unpackers on this target.
+FUNC rt_rk_unpack_quant
+    mov rax, -ENOTSUP_ERR
+    ret
+FUNC rt_rk_unpack_q5_0
+    mov rax, -ENOTSUP_ERR
+    ret
+FUNC rt_rk_gemv_q5_0
+    mov rax, -ENOTSUP_ERR
+    ret
+
 // rt_rk_gemv_quant(kind, m, n, a, stride, x, y) -> 0 or -errno
 //   kind: 0=q8_0, 1=q4_0, 2=q4_k, 3=q6_k
 FUNC rt_rk_gemv_quant

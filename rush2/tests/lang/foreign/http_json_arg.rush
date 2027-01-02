@@ -1,0 +1,24 @@
+//! spec: 9.3 HTTP method spelling and validation in the JSON reader, even for a later declaration
+//! expect:
+//! | n=42
+//! | invalid
+//! | invalid
+//! | other
+//! fixed: 12:     if verb(r.method.as_str()) == "POST" { return v }
+//! fixed: 16: fn number(text: [u8]) -> str {
+//! fixed: 17:     match json.parse_bytes<int>(text) { Ok(x) => f"n={x}", Err(_) => "invalid" }
+fn route(r: http.Request) -> str {
+    let v = number(r.body)
+    if verb(r.method) == "POST" { return v }
+    "other"
+}
+fn verb(x: str) -> str { x }
+fn number(text: str) -> str {
+    match json.parse<int>(text) { Ok(x) => f"n={x}", Err(_) => "invalid" }
+}
+fn main() {
+    print(route(http.Request(method: Post, body: "42")))
+    print(route(http.Request(method: Post, body: [255])))
+    print(route(http.Request(method: Post, body: "not json")))
+    print(route(http.Request(method: Delete, body: "1")))
+}

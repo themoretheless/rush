@@ -125,10 +125,10 @@ fn tool_optimise(mut m: Ir, t: Tool, passes: int) -> int {
 
 fn tool_notes(m: Ir, g: Cfg) {
     mut o = bytes_new(256)
-    for i in irange(0, g.w.x.notes.n / 5) {
-        put_str(o, "loop in ") ; put_name(o, m.names, m.fun.name[g.w.x.notes.d[5 * i]]) ; put_str(o, ", line ") ; put_int(o, (g.w.x.notes.d[5 * i + 1] >> 16) & 16777215) ; put_str(o, ": ")
-        if g.w.x.notes.d[5 * i + 2] != 0 { put_str(o, vec_reason(g.w.x.notes.d[5 * i + 2])) }
-        else { put_int(o, g.w.x.notes.d[5 * i + 3]) ; put_str(o, " rounds in a vector, ") ; put_int(o, g.w.x.notes.d[5 * i + 4]) ; put_str(o, " vectors in a turn") }
+    for i in irange(0, g.w.x.notes.n / VEC_NOTE()) {
+        put_str(o, "loop in ") ; put_name(o, m.names, m.fun.name[g.w.x.notes.d[VEC_NOTE() * i]]) ; put_str(o, ", line ") ; put_int(o, (g.w.x.notes.d[VEC_NOTE() * i + 1] >> 16) & 16777215) ; put_str(o, ": ")
+        if g.w.x.notes.d[VEC_NOTE() * i + 2] != 0 { put_str(o, vec_reason(g.w.x.notes.d[VEC_NOTE() * i + 2])) }
+        else { put_int(o, g.w.x.notes.d[VEC_NOTE() * i + 3]) ; put_str(o, " rounds in a vector, ") ; put_int(o, g.w.x.notes.d[VEC_NOTE() * i + 4]) ; put_str(o, " vectors in a turn") }
         put(o, 10)
     }
     write_out(2, o)

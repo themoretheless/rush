@@ -25,6 +25,12 @@ Lall:
 
 // ---- what the process may open ---------------------------------------------------------------------------
 
+// rush run on Windows uses a separate executable. The driver refuses
+// --expect-http there. An ordinary client always uses its status policy.
+FUNC rt_http_match
+    xor eax, eax
+    ret
+
 // rt_rights_set(text, n) -> 0, or -ERR_LOCKED: they were given before. Whoever starts the program calls this once,
 // before any code of the program runs. The form of the text: docs/system.md
 FUNC rt_rights_set

@@ -44,6 +44,41 @@ fn call_method(mut f: Front, mut c: Check, n: int, fld: int, obj: int, objt: int
     }
     if count == 0 { return method_else(f, c, n, fld, obj, t, name, want) }
     if count == 1 && (part || f.ty.kind.d[t] != K_RUN()) { if elem_of(f, t) != 0 { both_parts(f, c, obj, t, name) } }
+    return call_found(f, c, n, fld, obj, t, count, want)
+}
+
+// Direct calls and conversion to callbacks use the same receiver kinds.
+fn call_receiver(k: int) -> bool { return k == K_NOM() || k == K_PAR() || k == K_DYN() }
+
+// A callable value explicitly supplies a method named call. Keep the
+// already checked receiver, including its evaluation order, place and type.
+// Do not look through optional values, take a spelling repair or call a
+// static function as if it were a method.
+fn call_object(mut f: Front, mut c: Check, n: int, obj: int, t: int, want: int) -> int {
+    if !call_receiver(f.ty.kind.d[t]) { return 0 - 1 }
+    let name = name_of_str(f.nm, "call")
+    f.ix.at = f.ast.at.d[obj]
+    let count = method_find(f, t, name, c.us.got)
+    if count == 0 { return 0 - 1 }
+    if count == 1 {
+        let d = c.us.got.d[0]
+        if f.de.kind.d[d] != D_FN() { return 0 - 1 }
+        sig(f, d)
+        if !has_self(f, d) { return 0 - 1 }
+    }
+    let fld = node4(f.ast, N_FIELD(), f.ast.at.d[obj], f.ast.to.d[obj], obj, name, 0, 1)
+    // Keep an explicit layer<T>(x) attached to the selected method.
+    // Dropping the instantiation would silently infer another T.
+    let callee = f.ast.a.d[n]
+    if f.ast.k.d[callee] == N_INST() { f.ast.a.d[callee] = fld }
+    else { f.ast.a.d[n] = fld }
+    f.ast.c.d[n] = 0
+    return call_found(f, c, n, fld, obj, t, count, want)
+}
+
+// The same resolution rules apply to obj.call(args) and obj(args).
+fn call_found(mut f: Front, mut c: Check, n: int, fld: int, obj: int, t: int, count: int, want: int) -> int {
+    let name = f.ast.b.d[fld]
     let d = c.us.got.d[0]
     let xt = c.us.got.d[1]
     let cv = c.us.got.d[2]
@@ -466,7 +501,7 @@ fn method_else(mut f: Front, mut c: Check, n: int, fld: int, obj: int, t: int, n
         if f.de.kind.d[d] == D_STRUCT() {
             sig(f, d)
             let i = field_find(f, d, name)
-            if i >= 0 { if field_near(f, c, d, field_rec(f, d, i)) { return method_field(f, c, n, fld, obj, t, d, i) } }
+            if i >= 0 { if field_near(f, c, d, field_rec(f, d, i)) { return method_field(f, c, n, fld, t, d, i, want) } }
         }
     }
     // m.put(k, v) is an assignment, and what a run or a list is called with nothing more than its value
@@ -502,12 +537,14 @@ fn method_alias(mut f: Front, mut c: Check, n: int, fld: int, obj: int, t: int, 
 }
 
 // self.keep(x) where keep is a field
-fn method_field(mut f: Front, mut c: Check, n: int, fld: int, obj: int, t: int, d: int, i: int) -> int {
+fn method_field(mut f: Front, mut c: Check, n: int, fld: int, t: int, d: int, i: int, want: int) -> int {
     let r = field_rec(f, d, i)
     let ft = ty_head(f.ty, field_type(f, t, d, r))
     let bare = list_len(f.ast, f.ast.b.d[n]) == 0
     refer(f, c, fld, ref_make(RK_FIELD(), i), ft)
     let k = f.ty.kind.d[ft]
+    let value = call_object(f, c, n, fld, ft, want)
+    if value >= 0 { return value }
     let x = err(f, 205, name_at(f, fld), f.ast.to.d[fld])
     tell_name(f, f.ast.b.d[fld])
     if k == K_FN() || k == K_DFN() { say(f, " is a field that holds a function; it is called through parentheses, a name behind a dot is a method") } else { say(f, " is a field, not a method") }

@@ -3,11 +3,15 @@
 impl char {
     /// 0 to 9: ```'7'.is_digit() && !'x'.is_digit()```
     @alias("is_ascii_digit", "isdigit") pub fn is_digit(self) -> bool { '0' <= self && self <= '9' }
+    /// Unicode numbers, including fractions and non-ASCII digits. Use is_digit for 0 through 9.
+    pub fn is_numeric(self) -> bool {
+        if self < '\u{80}' { self.is_digit() } else { unicode.is_in(unicode.NUMERIC, u32(self)) }
+    }
     /// A letter of any script: ```'é'.is_alphabetic() && !'_'.is_alphabetic()```
     @alias("is_alpha", "isalpha", "is_letter") pub fn is_alphabetic(self) -> bool { if self < '\u{80}' { ascii_letter(u32(self)) } else { unicode.is_in(unicode.ALPHABETIC, u32(self)) } }
     /// A letter or a sign for a number: ```'z'.is_alphanumeric() && '0'.is_alphanumeric()```
     @alias("is_alnum", "isalnum") pub fn is_alphanumeric(self) -> bool {
-        if self < '\u{80}' { ascii_letter(u32(self)) || self.is_digit() } else { self.is_alphabetic() || unicode.is_in(unicode.NUMERIC, u32(self)) }
+        self.is_alphabetic() || self.is_numeric()
     }
     /// Blanks, ends of lines, tabs: ```' '.is_whitespace() && '\n'.is_whitespace()```
     @alias("is_space", "isspace") pub fn is_whitespace(self) -> bool {
@@ -37,7 +41,7 @@ impl char {
 
 /// For bytes above 127 the answers are false, and they stay as they are: ```"a7 É".byte_at(0).is_alphabetic() && !"É".byte_at(0).is_alphabetic()```
 impl u8 {
-    @alias("is_ascii_digit", "isdigit") pub fn is_digit(self) -> bool { 48 <= self && self <= 57 }
+    @alias("is_ascii_digit", "isdigit", "is_numeric") pub fn is_digit(self) -> bool { 48 <= self && self <= 57 }
     @alias("is_alpha", "isalpha", "is_letter", "is_ascii_alphabetic") pub fn is_alphabetic(self) -> bool { ascii_letter(u32(self)) }
     @alias("is_alnum", "isalnum", "is_ascii_alphanumeric") pub fn is_alphanumeric(self) -> bool { ascii_letter(u32(self)) || self.is_digit() }
     @alias("is_space", "isspace", "is_ascii_whitespace") pub fn is_whitespace(self) -> bool { self == 32 || 9 <= self && self <= 13 }

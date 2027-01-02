@@ -1,0 +1,60 @@
+# OUT: a view of the last string is still in use after a copy out of the list
+fn take() -> String {
+    mut xs: List<String> = ["abc", "abc"] // new F0 x3
+    let text: str = xs[1]
+    let s: String = xs.pop() // copy D
+    print(text)
+    return s
+}
+fn main() {
+    mut r: String = take()
+    r += "abcd" // grow F0
+    print(r)
+}
+
+# a copied element cannot prove that the entire container has another owner (60642)
+fn consume(arg: List<String>) {
+    mut copy: List<String> = arg
+    copy[0] = "abcd" // new F0
+}
+fn main() {
+    mut text: String = "abc" // new F0
+    mut list: List<String> = [text] // new F0
+    mut old: List<String> = list // copy F0
+    consume(list)
+    list = old // copy F0
+    list.push("a") // grow F0, new F0
+    print(text)
+}
+
+# TWO: alternating buffers, the read view stays with the first owner
+fn main() {
+    mut a: List<int> = [2] // new F0
+    mut b: List<int> = [3] // new F0
+    while ? {
+        let v: [int] = a[..]
+        b[0] += 1
+        print(v)
+        let tmp: List<int> = a // clear
+        a = b // give, clear
+        b = tmp // give
+    }
+    print(a)
+    print(b)
+}
+
+# STAY: after a swap the same read needs a copy
+fn main() {
+    mut a: List<int> = [2] // new F0
+    mut b: List<int> = [3] // new F0
+    while ? {
+        let v: [int] = a[..] // copy F1
+        let tmp: List<int> = a // clear
+        a = b // give, clear
+        b = tmp // give
+        b[0] += 1
+        print(v)
+    }
+    print(a)
+    print(b)
+}

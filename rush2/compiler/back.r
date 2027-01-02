@@ -237,9 +237,6 @@ fn TK_STACK() -> int { return 14 }
 fn TK_NONE() -> int { return 15 }
 fn TK_OTHER() -> int { return 16 }
 
-// An operand of the failed check: its value is known, a float is told by its bits (as f64)
-struct TrapSide { known: bool, float: bool, value: int }
-
 // The message of the last run, which ended with a failed check. know: 1 = with the left operand, 2 = with the right one, 3 = both:
 // machine code does not always have them. callers: with the list of callers
 fn trap_text(mut b: Bytes, mut h: Host, vm: Vm, m: Ir, know: int, callers: bool) {
@@ -253,6 +250,16 @@ fn trap_text(mut b: Bytes, mut h: Host, vm: Vm, m: Ir, know: int, callers: bool)
     if (know & 2) == 0 { right.known = false }
     put_str(b, "error: ")
     if kind == TK_OTHER() && vm.msg.n > 0 { put_slice(b, vm.msg.d, 0, vm.msg.n) }
+    else if has_site && m.sites.shape.d[vm.site] != 0 {
+        put_str(b, "tensor dimensions differ")
+        if left.known && right.known {
+            put_str(b, " (")
+            trap_value(b, h, left)
+            put_str(b, " and ")
+            trap_value(b, h, right)
+            put(b, 41)
+        }
+    }
     else { trap_head(b, h, kind, left, right) }
     mut who = ints_new(1)
     let author = trap_author(vm, m, if has_site { m.sites.file.d[vm.site] } else if v >= 0 { pos_file(m.ins.pos[v]) } else { 0 }, who)
@@ -409,48 +416,6 @@ fn trap_words(kind: int) -> str {
     return "check failed"
 }
 
-// The operands of check v, or of the comparison it looks at
-fn trap_sides(vm: Vm, m: Ir, v: int, mut l: TrapSide, mut r: TrapSide) {
-    if v < 0 { return }
-    let op = m.ins.op[v]
-    if op == O_CHKIDX() || (op >= O_SADDT() && op <= O_UMULT()) {
-        trap_side(vm, m, m.ins.a[v], l)
-        trap_side(vm, m, m.ins.b[v], r)
-        // x * 2 as x + x, see sl_checked
-        if (op == O_SADDT() || op == O_UADDT()) && m.ins.a[v] == m.ins.b[v] && m.ins.x[v] < m.sites.kind.n { if m.sites.kind.d[m.ins.x[v]] == TK_MUL() { r.value = 2 } }
-    }
-    if op == O_CHK() {
-        mut c = m.ins.a[v]
-        while m.ins.op[c] == O_TRUNC() || m.ins.op[c] == O_ZEXT() || m.ins.op[c] == O_ZEXT8() { c = m.ins.a[c] }
-        if m.ins.op[c] == O_ICMP() || m.ins.op[c] == O_FCMP() {
-            trap_side(vm, m, m.ins.a[c], l)
-            trap_side(vm, m, m.ins.b[c], r)
-            let how = site_bound(m, c, m.ins.x[v])
-            r.value += (how >> 1) - 1
-            if (how & 1) == 1 {
-                let bound = r.value
-                r.value = l.value
-                l.value = bound
-            }
-        }
-    }
-}
-
-fn trap_side(vm: Vm, m: Ir, v: int, mut s: TrapSide) {
-    let ty = m.ins.ty[v]
-    if ty == T_V() || ty == T_NONE() { return }
-    let x = vm.r[vm.s.fp + vm.c.place.d[v]]
-    s.known = true
-    s.float = ty == T_F32() || ty == T_F64()
-    s.value = x
-    if ty == T_F32() {
-        mut f = i64_buf(8)
-        f[0] = 48
-        f[1] = x
-        s.value = host_float(f)
-    }
-}
-
 // A failure in a file of the library is one of the call that led there: the innermost call in a file of the program, 0 = there is none
 // who gets the function whose code holds that place
 fn trap_author(vm: Vm, m: Ir, file: int, mut who: Ints) -> int {
@@ -505,9 +470,21 @@ fn trap_callers(mut b: Bytes, vm: Vm, m: Ir) {
         let at = trap_caller(vm, i, n)
         mut same = 1
         while i + same < n && !(i + same == TRAP_INNER() && n > TRAP_INNER() + TRAP_OUTER()) && trap_caller(vm, i + same, n) == at { same += 1 }
+        mut fun = vm.s.calls.d[(n - i) * 8 + 2]
+        mut pos = if at >= 0 { m.ins.pos[at] } else { 0 }
+        // The outermost copy of a recursive call can be inlined. It has
+        // a different instruction, but the same source site and owner.
+        // Keep the enclosing context of that last copy.
+        if pos_line(pos) != 0 && pos_context(pos) == 0 && i + same < n && !(i + same == TRAP_INNER() && n > TRAP_INNER() + TRAP_OUTER()) {
+            let next = trap_caller(vm, i + same, n)
+            let outer = if next >= 0 { m.ins.pos[next] } else { 0 }
+            if pos_context(outer) != 0 && pos_within(outer, 0) == pos && context_name(m, pos_context(outer)) == m.fun.name[fun] {
+                pos = outer
+                fun = vm.s.calls.d[(n - i - same) * 8 + 2]
+                same += 1
+            }
+        }
         next_line(b, "  called from ")
-        let fun = vm.s.calls.d[(n - i) * 8 + 2]
-        let pos = if at >= 0 { m.ins.pos[at] } else { 0 }
         trap_owner(b, m, pos, fun)
         if pos_line(pos) != 0 {
             put_str(b, " at ")

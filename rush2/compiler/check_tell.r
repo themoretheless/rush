@@ -42,6 +42,8 @@ fn fix_mut(mut f: Front, mut c: Check, d: int, v: int, safe: int) {
 fn msg_unread(mut f: Front, mut c: Check, v: int, x: int) {
     let name = f.lo.name.d[v]
     if name <= 0 { return }
+    // Synthetic bindings such as $select have no editable source name.
+    if name_first(f, name) == 36 { return }
     let p = f.lo.node.d[v]
     let ch = c.us.chnode.d[x]
     let s = c.us.copyof.d[x]
@@ -249,7 +251,22 @@ fn msg_not_mut(mut f: Front, mut c: Check, n: int, v: int, mode: int, whole: boo
         let from = made_from(f, c, v)
         if sk == N_FOR() && f.ast.k.d[from] != N_RANGE() && !whole && place_like(f, from) {
             // for p in ps { p.x = 1 }: never applied by itself, somebody may have meant a copy (8.1)
-            let x = fix_before(f, d, from, 0)
+            // Emit both edits in source order for an immutable collection.
+            let owner = root_local(f, from)
+            mut binding = 0 - 1
+            if owner != 0 && f.lo.mu.d[owner] == 0 {
+                let decl = made_by(c, owner)
+                if decl != 0 && f.ast.k.d[decl] == N_LET() {
+                    let at = f.ast.at.d[decl]
+                    if at < f.ast.at.d[from] && has_let(f, at) { binding = at }
+                }
+            }
+            mut x = 0
+            if binding >= 0 {
+                x = fix(f, d, binding, binding + 3, 0)
+                say(f, "mut")
+                fix_also(f, f.ast.at.d[from], f.ast.at.d[from])
+            } else { x = fix_before(f, d, from, 0) }
             say(f, "mut ")
             fix_title(f, x)
             say(f, "the elements themselves change")
@@ -664,43 +681,39 @@ fn msg_hole(mut f: Front, mut c: Check, n: int, t: int, want: int) {
     let d = err_at(f, 350, n)
     f.dg.want.d[d] = t
     if want == 0 { say(f, "a hole: nothing says which type is wanted here") } else { say(f, "a hole: ") ; tell_a(f, t) ; say(f, " is wanted here") }
-    // The variables in sight, the nearest first; those that fit are offered
+    // A named hole is a hint, never permission to fill it. Look up that name before the
+    // nearest locals so it cannot fall off the short list. The journal repeats shadowed names.
+    mut visible = ints_new(12)
+    mut fits = ints_new(4)
+    let hint = f.ast.a.d[n]
+    if hint > 0 && hint < c.vis.n { hole_local(f, c, c.vis.d[hint], want, visible, fits) }
     mut i = c.jn.n - 2
-    mut shown = 0
-    mut first = true
-    while i >= 0 && shown < 12 {
-        let v = c.vis.d[c.jn.d[i]]
+    while i >= 0 && (visible.n < 12 || (want != 0 && fits.n < 4)) {
+        hole_local(f, c, c.vis.d[c.jn.d[i]], want, visible, fits)
         i -= 2
-        if v != 0 { if f.lo.kind.d[v] != LK_ERROR() && f.lo.name.d[v] != 0 {
-            if first { why_node(f, d, n) ; say(f, "in sight: ") } else { say(f, ", ") }
-            first = false
-            shown += 1
-            say_tick(f)
-            say_name(f, f.lo.name.d[v])
-            say(f, ": ")
-            say_ty(f, f.lo.ty.d[v])
-            say_tick(f)
-        } }
     }
-    if want == 0 { return }
-    hole_values(f, c, d, n, t)
-}
-
-fn hole_values(mut f: Front, mut c: Check, d: int, n: int, t: int) {
-    mut left = 4
-    mut i = c.jn.n - 2
-    while i >= 0 && left > 0 {
-        let v = c.vis.d[c.jn.d[i]]
-        i -= 2
-        if v != 0 { if hole_fits(f, f.lo.ty.d[v], t) && f.lo.kind.d[v] != LK_ERROR() {
-            fix_node(f, d, n, 0)
-            say_name(f, f.lo.name.d[v])
-            left -= 1
-        } }
+    for k in irange(0, visible.n) {
+        let v = visible.d[k]
+        if k == 0 { why_node(f, d, n) ; say(f, "in sight: ") } else { say(f, ", ") }
+        say_tick(f)
+        say_name(f, f.lo.name.d[v])
+        say(f, ": ")
+        say_ty(f, f.lo.ty.d[v])
+        say_tick(f)
     }
+    for k in irange(0, fits.n) {
+        fix_node(f, d, n, 0)
+        say_name(f, f.lo.name.d[fits.d[k]])
+    }
+    mut left = 4 - fits.n
+    f.ast.b.d[n] = list_of(f.ast, visible, 0)
+    f.ast.c.d[n] = list_of(f.ast, fits, 0)
+    f.ast.d.d[n] = d + 1
+    if want == 0 || left == 0 { return }
     // Functions of the program that give one
     for g in irange(1, f.de.kind.n) {
         if left > 0 && f.de.kind.d[g] == D_FN() && f.de.own.d[g] == 0 && pkg_of(f, g) == f.ix.mpkg.d[c.module] && f.de.state.d[g] >= 2 && g != c.d {
+            if c.vis.d[f.de.name.d[g]] != 0 { continue }
             if fn_pars(f, g) == 0 { if ty_head(f.ty, info(f, g, I_RESULT())) == ty_head(f.ty, t) {
                 fix_node(f, d, n, 0)
                 say_name(f, f.de.name.d[g])
@@ -711,6 +724,17 @@ fn hole_values(mut f: Front, mut c: Check, d: int, n: int, t: int) {
             } }
         }
     }
+}
+
+fn hole_local(mut f: Front, c: Check, v: int, want: int, mut visible: Ints, mut fits: Ints) {
+    if v == 0 || f.lo.kind.d[v] == LK_ERROR() || f.lo.name.d[v] == 0 || f.lo.name.d[v] == NM_WILD() { return }
+    for i in irange(0, visible.n) { if visible.d[i] == v { return } }
+    if visible.n < 12 { ints_push(visible, v) }
+    if want == 0 || fits.n == 4 { return }
+    for i in irange(0, fits.n) { if fits.d[i] == v { return } }
+    let u = una_find(c, v)
+    if u >= 0 && (c.fl.una.d[u + 1] & 1) != 0 { return }
+    if hole_fits(f, f.lo.ty.d[v], ty_head(f.ty, want)) { ints_push(fits, v) }
 }
 
 fn hole_fits(mut f: Front, h: int, w: int) -> bool {
@@ -794,6 +818,12 @@ fn msg_run_fixed(mut f: Front, mut c: Check, x: int, obj: int, t: int) {
         tell_name(f, f.lo.name.d[v])
         say(f, " is declared here")
         if f.lo.kind.d[v] == LK_PARAM() {
+            // The caller fixes a callback's signature. Adding mut to
+            // this binding alone changes the contract and causes E0336.
+            if f.ast.k.d[p] != D_PARAM() {
+                say(f, ". The callback receives a read-only view. Use `List.from` for a local copy")
+                return
+            }
             if f.lo.mu.d[v] == 0 { fix_before(f, d, p, 0) ; say(f, "mut ") }
             return
         }

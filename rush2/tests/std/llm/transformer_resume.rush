@@ -1,0 +1,64 @@
+//! A held-out pass must not move the training RNG or change the next AdamW update.
+//! A resumed run must take exactly the same random windows as an uninterrupted one.
+fn main() ! Error {
+    let text = "Париж. Paris. 123. Tokyo. abcdefghijklmnopqrstuvwxyz. ".repeat(4)
+    let tok = token.Tokenizer.train(text, vocabulary: 273, special: ["<sep>"])
+    let ids = tok.encode(text)
+    let held = tok.encode("Paris and Москва")
+    let dir = fs.temp_dir()?
+    let file = path.join(dir, "train.ckpt")
+    let other = path.join(dir, "control.ckpt")
+    let model = path.join(dir, "inference.gguf")
+    mut t = transformer.new(tok, dim: 16, heads: 2, layers: 2, context: 8, lr: 0.0017, seed: -77)?
+    assert t.steps() == 0 && t.encode(text) == ids
+    assert t.evaluate([]).is_err() && t.evaluate([1]).is_err()
+    assert t.evaluate([1, -1]).is_err() && t.evaluate([0, tok.len()]).is_err()
+    assert t.evaluate(ids, window: 0).is_err() && t.evaluate(ids, window: 9).is_err()
+    let part = held[..8]
+    let m = t.evaluate(part, window: 5)?
+    assert m.tokens == 7 && m.perplexity == m.loss.exp()
+    let left = t.evaluate(part[..6])?
+    let right = t.evaluate(part[5..])?
+    assert m.loss == (left.loss * 5 + right.loss * 2) / 7
+    assert t.steps() == 0
+    t.checkpoint(file)?
+    mut fresh = transformer.resume(file)?
+    assert fresh.steps() == 0 && fresh.encode(text) == ids
+    assert f64(fresh.step(part[..6])?) == left.loss
+    assert t.step(part[..6])? == f32(left.loss)
+    assert fresh.fit(ids, steps: 3, window: 6)? == t.fit(ids, steps: 3, window: 6)?
+    t.checkpoint(file)?
+    let state = fs.read_bytes(file)?
+    let before = t.evaluate(held)?
+    assert before.tokens == held.len() - 1
+    t.checkpoint(other)?
+    assert state == fs.read_bytes(other)?, "validation changed training state"
+    mut again = transformer.resume(file)?
+    assert again.steps() == 4 && again.evaluate(held)? == before
+    assert again.encode(text) == ids && again.encode("Париж! <sep>") == t.encode("Париж! <sep>")
+    mut uninterrupted: List<f32> = []
+    mut resumed: List<f32> = []
+    _ = t.fit(ids, steps: 7, on: |i, value| { uninterrupted.push(value) })?
+    _ = again.fit(ids, steps: 7, on: |i, value| { resumed.push(value) })?
+    assert t.steps() == 11 && again.steps() == t.steps()
+    assert uninterrupted == resumed && uninterrupted.len() == 7
+    t.checkpoint(file)?
+    again.checkpoint(other)?
+    assert fs.read_bytes(file)? == fs.read_bytes(other)?, "resumed parameters, moments or RNG differ"
+    assert gguf.encode(t.weights()) == gguf.encode(again.weights())
+    assert llm.open(file).is_err()
+    again.save(model)?
+    assert llm.open(model)?.tokenizer.encode(text) == ids && transformer.resume(model).is_err()
+    for n in [0, 7, 40, state.len() - 1] {
+        fs.write_bytes(file, state[..n])?
+        assert transformer.resume(file).is_err()
+    }
+    for i in [0, 7, 10, state.len() / 2, state.len() - 1] {
+        mut damaged = List.from(state)
+        damaged[i] ^= 1
+        fs.write_bytes(file, damaged)?
+        assert transformer.resume(file).is_err()
+    }
+    fs.remove(dir, all: true)?
+    print("validation and AdamW resume match the uninterrupted run byte for byte")
+}

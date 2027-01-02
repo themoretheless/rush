@@ -1,0 +1,78 @@
+//! Train a new decoder from UTF-8 text. Run directly or pass the compiled
+//! executable to tools/ranks.rush with --distributed after the data paths.
+struct Args {
+    corpus: str
+    /// Prefix for .ckpt (resume) and .gguf (inference).
+    output: str
+    valid: str?
+    vocabulary: int = 4096
+    dim: int = 64
+    heads: int = 4
+    layers: int = 2
+    context: int = 128
+    /// Predictions per rank per update. Defaults to the largest window that fits.
+    window: int?
+    lr: f32 = 0.003
+    seed: int = 0
+    steps: int = 100
+    /// Also replace OUTPUT.ckpt every N updates. Zero saves at the end.
+    save_every: int = 0
+    /// Use the saved tokenizer, model, sampler and optimizer.
+    resume: bool = false
+    device: Device = Cpu
+    distributed: bool = false
+    timeout: int = 120
+}
+
+fn evaluate(job: transformer.Trainer, validation: str?) ! Error {
+    if let Some(path) = validation {
+        let v = job.evaluate(job.encode(fs.read_text(path)?))?
+        print(f"step {job.steps()} validation loss {v.loss:.6} perplexity {v.perplexity:.6} on {v.tokens} predictions")
+    }
+}
+
+fn main() ! Error {
+    let a = cli.parse<Args>()
+    let checkpoint = f"{a.output}.ckpt"
+    let model = f"{a.output}.gguf"
+    if a.steps <= 0 || a.save_every < 0 { return Err(Error("need positive steps and a nonnegative save interval")) }
+    if a.distributed && a.timeout <= 0 { return Err(Error("timeout must be positive")) }
+    for path in [checkpoint, model] {
+        if !fs.exists(path) { continue }
+        if !a.resume { return Err(Error(f"{path} exists, use --resume or a new output prefix")) }
+        for source in [a.corpus, a.valid ?? a.corpus] {
+            if fs.canonicalize(path)? == fs.canonicalize(source)? { return Err(Error("use separate input and output files")) }
+        }
+    }
+    let text = fs.read_text(a.corpus)?
+    mut job = if a.resume {
+        transformer.resume(checkpoint)?
+    } else {
+        if a.vocabulary < 256 { return Err(Error("the byte vocabulary starts at 256 entries")) }
+        let tok = token.Tokenizer.train(text, vocabulary: a.vocabulary)
+        transformer.new(tok, dim: a.dim, heads: a.heads, layers: a.layers, context: a.context, lr: a.lr, seed: a.seed)?
+    }
+    job.use_device(a.device)?
+    let ids = job.encode(text)
+    mut team = if a.distributed { Some(distributed.from_env(timeout: Duration.from_secs(a.timeout))?) } else { None }
+    let writer = if let Some(group) = mut team {
+        group.barrier(f"pretrain {a.steps} {a.save_every}")?
+        print(f"rank {group.rank()} of {group.size()} on {job.device()}")
+        group.rank() == 0
+    } else { true }
+    if writer { evaluate(job, a.valid)? }
+    mut remaining = a.steps
+    while remaining > 0 {
+        let n = if a.save_every == 0 { remaining } else { remaining.min(a.save_every) }
+        let start = job.steps()
+        let show = |i: int, v: f32| { if writer { print(f"step {start + i} loss {v:.6}") } }
+        if let Some(group) = mut team {
+            _ = job.fit_distributed(mut group, ids, n, window: a.window, on: show)?
+        } else { _ = job.fit(ids, n, window: a.window, on: show)? }
+        remaining -= n
+        if writer { job.checkpoint(checkpoint)?; print(f"step {job.steps()}, checkpoint {checkpoint}") }
+        if let Some(group) = mut team { group.barrier(f"checkpoint {job.steps()}")? }
+    }
+    if writer { evaluate(job, a.valid)?; job.save(model)? }
+    if let Some(group) = mut team { group.barrier("exported")?; group.close() }
+}

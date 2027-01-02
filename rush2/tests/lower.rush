@@ -121,7 +121,7 @@ fn main() ! Error {
     dci.sort()
     push_all(mut rushc_fs, dci)
     for x in [
-        "compiler/accum.r", "compiler/rir.r", "compiler/rirtext.r", "compiler/cfg.r",
+        "compiler/accum.r", "compiler/secret.r", "compiler/record.r", "compiler/rir.r", "compiler/rirtext.r", "compiler/cfg.r",
         "compiler/opt_fold.r", "compiler/mt.r", "compiler/mtrir.r", "compiler/flowset.r",
         "compiler/flowrule.r", "compiler/flowhome.r", "compiler/flowexcl.r", "compiler/flow.r",
         "compiler/flowsay.r", "compiler/mttext.r", "compiler/flowshow.r", "compiler/host1.r",
@@ -184,8 +184,16 @@ fn main() ! Error {
         let p = path.join(root, f"tests/lower/run/{cn}")
         if fs.read_text(p)?.starts_with("// waits:") { waits += 1; continue }
         mut good = true
+        mut modules = lib
+        if name == "parts_of_a_tensor" {
+            for module in ["math", "rand", "tensor"] {
+                let file = f"std/{module}.rush"
+                fs.copy(path.join(root, file), path.join(tmp, file))?
+                modules.push(file)
+            }
+        }
         mut cargs = List<str>()
-        for l in lib { cargs.push(l) }
+        for l in modules { cargs.push(l) }
         cargs.push(p)
         let ra = proc.run(rushc, cargs, dir: tmp, check: false)?
         let rb = proc.run(rushc_dbg, cargs, dir: tmp, check: false)?
@@ -199,7 +207,7 @@ fn main() ! Error {
             let want_p = path.join(root, f"tests/lower/run/{name}.out")
             if write_mode { fs.write_text(want_p, out)? }
             mut bargs: List<str> = ["-b"]
-            for l in lib { bargs.push(l) }
+            for l in modules { bargs.push(l) }
             bargs.push(p)
             let br = proc.run(rushc, bargs, dir: tmp, check: false)?
             let ap = path.join(tmp, "apart.rir")
@@ -210,7 +218,7 @@ fn main() ! Error {
             if out.is_empty() || out != want { print(f"FAILED {name}: other result"); good = false }
             for way in ["-k", "-c", "-p"] {
                 mut wargs: List<str> = [way]
-                for l in lib { wargs.push(l) }
+                for l in modules { wargs.push(l) }
                 wargs.push(p)
                 let wr = proc.run(rushc, wargs, dir: tmp, check: false)?
                 if wr.status == 0 {
@@ -298,7 +306,7 @@ fn main() ! Error {
                     if !m.is_empty() { cmd.push(m) }
                     cmd.push(p)
                     match proc.run("env", cmd, dir: root, timeout: Duration.from_secs(60), check: false) {
-                        Ok(r) if (r.stdout + r.stderr) == want => {}
+                        Ok(r) if r.status == 0 && r.stdout == want && !r.stderr.lines().any(|line| !line.starts_with("note[N")) => {}
                         _ => { print(f"FAILED {p} {m} as machine code, turn {turn}"); good = false }
                     }
                 }

@@ -94,7 +94,10 @@ So `loop { let s = l.accept()?; spawn serve(s, conf) }` runs for months.
 
 `scope(timeout: Duration.from_secs(5)) { … }` cancels what is still running: blocking calls of cancelled tasks return `Err(Cancelled)`.
 
-`Channel<T>(capacity)`: `send(x)` waits while it is full (with capacity 0 until the value was taken) and ends the task when it is closed (kind 8), `try_send(x) -> bool`, `recv() -> T?` (`None` = closed and empty), `close()`, `for x in ch`. `select { x = a.recv() => …, timeout(d) => … }` `[2]`.
+`Channel<T>(capacity)` supports `send(x)`, `try_send(x) -> bool`, `recv() -> T?`, `close()` and `for x in ch`. Sending waits for room, or for a receiver when capacity is zero. Sending on a closed channel ends the task (kind 8).
+
+`select { x = a.recv() => …, y = b.recv() => …, timeout(d) => … }` visits the receive arms in source order. It takes one result from the first ready channel. A closed empty channel is ready and yields `None`. The arms may receive different types. Their results must agree. The optional timeout uses one deadline for the entire wait. A zero timeout still tries ready channels. Cancellation and completion unregister the pending receives.
+
 `Mutex(value).lock(|mut v| …)`; `m.lock(|v| …)` without `mut` only reads, several tasks may do so at the same time, and a change waits for them. **Locks cannot wait for each other:** the closure of `lock` may not have the effect `waits` (`E0703`; repairs: take the value out first, or `sync.lock_both(a, b, |mut x, mut y| …)`, which takes two in a fixed order).
 `Atomic(0)`: `load store swap fetch_add fetch_sub fetch_max fetch_min compare_exchange(old, new) -> bool`; all operations on all atomics have one order that every task sees. `sync.spin_loop()` and `task.yield_now()` are for loops that wait. `Once(|| …)`.
 A program in which every task waits (for channels or tasks) ends with a report of who waits for what.

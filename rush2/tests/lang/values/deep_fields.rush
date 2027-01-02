@@ -1,0 +1,16 @@
+//! spec: 3.4 nested fields of one variable can be changed independently
+//! expect:
+//! | Pair(left: [3, 1], right: [4, 3])
+struct Wrap<T> { v: T }
+struct Pair { left: List<int>, right: List<int> }
+
+fn add(mut x: List<int>, mut y: List<int>) {
+    x.push(1)
+    y.push(3)
+}
+
+fn main() {
+    mut tree = Wrap(Wrap(Wrap(Wrap(Wrap(Wrap(Wrap(Wrap(Wrap(Wrap(Wrap(Wrap(Pair([3], [4])))))))))))))
+    add(mut tree.v.v.v.v.v.v.v.v.v.v.v.v.left, mut tree.v.v.v.v.v.v.v.v.v.v.v.v.right)
+    print(tree.v.v.v.v.v.v.v.v.v.v.v.v)
+}

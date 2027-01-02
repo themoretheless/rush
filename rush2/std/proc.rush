@@ -117,10 +117,24 @@ fn talk(r: DoorRunning, input: [u8], deadline: int, show: bool, mut out: List<u8
         for e in events {
             if e.token == 3 { over = true }
             else if e.token == 0 {
-                let went = sys.io_put(to, left)
-                if went > 0 { left = left[went..] }
-                // A program that reads no further, like `head`, makes no mistake
-                if left.is_empty() || went < 0 && went != -35 { r.pipes[0].close() }
+                // Send up to a pipe's worth before polling again. A nonblocking write
+                // may accept a single page even while the reader is making progress.
+                mut room = CHUNK
+                while room > 0 && !left.is_empty() {
+                    let went = sys.io_put(to, left[..room.min(left.len())])
+                    if went <= 0 {
+                        // The child may have deliberately stopped reading (e.g. head).
+                        if went < 0 && went != -35 && went != -4 { left = [] }
+                        break
+                    }
+                    left = left[went..]
+                    room -= went
+                }
+                if left.is_empty() {
+                    // A Windows queue keeps watching the descriptor number even after close.
+                    sys.queue_forget(n, to, sys.READY_WRITE)
+                    r.pipes[0].close()
+                }
             } else {
                 let got = if e.token == 1 { sys.io_read(from, mut out, CHUNK, 0) } else { sys.io_read(from2, mut errors, CHUNK, 0) }
                 if got == 0 || got < 0 && got != -60 { sys.queue_forget(n, if e.token == 1 { from } else { from2 }, sys.READY_READ) }
@@ -128,6 +142,8 @@ fn talk(r: DoorRunning, input: [u8], deadline: int, show: bool, mut out: List<u8
         }
         if show { pass_on(mut out, mut errors) }
         if out.len() + errors.len() > MOST { return -27 }
+        // A pipe that is always ready can keep queue_wait from ever going to sleep.
+        if !over && deadline != sys.FOREVER && sys.now() >= deadline { return -60 }
     }
     // What it wrote before its end stands in the pipes. What a program that it left running writes from now on is not waited for
     sys.io_read(from, mut out, CHUNK, 0)

@@ -12,10 +12,16 @@ SHARED_ZEROS _rt__secret, 8, 3
 SHARED_ZEROS _rt__machine, MACHINE_BYTES, 3
 SHARED_ZEROS _rt__threads, THREADS_BYTES, 3
 
+#ifdef __ELF__
 VARIABLES
 .p2align 3
 Lonce:
     .quad ONCE_NEW, 0
+#else
+// A zero-initialized once token keeps small executables from needing
+// a file-backed writable page just for the pthread_once initializer.
+ZEROS Lonce, 8, 3
+#endif
 
 TEXTS
 Lno_entropy:
@@ -71,7 +77,7 @@ LOCAL Lsetup
     ldr w9, [sp, #32]
     KEY_KEEP x9, 9f
     ADDRESS x10, _rt__key
-    str x9, [x10]                       // threads that miss it wait for pthread_once
+    str x9, [x10]                       // threads that miss it wait for setup
     ldp x19, x20, [sp, #16]
     ldp x29, x30, [sp], #48
     ret
@@ -88,9 +94,15 @@ INNER rt__thread
     ret
 1:  ENTER_6
     ADDRESS x0, Lonce
+#ifdef __ELF__
     ADDRESS x1, Lsetup
     bl _pthread_once
     cbnz w0, 8f
+#else
+    mov x1, #0
+    ADDRESS x2, Lsetup
+    bl _dispatch_once_f
+#endif
     mov x0, #THREAD_BYTES
     mov x1, #PAGE_BYTES
     bl _rt__map
@@ -329,6 +341,15 @@ LOCAL Lchild
 2:  cbz x21, 4f
     mov x22, x21
     ldr x21, [x21, #THREAD_NEXT]
+#ifndef __ELF__
+    // Throw away the remaining map seeds of every inherited record.
+    str xzr, [x22, #THREAD_SEEDS_LEFT]
+    add x9, x22, #THREAD_SEEDS
+    mov x10, #(THREAD_SEED_BYTES / 16)
+5:  stp xzr, xzr, [x9], #16
+    subs x10, x10, #1
+    b.ne 5b
+#endif
     cmp x22, x19
     b.eq 3f
     mov x0, x22
@@ -359,3 +380,34 @@ FUNC rt_after_fork
     bl Lchild
 1:  ldp x29, x30, [sp], #16
     ret
+
+#ifndef __ELF__
+// rt_map_seed(to): a fresh 16-byte map seed. Consume the output
+// of the system generator once, on this thread only. No pool
+// access or allocation on behalf of threads without a record.
+FUNC rt_map_seed
+    THREAD x8, x9, 3f
+    ldr x10, [x8, #THREAD_SEEDS_LEFT]
+    cbz x10, 2f
+1:  sub x10, x10, #16
+    str x10, [x8, #THREAD_SEEDS_LEFT]
+    add x9, x8, #THREAD_SEEDS
+    add x9, x9, x10
+    ldp x11, x12, [x9]
+    stp xzr, xzr, [x9]
+    stp x11, x12, [x0]
+    ret
+2:  ENTER_6
+    mov x19, x0
+    mov x20, x8
+    add x0, x8, #THREAD_SEEDS
+    mov x1, #THREAD_SEED_BYTES
+    bl _arc4random_buf
+    mov x0, x19
+    mov x8, x20
+    mov x10, #THREAD_SEED_BYTES
+    LEAVE_6
+    b 1b
+3:  mov x1, #16
+    b _arc4random_buf
+#endif

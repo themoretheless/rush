@@ -28,6 +28,7 @@ fn ex(mut f: Front, mut g: Low, n: int) -> int {
         if g.dead == 1 { return none_of(f, g, ty_after(f, g, n)) }
         // The place that a function gives, read at once
         if gives_place(f, n) { r = place_get(f, g, place_given(f, g, r, ty_of(f, g, n)), n) }
+        if g.s.ext.sizes.n > 0 { dim_binding(f, g, f.ast.ty.d[n], r, ty_made(f, g, n), n) }
         return conv_all(f, g, n, r)
     }
     if has_ways(f, n, k) {
@@ -273,9 +274,7 @@ fn pl_named(mut f: Front, mut g: Low, n: int, k: int) -> int {
     }
     if (k == N_FIELD() || k == N_TUPAT()) && rk(rf) == RK_FIELD() {
         let of = pl_through(f, g, pl(f, g, f.ast.a.d[n]))
-        seal_error(f, g, g.s.pl.ty.d[of], n)
-        if of_lang(f, g.s.pl.ty.d[of], LANG_SOA()) { if is_column(f, n) { return col_place(f, g, of, rnum(rf), n) } }
-        return part_place(f, g, of, rnum(rf))
+        return pl_field(f, g, n, of)
     }
     if k == N_FIELD() && rk(rf) == RK_DECL() { if f.de.kind.d[rnum(rf)] == D_STATIC() { return static_place(f, g, rnum(rf), n) } }
     if k == N_INDEX() {
@@ -291,6 +290,13 @@ fn pl_named(mut f: Front, mut g: Low, n: int, k: int) -> int {
     }
     if k == N_MUT() { return pl(f, g, f.ast.a.d[n]) }
     return 0 - 1
+}
+
+fn pl_field(mut f: Front, mut g: Low, n: int, of: int) -> int {
+    let field = rnum(f.ast.rf.d[n])
+    seal_error(f, g, g.s.pl.ty.d[of], n)
+    if of_lang(f, g.s.pl.ty.d[of], LANG_SOA()) { if is_column(f, n) { return col_place(f, g, of, field, n) } }
+    return part_place(f, g, of, field)
 }
 
 // The place that a function gave as its result: an address, or a place of this function (see ex_mut)
@@ -378,7 +384,12 @@ fn place_again(mut f: Front, mut g: Low, n: int, q: int) -> int {
 fn pl_element(mut f: Front, mut g: Low, n: int) -> int {
     let o = f.ast.a.d[n]
     if is_tensor(f, ty_under(f, g, o)) { return pl_tensor(f, g, n) }
-    mut q = pl_through(f, g, pl(f, g, o))
+    return pl_element_in(f, g, n, pl_through(f, g, pl(f, g, o)))
+}
+
+fn pl_element_in(mut f: Front, mut g: Low, n: int, container: int) -> int {
+    let o = f.ast.a.d[n]
+    mut q = container
     let x = list_at(f.ast, f.ast.b.d[n], 0)
     let ety = run_elem(f, g.s.pl.ty.d[q])
     mut v = run_seen(f, g, q)

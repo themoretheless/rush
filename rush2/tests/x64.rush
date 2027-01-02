@@ -45,6 +45,12 @@ fn main() ! Error {
     let allow: List<str> = ["--allow", "fs.read", "--allow", "fs.write", "--allow", "proc", "--allow", "env"]
     mut bad = false
 
+    let vector_test = path.join(root, "build/vector_fma")
+    let cc = proc.run("clang", ["-arch", "x86_64", "-O2", "tests/x64/vector_fma.c", "tests/x64/vector_ops.S", "-o", vector_test], dir: root, check: false)?
+    if cc.status != 0 { eprint(cc.stdout + cc.stderr, end: ""); exit(1) }
+    let vectors = proc.run(vector_test, [], dir: root, check: false)?
+    if vectors.status != 0 { eprint(vectors.stdout + vectors.stderr, end: ""); bad = true }
+
     mut e_args = List<str>()
     for a in allow { e_args.push(a) }
     e_args.push("tests/x64/encoders.rush")

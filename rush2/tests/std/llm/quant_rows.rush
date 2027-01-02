@@ -1,0 +1,41 @@
+//! A projection split across workers must give exactly the serial sum for every row.
+fn main() ! Error {
+    let (rows, cols) = (2051, 1024)
+    mut rng = Rng(seed: 719)
+    let a = Tensor<f32, [_, _]>.randn([rows, cols], mut rng)
+    let x = Tensor<f32, [_, _]>.randn([2, cols], mut rng)
+    mut w = weights.Weights()
+    w.add("q8_0", a.quantize<q8_0>())
+    w.add("q4_0", a.quantize<q4_0>())
+    w.add("q4_k", a.quantize<q4_k>())
+    w.add("q6_k", a.quantize<q6_k>())
+    for matrix in w.tensors() {
+        let stride = matrix.kind.bytes(cols).unwrap()
+        mut y = List<f32>()
+        y.resize(rows * 2, f32.NAN)
+        matrix.products(x.flatten(), mut y)
+        assert y.all(|v| v.is_finite())
+        assert y.any(|v| v != 0)
+        // The partitions cut through four-row groups, and the final one is short.
+        mut start = 0
+        while start < rows {
+            let end = (start + 127).min(rows)
+            let piece = weights.Weight(..matrix, shape: [end - start, cols], data: matrix.data[start * stride..end * stride])
+            mut expected = List<f32>()
+            expected.resize(end - start, f32.NAN)
+            for i in 0..2 {
+                piece.matvec(x[i].flatten(), mut expected)
+                assert y[i * rows + start..i * rows + end] == expected, f"{matrix.name} row {start}, vector {i}"
+            }
+            start = end
+        }
+        let short = weights.Weight(..matrix, data: matrix.data[..matrix.data.len() - 1])
+        assert (attempt {
+            mut result = List<f32>()
+            result.resize(rows, 0)
+            short.matvec(x[0].flatten(), mut result)
+            result
+        }).is_err(), f"{matrix.name} accepted a truncated matrix"
+    }
+    print("four packed projections match the serial rows and reject truncated data")
+}

@@ -116,8 +116,8 @@ fn main() ! Error {
         let rel = f"tests/parse/cases/{cn}"
         case_paths.push(rel)
         let want_p = p[..p.len() - 5] + ".out"
-        let ra = proc.run(at_bin, [rel], dir: root, check: false)?
-        let rb = proc.run(at_dbg, [rel], dir: root, check: false)?
+        let ra = proc.run(at_bin, [rel, "all"], dir: root, check: false)?
+        let rb = proc.run(at_dbg, [rel, "all"], dir: root, check: false)?
         let a = ra.stdout + ra.stderr
         let b = rb.stdout + rb.stderr
         if write_mode { fs.write_text(want_p, a)? }

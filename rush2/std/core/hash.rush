@@ -1,4 +1,5 @@
-//! Hashes of the keys of Map and Set. A table draws two random numbers; nobody outside can know which keys meet in one place
+//! Hashes for Map and Set. Runtime probing tables draw a random seed.
+//! Integer keys may use a direct index while every key has its own slot.
 
 /// What a key feeds its parts into
 pub struct Hasher { a: u64, b: u64, c: u64 = 0, d: u64 = 0, hard: bool = false }
@@ -69,7 +70,21 @@ impl Hash for f32 { fn hash(self, mut h: Hasher) { h.add(u64(u32.from_bits(self)
 impl Hash for f16 { fn hash(self, mut h: Hasher) { h.add(u64(u16.from_bits(self))) } fn same(self, o: f16) -> bool { u16.from_bits(self) == u16.from_bits(o) } }
 impl Hash for bf16 { fn hash(self, mut h: Hasher) { h.add(u64(u16.from_bits(self))) } fn same(self, o: bf16) -> bool { u16.from_bits(self) == u16.from_bits(o) } }
 impl Hash for () { fn hash(self, mut h: Hasher) { } fn same(self, o: ()) -> bool { true } }
-impl Hash for str { fn hash(self, mut h: Hasher) { h.add_bytes(mem.text_ptr(self), self.len()) } fn same(self, o: str) -> bool { self == o } }
+impl Hash for str {
+    fn hash(self, mut h: Hasher) { h.add_bytes(mem.text_ptr(self), self.len()) }
+
+    // The first and last loads cover the entire short key. They may
+    // overlap, but both stay inside the slices, even for unaligned words.
+    @inline fn same(self, o: str) -> bool {
+        let n = self.len()
+        if n != o.len() { return false }
+        let (p, q) = (mem.text_ptr(self), mem.text_ptr(o))
+        if 4 <= n <= 7 { return (mem.half(p, 0) ^ mem.half(q, 0)) | (mem.half(p, n -% 4) ^ mem.half(q, n -% 4)) == 0 }
+        if 8 <= n <= 16 { return (mem.word(p, 0) ^ mem.word(q, 0)) | (mem.word(p, n -% 8) ^ mem.word(q, n -% 8)) == 0 }
+        if 2 <= n <= 3 { return (mem.pair(p, 0) ^ mem.pair(q, 0)) | (mem.pair(p, n -% 2) ^ mem.pair(q, n -% 2)) == 0 }
+        self == o
+    }
+}
 impl Hash for String { fn hash(self, mut h: Hasher) { h.add_bytes(self.ptr, self.len) } fn same(self, o: String) -> bool { self == o } }
 impl<T: Hash> Hash for [T] {
     fn hash(self, mut h: Hasher) {

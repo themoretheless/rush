@@ -91,8 +91,8 @@ fn some_address(mut rng: Rng, size: int, turn: int) -> (String, String) {
     address(size, -1, -1, 0, 0x40, 1)
 }
 
-fn fmt_tmpl(tmpl: str, r: str, v: str, m: str, i_val: int) -> String {
-    tmpl.replace("{r}", r).replace("{v}", v).replace("{m}", m).replace("{i}", f"{i_val}")
+fn fmt_tmpl(tmpl: str, r: str, v: str, m: str, i_val: int, af: str, ka: int) -> String {
+    tmpl.replace("{r}", r).replace("{v}", v).replace("{m}", m).replace("{i}", f"{i_val}").replace("{a}", if af.is_empty() { "" } else { file_reg(af, ka) })
 }
 
 fn emit_form(
@@ -130,7 +130,7 @@ fn emit_form(
             }
             cases.push(Case(
                 code: f"w = {word}; xe_rr(o, w, {kr}, {kv}, {km}){tail}",
-                text: fmt_tmpl(tmpl, rs, vs, ms, iv),
+                text: fmt_tmpl(tmpl, rs, vs, ms, iv, af, ka),
             ))
         }
     }
@@ -152,7 +152,7 @@ fn emit_form(
             }
             cases.push(Case(
                 code: f"w = {word}; {call}; xe_rm(o, w, {kr}, {kv}, a){tail}",
-                text: fmt_tmpl(tmpl, rs, vs, where, iv),
+                text: fmt_tmpl(tmpl, rs, vs, where, iv, af, ka),
             ))
         }
     }

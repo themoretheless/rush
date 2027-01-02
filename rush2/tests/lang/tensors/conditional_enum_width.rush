@@ -1,0 +1,15 @@
+//! spec: 6.4 another active variant may supply the first width
+//! expect:
+//! | 2
+//! trap: slice at 9
+//! stderr: tensor dimensions differ
+//! stderr: expected equal sizes for dimension n (first present size == xs[].Right.0.shape[0])
+use nn.Mat
+enum Layer<n> { Left(Mat<n, 3>), Right(Mat<n, 3>), Empty }
+fn width<n>(xs: List<Layer<n>>) -> int { n }
+fn main() {
+    let x: Mat<_, 3> = Mat.zeros([2, 3])
+    let y: Mat<_, 3> = Mat.zeros([4, 3])
+    print(width([Layer.Empty, Layer.Right(x)]))
+    print(width([Layer.Left(x), Layer.Empty, Layer.Right(y)]))
+}

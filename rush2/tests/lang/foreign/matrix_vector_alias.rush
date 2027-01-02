@@ -1,0 +1,10 @@
+//! spec: 1.4 tensor method aliases work in the interpreter and native code
+//! expect:
+//! | 14.0 32.0
+//! fixed: 8:     let y = a.matvec(x)
+fn main() {
+    let a: Tensor<f32, [_, _]> = Tensor.from([[1, 2, 3], [4, 5, 6]])
+    let x = Tensor<f32, [_]>.from([1.0, 2.0, 3.0], [3])
+    let y = a.mv(x)
+    print(f"{y[0]} {y[1]}")
+}

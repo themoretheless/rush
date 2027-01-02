@@ -64,6 +64,7 @@ fn VM_TRAPPED() -> int { return 3 }
 fn VM_WRONG() -> int { return 4 }
 fn VM_LEFT() -> int { return 7 }        // rt_proc_exit: the program has ended itself, status in s.site
 fn VM_AGAIN() -> int { return 5 }       // something must be made first (s.want), then the same row again
+fn VM_CLOSER() -> int { return 0 - 2 }  // call out of a failed root frame, without a callx instruction
 
 fn VM_WANT_CODE() -> int { return 1 }   // s.need = function
 fn VM_WANT_REGS() -> int { return 2 }   // s.need = registers
@@ -89,7 +90,7 @@ struct VmMem {
     strict: bool, seen: u8_buf,         // strict: a bit for every byte that was written
     gone: u8_buf, gave: bool,           // strict: 1 for every word that was given back to its region; are there any?
     obj: i64_buf, mask: int,            // first address, end, end for writing, distance from an address to its bytes in w
-    kind: i64_buf,                      // what an object is, a number that belongs to it, the clock when it was made, 0
+    kind: i64_buf,                      // kind, its number, creation clock, unwind rank for a slot
     heap: int, slots: int,              // the last object of each sort: even numbers for the heap, odd ones for slots
     turn: int,                          // moves addresses that are used again
     part: int, top: int,                // storage of slots: number of the part, next free word
@@ -99,6 +100,8 @@ struct VmMem {
     far: Ints,                          // pieces in the free lists of a region they were not taken from: address, record of that region
     clock: int,                         // calls, objects and rounds of independent loops so far, in all runs
     facts: bool,                        // strict, and the module has loads or stores with ro or tag. For every byte:
+    fact_at: i64_buf,                   // per word: zero, negative shared slot, or first of eight byte slots
+    fact_next: int,
     wrote: i64_buf,                     //   the clock when it was written last
     marked: i64_buf,                    //   the outermost call that read it with ro, see vm_mark_of
     tagged: i64_buf                     //   the last access with a tag: call << 24, tag << 1, written
@@ -151,9 +154,11 @@ struct VmBlank {
     full: int                           // the load behind the sticky flag if that depends on blank bits, else -1
 }
 
-// Tasks that were made and whose records are still there, four numbers each: address of the record, VM_T_*, address of its scope, 1 = nobody holds it
-// + 2 = it was asked to end. They run one after the other, each when somebody waits. scope: the scopes that are open, addresses
-struct VmCrew { task: Ints, open: Ints }
+// Tasks whose records are still live: record, VM_T_*, scope, flags
+// (1 = detached, 2 = cancelled), parent, inherited deadline, pending
+// join. Open scopes hold pairs of effective deadline and scope address.
+fn VM_TASK_FIELDS() -> int { return 7 }
+struct VmCrew { task: Ints, open: Ints, io: VmSystem, fib: VmFibers, failure: VmFailure, kernel: int, kernel_fp: int, kernel_site: int }
 
 struct VmRun {
     pc: int, fp: int, fun: int,         // where the program stands while the loop is not running
@@ -424,7 +429,7 @@ fn vm_mem_new() -> VmMem {
         obj: i64_buf(1024), mask: 255, kind: i64_buf(1024), heap: 0, slots: 0 - 1, turn: 0,
         part: 0, top: 0, part_at: ints_new(16), part_end: ints_new(16),
         spare: ints_new(64), limit: 1 << 62, taken: 0, far: ints_new(16),
-        clock: 0, facts: false, wrote: i64_buf(16), marked: i64_buf(16), tagged: i64_buf(16)
+        clock: 0, facts: false, fact_at: i64_buf(16), fact_next: 1, wrote: i64_buf(16), marked: i64_buf(16), tagged: i64_buf(16)
     }
 }
 
@@ -514,11 +519,40 @@ fn vm_shadows(mut mem: VmMem) {
         buf_copy(gone, 0, mem.gone, 0, len(mem.gone))
         mem.gone = gone
     }
-    if mem.facts && len(mem.wrote) < 8 * n {
-        mem.wrote = wider(mem.wrote, 8 * n)
-        mem.marked = wider(mem.marked, 8 * n)
-        mem.tagged = wider(mem.tagged, 8 * n)
+    if mem.facts && len(mem.fact_at) < n { mem.fact_at = wider(mem.fact_at, n) }
+}
+
+// Whole-word accesses share a record until the first partial access.
+// Splitting preserves the history of every byte, including untouched ones.
+fn vm_fact_slot(mut mem: VmMem, i: int, remaining: int) -> int {
+    let word = i >> 3
+    let old = mem.fact_at[word]
+    if old > 0 { return old + (i & 7) }
+    let whole = (i & 7) == 0 && remaining >= 8
+    if whole && old < 0 { return old }
+    let base = mem.fact_next
+    mem.fact_next += if whole { 1 } else { 8 }
+    if mem.fact_next > len(mem.wrote) {
+        let size = 2 * len(mem.wrote)
+        mem.wrote = wider(mem.wrote, size)
+        mem.marked = wider(mem.marked, size)
+        mem.tagged = wider(mem.tagged, size)
     }
+    if whole {
+        mem.fact_at[word] = 0 - base
+        return 0 - base
+    }
+    if old < 0 {
+        mut j = base
+        while j < base + 8 {
+            mem.wrote[j] = mem.wrote[0 - old]
+            mem.marked[j] = mem.marked[0 - old]
+            mem.tagged[j] = mem.tagged[0 - old]
+            j += 1
+        }
+    }
+    mem.fact_at[word] = base
+    return base + (i & 7)
 }
 
 fn vm_wipe(mut mem: VmMem, from: int, to: int) {
@@ -739,10 +773,22 @@ fn vm_loadn(mut s: VmRun, mut mem: VmMem, mut r: i64_buf, c: VmCode, m: Ir, v: i
     if from < 0 { return VM_WRONG() }
     r[d] = 0
     r[d + 1] = 0
+    mut lo = 0
+    mut hi = 0
     for i in irange(0, 16 / size) {
-        let x = vm_read(mem, from + (i * m.ins.x[v] + field) * size, size)
+        let at = from + (i * m.ins.x[v] + field) * size
+        let x = vm_read(mem, at, size)
         let half = i * size / 8
         r[d + half] = bor(r[d + half], x << (i * size * 8 & 63))
+        if s.blank.on && (m.ins.k[v] & MF_ANY()) != 0 {
+            let bits = vm_blank_bytes(mem, at, size) << (i * size * 8 & 63)
+            if half == 0 { lo = bor(lo, bits) } else { hi = bor(hi, bits) }
+        }
+    }
+    if s.blank.on {
+        s.blank.last = v
+        vm_set_blank(s.blank, d, lo)
+        vm_set_blank(s.blank, d + 1, hi)
     }
     return VM_NEXT()
 }
@@ -752,8 +798,18 @@ fn vm_storen(mut s: VmRun, mut mem: VmMem, r: i64_buf, c: VmCode, m: Ir, v: int)
     let to = vm_writable(s, mem, m, v, r[s.fp + c.place.d[use_at(m, v, 0)]], 16 * n)
     if to < 0 { return VM_WRONG() }
     for j in irange(0, n) { for i in irange(0, 16 / size) {
-        let x = r[s.fp + c.place.d[use_at(m, v, j + 1)] + i * size / 8] >> (i * size * 8 & 63)
-        vm_write(mem, to + (i * n + j) * size, size, x & vm_mask(8 * size))
+        let src = s.fp + c.place.d[use_at(m, v, j + 1)] + i * size / 8
+        let dst = to + (i * n + j) * size
+        let shift = i * size * 8 & 63
+        vm_write(mem, dst, size, (r[src] >> shift) & vm_mask(8 * size))
+        if s.blank.on {
+            let blank = vm_blank(s.blank, src)
+            if blank != 0 {
+                for k in irange(0, size) {
+                    if ((blank >> (shift + k * 8)) & 255) != 0 { vm_wipe_marks(mem, dst + k, 1) }
+                }
+            }
+        }
     } }
     return VM_NEXT()
 }
@@ -985,12 +1041,14 @@ fn vm_mark_active(s: VmRun, mark: int) -> bool {
 fn vm_note_write(mut s: VmRun, mut mem: VmMem, m: Ir, v: int, p: int, q: int, n: int) -> bool {
     mut i = q
     while i < q + n {
-        if vm_mark_active(s, mem.marked[i]) {
+        let slot = vm_fact_slot(mem, i, q + n - i)
+        let at = if slot < 0 { 0 - slot } else { slot }
+        if vm_mark_active(s, mem.marked[at]) {
             vm_misuse(s, mem, m, v, p, n, true, ", which a function that still runs has read with `ro`")
             return false
         }
-        mem.wrote[i] = mem.clock
-        i += 1
+        mem.wrote[at] = mem.clock
+        i += if slot < 0 { 8 } else { 1 }
     }
     return true
 }
@@ -999,25 +1057,28 @@ fn vm_note_write(mut s: VmRun, mut mem: VmMem, m: Ir, v: int, p: int, q: int, n:
 fn vm_flags(mut s: VmRun, mut mem: VmMem, m: Ir, v: int, p: int, q: int, n: int, write: bool) -> bool {
     let k = m.ins.k[v]
     let tag = k >> 16
+    if tag == 0 && (k & MF_RO()) == 0 { return true }
     mut i = q
     while i < q + n {
+        let slot = vm_fact_slot(mem, i, q + n - i)
+        let at = if slot < 0 { 0 - slot } else { slot }
         if (k & MF_RO()) != 0 {
-            if mem.wrote[i] >= s.call {
+            if mem.wrote[at] >= s.call {
                 vm_misuse(s, mem, m, v, p, n, false, ", which was written since the function was called, with `ro`")
                 return false
             }
-            if !vm_mark_active(s, mem.marked[i]) { mem.marked[i] = vm_mark_of(s) }
+            if !vm_mark_active(s, mem.marked[at]) { mem.marked[at] = vm_mark_of(s) }
         }
         if tag != 0 {
-            let last = mem.tagged[i]
+            let last = mem.tagged[at]
             let same = (last >> 24) == s.call
             if same && ((last >> 1) & 8388607) != tag && (write || (last & 1) == 1) {
                 vm_misuse(s, mem, m, v, p, n, write, ", which the function has reached under another `tag`")
                 return false
             }
-            mem.tagged[i] = (s.call << 24) + (tag << 1) + b2i(write || (same && (last & 1) == 1))
+            mem.tagged[at] = (s.call << 24) + (tag << 1) + b2i(write || (same && (last & 1) == 1))
         }
-        i += 1
+        i += if slot < 0 { 8 } else { 1 }
     }
     return true
 }
@@ -1613,6 +1674,7 @@ fn vm_blank_zero(mut k: VmBlank, r: i64_buf, at: int) -> bool { return vm_blank(
 
 // Operands that must be known, whatever happens to the result: 1 = a, 2 = b, 4 = c
 fn vm_blank_needs(op: int) -> int {
+    if op == O_LOADN() || op == O_STOREN() { return 1 }
     if op >= O_SADDT() && op <= O_UMULT() { return 3 }
     if op == O_MCOPY() || op == O_ACAS() { return 7 }
     if op == O_MFILL() { return 5 }
@@ -1620,11 +1682,46 @@ fn vm_blank_needs(op: int) -> int {
     return 0
 }
 
+// Only the branch that asks whether to retry a vector turn as a scalar
+// turn may use an incomplete comparison mask (docs/ir.md). A vuminv of
+// arbitrary data, or the same reduction returned as data, is still blank.
+fn vm_vector_probe(m: Ir, test: int) -> bool {
+    if m.ins.op[test] != O_ICMP() || (m.ins.k[test] & 255) > C_NE() { return false }
+    let a = m.ins.a[test]
+    let b = m.ins.b[test]
+    let min = if m.ins.op[a] == O_CONST() { b } else { a }
+    let value = if min == a { b } else { a }
+    if m.ins.op[value] != O_CONST() || (vm_s32(m.ins.x[value]) != 0 && vm_s32(m.ins.x[value]) != 0 - 1) { return false }
+    if m.ins.op[min] != O_VUMINV() || m.ins.k[min] != 2 { return false }
+    return vm_compare_mask(m, m.ins.a[min], 128) >= 0
+}
+// Return the remaining node budget, or -1 for a value not built out
+// of comparisons. Bound the work even when both sides share a subtree.
+fn vm_compare_mask(m: Ir, v: int, left: int) -> int {
+    if left <= 0 { return 0 - 1 }
+    let op = m.ins.op[v]
+    if (op >= O_VCMEQ() && op <= O_VCMHS()) || (op >= O_VFCMEQ() && op <= O_VFCMGE()) { return left - 1 }
+    if op == O_VNOT() { return vm_compare_mask(m, m.ins.a[v], left - 1) }
+    if op != O_VAND() && op != O_VOR() && op != O_VXOR() { return 0 - 1 }
+    let n = vm_compare_mask(m, m.ins.a[v], left - 1)
+    return vm_compare_mask(m, m.ins.b[v], n)
+}
+
 // In front of instruction v: may it use its operands, and what is blank in its result?
 fn vm_blank_step(mut s: VmRun, r: i64_buf, c: VmCode, m: Ir, v: int) -> int {
     let op = m.ins.op[v]
+    // The record operations have an address, not a vector, as operand
+    // zero. vm_loadn and vm_storen move the marks with each field.
+    if op >= O_VSPLAT() && vm_blank_needs(op) == 1 {
+        return if vm_blank(s.blank, s.fp + c.place.d[use_at(m, v, 0)]) != 0 { vm_blank_used(s, m, v) } else { VM_NEXT() }
+    }
     if op >= O_VSPLAT() { return vm_blank_vector(s, r, c, m, v) }
-    if op == O_BR() || op == O_CHK() { return if vm_blank_zero(s.blank, r, s.fp + c.place.d[m.ins.a[v]]) { vm_blank_used(s, m, v) } else { VM_NEXT() } }
+    if op == O_BR() || op == O_CHK() {
+        let test = m.ins.a[v]
+        if !vm_blank_zero(s.blank, r, s.fp + c.place.d[test]) { return VM_NEXT() }
+        if op == O_BR() && vm_vector_probe(m, test) { return VM_NEXT() }
+        return vm_blank_used(s, m, v)
+    }
     if op == O_SWITCH() || op == O_CALLP() {
         let u = if op == O_CALLP() { use_at(m, v, 0) } else { m.ins.a[v] }
         return if vm_blank(s.blank, s.fp + c.place.d[u]) != 0 { vm_blank_used(s, m, v) } else { VM_NEXT() }
@@ -1805,7 +1902,12 @@ fn vm_blank_vector(mut s: VmRun, r: i64_buf, c: VmCode, m: Ir, v: int) -> int {
         s.blank.last = s.blank.full
         return vm_blank_used(s, m, v)
     }
-    if op >= O_QCCLR() { return VM_NEXT() }
+    if op == O_QCGET() {
+        if s.blank.full >= 0 { s.blank.last = s.blank.full }
+        vm_set_blank(s.blank, s.fp + c.place.d[v], b2i(s.blank.full >= 0))
+        return VM_NEXT()
+    }
+    if op == O_QCCLR() || op == O_CHKQC() || op == O_PREFETCH() { return VM_NEXT() }
     mut any = 0
     mut i = 0
     while i < 3 {
@@ -1823,7 +1925,7 @@ fn vm_blank_vector(mut s: VmRun, r: i64_buf, c: VmCode, m: Ir, v: int) -> int {
         else if op == O_VTBL() { vm_blank_table(s, r, s.fp + c.place.d[m.ins.b[v]], m, v) }
         else if op <= O_VINS() || (op >= O_VSHL() && op <= O_VSAR()) || (op >= O_VZIP1() && op <= O_VREV()) || (op >= O_VEXTQ() && op <= O_VSHRN()) { vm_vector(s.l, s.op, m, v) }
         else { vm_blank_lanes(s.l, s.op, m, v) }
-        if op >= O_VSQADD() && op != O_VMULW() && bor(s.l.w[6], s.l.w[7]) != 0 { s.blank.full = s.blank.last }
+        if op >= O_VSQADD() && op <= O_VSQXTUN() && bor(s.l.w[6], s.l.w[7]) != 0 { s.blank.full = s.blank.last }
     }
     vm_set_blank(s.blank, s.fp + c.place.d[v], s.l.w[6])
     if m.ins.ty[v] == T_V() { vm_set_blank(s.blank, s.fp + c.place.d[v] + 1, s.l.w[7]) }
@@ -1864,14 +1966,29 @@ fn vm_blank_lanes(mut l: VmLanes, mut o: i64_buf, m: Ir, v: int) {
     let op = m.ins.op[v]
     let k = m.ins.k[v] & 3
     if (op >= O_VADDV() && op <= O_VUMAXV()) || (op >= O_VFADDV() && op <= O_VFMAXV()) {
-        // "Does any of these bytes end the loop?": a wrong yes only makes the scalar loop do this turn again (docs/ir.md)
-        l.w[6] = if op == O_VUMINV() && k == 2 { 0 } else { vm_blank_all(m.ins.ty[v]) }
+        l.w[6] = vm_blank_all(m.ins.ty[v])
         return
     }
-    let narrows = op == O_VFCUT() || op >= O_VSQXTN()
+    if op == O_VSMULL() || op == O_VUMULL() {
+        // First collect both sources of a product. Only the chosen half
+        // participates, and its marks must extend to twice the lane width.
+        l.w[0] = bor(l.w[0], l.w[2])
+        l.w[1] = bor(l.w[1], l.w[3])
+        vm_blank_fill(l.w, 0, k)
+        vm_v_width(l, O_VSXTL(), k, m.ins.x[v])
+        return
+    }
+    if op == O_VMULW() {
+        // The high 32 bits of each operand are ignored.
+        for j in irange(0, 2) { l.w[6 + j] = if (bor(l.w[j], l.w[2 + j]) & vm_mask(32)) != 0 { 0 - 1 } else { 0 } }
+        return
+    }
+    let narrows = op == O_VFCUT() || op >= O_VSQXTN() && op <= O_VSQXTUN()
+    let pairs = op == O_VSADALP() || op == O_VUADALP()
+    let lane = if op == O_VSDOT() || op == O_VUDOT() { 2 } else if narrows || pairs { k + 1 } else { k }
     mut i = 0
     while i < 6 {
-        vm_blank_fill(l.w, i, if narrows { k + 1 } else { k })
+        vm_blank_fill(l.w, i, lane)
         i += 2
     }
     if narrows { vm_v_width(l, O_VXTN(), k, 0) }
@@ -1934,7 +2051,7 @@ fn vm_code_reset(mut c: VmCode, m: Ir, plain: bool) {
 fn vm_has_flags(m: Ir, bits: int) -> bool {
     mut v = 0
     while v < m.ins.n {
-        if (m.ins.op[v] == O_LOAD() || m.ins.op[v] == O_STORE()) && (m.ins.k[v] & bits) != 0 { return true }
+        if (m.ins.op[v] == O_LOAD() || m.ins.op[v] == O_STORE() || m.ins.op[v] == O_LOADN()) && (m.ins.k[v] & bits) != 0 { return true }
         v += 1
     }
     return false
@@ -2563,11 +2680,13 @@ fn VM_X_END() -> int { return 17 }
 fn VM_X_MOVE() -> int { return 18 }
 fn VM_X_PANIC() -> int { return 19 }
 fn VM_X_UTF8() -> int { return 72 }      // rk_utf8_check
+fn VM_X_PAGE() -> int { return 75 }      // rt_ring_page
 fn VM_X_GROUP() -> int { return 73 }     // optional group of channel transfers
 fn VM_X_MEMCMP() -> int { return 20 }
 fn VM_X_EXIT() -> int { return 24 }
 fn VM_X_MEMMOVE() -> int { return 21 }
 fn VM_X_RANDOM() -> int { return 22 }
+fn VM_X_MAP_SEED() -> int { return 76 } // fixed-size Map seed in native-target RIR
 fn VM_X_ERR() -> int { return 23 }        // text to standard error
 fn VM_X_LOCK() -> int { return 25 }     // rt_lock, rt_lock_reset, rt_unlock: docs/runtime.md 4
 fn VM_X_RELOCK() -> int { return 26 }
@@ -2586,6 +2705,8 @@ fn VM_X_NOWORK() -> int { return 38 }   // their work memory: none is needed her
 fn VM_X_PRODUCT_T() -> int { return 69 } // rt_product_f32_t
 fn VM_X_GEMV32() -> int { return 70 }   // rt_product_gemv_f32
 fn VM_X_GEMV64() -> int { return 71 }   // rt_product_gemv_f64
+fn VM_X_NO_KERNEL() -> int { return 74 } // optional native kernel, use the library fallback
+fn VM_X_GPU_STATS() -> int { return 77 } // no native submissions in the interpreter
 fn VM_X_AXPY32() -> int { return 60 }   // rt_axpy_f32
 fn VM_X_AXPY64() -> int { return 61 }   // rt_axpy_f64
 fn VM_X_SCALE32() -> int { return 62 }  // rt_scale_f32
@@ -2615,11 +2736,12 @@ fn VM_MIXED() -> int { return 15 }      // in vm_routine: the arguments have dif
 
 // Number of the routine + (arguments << 8) + (their type << 12) + (type of the result << 16), 0 = not known here
 fn vm_known(m: Ir, name: int) -> int {
+    if name_is(m.names, name, "rt_vm_kernel") { return vm_routine(VM_X_KERNEL(), 2, T_I64(), T_NONE()) }
     if name_is(m.names, name, "rt_test_print") { return vm_routine(VM_X_PRINT(), 1, T_I64(), T_NONE()) }
     if name_is(m.names, name, "rt_test_print_f64") { return vm_routine(VM_X_PRINT_F64(), 1, T_F64(), T_NONE()) }
     if name_is(m.names, name, "rt_test_alloc") { return vm_routine(VM_X_ALLOC(), 1, T_I64(), T_I64()) }
     if name_is(m.names, name, "rt_out") { return vm_routine(VM_X_OUT(), 2, T_I64(), T_NONE()) }
-    if name_is(m.names, name, "rt_flush") { return vm_routine(VM_X_FLUSH(), 0, T_I64(), T_NONE()) }
+    if name_is(m.names, name, "rt_flush") { return vm_routine(VM_X_FLUSH(), 0, T_I64(), T_I64()) }
     if name_is(m.names, name, "rt_region_more") { return vm_routine(VM_X_MORE(), 3, T_I64(), T_I64()) }
     if name_is(m.names, name, "rt_region_free") { return vm_routine(VM_X_FREE(), 1, T_I64(), T_NONE()) }
     if name_is(m.names, name, "rt_region_reset") { return vm_routine(VM_X_RESET(), 1, T_I64(), T_NONE()) }
@@ -2640,13 +2762,18 @@ fn vm_known(m: Ir, name: int) -> int {
     if name_is(m.names, name, "rt_is_finished") { return vm_routine(VM_X_OVER(), 1, T_I64(), T_I64()) }
     if name_is(m.names, name, "rt_cancel") { return vm_routine(VM_X_CANCEL(), 1, T_I64(), T_NONE()) }
     if name_is(m.names, name, "rt_cancelled") { return vm_routine(VM_X_ASKED(), 0, T_I64(), T_I64()) }
+    if name_is(m.names, name, "rt_deadline") { return vm_routine(VM_X_DEADLINE(), 1, T_I64(), T_I64()) }
     if name_is(m.names, name, "rt_now") { return vm_routine(VM_X_NOW(), 0, T_I64(), T_I64()) }
     if name_is(m.names, name, "rt_trap_message") { return vm_routine(VM_X_SAID(), 3, T_I64(), T_I64()) }
     if name_is(m.names, name, "rt_trap_place") { return vm_routine(VM_X_WHERE(), 3, T_I64(), T_I64()) }
     if name_is(m.names, name, "rt_trap_text") { return vm_routine(VM_X_TEXT(), 3, T_I64(), T_I64()) }
     if name_is(m.names, name, "rt_trap_pass") { return vm_routine(VM_X_PASS(), 1, T_I64(), T_NONE()) }
     if name_is(m.names, name, "rt_region_deal") { return vm_routine(VM_X_DEAL(), 4, T_I64(), T_NONE()) }
+    if name_is(m.names, name, "rt_ring_write_span") || name_is(m.names, name, "rt_ring_read_span") { return vm_routine(VM_X_GROUP(), 4, T_I64(), T_I64()) }
     if name_is(m.names, name, "rt_ring_write128") || name_is(m.names, name, "rt_ring_read128") { return vm_routine(VM_X_GROUP(), 2, T_I64(), T_I64()) }
+    if name_is(m.names, name, "rt_ring_guard") { return vm_routine(VM_X_GROUP(), 2, T_I64(), T_NONE()) }
+    if name_is(m.names, name, "rt_ring_reuse") { return vm_routine(VM_X_GROUP(), 2, T_I64(), T_I64()) }
+    if name_is(m.names, name, "rt_ring_page") { return vm_routine(VM_X_PAGE(), 2, T_I64(), T_NONE()) }
     if name_is(m.names, name, "rt_ring_put") { return vm_routine(VM_X_RING(), 3, T_I64(), T_I64()) }
     if name_is(m.names, name, "rt_ring_take") { return vm_routine(VM_X_RING() + 1, 3, T_I64(), T_I64()) }
     if name_is(m.names, name, "rt_ring_look") { return vm_routine(VM_X_RING() + 2, 2, T_I64(), T_I64()) }
@@ -2668,7 +2795,10 @@ fn vm_known(m: Ir, name: int) -> int {
     if name_is(m.names, name, "rk_utf8_check") { return vm_routine(VM_X_UTF8(), 2, T_I64(), T_I64()) }
     if name_is(m.names, name, "memcmp") { return vm_routine(VM_X_MEMCMP(), 3, T_I64(), T_I32()) }
     if name_is(m.names, name, "rt_err") { return vm_routine(VM_X_ERR(), 2, T_I64(), T_NONE()) }
-    if name_is(m.names, name, "rt_random") { return vm_routine(VM_X_RANDOM(), 2, T_I64(), T_NONE()) }
+    // RIR made for a native target can contain the two platform paths
+    // of core.map. Use the same VM semantics as the interpreter target.
+    if name_is(m.names, name, "rt_random") || name_is(m.names, name, "arc4random_buf") { return vm_routine(VM_X_RANDOM(), 2, T_I64(), T_NONE()) }
+    if name_is(m.names, name, "rt_map_seed") { return vm_routine(VM_X_MAP_SEED(), 1, T_I64(), T_NONE()) }
     if name_is(m.names, name, "memmove") || name_is(m.names, name, "memcpy") { return vm_routine(VM_X_MEMMOVE(), 3, T_I64(), T_I64()) }
     if name_is(m.names, name, "rt_lock") { return vm_routine(VM_X_LOCK(), 1, T_I64(), T_NONE()) }
     if name_is(m.names, name, "rt_lock_reset") { return vm_routine(VM_X_RELOCK(), 1, T_I64(), T_NONE()) }
@@ -2687,15 +2817,44 @@ fn vm_known(m: Ir, name: int) -> int {
     if name_is(m.names, name, "rt_dot_add_f32_lanes") { return vm_routine(VM_X_DOT_LANES32(), 4, T_I64(), T_NONE()) }
     if name_is(m.names, name, "rt_dot_add_f64_lanes") { return vm_routine(VM_X_DOT_LANES64(), 4, T_I64(), T_NONE()) }
     if name_is(m.names, name, "rt_exp_sub_lanes_f32") { return vm_routine(VM_X_EXP_SUB_LANES32(), 5, T_I64(), T_NONE()) }
+    // Tensor.matmul and matvec try the native accelerator first. Their checked
+    // Rush loops handle a nonzero return without exposing VM pointers to C.
+    if name_is(m.names, name, "rt_rk_gemm_f32") || name_is(m.names, name, "rt_rk_gemm_f64") || name_is(m.names, name, "rt_amx_sgemm") {
+        return vm_routine(VM_X_NO_KERNEL(), 1, T_I64(), T_I64())
+    }
+    if name_is(m.names, name, "rt_rk_gemv_f32") || name_is(m.names, name, "rt_rk_gemv_f64") ||
+       name_is(m.names, name, "rt_rk_gemv_f16") || name_is(m.names, name, "rt_rk_gemv_bf16") {
+        return vm_routine(VM_X_NO_KERNEL(), 6, T_I64(), T_I64())
+    }
+    if name_is(m.names, name, "rt_rk_unpack_quant") { return vm_routine(VM_X_NO_KERNEL(), 4, T_I64(), T_I64()) }
+    if name_is(m.names, name, "rt_rk_unpack_q5_0") || name_is(m.names, name, "rt_rk_gemv_q5_0") {
+        return vm_routine(VM_X_NO_KERNEL(), 5, T_I64(), T_I64())
+    }
+    if name_is(m.names, name, "rt_rk_gemv_quant") { return vm_routine(VM_X_NO_KERNEL(), 7, T_I64(), T_I64()) }
+    // Recorded matmul and attention can contain both CPU and Metal paths.
+    // The VM cannot give its addresses to a device. Report the capability
+    // as absent and return ENOTSUP for direct accelerator requests.
+    if name_is(m.names, name, "rt_mps_available") || name_is(m.names, name, "rt_rk_features") || name_is(m.names, name, "rt_amx_available") ||
+       name_is(m.names, name, "rt_cublas_available") || name_is(m.names, name, "rt_cudnn_available") || name_is(m.names, name, "rt_nccl_available") {
+        return vm_routine(VM_X_NOWORK(), 0, T_I64(), T_I64())
+    }
+    if name_is(m.names, name, "rt_mps_matmul") || name_is(m.names, name, "rt_metal_flash_attn") || name_is(m.names, name, "rt_metal_simdgroup_gemm") { return vm_routine(VM_X_NO_KERNEL(), 1, T_I64(), T_I64()) }
+    if name_is(m.names, name, "rt_mps_softmax") { return vm_routine(VM_X_NO_KERNEL(), 5, T_I64(), T_I64()) }
     // A zero return asks for the original checked loops.
     if name_is(m.names, name, "rt_shifted_sum_f64") { return vm_routine(VM_X_NOWORK(), 1, T_I64(), T_I64()) }
     if name_is(m.names, name, "rt_product_f32_work") || name_is(m.names, name, "rt_product_f64_work") || name_is(m.names, name, "rt_product_f32_t_work") { return vm_routine(VM_X_NOWORK(), 1, T_I64(), T_I64()) }
     if name_is(m.names, name, "rt_gpu_keep") { return vm_routine(VM_X_NOWORK(), 2, T_I64(), T_NONE()) }
+    // CPU-emulated kernels are not a device. Report no devices even
+    // when the host compiler itself has a native GPU backend.
+    if name_is(m.names, name, "rt_gpu_open") { return vm_routine(VM_X_NO_KERNEL(), 0, T_I64(), T_I64()) }
+    if name_is(m.names, name, "rt_gpu_info") { return vm_routine(VM_X_NO_KERNEL(), 1, T_I64(), T_I64()) }
+    if name_is(m.names, name, "rt_gpu_name") { return vm_routine(VM_X_NOWORK(), 2, T_I64(), T_I64()) }
+    if name_is(m.names, name, "rt_gpu_stats") { return vm_routine(VM_X_GPU_STATS(), 1, T_I64(), T_NONE()) }
     let one = vm_c1(m, name)
     if one != 0 { return vm_routine(VM_X_C(), 1, one, one) }
     let two = vm_c2(m, name)
     if two != 0 { return vm_routine(VM_X_C(), 2, two, two) }
-    return 0
+    return vm_sys_known(m, name)
 }
 
 fn vm_routine(id: int, args: int, ty: int, result: int) -> int { return id + (args << 8) + (ty << 12) + (result << 16) }
@@ -2906,9 +3065,23 @@ fn vm_check_lane(k: int, ty: int) -> bool {
 fn vm_run_new() -> VmRun {
     return VmRun {
         pc: 0, fp: 0, fun: 0, b: 0, c: 0, calls: ints_new(1024), ret: i64_buf(64), op: i64_buf(8), l: vm_lanes_new(),
-        want: 0, need: 0, site: 0, kind: 0, runs: ints_new(64), crew: VmCrew { task: ints_new(16), open: ints_new(16) }, regs: ints_new(64), held: ints_new(8), home: 0, own: 0, steps: 0, cost: 0, sticky: 0, strict: false, call: 0, no_read: 0, no_write: 0, total: 0,
+        want: 0, need: 0, site: 0, kind: 0, runs: ints_new(64), crew: VmCrew { task: ints_new(16), open: ints_new(16), io: vm_system_new(), fib: vm_fibers_new(), failure: vm_failure(), kernel: 0 - 1, kernel_fp: 0, kernel_site: 0 }, regs: ints_new(64), held: ints_new(8), home: 0, own: 0, steps: 0, cost: 0, sticky: 0, strict: false, call: 0, no_read: 0, no_write: 0, total: 0,
         past: ints_new(64), turns: vm_turns_new(), blank: vm_blank_new(), out: bytes_new(4096), msg: bytes_new(256)
     }
+}
+
+// Match the kernel's flush-to-zero arithmetic, keeping the sign of a zero.
+// The conversion codes 32..39 take an integer, 40..47 produce one.
+fn vm_ftz(x: int) -> int { return if (x & 2139095040) == 0 { x & 2147483648 } else { x } }
+fn vm_kernel_float(mut w: i64_buf) -> int {
+    let code = w[0]
+    if (code & 1) == 0 && (code < 32 || code >= 40) {
+        w[1] = vm_ftz(w[1])
+        w[2] = vm_ftz(w[2])
+        w[3] = vm_ftz(w[3])
+    }
+    let x = host_float(w)
+    return if (code < 40 && (code & 1) == 0) || code == 49 { vm_ftz(x) } else { x }
 }
 
 fn vm_loop(mut s: VmRun, mut mem: VmMem, mut r: i64_buf, code: i64_buf, c: VmCode, m: Ir) -> int {
@@ -2943,7 +3116,11 @@ fn vm_loop(mut s: VmRun, mut mem: VmMem, mut r: i64_buf, code: i64_buf, c: VmCod
                     } else {
                         left -= code[pc + 5]
                         pc = code[pc + 4]
-                        if op == 3 { if left < 0 { st = 6 } }
+                        if op == 3 {
+                            // Loops in a called helper have no inline round marker.
+                            if s.crew.kernel >= 0 && fp > s.crew.kernel_fp { st = vm_kernel_step(s) }
+                            if left < 0 && st == 0 { st = 6 }
+                        }
                     }
                 } else if op < 6 {
                     if op == 4 {
@@ -3052,7 +3229,7 @@ fn vm_loop(mut s: VmRun, mut mem: VmMem, mut r: i64_buf, code: i64_buf, c: VmCod
             s.op[1] = a
             s.op[2] = b
             s.op[3] = r[fp + code[pc + 6]]
-            let x = host_float(s.op)
+            let x = if s.crew.kernel >= 0 { vm_kernel_float(s.op) } else { host_float(s.op) }
             if op == 32 { r[d] = x } else { r[d] = (code[pc + 5] >> x) & 1 }
             pc += 8
         }
@@ -3060,7 +3237,9 @@ fn vm_loop(mut s: VmRun, mut mem: VmMem, mut r: i64_buf, code: i64_buf, c: VmCod
     s.pc = pc
     s.fp = fp
     s.steps = left
-    if st == VM_TRAPPED() && s.kind == 0 { s.site = m.ins.x[code[pc + 7]] }
+    // rt_trap_pass already restored the child's site. A call's x field
+    // names a routine, not a replacement index into the sites table.
+    if st == VM_TRAPPED() && s.kind == 0 && s.site < 0 { s.site = m.ins.x[code[pc + 7]] }
     return st
 }
 
@@ -3215,12 +3394,14 @@ fn vm_enter(mut s: VmRun, mut mem: VmMem, mut r: i64_buf, c: VmCode, m: Ir, v: i
     s.calls.d[at + 4] = mem.part
     s.calls.d[at + 5] = mem.top
     s.calls.d[at + 6] = v
+    s.calls.d[at + 7] = s.crew.fib.slots.n
     s.calls.n = at + 8
     // The arguments stand in the frame of the caller, except for a resource that is closed: there it is s.b
     r[fp] = 0
-    if v >= 0 && m.ins.op[v] == O_CALLX() { r[fp + 1] = s.b } else { vm_pass(r, c, s.pc, s.fp, fp) }
+    let closer = v == VM_CLOSER() || (v >= 0 && m.ins.op[v] == O_CALLX())
+    if closer { r[fp + 1] = s.b } else { vm_pass(r, c, s.pc, s.fp, fp) }
     vm_constants(r, c, f, fp)
-    if s.blank.on { vm_blank_enter(s, c, v < 0 || m.ins.op[v] != O_CALLX(), c.fun.d[f * 8 + VF_WORDS()], fp) }
+    if s.blank.on { vm_blank_enter(s, c, !closer, c.fun.d[f * 8 + VF_WORDS()], fp) }
     if s.strict { vm_promise(s, mem, m, v, f) }
     s.fp = fp
     s.fun = f
@@ -3274,16 +3455,29 @@ fn vm_constants(mut r: i64_buf, c: VmCode, f: int, fp: int) {
 fn vm_slots(mut s: VmRun, mut mem: VmMem, mut r: i64_buf, c: VmCode, m: Ir, f: int) -> int {
     let list = c.fun.d[f * 8 + VF_SLOT()]
     let n = c.fun.d[f * 8 + VF_SLOTS()]
+    // A newer frame unwinds first, then its slots from low to high.
+    // Fibers can reuse heap ids, so compare the frame and slot order
+    // rather than the simulated object addresses across different slots.
+    let last = mem.clock + n
     mem.turn += 1
     mut i = 0
     while i < n {
         let v = c.pool.d[list + 2 * i + 1]
         let bytes = m.ins.x[v]
+        if s.crew.fib.active != 0 {
+            let p = vm_child_slot(s, mem, v, bytes, m.ins.k[v])
+            if p == 0 { return vm_wrong(s, m, v, "the simulated memory is full") }
+            mem.kind[(p >> 30) * 4 + 3] = last - i
+            r[s.fp + c.pool.d[list + 2 * i]] = p
+            i += 1
+            continue
+        }
         let word = vm_slot_words(mem, (bytes + 15) >> 3)
         if word < 0 { return vm_wrong(s, m, v, "the simulated memory is full") }
         mem.slots += 2
         vm_table(mem, mem.slots)
         vm_kind(mem, mem.slots, VM_K_SLOT(), v)
+        mem.kind[mem.slots * 4 + 3] = last - i
         r[s.fp + c.pool.d[list + 2 * i]] = vm_object(mem, mem.slots, word, bytes, m.ins.k[v], true)
         i += 1
     }
@@ -3344,12 +3538,7 @@ fn vm_leave(mut s: VmRun, mut mem: VmMem, r: i64_buf, c: VmCode, m: Ir) -> int {
     if s.blank.on && !vm_blank_leave(s, c, m, list, n) { return VM_WRONG() }
     s.calls.n -= 8
     let at = s.calls.n
-    while mem.slots > s.calls.d[at + 3] {
-        vm_close(mem, mem.slots, VM_K_LEFT())
-        mem.slots -= 2
-    }
-    mem.part = s.calls.d[at + 4]
-    mem.top = s.calls.d[at + 5]
+    vm_slots_end(s, mem, s.calls.d[at + 7], s.calls.d[at + 3], s.calls.d[at + 4], s.calls.d[at + 5])
     s.pc = s.calls.d[at]
     s.fp = s.calls.d[at + 1]
     s.fun = s.calls.d[at + 2]
@@ -3385,7 +3574,7 @@ fn vm_ring(mut s: VmRun, mut mem: VmMem, mut r: i64_buf, m: Ir, v: int, d: int, 
     if id == 2 { r[d] = 0 ; return VM_NEXT() }
     if id == 3 { vm_write(mem, q, 8, bor(word, 1 << 62)) ; return VM_NEXT() }
     if id == 4 { r[d] = comes - goes ; return VM_NEXT() }
-    if id == 1 && s.c == 3 { s.c = 0 } // initial receive, no spinning in the VM
+    if s.c == 3 { s.c = 0 } // initial transfer, no spinning in the VM
     let mine = q + (if id == 0 || id == 5 && s.b != 0 { 280 } else { 272 })
     if id == 5 { vm_ring_on(mem, mine) ; return VM_NEXT() }
     // The low half: who waits, the high half: wakes on their way
@@ -3398,19 +3587,41 @@ fn vm_ring(mut s: VmRun, mut mem: VmMem, mut r: i64_buf, m: Ir, v: int, d: int, 
         return VM_NEXT()
     }
     if id == 0 && comes - goes >= vm_read(mem, q + 264, 8) || id == 1 && comes == goes { r[d] = 2 ; return VM_NEXT() }
-    let cell = vm_writable(s, mem, m, v, ring + 384 + (n & mask) * 16, 16)
+    // IR can come from the native compiler. A zero width field
+    // selects ordinary interleaved words, also used by older IR.
+    let block = vm_read(mem, q + 296, 8) & 255
+    let short = block != 0 && mask < 255
+    mut i = if short { n % (mask + 1) } else { n & mask }
+    mut origin = ring + 384
+    if (vm_read(mem, q + 296, 8) & 256) != 0 {
+        let page = i >> 13
+        let entry = vm_readable(s, mem, m, v, origin + page * 8, 8)
+        if entry < 0 { return VM_WRONG() }
+        origin = vm_read(mem, entry, 8)
+        if origin == 0 {
+            if id != 0 { return vm_wrong(s, m, v, "a queued value has no page") }
+            if s.c == 1 { vm_ring_on(mem, mine) }
+            r[d] = ~(n >> 13)
+            return VM_NEXT()
+        }
+        i = i & 8191
+    }
+    let inside = if short { if i <= block { i } else { i - block - 1 } } else { i & block }
+    let gap = (if short && i > block { mask - block } else { block + 1 }) * 8
+    let pad = if short && (block == mask || i > block) { vm_read(mem, q + 304, 8) & 15 } else { 0 }
+    let cell = vm_writable(s, mem, m, v, origin + i * 16 + (pad - inside) * 8, gap + 8)
     if cell < 0 { return VM_WRONG() }
     if vm_read(mem, cell, 8) != n + id { return vm_wrong(s, m, v, "the turn of a place in a ring is damaged") }
     mut more = false
     if id == 0 {
-        vm_write(mem, cell + 8, 8, s.b)
+        vm_write(mem, cell + gap, 8, s.b)
         vm_write(mem, cell, 8, n + 1)
         vm_write(mem, q, 8, n + 1)
         more = n + 1 - goes < vm_read(mem, q + 264, 8)
     } else {
         let to = vm_writable(s, mem, m, v, s.b, 8)
         if to < 0 { return VM_WRONG() }
-        vm_write(mem, to, 8, vm_read(mem, cell + 8, 8))
+        vm_write(mem, to, 8, vm_read(mem, cell + gap, 8))
         vm_write(mem, cell, 8, n + mask + 1)
         vm_write(mem, q + 128, 8, n + 1)
         more = n + 1 < comes || shut == 1
@@ -3431,7 +3642,535 @@ fn vm_ring_wake(mut mem: VmMem, q: int) -> int {
     vm_write(mem, q + 4, 4, sent + 1)
     return 1
 }
+// The interpreter used by the driver can call the runtime. IR tools
+// and constant evaluation never enable these operations. The table is a
+// closed ABI, not a way to invoke arbitrary symbols or pass VM addresses
+// to C. Each signature has one byte per argument, after a result marker.
+// i = integer, r/w = input/output bytes (length follows), W = filled,
+// I/P/A = fixed info/pipe/address result, a = address input, D = directory,
+// E/N/F = event/address/header arrays, x = output word, p = text result,
+// T = process description, s/b = opaque stream/bell handles.
+fn VM_X_SYSTEM() -> int { return 80 }
+fn VM_X_KERNEL() -> int { return 81 }
+fn VM_X_DEADLINE() -> int { return 82 }
+fn vm_kernel_step(mut s: VmRun) -> int {
+    if s.crew.kernel == 0 {
+        s.site = s.crew.kernel_site
+        put_str(s.msg, "the round exceeded its limit on inner iterations")
+        return VM_TRAPPED()
+    }
+    s.crew.kernel -= 1
+    return VM_NEXT()
+}
+struct VmSystem {
+    on: bool, host: Host, bounds: Ints, handles: Ints, scratch: i64_buf,
+    piece: i64_buf, args: i64_buf, vars: i64_buf, proc: i64_buf
+}
+fn vm_system_new() -> VmSystem {
+    return VmSystem { on: false, host: host_new(), bounds: ints_new(8), handles: ints_new(16), scratch: i64_buf(40),
+                      piece: i64_buf(2), args: i64_buf(16), vars: i64_buf(16), proc: i64_buf(11) }
+}
+
+fn vm_sys_spec(m: Ir, name: int) -> str {
+    if name_is(m.names, name, "rt_error_text") { return "=iwi" }
+    if name_is(m.names, name, "rt_fd_read") { return "=iwi" }
+    if name_is(m.names, name, "rt_fd_write") { return "=iri" }
+    if name_is(m.names, name, "rt_fd_read_at") { return "=iwii" }
+    if name_is(m.names, name, "rt_file_map_into") { return "=iiix" }
+    if name_is(m.names, name, "rt_fd_write_at") { return "=irii" }
+    if name_is(m.names, name, "rt_fd_seek") { return "=iii" }
+    if name_is(m.names, name, "rt_fd_cut") { return "=ii" }
+    if name_is(m.names, name, "rt_fd_sync") { return "=ii" }
+    if name_is(m.names, name, "rt_fd_mode") { return "=ii" }
+    if name_is(m.names, name, "rt_fd_info") { return "=iI" }
+    if name_is(m.names, name, "rt_fd_path") { return "=iwi" }
+    if name_is(m.names, name, "rt_fd_is_term") { return "=i" }
+    if name_is(m.names, name, "rt_fd_limit") { return "=i" }
+    if name_is(m.names, name, "rt_fd_adopt") { return "=i" }
+    if name_is(m.names, name, "rt_pipe") { return "=P" }
+    if name_is(m.names, name, "rt_fd_close") { return "=i" }
+    if name_is(m.names, name, "rt_stream_new") { return "=ii" }
+    if name_is(m.names, name, "rt_stream_put") { return "=sri" }
+    if name_is(m.names, name, "rt_stream_flush") { return "=si" }
+    if name_is(m.names, name, "rt_stream_fd") { return "=s" }
+    if name_is(m.names, name, "rt_stream_close") { return "=s" }
+    if name_is(m.names, name, "rt_name_open") { return "=iriii" }
+    if name_is(m.names, name, "rt_name_info") { return "=iriI" }
+    if name_is(m.names, name, "rt_name_make") { return "=irii" }
+    if name_is(m.names, name, "rt_name_remove") { return "=irii" }
+    if name_is(m.names, name, "rt_name_rename") { return "=iriirii" }
+    if name_is(m.names, name, "rt_name_clone") { return "=iiri" }
+    if name_is(m.names, name, "rt_dir_read") { return "=iDi" }
+    if name_is(m.names, name, "rt_path_open") { return "=irii" }
+    if name_is(m.names, name, "rt_any_open") { return "=riii" }
+    if name_is(m.names, name, "rt_any_info") { return "=riIi" }
+    if name_is(m.names, name, "rt_real_path") { return "=riwi" }
+    if name_is(m.names, name, "rt_here") { return "=wi" }
+    if name_is(m.names, name, "rt_file_clone") { return "=i" }
+    if name_is(m.names, name, "rt_private_dir") { return "=wii" }
+    if name_is(m.names, name, "rt_rights") { return "=p" }
+    if name_is(m.names, name, "rt_http_match") { return "=ri" }
+    if name_is(m.names, name, "rt_channel_is") { return "=" }
+    if name_is(m.names, name, "rt_bound") { return "=iip" }
+    if name_is(m.names, name, "rt_uses_begin") { return "!i" }
+    if name_is(m.names, name, "rt_uses_end") { return "!i" }
+    if name_is(m.names, name, "rt_wall") { return "=" }
+    if name_is(m.names, name, "rt_clock_cpu") { return "=i" }
+    if name_is(m.names, name, "rt_random") || name_is(m.names, name, "arc4random_buf") { return "!Wi" }
+    if name_is(m.names, name, "rt_zone_read") { return "=riwi" }
+    if name_is(m.names, name, "rt_zone_local") { return "=wi" }
+    if name_is(m.names, name, "rt_env_text") { return "=rip" }
+    if name_is(m.names, name, "rt_env_at") { return "=ip" }
+    if name_is(m.names, name, "rt_argc") { return "=" }
+    if name_is(m.names, name, "rt_argv") { return "=i" }
+    if name_is(m.names, name, "rt_term_size") { return "=i" }
+    if name_is(m.names, name, "rt_err") { return "!ri" }
+    if name_is(m.names, name, "rt_in") { return "=wi" }
+    if name_is(m.names, name, "rt_fd_ready") { return "=iii" }
+    if name_is(m.names, name, "rt_io_read") { return "=iwii" }
+    if name_is(m.names, name, "rt_io_recv") { return "=iwi" }
+    if name_is(m.names, name, "rt_io_put") { return "=iri" }
+    if name_is(m.names, name, "rt_io_write2") { return "=iririi" }
+    if name_is(m.names, name, "rt_queue_new") { return "=" }
+    if name_is(m.names, name, "rt_queue_watch") { return "=iiii" }
+    if name_is(m.names, name, "rt_queue_forget") { return "=iii" }
+    if name_is(m.names, name, "rt_queue_wake") { return "=i" }
+    if name_is(m.names, name, "rt_queue_signal") { return "=iii" }
+    if name_is(m.names, name, "rt_queue_wait") { return "=iEii" }
+    if name_is(m.names, name, "rt_bell_new") { return "=i" }
+    if name_is(m.names, name, "rt_bell_scope") { return "=b" }
+    if name_is(m.names, name, "rt_scope_back") { return "=i" }
+    if name_is(m.names, name, "rt_bell_end") { return "=b" }
+    if name_is(m.names, name, "rt_net_socket") { return "=ii" }
+    if name_is(m.names, name, "rt_net_connect") { return "=iai" }
+    if name_is(m.names, name, "rt_net_bind") { return "=ia" }
+    if name_is(m.names, name, "rt_net_listen") { return "=ii" }
+    if name_is(m.names, name, "rt_net_accept") { return "=iAi" }
+    if name_is(m.names, name, "rt_net_send_to") { return "=iriai" }
+    if name_is(m.names, name, "rt_net_read_from") { return "=iwiAi" }
+    if name_is(m.names, name, "rt_net_local") { return "=iA" }
+    if name_is(m.names, name, "rt_net_peer") { return "=iA" }
+    if name_is(m.names, name, "rt_net_shut") { return "=ii" }
+    if name_is(m.names, name, "rt_net_option") { return "=iii" }
+    if name_is(m.names, name, "rt_net_blocking") { return "=ii" }
+    if name_is(m.names, name, "rt_net_unix") { return "=riii" }
+    if name_is(m.names, name, "rt_net_lookup") { return "=riNii" }
+    if name_is(m.names, name, "rt_tls_open") { return "=riiLii" }
+    if name_is(m.names, name, "rt_ssl") { return "=iiiii" }
+    if name_is(m.names, name, "rt_ssl_wait") { return "=iii" }
+    if name_is(m.names, name, "rt_ssl_read") { return "=twi" }
+    if name_is(m.names, name, "rt_ssl_write") { return "=tri" }
+    if name_is(m.names, name, "rt_head_fields") { return "=riiFix" }
+    if name_is(m.names, name, "rt_program_find") { return "=riwi" }
+    if name_is(m.names, name, "rt_proc_start") { return "=T" }
+    if name_is(m.names, name, "rt_proc_watch") { return "=i" }
+    if name_is(m.names, name, "rt_proc_wait") { return "=ii" }
+    if name_is(m.names, name, "rt_proc_signal") { return "=ii" }
+    if name_is(m.names, name, "rt_proc_end") { return "=i" }
+    if name_is(m.names, name, "rt_proc_id") { return "=" }
+    if name_is(m.names, name, "rt_proc_exit") { return "!i" }
+    if name_is(m.names, name, "rt_secret_new") { return "=ri" }
+    if name_is(m.names, name, "rt_wipe") { return "!Wi" }
+    if name_is(m.names, name, "rt_secret_close") { return "=i" }
+    return ""
+}
+fn vm_sys_known(m: Ir, name: int) -> int {
+    let spec = vm_sys_spec(m, name)
+    if len(spec) == 0 { return 0 }
+    return vm_routine(VM_X_SYSTEM(), len(spec) - 1, T_I64(), if spec[0] == 33 { T_NONE() } else { T_I64() })
+}
+
+// The two forms of a runtime call that refer to the innermost uses
+// declarations. Keep these records in VM memory even while a task yields.
+fn vm_bound(mut s: VmRun, mut mem: VmMem, m: Ir, v: int, address: int, start: bool) -> int {
+    if start {
+        let q = vm_readable(s, mem, m, v, address + 8, 8)
+        if q < 0 { return VM_WRONG() }
+        let n = vm_read(mem, q, 8)
+        if n < 0 || n > 1048576 { return vm_wrong(s, m, v, "invalid number of rights in a bound") }
+        if vm_readable(s, mem, m, v, address + 8, 8 + 16 * n) < 0 { return VM_WRONG() }
+        ints_push(s.crew.io.bounds, address)
+    } else {
+        let i = s.crew.io.bounds.n - 1
+        if i < 0 || s.crew.io.bounds.d[i] != address { return vm_wrong(s, m, v, "the wrong uses bound ended") }
+        s.crew.io.bounds.n = i
+    }
+    return VM_NEXT()
+}
+fn vm_bound_get(mut s: VmRun, mut mem: VmMem, m: Ir, v: int, i: int, k: int, out: int) -> int {
+    if i < 0 || i >= s.crew.io.bounds.n { return 0 - 1 }
+    let p = s.crew.io.bounds.d[s.crew.io.bounds.n - 1 - i]
+    let q = vm_readable(s, mem, m, v, p + 8, 8)
+    if q < 0 { return 0 - 2 }
+    if k < 0 || k >= vm_read(mem, q, 8) { return 0 }
+    if vm_mcopy(s, mem, m, v, out, p + 16 + k * 16, 16) != VM_NEXT() { return 0 - 2 }
+    return 1
+}
+
+// A virtual address is valid only for the duration of this call: the next
+// allocation can move mem.w. No va_list or pointer-containing structure is
+// ever forwarded without converting its components.
+fn vm_sys_bytes(mut s: VmRun, mem: VmMem, m: Ir, v: int, p: int, n: int) -> int {
+    if n == 0 { return 0 }
+    if n < 0 || n > 1 << 30 { return 0 - 1 }
+    let at = vm_readable(s, mem, m, v, p, n)
+    if at < 0 { return 0 - 1 }
+    return host_addr_i(mem.w) + at
+}
+fn vm_sys_strings(mut s: VmRun, mem: VmMem, m: Ir, v: int, p: int, n: int, mut out: i64_buf) -> bool {
+    if n == 0 { return true }
+    if n < 0 || n > 1048576 || len(out) < 2 * n { return false }
+    let q = vm_readable(s, mem, m, v, p, 16 * n)
+    if q < 0 { return false }
+    for i in irange(0, n) {
+        let bytes = vm_read(mem, q + 16 * i + 8, 8)
+        let address = vm_sys_bytes(s, mem, m, v, vm_read(mem, q + 16 * i, 8), bytes)
+        if address < 0 { return false }
+        out[2 * i] = address
+        out[2 * i + 1] = bytes
+    }
+    return true
+}
+fn vm_sys_start(mut s: VmRun, mem: VmMem, m: Ir, v: int, p: int) -> int {
+    let q = vm_readable(s, mem, m, v, p, 88)
+    if q < 0 { return 0 - 1 }
+    mut b = s.crew.io.proc
+    for i in irange(0, 11) { b[i] = vm_read(mem, q + 8 * i, 8) }
+    b[0] = vm_sys_bytes(s, mem, m, v, b[0], b[1])
+    if b[0] < 0 || b[3] < 0 || b[3] > 1048576 || b[5] < 0 - 1 || b[5] > 1048576 { return 0 - 1 }
+    if 2 * b[3] > len(s.crew.io.args) { s.crew.io.args = i64_buf(2 * b[3]) }
+    if 2 * b[5] > len(s.crew.io.vars) { s.crew.io.vars = i64_buf(2 * b[5]) }
+    mut args = s.crew.io.args
+    mut vars = s.crew.io.vars
+    if !vm_sys_strings(s, mem, m, v, b[2], b[3], args) { return 0 - 1 }
+    if b[5] > 0 && !vm_sys_strings(s, mem, m, v, b[4], b[5], vars) { return 0 - 1 }
+    b[2] = host_addr_i(args)
+    b[4] = host_addr_i(vars)
+    return host_addr_i(b)
+}
+
+fn vm_sys_text(mut mem: VmMem, p: int, n: int) -> int {
+    if n < 0 || n > 1 << 30 || (p == 0 && n > 0) { return 0 }
+    let result = vm_heap(mem, max2(n, 1), 8, true, VM_K_HEAP(), n)
+    if result == 0 { return 0 }
+    let q = vm_find(mem, result, n, true)
+    if n > 0 {
+        mut cp = i64_buf(3)
+        cp[0] = host_addr_i(mem.w) + q
+        cp[1] = p
+        cp[2] = n
+        host_copy(cp)
+        if mem.strict { vm_mark(mem, q, n) }
+    }
+    return result
+}
+
+fn vm_sys_unit(k: int) -> int {
+    if k == 69 { return 32 }
+    if k == 78 { return 40 }
+    if k == 70 { return 16 }
+    return 1
+}
+
+fn vm_sys_pointer(mut s: VmRun, mut mem: VmMem, m: Ir, v: int, k: int, i: int) -> int {
+    let a = s.crew.io.host.args
+    let p = a[i]
+    if k == 105 { return p }
+    if k == 115 || k == 98 || k == 116 {
+        if p <= 0 || p > s.crew.io.handles.n / 2 { return 0 - 1 }
+        if s.crew.io.handles.d[2 * p - 2] != k { return 0 - 1 }
+        return s.crew.io.handles.d[2 * p - 1]
+    }
+    if k == 84 { return vm_sys_start(s, mem, m, v, p) }
+    if k == 76 {
+        let count = a[i + 1]
+        if count < 0 || count > (1 << 30) / 40 { return 0 - 1 }
+        return vm_sys_bytes(s, mem, m, v, p, count * 40)
+    }
+    if k == 114 || k == 97 { return vm_sys_bytes(s, mem, m, v, p, if k == 97 { 40 } else { a[i + 1] }) }
+    mut n = a[i + 1]
+    if k == 73 { n = 104 } else if k == 65 { n = 40 } else if k == 80 || k == 112 { n = 16 } else if k == 120 { n = 8 }
+    if n < 0 || n > (1 << 30) / vm_sys_unit(k) { return 0 - 1 }
+    n *= vm_sys_unit(k)
+    if n == 0 { return 0 }
+    let q = vm_writable(s, mem, m, v, p, n)
+    if q < 0 { return 0 - 1 }
+    mut b = s.crew.io.scratch
+    b[i] = q
+    b[8 + i] = n
+    if k == 112 { return host_addr_i(s.crew.io.piece) }
+    return host_addr_i(mem.w) + q
+}
+
+fn vm_sys_written(mut s: VmRun, mut mem: VmMem, m: Ir, v: int, k: int, i: int, result: int) -> bool {
+    let q = s.crew.io.scratch[i]
+    let n = s.crew.io.scratch[8 + i]
+    if n == 0 { return true }
+    if k == 112 {
+        if result < 0 { return true }
+        let len0 = s.crew.io.piece[1]
+        let p = vm_sys_text(mem, s.crew.io.piece[0], len0)
+        if p == 0 { return false }
+        vm_write(mem, q, 8, p)
+        vm_write(mem, q + 8, 8, len0)
+        return true
+    }
+    if !mem.strict { return true }
+    if k == 119 || k == 69 || k == 78 || k == 70 {
+        if result <= 0 { return true }
+        if result > n / vm_sys_unit(k) { return false }
+        vm_mark(mem, q, result * vm_sys_unit(k))
+    } else if k == 68 {
+        // rt_dir_read returns a count, not the byte length.
+        mut at = q
+        for h in irange(0, max2(0, result)) {
+            if at > q + n - 40 { return false }
+            let size = vm_read(mem, at + 32, 8)
+            if size < 0 || size > q + n - at - 40 { return false }
+            vm_mark(mem, at, 40 + size)
+            at += 40 + ((size + 7) & ~7)
+            if at > q + n { return false }
+        }
+
+    } else if k == 87 || result >= 0 { vm_mark(mem, q, n) }
+    return true
+}
+
+// Keep a distinct VM allocation for each secret. A close wipes the
+// allocation before invalidating it, and must use its exact base.
+fn vm_private(mut s: VmRun, mut mem: VmMem, m: Ir, v: int, p: int, n: int) -> int {
+    if n < 0 || n > 1 << 30 { return 0 }
+    let address = vm_heap(mem, max2(n, 1), 16, true, 10, n)
+    if address == 0 { return 0 }
+    if n > 0 && vm_mcopy(s, mem, m, v, address, p, n) != VM_NEXT() { return 0 }
+    return address
+}
+
+fn vm_sys_closer(m: Ir, addr: int) -> int {
+    let p = addr - VM_CODE_AT() - (1 << 28)
+    let name = p >> 4
+    if (p & 15) != 0 || name < 0 || name >= m.names.size.n { return 0 }
+    if name_is(m.names, name, "rt_fd_close") { return 1 }
+    if name_is(m.names, name, "rt_stream_close") { return 2 }
+    if name_is(m.names, name, "rt_proc_end") { return 3 }
+    if name_is(m.names, name, "rt_secret_close") { return 4 }
+    if name_is(m.names, name, "rt_bell_end") { return 5 }
+    if name_is(m.names, name, "rt_ssl_free_ssl") { return 6 }
+    return 0
+}
+
+fn vm_sys_close(mut s: VmRun, mut mem: VmMem, m: Ir, v: int, kind: int, p: int) -> int {
+    if !s.crew.io.on { return vm_wrong(s, m, v, "the system runtime is disabled") }
+    if kind == 1 { s.ret[0] = host_c(s.crew.io.host, "rt_fd_close", p, 0, 0, 0) }
+    else if kind == 6 {
+        // Plain sockets own the null TLS handle. A non-null handle
+        // must have been issued by a supported TLS operation.
+        if p != 0 { return vm_wrong(s, m, v, "invalid TLS handle") }
+        s.ret[0] = host_c(s.crew.io.host, "rt_ssl_free_ssl", 0, 0, 0, 0)
+    }
+    else if kind == 3 { s.ret[0] = host_c(s.crew.io.host, "rt_proc_end", p, 0, 0, 0) }
+    else if kind == 4 {
+        let id = p >> 30
+        if id <= 0 || id > mem.heap || mem.obj[id * 4] != p || mem.kind[id * 4] != 10 { return vm_wrong(s, m, v, "invalid private allocation") }
+        let n = mem.kind[id * 4 + 1]
+        let at = vm_find(mem, p, n, true)
+        if at < 0 { return vm_wrong(s, m, v, "invalid private allocation size") }
+        host_c(s.crew.io.host, "rt_wipe", host_addr_i(mem.w) + at, n, 0, 0)
+        vm_close(mem, id, VM_K_FREED())
+        s.ret[0] = 0
+    } else {
+        let k = if kind == 2 { 115 } else { 98 }
+        if p <= 0 || p > s.crew.io.handles.n / 2 || s.crew.io.handles.d[2 * p - 2] != k { return vm_wrong(s, m, v, "invalid resource handle") }
+        let address = s.crew.io.handles.d[2 * p - 1]
+        s.crew.io.handles.d[2 * p - 2] = 0
+        s.crew.io.handles.d[2 * p - 1] = 0
+        s.ret[0] = if k == 115 { host_c(s.crew.io.host, "rt_stream_close", address, 0, 0, 0) } else { 0 }
+    }
+    return VM_NEXT()
+}
+
+// Bell scopes belong to the VM. Only their descriptor queue lives on
+// the host. Closing a bell wakes that queue before joining its tasks.
+fn vm_bell_wait(mut s: VmRun, mut mem: VmMem, mut r: i64_buf, c: VmCode, m: Ir, v: int, p: int) -> int {
+    if p <= 0 || p > s.crew.io.handles.n / 2 || s.crew.io.handles.d[2 * p - 2] != 98 { return vm_wrong(s, m, v, "invalid bell") }
+    let queue = s.crew.io.handles.d[2 * p - 1]
+    if host_c(s.crew.io.host, "rt_queue_wake", queue, 0, 0, 0) < 0 { return vm_wrong(s, m, v, "cannot wake a queue") }
+    let row = vm_crew_next(s, 0 - p)
+    if row >= 0 { return vm_crew_start(s, mem, r, c, m, v, row) }
+    mut i = 0
+    while i < s.crew.task.n {
+        if s.crew.task.d[i + 2] == 0 - p && s.crew.task.d[i + 1] == VM_T_FAILED() {
+            s.crew.task.d[i + 1] = VM_T_JOINED()
+            return vm_trap_pass(s, mem, m, v, s.crew.task.d[i] + 80)
+        }
+        i += VM_TASK_FIELDS()
+    }
+    return VM_NEXT()
+}
+
+fn vm_poll_arg(m: Ir, name: int) -> int {
+    if name_is(m.names, name, "rt_queue_wait") || name_is(m.names, name, "rt_io_read") { return 4 }
+    if name_is(m.names, name, "rt_net_accept") || name_is(m.names, name, "rt_fd_ready") { return 3 }
+    if name_is(m.names, name, "rt_net_read_from") { return 5 }
+    return 0
+}
+
+// fs.mmap supplies a private snapshot descriptor. Read it into the requested
+// VM region with positioned reads, without exposing a host pointer or changing
+// the descriptor's cursor. Publish the run only when every byte is present.
+fn vm_file_map(mut s: VmRun, mut mem: VmMem, mut r: i64_buf, m: Ir, v: int, d: int) -> int {
+    let a = s.crew.io.host.args
+    let addr = a[1]
+    let fd = a[2]
+    let n = a[3]
+    let out = vm_writable(s, mem, m, v, a[4], 8)
+    if out < 0 { return VM_WRONG() }
+    let home = vm_record(s, mem, m, v, addr)
+    if home < 0 { return VM_WRONG() }
+    if n <= 0 { r[d] = 0 - 22 ; return VM_NEXT() }
+    if n > 8 * VM_MAX_WORDS() { return vm_fault(s, 13) }
+    vm_region_note(s, mem, home, addr)
+    let p = vm_region_take(mem, home, (n + 15) & ~15)
+    if p <= 0 { return vm_region_full(s, m, v, p) }
+    let q = vm_writable(s, mem, m, v, p, n)
+    if q < 0 { return VM_WRONG() }
+    s.cost += n >> 4
+    mut at = 0
+    while at < n {
+        let step = min2(n - at, 1 << 20)
+        let k = host_c(s.crew.io.host, "rt_fd_read_at", fd, host_addr_i(mem.w) + q + at, step, at)
+        if k <= 0 { r[d] = if k == 0 { 0 - 5 } else { k } ; return VM_NEXT() }
+        if k > step { return vm_wrong(s, m, v, "file read returned too many bytes") }
+        at += k
+    }
+    if mem.strict { vm_mark(mem, q, n) }
+    vm_write(mem, out, 8, p)
+    r[d] = 0
+    return VM_NEXT()
+}
+
+fn vm_sys_call(mut s: VmRun, mut mem: VmMem, mut r: i64_buf, c: VmCode, m: Ir, v: int, d: int) -> int {
+    if !s.crew.io.on { return vm_wrong(s, m, v, "the system runtime is disabled outside program execution") }
+    let name = m.ins.x[v]
+    let spec = vm_sys_spec(m, name)
+    let n = c.d[s.pc + 5] & 255
+    if len(spec) != n + 1 || n > 8 { return vm_wrong(s, m, v, "invalid runtime call") }
+    let list = c.d[s.pc + 4]
+    mut a = s.crew.io.host.args
+    for i in irange(1, 9) {
+        a[i] = if i <= n { r[s.fp + c.pool.d[list + i - 1]] } else { 0 }
+        s.crew.io.scratch[i + 8] = 0
+    }
+    if name_is(m.names, name, "rt_uses_begin") || name_is(m.names, name, "rt_uses_end") {
+        return vm_bound(s, mem, m, v, a[1], name_is(m.names, name, "rt_uses_begin"))
+    }
+    if name_is(m.names, name, "rt_bound") {
+        let b = vm_bound_get(s, mem, m, v, a[1], a[2], a[3])
+        if b < 0 - 1 { return VM_WRONG() }
+        r[d] = b
+        return VM_NEXT()
+    }
+    if name_is(m.names, name, "rt_proc_exit") { s.site = a[1] ; return VM_LEFT() }
+    if name_is(m.names, name, "rt_file_map_into") { return vm_file_map(s, mem, r, m, v, d) }
+    if name_is(m.names, name, "rt_bell_new") {
+        if a[1] < 0 { return vm_wrong(s, m, v, "invalid queue") }
+        ints_push(s.crew.io.handles, 98)
+        ints_push(s.crew.io.handles, a[1])
+        r[d] = s.crew.io.handles.n / 2
+        return VM_NEXT()
+    }
+    if name_is(m.names, name, "rt_bell_scope") {
+        let p = a[1]
+        if p <= 0 || p > s.crew.io.handles.n / 2 || s.crew.io.handles.d[2 * p - 2] != 98 { return vm_wrong(s, m, v, "invalid bell") }
+        r[d] = s.crew.open.n
+        vm_scope_begin(s, 0 - p, vm_scope_limit(s))
+        return VM_NEXT()
+    }
+    if name_is(m.names, name, "rt_scope_back") {
+        if s.crew.open.n == 0 || s.crew.open.n != a[1] + 2 || s.crew.open.d[s.crew.open.n - 1] >= 0 { return vm_wrong(s, m, v, "the wrong bell scope ended") }
+        s.crew.open.n -= 2
+        if m.ins.ty[v] != T_NONE() { r[d] = 0 }
+        return VM_NEXT()
+    }
+    if name_is(m.names, name, "rt_ssl") {
+        // Only the error-queue operation takes no host pointers. Do not
+        // forward unchecked integers to the external library.
+        if a[1] != 26 { return vm_wrong(s, m, v, "this TLS operation is unavailable in the interpreter") }
+        for i in irange(2, 6) { if a[i] != 0 { return vm_wrong(s, m, v, "unexpected TLS argument") } }
+    }
+    if name_is(m.names, name, "rt_secret_new") {
+        let sec = vm_private(s, mem, m, v, a[1], a[2])
+        if sec == 0 { return vm_wrong(s, m, v, "cannot allocate private bytes") }
+        r[d] = sec
+        return VM_NEXT()
+    }
+    let kind = vm_sys_closer(m, VM_CODE_AT() + (1 << 28) + 16 * name)
+    if kind != 0 {
+        if kind == 5 {
+            let wait = vm_bell_wait(s, mem, r, c, m, v, a[1])
+            if wait != VM_NEXT() { return wait }
+        }
+        let how = vm_sys_close(s, mem, m, v, kind, a[1])
+        if m.ins.ty[v] != T_NONE() { r[d] = s.ret[0] }
+        return how
+    }
+    for i in irange(1, n + 1) {
+        // The resource entry contains -1 once closed. The runtime
+        // defines the result for this sentinel (including a second flush).
+        if spec[i] == 115 && a[i] == 0 - 1 { continue }
+        let value = vm_sys_pointer(s, mem, m, v, spec[i], i)
+        if value < 0 && spec[i] != 105 {
+            if s.msg.n > 0 { return VM_WRONG() }
+            return vm_wrong(s, m, v, "invalid runtime buffer or resource")
+        }
+        a[i] = value
+    }
+    // Poll once whenever another interpreted task can make progress.
+    // Retry the same instruction with its original absolute deadline.
+    let limit = vm_poll_arg(m, name)
+    let next = if limit > 0 { vm_crew_next(s, 0) } else { 0 - 1 }
+    // The host cannot see the guest task's cancellation or scope. As in
+    // rt__wait_fd, READY_SURE (bit 6) explicitly opts out of cancellation.
+    let aware = limit > 0 && !(name_is(m.names, name, "rt_fd_ready") && (a[2] & 64) != 0)
+    let asked = aware && vm_task_cancelled(s)
+    let scope_end = if aware { vm_scope_limit(s) } else { vm_lsr(0 - 1, 1) }
+    let deadline = if limit > 0 { min2(a[limit], scope_end) } else { 0 }
+    let poll = deadline > 0 && (asked || next >= 0 || s.crew.fib.active != 0)
+    if limit > 0 { a[limit] = if poll { 0 } else { deadline } }
+    s.crew.io.host.name.n = 0
+    put_name(s.crew.io.host.name, m.names, name)
+    put(s.crew.io.host.name, 0)
+    a[0] = host_find(s.crew.io.host.name.d)
+    if a[0] == 0 { return vm_wrong(s, m, v, "the host has no such runtime service") }
+    mut result = host_call(a)
+    if limit > 0 && result == 0 - 60 {
+        let now = vm_task_now(s, mem)
+        if asked || now >= scope_end { result = 0 - 89 }
+        else if poll && now < deadline {
+            if s.crew.fib.active != 0 { return vm_park(s, mem, r, c) }
+            return vm_crew_start(s, mem, r, c, m, v, next)
+        }
+    }
+    for i in irange(1, n + 1) {
+        if !vm_sys_written(s, mem, m, v, spec[i], i, result) { return vm_wrong(s, m, v, "invalid length returned by the runtime") }
+    }
+    if result > 0 && name_is(m.names, name, "rt_stream_new") {
+        ints_push(s.crew.io.handles, 115)
+        ints_push(s.crew.io.handles, result)
+        result = s.crew.io.handles.n / 2
+    } else if result != 0 && name_is(m.names, name, "rt_argv") {
+        let size = host_c(s.crew.io.host, "strlen", result, 0, 0, 0)
+        result = vm_sys_text(mem, result, size + 1)
+        if result == 0 { return vm_wrong(s, m, v, "cannot read the program argument") }
+    }
+    if m.ins.ty[v] != T_NONE() { r[d] = result }
+    return VM_NEXT()
+}
+
 fn vm_rare_callx(mut s: VmRun, mut mem: VmMem, mut r: i64_buf, c: VmCode, m: Ir, v: int, d: int) -> int {
+    if s.crew.fib.active != 0 && s.calls.n == 0 && s.runs.n == VM_RUN() {
+        return vm_fiber_end(s, mem, r, c, m, v)
+    }
     let id = c.d[s.pc + 5] >> 8
     let list = c.d[s.pc + 4]
     let n = c.d[s.pc + 5] & 255
@@ -3439,6 +4178,16 @@ fn vm_rare_callx(mut s: VmRun, mut mem: VmMem, mut r: i64_buf, c: VmCode, m: Ir,
     s.b = if n > 1 { r[s.fp + c.pool.d[list + 1]] } else { 0 }
     s.c = if n > 2 { r[s.fp + c.pool.d[list + 2]] } else { 0 }
     s.sticky = 2
+    if id == VM_X_SYSTEM() { return vm_sys_call(s, mem, r, c, m, v, d) }
+    if id == VM_X_DEADLINE() { r[d] = min2(a, vm_scope_limit(s)) ; return VM_NEXT() }
+    if id == VM_X_KERNEL() {
+        if a == 0 - 1 && s.crew.kernel >= 0 { return vm_kernel_step(s) }
+        if a < 0 || s.b < 0 { return vm_wrong(s, m, v, "invalid kernel round") }
+        s.crew.kernel = if a == 0 { 0 - 1 } else { a }
+        s.crew.kernel_fp = s.fp
+        s.crew.kernel_site = s.b
+        return VM_NEXT()
+    }
     // The routines of regions change only the record and what belongs to it, which is looked at like every store
     if s.no_write > 0 && (id <= VM_X_FLUSH() || id == VM_X_LIMIT()) { return vm_wrong(s, m, v, "an effect in a call of a function that is `pure` or only `reads`") }
     if id == VM_X_PRINT() {
@@ -3457,7 +4206,18 @@ fn vm_rare_callx(mut s: VmRun, mut mem: VmMem, mut r: i64_buf, c: VmCode, m: Ir,
         if m.ins.ty[v] != T_NONE() { r[d] = if m.ins.ty[v] == T_F32() { vm_u32(x) } else { x } }
         return VM_NEXT()
     }
-    if id == VM_X_FLUSH() { return VM_NEXT() }
+    if id == VM_X_FLUSH() {
+        mut status = 0
+        if s.crew.io.on {
+            if s.out.n != 0 {
+                host_c(s.crew.io.host, "rt_out", host_addr(s.out.d), s.out.n, 0, 0)
+                s.out.n = 0
+            }
+            status = host_c(s.crew.io.host, "rt_flush", 0, 0, 0, 0)
+        }
+        if m.ins.ty[v] != T_NONE() { r[d] = status }
+        return VM_NEXT()
+    }
     if id == VM_X_OUT() { return vm_out(s, mem, m, v, a, s.b) }
     if id == VM_X_LIMIT() {
         mem.limit = a
@@ -3526,6 +4286,16 @@ fn vm_rare_callx(mut s: VmRun, mut mem: VmMem, mut r: i64_buf, c: VmCode, m: Ir,
         s.op[4] = c.d[s.pc + 6]
         return vm_vec_exp_sub_lanes(s, mem, m, v, a)
     }
+    if id == VM_X_GPU_STATS() {
+        let p = vm_writable(s, mem, m, v, a, 40)
+        if p < 0 { return VM_WRONG() }
+        for i in irange(0, 5) { vm_write(mem, p + i * 8, 8, 0) }
+        return VM_NEXT()
+    }
+    if id == VM_X_NO_KERNEL() {
+        if m.ins.ty[v] != T_NONE() { r[d] = 0 - 95 } // -ENOTSUP, as in runtime/arm64/accel.S
+        return VM_NEXT()
+    }
     if id == VM_X_NOWORK() {
         if m.ins.ty[v] != T_NONE() { r[d] = 0 }
         return VM_NEXT()
@@ -3538,17 +4308,31 @@ fn vm_rare_callx(mut s: VmRun, mut mem: VmMem, mut r: i64_buf, c: VmCode, m: Ir,
         write_out(2, t)
         return VM_NEXT()
     }
-    if id == VM_X_RANDOM() {
-        // The same numbers in every run, so that programs can be compared
-        let to = if s.b > 0 { vm_writable(s, mem, m, v, a, s.b) } else { 0 }
+    if id == VM_X_RANDOM() || id == VM_X_MAP_SEED() {
+        // Program execution uses the checked runtime buffer interface. The
+        // reference IR runner and constant evaluation have no host effects
+        // and need the same bytes on both sides of an optimisation.
+        if id == VM_X_RANDOM() && s.crew.io.on {
+            if s.b <= 0 { return VM_NEXT() }
+            return vm_sys_call(s, mem, r, c, m, v, d)
+        }
+        let count = if id == VM_X_MAP_SEED() { 16 } else { s.b }
+        let to = if count > 0 { vm_writable(s, mem, m, v, a, count) } else { 0 }
         if to < 0 { return VM_WRONG() }
-        for i in irange(0, s.b) { vm_write(mem, to + i, 1, (i * 167 + 13) & 255) }
+        for i in irange(0, count) { vm_write(mem, to + i, 1, (i * 167 + 13) & 255) }
         return VM_NEXT()
     }
     if id >= VM_X_LOCK() && id <= VM_X_UNLOCK() { return vm_lock(s, mem, r, c, m, v, id, a) }
+    if id == VM_X_PAGE() {
+        let q = vm_writable(s, mem, m, v, a, 8)
+        if q < 0 { return VM_WRONG() }
+        vm_write(mem, q, 8, s.b)
+        return VM_NEXT()
+    }
     if id == VM_X_GROUP() { r[d] = 0 ; return VM_NEXT() } // use the ordinary single-transfer path
     if id >= VM_X_RING() && id <= VM_X_RING() + 5 { s.op[0] = a ; return vm_ring(s, mem, r, m, v, d, id - VM_X_RING()) }
-    if id == VM_X_WAKE() || id == VM_X_DEAL() || id == VM_X_SPIN() { return VM_NEXT() }
+    if id == VM_X_WAKE() { vm_wait_wake(s.crew.fib.waits, a, s.b != 0) ; return VM_NEXT() }
+    if id == VM_X_DEAL() || id == VM_X_SPIN() { return VM_NEXT() }
     if id == VM_X_RUN() || id == VM_X_PAR() || id == VM_X_PARS() { return vm_task(s, mem, r, c, m, v, d, a) }
     if id == VM_X_TEXT() || id == VM_X_SAID() || id == VM_X_WHERE() { return vm_trap_text(s, mem, r, c, m, v, d, a) }
     if id == VM_X_PASS() { return vm_trap_pass(s, mem, m, v, a) }
@@ -3564,19 +4348,8 @@ fn vm_rare_callx(mut s: VmRun, mut mem: VmMem, mut r: i64_buf, c: VmCode, m: Ir,
         s.own = a
         return VM_NEXT()
     }
-    if id >= VM_X_NEW() && id <= VM_X_NOW() || id == VM_X_WAIT() {
-        let how = vm_crew(s, mem, r, c, m, v, d, a)
-        if id != VM_X_WAIT() || how != VM_NEXT() || s.ret[0] == 0 - 1 { return how }
-    }
-    if id == VM_X_WAIT() {
-        let q = vm_readable(s, mem, m, v, a, 4)
-        if q < 0 { return VM_WRONG() }
-        // Nobody else is left who could change the word
-        let same = vm_read(mem, q, 4) == vm_u32(s.b)
-        if same && s.c < 0 { return vm_wrong(s, m, v, "this task waits for another one that has begun: the interpreter runs tasks one after the other") }
-        if m.ins.ty[v] != T_NONE() { r[d] = b2i(same) }
-        return VM_NEXT()
-    }
+    if id == VM_X_WAIT() { return vm_word_wait(s, mem, r, c, m, v, d, a) }
+    if id >= VM_X_NEW() && id <= VM_X_NOW() { return vm_crew(s, mem, r, c, m, v, d, a) }
     if id >= VM_X_SHUT() { return vm_entries(s, mem, r, c, m, v, a) }
     return vm_region(s, mem, r, c, m, v, d, a)
 }
@@ -3681,7 +4454,6 @@ fn vm_region(mut s: VmRun, mut mem: VmMem, mut r: i64_buf, c: VmCode, m: Ir, v: 
     let q = vm_record(s, mem, m, v, a)
     if q < 0 { return VM_WRONG() }
     if id != VM_X_FREE() { vm_region_note(s, mem, q, a) }
-    else if s.regs.n > 0 { if s.regs.d[s.regs.n - 1] == a { s.regs.n -= 1 } }
     if id == VM_X_MORE() {
         if s.b < 0 || !vm_is_power(s.c) { return vm_wrong(s, m, v, "size or alignment is wrong") }
         s.cost += s.b >> 4
@@ -3712,7 +4484,13 @@ fn vm_region(mut s: VmRun, mut mem: VmMem, mut r: i64_buf, c: VmCode, m: Ir, v: 
     let how = vm_region_closing(s, mem, r, c, m, v, q)
     if how != VM_NEXT() { return how }
     if mem.far.n > 0 { if vm_region_late(mem, q) { return vm_wrong(s, m, v, "memory of this region, which ends here, is in the free lists of a region that goes on") } }
-    if id == VM_X_RESET() { vm_region_reset(mem, q) } else { vm_region_free(mem, q) }
+    if id == VM_X_RESET() { vm_region_reset(mem, q) }
+    else {
+        // A closer can itself trap. Keep this region on the unwind list until all have run.
+        let start = if s.runs.n > 0 { s.runs.d[s.runs.n - VM_RUN() + 9] } else { 0 }
+        vm_forget(s.regs, start, a)
+        vm_region_free(mem, q)
+    }
     return VM_NEXT()
 }
 
@@ -4050,6 +4828,7 @@ fn vm_lets_go(m: Ir, address: int) -> bool {
 }
 fn vm_closes(mut s: VmRun, m: Ir, v: int, address: int) -> bool {
     if vm_lets_go(m, address) { return true }
+    if s.crew.io.on && vm_sys_closer(m, address) != 0 { return true }
     let p = address - VM_CODE_AT()
     let f = p >> 4
     if (p & 15) != 0 || f < 0 || f >= m.fun.n {
@@ -4069,6 +4848,19 @@ fn vm_closes(mut s: VmRun, m: Ir, v: int, address: int) -> bool {
 
 // Calls the function of an open entry, which is closed from then on. The function returns to row `back`
 fn vm_entry_shut(mut s: VmRun, mut mem: VmMem, mut r: i64_buf, c: VmCode, m: Ir, v: int, e: int, back: int) -> int {
+    let kind = vm_sys_closer(m, vm_field(mem, e, VM_E_FN()))
+    if kind != 0 {
+        if kind == 5 {
+            let wait = vm_bell_wait(s, mem, r, c, m, v, vm_field(mem, e, 0))
+            if wait != VM_NEXT() { return wait }
+        }
+        let done = vm_sys_close(s, mem, m, v, kind, vm_field(mem, e, 0))
+        if done != VM_NEXT() { return done }
+        vm_set_field(mem, e, 0, 0 - 1)
+        vm_set_field(mem, e, VM_E_FN(), 0)
+        s.pc = back
+        return VM_GO()
+    }
     if vm_lets_go(m, vm_field(mem, e, VM_E_FN())) {
         // The task of this entry: the row runs again until its region is empty
         let done = vm_crew_drop(s, mem, r, c, m, v, vm_field(mem, e, 0))
@@ -4080,7 +4872,7 @@ fn vm_entry_shut(mut s: VmRun, mut mem: VmMem, mut r: i64_buf, c: VmCode, m: Ir,
         return VM_GO()
     }
     let f = (vm_field(mem, e, VM_E_FN()) - VM_CODE_AT()) >> 4
-    if m.ins.ty[v] != T_NONE() && m.fun.nrets[f] == 0 { return vm_wrong(s, m, v, "the function that closes this resource gives no result") }
+    if v >= 0 && m.ins.ty[v] != T_NONE() && m.fun.nrets[f] == 0 { return vm_wrong(s, m, v, "the function that closes this resource gives no result") }
     s.b = vm_field(mem, e, 0)
     let how = vm_enter(s, mem, r, c, m, v, f, back)
     if how == VM_GO() {
@@ -4136,7 +4928,7 @@ fn vm_lock(mut s: VmRun, mut mem: VmMem, mut r: i64_buf, c: VmCode, m: Ir, v: in
 // The row of the call runs again each time the code under it has returned or failed, and finds its entry in s.runs:
 // 0 calls below, 1 address of the record, 2 row, 3 VM_R_*, 4 own and 5 home from before, 6 .. 8 slots, part and top before,
 // 9 regions and 10 locks noted before, 11 open loops, 12 the next piece ends here, 13 start of the lowest piece that failed, -1 = none, 14 open scopes
-fn VM_RUN() -> int { return 15 }
+fn VM_RUN() -> int { return 17 }
 fn VM_R_RUNS() -> int { return 0 }
 fn VM_R_FAILED() -> int { return 1 }
 fn VM_R_NEW() -> int { return 2 }       // its code is not entered yet, the row may run again first
@@ -4257,16 +5049,91 @@ fn vm_run_begin(mut s: VmRun, mem: VmMem, record: int, left: int, bad: int) {
     ints_push(s.runs, left)
     ints_push(s.runs, bad)
     ints_push(s.runs, s.crew.open.n)
+    ints_push(s.runs, s.crew.fib.slots.n)
+    ints_push(s.runs, s.crew.io.bounds.n)
 }
+// An operand of the failed check: its value is known, a float is told by its bits (as f64)
+struct TrapSide { known: bool, float: bool, value: int }
+struct VmFailure { left: TrapSide, right: TrapSide }
+fn vm_unknown_side() -> TrapSide { return TrapSide { known: false, float: false, value: 0 } }
+fn vm_failure() -> VmFailure { return VmFailure { left: vm_unknown_side(), right: vm_unknown_side() } }
+fn vm_copy_sides(pair: VmFailure, mut l: TrapSide, mut r: TrapSide) {
+    l.known = pair.left.known ; l.float = pair.left.float ; l.value = pair.left.value
+    r.known = pair.right.known ; r.float = pair.right.float ; r.value = pair.right.value
+}
+
+// The operands of check v, or of the comparison it looks at
+fn trap_sides(vm: Vm, m: Ir, v: int, mut l: TrapSide, mut r: TrapSide) {
+    let pair = vm.s.crew.failure
+    if pair.left.known || pair.right.known {
+        vm_copy_sides(pair, l, r)
+        return
+    }
+    if v < 0 { return }
+    let op = m.ins.op[v]
+    if op == O_CHKIDX() || (op >= O_SADDT() && op <= O_UMULT()) {
+        trap_side(vm, m, m.ins.a[v], l)
+        trap_side(vm, m, m.ins.b[v], r)
+        // x * 2 as x + x, see sl_checked
+        if (op == O_SADDT() || op == O_UADDT()) && m.ins.a[v] == m.ins.b[v] && m.ins.x[v] < m.sites.kind.n { if m.sites.kind.d[m.ins.x[v]] == 4 { r.value = 2 } }
+    }
+    if op == O_CHK() {
+        mut c = m.ins.a[v]
+        while m.ins.op[c] == O_TRUNC() || m.ins.op[c] == O_ZEXT() || m.ins.op[c] == O_ZEXT8() { c = m.ins.a[c] }
+        if m.ins.op[c] == O_ICMP() || m.ins.op[c] == O_FCMP() {
+            trap_side(vm, m, m.ins.a[c], l)
+            trap_side(vm, m, m.ins.b[c], r)
+            let how = site_bound(m, c, m.ins.x[v])
+            r.value += (how >> 1) - 1
+            if (how & 1) == 1 {
+                let bound = r.value
+                r.value = l.value
+                l.value = bound
+            }
+        }
+    }
+}
+
+fn trap_side(vm: Vm, m: Ir, v: int, mut s: TrapSide) {
+    let ty = m.ins.ty[v]
+    if ty == T_V() || ty == T_NONE() { return }
+    let x = vm.r[vm.s.fp + vm.c.place.d[v]]
+    s.known = true
+    s.float = ty == T_F32() || ty == T_F64()
+    s.value = x
+    if ty == T_F32() {
+        mut f = i64_buf(8)
+        f[0] = 48
+        f[1] = x
+        s.value = host_float(f)
+    }
+}
+
+// Capture the values before the child frame goes away. The two low bits
+// of the failure record say which operands it contains.
+fn vm_failure_save(mut mem: VmMem, q: int, pair: VmFailure) {
+    let a = pair.left
+    let b = pair.right
+    vm_write(mem, q + 4, 4, b2i(a.known) + 2 * b2i(b.known) + 4 * b2i(a.float) + 8 * b2i(b.float))
+    vm_write(mem, q + 16, 8, a.value)
+    vm_write(mem, q + 24, 8, b.value)
+}
+fn vm_failure_get(mem: VmMem, q: int) -> VmFailure {
+    let k = vm_read(mem, q + 4, 4)
+    return VmFailure { left: TrapSide { known: (k & 1) != 0, float: (k & 4) != 0, value: if (k & 1) != 0 { vm_read(mem, q + 16, 8) } else { 0 } },
+                       right: TrapSide { known: (k & 2) != 0, float: (k & 8) != 0, value: if (k & 2) != 0 { vm_read(mem, q + 24, 8) } else { 0 } } }
+}
+
 // A check has failed under the innermost entry: its record is written, the calls above are gone, their slots stay until the resources
 // in them are closed. What fails while they are closed ends only that
-fn vm_catch(mut s: VmRun, mut mem: VmMem, m: Ir) {
+fn vm_catch(mut s: VmRun, mut mem: VmMem, m: Ir, pair: VmFailure) {
     let at = s.runs.n - VM_RUN()
+    vm_region_order(s.regs, mem, s.runs.d[at + 9])
     let base = s.runs.d[at]
     let q = vm_find(mem, s.runs.d[at + 1] + 80, 848, true)
     if s.runs.d[at + 3] == VM_R_RUNS() && q >= 0 {
         vm_write(mem, q, 4, if s.kind != 0 { s.kind } else if s.site < m.sites.kind.n { m.sites.kind.d[s.site] } else { 16 })
-        vm_write(mem, q + 4, 4, 0)
+        vm_failure_save(mem, q, pair)
         vm_write(mem, q + 8, 8, if s.kind != 0 { 0 } else { s.site + 1 })
         let n = if s.kind == 16 { min2(s.msg.n, VM_PANIC_MAX()) } else { 0 }
         vm_write(mem, q + 304, 4, n)
@@ -4274,6 +5141,7 @@ fn vm_catch(mut s: VmRun, mut mem: VmMem, m: Ir) {
         if s.runs.d[at + 1] != s.home { s.runs.d[at + 13] = s.runs.d[at + 12] }
         s.runs.d[at + 3] = VM_R_FAILED()
         vm_crew_cut(s, s.runs.d[at + 14])
+        s.crew.io.bounds.n = s.runs.d[at + 16]
         while s.held.n > s.runs.d[at + 10] {
             let p = vm_find(mem, ints_pop(s.held), 80, true)
             if p >= 0 { vm_write(mem, p, 4, 0) ; vm_write(mem, p + 4, 4, 1) }
@@ -4291,6 +5159,8 @@ fn vm_catch(mut s: VmRun, mut mem: VmMem, m: Ir) {
         s.total = s.past.d[s.past.n + 3]
     }
     s.turns.open.n = s.runs.d[at + 11]
+    s.crew.failure = vm_failure()
+    s.crew.kernel = 0 - 1
     s.sticky = 2
     s.kind = 0
     s.site = 0 - 1
@@ -4312,15 +5182,219 @@ fn vm_task_end(mut s: VmRun, mut mem: VmMem, mut r: i64_buf, c: VmCode, m: Ir, v
         }
         s.regs.n -= 1
     }
-    while mem.slots > s.runs.d[at + 6] {
-        vm_close(mem, mem.slots, VM_K_LEFT())
-        mem.slots -= 2
-    }
-    mem.part = s.runs.d[at + 7]
-    mem.top = s.runs.d[at + 8]
+    vm_slots_end(s, mem, s.runs.d[at + 15], s.runs.d[at + 6], s.runs.d[at + 7], s.runs.d[at + 8])
     return VM_NEXT()
 }
 // ---- tasks of rt_spawn ----------------------------------------------------------------------------------------------------------------------------------
+// A task can yield at a wait or a blocking host operation. The heap,
+// output, decoded code and step budget are shared. Each suspended task
+// keeps its registers, checks, rights and stack allocations. Parents are
+// resumed in LIFO order, suspended tasks by their task record.
+struct VmFibers {
+    active: int, parents: Ints, saved: Ints, slots: Ints, inherited: Ints,
+    cursor: int, waits: Ints, nap: i64_buf, elapsed: int
+}
+fn vm_fibers_new() -> VmFibers {
+    return VmFibers { active: 0, parents: ints_new(64), saved: ints_new(64), slots: ints_new(16), inherited: ints_new(16),
+                       cursor: 0, waits: ints_new(16), nap: i64_buf(1), elapsed: 0 }
+}
+
+fn vm_push_words(mut into: Ints, words: i64_buf, n: int) {
+    ints_room(into, n + 1)
+    buf_copy(into.d, into.n, words, 0, n)
+    into.n += n
+    ints_push(into, n)
+}
+fn vm_pop_words(mut src: Ints, mut words: i64_buf) {
+    let n = ints_pop(src)
+    src.n -= n
+    buf_copy(words, 0, src.d, src.n, n)
+}
+fn vm_pop_list(mut src: Ints, mut out: Ints) {
+    out.n = 0
+    ints_room(out, src.d[src.n - 1])
+    out.n = src.d[src.n - 1]
+    vm_pop_words(src, out.d)
+}
+fn vm_pack(s: VmRun, r: i64_buf, c: VmCode, mut t: Ints) {
+    let at = t.n
+    let n = s.fp + c.fun.d[s.fun * 8 + VF_WORDS()]
+    vm_push_words(t, r, n)
+    vm_push_words(t, s.ret, len(s.ret))
+    if s.blank.on {
+        vm_push_words(t, s.blank.r, n)
+        vm_push_words(t, s.blank.from, n)
+        vm_push_words(t, s.blank.ret, len(s.blank.ret))
+    }
+    ints_push(t, s.blank.full)
+    ints_push(t, s.blank.last)
+    ints_push(t, s.pc)
+    ints_push(t, s.fp)
+    ints_push(t, s.fun)
+    ints_push(t, s.own)
+    ints_push(t, s.home)
+    ints_push(t, s.sticky)
+    ints_push(t, s.call)
+    ints_push(t, s.no_read)
+    ints_push(t, s.no_write)
+    ints_push(t, s.total)
+    ints_push(t, s.site)
+    ints_push(t, s.kind)
+    vm_push_words(t, s.calls.d, s.calls.n)
+    vm_push_words(t, s.past.d, s.past.n)
+    vm_push_words(t, s.turns.open.d, s.turns.open.n)
+    vm_push_words(t, s.runs.d, s.runs.n)
+    vm_push_words(t, s.regs.d, s.regs.n)
+    vm_push_words(t, s.held.d, s.held.n)
+    vm_push_words(t, s.crew.open.d, s.crew.open.n)
+    vm_push_words(t, s.crew.io.bounds.d, s.crew.io.bounds.n)
+    vm_push_words(t, s.crew.fib.slots.d, s.crew.fib.slots.n)
+    ints_push(t, s.crew.fib.active)
+    ints_push(t, t.n - at + 1)
+}
+fn vm_unpack(mut s: VmRun, mut r: i64_buf, mut t: Ints) {
+    t.n -= 1
+    s.crew.fib.active = ints_pop(t)
+    vm_pop_list(t, s.crew.fib.slots)
+    vm_pop_list(t, s.crew.io.bounds)
+    vm_pop_list(t, s.crew.open)
+    vm_pop_list(t, s.held)
+    vm_pop_list(t, s.regs)
+    vm_pop_list(t, s.runs)
+    vm_pop_list(t, s.turns.open)
+    vm_pop_list(t, s.past)
+    vm_pop_list(t, s.calls)
+    s.kind = ints_pop(t)
+    s.site = ints_pop(t)
+    s.total = ints_pop(t)
+    s.no_write = ints_pop(t)
+    s.no_read = ints_pop(t)
+    s.call = ints_pop(t)
+    s.sticky = ints_pop(t)
+    s.home = ints_pop(t)
+    s.own = ints_pop(t)
+    s.fun = ints_pop(t)
+    s.fp = ints_pop(t)
+    s.pc = ints_pop(t)
+    s.blank.last = ints_pop(t)
+    s.blank.full = ints_pop(t)
+    if s.blank.on {
+        vm_pop_words(t, s.blank.ret)
+        vm_pop_words(t, s.blank.from)
+        vm_pop_words(t, s.blank.r)
+    }
+    vm_pop_words(t, s.ret)
+    vm_pop_words(t, r)
+    s.cost += 1
+}
+
+fn vm_resume(mut s: VmRun, mut r: i64_buf, p: int) -> bool {
+    let end = s.crew.fib.saved.n
+    mut at = end
+    while at > 0 {
+        if s.crew.fib.saved.d[at - 2] == p {
+            s.crew.fib.saved.n = at
+            vm_unpack(s, r, s.crew.fib.saved)
+            let to = s.crew.fib.saved.n
+            if at < end { buf_copy(s.crew.fib.saved.d, to, s.crew.fib.saved.d, at, end - at) }
+            s.crew.fib.saved.n = to + end - at
+            return true
+        }
+        at -= s.crew.fib.saved.d[at - 1]
+    }
+    return false
+}
+
+// The normal stack uses an arena and odd object ids. Frames of a child
+// can outlive the blocking call. Their slots are individual VM objects
+// and are released on exactly the same return and unwind paths.
+fn vm_child_slot(mut s: VmRun, mut mem: VmMem, v: int, bytes: int, align: int) -> int {
+    let raw = vm_piece(mem, bytes, VM_K_SLOT())
+    if raw == 0 { return 0 }
+    let word = vm_find(mem, raw, bytes, true) >> 3
+    let p = vm_object(mem, raw >> 30, word, bytes, align, true)
+    mem.kind[(p >> 30) * 4 + 1] = v
+    ints_push(s.crew.fib.slots, p)
+    return p
+}
+fn vm_slots_end(mut s: VmRun, mut mem: VmMem, until: int, slots: int, part: int, top: int) {
+    if s.crew.fib.active != 0 {
+        while s.crew.fib.slots.n > until {
+            let p = ints_pop(s.crew.fib.slots)
+            let k = (p >> 30) * 4
+            mem.kind[k + 1] = mem.obj[k + 1] - p
+            vm_piece_free(mem, p, VM_K_LEFT())
+        }
+        return
+    }
+    while mem.slots > slots { vm_close(mem, mem.slots, VM_K_LEFT()) ; mem.slots -= 2 }
+    mem.part = part
+    mem.top = top
+}
+
+// Snapshot the bounds at spawn, not at join. A caller may leave a frame
+// before its child runs. The strings in the records are static constants.
+fn vm_inherit(mut s: VmRun, mut mem: VmMem, m: Ir, v: int, p: int) -> int {
+    if s.crew.io.bounds.n == 0 { return VM_NEXT() }
+    ints_push(s.crew.fib.inherited, p)
+    ints_push(s.crew.fib.inherited, s.crew.io.bounds.n)
+    for i in irange(0, s.crew.io.bounds.n) {
+        let from = s.crew.io.bounds.d[i] + 8
+        let at = vm_readable(s, mem, m, v, from, 8)
+        if at < 0 { return VM_WRONG() }
+        let len0 = vm_read(mem, at, 8)
+        if len0 < 0 || len0 > 1048576 { return vm_wrong(s, m, v, "invalid number of rights") }
+        let n = 16 + 16 * len0
+        let to = vm_heap(mem, n, 16, true, VM_K_HEAP(), n)
+        if to == 0 { return vm_wrong(s, m, v, "the simulated memory is full") }
+        if vm_mcopy(s, mem, m, v, to + 8, from, n - 8) != VM_NEXT() { return VM_WRONG() }
+        ints_push(s.crew.fib.inherited, to)
+    }
+    return VM_NEXT()
+}
+fn vm_child_bounds(mut s: VmRun, p: int) {
+    s.crew.io.bounds.n = 0
+    mut i = 0
+    while i < s.crew.fib.inherited.n {
+        let n = s.crew.fib.inherited.d[i + 1]
+        if s.crew.fib.inherited.d[i] == p {
+            for k in irange(0, n) { ints_push(s.crew.io.bounds, s.crew.fib.inherited.d[i + 2 + k]) }
+            let left = s.crew.fib.inherited.n - i - 2 - n
+            buf_copy(s.crew.fib.inherited.d, i, s.crew.fib.inherited.d, i + 2 + n, left)
+            s.crew.fib.inherited.n = i + left
+            return
+        }
+        i += n + 2
+    }
+}
+
+fn vm_park(mut s: VmRun, mem: VmMem, mut r: i64_buf, c: VmCode) -> int {
+    let p = s.crew.fib.active
+    vm_pack(s, r, c, s.crew.fib.saved)
+    vm_crew_state(s, mem, p, VM_T_WAITS())
+    vm_unpack(s, r, s.crew.fib.parents)
+    return VM_GO()
+}
+
+fn vm_fiber_end(mut s: VmRun, mut mem: VmMem, mut r: i64_buf, c: VmCode, m: Ir, v: int) -> int {
+    if s.runs.d[3] == VM_R_NEW() { return vm_crew_enter(s, mem, r, c, m, v) }
+    let how = vm_task_end(s, mem, r, c, m, v, 0)
+    if how != VM_NEXT() { return how }
+    let failed = s.runs.d[3] == VM_R_FAILED()
+    let p = s.crew.fib.active
+    let q = vm_find(mem, p, 1008, true)
+    if q < 0 { return vm_wrong(s, m, v, "the record of a running task is gone") }
+    vm_write(mem, q + 48, 4, 2 + b2i(failed))
+    vm_crew_state(s, mem, p, if failed { VM_T_FAILED() } else { VM_T_DONE() })
+    let i = vm_crew_find(s, p)
+    if i >= 0 && !failed && (s.crew.task.d[i + 3] & 1) != 0 {
+        let done = vm_crew_drop(s, mem, r, c, m, v, p)
+        if done != VM_NEXT() { return done }
+    }
+    vm_unpack(s, r, s.crew.fib.parents)
+    return VM_GO()
+}
+
 fn VM_T_MADE() -> int { return 0 }
 fn VM_T_WAITS() -> int { return 1 }     // in the queue
 fn VM_T_RUNS() -> int { return 2 }
@@ -4332,42 +5406,237 @@ fn vm_crew_find(s: VmRun, p: int) -> int {
     mut i = 0
     while i < s.crew.task.n {
         if s.crew.task.d[i] == p { return i }
-        i += 4
+        i += VM_TASK_FIELDS()
     }
     return 0 - 1
+}
+fn vm_scope_limit(s: VmRun) -> int {
+    if s.crew.open.n != 0 { return s.crew.open.d[s.crew.open.n - 2] }
+    if s.crew.fib.active != 0 {
+        let i = vm_crew_find(s, s.crew.fib.active)
+        if i >= 0 { return s.crew.task.d[i + 5] }
+    }
+    return vm_lsr(0 - 1, 1)
+}
+fn vm_scope_begin(mut s: VmRun, id: int, deadline: int) {
+    let limit = min2(deadline, vm_scope_limit(s))
+    ints_push(s.crew.open, limit)
+    ints_push(s.crew.open, id)
+}
+fn vm_task_cancelled(s: VmRun) -> bool {
+    if s.crew.fib.active == 0 { return false }
+    let i = vm_crew_find(s, s.crew.fib.active)
+    return i >= 0 && (s.crew.task.d[i + 3] & 2) != 0
+}
+// Parents are inserted first and removal preserves this order.
+fn vm_cancel_tree(mut s: VmRun, row: int) {
+    s.crew.task.d[row + 3] = bor(s.crew.task.d[row + 3], 2)
+    mut i = row + VM_TASK_FIELDS()
+    while i < s.crew.task.n {
+        let parent = vm_crew_find(s, s.crew.task.d[i + 4])
+        if parent >= 0 && (s.crew.task.d[parent + 3] & 2) != 0 {
+            s.crew.task.d[i + 3] = bor(s.crew.task.d[i + 3], 2)
+        }
+        i += VM_TASK_FIELDS()
+    }
 }
 fn vm_crew_state(mut s: VmRun, mem: VmMem, p: int, state: int) {
     let i = vm_crew_find(s, p)
     if i >= 0 { s.crew.task.d[i + 1] = state }
 }
 fn vm_crew_remove(mut s: VmRun, i: int) {
-    for k in irange(i, s.crew.task.n - 4) { s.crew.task.d[k] = s.crew.task.d[k + 4] }
-    s.crew.task.n -= 4
+    let p = s.crew.task.d[i]
+    vm_wait_forget(s.crew.fib.waits, p)
+    mut j = 0
+    while j < s.crew.task.n {
+        if s.crew.task.d[j + 4] == p { s.crew.task.d[j + 4] = s.crew.task.d[i + 4] }
+        if s.crew.task.d[j + 6] == p { s.crew.task.d[j + 6] = 0 }
+        j += VM_TASK_FIELDS()
+    }
+    for k in irange(i, s.crew.task.n - VM_TASK_FIELDS()) { s.crew.task.d[k] = s.crew.task.d[k + VM_TASK_FIELDS()] }
+    s.crew.task.n -= VM_TASK_FIELDS()
 }
 // The next task in the queue, of one scope or (0) of any, -1 = none
 fn vm_crew_next(s: VmRun, only: int) -> int {
-    mut i = 0
-    while i < s.crew.task.n {
+    mut n = 0
+    while n < s.crew.task.n {
+        let i = (s.crew.fib.cursor + n) % s.crew.task.n
         if s.crew.task.d[i + 1] == VM_T_WAITS() && (only == 0 || s.crew.task.d[i + 2] == only) { return i }
-        i += 4
+        n += VM_TASK_FIELDS()
     }
     return 0 - 1
 }
 // Code has failed: the scopes it has opened are gone, what waits in them never runs
 fn vm_crew_cut(mut s: VmRun, scopes: int) {
-    mut i = s.crew.task.n - 4
+    mut i = s.crew.task.n - VM_TASK_FIELDS()
     while i >= 0 {
         mut gone1 = false
-        for k in irange(scopes, s.crew.open.n) { if s.crew.open.d[k] == s.crew.task.d[i + 2] { gone1 = true } }
+        mut k = scopes + 1
+        while k < s.crew.open.n {
+            if s.crew.open.d[k] == s.crew.task.d[i + 2] { gone1 = true }
+            k += 2
+        }
         if gone1 { vm_crew_remove(s, i) }
-        i -= 4
+        i -= VM_TASK_FIELDS()
     }
     if s.crew.open.n > scopes { s.crew.open.n = scopes }
 }
-// Row i of the tasks begins; the row of the program runs again when it has ended
+// A wait survives a task switch. Each row holds the active task (zero
+// for the outer program), guest address, expected u32 or -1 after a wake,
+// and the absolute expiry in nanoseconds (-1 for an unbounded wait).
+fn vm_wait_at(w: Ints, p: int) -> int {
+    mut i = w.n - 4
+    while i >= 0 {
+        if w.d[i] == p { return i }
+        i -= 4
+    }
+    return 0 - 1
+}
+fn vm_wait_forget(mut w: Ints, p: int) {
+    let i = vm_wait_at(w, p)
+    if i >= 0 {
+        w.n -= 4
+        for j in irange(0, 4) { w.d[i + j] = w.d[w.n + j] }
+    }
+}
+fn vm_wait_wake(mut w: Ints, address: int, all: bool) {
+    mut i = 0
+    while i < w.n {
+        if w.d[i + 1] == address && w.d[i + 2] >= 0 {
+            w.d[i + 2] = 0 - 1
+            if !all { return }
+        }
+        i += 4
+    }
+}
+fn vm_wait_deadline(now: int, ns: int) -> int {
+    let last = vm_lsr(0 - 1, 1)
+    if ns < 0 { return 0 - 1 }
+    return if last - now < ns { last } else { now + ns }
+}
+fn vm_task_now(mut s: VmRun, mem: VmMem) -> int {
+    if s.crew.io.on { return host_c(s.crew.io.host, "rt_now", 0, 0, 0, 0) }
+    return vm_wait_deadline(s.crew.fib.elapsed, mem.clock * 1000)
+}
+fn vm_wait_ready(s: VmRun, mem: VmMem, row: int, now: int) -> bool {
+    let child = s.crew.task.d[row + 6]
+    if child != 0 {
+        let other = vm_crew_find(s, child)
+        if other >= 0 && s.crew.task.d[other + 1] < VM_T_DONE() { return false }
+    }
+    if (s.crew.task.d[row + 3] & 2) != 0 { return true }
+    let i = vm_wait_at(s.crew.fib.waits, s.crew.task.d[row])
+    if i < 0 { return true }
+    let end = s.crew.fib.waits.d[i + 3]
+    if end >= 0 && end <= now { return true }
+    let q = vm_find(mem, s.crew.fib.waits.d[i + 1], 4, false)
+    return q < 0 || vm_read(mem, q, 4) != s.crew.fib.waits.d[i + 2]
+}
+fn vm_wait_next(s: VmRun, mem: VmMem, now: int) -> int {
+    mut n = 0
+    while n < s.crew.task.n {
+        let i = (s.crew.fib.cursor + n) % s.crew.task.n
+        if s.crew.task.d[i + 1] == VM_T_WAITS() && vm_wait_ready(s, mem, i, now) { return i }
+        n += VM_TASK_FIELDS()
+    }
+    return 0 - 1
+}
+// No runnable task. Stop at the first deadline, or poll again for an
+// external event. A host wait only sees a private word, never a guest
+// address. The standalone RIR runner advances its deterministic clock.
+fn vm_wait_idle(mut s: VmRun, m: Ir, v: int, now: int, poll: bool) -> int {
+    mut left = if poll { 1000000 } else { 0 - 1 }
+    mut i = 3
+    while i < s.crew.fib.waits.n {
+        let end = s.crew.fib.waits.d[i]
+        if end >= 0 && (left < 0 || end - now < left) { left = end - now }
+        i += 4
+    }
+    if left < 0 { return vm_wrong(s, m, v, "every task waits for another one, nobody can go on") }
+    if left > 0 {
+        if s.crew.io.on {
+            s.crew.fib.nap[0] = 0
+            let code = host_c(s.crew.io.host, "rt_wait", host_addr_i(s.crew.fib.nap), 0, left, 0)
+            if code < 0 { return vm_wrong(s, m, v, "no host clock wait is available") }
+        } else { s.crew.fib.elapsed = vm_wait_deadline(s.crew.fib.elapsed, left) }
+    }
+    return VM_GO()
+}
+fn vm_word_wait(mut s: VmRun, mut mem: VmMem, mut r: i64_buf, c: VmCode, m: Ir, v: int, d: int, a: int) -> int {
+    let q = vm_readable(s, mem, m, v, a, 4)
+    if q < 0 { return VM_WRONG() }
+    let p = s.crew.fib.active
+    let i = vm_wait_at(s.crew.fib.waits, p)
+    let now = vm_task_now(s, mem)
+    let limit = vm_scope_limit(s)
+    let end = if i < 0 { vm_wait_deadline(now, s.c) } else { s.crew.fib.waits.d[i + 3] }
+    let until = if limit < vm_lsr(0 - 1, 1) && (end < 0 || end > limit) { limit } else { end }
+    mut status = 0
+    if vm_read(mem, q, 4) == vm_u32(s.b) {
+        if vm_task_cancelled(s) || now >= limit { status = 2 }
+        else if i >= 0 && s.crew.fib.waits.d[i + 2] < 0 { status = 0 }
+        else if until >= 0 && now >= until { status = 1 }
+        else {
+            if i < 0 {
+                ints_push(s.crew.fib.waits, p)
+                ints_push(s.crew.fib.waits, a)
+                ints_push(s.crew.fib.waits, vm_u32(s.b))
+                ints_push(s.crew.fib.waits, until)
+            }
+            if p != 0 { return vm_park(s, mem, r, c) }
+            let next = vm_wait_next(s, mem, now)
+            if next >= 0 { return vm_crew_run(s, mem, r, c, m, v, next) }
+            return vm_wait_idle(s, m, v, now, false)
+        }
+    }
+    if i >= 0 { vm_wait_forget(s.crew.fib.waits, p) }
+    if m.ins.ty[v] != T_NONE() { r[d] = status }
+    return VM_NEXT()
+}
+
+// The row of the program runs again when the task has ended or yielded.
 fn vm_crew_start(mut s: VmRun, mut mem: VmMem, mut r: i64_buf, c: VmCode, m: Ir, v: int, i: int) -> int {
+    if s.crew.fib.waits.n > 0 || s.crew.task.d[i + 6] != 0 {
+        let now = vm_task_now(s, mem)
+        if !vm_wait_ready(s, mem, i, now) {
+            if s.crew.fib.active != 0 {
+                let parent = vm_crew_find(s, s.crew.fib.active)
+                if parent >= 0 { s.crew.task.d[parent + 6] = s.crew.task.d[i] }
+                return vm_park(s, mem, r, c)
+            }
+            let awake = vm_wait_next(s, mem, now)
+            if awake >= 0 { return vm_crew_run(s, mem, r, c, m, v, awake) }
+            return vm_wait_idle(s, m, v, now, (c.d[s.pc + 5] >> 8) == VM_X_SYSTEM())
+        }
+    }
+    return vm_crew_run(s, mem, r, c, m, v, i)
+}
+fn vm_crew_run(mut s: VmRun, mut mem: VmMem, mut r: i64_buf, c: VmCode, m: Ir, v: int, i: int) -> int {
     let p = s.crew.task.d[i]
+    vm_pack(s, r, c, s.crew.fib.parents)
+    s.crew.fib.cursor = i + VM_TASK_FIELDS()
     s.crew.task.d[i + 1] = VM_T_RUNS()
+    s.crew.task.d[i + 6] = 0
+    if vm_resume(s, r, p) { return VM_GO() }
+    s.crew.fib.active = p
+    s.crew.fib.slots.n = 0
+    s.calls.n = 0
+    s.past.n = 0
+    s.turns.open.n = 0
+    s.regs.n = 0
+    s.held.n = 0
+    s.runs.n = 0
+    s.crew.open.n = 0
+    vm_child_bounds(s, p)
+    s.home = 0
+    s.own = 0
+    s.fp = 0
+    s.site = 0 - 1
+    s.kind = 0
+    s.no_read = 0
+    s.no_write = 0
+    s.total = 0
+    s.call = 0
     vm_run_begin(s, mem, p, 0, 0 - 1)
     return vm_crew_enter(s, mem, r, c, m, v)
 }
@@ -4400,70 +5669,49 @@ fn vm_crew_drop(mut s: VmRun, mut mem: VmMem, mut r: i64_buf, c: VmCode, m: Ir, 
     vm_crew_remove(s, vm_crew_find(s, p))
     return VM_NEXT()
 }
-// The routines for tasks, and rt_wait before it looks at its word: s.ret[0] = -1 when that has its answer already
+// The routines for tasks.
 fn vm_crew(mut s: VmRun, mut mem: VmMem, mut r: i64_buf, c: VmCode, m: Ir, v: int, d: int, a: int) -> int {
     let id = c.d[s.pc + 5] >> 8
-    let at = s.runs.n - VM_RUN()
-    mut back = false
-    if at >= 0 { back = s.runs.d[at] == s.calls.n && s.runs.d[at + 2] == s.pc }
     s.ret[0] = 0
-    if back {
-        if s.runs.d[at + 3] == VM_R_NEW() { return vm_crew_enter(s, mem, r, c, m, v) }
-        let how = vm_task_end(s, mem, r, c, m, v, at)
-        if how != VM_NEXT() { return how }
-        let failed = s.runs.d[at + 3] == VM_R_FAILED()
-        let p = s.runs.d[at + 1]
-        s.own = s.runs.d[at + 4]
-        s.home = s.runs.d[at + 5]
-        s.runs.n = at
-        vm_write(mem, vm_find(mem, p, 1008, true) + 48, 4, 2 + b2i(failed))
-        vm_crew_state(s, mem, p, if failed { VM_T_FAILED() } else { VM_T_DONE() })
-        let i = vm_crew_find(s, p)
-        if i >= 0 && !failed { if (s.crew.task.d[i + 3] & 1) == 1 { let gone1 = vm_crew_drop(s, mem, r, c, m, v, p) ; if gone1 != VM_NEXT() { return gone1 } } }
-        s.b = r[s.fp + c.pool.d[c.d[s.pc + 4] + 1]]
-        s.ret[0] = 0
-    }
     if id == VM_X_NEW() {
         let p = vm_heap(mem, 1008, 16, true, VM_K_HEAP(), 1008)
         if p == 0 { return vm_wrong(s, m, v, "the simulated memory is full") }
         let q = vm_find(mem, p, 1008, true)
         for k in irange(0, 10) { vm_set_field(mem, q, 8 * k, 0) }
+        let end = vm_scope_limit(s)
+        let flags = if vm_task_cancelled(s) { 2 } else { 0 }
         ints_push(s.crew.task, p)
         ints_push(s.crew.task, VM_T_MADE())
         ints_push(s.crew.task, if s.crew.open.n > 0 { s.crew.open.d[s.crew.open.n - 1] } else { 0 })
+        ints_push(s.crew.task, flags)
+        ints_push(s.crew.task, s.crew.fib.active)
+        ints_push(s.crew.task, end)
         ints_push(s.crew.task, 0)
         r[d] = p
         return VM_NEXT()
     }
-    if id == VM_X_NOW() { r[d] = mem.clock * 1000 ; return VM_NEXT() }
-    if id == VM_X_ASKED() {
-        let mine = vm_crew_find(s, s.home)
-        r[d] = if mine >= 0 { (s.crew.task.d[mine + 3] >> 1) & 1 } else { 0 }
+    if id == VM_X_NOW() {
+        r[d] = vm_task_now(s, mem)
         return VM_NEXT()
     }
-    if id == VM_X_OPEN() { ints_push(s.crew.open, a) ; return VM_NEXT() }
-    if id == VM_X_WAIT() {
-        let q = vm_find(mem, a, 4, false)
-        if q < 0 { return VM_NEXT() }
-        if vm_read(mem, q, 4) != vm_u32(s.b) { return VM_NEXT() }
-        let mine = vm_crew_find(s, s.home)
-        if mine >= 0 { if (s.crew.task.d[mine + 3] & 2) == 2 { r[d] = 2 ; s.ret[0] = 0 - 1 ; return VM_NEXT() } }
-        let other = vm_crew_next(s, 0)
-        return if other >= 0 { vm_crew_start(s, mem, r, c, m, v, other) } else { VM_NEXT() }
+    if id == VM_X_ASKED() {
+        r[d] = b2i(vm_task_cancelled(s) || vm_task_now(s, mem) >= vm_scope_limit(s))
+        return VM_NEXT()
     }
+    if id == VM_X_OPEN() { vm_scope_begin(s, a, s.b) ; return VM_NEXT() }
     if id == VM_X_DONE() {
         if s.crew.open.n == 0 { return vm_wrong(s, m, v, "a scope ends that was not begun") }
         if s.crew.open.d[s.crew.open.n - 1] != a { return vm_wrong(s, m, v, "a scope ends that is not the innermost one") }
         let next = vm_crew_next(s, a)
         if next >= 0 { return vm_crew_start(s, mem, r, c, m, v, next) }
-        s.crew.open.n -= 1
+        s.crew.open.n -= 2
         mut i = 0
         while i < s.crew.task.n {
             if s.crew.task.d[i + 2] == a {
                 s.crew.task.d[i + 2] = 0
                 if s.crew.task.d[i + 1] == VM_T_FAILED() { s.crew.task.d[i + 1] = VM_T_JOINED() ; return vm_trap_pass(s, mem, m, v, s.crew.task.d[i] + 80) }
             }
-            i += 4
+            i += VM_TASK_FIELDS()
         }
         return VM_NEXT()
     }
@@ -4471,8 +5719,15 @@ fn vm_crew(mut s: VmRun, mut mem: VmMem, mut r: i64_buf, c: VmCode, m: Ir, v: in
     if id == VM_X_DROP() { return vm_crew_drop(s, mem, r, c, m, v, a) }
     if row < 0 { return vm_wrong(s, m, v, "the address is not the record of a task") }
     let state = s.crew.task.d[row + 1]
-    if id == VM_X_SPAWN() { s.crew.task.d[row + 1] = VM_T_WAITS() ; return VM_NEXT() }
-    if id == VM_X_CANCEL() { s.crew.task.d[row + 3] = bor(s.crew.task.d[row + 3], 2) ; return VM_NEXT() }
+    if id == VM_X_SPAWN() {
+        s.crew.task.d[row + 1] = VM_T_WAITS()
+        return vm_inherit(s, mem, m, v, a)
+    }
+    if id == VM_X_CANCEL() { vm_cancel_tree(s, row) ; return VM_NEXT() }
+    if id == VM_X_OVER() && state == VM_T_WAITS() && !vm_wait_ready(s, mem, row, vm_task_now(s, mem)) {
+        r[d] = 0
+        return VM_NEXT()
+    }
     if state == VM_T_WAITS() { return vm_crew_start(s, mem, r, c, m, v, row) }
     if id == VM_X_OVER() { r[d] = b2i(state >= VM_T_DONE()) ; return VM_NEXT() }
     if state == VM_T_RUNS() { return vm_wrong(s, m, v, "a task waits for one that waits for it") }
@@ -4483,16 +5738,36 @@ fn vm_crew(mut s: VmRun, mut mem: VmMem, mut r: i64_buf, c: VmCode, m: Ir, v: in
 
 // Region p, record at q, may get memory or a resource now: a failure has to give it back. The regions of shared values belong to no task
 fn vm_region_note(mut s: VmRun, mem: VmMem, q: int, p: int) {
-    if s.runs.n == 0 || vm_field(mem, q, 16) != 0 || vm_field(mem, q, 24) != 0 || (vm_field(mem, q, 32) & 1) != 0 { return }
+    if vm_field(mem, q, 16) != 0 || vm_field(mem, q, 24) != 0 || (vm_field(mem, q, 32) & 1) != 0 { return }
     if s.regs.n > 0 { if s.regs.d[s.regs.n - 1] == p { return } }
     ints_push(s.regs, p)
 }
-fn vm_held_drop(mut s: VmRun, p: int) {
-    mut i = s.held.n - 1
-    while i >= 0 {
-        if s.held.d[i] == p {
-            for k in irange(i, s.held.n - 1) { s.held.d[k] = s.held.d[k + 1] }
-            s.held.n -= 1
+// The last element is next to close. In a slot, lower addresses close
+// first. Only reorder the failed task's part of the list.
+fn vm_region_order(mut regs: Ints, mem: VmMem, start: int) {
+    for i in irange(start + 1, regs.n) {
+        let p = regs.d[i]
+        let t = (p >> 30) * 4
+        let rank = if mem.kind[t] == VM_K_SLOT() { mem.kind[t + 3] } else { 0 }
+        mut j = i
+        while j > start {
+            let prev = regs.d[j - 1]
+            let k = (prev >> 30) * 4
+            if mem.kind[k] != VM_K_SLOT() || mem.kind[k + 3] < rank { break }
+            if mem.kind[k + 3] == rank && prev >= p { break }
+            regs.d[j] = prev
+            j -= 1
+        }
+        regs.d[j] = p
+    }
+}
+fn vm_held_drop(mut s: VmRun, p: int) { vm_forget(s.held, 0, p) }
+fn vm_forget(mut list: Ints, start: int, p: int) {
+    mut i = list.n - 1
+    while i >= start {
+        if list.d[i] == p {
+            for k in irange(i, list.n - 1) { list.d[k] = list.d[k + 1] }
+            list.n -= 1
             return
         }
         i -= 1
@@ -4510,6 +5785,7 @@ fn vm_trap_pass(mut s: VmRun, mut mem: VmMem, m: Ir, v: int, p: int) -> int {
     s.msg.n = 0
     for i in irange(0, n) { put(s.msg, vm_read(mem, q + 308 + i, 1)) }
     s.site = site - 1
+    s.crew.failure = vm_failure_get(mem, q)
     s.kind = if site > 0 { 0 } else { vm_read(mem, q, 4) }
     return VM_TRAPPED()
 }
@@ -4531,7 +5807,10 @@ fn vm_trap_text(mut s: VmRun, mut mem: VmMem, mut r: i64_buf, c: VmCode, m: Ir, 
     let kind = vm_read(mem, q, 4)
     // The text of a panic stands for the sentence of its kind, that of an assertion or a contract behind it
     let own = part != VM_X_SAID() || kind == 16
-    if n == 0 && (text == 0 || !own) { put_str(s.msg, vm_kind_text(kind)) }
+    if n == 0 && (text == 0 || !own) {
+        if known && m.sites.shape.d[site - 1] != 0 { put_str(s.msg, "tensor dimensions differ") }
+        else { put_str(s.msg, vm_kind_text(kind)) }
+    }
     if n == 0 && text != 0 && !own && (kind == 7 || kind == 8) { put_str(s.msg, ": ") }
     if n == 0 && text != 0 && (own || kind == 7 || kind == 8) { put_name(s.msg, m.names, text) }
     if part == VM_X_WHERE() { s.msg.n = 0 }
@@ -4766,6 +6045,18 @@ fn vm_first_call(mut vm: Vm, m: Ir, fun: int) {
     vm.s.runs.n = 0
     vm.s.crew.task.n = 0
     vm.s.crew.open.n = 0
+    vm.s.crew.fib.active = 0
+    vm.s.crew.fib.saved.n = 0
+    vm.s.crew.fib.parents.n = 0
+    vm.s.crew.fib.inherited.n = 0
+    vm.s.crew.fib.slots.n = 0
+    vm.s.crew.fib.cursor = 0
+    vm.s.crew.fib.waits.n = 0
+    vm.s.crew.fib.elapsed = 0
+    vm.s.crew.io.bounds.n = 0
+    vm.s.crew.io.handles.n = 0
+    vm.s.crew.failure = vm_failure()
+    vm.s.crew.kernel = 0 - 1
     vm.s.regs.n = 0
     vm.s.held.n = 0
     vm.s.home = 0
@@ -4803,23 +6094,83 @@ fn vm_ready(mut vm: Vm, m: Ir, f: int) -> bool {
 }
 
 fn vm_go(mut vm: Vm, m: Ir) -> int {
+    let how = vm_drive(vm, m)
+    if how == VM_TRAPPED() && vm.s.regs.n > 0 && (vm.s.total == 0 || vm.s.kind != 0) {
+        return vm_outcome(vm, vm_root_end(vm, m))
+    }
+    return vm_outcome(vm, how)
+}
+
+fn vm_extend(mut vm: Vm, m: Ir) -> bool {
+    if vm.s.want == VM_WANT_CODE() { return vm_ready(vm, m, vm.s.need) }
+    mut cap = len(vm.r) * 2
+    while cap < vm.s.need { cap = cap * 2 }
+    vm.r = wider(vm.r, cap)
+    vm_blank_room(vm.s.blank, cap)
+    return true
+}
+
+fn vm_drive(mut vm: Vm, m: Ir) -> int {
     while true {
         let how = vm_loop(vm.s, vm.mem, vm.r, vm.c.d, vm.c, m)
         if how == VM_TRAPPED() && vm.s.runs.n > 0 && (vm.s.total == 0 || vm.s.kind != 0) {
-            vm_catch(vm.s, vm.mem, m)
+            mut pair = vm_failure()
+            trap_sides(vm, m, vm.c.d[vm.s.pc + 7], pair.left, pair.right)
+            vm_catch(vm.s, vm.mem, m, pair)
             continue
         }
-        if how != VM_AGAIN() { return vm_outcome(vm, how) }
-        if vm.s.want == VM_WANT_CODE() {
-            if !vm_ready(vm, m, vm.s.need) { return 2 }
-        } else {
-            mut cap = len(vm.r) * 2
-            while cap < vm.s.need { cap = cap * 2 }
-            vm.r = wider(vm.r, cap)
-            vm_blank_room(vm.s.blank, cap)
-        }
+        if how != VM_AGAIN() { return how }
+        if !vm_extend(vm, m) { return VM_WRONG() }
     }
-    return 2
+    return VM_WRONG()
+}
+
+// A standalone RIR entry has no enclosing rt_run to catch its failure.
+// Keep its slots alive and put its diagnostic aside. Finish each closer
+// on a fresh stack, sharing memory, output and the remaining step budget.
+// As in rt__region_end, a failed closer does not replace the first trap.
+fn vm_root_end(mut vm: Vm, m: Ir) -> int {
+    mut saved = ints_new(128)
+    vm_pack(vm.s, vm.r, vm.c, saved)
+    mut failure = vm_failure()
+    vm_copy_sides(vm.s.crew.failure, failure.left, failure.right)
+    mut message = bytes_new(vm.s.msg.n)
+    put_slice(message, vm.s.msg.d, 0, vm.s.msg.n)
+    vm_region_order(vm.s.regs, vm.mem, 0)
+    while vm.s.regs.n > 0 {
+        let p = vm.s.regs.d[vm.s.regs.n - 1]
+        let q = vm_find(vm.mem, p, 48, true)
+        if q < 0 || vm_field(vm.mem, q, 24) == 0 {
+            vm.s.regs.n -= 1
+            continue
+        }
+        vm.s.pc = 0
+        vm.s.fp = 0
+        vm.s.fun = m.fun.n
+        vm.s.calls.n = 0
+        vm.s.past.n = 0
+        vm.s.turns.open.n = 0
+        vm.s.no_read = 0
+        vm.s.no_write = 0
+        vm.s.total = 0
+        vm.s.site = 0 - 1
+        vm.s.kind = 0
+        vm.s.crew.failure = vm_failure()
+        vm.s.msg.n = 0
+        let how = vm_region_closing(vm.s, vm.mem, vm.r, vm.c, m, VM_CLOSER(), q)
+        if how == VM_AGAIN() {
+            if !vm_extend(vm, m) { return VM_WRONG() }
+        } else if how == VM_GO() {
+            let done = vm_drive(vm, m)
+            if done != VM_DONE() && (done != VM_TRAPPED() || (vm.s.total != 0 && vm.s.kind == 0)) { return done }
+            if done == VM_TRAPPED() { vm_region_order(vm.s.regs, vm.mem, 0) }
+        } else if how != VM_NEXT() { return how }
+    }
+    vm_unpack(vm.s, vm.r, saved)
+    vm_copy_sides(failure, vm.s.crew.failure.left, vm.s.crew.failure.right)
+    vm.s.msg.n = 0
+    put_slice(vm.s.msg, message.d, 0, message.n)
+    return VM_TRAPPED()
 }
 
 fn vm_outcome(mut vm: Vm, how: int) -> int {

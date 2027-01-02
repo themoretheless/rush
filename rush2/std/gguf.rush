@@ -9,31 +9,726 @@ const MOST_DIMENSIONS: int = 8
 /// The tensors and metadata of a file. A kind that 6.4 does not know stays in the list as Other, with its bytes:
 /// ```mut w = weights.Weights(); w.add("a", Tensor<f32, [_, _]>.full([2, 3], 1.5)); gguf.decode(gguf.encode(w))?.get("a").unwrap().to_tensor<[_, _]>()?[1, 2] == 1.5```
 @alias("parse", "read", "load") pub fn decode(data: [u8]) -> weights.Weights ! Error {
-    let w = read(data).context("gguf")?
+    bytes.Reader(data).read_gguf().context("gguf")
+}
+
+fn split_int(w: weights.Weights, key: str, fallback: int) -> int ! Error {
+    let Some(j) = w.metadata(key) else { return Ok(fallback) }
+    let Some(n) = j.as_int() else { return Err(Error(f"{key} must be an integer", Format)) }
+    if n < 0 { return Err(Error(f"{key} is negative", Format)) }
+    Ok(n)
+}
+
+fn complete(w: weights.Weights) ! Error {
+    if split_int(w, "split.count", 1)? > 1 || split_int(w, "split.no", 0)? != 0 {
+        return Err(Error("pass all GGUF parts to gguf.join or gguf.open_parts", Format))
+    }
+    // The container reader can preserve opaque, nonstandard block layouts.
+    // A model must have the exact layout for every assigned GGML code.
+    for e in w.entries {
+        if let Other(code) = e.kind {
+            let k = weights.Kind.from_gguf(code)
+            if k.block().0 != 0 { return Err(Error(f"{e.name}: invalid shape {e.shape} for {k.text()}", Format)) }
+        }
+    }
+}
+
+/// Decode all shards of a GGUF. Each tensor remains a view into its
+/// original file. Part zero supplies the model metadata and the vocabulary.
+/// The caller may pass the parts in any order, including a single plain file.
+pub fn join(files: [[u8]]) -> weights.Weights ! Error {
+    let n = files.len()
+    if n == 0 || n > 65535 { return Err(Error(f"invalid GGUF part count {n}", Format)) }
+    if n == 1 {
+        let w = decode(files[0])?
+        complete(w)?
+        return Ok(w)
+    }
+    mut parts: List<weights.Weights> = []
+    for (i, file) in files.enumerate() { parts.push(decode(file).context(f"GGUF input {i}")?) }
+    assemble(parts)
+}
+
+// Data files and directory-only scans must apply the same split checks.
+fn assemble(parts: [weights.Weights]) -> weights.Weights ! Error {
+    let n = parts.len()
+    if n == 1 { complete(parts[0])?; return Ok(parts[0]) }
+    mut order = [-1; n]
+    for (i, w) in parts.enumerate() {
+        let p = split_int(w, "split.no", -1)?
+        if split_int(w, "split.count", -1)? != n || p < 0 || p >= n || order[p] != -1 {
+            return Err(Error(f"missing, repeated or inconsistent GGUF part {p} of {n}", Format))
+        }
+        order[p] = i
+    }
+    mut out = parts[order[0]]
+    let total = split_int(out, "split.tensors.count", -1)?
+    if total < 0 { return Err(Error("missing split.tensors.count in part zero", Format)) }
+    for p in 1..n {
+        let w = parts[order[p]]
+        if split_int(w, "split.tensors.count", total)? != total {
+            return Err(Error(f"part {p} has a different tensor count", Format))
+        }
+        for key in ["general.architecture", "general.type", "general.name"] {
+            if let Some(value) = w.metadata(key) {
+                if out.metadata(key) != Some(value) { return Err(Error(f"{key} differs in GGUF part {p}", Format)) }
+            }
+        }
+        out.parts.push(w.file)
+        for e in w.entries {
+            if out.places.contains(e.name) { return Err(Error(f"repeated tensor {e.name} in GGUF part {p}", Format)) }
+            out.enter(weights.Entry(..e, part: p))
+        }
+    }
+    if out.entries.len() != total { return Err(Error(f"found {out.entries.len()} GGUF tensors, expected {total}", Format)) }
+    for key in ["split.no", "split.count", "split.tensors.count"] { out.meta.remove(key) }
+    complete(out)?
+    Ok(out)
+}
+
+/// Map exactly the supplied paths. No paths are derived from file contents.
+pub fn open_parts(paths: [str]) -> weights.Weights ! Error uses fs.read {
+    mut files: List<[u8]> = []
+    for path in paths { files.push(fs.mmap(path)?) }
+    join(files)
+}
+
+/// One entry of a file directory. The offset is measured in bytes from
+/// the start of its original file, part is the zero-based GGUF shard number.
+pub struct TensorInfo {
+    pub name: str, pub kind: weights.Kind, pub shape: [int]
+    pub bytes: int, pub part: int, pub offset: int
+}
+
+/// A compatible computation, independent of the name given to a GGUF.
+pub enum Family { Llama, Qwen2, Qwen3, Qwen2Moe, Qwen3Moe, Gemma3, Bert, NomicBert, Dense }
+
+impl Family {
+    pub fn encoder(self) -> bool { self == Bert || self == NomicBert }
+    pub fn key(self) -> str {
+        match self {
+            Llama => "llama", Qwen2 => "qwen2", Qwen3 => "qwen3",
+            Qwen2Moe => "qwen2moe", Qwen3Moe => "qwen3moe", Gemma3 => "gemma3",
+            Bert => "bert", NomicBert => "nomic-bert", Dense => "dense"
+        }
+    }
+}
+
+/// Where the compatible family came from. The original architecture and
+/// metadata prefix are retained for export, adapter binding and inspection.
+pub enum Evidence { Declared, Namespace, Signature, Hint }
+pub struct Architecture {
+    pub family: Family, pub declared: str?, pub namespace: str, pub evidence: Evidence
+}
+
+fn known(name: str) -> Family? {
+    for f in [Family.Llama, Qwen2, Qwen3, Qwen2Moe, Qwen3Moe, Gemma3, Bert, NomicBert, Dense] {
+        if f.key() == name { return Some(f) }
+    }
+    None
+}
+
+fn graph_text(w: weights.Weights, key: str) -> str? ! Error {
+    if !w.meta.contains(key) { return Ok(None) }
+    let value = w.metadata(key).and_then(|v| v.as_str()) ?? ""
+    if value.trim().is_empty() { return Err(Error(f"expected a nonempty string for {key}", Format)) }
+    Ok(Some(value))
+}
+
+// A new exporter may change the family label, the prefix, or both.
+// Never blend the settings of two different model namespaces.
+fn graph_namespace(w: weights.Weights, label: str?) -> str ! Error {
+    let name = label ?? ""
+    if name != "" && w.meta.contains(f"{name}.block_count") { return Ok(name) }
+    mut found: String = ""
+    for key in w.keys() {
+        if let Some(prefix) = key.strip_suffix(".block_count") {
+            if prefix.is_empty() || !w.meta.contains(f"{prefix}.attention.head_count") { continue }
+            if !found.is_empty() { return Err(Error("ambiguous GGUF model namespaces", Format)) }
+            found = prefix.to_string()
+        }
+    }
+    if found.is_empty() { return Err(Error("no GGUF transformer settings for this model", Unsupported)) }
+    if name != "" {
+        for key in ["context_length", "embedding_length", "feed_forward_length", "attention.head_count", "attention.head_count_kv"] {
+            if w.meta.contains(f"{name}.{key}") { return Err(Error(f"mixed GGUF settings under {name} and {found}", Format)) }
+        }
+    }
+    Ok(found)
+}
+
+fn block_has(w: weights.Weights, prefix, name: str) -> bool {
+    w.places.contains(f"{prefix}.{name}")
+}
+
+// Each block must use the same attention convention. A routed block
+// may occur among ordinary dense blocks in a mixture of experts.
+struct BlockSignature { encoder, rotary, pos, bias, norm, post: bool }
+fn block_signature(w: weights.Weights, i: int, signature: BlockSignature) -> bool ! Error {
+    let { encoder, rotary, pos, bias, norm, post } = signature
+    let p = f"blk.{i}"
+    let fused = block_has(w, p, "attn_qkv.weight")
+    let gate = block_has(w, p, "ffn_gate_inp.weight")
+    if fused != rotary || !block_has(w, p, "attn_output.weight") {
+        return Err(Error(f"inconsistent GGUF attention in {p}", Format))
+    }
+    for q in ["q", "k", "v"] {
+        if block_has(w, p, f"attn_{q}.weight") == fused ||
+           !encoder && block_has(w, p, f"attn_{q}.bias") != bias ||
+           !encoder && q != "v" && block_has(w, p, f"attn_{q}_norm.weight") != norm {
+            return Err(Error(f"inconsistent GGUF projections in {p}", Format))
+        }
+    }
+    if encoder {
+        if pos == rotary || block_has(w, p, "ffn_gate.weight") != rotary ||
+           !block_has(w, p, "layer_output_norm.weight") || !block_has(w, p, "attn_output_norm.weight") {
+            return Err(Error(f"incomplete BERT signature in {p}", Unsupported))
+        }
+    } else if block_has(w, p, "post_attention_norm.weight") != post ||
+              block_has(w, p, "post_ffw_norm.weight") != post ||
+              !block_has(w, p, if gate { "ffn_gate_exps.weight" } else { "ffn_gate.weight" }) {
+        return Err(Error(f"unknown feed-forward signature in {p}", Unsupported))
+    }
+    Ok(gate)
+}
+
+// These signatures distinguish the operations of the built-in graphs.
+// In particular a square attention matrix alone cannot tell us how to
+// rotate its positions, normalize expert scores, or activate an MLP.
+fn signature(w: weights.Weights, ns: str) -> Family ! Error {
+    let tokens = graph_text(w, "tokenizer.ggml.model")? ?? ""
+    let pre = graph_text(w, "tokenizer.ggml.pre")? ?? ""
+    let n = w.metadata(f"{ns}.block_count").and_then(|j| j.as_int()) ?? 0
+    if n <= 0 || n > 4096 || !w.places.contains("token_embd.weight") {
+        return Err(Error(f"no usable transformer blocks for {ns}", Unsupported))
+    }
+    let encoder = tokens == "bert"
+    let rotary = w.places.contains("blk.0.attn_qkv.weight")
+    let pos = w.places.contains("position_embd.weight")
+    let bias = w.places.contains("blk.0.attn_q.bias")
+    let norm = w.places.contains("blk.0.attn_q_norm.weight")
+    let post = w.places.contains("blk.0.post_attention_norm.weight")
+    let experts = w.meta.contains(f"{ns}.expert_count") && (w.metadata(f"{ns}.expert_count").and_then(|v| v.as_int()) ?? -1) > 0
+    let layout = BlockSignature(encoder:, rotary:, pos:, bias:, norm:, post:)
+    mut routed = false
+    for i in 0..n {
+        if block_signature(w, i, layout)? { routed = true }
+    }
+    if routed != experts { return Err(Error("GGUF expert settings disagree with the routers", Format)) }
+    if encoder && !experts { return Ok(if rotary { NomicBert } else { Bert }) }
+    if !rotary && !pos && !encoder && w.places.contains("output_norm.weight") {
+        if post && norm && !bias && !experts && w.meta.contains(f"{ns}.attention.sliding_window") &&
+           w.meta.contains(f"{ns}.rope.freq_base_swa") && tokens == "llama" { return Ok(Gemma3) }
+        if !post && tokens == "gpt2" && (pre == "" || pre == "qwen2" || pre == "qwen3") {
+            if norm && !bias { return Ok(if experts { Qwen3Moe } else { Qwen3 }) }
+            if bias && !norm { return Ok(if experts { Qwen2Moe } else { Qwen2 }) }
+        }
+        if !post && !experts && !norm && !bias && (tokens == "llama" || pre == "llama-bpe") { return Ok(Llama) }
+    }
+    Err(Error(f"ambiguous GGUF computation for {ns}: specify rush.graph.family or use finetune.custom", Unsupported))
+}
+
+/// One nonlinearity applied after a projection and its optional bias.
+pub enum Transfer { PassThrough, Relu, Silu, Gelu, Tanh, Sigmoid }
+pub struct ProjectionInfo {
+    pub weight: str, pub bias: str?, pub input: int, pub output: int
+    pub activation: Transfer
+}
+/// An explicit computation on a batch of rows. Slot zero is the input.
+/// Every node appends one slot and can only refer to earlier slots.
+/// Referencing a parameter twice shares it, including its training state.
+@tag("op") @names(snake) pub enum GraphOp {
+    Linear(x: int, weight: str, bias: str?),
+    Add(x: int, y: int), Mul(x: int, y: int),
+    Gain(x: int, weight: str), Offset(x: int, bias: str),
+    Scale(x: int, factor: f32), Activate(x: int, kind: Transfer),
+    RmsNorm(x: int, eps: f32), LayerNorm(x: int, eps: f32), Softmax(x: int)
+}
+
+/// Serialized as a JSON string in rush.graph.network. The last node is
+/// the output. Topology is data, never source code from a model file.
+pub struct Network { pub input: int, pub nodes: List<GraphOp>, pub version: int = 1 }
+
+impl Network {
+    /// Return a validated copy. The caller's weights are unchanged on error.
+    pub fn attach(self, w: weights.Weights) -> weights.Weights ! Error {
+        mut out = w
+        out.set_metadata("rush.graph.network", json.stringify(self))
+        _ = projections(out)?
+        Ok(out)
+    }
+}
+
+pub struct DenseGraph {
+    pub layers: List<ProjectionInfo>
+    pub nodes: List<GraphOp> = []
+    pub widths: List<int> = []
+}
+impl DenseGraph {
+    pub fn input_width(self) -> int { if self.nodes.is_empty() { self.layers[0].input } else { self.widths[0] } }
+    pub fn output_width(self) -> int { if self.nodes.is_empty() { self.layers[^1].output } else { self.widths[^1] } }
+    pub fn linear_output(self) -> bool {
+        if self.nodes.is_empty() { return self.layers[^1].activation == PassThrough }
+        self.nodes[^1] is Linear(_, _, _)
+    }
+}
+
+fn transfer(name: str) -> Transfer ! Error {
+    match name {
+        "linear" | "identity" => Ok(PassThrough)
+        "relu" => Ok(Relu)
+        "silu" => Ok(Silu)
+        "gelu" => Ok(Gelu)
+        "tanh" => Ok(Tanh)
+        "sigmoid" => Ok(Sigmoid)
+        _ => Err(Error(f"unsupported dense activation {name}", Unsupported))
+    }
+}
+
+fn graph_list(w: weights.Weights, key: str, count: int) -> List<str> ! Error {
+    let items = w.metadata(key).and_then(|v| v.as_array()).ok_or(Error(f"{key} must be a list of strings", Format))?
+    if items.len() != count { return Err(Error(f"expected {count} items in {key}", Format)) }
+    mut out = List<str>()
+    for item in items {
+        let value = item.as_str() ?? ""
+        if value.trim().is_empty() { return Err(Error(f"empty or invalid string in {key}", Format)) }
+        out.push(value)
+    }
+    Ok(out)
+}
+
+fn transfers(w: weights.Weights, ns: str, count: int) -> List<Transfer> ! Error {
+    let many = "rush.graph.activations"
+    let single = graph_text(w, "rush.graph.activation")?
+    let local = if ns.is_empty() { None } else { graph_text(w, f"{ns}.activation")? }
+    if single.is_some() && local.is_some() && single != local {
+        return Err(Error("conflicting dense activation metadata", Format))
+    }
+    let one = single ?? (local ?? "")
+    mut result = List<Transfer>()
+    if w.meta.contains(many) {
+        if !one.is_empty() { return Err(Error("use one dense activation setting", Format)) }
+        for name in graph_list(w, many, count)? { result.push(transfer(name)?) }
+    } else if !one.is_empty() {
+        let act = transfer(one)?
+        for i in 0..count { result.push(if count > 1 && i + 1 == count { PassThrough } else { act }) }
+    } else if count == 1 { result.push(PassThrough) }
+    else { return Err(Error("unknown nonlinearities, specify rush.graph.activations", Unsupported)) }
+    Ok(result)
+}
+
+fn numbered(name: str) -> (str, str)? {
+    let stem = name.strip_suffix(".weight") ?? name
+    let (prefix, index) = stem.rsplit_once(".")?
+    if int.parse(index).is_err() { return None }
+    Some((prefix, if stem == name { "" } else { ".weight" }))
+}
+
+// Prefer a complete numbered stack to the physical order of the tensors.
+// Otherwise accept a unique path of connected widths. Ambiguous square
+// layers, cycles and disconnected components require an explicit order.
+fn projection_order(w: weights.Weights, matrices: [int]) -> List<int> ! Error {
+    let key = "rush.graph.layers"
+    let n = matrices.len()
+    mut out = List<int>()
+    if w.meta.contains(key) {
+        mut seen = Set<int>()
+        for name in graph_list(w, key, n)? {
+            let i = w.places.get(name).ok_or(Error(f"unknown projection {name}", Format))?
+            if seen.contains(i) || w.entries[i].shape.len() != 2 { return Err(Error(f"invalid or repeated projection {name}", Format)) }
+            seen.insert(i)
+            out.push(i)
+        }
+        return Ok(out)
+    }
+    if n == 1 { return Ok([matrices[0]]) }
+    let names = numbered(w.entries[matrices[0]].name)
+    if let Some((prefix, suffix)) = names {
+        if matrices.all(|i| numbered(w.entries[i].name) == names) {
+            for i in 0..n {
+                let name = f"{prefix}.{i}{suffix}"
+                let at = w.places.get(name).ok_or(Error(f"missing numbered projection {name}, specify {key}", Format))?
+                if w.entries[at].shape.len() != 2 { return Err(Error(f"{name} is not a matrix", Format)) }
+                out.push(at)
+            }
+            return Ok(out)
+        }
+    }
+    let ambiguous = Error(f"ambiguous projection order, specify {key}", Unsupported)
+    mut next = Map<int, int>()
+    mut outputs = Set<int>()
+    for i in matrices {
+        let dims = w.entries[i].shape
+        if next.contains(dims[1]) || outputs.contains(dims[0]) { return Err(ambiguous) }
+        next[dims[1]] = i
+        outputs.insert(dims[0])
+    }
+    mut start = -1
+    for i in matrices {
+        let input = w.entries[i].shape[1]
+        if !outputs.contains(input) {
+            if start != -1 { return Err(ambiguous) }
+            start = input
+        }
+    }
+    for _ in 0..n {
+        let i = next.get(start).ok_or(ambiguous)?
+        out.push(i)
+        start = w.entries[i].shape[0]
+    }
+    Ok(out)
+}
+
+fn graph_vector(w: weights.Weights, name: str, width: int, mut used: Set<int>) ! Error {
+    let i = w.places.get(name).ok_or(Error(f"no GGUF vector {name}", NotFound))?
+    if w.entries[i].shape != [width] { return Err(Error(f"expected {name} of length {width}", Format)) }
+    used.insert(i)
+}
+
+// Acyclic by construction. Each interior slot must have a successor,
+// therefore all nodes and all their parameters contribute to the last one.
+fn network_graph(w: weights.Weights, ns: str, text: str) -> DenseGraph ! Error {
+    for key in ["rush.graph.layers", "rush.graph.activation", "rush.graph.activations", f"{ns}.activation"] {
+        if w.meta.contains(key) { return Err(Error(f"conflicting network metadata {key}", Format)) }
+    }
+    if text.len() > 2 * MIB { return Err(Error("GGUF network description is too large", TooBig)) }
+    let net = json.parse<Network>(text, strict: true).context("rush.graph.network")?
+    if net.version != 1 { return Err(Error(f"unknown GGUF network version {net.version}", Unsupported)) }
+    if net.input <= 0 || net.input > 1 << 50 || net.nodes.is_empty() || net.nodes.len() > 4096 {
+        return Err(Error("expected a positive input width and 1 to 4096 GGUF nodes", Format))
+    }
+    mut graph = DenseGraph([], net.nodes, [net.input])
+    mut used = Set<int>()
+    mut live = Set<int>()
+    for (i, op) in net.nodes.enumerate() {
+        let x = match op {
+            Linear(a, _, _) | Add(a, _) | Mul(a, _) | Gain(a, _) | Offset(a, _) | Scale(a, _) |
+            Activate(a, _) | RmsNorm(a, _) | LayerNorm(a, _) | Softmax(a) => a
+        }
+        if !(0 <= x <= i) { return Err(Error(f"GGUF node {i + 1} expects a previous slot, got {x}", Format)) }
+        live.insert(x)
+        let width = graph.widths[x]
+        mut output = width
+        match op {
+            Linear(_, name, bias) => {
+                let pos = w.places.get(name).ok_or(Error(f"no GGUF matrix {name}", NotFound))?
+                let shape = w.entries[pos].shape
+                if shape.len() != 2 || shape[1] != width { return Err(Error(f"{name} must project {width} features, got {shape}", Format)) }
+                used.insert(pos)
+                output = shape[0]
+                if let Some(b) = bias { graph_vector(w, b, output, mut used)? }
+                graph.layers.push(ProjectionInfo(name, bias, width, output, PassThrough))
+            }
+            Add(_, y) | Mul(_, y) => {
+                if !(0 <= y <= i) || graph.widths[y] != width {
+                    return Err(Error(f"GGUF node {i + 1} needs a previous slot of width {width}, got slot {y}", Format))
+                }
+                live.insert(y)
+            }
+            Gain(_, name) | Offset(_, name) => graph_vector(w, name, width, mut used)?
+            RmsNorm(_, eps) | LayerNorm(_, eps) => {
+                if !eps.is_finite() || eps <= 0 { return Err(Error("expected positive finite normalization epsilon", Format)) }
+            }
+            Scale(_, factor) => {
+                if !factor.is_finite() { return Err(Error("expected a finite scale", Format)) }
+            }
+            Activate(_, _) | Softmax(_) => {}
+        }
+        graph.widths.push(output)
+    }
+    for i in 0..net.nodes.len() {
+        if !live.contains(i) { return Err(Error(f"GGUF slot {i} does not reach the output", Format)) }
+    }
+    for (i, e) in w.entries.enumerate() {
+        if !used.contains(i) { return Err(Error(f"unused dense parameter {e.name}", Unsupported)) }
+    }
+    Ok(graph)
+}
+
+fn dense_graph(w: weights.Weights, ns: str) -> DenseGraph ! Error {
+    mut matrices = List<int>()
+    for (i, e) in w.entries.enumerate() {
+        if e.shape.len() == 2 && ggml.valid(w.weight(e)) {
+            matrices.push(i)
+        } else if e.shape.len() != 1 || e.shape[0] < 1 || e.kind.indices() || e.kind.bytes(e.shape[0]) != Some(e.len) {
+            return Err(Error(f"unsupported dense parameter {e.name} {e.shape}", Unsupported))
+        }
+    }
+    let count = matrices.len()
+    if count < 1 || count > 4096 { return Err(Error("expected 1 to 4096 dense projections", Unsupported)) }
+    if let Some(text) = graph_text(w, "rush.graph.network")? { return network_graph(w, ns, text) }
+    let order = projection_order(w, matrices)?
+    let activations = transfers(w, ns, count)?
+    mut layers = List<ProjectionInfo>()
+    mut used = Set<int>()
+    mut width = 0
+    for (k, i) in order.enumerate() {
+        let e = w.entries[i]
+        let (input, output) = (e.shape[1], e.shape[0])
+        if k > 0 && width != input { return Err(Error(f"{e.name} expects {input} inputs, preceding layer has {width} outputs", Format)) }
+        width = output
+        used.insert(i)
+        let stem = e.name.strip_suffix(".weight") ?? e.name
+        let name = if e.name == "weight" { "bias" } else { f"{stem}.bias" }
+        mut bias: str? = None
+        if let Some(j) = w.places.get(name) {
+            if used.contains(j) || w.entries[j].shape != [output] { return Err(Error(f"expected one {name} of length {output}", Format)) }
+            bias = Some(w.entries[j].name)
+            used.insert(j)
+        }
+        layers.push(ProjectionInfo(e.name, bias, input, output, activations[k]))
+    }
+    for (i, e) in w.entries.enumerate() {
+        if !used.contains(i) { return Err(Error(f"unused dense parameter {e.name}", Unsupported)) }
+    }
+    Ok(DenseGraph(layers))
+}
+
+/// The complete ordered computation of a supported projection GGUF.
+pub fn projections(w: weights.Weights) -> DenseGraph ! Error {
+    let a = resolve(w)?
+    if a.family != Dense { return Err(Error("expected a projection network", Unsupported)) }
+    dense_graph(w, a.namespace)
+}
+
+// A broken transformer must never be reinterpreted as a dense network.
+fn transformer_settings(w: weights.Weights) -> bool {
+    for key in w.keys() {
+        if key.starts_with("tokenizer.") || key.ends_with(".block_count") || key.ends_with(".attention.head_count") { return true }
+    }
+    for e in w.entries {
+        if e.name.starts_with("blk.") || e.name == "token_embd.weight" || e.name == "position_embd.weight" { return true }
+    }
+    false
+}
+
+fn resolve(w: weights.Weights) -> Architecture ! Error {
+    complete(w)?
+    if (graph_text(w, "general.type")? ?? "model") != "model" {
+        return Err(Error("expected a complete GGUF model", Unsupported))
+    }
+    let label = graph_text(w, "general.architecture")?
+    let hint = graph_text(w, "rush.graph.family")?
+    let declared = known(label ?? "")
+    let dense = declared == Some(Dense) || hint == Some("dense")
+    if dense || declared.is_none() && hint.is_none() {
+        if !transformer_settings(w) {
+            if declared.is_some() && declared != Some(Dense) || hint.is_some() && hint != Some("dense") {
+                return Err(Error("conflicting GGUF graph family", Format))
+            }
+            let source = if hint.is_some() { Evidence.Hint } else if declared.is_some() { Evidence.Declared } else { Evidence.Signature }
+            return Ok(Architecture(Dense, label, label ?? "", source))
+        }
+        if dense { return Err(Error("dense graph conflicts with GGUF transformer settings", Format)) }
+    }
+    let ns = if declared.is_some() { label.unwrap() } else { graph_namespace(w, label)? }
+    let original = known(ns)
+    if original == Some(Dense) || w.meta.contains("rush.graph.layers") || w.meta.contains("rush.graph.activations") ||
+       w.meta.contains("rush.graph.activation") || w.meta.contains("rush.graph.network") {
+        return Err(Error("dense graph conflicts with GGUF transformer settings", Format))
+    }
+    let kind = if let Some(h) = hint {
+        let hinted = known(h).ok_or(Error(f"unsupported rush.graph.family {h}", Unsupported))?
+        if let Some(k) = original { if k != hinted { return Err(Error("conflicting GGUF graph family", Format)) } }
+        Architecture(hinted, label, ns, Hint)
+    } else if let Some(k) = original {
+        Architecture(k, label, ns, if declared.is_some() { Declared } else { Namespace })
+    } else { Architecture(signature(w, ns)?, label, ns, Signature) }
+    let key = f"{ns}.attention.causal"
+    if w.meta.contains(key) {
+        let causal = w.metadata(key).and_then(|v| v.as_bool()).ok_or(Error(f"invalid {key}", Format))?
+        if causal == kind.family.encoder() { return Err(Error(f"{key} conflicts with the graph", Unsupported)) }
+    }
+    Ok(kind)
+}
+
+/// Validate a model, including any required tokenizer, complete directory,
+/// tensor types, byte counts and shapes. No optimizer is built.
+pub fn detect(w: weights.Weights) -> Architecture ! Error {
+    let a = resolve(w)?
+    if a.family == Dense { _ = dense_graph(w, a.namespace)? }
+    else if a.family.encoder() { _ = encoder.assemble(w, finetune.Config(), a)? }
+    else { _ = llm.decode_model(w, 1, a)? }
+    Ok(a)
+}
+
+/// Load one typed layer without allocating an optimizer or decoding other weights.
+pub fn linear<input, output>(w: weights.Weights, name: str, part: int = 0) -> nn.Linear<input, output> ! Error {
+    complete(w)?
+    let i = finetune.projection_index(w, name, part, input, output)?
+    let e = w.weight(w.entries[i])
+    mut weight = nn.Mat<output, input>.zeros([output, input])
+    for j in 0..output { e.row(part * output + j, mut weight.items[j * input..(j + 1) * input]) }
+    if !weight.flatten().all(|v| v.is_finite()) { return Err(Error(f"nonfinite weight in {name}", Format)) }
+    Ok(nn.Linear(weight.transpose()))
+}
+
+/// Keep one named projection or expert in its source encoding or in NF4.
+pub fn frozen<input, output>(w: weights.Weights, name: str, part: int = 0, nf4: bool = false) -> nn.FrozenLinear<input, output> ! Error {
+    complete(w)?
+    let i = finetune.projection_index(w, name, part, input, output)?
+    nn.frozen<input, output>(finetune.source(w, i, part), nf4)
+}
+
+/// Train only the two factors of a named projection. No architecture tag is needed.
+pub fn lora<input, output, rank>(w: weights.Weights, name: str, mut rng: Rng, alpha: f32? = None,
+                                 part: int = 0) -> nn.LoRA<input, output, rank> ! Error {
+    frozen<input, output>(w, name, part:)?.adapt<rank>(mut rng, alpha:)
+}
+
+/// Train the same pair of factors above an immutable NF4 projection.
+pub fn qlora<input, output, rank>(w: weights.Weights, name: str, mut rng: Rng, alpha: f32? = None,
+                                  part: int = 0) -> nn.LoRA<input, output, rank> ! Error {
+    frozen<input, output>(w, name, part:, nf4: true)?.adapt<rank>(mut rng, alpha:)
+}
+
+/// Load the projection and an explicitly named bias, checking both shapes.
+pub fn affine<input, output>(w: weights.Weights, name: str, bias: str, part: int = 0) -> nn.Affine<input, output> ! Error {
+    let p = linear<input, output>(w, name, part:)?
+    let v = w.get(bias).ok_or(Error(f"no GGUF bias named {bias}", NotFound))?
+    if v.kind.indices() || v.shape != [output] { return Err(Error(f"expected a bias of length {output} in {bias}", Format)) }
+    let b = v.to_tensor<[output]>()?
+    if !b.flatten().all(|x| x.is_finite()) { return Err(Error(f"nonfinite bias in {bias}", Format)) }
+    Ok(nn.Affine(p.weight, b))
+}
+
+/// A directory contains no tensor bytes and cannot be used as a model.
+pub struct Directory {
+    pub architecture: str?
+    entries: List<weights.Entry>
+    places: Map<String, int>
+}
+
+fn descriptor(e: weights.Entry) -> TensorInfo {
+    TensorInfo(e.name, e.kind, e.shape, e.len, e.part, e.from)
+}
+
+impl Directory {
+    pub fn get(self, name: str) -> TensorInfo? { Some(descriptor(self.entries[self.places.get(name)?])) }
+    pub fn tensors(self) -> [TensorInfo] { self.entries.map(|e| descriptor(e)).collect() }
+}
+
+fn directory_of(w: weights.Weights) -> Directory {
+    Directory(w.metadata("general.architecture").and_then(|v| v.as_str()), w.entries, w.places)
+}
+
+/// Inspect all supplied parts using bounded reads. Never map the weights
+/// or load a tokenizer. The model loader validates the files again on use.
+pub fn directory(paths: [str]) -> Directory ! Error uses fs.read {
+    let n = paths.len()
+    if n == 0 || n > 65535 { return Err(Error(f"invalid GGUF part count {n}", Format)) }
+    mut parts: List<weights.Weights> = []
+    for path in paths { parts.push(scan(path).context(path)?) }
+    Ok(directory_of(assemble(parts)?))
+}
+
+struct Cursor {
+    file: fs.File
+    size: int
+    at: int = 0
+    start: int = 0
+    page: List<u8> = []
+    keys: Set<String> = Set()
+}
+
+fn scan(path: str) -> weights.Weights ! Error uses fs.read(path) {
+    let file = fs.open(path)?
+    let size = file.len()
+    mut r = Cursor(file, size)
+    mut w = weights.Weights()
+    let result = read_directory(mut r, size, mut w)
+    let after = r.file.len()
+    r.file.close()?
+    result?
+    if size != after { return Err(Error("GGUF size changed while reading its header", Format)) }
     Ok(w)
 }
 
-fn read(data: [u8]) -> weights.Weights ! Error {
-    mut r = bytes.Reader(data)
-    if r.take(4)? != b"GGUF" { return Err(Error("this is no GGUF file, its first bytes differ", Format)) }
-    let version = r.read_le<u32>()?
+// Each page can span several records. A single longer value gets its own
+// buffer. Never use a length from the file before checking it against EOF.
+fn read_range(file: fs.File, at: int, n: int) -> List<u8> ! Error {
+    mut buf = [u8(0); n]
+    mut pos = 0
+    while pos < n {
+        let got = file.read_at(at + pos, mut buf[pos..])?
+        if got == 0 { return Err(Error(f"unexpected end of GGUF at {at + pos}", Format)) }
+        pos += got
+    }
+    Ok(buf)
+}
+
+impl weights.Header for Cursor {
+    fn gguf_at(self) -> int { self.at }
+    fn gguf_left(self) -> int { self.size - self.at }
+    fn gguf_skip(mut self, n: int) ! Error {
+        if !(0 <= n <= self.gguf_left()) { return Err(Error(f"expected {n} bytes at {self.at}", Format)) }
+        self.at += n
+    }
+    fn gguf_take(mut self, n: int) -> [u8] ! Error {
+        let at = self.at
+        self.gguf_skip(n)?
+        if at - self.start > self.page.len() - n {
+            self.start = at
+            self.page = read_range(self.file, at, (self.size - at).min(n.max(65536)))?
+        }
+        let i = at - self.start
+        Ok(self.page[i..i + n])
+    }
+    fn gguf_u32(mut self) -> u32 ! Error { bytes.Reader(self.gguf_take(4)?).read_le<u32>() }
+    fn gguf_u64(mut self) -> u64 ! Error { bytes.Reader(self.gguf_take(8)?).read_le<u64>() }
+
+    // Validate every value, including names and the UTF-8 of tokenizer
+    // strings. Retain only the metadata needed to check the directory.
+    fn gguf_keep(mut self, mut w: weights.Weights, key: String, kind: int, from: int) -> bool ! Error {
+        if self.keys.contains(key) { return Ok(false) }
+        self.keys.insert(key)
+        match key {
+            "general.alignment" | "general.architecture" | "general.type" | "general.name" |
+            "split.count" | "split.no" | "split.tensors.count" => {
+                let n = self.at - from
+                let data = read_range(self.file, from, n)?
+                // A concurrent writer could have changed the value since
+                // the first pass. Validate the actual retained bytes.
+                mut value = bytes.Reader(data)
+                weights.skip_value(mut value, kind)?
+                if value.at != n { return Err(Error(f"changed GGUF metadata {key}", Format)) }
+                w.meta.insert(key, weights.Meta(kind: kind, from: w.own.len(), len: n, own: true))
+                w.own.extend(data)
+            }
+            _ => {}
+        }
+        Ok(true)
+    }
+}
+
+impl bytes.Reader {
+    fn read_gguf(mut self) -> weights.Weights ! Error {
+        mut w = weights.Weights(file: self.data)
+        let size = self.data.len()
+        read_directory(mut self, size, mut w)?
+        Ok(w)
+    }
+}
+
+fn read_directory<R: weights.Header>(mut r: R, size: int, mut w: weights.Weights) ! Error {
+    if r.gguf_take(4)? != b"GGUF" { return Err(Error("this is no GGUF file, its first bytes differ", Format)) }
+    let version = r.gguf_u32()?
     if version != 2 && version != 3 { return Err(Error(f"version {version} is not known, only 2 and 3 with the lowest byte first", Unsupported)) }
     let (tensors, values) = (count_of(mut r, 24, "tensors")?, count_of(mut r, 13, "values")?)
-    mut w = weights.Weights(file: data)
     for _ in 0..values {
-        let at = r.at
-        let (key, kind) = (weights.text(mut r)?, int(r.read_le<u32>()?))
-        let from = r.at
+        let at = r.gguf_at()
+        let (key, kind) = (weights.text(mut r)?.to_string(), int(r.gguf_u32()?))
+        let from = r.gguf_at()
         weights.skip_value(mut r, kind).context(f"the value `{key}`")?
-        if w.meta.insert(key, weights.Meta(kind: kind, from: from, len: r.at - from, own: false)) != None {
+        if !r.gguf_keep(mut w, key, kind, from)? {
             return Err(Error(f"the value `{key}` stands twice, at {at}", Format))
         }
     }
     mut infos: List<Info> = []
     for _ in 0..tensors { infos.push(info(mut r)?) }
     let step = alignment(w)?
-    let start = (r.at + step - 1) / step * step
-    let room = data.len() - start                                 // may be below 0 when there is no tensor
+    let start = (r.gguf_at() + step - 1) / step * step
+    let room = size - start                                 // may be below 0 when there is no tensor
     let ends = ends_of(infos, room)
     for (i, t) in infos.enumerate() {
         let known = t.kind.bytes(tensor.count(t.shape))
@@ -43,40 +738,50 @@ fn read(data: [u8]) -> weights.Weights ! Error {
             (_, Some(n)) => n
             (_, None) => return Err(Error(f"rows of `{t.name}` with the shape {t.shape} cannot be cut into blocks of {t.kind.text()}", Format))
         }
-        if t.at > room || len < 0 || len > room - t.at { return Err(Error(f"`{t.name}` has {len} bytes at {start} + {t.at}, the file has {data.len()}", Format)) }
+        if t.at > room || len < 0 || len > room - t.at { return Err(Error(f"`{t.name}` has {len} bytes at {start} + {t.at}, the file has {size}", Format)) }
         if w.places.contains(t.name) { return Err(Error(f"the tensor `{t.name}` stands twice", Format)) }
         w.enter(weights.Entry(name: t.name, kind: t.kind, shape: t.shape, from: start + t.at, len: len, own: false))
     }
-    Ok(w)
 }
 
 /// A number of things that take at least `least` bytes each, compared with what is left
-fn count_of(mut r: bytes.Reader, least: int, what: str) -> int ! Error {
-    let n = r.read_le<u64>()?
-    if n > u64(r.remaining().len() / least) { return Err(Error(f"{n} {what} cannot stand in {r.remaining().len()} bytes", Format)) }
+fn count_of<R: weights.Header>(mut r: R, least: int, what: str) -> int ! Error {
+    let n = r.gguf_u64()?
+    if n > u64(r.gguf_left() / least) { return Err(Error(f"{n} {what} cannot stand in {r.gguf_left()} bytes", Format)) }
     Ok(int(n))
 }
 
 /// What the file says about a tensor; at: from the start of the data
 struct Info { name: String, kind: weights.Kind, shape: List<int>, at: int }
 
-fn info(mut r: bytes.Reader) -> Info ! Error {
-    let name = weights.text(mut r)?
-    let rank = int(r.read_le<u32>()?)
+fn info<R: weights.Header>(mut r: R) -> Info ! Error {
+    let name = weights.text(mut r)?.to_string()
+    let rank = int(r.gguf_u32()?)
     if rank > MOST_DIMENSIONS { return Err(Error(f"`{name}` has {rank} dimensions", Format)) }
     mut shape: List<int> = []
     mut total = 1
     for _ in 0..rank {
-        let d = r.read_le<u64>()?
-        if d > 1 << 50 || total *| int(d) > 1 << 50 { return Err(Error(f"the dimensions of `{name}` are too large, at {r.at}", Format)) }
+        let d = r.gguf_u64()?
+        if d > 1 << 50 || total *| int(d) > 1 << 50 { return Err(Error(f"the dimensions of `{name}` are too large, at {r.gguf_at()}", Format)) }
         shape.push(int(d))
         total *= int(d)
     }
     shape.reverse()
-    let kind = weights.Kind.from_gguf(int(r.read_le<u32>()?))
+    let code = int(r.gguf_u32()?)
+    mut kind = weights.Kind.from_gguf(code)
     let (block, _) = kind.block()
-    if block > 1 && (rank == 0 || shape[^1] % block != 0) { return Err(Error(f"`{name}` has the shape {shape}, but {kind.text()} has blocks of {block}", Format)) }
-    let at = r.read_le<u64>()?
+    if block > 1 && (rank == 0 || shape[^1] % block != 0) {
+        // The original tensor kinds have a fixed layout. Extension codes
+        // used to be opaque: preserve those bytes for container round trips
+        // when they do not describe the corresponding GGML blocks. Never
+        // reinterpret an invalid block as a matrix or infer a partial row.
+        match kind {
+            Q4_0 | Q5_0 | Q8_0 | Q4_K | Q5_K | Q6_K | MXFP4 =>
+                return Err(Error(f"`{name}` has the shape {shape}, but {kind.text()} has blocks of {block}", Format))
+            _ => { kind = Other(code) }
+        }
+    }
+    let at = r.gguf_u64()?
     if at > 1 << 50 { return Err(Error(f"`{name}` begins at {at}", Format)) }
     Ok(Info(name: name, kind: kind, shape: shape, at: int(at)))
 }
@@ -101,7 +806,18 @@ fn alignment(w: weights.Weights) -> int ! Error {
 /// ```gguf.encode(weights.Weights())[0..8] == b"GGUF\x03\x00\x00\x00"```
 @alias("write", "save", "dump") pub fn encode(w: weights.Weights) -> List<u8> {
     let step = alignment(w).ok() ?? 32
-    let all = w.tensors()
+    mut out = header(w, w.entries, step)
+    for t in w.entries {
+        while out.len() % step != 0 { out.push(0) }
+        out.extend(w.weight(t).data)
+    }
+    while out.len() % step != 0 { out.push(0) }
+    out
+}
+
+// Streaming exports can know the size of every projected tensor before any
+// of the new values have been materialized.
+fn header(w: weights.Weights, all: [weights.Entry], step: int) -> List<u8> {
     mut out = List.from(b"GGUF")
     out.push_le(u32(3))
     out.push_le(u64(all.len()))
@@ -118,11 +834,7 @@ fn alignment(w: weights.Weights) -> int ! Error {
         for i in 1..=t.shape.len() { out.push_le(u64(t.shape[^i])) }
         out.push_le(u32(t.kind.gguf()))
         out.push_le(u64(at))
-        at += (t.data.len() + step - 1) / step * step
-    }
-    for t in all {
-        while out.len() % step != 0 { out.push(0) }
-        out.extend(t.data)
+        at += (t.len + step - 1) / step * step
     }
     while out.len() % step != 0 { out.push(0) }
     out

@@ -1,0 +1,17 @@
+//! spec: 2.4, 6.4 opening and refining a layer width keeps the symbolic name
+//! expect:
+//! | (23, 23, 23)
+use nn.Mat
+struct Dense<i, o> { w: Mat<i, o> }
+impl<i, o> Dense<i, o> { fn size(self) -> int { i * 10 + o } }
+fn load<i>(x: Mat<i, 3>, w: Mat) -> Dense<i, 3> {
+    let layer = Dense(w:)
+    layer
+}
+fn size(layer: Dense<_, _>) -> int { layer.size() }
+fn apply<i, o>(a: Dense<i, o>) -> int { size(a) }
+fn main() {
+    let x = Mat.zeros([2, 3])
+    let layer = load(x, x)
+    print((layer.size(), size(layer), apply(layer)))
+}

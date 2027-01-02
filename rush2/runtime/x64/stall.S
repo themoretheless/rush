@@ -206,7 +206,9 @@ LOCAL Lnumbered
 3:  sub ecx, edi                        // so many stand in front of it
     jb 7f
     mov rax, [rip + rt__threads + THREADS_ALL]
-4:  cmp qword ptr [rax + THREAD_ASLEEP], 0
+4:  test rax, rax                       // a sleeper may have woken between the two walks
+    jz 7f
+    cmp qword ptr [rax + THREAD_ASLEEP], 0
     je 6f
     dec ecx
     js 7f

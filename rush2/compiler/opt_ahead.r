@@ -274,7 +274,8 @@ fn ah_make(mut m: Ir, mut o: Opt, a: Ahead) {
         ints_push(m.pool, put_number(m, t, T_I64(), a.step))
         ints_push(m.pool, a.far)
         ints_push(m.pool, put_number(m, t, T_I64(), 2 * a.step))
-        m.ins.b[a.count] = put_in(m, first, O_PHI(), T_I64(), at, 2, 0, 0)
+        let next_count = put_in(m, first, O_PHI(), T_I64(), at, 2, 0, 0)
+        m.ins.b[a.count] = next_count
     }
     m.blk.facts[a.head] = 0
     o.fl.listed = false
@@ -527,8 +528,10 @@ fn sk_loop(mut m: Ir, mut o: Opt, head: int) -> bool {
         for i in irange(0, n_uses(m, w)) { if w != next && w != load && use_at(m, w, i) == l { set_use(m, w, i, lane) } }
         e = o.fl.unext.d[e]
     }
-    m.ins.a[t] = put_in(m, t, O_ICMP(), T_I32(), left, put_number(m, t, T_I64(), 0), 0, C_NE() + (T_I64() << 8))
-    m.ins.a[u] = put_in(m, u, O_ICMP(), T_I32(), rest, put_number(m, u, T_I64(), 0), 0, C_NE() + (T_I64() << 8))
+    let left_test = put_in(m, t, O_ICMP(), T_I32(), left, put_number(m, t, T_I64(), 0), 0, C_NE() + (T_I64() << 8))
+    m.ins.a[t] = left_test
+    let rest_test = put_in(m, u, O_ICMP(), T_I32(), rest, put_number(m, u, T_I64(), 0), 0, C_NE() + (T_I64() << 8))
+    m.ins.a[u] = rest_test
     if others == 0 { ins_remove(m, load) ; ins_remove(m, bit) ; ins_remove(m, store) }
     o.fl.listed = false
     return true

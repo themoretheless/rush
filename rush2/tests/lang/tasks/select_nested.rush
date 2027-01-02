@@ -1,0 +1,12 @@
+//! spec: 5.3 select remains a valid variable and nested arms keep their scope
+//! expect:
+//! | 3
+//! | 1
+fn main() {
+    let select = true
+    if select { print(3) }
+    let a = Channel<int>(2)
+    a.send(1)
+    let v = select { x = a.recv() => select { z = a.recv() => z ?? 0, timeout(Duration.from_millis(0)) => x ?? 0 } }
+    print(v)
+}

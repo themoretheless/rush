@@ -225,7 +225,14 @@ fn do_let(mut f: Front, mut g: Low, n: int) {
     if g.dead == 1 { return }
     if one {
         let x = rnum(f.ast.rf.d[p])
-        var_bind_new(f, g, x, w, cty(f, g, f.lo.ty.d[x]), f.lo.mu.d[x], n)
+        let ty = cty(f, g, f.lo.ty.d[x])
+        dim_binding(f, g, f.lo.ty.d[x], w, ty, p)
+        // The inaccessible binding of a select only reads its channel.
+        // No arm can take it or keep it after the select has finished.
+        let borrowed = f.ast.d.d[p] == 2 && of_lang(f, ty, LANG_CHANNEL())
+        if borrowed { g.s.me.reads = 1 }
+        if g.dead == 0 { var_bind_new(f, g, x, w, ty, f.lo.mu.d[x], n) }
+        if borrowed { g.s.me.reads = 0 }
         return
     }
     let ty = ty_after(f, g, v)
@@ -358,13 +365,77 @@ fn do_assign(mut f: Front, mut g: Low, n: int) {
     let x = ex(f, g, v)
     let ty = ty_after(f, g, v)
     keep_use(g, own)
+    let writes = g.s.ext.written.n
     if is_piece(f, g, p) { piece_put(f, g, p, x, ty, n) }
-    else if k == N_INDEX() && f.ast.rf.d[p] == 0 && index_part(f, p) { part_put(f, g, p, x, n) } else { assign_to(f, g, target(f, g, p), x, ty, n) }
+    else if k == N_INDEX() && f.ast.rf.d[p] == 0 && index_part(f, p) { part_put(f, g, p, x, n) } else { assign_value(f, g, p, x, ty, n) }
+    dim_written(f, g, writes, n)
     g.s.kept.n = base
 }
 
 // The place an assignment changes
 fn target(mut f: Front, mut g: Low, p: int) -> int { return pl_through(f, g, pl(f, g, p)) }
+
+// Retain the enclosing structures while looking up the place. In
+// layers[next()].projection.w = v, next() must only be called once.
+fn field_target(mut f: Front, mut g: Low, p: int) -> int {
+    let k = f.ast.k.d[p]
+    let cv = f.ast.cv.d[p] & 4294967295
+    if cv != 0 && cv != CV_FREEZE() { return target(f, g, p) }
+    if k == N_INDEX() && f.ast.rf.d[p] == 0 && !index_part(f, p) {
+        let parent = f.ast.a.d[p]
+        if elem_of(f, ty_under(f, g, parent)) != 0 {
+            let container = field_target(f, g, parent)
+            if g.dead == 1 { return container }
+            return field_view(f, g, p, pl_element_in(f, g, p, container))
+        }
+    }
+    if (k != N_FIELD() && k != N_TUPAT()) || rk(f.ast.rf.d[p]) != RK_FIELD() { return target(f, g, p) }
+    let of = field_target(f, g, f.ast.a.d[p])
+    if g.dead == 1 { return of }
+    let ty = g.s.pl.ty.d[of]
+    if dim_layer(f, ty) {
+        ints_push(g.s.ext.written, of)
+        ints_push(g.s.ext.written, 0)
+    }
+    return field_view(f, g, p, pl_field(f, g, p, of))
+}
+
+// An indexed List lends a mutable run. Reuse the place already found
+// on the way down, including the compiler's ordinary view conversion.
+fn field_view(mut f: Front, mut g: Low, n: int, p: int) -> int {
+    if f.ast.cv.d[n] == 0 || g.dead == 1 { return pl_through(f, g, p) }
+    let v = conv_all(f, g, n, place_get(f, g, p, n))
+    return place_given(f, g, v, ty_after(f, g, n))
+}
+
+fn assign_value(mut f: Front, mut g: Low, p: int, v: int, ty: int, n: int) {
+    if g.dead == 1 { return }
+    let k = f.ty.kind.d[ty]
+    if k != K_NOM() && k != K_TUPLE() { assign_to(f, g, target(f, g, p), v, ty, n) ; return }
+    let q = field_target(f, g, p)
+    dim_binding(f, g, f.ast.ty.d[p], v, ty, p)
+    assign_to(f, g, q, v, ty, n)
+}
+
+// Check a tuple assignment or a call as a whole. Two fields sharing
+// a dimension can change their size together.
+fn dim_written(mut f: Front, mut g: Low, from: int, n: int) {
+    while g.s.ext.written.n > from {
+        let x = ints_pop(g.s.ext.written)
+        let q = ints_pop(g.s.ext.written)
+        if g.dead == 1 { continue }
+        let ty = g.s.pl.ty.d[q]
+        if x < 0 {
+            let p = place_twin(g, q)
+            g.s.pl.ty.d[p] = 0 - x
+            let r = row(f, g, 0 - x)
+            g.s.pl.row.d[p] = r
+            dim_narrow(f, g, p, ty, n, 0)
+        }
+        else if x == 0 { dim_struct(f, g, ty, q, n) }
+        else { dim_binding(f, g, f.ast.ty.d[x], place_read(g, q), ty, x) }
+    }
+}
 
 // Neither what an expression does nor when it is done can be told from outside
 fn quiet(f: Front, g: Low, v: int) -> bool { return !changes_runs(g, v) && !has_call(g, v) }
@@ -448,12 +519,14 @@ fn assign_parts(mut f: Front, mut g: Low, n: int, p: int, v: int) {
         for i in irange(0, count) { ints_push(g.s.w2, if g.dead == 1 { 0 } else { place_get(f, g, part_place(f, g, q, i), n) }) }
     }
     keep_use(g, own)
+    let writes = g.s.ext.written.n
     for i in irange(0, count) {
         if g.dead == 0 {
             let e = list_at(f.ast, list, i)
-            assign_to(f, g, target(f, g, e), g.s.w2.d[w + i], tuple_item(f, ty, i), n)
+            assign_value(f, g, e, g.s.w2.d[w + i], tuple_item(f, ty, i), n)
         }
     }
+    dim_written(f, g, writes, n)
     g.s.w2.n = w
     g.s.kept.n = base
 }

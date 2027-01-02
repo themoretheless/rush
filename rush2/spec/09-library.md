@@ -43,7 +43,7 @@ Every function `f(x)` of `math` is also the method `x.f()`.
 
 **Containers.** `Map` and `Set` keep the order of insertion. The hash has a random key, drawn when a table gets its first entry; an insertion that looks at more than 32 groups (by chance up to 14 when a quarter of a million entries are in) builds the table again with SipHash-1-3 and a new key. Nothing of this can be seen. Keys compare floats by their bits. `m[k]` must exist, `m[k] = v` inserts, `m.entry(k, 0) += 1` counts.
 Layout: entries of up to 32 bytes stand in the slots of the table (groups of 16 tags); a second array holds the slot of each insertion, and every slot knows its place in it; a removed entry leaves a hole there, which is closed when half of the array is holes. So a hit is one dependent load, and walking follows the order of insertion.
-`Heap` and `PriorityQueue` alone are unknown names whose message shows `MinHeap` and `MaxHeap`. On a `Deque` `push` is repaired to `push_back`, `pop` shows both ends.
+`Heap<(P, V)>()` constructs a queue of priority and value pairs. It is written `MaxHeap<(P, V)>()` in canonical form and the greatest pair comes first, comparing priority first and value on ties. Other unbound uses of `Heap` and `PriorityQueue` show both `MinHeap` and `MaxHeap`. On a `Deque` `push` is repaired to `push_back`, `pop` shows both ends.
 
 **Templates.** Where a `Template` is wanted, an f-string is not put together: the function gets the pieces of text, the source of each value as its name, and the values. `log.info(f"started on {port}")` writes the text and the field `port`, and a call below the level (`log.debug`) computes no value; `db.query<Note>(f"select … where id = {id}")` binds the value; `html.format(f"<p>{name}</p>")` escapes it.
 A constant text is accepted, a `str` that is computed is an error: written in place, so that no text of a user becomes SQL. The text of a template is known while compiling, so its statement is prepared once.
@@ -72,6 +72,19 @@ A `File` is a `Writer` with a buffer: the first error is kept, `f.close()?` give
 **Programs.** `proc.run` takes a list of arguments, never a line for a shell. `check: true` makes a status other than 0 an `Err(kind: Status(n))` with the end of standard error in its text.
 
 **Network.** `net.connect(host, port, tls: true)`: in a cell the server makes the connection (5.1), in a program the library does, both with the library of the system. `http.get` and its relatives follow up to 5 redirects of the same scheme, each a new opening for the rights; a status from 400 on is an `Err(kind: Status(n))` unless `check: false`; its text has method, address, status and the first 200 characters of the answer, and ends with "`check: false` gives this answer as a value". `Method` prints as the word of the protocol: `f"{req.method}"` is `GET`.
+When a function expects a `str`, a `http.Method` argument is repaired to `method.as_str()`, the exact word sent over HTTP.
+Request and response bodies are bytes. Use `r.text()?` for text or `r.json<T>()?` for JSON.
+The repair for `json.parse<T>(r.body)` is `json.parse_bytes<T>(r.body)`, with the same options and result type.
+When a private function in the same file takes a body as `str` and uses that parameter only once, as the text of `json.parse<T>`, the repair changes the parameter to `[u8]` and the call to `json.parse_bytes<T>`.
+The parser checks UTF-8 before reading JSON and returns either failure through the original result. Other uses of the parameter still require an explicit conversion.
+
+For a local integration test, native in-process `rush run` on ARM64 accepts a sequence of
+`--expect-http 'GET http://127.0.0.1:8080/path 404'` arguments. Each actual client response must match
+the next method, literal loopback URL including query, and status in order. Include successes and redirects.
+Each exact match returns the real response to the caller, including a specified error response. A mismatch,
+extra or missing response fails the run even if the caller catches the error or exits early with status 0.
+This option grants no network or other rights. Without a transcript the usual `check` rules apply.
+
 `http.serve(addr, |req| handle(db, req))?` calls the function for each request, in a task of its own, inside of `attempt`; the router is `match`:
 
 ```rush
@@ -85,8 +98,15 @@ match (req.method, req.path_segments()) {
 `Err(Status(n))` answers n, every other `Err` and a trap answer 500 and are logged; an interrupt stops accepting and lets the running requests end.
 `http.serve` comes back only then. `let server = http.start(addr, handle)?` serves beside the program: it comes back when the address is open, `server.url()` has the port (also the one that the system chose for port 0), `server.stop()` or the end of the variable takes no new requests and waits for the running ones. Its tasks belong to the value and not to the function `start`; what the function uses has to live as long as the server,
 so a server that uses a `Db` of the function around it cannot leave this function. `let s = http.serve(…)?` with a later use of `s` is repaired to `http.start`.
+For an untyped immutable `let s = spawn http.serve(…)` whose binding is never read, in a function returning
+`! Error`, the repair is `let s = http.start(…)?`. The listener is ready before the next statement and its lifetime follows the scope of `s`.
 
 **Database.** `sql` uses the SQLite of the system. A `Db` may be used by several tasks. Rows become structures by the names of the columns, a single column may become a plain value. In a cell `sql.open` works on a copy of the file, which is written back when the cell ends well; that is the transaction of 8.2.
+
+An application error enum can designate a unit variant named `Storage` for failures of `sql.Db.query` and `sql.Db.execute` (also spelled `exec`).
+For a direct call followed by `?`, an explicit `impl From<Error>` takes precedence. Otherwise, when the target error type is such an enum `E`, the repair writes `.map_err(|_| E.Storage)?`.
+This passes the failure to the caller and discards its details. To preserve them, implement `From<Error>` or map the error explicitly.
+Other calls, including `sql.open`, and variants with fields still require an explicit conversion.
 
 **Logging.** One line of JSON for each call when standard error is no terminal, otherwise a readable one; fields are the names in the template (`{ms=}` prints them too). The least important kind that is written comes from `RUSH_LOG`, default `info`; a call below it does not compute its values.
 

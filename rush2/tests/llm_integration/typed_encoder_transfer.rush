@@ -1,0 +1,88 @@
+//! Nomic embed text v1.5 F16. Transfer one trained QLoRA adapter for the
+//! combined QKV projection. The typed model retains one common down factor.
+fn gap(a: [f32], b: [f32]) -> f32 {
+    assert a.len() == 768 && b.len() == 768
+    assert (a.dot(a) - 1).abs() < 1e-5 && (b.dot(b) - 1).abs() < 1e-5
+    mut worst: f32 = 0
+    for i in 0..a.len() {
+        assert a[i].is_finite() && b[i].is_finite()
+        worst = worst.max((a[i] - b[i]).abs())
+    }
+    worst
+}
+
+fn main() ! Error {
+    verify(false)?
+    verify(true)?
+}
+
+fn verify(only: bool) ! Error {
+    let w = gguf.decode(fs.mmap(env.args()[0])?)?
+    let c = finetune.Config(method: QLoRA, rank: 4, alpha: 8, context: 32, lr: 0.0003,
+                            targets: ["blk.11.attn_qkv.weight"])
+    mut job = encoder.load(w, c)?
+    let p = job.pair("a machine learning model", "the weather tomorrow", 0)?
+    let start = job.evaluate([p])?
+    _ = job.step([p])?
+    _ = job.step([p])?
+    let expected = job.evaluate([p])?
+    print((start, expected))
+    assert expected < start
+    let source = job.model()
+    mut net = if only { job.adapter_encoder<30522, 768, 3072>()? }
+              else { source.typed_encoder<30522, 768, 3072>(adapters: true)? }
+    assert net.table.is_frozen()
+    assert net.blocks.len() == source.depth()
+    for line in ["Café naïve", "Привет мир!", "a machine learning model", "the weather tomorrow"] {
+        let ids = source.encode(line)
+        assert ids == job.encode(line)
+        if line == "Café naïve" { assert ids == [101, 7668, 15743, 102] }
+        let error = gap(job.embed(line)?, net(ids).flatten())
+        print((line, ids, error))
+        assert error < 0.0001
+    }
+    let left = source.encode("a machine learning model")
+    let right = source.encode("the weather tomorrow")
+    let count = nn.parameter_count(net)
+    print(count)
+    assert job.plan().parameters == 12288 && count == (if only { 12288 } else { 50688 })
+    let (v, g) = nn.value_and_grad(|m| m.pair_loss(left, right, 0), net)
+    assert v == net.pair_loss(left, right, 0) && (f64(v) - expected).abs() < 0.0001
+    mut trainable = 0
+    nn.inspect_parameters(g, |path, shape, xs| {
+        assert xs.all(|x| x.is_finite())
+        if path.contains(".qkv_update.") {
+            assert path.starts_with("blocks.layers.11.")
+            assert xs.any(|x| x != 0)
+            assert shape == (if path.ends_with(".down") { [4, 768] } else { [2304, 4] })
+            trainable += xs.len()
+        }
+    })
+    assert trainable == 12288
+    mut opt = nn.AdamW(lr: 0.0001)
+    opt.try_step(mut net, g)?
+    let after = net.pair_loss(left, right, 0)
+    assert after < v && opt.steps_done() == 1 && job.evaluate([p])? == expected
+    let data = safetensors.encode(net)
+    assert data.len() < 240000
+    if only {
+        assert data.len() < 51000
+        let file = safetensors.decode(data)?
+        assert file.tensors().len() == 2
+        for t in file.tensors() { assert t.name.starts_with("blocks.layers.11.attention.qkv_update.") }
+        let exported = job.with_adapters(net)?
+        let dir = fs.temp_dir()?
+        let path = f"{dir}/typed.gguf"
+        exported.save_adapter(path)?
+        let reloaded = encoder.adapter_on(w, path)?
+        assert reloaded.steps() == 0 && job.steps() == 2
+        let via_encoder = reloaded.evaluate([p])?
+        assert via_encoder == exported.evaluate([p])?
+        assert (via_encoder - f64(after)).abs() < 0.0001
+        let rebuilt = reloaded.adapter_encoder<30522, 768, 3072>()?
+        assert safetensors.encode(rebuilt) == data && rebuilt(left) == net(left)
+        print(("reloaded GGUF", fs.read_bytes(path)?.len(), via_encoder))
+        fs.remove(dir, all: true)?
+    }
+    print((only, count, data.len(), v, after))
+}

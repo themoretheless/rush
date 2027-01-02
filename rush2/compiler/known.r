@@ -19,7 +19,8 @@ fn KN_OTHER() -> int { return 10 }    // other names in `alias`, from and to
 fn KN_NEXT() -> int { return 12 }     // the next declaration with this hash of the name + 1
 fn KN_HEAD() -> int { return 13 }     // the header of the impl or trait around it, from and to
 fn KN_WORDS() -> int { return 15 }    // the words of its type, from and to in `alias`
-fn KN_COLS() -> int { return 17 }
+fn KN_HINTS() -> int { return 17 }    // search terms for this declaration, never spellings accepted by the compiler
+fn KN_COLS() -> int { return 19 }
 
 fn known_new() -> Known {
     mut h = ints_new(1024)
@@ -102,7 +103,7 @@ fn kn_push(mut k: Known, at: int, end: int, name: int, name_to: int, own: int, o
     ints_push(k.it, 0) ; ints_push(k.it, 0)
     let h = hash_bytes(k.text.d, name, name_to - name, 31) & 1023
     ints_push(k.it, k.head.d[h])
-    for z in irange(0, 4) { ints_push(k.it, 0) }
+    for z in irange(KN_HEAD(), KN_COLS()) { ints_push(k.it, 0) }
     k.head.d[h] = i + 1
 }
 
@@ -258,13 +259,13 @@ fn known_alias(mut k: Known, file: Bytes) {
     mut from = base
     for i in irange(base, k.alias.n) {
         if k.alias.d[i] == 10 {
-            if i > from && k.alias.d[from] != 35 { kn_alias_line(k, from, i) }
+            if i > from && k.alias.d[from] != 35 { kn_alias_line(k, from, i, KN_OTHER()) }
             from = i + 1
         }
     }
 }
 
-fn kn_alias_line(mut k: Known, from: int, to: int) {
+fn kn_alias_line(mut k: Known, from: int, to: int, col: int) {
     mut dot = from
     while dot < to && k.alias.d[dot] != 46 { dot += 1 }
     mut colon = dot
@@ -277,8 +278,8 @@ fn kn_alias_line(mut k: Known, from: int, to: int) {
         let at = kn(k, i, KN_NAME())
         if kn(k, i, KN_NAME() + 1) - at == n && same_run(k.text.d, at, k.alias.d, dot + 1, n) {
             if kn_owner_is(k, i, k.alias, from, dot) {
-                k.it.d[i * KN_COLS() + KN_OTHER()] = colon + 1
-                k.it.d[i * KN_COLS() + KN_OTHER() + 1] = to
+                k.it.d[i * KN_COLS() + col] = colon + 1
+                k.it.d[i * KN_COLS() + col + 1] = to
             }
         }
         i = kn(k, i, KN_NEXT()) - 1
@@ -298,7 +299,7 @@ fn kn_alias_type(mut k: Known, from: int, colon: int, to: int) {
     }
 }
 
-// Words of modules and types: `NAME: word word`
+// Words of modules and types: `NAME: word word`. A dotted key names one declaration instead.
 fn known_words(mut k: Known, file: Bytes) {
     let base = k.alias.n
     put_slice(k.alias, file.d, 0, file.n)
@@ -308,6 +309,7 @@ fn known_words(mut k: Known, file: Bytes) {
         if k.alias.d[i] == 10 {
             mut c = from
             while c < i && word_sign(k.alias.d[c]) { c += 1 }
+            if c > from && k.alias.d[c] == 46 { kn_alias_line(k, from, i, KN_HINTS()) }
             if c > from && k.alias.d[c] == 58 {
                 for m in irange(0, k.mod.n / KN_WIDE()) {
                     if kn_module_is(k, m, k.alias, from, c) { k.mod.d[m * KN_WIDE() + 4] = c + 1 ; k.mod.d[m * KN_WIDE() + 5] = i }
@@ -329,7 +331,7 @@ fn kn_owner_is(k: Known, i: int, d: Bytes, at: int, to: int) -> bool {
     let a = kn(k, i, KN_OWN())
     let z = kn(k, i, KN_OWN() + 1)
     if z == a { return kn_module_is(k, kn(k, i, KN_MOD()), d, at, to) }
-    if to - at == 2 && d.d[at] == 91 { return k.text.d[a] == 91 }
+    if to - at == 2 && d.d[at] == 91 && d.d[at + 1] == 93 { return k.text.d[a] == 91 }
     if z - a != to - at { return false }
     return kn_same(k, a, d, at, to - at)
 }
@@ -411,9 +413,66 @@ fn put_known_module(k: Known, name: Bytes, mut o: Bytes) {
 }
 
 // ---- finding ------------------------------------------------------------------------------------------------------------
+// A query may be a pasted call. Keep the path, including the receiver, but leave the arguments out of the search.
+// Only rewrite name-shaped parts. A type like `([f32]) -> f32` and natural-language questions go through unchanged.
+fn search_names(q: Bytes) -> Bytes {
+    mut out = bytes_new(q.n + 1)
+    mut p = 0
+    while p < q.n {
+        let c = q.d[p]
+        if c <= 32 || c == 124 { put(out, c) ; p += 1 ; continue }
+        let start = out.n
+        let from = p
+        while p < q.n {
+            let x = q.d[p]
+            if word_sign(x) || x == 46 || x == 91 || x == 93 { put(out, x) ; p += 1 ; continue }
+            if x == 58 && p + 1 < q.n && q.d[p + 1] == 58 { put(out, 46) ; p += 2 ; continue }
+            if x == 33 && p + 1 < q.n && q.d[p + 1] == 40 { p += 1 ; continue }
+            if p == from || (x != 60 && x != 40) { break }
+            let close = if x == 60 { 62 } else { 41 }
+            mut depth = 1
+            mut quote = 0
+            p += 1
+            while p < q.n && depth > 0 {
+                let ch = q.d[p]
+                p += 1
+                if quote != 0 {
+                    if ch == 92 && p < q.n { p += 1 } else if ch == quote { quote = 0 }
+                } else if ch == 34 || ch == 39 { quote = ch }
+                else if ch == x { depth += 1 }
+                else if ch == close { depth -= 1 }
+            }
+            if depth != 0 { out.n = start ; put_slice(out, q.d, from, q.n - from) ; return out }
+            if x == 40 { break }
+        }
+        if p < q.n && (q.d[p] == 63 || q.d[p] == 33) { p += 1 }
+        mut e = p
+        while e < q.n && q.d[e] <= 32 { e += 1 }
+        if out.n == start || (e < q.n && q.d[e] != 124) {
+            out.n = start
+            e = from
+            while e < q.n && q.d[e] != 124 { e += 1 }
+            put_slice(out, q.d, from, e - from)
+        }
+        p = e
+    }
+    return out
+}
+
+// readText, readtext and read_text. An exact spelling scores higher.
+fn kn_compact(k: Known, at: int, size: int, q: Bytes, a: int, z: int) -> bool {
+    mut p = a
+    for i in irange(at, at + size) {
+        if k.text.d[i] == 95 { continue }
+        if p >= z || low(k.text.d[i]) != low(q.d[p]) { return false }
+        p += 1
+    }
+    return p == z
+}
+
 // How well a declaration fits the part of a query between a and z; 0 = not at all. The scale is that of score_one
 fn kn_score(k: Known, i: int, q: Bytes, a: int, last: int) -> int {
-    if q.d[a] == 40 || q.d[a] == 91 { return kn_fits(k, i, q, a, last) }
+    if q.d[a] == 40 { return kn_fits(k, i, q, a, last) }
     mut z = last
     while z > a && !word_sign(q.d[z - 1]) { z -= 1 }
     mut many = false
@@ -422,6 +481,7 @@ fn kn_score(k: Known, i: int, q: Bytes, a: int, last: int) -> int {
         if q.d[p] <= 32 { many = true }
         if q.d[p] == 46 && !many { dot = p }
     }
+    if q.d[a] == 91 && dot < a { return kn_fits(k, i, q, a, last) }
     if z <= a { return 0 }
     if many {
         // `read text` may be read_text
@@ -438,8 +498,14 @@ fn kn_score(k: Known, i: int, q: Bytes, a: int, last: int) -> int {
     let n = z - dot - 1
     mut placed = dot < a
     if !placed { placed = kn_front_is(k, i, q, a, dot) }
+    if kn_listed(k, kn(k, i, KN_HINTS()), kn(k, i, KN_HINTS() + 1), q, a, z) { return 96 }
+    // Built-in types such as Map and List only have impl blocks in the index. `Map` asks for its methods, `map` for the function.
+    let owner = kn(k, i, KN_OWN())
+    if dot < a && kn(k, i, KN_KIND()) == 2 && size == n && same_run(k.text.d, at, q.d, a, n) { return 102 }
+    if dot < a && kn(k, i, KN_OWN() + 1) - owner == n && same_run(k.text.d, owner, q.d, a, n) { return 101 }
     if size == n && kn_same(k, at, q, dot + 1, n) { if dot < a { return 100 } ; if placed { return 98 } ; return 40 }
     if kn_other(k, i, q, dot + 1, z) { if placed { return 95 } ; return 38 }
+    if size > n && n >= 3 && kn_compact(k, at, size, q, dot + 1, z) { if placed { return 93 } ; return 37 }
     if !placed { return 0 }
     if n >= 2 && size > n && kn_same(k, at, q, dot + 1, n) { return 80 }
     // The name of a type or a module finds what is in it, behind the type itself
@@ -463,9 +529,17 @@ fn kn_front_is(k: Known, i: int, q: Bytes, a: int, dot: int) -> bool {
     while d > a && q.d[d - 1] != 46 { d -= 1 }
     if d == a {
         if kn_owner_is(k, i, q, a, dot) || kn_module_is(k, kn(k, i, KN_MOD()), q, a, dot) { return true }
+        if kn_listed(k, kn(k, i, KN_WORDS()), kn(k, i, KN_WORDS() + 1), q, a, dot) { return true }
+        let m = kn(k, i, KN_MOD()) * KN_WIDE()
+        if kn_listed(k, k.mod.d[m + 4], k.mod.d[m + 5], q, a, dot) { return true }
+        if kn_is(k, kn(k, i, KN_OWN()), kn(k, i, KN_OWN() + 1), "[T]") {
+            if q.d[a] == 91 && q.d[dot - 1] == 93 || dot - a == 4 && run_is(q.d, a, dot, "List") { return true }
+        }
         // f32.sqrt, str.len: a kind of types stands for each of them
         return kn(k, i, KN_KIND()) >= 16 && (run_is(q.d, a, dot, "f32") || run_is(q.d, a, dot, "f64") || run_is(q.d, a, dot, "int") || run_is(q.d, a, dot, "u") || run_is(q.d, a, dot, "i"))
     }
+    if kn_module_is(k, kn(k, i, KN_MOD()), q, a, dot) { return true }
+    if d - a == 4 && run_is(q.d, a, d, "std.") { return kn_owner_is(k, i, q, d, dot) }
     return kn_owner_is(k, i, q, d, dot) && kn_module_is(k, kn(k, i, KN_MOD()), q, a, d - 1)
 }
 
@@ -552,9 +626,9 @@ fn kn_word(k: Known, i: int, q: Bytes, p: int, e: int) -> int {
 }
 
 // All declarations that fit; hits: score, -1, 0, number, as search_defs gives them. dev: only the functions of the toolchain
-fn known_search(k: Known, query: Bytes, dev: bool, mut hits: Ints) {
+fn known_search(k: Known, query: Bytes, dev: bool, std: bool, mut hits: Ints) {
     for i in irange(0, kn_count(k)) {
-        if dev { if !kn_dev(k, i) { continue } }
+        if (dev || std) && kn_dev(k, i) != dev { continue }
         mut best = 0
         mut from = 0
         for p in irange(0, query.n + 1) {
@@ -580,7 +654,8 @@ fn known_search(k: Known, query: Bytes, dev: bool, mut hits: Ints) {
 fn kn_dev(k: Known, i: int) -> bool {
     let m = kn(k, i, KN_MOD())
     let a = k.mod.d[m * KN_WIDE()]
-    return run_is(k.text.d, a, k.mod.d[m * KN_WIDE() + 1], "dev")
+    let z = k.mod.d[m * KN_WIDE() + 1]
+    return kn_is(k, a, z, "dev") || run_is(k.text.d, a, z, "dev.")
 }
 
 // ---- finding by type ---------------------------------------------------------------------------------------------------------
@@ -716,7 +791,31 @@ fn ty_number(d: Bytes, at: int, to: int, kind: int) -> bool {
     if kind == 4 { return false }
     if run_is(d.d, at, to, "int") { return to - at == 3 }
     if to - at > 3 || (d.d[at] != 105 && d.d[at] != 117) { return false }
-    return run_is(d.d, at + 1, to, "8") || run_is(d.d, at + 1, to, "16") || run_is(d.d, at + 1, to, "32") || run_is(d.d, at + 1, to, "64")
+    if to - at == 2 { return d.d[at + 1] == 56 }
+    return run_is(d.d, at + 1, to, "16") || run_is(d.d, at + 1, to, "32") || run_is(d.d, at + 1, to, "64")
+}
+
+// spec/api/0-core.rush writes e.g. dot as ([T], [T]) -> Total<T>. Match a concrete result only after T has been bound.
+fn ty_total(s: Bytes, x: Ints, p: int, q: Bytes, y: Ints, r: int, b: Ints) -> bool {
+    if ty_char(s, x, p + 1) != 60 || ty_char(s, x, p + 3) != 62 { return false }
+    let mean = run_is(s.d, x.d[p * 2], x.d[p * 2 + 1], "Mean")
+    if !mean && !run_is(s.d, x.d[p * 2], x.d[p * 2 + 1], "Total") { return false }
+    for u in irange(0, b.n / 3) {
+        let t = b.d[u * 3 + 1]
+        if b.d[u * 3 + 2] != t + 1 || !ty_same(s, x, b.d[u * 3], s, x, p + 2) { continue }
+        let at = y.d[t * 2]
+        let end = y.d[t * 2 + 1]
+        let a = y.d[r * 2]
+        let z = y.d[r * 2 + 1]
+        if (end - at == 3 && run_is(q.d, at, end, "f16")) || (end - at == 4 && run_is(q.d, at, end, "bf16")) { return z - a == 3 && run_is(q.d, a, z, "f32") }
+        if !ty_number(q, at, end, 2) { return false }
+        if ty_number(q, at, end, 3) {
+            if mean { return z - a == 3 && run_is(q.d, a, z, "f64") }
+            if !run_is(q.d, at, end, "int") && !run_is(q.d, at + 1, end, "64") { return z - a == 3 && run_is(q.d, a, z, "int") }
+        }
+        return ty_same(q, y, t, q, y, r)
+    }
+    return false
 }
 
 fn kn_fits(k: Known, i: int, q: Bytes, a: int, z: int) -> int {
@@ -734,6 +833,7 @@ fn kn_fits(k: Known, i: int, q: Bytes, a: int, z: int) -> int {
     mut exact = 50
     while p * 2 < x.n && r * 2 < y.n {
         if ty_same(s, x, p, q, y, r) { p += 1 ; r += 1 ; continue }
+        if ty_total(s, x, p, q, y, r, b) { p += 4 ; r += 1 ; continue }
         // `mut` of a parameter may be left out in the query
         if x.d[p * 2 + 1] - x.d[p * 2] == 3 { if run_is(s.d, x.d[p * 2], s.n, "mut") { p += 1 ; exact = 46 ; continue } }
         let kind = ty_unknown(k, i, s, x.d[p * 2], x.d[p * 2 + 1])

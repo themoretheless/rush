@@ -1446,7 +1446,7 @@ fn ft_sharpen(m: Ir, mut o: Opt, v: int) {
 // Uses what is known about integers in function f; o.g is up to date, phis in the order of predecessors
 fn facts(mut m: Ir, mut o: Opt) -> bool {
     let before = o.changed
-    m.ops.shape[O_PI()] = 2
+    op_set_shape(m, O_PI(), 2)
     opt_room(o, m)
     ft_room(o, m)
     ft_names(m, o)

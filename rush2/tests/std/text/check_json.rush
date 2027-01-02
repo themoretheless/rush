@@ -181,10 +181,22 @@ fn quote(s: str) -> String {
     out
 }
 
+// JSON uses four hex digits for control characters. Rush source uses braces.
+fn json_literal(s: str) -> String {
+    mut out = "\""
+    for c in s.chars() {
+        if c == '"' || c == '\\' { out += "\\"; out.push(c) }
+        else if c < ' ' { out += f"\\u{u32(c):04x}" }
+        else { out.push(c) }
+    }
+    out += "\""
+    out
+}
+
 fn rand_jstr(mut rng: Rng) -> String {
     let words: [str] = ["a", "name", "é", "", "a b", "x\"y", "\\", "tab\t", "line\n", "long text", "\x01", "$ref"]
     let w = words[rng.range(0..words.len())]
-    quote(w)
+    json_literal(w)
 }
 
 fn rand_jnum(mut rng: Rng) -> String {
@@ -289,7 +301,7 @@ fn wrong(t: str) { match json.parse<List<Map<str, Part>>>(t) { Ok(_) => print("r
         }
         let keys: [str] = ["p", "é-1", "a b", "x"]
         let key = keys[rng.range(0..4)]
-        t += "{" + (if rng.bool() { "" } else { f"\"o\":{good},\r\n" }) + quote(key) + ": "
+        t += "{" + (if rng.bool() { "" } else { f"\"o\":{good},\r\n" }) + json_literal(key) + ": "
         let subs: [(str, str, str, str)] = [
             ("a text", "12", "name", "{\"name\": "),
             ("a number", "\"x y\"", "size", "{\"name\": \"a\", \"size\": "),
@@ -308,7 +320,8 @@ fn wrong(t: str) { match json.parse<List<Map<str, Part>>>(t) { Ok(_) => print("r
         calls.push(f"wrong({quote(t + bad + tail)})")
         loc_wants.push(f"{path_s}: expected {what}, got {bad} (line {line}, column {col})")
     }
-    let (got, err) = run_prog(f"{head}\nfn main() {{\n    {calls.join(\"\\n    \")}\n}}\n")?
+    let body = calls.join("\n    ")
+    let (got, err) = run_prog(f"{head}\nfn main() {{\n    {body}\n}}\n")?
     mut wrong = (got.len() - calls.len()).abs()
     if wrong > 0 { print(f"json: {got.len()} of {calls.len()} {err}") }
     for i in 0..texts.len().min(got.len()) {

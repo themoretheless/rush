@@ -1,0 +1,8 @@
+//! spec: 3.4 two mutable parameters cannot share a scalar field
+//! error: E0401 at 7:5
+struct Point { x: int, y: int }
+fn shift(mut x: int, mut y: int) { x += 2; y -= 1 }
+fn main() {
+    mut p = Point(7, 7)
+    shift(mut p.x, mut p.x)
+}

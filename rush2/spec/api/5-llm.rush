@@ -1,8 +1,17 @@
 // The library, part 6: model files, tokens, language models, conversations, tool servers.
 // module weights: layer 3. The numbers of a model file, seen where they lie
-enum Kind { F32, F16, BF16, I32, I8, Q8_0, Q6_K, Q5_K, Q4_K, Q4_0, MXFP4, Other(int) }      // Other: the number of a kind in GGUF that 6.4 does not know
+enum Kind { F32, F16, Q4_0, Q4_1, Q5_0, Q5_1, Q8_0, Q8_1, Q2_K, Q3_K, Q4_K, Q5_K, Q6_K, Q8_K, IQ2_XXS, IQ2_XS, IQ3_XXS, IQ1_S, IQ4_NL, IQ3_S, IQ2_S, IQ4_XS, I8, I16, I32, I64, F64, IQ1_M, BF16, TQ1_0, TQ2_0, MXFP4, NVFP4, Q1_0, Q2_0, F8_E4M3, PTQ1_0, Other(int) }
+impl Kind {
+    fn block(self) -> (int, int)
+    fn gguf(self) -> int
+    fn from_gguf(n: int) -> Kind
+    fn text(self) -> str
+    fn bytes(self, count: int) -> int?
+}
 struct Weight { name: str, kind: Kind, shape: [int], data: [u8] } // a view: nothing is read or copied
 impl Weight {
+    fn products(self, x: [f32], mut out: [f32]) noalloc
+    fn products_f32(self, x: [f32], mut out: [f32]) noalloc
     fn matvec(self, x: [f32], mut out: [f32]) noalloc             // [2] on the GPU: par(gpu)
     fn row(self, i: int, mut out: [f32]) noalloc                  // one row as f32: the vector of a token
     fn to_tensor<s>(self) -> Tensor<f32, s> ! Error               // a copy as f32; Err when the rank or a number in s differs
@@ -12,6 +21,7 @@ struct Weights                                                    // a view of t
 impl Weights {
     fn get(self, name: str) -> Weight?                            // an option, because the file is not trusted
     fn tensors(self) -> [Weight]
+    fn keys(self) -> List<str>
     fn metadata(self, key: str) -> Json?
     fn add<K, s>(mut self, name: str, x: Tensor<K, s>)            // out.add(t.name, x.quantize<q8_0>())
     fn set_metadata(mut self, key: str, value: Json)
@@ -19,6 +29,48 @@ impl Weights {
 // module gguf: layer 3
 fn decode(data: [u8]) -> Weights ! Error                          // gguf.decode(fs.mmap("model.gguf")?)?
 fn encode(w: Weights) -> List<u8>
+fn join(files: [[u8]]) -> Weights ! Error
+fn open_parts(paths: [str]) -> Weights ! Error uses fs.read
+enum Family { Llama, Qwen2, Qwen3, Qwen2Moe, Qwen3Moe, Gemma3, Bert, NomicBert, Dense }
+impl Family { fn encoder(self) -> bool  fn key(self) -> str }
+enum Evidence { Declared, Namespace, Signature, Hint }
+struct Architecture { family: Family, declared: str?, namespace: str, evidence: Evidence }
+enum Transfer { PassThrough, Relu, Silu, Gelu, Tanh, Sigmoid }
+struct ProjectionInfo { weight: str, bias: str?, input: int, output: int, activation: Transfer }
+@tag("op") @names(snake) enum GraphOp {
+    Linear(x: int, weight: str, bias: str?),
+    Add(x: int, y: int), Mul(x: int, y: int),
+    Gain(x: int, weight: str), Offset(x: int, bias: str),
+    Scale(x: int, factor: f32), Activate(x: int, kind: Transfer),
+    RmsNorm(x: int, eps: f32), LayerNorm(x: int, eps: f32), Softmax(x: int)
+}
+struct Network { input: int, nodes: List<GraphOp>, version: int = 1 }
+impl Network { fn attach(self, w: Weights) -> Weights ! Error }
+struct DenseGraph { layers: List<ProjectionInfo>, nodes: List<GraphOp> = [], widths: List<int> = [] }
+impl DenseGraph { fn input_width(self) -> int  fn output_width(self) -> int  fn linear_output(self) -> bool }
+fn detect(w: Weights) -> Architecture ! Error
+fn projections(w: Weights) -> DenseGraph ! Error
+fn linear<input, output>(w: Weights, name: str, part: int = 0) -> Linear<input, output> ! Error
+fn affine<input, output>(w: Weights, name: str, bias: str, part: int = 0) -> Affine<input, output> ! Error
+fn frozen<input, output>(w: Weights, name: str, part: int = 0, nf4: bool = false) -> FrozenLinear<input, output> ! Error
+fn lora<input, output, rank>(w: Weights, name: str, mut rng: Rng, alpha: f32? = None, part: int = 0) -> LoRA<input, output, rank> ! Error
+fn qlora<input, output, rank>(w: Weights, name: str, mut rng: Rng, alpha: f32? = None, part: int = 0) -> LoRA<input, output, rank> ! Error
+struct TensorInfo { name: str, kind: Kind, shape: [int], bytes: int, part: int, offset: int }
+struct Directory { architecture: str? }
+fn directory(paths: [str]) -> Directory ! Error uses fs.read
+impl Directory {
+    fn get(self, name: str) -> TensorInfo?
+    fn tensors(self) -> [TensorInfo]
+}
+// module nf4: layer 3
+struct Matrix
+fn pack(w: Weight) -> Matrix ! Error
+impl Matrix {
+    fn rows_view(self, first: int, count: int) -> Matrix noalloc
+    fn bytes(self) -> int
+    fn row(self, i: int, mut out: [f32]) noalloc
+    fn products(self, x: [f32], mut out: [f32], transpose: bool = false) noalloc
+}
 // module safetensors: layer 3
 fn decode(data: [u8]) -> Weights ! Error
 fn encode<X>(x: X) -> List<u8>                                    // the tensors that nn.named_parameters finds
@@ -50,19 +102,37 @@ impl Tokenizer {
 impl Decoder { fn push(mut self, id: int) -> str }                // holds back a character that is not complete
 
 // module llm: layer 5
+const DENSE_EXPERTS = 0
 struct Plan { context: int, sessions: int, device: Device, mapped: int, copied: int, cache: int, scratch: int, total: int }      // bytes; print shows a table
-struct Model { tokenizer: Tokenizer, context: int }               // read only; storing it copies an address
+struct Model { tokenizer: Tokenizer, context: int, architecture: Architecture }               // read only; storing it copies an address
 struct Session                                                    // the cache of one conversation
 struct Checkpoint
 struct Choice { index: int, probabilities: List<f32> }
 struct Sampler { temperature: f32? = None, top_k: int? = None, top_p: f32? = None, min_p: f32? = None, repeat_penalty: f32 = 1, seed: int = 0, bias: Map<int, f32> = Map(), grammar: Grammar? = None }      // None: what the model file recommends, else greedy
 struct Grammar
-fn plan(w: Weights, context: int = 8192, sessions: int = 1, memory: int? = None, device: Device = Auto, repack: bool = false) -> Plan ! Error      // Err says what would fit; repack (stage 2): panels in own memory, faster, costs a copy
+fn plan(w: Weights, context: int = 8192, sessions: int = 1, memory: int? = None, device: Device = Auto, repack: bool = false) -> Plan ! Error      // Err says what would fit. repack budgets shared panels for projections with f32 inputs
 fn load(w: Weights, plan: Plan? = None) -> Model ! Error          // None: llm.plan(w)
+fn open(path: str, context: int = 8192, memory: int? = None) -> Model ! Error uses fs.read(path)
 fn benchmark(m: Model) -> Speed                                   // [2] prompt and answer, and the limit that the memory sets
 struct Speed { prompt: f64, answer: f64, bytes_per_token: int, share_of_bandwidth: f64 }      // [2]
+struct BlockShape { width: int, queries: int, kv: int, heads: int, groups: int, hidden: int, experts: int }
 impl Model {
+    fn adapter<input, output, rank>(self, name: str, part: int = 0, first: int? = None) -> LoRA<input, output, rank> ! Error
+    fn depth(self) -> int
+    fn block_shape(self, index: int) -> BlockShape ! Error
+    fn typed_attention<width, kv = width, queries = width>(self, index: int, packed: bool = false, adapters: bool = false) -> SelfAttention<width, kv, queries> ! Error
+    fn typed_ffn<width, hidden>(self, index: int, expert: int? = None, packed: bool = false, adapters: bool = false) -> FeedForward<width, hidden> ! Error
+    fn typed_moe<width, hidden, count, shared = hidden>(self, index: int, packed: bool = false, adapters: bool = false) -> Mixture<width, count> ! Error
+    fn assemble_block<width>(self, index: int, attention: Stage<width>, feed_forward: Stage<width>) -> TransformerBlock<width> ! Error
+    fn typed_block<width, hidden, kv = width, queries = width, experts = DENSE_EXPERTS, shared = hidden>(self, index: int, packed: bool = false, adapters: bool = false) -> TransformerBlock<width> ! Error
+    fn decoder_with<vocab, width>(self, blocks: Stack<width>, packed: bool = false) -> TransformerDecoder<vocab, width> ! Error
+    fn typed_decoder<vocab, width, hidden, kv = width, queries = width, experts = DENSE_EXPERTS, shared = hidden>(self, packed: bool = false) -> TransformerDecoder<vocab, width> ! Error
+    fn packed_decoder_with<vocab, width>(self, blocks: Stack<width>, adapters: bool = false) -> PackedDecoder<vocab, width> ! Error
+    fn packed_decoder<vocab, width, hidden, kv = width, queries = width, experts = DENSE_EXPERTS, shared = hidden>(self, adapters: bool = false) -> PackedDecoder<vocab, width> ! Error
+    fn f32_projections(self) -> Model
     fn session(self) -> Session
+    fn chat(self, system: str = "", tools: List<Tool> = [], sampler: Sampler = Sampler(), limits: Limits = Limits()) -> Chat<Session>
+    fn complete(self, prompt: str, max_tokens: int? = None, sampler: Sampler = Sampler(), on: fn(str) = |piece| {}) -> Reply ! Error
     fn embed(self, text: str) -> Tensor<f32, [_]> ! Error         // [2] length 1
     fn choose(self, text: str, options: [str]) -> Choice ! Error  // [2] reads the numbers, writes nothing
 }
@@ -94,12 +164,256 @@ fn chat<S: Speaker>(speaker: S, system: str = "", tools: List<Tool> = [], sample
 impl<S: Speaker> Chat<S> {
     fn send(mut self, text: str, on: fn(Event) = |e| {}) -> Reply ! Error      // asks, runs the tools, asks again until the model ends
     fn ask<T>(mut self, text: str) -> T ! Error                   // the answer as a value: a grammar for a file, a schema for a hosted model
+    fn ask_checked<T>(mut self, text: str, validate: fn(T) ! Error, retry: str = "") -> T ! Error  // keep only validated replies, optionally retry once with this extra instruction
 }
 enum Api { Messages, Responses, Completions }
 struct Remote
 fn remote(api: Api, model: str, key: Secret<str>, url: str = "", extra: Json? = None) -> Remote      // moves the key; "": the usual address; extra: fields added to every request
 impl Speaker for Session { fn turn(mut self, messages: [Message], tools: [Tool], how: Sampler, limits: Limits, on: fn(Event)) -> (Message, Reply) ! Error }
 impl Speaker for Remote { fn turn(mut self, messages: [Message], tools: [Tool], how: Sampler, limits: Limits, on: fn(Event)) -> (Message, Reply) ! Error }
+
+// module distributed: layer 5
+struct Group
+struct Stats { loss: f32, tokens: int }
+fn host(listener: Listener, size: int, key: str, timeout: Duration = Duration.from_secs(120)) -> Group ! Error
+fn join(host: str, port: int, rank: int, size: int, key: str, timeout: Duration = Duration.from_secs(120)) -> Group ! Error uses net(host, port)
+fn start(master: str, port: int, rank: int, size: int, key: str, timeout: Duration = Duration.from_secs(120)) -> Group ! Error
+fn from_env(timeout: Duration = Duration.from_secs(120)) -> Group ! Error
+fn launch(program: str, args: [str], size: int, cuda: [int] = []) ! Error uses env, proc(program), listen("127.0.0.1:0")
+impl Group {
+    fn rank(self) -> int
+    fn size(self) -> int
+    fn rounds(self) -> int
+    fn close(mut self)
+    fn barrier(mut self, name: str) ! Error
+    fn reduce<X>(mut self, mut gradient: X, loss: f32, tokens: int, state: [u8; 32]) -> Stats ! Error
+}
+struct Batch
+impl Batch {
+    fn clear(mut self)
+    fn add<X>(mut self, mut gradient: X, loss: f32, tokens: int) ! Error
+    fn mean<X>(self, mut gradient: X) -> Stats ! Error
+}
+
+impl<X> AdamW<X> {
+    fn checkpoint(self, model: X, path: str, tag: str = "") ! Error uses fs.write(path)
+    fn resume(mut self, mut model: X, path: str, tag: str = "") ! Error uses fs.read(path)
+    fn step_distributed(mut self, mut group: Group, mut model: X, mut grad: X, loss: f32, count: int, objective: str) -> Stats ! Error
+}
+impl<X> SGD<X> {
+    fn checkpoint(self, model: X, path: str, tag: str = "") ! Error uses fs.write(path)
+    fn resume(mut self, mut model: X, path: str, tag: str = "") ! Error uses fs.read(path)
+    fn step_distributed(mut self, mut group: Group, mut model: X, mut grad: X, loss: f32, count: int, objective: str) -> Stats ! Error
+}
+
+// module nn additions: layer 5
+fn value_and_grad_on<X>(f: fn(X) -> f32, at: X, device: Device) -> (f32, X) ! Error
+fn grad_on<X>(f: fn(X) -> f32, at: X, device: Device) -> X ! Error
+
+// module transformer: layer 5
+struct Trainer
+struct Metrics { loss: f64, perplexity: f64, tokens: int }
+fn new(tokenizer: Tokenizer, dim: int = 64, heads: int = 4, layers: int = 2, context: int = 128, lr: f32 = 0.003, seed: int = 0) -> Trainer ! Error
+fn resume(path: str) -> Trainer ! Error uses fs.read(path)
+impl Trainer {
+    fn encode(self, text: str) -> List<int>
+    fn steps(self) -> int
+    fn use_device(mut self, device: Device) ! Error
+    fn device(self) -> Device
+    fn evaluate(self, ids: [int], window: int? = None) -> Metrics ! Error
+    fn step(mut self, ids: [int]) -> f32 ! Error
+    fn step_batch(mut self, batch: [List<int>]) -> f32 ! Error
+    fn step_distributed(mut self, mut group: Group, ids: [int]) -> f32 ! Error
+    fn fit_distributed(mut self, mut group: Group, ids: [int], steps: int, window: int? = None, on: fn(int, f32) = |i, value| {}) -> f32 ! Error
+    fn fit(mut self, ids: [int], steps: int, window: int? = None, on: fn(int, f32) = |i, value| {}) -> f32 ! Error
+    fn weights(self) -> Weights
+    fn save(self, path: str) ! Error uses fs.write(path)
+    fn checkpoint(self, path: str) ! Error uses fs.write(path)
+}
+
+// module finetune: layer 5
+enum Tuning { LoRA, QLoRA, Full }
+struct Config {
+    method: Tuning = LoRA, rank: int = 8, alpha: f32 = 16, targets: List<String> = []
+    lr: f32 = 0.001, weight_decay: f32 = 0, context: int = 512, seed: int = 0, max_parameters: int? = None
+}
+struct TuningPlan {
+    targets: List<String>, parameters: int, base_bytes: int
+    nf4_bytes: int, four_bit_matrices: int, optimizer_bytes: int
+}
+struct FineTuner
+struct Example { ids: List<int>, start: int = 1 }
+fn plan(w: Weights, config: Config = Config()) -> TuningPlan ! Error
+fn load(w: Weights, config: Config = Config()) -> FineTuner ! Error
+fn open(path: str, config: Config = Config()) -> FineTuner ! Error uses fs.read(path)
+fn resume(base: str, checkpoint: str) -> FineTuner ! Error uses fs.read(base), fs.read(checkpoint)
+fn resume_on(w: Weights, checkpoint: str) -> FineTuner ! Error uses fs.read(checkpoint)
+fn from_adapter(base: str, adapter: str) -> FineTuner ! Error uses fs.read(base), fs.read(adapter)
+fn adapter_on(w: Weights, adapter: str) -> FineTuner ! Error uses fs.read(adapter)
+fn attach(base: str, adapter: str) -> Model ! Error uses fs.read(base), fs.read(adapter)
+fn import_lora(w: Weights, data: Weights, lr: f32 = 0.001, context: int = 512, max_parameters: int? = None) -> FineTuner ! Error
+impl FineTuner {
+    fn adapter<input, output, rank>(self, name: str, part: int = 0, first: int? = None) -> LoRA<input, output, rank> ! Error
+    fn linear<input, output>(self, name: str, part: int = 0) -> Linear<input, output> ! Error
+    fn affine<input, output>(self, name: str, bias: str, part: int = 0) -> Affine<input, output> ! Error
+    fn plan(self) -> TuningPlan
+    fn config(self) -> Config
+    fn steps(self) -> int
+    fn encode(self, text: str) -> List<int>
+    fn use_device(mut self, device: Device) ! Error
+    fn device(self) -> Device
+    fn evaluate(self, ids: [int], window: int? = None) -> Metrics ! Error
+    fn step(mut self, ids: [int], start: int = 1) -> f32 ! Error
+    fn example(self, prompt: str, completion: str, eos: bool = false) -> Example ! Error
+    fn evaluate_examples(self, samples: [Example]) -> Metrics ! Error
+    fn step_examples(mut self, samples: [Example]) -> f32 ! Error
+    fn fit_examples(mut self, samples: [Example], steps: int, batch: int = 1, on: fn(int, f32) = |i, value| {}) -> f32 ! Error
+    fn fit_examples_distributed(mut self, mut group: Group, samples: [Example], steps: int, batch: int = 1, on: fn(int, f32) = |i, value| {}) -> f32 ! Error
+    fn step_batch(mut self, batch: [List<int>]) -> f32 ! Error
+    fn step_distributed(mut self, mut group: Group, ids: [int], start: int = 1) -> f32 ! Error
+    fn fit(mut self, ids: [int], steps: int, window: int? = None, on: fn(int, f32) = |i, v| {}) -> f32 ! Error
+    fn fit_distributed(mut self, mut group: Group, ids: [int], steps: int, window: int? = None, on: fn(int, f32) = |i, value| {}) -> f32 ! Error
+    fn weights(self) -> Weights ! Error
+    fn model(self) -> Model ! Error
+    fn adapter_decoder<vocab, width, hidden, kv = width, queries = width, experts = DENSE_EXPERTS, shared = hidden>(self) -> PackedDecoder<vocab, width> ! Error
+    fn with_adapters<vocab, width>(self, model: PackedDecoder<vocab, width>) -> FineTuner ! Error
+    fn save(self, path: str) ! Error uses fs.write(path)
+    fn checkpoint(self, path: str) ! Error uses fs.write(path)
+    fn save_adapter(self, path: str) ! Error uses fs.write(path)
+}
+struct Custom
+struct Activation                        // record.Rec<[_, _]>
+struct Loss                              // record.Rec<[1]>
+struct Layers
+impl Layers {
+    fn input(self, data: Tensor<f32, [_, _]>) -> Activation
+    fn linear(self, name: str, x: Activation, part: int = 0) -> Activation ! Error
+    fn embedding(self, name: str, ids: [int]) -> Activation ! Error
+    fn vector(self, name: str, rows: int) -> Activation ! Error
+}
+fn custom_plan(w: Weights, config: Config = Config(method: Full)) -> TuningPlan ! Error
+fn directory_plan(d: Directory, config: Config = Config(method: Full)) -> TuningPlan ! Error
+fn custom(w: Weights, config: Config = Config(method: Full)) -> Custom ! Error
+fn resume_custom(w: Weights, checkpoint: str) -> Custom ! Error uses fs.read(checkpoint)
+fn custom_adapter(w: Weights, adapter: str) -> Custom ! Error uses fs.read(adapter)
+fn import_custom_lora(w: Weights, data: Weights, lr: f32 = 0.001, max_parameters: int? = None) -> Custom ! Error
+impl Custom {
+    fn with_adapters<T>(self, model: T) -> Custom ! Error
+    fn adapter<input, output, rank>(self, name: str, part: int = 0, first: int? = None) -> LoRA<input, output, rank> ! Error
+    fn linear<input, output>(self, name: str, part: int = 0) -> Linear<input, output> ! Error
+    fn affine<input, output>(self, name: str, bias: str, part: int = 0) -> Affine<input, output> ! Error
+    fn plan(self) -> TuningPlan
+    fn config(self) -> Config
+    fn steps(self) -> int
+    fn use_device(mut self, device: Device) ! Error
+    fn device(self) -> Device
+    fn forward(self, body: fn(Layers) -> Activation ! Error) -> Tensor<f32, [_, _]> ! Error
+    fn loss(self, body: fn(Layers) -> Loss ! Error) -> f32 ! Error
+    fn train(mut self, body: fn(Layers) -> Loss ! Error) -> f32 ! Error
+    fn train_distributed(mut self, mut group: Group, count: int, objective: str, body: fn(Layers) -> Loss ! Error) -> f32 ! Error
+    fn index(self, name: str) -> int ! Error
+    fn matrices(self) -> List<Tensor<f32, [_, _]>> ! Error
+    fn step(mut self, loss: f32, gradients: [Tensor<f32, [_, _]>]) ! Error
+    fn minimize(mut self, objective: fn(List<Tensor<f32, [_, _]>>) -> (f32, List<Tensor<f32, [_, _]>>)) -> f32 ! Error
+    fn step_distributed(mut self, mut group: Group, loss: f32, gradients: [Tensor<f32, [_, _]>], tokens: int, objective: str) -> f32 ! Error
+    fn weights(self) -> Weights ! Error
+    fn save(self, path: str) ! Error uses fs.write(path)
+    fn checkpoint(self, path: str) ! Error uses fs.write(path)
+    fn save_adapter(self, path: str) ! Error uses fs.write(path)
+}
+
+struct DenseModel
+fn dense(w: Weights, config: Config = Config()) -> DenseModel ! Error
+fn resume_dense(w: Weights, checkpoint: str) -> DenseModel ! Error uses fs.read(checkpoint)
+fn dense_adapter(w: Weights, path: str) -> DenseModel ! Error uses fs.read(path)
+impl DenseModel {
+    fn with_adapters<T>(self, model: T) -> DenseModel ! Error
+    fn adapter_layer<input, output>(self, index: int) -> Projection<input, output> ! Error
+    fn adapter<input, output, rank>(self, index: int) -> LoRA<input, output, rank> ! Error
+    fn adapted<input, output, rank>(self, index: int) -> Projection<input, output> ! Error
+    fn graph(self) -> DenseGraph
+    fn plan(self) -> TuningPlan
+    fn steps(self) -> int
+    fn config(self) -> Config
+    fn use_device(mut self, device: Device) ! Error
+    fn device(self) -> Device
+    fn linear<input, output>(self, index: int) -> Linear<input, output> ! Error
+    fn affine<input, output>(self, index: int) -> Affine<input, output> ! Error
+    fn predict(self, x: Mat) -> Mat ! Error
+    fn loss(self, x: Mat, target: Mat) -> f32 ! Error
+    fn train(mut self, x: Mat, target: Mat) -> f32 ! Error
+    fn train_distributed(mut self, mut group: Group, x: Mat, target: Mat) -> f32 ! Error
+    fn label_loss(self, x: Mat, labels: [int]) -> f32 ! Error
+    fn train_labels(mut self, x: Mat, labels: [int]) -> f32 ! Error
+    fn train_labels_distributed(mut self, mut group: Group, x: Mat, labels: [int]) -> f32 ! Error
+    fn weights(self) -> Weights ! Error
+    fn save(self, path: str) ! Error uses fs.write(path)
+    fn checkpoint(self, path: str) ! Error uses fs.write(path)
+    fn save_adapter(self, path: str) ! Error uses fs.write(path)
+}
+
+// module wordpiece: layer 3
+struct WordPiece
+fn from_gguf(w: Weights, lowercase: bool = true, strip_accents: bool = true) -> WordPiece ! Error
+impl WordPiece {
+    fn len(self) -> int
+    fn encode(self, text: str) -> List<int>
+}
+
+// module encoder: layer 5
+struct EncoderModel
+fn model(w: Weights, context: int = 512) -> EncoderModel ! Error
+impl EncoderModel {
+    fn depth(self) -> int
+    fn encode(self, text: str) -> List<int>
+    fn typed_attention<width>(self, index: int, packed: bool = false, adapters: bool = false) -> SelfAttention<width> ! Error
+    fn typed_ffn<width, hidden>(self, index: int, packed: bool = false, adapters: bool = false) -> FeedForward<width, hidden> ! Error
+    fn assemble_block<width>(self, index: int, attention: Stage<width>, feed_forward: Stage<width>) -> EncoderBlock<width> ! Error
+    fn typed_block<width, hidden>(self, index: int, packed: bool = false, adapters: bool = false) -> EncoderBlock<width> ! Error
+    fn encoder_with<vocab, width>(self, blocks: Stack<width>, packed: bool = false, adapters: bool = false) -> TransformerEncoder<vocab, width> ! Error
+    fn typed_encoder<vocab, width, hidden>(self, packed: bool = false, adapters: bool = false) -> TransformerEncoder<vocab, width> ! Error
+}
+struct TextEncoder
+struct SentencePair { left: List<int>, right: List<int>, score: f32 }
+fn plan(w: Weights, config: Config = Config()) -> TuningPlan ! Error
+fn load(w: Weights, config: Config = Config()) -> TextEncoder ! Error
+fn resume(w: Weights, checkpoint: str) -> TextEncoder ! Error uses fs.read(checkpoint)
+fn adapter_on(w: Weights, path: str) -> TextEncoder ! Error uses fs.read(path)
+impl TextEncoder {
+    fn adapter<input, output, rank>(self, name: str, part: int = 0, first: int? = None) -> LoRA<input, output, rank> ! Error
+    fn model(self) -> EncoderModel
+    fn adapter_encoder<vocab, width, hidden>(self) -> TransformerEncoder<vocab, width> ! Error
+    fn with_adapters<vocab, width>(self, model: TransformerEncoder<vocab, width>) -> TextEncoder ! Error
+    fn linear<input, output>(self, name: str, part: int = 0) -> Linear<input, output> ! Error
+    fn affine<input, output>(self, name: str, bias: str, part: int = 0) -> Affine<input, output> ! Error
+    fn plan(self) -> TuningPlan
+    fn config(self) -> Config
+    fn steps(self) -> int
+    fn use_device(mut self, device: Device) ! Error
+    fn device(self) -> Device
+    fn encode(self, text: str) -> List<int>
+    fn embed_ids(self, ids: [int]) -> List<f32> ! Error
+    fn embed(self, text: str) -> List<f32> ! Error
+    fn similarity(self, left: str, right: str) -> f32 ! Error
+    fn pair(self, left: str, right: str, score: f32) -> SentencePair ! Error
+    fn evaluate(self, pairs: [SentencePair]) -> f64 ! Error
+    fn step(mut self, pairs: [SentencePair]) -> f32 ! Error
+    fn step_distributed(mut self, mut group: Group, pairs: [SentencePair]) -> f32 ! Error
+    fn fit_distributed(mut self, mut group: Group, pairs: [SentencePair], steps: int, on: fn(int, f32) = |i, value| {}) -> f32 ! Error
+    fn weights(self) -> Weights ! Error
+    fn save(self, path: str) ! Error uses fs.write(path)
+    fn checkpoint(self, path: str) ! Error uses fs.write(path)
+    fn save_adapter(self, path: str) ! Error uses fs.write(path)
+}
+
+// module finetune additions: layer 5
+struct Encoder                                                 // same type as encoder.TextEncoder
+enum Trainable { DecoderJob(FineTuner), EncoderJob(Encoder), DenseJob(DenseModel) }
+impl Trainable { fn steps(self) -> int  fn plan(self) -> TuningPlan }
+fn auto_plan(w: Weights, config: Config = Config()) -> TuningPlan ! Error
+fn auto(w: Weights, config: Config = Config()) -> Trainable ! Error
+fn open_auto(path: str, config: Config = Config()) -> Trainable ! Error uses fs.read(path)
+fn resume_auto(w: Weights, checkpoint: str) -> Trainable ! Error uses fs.read(checkpoint)
 
 // module eval: layer 5 [2]
 fn perplexity(m: Model, ids: [int]) -> f64 ! Error
@@ -110,4 +424,9 @@ fn agreement(a: Model, b: Model, prompts: [str], steps: int = 128) -> f64 ! Erro
 struct Server
 fn connect(target: str) -> Server ! Error                         // a URL or a command line; for servers known only at run time
 fn serve(tools: List<Tool>) ! Error                               // the same as rush mcp serve
-impl Server { fn tools(self) -> List<Tool> ! Error  fn call(self, name: str, input: Json) -> Json ! Error }
+impl Server {
+    fn tools(self) -> List<Tool> ! Error
+    fn call(self, name: str, input: Json) -> Json ! Error
+    fn digest(self) -> String
+    fn close(self) ! Error
+}

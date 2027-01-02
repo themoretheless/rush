@@ -541,7 +541,6 @@ fn ra_costs(mut c: A64, r: int, half: bool) -> int {
     return most
 }
 
-// Finds the register and the part of piece p that save most; c.ra.label tells the part. -1 = nothing is worth it
 // Has a register with these costs and this price been looked at? Two sums over the costs stand for them. If they are ever equal by chance, a
 // register is passed over, which costs speed and nothing else
 fn ra_seen(mut c: A64, n: int, price: int) -> bool {
@@ -562,6 +561,56 @@ fn ra_seen(mut c: A64, n: int, price: int) -> bool {
     return false
 }
 
+// Reuse the scratch list for ra_seen until the ranked candidates are known.
+// The first scan of a long piece only needs the upper bound from ra_costs.
+// Most spans just carry the value through. With no outside edges and no
+// positive saving such a span contributes zero for every register. Keep
+// the others in node order, together with the edge range made by ra_links.
+fn ra_savings(mut c: A64) {
+    mut next = 0
+    for i in irange(0, c.ra.node.n) {
+        let start = next
+        mut zero = c.ra.zero.d[i]
+        while next < c.ra.out.n && c.ra.out.d[next] == i {
+            if c.ra.out.d[next + 1] >= 0 { zero += c.ra.out.d[next + 3] }
+            next += 5
+        }
+        let one = c.ra.one.d[i]
+        if start == next && zero <= one { continue }
+        let a = c.ra.node.d[i]
+        ints_push(c.ra.same, c.ra.t.span.d[a])
+        ints_push(c.ra.same, c.ra.t.live.d[a])
+        ints_push(c.ra.same, zero)
+        ints_push(c.ra.same, one)
+        ints_push(c.ra.same, start)
+        ints_push(c.ra.same, next)
+    }
+}
+
+fn ra_bound(c: A64, r: int, half: bool) -> int {
+    mut most = 0
+    mut i = 0
+    while i < c.ra.same.n {
+        let s = c.ra.same.d[i]
+        let live = c.ra.same.d[i + 1]
+        if (c.ra.occ[r * c.ra.ns + s] & live) == 0 && (!half || (c.ra.upper.d[s] & live) == 0) {
+            let zero = c.ra.same.d[i + 2]
+            mut one = c.ra.same.d[i + 3]
+            mut j = c.ra.same.d[i + 4]
+            let end = c.ra.same.d[i + 5]
+            while j < end && one < CUT_NEVER() {
+                let q = c.ra.out.d[j + 1]
+                if q != r { one += if q >= 0 { c.ra.out.d[j + 4] } else { c.ra.out.d[j + 2] } }
+                j += 5
+            }
+            if one < CUT_NEVER() { most += max2(zero - one, 0) }
+        }
+        i += 6
+    }
+    return most
+}
+
+// Find the best register and part of piece p. c.ra.label tells the part, -1 means no gain.
 fn ra_best_part(mut c: A64, p: int) -> int {
     let w = c.ra.p.web.d[p]
     let kind = c.t.kind.d[w]
@@ -573,20 +622,22 @@ fn ra_best_part(mut c: A64, p: int) -> int {
     mut gain = 0
     mut k = kind * 64
     let end = k + c.ra.count.d[kind]
-    // Registers that are free in the whole piece have the same costs, and then the same answer: only the first of them is looked at
     c.ra.same.n = 0
     // In a long life each look costs much and the best one is nearly always among the two that could save most
     mut one = 0 - 1
     mut two = 0 - 1
     if n > 48 {
+        ra_savings(c)
         mut high = 0
         mut next = 0
         for z in irange(k, end) {
             let r1 = c.ra.order.d[z]
-            let could = ra_costs(c, r1, kind == 2 && r1 >= 40 && r1 <= 47) + once - ra_price(c, p, r1)
+            let could = ra_bound(c, r1, kind == 2 && r1 >= 40 && r1 <= 47) + once - ra_price(c, p, r1)
             if could > high { next = high ; two = one ; high = could ; one = z } else if could > next { next = could ; two = z }
         }
     }
+    // ra_seen now uses this list for registers with identical costs.
+    c.ra.same.n = 0
     while k < end {
         if n > 48 && k != one && k != two { k += 1 ; continue }
         let r = c.ra.order.d[k]

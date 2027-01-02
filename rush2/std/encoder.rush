@@ -1,0 +1,561 @@
+//! Train BERT and Nomic BERT text embeddings from GGUF sentence pairs.
+//! Both sides share one set of leaves. The loss is the squared difference
+//! between the cosine similarity of the two embeddings and the requested score.
+
+type Row = record.Rec<[_, _]>
+type Matrix = Tensor<f32, [_, _]>
+type Params = List<Matrix>
+
+struct Linear { weight: int, bias: int }
+struct PairNorm { weight: int, bias: int }
+struct Layer {
+    q: Linear, k: Linear, v: Linear, output: Linear, attention: PairNorm
+    up: Linear, gate: Linear, down: Linear, norm: PairNorm
+}
+struct Network {
+    w: weights.Weights, tokens: wordpiece.WordPiece, width: int, heads: int, context: int
+    table: int, positions: int, types: int, norm: PairNorm, layers: List<Layer>
+    eps: f32, speed: List<f64>, pooling: int
+}
+
+pub struct TextEncoder { net: Network, state: finetune.State }
+
+/// A read-only view used to build layers from the file or the current
+/// training state. Constructing a view of a file needs no optimizer.
+pub struct EncoderModel { net: Network, state: finetune.State? = None, freeze_auxiliary: bool = false }
+
+pub fn model(w: weights.Weights, context: int = 512) -> EncoderModel ! Error {
+    Ok(EncoderModel(net: network(w, finetune.Config(context:))?))
+}
+
+impl TextEncoder {
+    /// The current parameters, including separate adapters.
+    pub fn model(self) -> EncoderModel { EncoderModel(self.net, Some(self.state)) }
+
+    /// Import only the adapter factors as trainable parameters. Fused
+    /// attention retains its shared factor and embeddings keep every row.
+    pub fn adapter_encoder<vocab, width, hidden>(self) -> nn.Encoder<vocab, width> ! Error {
+        if self.state.config.method == Full { return Err(Error("full training has no separate adapter", Unsupported)) }
+        let source = EncoderModel(self.net, Some(self.state), freeze_auxiliary: true)
+        mut net = source.typed_encoder<vocab, width, hidden>(adapters: true)?
+        if nn.parameter_count(net) != self.plan().parameters { return Err(Error("encoder adapter parameter count differs from plan", Format)) }
+        net.binding.source = finetune.source_key(self.state)
+        net.binding.layout = crypto.sha256(nn.parameter_layout(net))
+        Ok(net)
+    }
+
+    /// Return a fresh trainer with the factors of this adapter_encoder.
+    pub fn with_adapters<vocab, width>(self, model: nn.Encoder<vocab, width>) -> Self ! Error {
+        Ok(TextEncoder(self.net, finetune.collect_adapter(self.state, model, model.binding)?))
+    }
+}
+
+impl EncoderModel {
+    pub fn depth(self) -> int { self.net.layers.len() }
+    pub fn encode(self, text: str) -> List<int> { self.net.tokens.encode(text) }
+
+    fn layer(self, index: int, width: int) -> Layer ! Error {
+        if !(0 <= index < self.depth()) { return Err(Error(f"block {index} is outside this encoder")) }
+        if width != self.net.width { return Err(Error(f"expected encoder width {self.net.width}", Format)) }
+        Ok(self.net.layers[index])
+    }
+
+    // A combined QKV projection is read by output rows. Adapters use the
+    // corresponding rows of the up factor and the complete down factor.
+    fn rows(self, i: int, first: int, n: int) -> Matrix ! Error {
+        let e = self.net.w.entries[i]
+        let cols = finetune.width(e.shape)
+        if first < 0 || n <= 0 || first + n > finetune.height(e.shape) {
+            return Err(Error(f"invalid rows of {e.name}", Format))
+        }
+        if let Some(s) = self.state { return finetune.merged_rows(self.net.w, s, i, 0, first, n) }
+        mut m = Matrix.zeros([n, cols])
+        for r in 0..n { self.net.w.weight(e).row(first + r, mut m.items[r * cols..(r + 1) * cols]) }
+        if !m.flatten().all(|v| v.is_finite()) { return Err(Error(f"nonfinite weight in {e.name}", Format)) }
+        Ok(m)
+    }
+
+    fn vector<width>(self, i: int, first: int = 0) -> nn.Vector<width> ! Error {
+        let data = self.rows(i, 0, 1)?.flatten()
+        if first < 0 || first + width > data.len() { return Err(Error("invalid encoder vector", Format)) }
+        Ok(nn.Vector<width>.from(data[first..first + width], [width]))
+    }
+
+    fn norm<width>(self, l: PairNorm) -> nn.Stage<width> ! Error {
+        let norm = nn.LayerNorm<width>(self.vector<width>(l.weight)?, self.vector<width>(l.bias)?, self.net.eps)
+        Ok(llm.auxiliary_layer<width>(norm, self.freeze_auxiliary))
+    }
+
+    fn edits(self) -> llm.Edits ! Error {
+        if let Some(s) = self.state {
+            if s.config.method != Full { return Ok(finetune.adapters(s)) }
+        }
+        Err(Error("expected an encoder with separate adapters", Unsupported))
+    }
+
+    fn projection<input, output>(self, p: Linear, mode: llm.ProjectionMode, first: int = 0) -> nn.Projection<input, output> ! Error {
+        let e = self.net.w.entries[p.weight]
+        let n = finetune.height(e.shape)
+        if input != finetune.width(e.shape) || first < 0 || first + output > n {
+            return Err(Error(f"{e.name} does not supply a {output} by {input} projection", Format))
+        }
+        if mode != Trainable {
+            if mode == Fixed && self.state.is_some() { return Err(Error("packed projections require the original encoder weights", Unsupported)) }
+            let edits = if mode == Preserve { self.edits()? } else { llm.Edits() }
+            let (base, delta) = finetune.projection_parts<input, output>(self.net.w, edits, p.weight, 0, Some(first))?
+            mut layer: nn.Projection<input, output> = base
+            // For a fused projection the caller adds one shared update.
+            if n == output {
+                if let Some(d) = delta { layer = nn.LoRA<input, output, _>(base, d.down, d.up, d.scale, d.origin) }
+            }
+            if p.bias < 0 { return Ok(layer) }
+            let bias = nn.Bias<output>(self.vector<output>(p.bias, first)?)
+            return Ok(layer.then(llm.auxiliary_layer<output>(bias, self.freeze_auxiliary)))
+        }
+        let w: nn.Mat<output, input> = self.rows(p.weight, first, output)?
+        if p.bias < 0 { return Ok(nn.Linear<input, output>(w.transpose())) }
+        Ok(nn.Affine<input, output>(w.transpose(), self.vector<output>(p.bias, first)?))
+    }
+
+    pub fn typed_attention<width>(self, index: int, packed: bool = false, adapters: bool = false) -> nn.SelfAttention<width> ! Error {
+        let l = self.layer(index, width)?
+        let mode = llm.projection_mode(packed, adapters)
+        let q = self.projection<width, width>(l.q, mode)?
+        let combined = l.k.weight < 0
+        let k = if combined { self.projection<width, width>(l.q, mode, width)? }
+                else { self.projection<width, width>(l.k, mode)? }
+        let v = if combined { self.projection<width, width>(l.q, mode, 2 * width)? }
+                else { self.projection<width, width>(l.v, mode)? }
+        mut qkv_update: nn.LowRank<width, _>? = None
+        if combined && adapters {
+            let edits = self.edits()?
+            let i = edits.slots[l.q.weight].first
+            if i >= 0 {
+                let down: nn.Mat<_, width> = edits.factors[i]
+                let up = edits.factors[i + 1]
+                if up.shape != [3 * width, down.shape[0]] { return Err(Error("invalid fused adapter shape", Format)) }
+                qkv_update = Some(nn.LowRank<width, _>(down, up, edits.scale, nn.FactorRef(i)))
+            }
+        }
+        Ok(nn.SelfAttention<width>(
+            query: q, key: k, value: v, project: self.projection<width, width>(l.output, mode)?,
+            heads: self.net.heads, causal: false, rotary: combined, frequencies: self.net.speed, qkv_update:
+        ))
+    }
+
+    pub fn typed_ffn<width, hidden>(self, index: int, packed: bool = false, adapters: bool = false) -> nn.FeedForward<width, hidden> ! Error {
+        let l = self.layer(index, width)?
+        let mode = llm.projection_mode(packed, adapters)
+        let size = finetune.height(self.net.w.entries[l.up.weight].shape)
+        if hidden != size { return Err(Error(f"expected FeedForward<{width}, {size}>", Format)) }
+        let activation: nn.Stage<hidden> = if l.gate.weight < 0 { nn.GELU() } else { nn.SiLU() }
+        mut ff = nn.FeedForward<width, hidden>(
+            up: self.projection<width, hidden>(l.up, mode)?, activation:,
+            down: self.projection<hidden, width>(l.down, mode)?
+        )
+        if l.gate.weight >= 0 { ff.gate = Some(self.projection<width, hidden>(l.gate, mode)?) }
+        Ok(ff)
+    }
+
+    pub fn assemble_block<width>(self, index: int, attention: nn.Stage<width>, feed_forward: nn.Stage<width>) -> nn.EncoderBlock<width> ! Error {
+        let l = self.layer(index, width)?
+        Ok(nn.EncoderBlock<width>(attention, feed_forward, self.norm<width>(l.attention)?, self.norm<width>(l.norm)?))
+    }
+
+    pub fn typed_block<width, hidden>(self, index: int, packed: bool = false, adapters: bool = false) -> nn.EncoderBlock<width> ! Error {
+        self.assemble_block<width>(index, self.typed_attention<width>(index, packed:, adapters:)?, self.typed_ffn<width, hidden>(index, packed:, adapters:)?)
+    }
+
+    fn auxiliary<width>(self, i: int, count: int, adapters: bool) -> nn.TokenEmbedding<_, width> ! Error {
+        if adapters {
+            // Context can be shorter than the original position table.
+            // Rows outside the current context still belong to the adapter.
+            let height = finetune.height(self.net.w.entries[i].shape)
+            let (base, delta) = finetune.projection_rows<width, _>(self.net.w, self.edits()?, i, 0, None, [height, width])?
+            return Ok(nn.TokenEmbedding.frozen(base, delta))
+        }
+        Ok(nn.TokenEmbedding<_, width>.trainable(self.rows(i, 0, count)?))
+    }
+
+    pub fn encoder_with<vocab, width>(self, blocks: nn.Stack<width>, packed: bool = false, adapters: bool = false) -> nn.Encoder<vocab, width> ! Error {
+        let n = self.net
+        if vocab != n.tokens.len() || width != n.width {
+            return Err(Error(f"expected Encoder<{n.tokens.len()}, {n.width}>", Format))
+        }
+        let pooling: nn.Pooling = match n.pooling { 2 => First, 3 => Last, _ => Mean }
+        let table = if adapters {
+            let (base, delta) = finetune.projection_parts<width, vocab>(n.w, self.edits()?, n.table, 0)?
+            nn.TokenEmbedding.frozen(base, delta)
+        } else if packed {
+            if self.state.is_some() { return Err(Error("packed embeddings require the original encoder weights", Unsupported)) }
+            let weight = finetune.source(n.w, n.table, 0)
+            nn.TokenEmbedding.frozen(nn.frozen<width, vocab>(weight, false)?)
+        } else { nn.TokenEmbedding<vocab, width>.trainable(self.rows(n.table, 0, vocab)?) }
+        mut out = nn.Encoder<vocab, width>(table:, norm: self.norm<width>(n.norm)?, blocks:, context: n.context, pooling:)
+        if n.positions >= 0 { out.positions = Some(self.auxiliary<width>(n.positions, n.context, adapters)?) }
+        if n.types >= 0 { out.segments = Some(self.auxiliary<width>(n.types, finetune.height(n.w.entries[n.types].shape), adapters)?) }
+        Ok(out)
+    }
+
+    pub fn typed_encoder<vocab, width, hidden>(self, packed: bool = false, adapters: bool = false) -> nn.Encoder<vocab, width> ! Error {
+        if vocab != self.net.tokens.len() || width != self.net.width {
+            return Err(Error(f"expected Encoder<{self.net.tokens.len()}, {self.net.width}>", Format))
+        }
+        let blocks = nn.Stack<width>.try_init(self.depth(), |i| Ok(self.typed_block<width, hidden>(i, packed:, adapters:)?))?
+        self.encoder_with<vocab, width>(blocks, packed:, adapters:)
+    }
+}
+
+/// A pair of independently tokenized sentences. Scores range from -1 to 1.
+pub struct SentencePair { pub left: List<int>, pub right: List<int>, pub score: f32 }
+
+fn linear(mut b: llm.Builder, name: str, rows: int, cols: int) -> Linear {
+    let i = b.need(f"{name}.weight", [rows, cols])
+    Linear(i, b.maybe(f"{name}.bias", [rows]))
+}
+
+fn norm(mut b: llm.Builder, name: str, d: int) -> PairNorm {
+    let i = b.need(f"{name}.weight", [d])
+    PairNorm(i, b.need(f"{name}.bias", [d]))
+}
+
+fn network(w: weights.Weights, c: finetune.Config) -> Network ! Error {
+    assemble(w, c, gguf.resolve(w)?)
+}
+
+fn assemble(w: weights.Weights, c: finetune.Config, a: gguf.Architecture) -> Network ! Error {
+    finetune.validate(c)?
+    let name = a.namespace
+    let rotary = a.family == NomicBert
+    if !a.family.encoder() { return Err(Error(f"expected a BERT encoder, got {name}", Unsupported)) }
+    let st = llm.Settings(w, name)
+    let (d, heads, count) = (st.must("embedding_length")?, st.must("attention.head_count")?, st.must("block_count")?)
+    let (hidden, positions) = (st.must("feed_forward_length")?, st.must("context_length")?)
+    let eps = f32(st.positive("attention.layer_norm_epsilon", 1e-12)?)
+    if d > 1 << 20 || heads > 4096 || count > 4096 || hidden > 1 << 24 || d % heads != 0 ||
+       d / heads > 65536 || !eps.is_finite() || eps <= 0 || rotary && d / heads % 2 != 0 {
+        return Err(Error("invalid BERT dimensions or epsilon", Format))
+    }
+    if w.metadata(f"{name}.attention.causal").and_then(|v| v.as_bool()) == Some(true) ||
+       st.integer("attention.head_count_kv", heads)? != heads { return Err(Error("expected bidirectional BERT attention", Unsupported)) }
+    let pooling = st.integer("pooling_type", 1)?
+    if pooling != 1 && pooling != 2 && pooling != 3 { return Err(Error("expected mean, CLS or last pooling", Unsupported)) }
+    let lower = w.metadata("tokenizer.ggml.lowercase").and_then(|v| v.as_bool()) ?? true
+    let accents = w.metadata("tokenizer.ggml.strip_accents").and_then(|v| v.as_bool()) ?? lower
+    let tokens = wordpiece.from_gguf(w, lowercase: lower, strip_accents: accents)?
+    mut b = llm.Builder(w: w, padded: w.entries.all(|e| e.shape.len() == 4), strict: a.evidence != Declared)
+    let table = b.need("token_embd.weight", [tokens.len(), d])
+    let kinds = w.metadata("tokenizer.ggml.token_type_count").and_then(|v| v.as_int()) ?? 2
+    if kinds < 1 || kinds > 1 << 20 { return Err(Error("invalid number of token types", Format)) }
+    let ty = b.maybe("token_types.weight", [kinds, d])
+    let pos = if rotary { -1 } else { b.need("position_embd.weight", [positions, d]) }
+    let input = norm(mut b, "token_embd_norm", d)
+    mut speed: List<f64> = []
+    if rotary {
+        let base = st.positive("rope.freq_base", 10000)?
+        let scaling = gguf.graph_text(w, f"{name}.rope.scaling.type")? ?? "none"
+        if base <= 0 || scaling != "none" || st.integer("rope.dimension_count", d / heads)? != d / heads {
+            return Err(Error("expected unscaled full-head BERT rotations", Unsupported))
+        }
+        for j in 0..(d / heads / 2) { speed.push(1 / base.pow(f64(2 * j) / f64(d / heads))) }
+    }
+    mut layers: List<Layer> = []
+    let none = Linear(-1, -1)
+    for i in 0..count {
+        let key = f"blk.{i}"
+        let q = if rotary { linear(mut b, f"{key}.attn_qkv", 3 * d, d) } else { linear(mut b, f"{key}.attn_q", d, d) }
+        let k = if rotary { none } else { linear(mut b, f"{key}.attn_k", d, d) }
+        let v = if rotary { none } else { linear(mut b, f"{key}.attn_v", d, d) }
+        let output = linear(mut b, f"{key}.attn_output", d, d)
+        let attention = norm(mut b, f"{key}.attn_output_norm", d)
+        let up = linear(mut b, f"{key}.ffn_up", hidden, d)
+        let gate = if rotary { linear(mut b, f"{key}.ffn_gate", hidden, d) } else { none }
+        let down = linear(mut b, f"{key}.ffn_down", d, hidden)
+        let end = norm(mut b, f"{key}.layer_output_norm", d)
+        if let Some(e) = b.wrong { return Err(e) }
+        layers.push(Layer(q, k, v, output, attention, up, gate, down, end))
+    }
+    b.finish()?
+    Ok(Network(b.w, tokens, d, heads, c.context.min(positions), table, pos, ty, input, layers, eps, speed, pooling))
+}
+
+fn layout(net: Network, config: finetune.Config) -> finetune.Layout ! Error {
+    mut used = Set<int>()
+    for i in [net.table, net.types, net.positions, net.norm.weight, net.norm.bias] { used.insert(i) }
+    for l in net.layers {
+        for p in [l.q, l.k, l.v, l.output, l.up, l.gate, l.down] { used.insert(p.weight); used.insert(p.bias) }
+        for a in [l.attention, l.norm] { used.insert(a.weight); used.insert(a.bias) }
+    }
+    mut c = config
+    if !net.speed.is_empty() && c.method != Full && c.targets.is_empty() { c.targets = ["attn_qkv"] }
+    finetune.layout(net.w, used, c)
+}
+
+/// Inspect targets and memory before allocating optimizer state.
+pub fn plan(w: weights.Weights, config: finetune.Config = finetune.Config()) -> finetune.TuningPlan ! Error {
+    Ok(layout(network(w, config)?, config)?.plan)
+}
+
+/// The default adapter starts at zero. Embedding and training use the same graph.
+pub fn load(w: weights.Weights, config: finetune.Config = finetune.Config()) -> TextEncoder ! Error {
+    start(network(w, config)?, config)
+}
+
+fn start(net: Network, config: finetune.Config) -> TextEncoder ! Error {
+    let l = layout(net, config)?
+    let state = finetune.initialize(net.w, l, config)?
+    Ok(TextEncoder(net, state))
+}
+
+/// Restore an encoder and its exact optimizer state on the original GGUF.
+pub fn resume(w: weights.Weights, checkpoint: str) -> TextEncoder ! Error uses fs.read(checkpoint) {
+    let (c, data) = finetune.read_archive(fs.mmap(checkpoint)?)?
+    let net = network(w, c.config)?
+    let state = finetune.restore_header(net.w, layout(net, c.config)?, c, data.entries.len())?
+    mut job = TextEncoder(net, state)
+    finetune.restore_tensors(mut job.state, job.net.w, data)?
+    Ok(job)
+}
+
+/// Attach a separate Rush adapter. The optimizer starts fresh.
+pub fn adapter_on(w: weights.Weights, path: str) -> TextEncoder ! Error uses fs.read(path) {
+    let data = gguf.decode(fs.mmap(path)?)?
+    mut check = data
+    let c = finetune.adapter_config(mut check)?
+    let net = network(w, c)?
+    Ok(TextEncoder(net, finetune.read_adapter(net.w, layout(net, c)?, c, data)?))
+}
+
+impl Network {
+    fn affine(self, g: finetune.Graph, p: Linear, x: Row) -> Row {
+        let y = g.linear(self.w, p.weight, x)
+        if p.bias < 0 { y } else { y + g.vector(self.w, p.bias, x.shape[0]) }
+    }
+
+    fn normalize(self, g: finetune.Graph, a: PairNorm, x: Row) -> Row {
+        let rows = x.shape[0]
+        record.layer_norm(x, eps: self.eps) * g.vector(self.w, a.weight, rows) + g.vector(self.w, a.bias, rows)
+    }
+
+    fn attention(self, g: finetune.Graph, l: Layer, x: Row) -> Row {
+        let (n, d, h) = (x.shape[0], self.width, self.heads)
+        let (q, k, v) = if l.k.weight < 0 {
+            let all = self.affine(g, l.q, x).transpose()
+            let a = record.rotate(all.part(0, d).transpose(), h, self.speed, false)
+            let b = record.rotate(all.part(d, d * 2).transpose(), h, self.speed, false)
+            (a, b, all.part(d * 2, d * 3).transpose())
+        } else { (self.affine(g, l.q, x), self.affine(g, l.k, x), self.affine(g, l.v, x)) }
+        let y = record.attention(q.reshape([n, h, d / h]), k.reshape([n, h, d / h]), v.reshape([n, h, d / h]), causal: false)
+        self.affine(g, l.output, y.reshape([n, d]))
+    }
+
+    fn optional_table(self, g: finetune.Graph, i: int, ids: [int]) -> Row {
+        if i < 0 { return g.t.lift(Matrix.zeros([ids.len(), self.width])) }
+        g.embedding(self.w, i, ids)
+    }
+
+    // One segment, no padding. Every token attends to the whole sentence.
+    fn features(self, g: finetune.Graph, ids: [int]) -> Row {
+        let n = ids.len()
+        let segment = [0; n]
+        let positions = (0..n).collect<List<int>>()
+        let tokens = g.embedding(self.w, self.table, ids)
+        let words = tokens + self.optional_table(g, self.types, segment)
+        let input = words + self.optional_table(g, self.positions, positions)
+        mut x = self.normalize(g, self.norm, input)
+        for l in self.layers {
+            let y = self.normalize(g, l.attention, x + self.attention(g, l, x))
+            let u = self.affine(g, l.up, y)
+            let z = if l.gate.weight < 0 { u.gelu() } else { self.affine(g, l.gate, y).silu() * u }
+            x = self.normalize(g, l.norm, y + self.affine(g, l.down, z))
+        }
+        let vector = if self.pooling == 2 { x.part(0, 1) } else if self.pooling == 3 { x.part(n - 1, n) }
+                     else { g.t.lift(Matrix.full([1, n], 1 / f32(n))).matmul(x) }
+        vector.scale_div(((vector * vector).sum() + 1e-24).sqrt())
+    }
+
+    fn check(self, ids: [int]) ! Error {
+        if ids.is_empty() || ids.len() > self.context { return Err(Error(f"expected 1 to {self.context} tokens")) }
+        if ids.any(|id| id < 0 || id >= self.tokens.len()) { return Err(Error("invalid BERT token")) }
+    }
+}
+
+impl TextEncoder {
+    /// Trainable adapter factors with their original immutable base.
+    pub fn adapter<input, output, rank>(self, name: str, part: int = 0, first: int? = None) -> nn.LoRA<input, output, rank> ! Error {
+        finetune.typed_adapter<input, output, rank>(self.net.w, self.state, name, part, first)
+    }
+    /// A standalone typed snapshot with the current adapter already applied.
+    pub fn linear<input, output>(self, name: str, part: int = 0) -> nn.Linear<input, output> ! Error {
+        finetune.typed_linear<input, output>(self.net.w, self.state, name, part)
+    }
+    pub fn affine<input, output>(self, name: str, bias: str, part: int = 0) -> nn.Affine<input, output> ! Error {
+        let w = self.linear<input, output>(name, part:)?
+        Ok(nn.Affine(w.weight, finetune.typed_bias<output>(self.net.w, self.state, bias)?))
+    }
+
+    pub fn plan(self) -> finetune.TuningPlan { self.state.layout.plan }
+    pub fn config(self) -> finetune.Config { self.state.config }
+    pub fn steps(self) -> int { self.state.opt.steps }
+    pub fn use_device(mut self, device: Device) ! Error { self.state.device = nn.training_device(device)? }
+    pub fn device(self) -> Device { self.state.device }
+    pub fn encode(self, text: str) -> List<int> { self.net.tokens.encode(text) }
+
+    /// The pooled, L2-normalized vector. With your own tokenizer, embed_ids
+    /// expects the complete input, including its boundary tokens.
+    pub fn embed_ids(self, ids: [int]) -> List<f32> ! Error {
+        self.net.check(ids)?
+        let v = record.project_output(|t, ps| self.net.features(finetune.graph(self.state, t, ps), ids),
+                                      self.state.values, self.state.device)
+        if !v.all(|x| x.is_finite()) { return Err(Error("nonfinite text embedding")) }
+        Ok(v)
+    }
+
+    pub fn embed(self, text: str) -> List<f32> ! Error { self.embed_ids(self.encode(text)) }
+    pub fn similarity(self, left: str, right: str) -> f32 ! Error {
+        Ok(self.embed(left)?.dot(self.embed(right)?))
+    }
+
+    fn validate(self, p: SentencePair) ! Error {
+        if !p.score.is_finite() || !(p.score >= -1 && p.score <= 1) { return Err(Error("score must be in [-1, 1]")) }
+        self.net.check(p.left)?
+        self.net.check(p.right)?
+    }
+
+    pub fn pair(self, left: str, right: str, score: f32) -> SentencePair ! Error {
+        let p = SentencePair(self.encode(left), self.encode(right), score)
+        self.validate(p)?
+        Ok(p)
+    }
+}
+
+fn loss(net: Network, s: finetune.State, p: SentencePair, grad: bool, visit: fn(f32, [f32]) ! Error) -> f32 ! Error {
+    record.visit_loss(|t, ps| {
+        let g = finetune.graph(s, t, ps)
+        let a = net.features(g, p.left)
+        let b = net.features(g, p.right)
+        let diff = (a * b).sum() - p.score
+        Ok(diff * diff)
+    }, s.values, |i, j, dy, mut dx| finetune.pull(net.w, s, i, j, dy, mut dx), grad, s.device, false, visit)
+}
+
+impl TextEncoder {
+    /// Mean squared deviation of cosine similarity from the given scores.
+    pub fn evaluate(self, pairs: [SentencePair]) -> f64 ! Error {
+        if pairs.is_empty() { return Err(Error("need at least one pair")) }
+        mut total: f64 = 0
+        for p in pairs {
+            self.validate(p)?
+            total += f64(loss(self.net, self.state, p, false, |_, _| Ok(()))?)
+        }
+        if !total.is_finite() { return Err(Error("nonfinite pair loss")) }
+        Ok(total / f64(pairs.len()))
+    }
+
+    fn gradient(self, pairs: [SentencePair], mut out: Params) -> f32 ! Error {
+        if pairs.is_empty() { return Err(Error("need at least one pair")) }
+        for p in pairs { self.validate(p)? }
+        assert out.is_empty()
+        // A single f32 term is exact. For two terms we can form the f64
+        // sum and its mean at once, using the result as the first term.
+        if pairs.len() <= 2 {
+            let first = loss(self.net, self.state, pairs[0], true, |v, xs| {
+                distributed.checked(distributed.Stats(v, 1), xs)?
+                record.copy_derivative(self.state.values, xs, mut out)
+                Ok(())
+            })?
+            if pairs.len() == 1 { return Ok(first) }
+            let last = loss(self.net, self.state, pairs[1], true, |v, xs| {
+                distributed.checked(distributed.Stats(v, 1), xs)?
+                mut at = 0
+                nn.named_parameters(mut out, |_, mut ys| {
+                    for i in 0..ys.len() { ys[i] = f32((f64(ys[i]) + f64(xs[at + i])) / 2) }
+                    at += ys.len()
+                })
+                assert at == xs.len()
+                Ok(())
+            })?
+            return Ok(f32((f64(first) + f64(last)) / 2))
+        }
+        // Longer batches keep only a running f64 sum between recordings.
+        mut avg = distributed.Average()
+        for p in pairs {
+            loss(self.net, self.state, p, true, |v, xs| avg.add(distributed.Stats(v, 1), xs))?
+        }
+        mut at = 0
+        let n = f64(avg.count)
+        for i in 0..self.state.values.len() {
+            mut m = Matrix.zeros(self.state.values[i].shape)
+            for j in 0..m.len() { m.items[j] = f32(avg.totals[at + j] / n) }
+            at += m.len()
+            out.push(m)
+        }
+        assert at == avg.totals.len() && avg.count == pairs.len()
+        Ok(f32(avg.sum / n))
+    }
+
+    /// One AdamW step on the mean over the batch. Each pair gets one vote.
+    pub fn step(mut self, pairs: [SentencePair]) -> f32 ! Error {
+        region {
+            mut g: Params = []
+            let v = self.gradient(pairs, mut g)?
+            self.state.apply(v, mut g)?
+            Ok(v)
+        }
+    }
+
+    /// Each worker supplies its own nonempty batch. Reduce the gradients
+    /// weighted by local pair counts before clipping or updating any weights.
+    pub fn step_distributed(mut self, mut group: distributed.Group, pairs: [SentencePair]) -> f32 ! Error {
+        self.reduce(mut group, pairs, crypto.sha256(b"RUSH-ENCODER-COSINE\x01"))
+    }
+
+    fn reduce(mut self, mut group: distributed.Group, pairs: [SentencePair], tag: [u8; 32]) -> f32 ! Error {
+        mut g: Params = []
+        let result = self.gradient(pairs, mut g)
+        if let Err(e) = result { group.close(); return Err(e) }
+        let v = result.unwrap()
+        let key = self.state.training_key(tag)
+        let mean = group.reduce(mut g, v, pairs.len(), key)?
+        if let Err(e) = self.state.apply(mean.loss, mut g) { group.close(); return Err(e) }
+        Ok(mean.loss)
+    }
+
+    /// Train on one shared set. Split by pair index, including any remainder.
+    /// Every update covers all pairs. The digest includes both inputs and
+    /// the target score so disagreeing workers cannot silently mix data sets.
+    pub fn fit_distributed(mut self, mut group: distributed.Group, pairs: [SentencePair], steps: int,
+                           on: fn(int, f32) = |i, value| {}) -> f32 ! Error {
+        if steps <= 0 || pairs.len() < group.size() {
+            group.close()
+            return Err(Error("need positive steps and at least one pair per rank"))
+        }
+        mut digest = sha2.Sha256()
+        digest.update(b"RUSH-ENCODER-PAIRS\x01")
+        for n in [steps, pairs.len(), group.size()] { digest.update(n.to_le_bytes()) }
+        mut local: List<SentencePair> = []
+        for (i, p) in pairs.enumerate() {
+            if let Err(e) = self.validate(p) { group.close(); return Err(e) }
+            for ids in [p.left, p.right] {
+                digest.update(ids.len().to_le_bytes())
+                digest.update(Tensor<int, [_]>.over(ids, [ids.len()]).bytes())
+            }
+            digest.update(u32.from_bits(p.score).to_le_bytes())
+            if i % group.size() == group.rank() { local.push(p) }
+        }
+        let tag = digest.finish()
+        mut last: f32 = 0
+        for i in 0..steps {
+            last = self.reduce(mut group, local, tag)?
+            on(i + 1, last)
+        }
+        Ok(last)
+    }
+
+    pub fn weights(self) -> weights.Weights ! Error { finetune.merged(self.net.w, self.state) }
+    pub fn save(self, path: str) ! Error uses fs.write(path) { finetune.save_model(path, self.net.w, self.state) }
+    pub fn checkpoint(self, path: str) ! Error uses fs.write(path) { finetune.save_checkpoint(path, self.state) }
+    pub fn save_adapter(self, path: str) ! Error uses fs.write(path) {
+        fs.replace_bytes(path, gguf.encode(finetune.adapter_file(self.net.w, self.state)?))
+    }
+}

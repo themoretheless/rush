@@ -1,0 +1,19 @@
+//! spec: 6.4 refining an array into a List checks every element
+//! expect:
+//! | 23
+//! trap: slice at 17
+//! stderr: tensor dimensions differ
+//! stderr: expected equal sizes for dimension i (2 == Dense.w.shape[0])
+use nn.Mat
+struct Dense<i, o> { w: Mat<i, o> }
+impl<i, o> Dense<i, o> { fn size(self) -> int { i * 10 + o } }
+fn main() {
+    let a = Dense(Mat.zeros([2, 3]))
+    let b = Dense(Mat.zeros([5, 3]))
+    let good = [a, a]
+    let ok: List<Dense<2, 3>> = good
+    print(ok[1].size())
+    let mixed = [a, b]
+    let layers: List<Dense<2, 3>> = mixed
+    print(layers[1].size())
+}

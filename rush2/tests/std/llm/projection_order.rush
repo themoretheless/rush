@@ -1,0 +1,25 @@
+//! A token fed on its own must produce the same projection as in a batch.
+//! F32 GEMV reduces 32 lanes in a different order from the GEMM used for a prompt.
+fn main() {
+    mut rng = Rng(seed: 17)
+    for (r, d) in [(32, 32), (64, 32), (32, 64), (896, 896), (4864, 896), (128, 896), (896, 4864)] {
+        let a = Tensor<f32, [_, _]>.randn([r, d], mut rng)
+        mut w = weights.Weights()
+        w.add("p", a)
+        let weight = w.get("p").unwrap()
+        for count in [3, 7, 13] {
+            let x = Tensor<f32, [_, _]>.randn([count, d], mut rng)
+            let expected = x.matmul_transposed(a)
+            mut batch = List<f32>()
+            batch.resize(r * count, f32.NAN)
+            weight.products(x.flatten(), mut batch)
+            assert batch == expected.flatten()
+            mut single = List<f32>()
+            single.resize(r, f32.NAN)
+            for i in 0..count {
+                weight.matvec(x[i].flatten(), mut single)
+                assert single == expected[i].flatten(), f"vector {i} of {count}, matrix {r} x {d}"
+            }
+        }
+    }
+}

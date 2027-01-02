@@ -1,0 +1,180 @@
+//! Automatic graph selection, typed layer extraction, exact resumption and rejection paths.
+use nn.{Mat, Vector}
+fn base() -> weights.Weights ! Error {
+    mut w = weights.Weights()
+    w.set_metadata("general.architecture", "small")
+    w.set_metadata("rush.graph.activation", "tanh")
+    w.add("layers.1.weight", Mat<1, 2>.from([0.5, 0.75], [1, 2]))
+    w.add("layers.0.bias", Vector<2>.from([0.125, -0.25], [2]))
+    w.add("layers.0.weight", Mat<2, 3>.from([0.5, -0.2, -0.1, 0.7, -0.3, 0.8], [2, 3]))
+    gguf.decode(gguf.encode(w))
+}
+fn updates(dir: str) ! Error {
+    let w = base()?
+    let a = gguf.detect(w)?
+    assert a.family == Dense && a.evidence == Signature && a.namespace == "small"
+    let g = gguf.projections(w)?
+    assert g.input_width() == 3 && g.output_width() == 1
+    assert g.layers[0].weight == "layers.0.weight" && g.layers[0].activation == Tanh
+    let first = gguf.affine<3, 2>(w, "layers.0.weight", "layers.0.bias")?
+    let last = gguf.linear<2, 1>(w, "layers.1.weight")?
+    let x = Mat<2, 3>.from([1.0, 2.0, -1.0, 0.25, 1.0, -2.0], [2, 3])
+    let y = last(first(x).tanh())
+    print(y)
+    assert gguf.linear<3, 2>(w, "layers.1.weight").is_err()
+    assert gguf.affine<2, 1>(w, "layers.1.weight", "layers.0.bias").is_err()
+    let c = finetune.Config(method: Full, targets: ["layers.1.weight"])
+    let trainer = finetune.custom(w, c)?
+    assert trainer.affine<3, 2>("layers.0.weight", "layers.0.bias")?(x) == first(x)
+    assert trainer.linear<2, 1>("layers.1.weight")?(first(x).tanh()) == y
+    let target = Mat<2, 1>.from([0.125, -0.125], [2, 1])
+    for method in [finetune.Tuning.LoRA, QLoRA, Full] {
+        let config = finetune.Config(method:, rank: 2, alpha: 3, lr: 0.02)
+        let DenseJob(fresh) = finetune.auto(w, config)? else { panic("a dense trainer was expected") }
+        mut job = fresh
+        assert finetune.auto_plan(w, config)? == job.plan()
+        assert job.plan().targets.len() == (if method == Full { 3 } else { 2 })
+        let start = job.loss(x, target)?
+        assert job.linear<3, 2>(0).is_err()
+        assert job.affine<2, 1>(1).is_err()
+        if method != QLoRA { assert job.predict(x)? == y }
+        assert job.predict(Mat.zeros([0, 3])).is_err()
+        assert job.predict(Mat.zeros([2, 2])).is_err()
+        assert job.train(x, Mat.zeros([1, 2])).is_err()
+        assert job.train(x, Mat.full([2, 1], f32.NAN)).is_err()
+        assert job.train_labels(x, [0, 0]).is_err() && job.steps() == 0
+        for _ in 0..15 {
+            let a = job.loss(x, target)?
+            assert job.train(x, target)? == a
+        }
+        let finish = job.loss(x, target)?
+        let layer0 = job.affine<3, 2>(0)?
+        let layer1 = job.linear<2, 1>(1)?
+        let expected = layer1(layer0(x).tanh())
+        let pred = job.predict(x)?
+        print(f"{method}: {start} -> {finish} {pred}")
+        assert finish < start && job.steps() == 15
+        let snapshot = f"{dir}/dense.chk"
+        let path = f"{dir}/dense.gguf"
+        job.checkpoint(snapshot)?
+        job.save(path)?
+        let DenseJob(deployed) = finetune.open_auto(path, finetune.Config(method: Full))? else { panic("missing exported graph") }
+        let reloaded = deployed.predict(x)?
+        for i in 0..2 { assert (reloaded[i, 0] - pred[i, 0]).abs() < 0.00001 }
+        if method != Full {
+            let adapter = f"{dir}/adapter.gguf"
+            job.save_adapter(adapter)?
+            assert finetune.dense_adapter(w, adapter)?.predict(x)? == pred
+        }
+        let DenseJob(from_disk) = finetune.resume_auto(w, snapshot)? else { panic("missing checkpoint") }
+        mut resumed = from_disk
+        assert resumed.steps() == 15 && resumed.predict(x)? == pred
+        assert job.train(x, target)? == resumed.train(x, target)?
+        assert gguf.encode(job.weights()?) == gguf.encode(resumed.weights()?)
+        mut changed = w
+        changed.set_metadata("rush.graph.activation", "relu")
+        assert finetune.resume_auto(changed, snapshot).is_err()
+        for i in 0..2 { assert (expected[i, 0] - pred[i, 0]).abs() < 0.00001 }
+    }
+}
+
+fn invalid() ! Error {
+    let w = base()?
+    mut b = w
+    b.set_metadata("rush.graph.layers", ["layers.0.weight", "layers.0.weight"])
+    assert finetune.auto_plan(b).is_err()
+    b = w
+    b.set_metadata("rush.graph.layers", ["layers.1.weight", "layers.0.weight"])
+    assert gguf.detect(b).is_err()
+    b = w
+    b.set_metadata("rush.graph.activation", "unknown")
+    assert finetune.auto(b).is_err()
+    b = w
+    b.set_metadata("rush.graph.activations", ["tanh", "linear"])
+    assert gguf.detect(b).is_err()
+    b = w
+    b.set_metadata("general.architecture", "qwen2")
+    assert gguf.detect(b).is_err() && finetune.auto(b).is_err()
+    b = w
+    b.set_metadata("other.block_count", 1)
+    assert gguf.detect(b).is_err()
+    b = w
+    b.set_metadata("general.type", "adapter")
+    assert gguf.detect(b).is_err()
+    b = w
+    b.add("extra.bias", Vector<1>.zeros([1]))
+    assert gguf.detect(b).is_err()
+    b = w
+    b.add("layers.0.bias", Vector<3>.zeros([3]))
+    assert gguf.detect(b).is_err()
+    assert finetune.auto_plan(w, finetune.Config(max_parameters: 1)).is_err()
+    assert finetune.auto(w, finetune.Config(targets: ["layers.0.bias"])).is_err()
+
+    mut ambiguous = weights.Weights()
+    ambiguous.add("a", Mat.zeros([2, 2]))
+    ambiguous.add("b", Mat.zeros([2, 2]))
+    assert gguf.detect(ambiguous).is_err()
+    ambiguous.set_metadata("rush.graph.activation", "relu")
+    assert gguf.detect(ambiguous).is_err()
+    ambiguous.set_metadata("rush.graph.layers", ["b", "a"])
+    assert gguf.projections(ambiguous)?.layers[0].weight == "b"
+    mut unique = weights.Weights()
+    unique.add("head", Mat.zeros([1, 4]))
+    unique.add("body", Mat.zeros([4, 3]))
+    assert gguf.detect(unique).is_err()
+    unique.set_metadata("rush.graph.activations", ["silu", "identity"])
+    let order = gguf.projections(unique)?
+    assert order.input_width() == 3 && order.output_width() == 1 && order.layers[0].weight == "body"
+    unique.set_metadata("rush.graph.activations", ["silu"])
+    assert gguf.detect(unique).is_err()
+    mut bad = weights.Weights()
+    bad.add("one", Mat<2, 3>.full([2, 3], f32.NAN))
+    bad.set_metadata("rush.graph.activation", "relu")
+    assert gguf.linear<3, 2>(bad, "one").is_err()
+    assert finetune.dense(bad)?.predict(Mat.full([1, 3], 2)).is_err()
+}
+
+fn classifier() ! Error {
+    mut w = weights.Weights()
+    w.add("weight", Mat<2, 2>.zeros([2, 2]))
+    w.add("bias", Vector<2>.zeros([2]))
+    let x = Mat<3, 2>.from([1.0, 0.0, 0.0, 1.0, 0.5, 0.0], [3, 2])
+    let labels = [0, 1, 0]
+    mut m = finetune.dense(gguf.decode(gguf.encode(w))?, finetune.Config(method: Full, lr: 0.1))?
+    assert m.train_labels(x, [0, 1, 2]).is_err() && m.train_labels(x, [0, 1]).is_err()
+    assert m.steps() == 0
+    let before = m.label_loss(x, labels)?
+    for _ in 0..12 { _ = m.train_labels(x, labels)? }
+    assert m.label_loss(x, labels)? < before * 0.4
+    let y = m.predict(x)?
+    for (i, label) in labels.enumerate() { assert y[i].argmax() == label }
+}
+
+fn experts() ! Error {
+    mut w = weights.Weights()
+    mut rng = Rng(seed: 9)
+    let stack = Tensor<f32, [3, 2, 4]>.randn([3, 2, 4], mut rng)
+    w.add("experts", stack)
+    assert gguf.detect(w).is_err()
+    let c = finetune.custom(w)?
+    for i in 0..3 {
+        let p = gguf.linear<4, 2>(w, "experts", part: i)?
+        let q = c.linear<4, 2>("experts", part: i)?
+        assert p.weight == q.weight
+        for j in 0..2 {
+            for k in 0..4 { assert p.weight[k, j] == stack[i, j, k] }
+        }
+    }
+    assert gguf.linear<4, 2>(w, "experts", part: 3).is_err()
+    assert c.linear<4, 2>("experts", part: -1).is_err()
+}
+
+fn main() ! Error {
+    let dir = fs.temp_dir()?
+    updates(dir)?
+    invalid()?
+    classifier()?
+    experts()?
+    fs.remove(dir, all: true)?
+    print("dense projections, training, checkpoints and expert extraction ok")
+}

@@ -1,0 +1,88 @@
+//! A rejected update must not affect the next one, even if only the
+//! last element of the last dynamic layer would overflow.
+use nn.{Layer, Sequential, Vector}
+
+struct Bias { value: Vector<2> }
+impl Layer<[2], [2]> for Bias {
+    fn call(self, x: Vector<2>) -> Vector<2> { x + self.value }
+}
+type Model = Sequential<[2]>
+
+fn pair(last: f32) -> Model {
+    Model([Bias(Vector<2>.full([2], 0.5)), Bias(Vector<2>.from([1.0, last], [2]))])
+}
+
+fn adam() ! Error {
+    mut model = pair(2)
+    mut opt = nn.AdamW<Model>()
+    let initial = safetensors.encode(model)
+    let zero = safetensors.encode(opt)
+    for g in [f32.NAN, f32.INFINITY, f32.MAX] {
+        assert opt.try_step(mut model, pair(g)).is_err()
+        assert safetensors.encode(model) == initial
+        assert opt.steps_done() == 0 && safetensors.encode(opt) == zero
+    }
+    opt.try_step(mut model, pair(0.5))?
+    mut control = model
+    mut other = opt
+    let state = safetensors.encode(opt)
+    let saved = safetensors.encode(model)
+    for g in [f32.NAN, f32.INFINITY, f32.MAX] {
+        assert opt.try_step(mut model, pair(g)).is_err()
+        assert opt.steps_done() == 1 && safetensors.encode(opt) == state
+        assert safetensors.encode(model) == saved
+    }
+    opt.beta1 = 1
+    assert opt.try_step(mut model, pair(1)).is_err()
+    opt.beta1 = other.beta1
+    opt.beta2 = f32.NAN
+    assert opt.try_step(mut model, pair(1)).is_err()
+    opt.beta2 = other.beta2
+    opt.eps = 0
+    assert opt.try_step(mut model, pair(1)).is_err()
+    opt.eps = other.eps
+    opt.lr = -1
+    assert opt.try_step(mut model, pair(1)).is_err()
+    opt.lr = other.lr
+    assert opt.steps_done() == 1 && safetensors.encode(opt) == state
+    assert safetensors.encode(model) == saved
+    opt.try_step(mut model, pair(-2))?
+    other.try_step(mut control, pair(-2))?
+    assert opt.steps_done() == 2 && safetensors.encode(opt) == safetensors.encode(other)
+    assert safetensors.encode(model) == safetensors.encode(control)
+}
+
+fn sgd() ! Error {
+    mut model = pair(2)
+    mut opt = nn.SGD<Model>(momentum: 0.8, lr: f32.MAX)
+    let initial = safetensors.encode(model)
+    assert opt.try_step(mut model, pair(2)).is_err()
+    assert opt.steps_done() == 0 && safetensors.encode(model) == initial
+    opt.lr = 0.1
+    opt.try_step(mut model, pair(0.5))?
+    mut control = model
+    mut other = opt
+    let state = safetensors.encode(opt)
+    let saved = safetensors.encode(model)
+    for g in [f32.INFINITY, f32.NAN] {
+        assert opt.try_step(mut model, pair(g)).is_err()
+        assert opt.steps_done() == 1 && safetensors.encode(opt) == state
+        assert safetensors.encode(model) == saved
+    }
+    opt.weight_decay = -1
+    assert opt.try_step(mut model, pair(1)).is_err()
+    opt.weight_decay = other.weight_decay
+    opt.momentum = f32.INFINITY
+    assert opt.try_step(mut model, pair(1)).is_err()
+    opt.momentum = other.momentum
+    opt.try_step(mut model, pair(-2))?
+    other.try_step(mut control, pair(-2))?
+    assert opt.steps_done() == 2 && safetensors.encode(opt) == safetensors.encode(other)
+    assert safetensors.encode(model) == safetensors.encode(control)
+}
+
+fn main() ! Error {
+    adam()?
+    sgd()?
+    print("atomic optimizer steps and exact recovery ok")
+}

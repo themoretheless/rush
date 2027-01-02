@@ -120,8 +120,9 @@ fn FX_LOOP() -> int { return 1 << 32 }     // the way back in loops
 fn FX_LEFT() -> int { return 1 << 33 }     // an argument is still there when the callee does not take it
 fn FX_OUT() -> int { return 1 << 34 }      // the original of an element that left by a copy is given back only when nobody sees it
 fn FX_VOID() -> int { return 1 << 35 }     // a result that nobody wants needs a region too
-fn FX_TWO() -> int { return 1 << 37 }      // costs only: two owners never have the same memory
-fn FX_STAY() -> int { return 1 << 38 }     // ... as long as nothing left the one that is looked at
+// Keep mutation switches separate from the FL_* driver modes below.
+fn FX_TWO() -> int { return 1 << 39 }      // costs only: two owners never have the same memory
+fn FX_STAY() -> int { return 1 << 40 }     // ... as long as nothing left the one that is looked at
 fn FX_GIVEN() -> int { return 1 << 36 }    // the region of a taken argument is the one it is taken to
 fn FL_PLAIN() -> int { return 1 << 37 }    // no rule: who uses the answers cannot mark what has moved away (mt_clear), so it is not given back
 fn FL_COPIES() -> int { return 1 << 38 }   // no rule: every value that is taken is a deep copy; the analysis only says in which region it lies

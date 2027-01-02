@@ -127,7 +127,7 @@ fn O_FEXT() -> int { return 84 }        // f32 to f64
 fn O_FCUT() -> int { return 85 }        // f64 to f32
 fn O_BITS() -> int { return 86 }        // same bits, k = source type
 
-fn O_ICMP() -> int { return 90 }        // k = condition + (operand type << 8)
+fn O_ICMP() -> int { return 90 }        // k = condition + (operand type << 8), x = optional correction for named check operands
 fn O_FCMP() -> int { return 91 }
 fn O_SELECT() -> int { return 92 }      // a = condition, b, c
 
@@ -272,7 +272,7 @@ fn OF_TRAP() -> int { return 32 }
 fn OF_VEC() -> int { return 64 }
 fn OF_X() -> int { return 128 }         // x is part of the operation
 
-struct Ops { name: i64_buf, shape: i64_buf, flags: i64_buf, of_name: Ints }
+struct Ops { name: i64_buf, shape: i64_buf, operands: i64_buf, flags: i64_buf, of_name: Ints }
 
 struct Ins {
     op: i64_buf, ty: i64_buf,
@@ -300,7 +300,7 @@ struct Fun {
 // mode: 0 = read only, 1 = writable, 2 = writable and zero at start (no bytes are kept)
 // rel, nrel: pool start and number of (offset, name) pairs, addresses inside the data
 struct Dat { name: Ints, align: Ints, start: Ints, size: Ints, mode: Ints, rel: Ints, nrel: Ints }
-struct Sites { kind: Ints, file: Ints, line: Ints, col: Ints, text: Ints, left: Ints, right: Ints }
+struct Sites { kind: Ints, file: Ints, line: Ints, col: Ints, text: Ints, left: Ints, right: Ints, shape: Ints }
 
 struct Ir {
     ins: Ins, blk: Blk, fun: Fun, dat: Dat, sites: Sites,
@@ -370,10 +370,26 @@ fn trap_program(m: Ir, pos: int, around: bool) -> int {
 fn trap_around(m: Ir, pos: int) -> int { return if pos_context(pos) == 0 { 0 } else { context_call(m, pos_context(pos)) } }
 
 
+// The printing shape also describes immediates and targets. Decode the value operands
+// once per opcode: 0..3 in a/b/c, 4 in the pool, 5 interleaved with incoming blocks.
+fn op_set_shape(mut m: Ir, code: int, shape: int) {
+    m.ops.shape[code] = shape
+    mut n = shape
+    if shape >= 4 {
+        if code == O_PHI() { n = 5 }
+        else if code == O_CALL() || code == O_CALLP() || code == O_CALLX() || code == O_RET() || code == O_STOREN() { n = 4 }
+        else if code == O_STORE() { n = 3 }
+        else if code == O_LOAD() { n = 2 }
+        else if code == O_BR() || code == O_SWITCH() || code == O_PROJ() { n = 1 }
+        else { n = 0 }
+    }
+    m.ops.operands[code] = n
+}
+
 fn op_def(mut m: Ir, code: int, name: str, shape: int, flags: int) {
     let id = name_of_str(m.names, name)
     m.ops.name[code] = id
-    m.ops.shape[code] = shape
+    op_set_shape(m, code, shape)
     m.ops.flags[code] = flags
     while m.ops.of_name.n <= id { ints_push(m.ops.of_name, 0) }
     m.ops.of_name.d[id] = code
@@ -579,7 +595,7 @@ fn ops_vector(mut m: Ir) {
 }
 
 fn dat_new() -> Dat { return Dat { name: ints_new(64), align: ints_new(64), start: ints_new(64), size: ints_new(64), mode: ints_new(64), rel: ints_new(64), nrel: ints_new(64) } }
-fn sites_new() -> Sites { return Sites { kind: ints_new(64), file: ints_new(64), line: ints_new(64), col: ints_new(64), text: ints_new(64), left: ints_new(64), right: ints_new(64) } }
+fn sites_new() -> Sites { return Sites { kind: ints_new(64), file: ints_new(64), line: ints_new(64), col: ints_new(64), text: ints_new(64), left: ints_new(64), right: ints_new(64), shape: ints_new(64) } }
 fn ins_store(n: int) -> Ins {
     return Ins { op: i64_buf(n), ty: i64_buf(n), a: i64_buf(n), b: i64_buf(n), c: i64_buf(n), x: i64_buf(n), k: i64_buf(n), blk: i64_buf(n), nx: i64_buf(n), pv: i64_buf(n), pos: i64_buf(n), fwd: i64_buf(n), n: 0 }
 }
@@ -594,7 +610,7 @@ fn ir_new() -> Ir {
     mut m = Ir {
         ins: ins_store(4096), blk: blk_store(512), fun: fun_store(64), dat: dat_new(), sites: sites_new(),
         pool: ints_new(4096), names: names_new(), bytes: bytes_new(4096),
-        ops: Ops { name: i64_buf(256), shape: i64_buf(256), flags: i64_buf(256), of_name: ints_new(512) },
+        ops: Ops { name: i64_buf(256), shape: i64_buf(256), operands: i64_buf(256), flags: i64_buf(256), of_name: ints_new(512) },
         fun_of: ints_new(512), grows: ints_new(16), spawns: ints_new(4), pushes: ints_new(8), rings: ints_new(4), products: ints_new(4), at: ints_new(64),
         cur: 0 - 1, curfn: 0 - 1, pos: 0, apple_kernels: false, dense: 0,
         bad: 0, msg: bytes_new(64)
@@ -717,12 +733,25 @@ fn site_is_total(m: Ir, site: int) -> bool {
     return m.sites.kind.d[site] >= 2 && m.sites.kind.d[site] <= 4
 }
 
+// An integer comparison whose two sides the program can name. Preserve
+// their order and the original constant when the optimiser canonicalises
+// the comparison. The low bits have the same meaning as in site_bound.
+fn CMP_NAMED() -> int { return 8 }
+fn site_comparison(mut m: Ir, condition: int, site: int) {
+    if site < 0 || site >= m.sites.kind.n || m.sites.kind.d[site] != 7 { return } // TK_ASSERT
+    if m.sites.left.d[site] == 0 && m.sites.right.d[site] == 0 { return }
+    mut c = condition
+    while m.ins.op[c] == O_TRUNC() || m.ins.op[c] == O_ZEXT() || m.ins.op[c] == O_ZEXT8() { c = m.ins.a[c] }
+    if m.ins.op[c] == O_ICMP() { m.ins.x[c] = CMP_NAMED() + 2 }
+}
+
 // The bounds of a part are checked as "a <= b", and that is how the message shows them. The optimiser writes this in other
 // ways when one side is a number: a < b + 1, b > a - 1, b != 0. Which way comparison c of such a site has:
 // (what is missing in the number on the right side + 1) * 2 + (1 = the sides were exchanged), 2 = it is as it was
 fn site_bound(m: Ir, c: int, site: int) -> int {
     if site < 0 || site >= m.sites.kind.n || m.ins.op[c] != O_ICMP() { return 2 }
-    if m.sites.kind.d[site] != 10 { return 2 }
+    if m.sites.kind.d[site] == 7 && (m.ins.x[c] & CMP_NAMED()) != 0 { return m.ins.x[c] & 7 }
+    if m.sites.kind.d[site] != 10 || m.sites.shape.d[site] != 0 { return 2 }
     let cc = m.ins.k[c] & 255
     let number = m.ins.op[m.ins.b[c]] == O_CONST()
     if cc == C_ULT() && number { return 0 }
@@ -828,6 +857,7 @@ fn site_new(mut m: Ir, kind: int, file: int, line: int, col: int, text: int) -> 
     ints_push(m.sites.text, text)
     ints_push(m.sites.left, 0)
     ints_push(m.sites.right, 0)
+    ints_push(m.sites.shape, 0)
     return ints_push(m.sites.kind, kind)
 }
 
@@ -855,30 +885,24 @@ fn is_term(m: Ir, v: int) -> bool { return (m.ops.flags[m.ins.op[v]] & 4) != 0 }
 
 // Number of value operands, and each of them. Works for every operation.
 fn n_uses(m: Ir, v: int) -> int {
-    let op = m.ins.op[v]
-    let sh = m.ops.shape[op]
-    if sh < 4 { return sh }
-    if op == O_PHI() || op == O_CALL() || op == O_CALLP() || op == O_CALLX() || op == O_RET() || op == O_STOREN() { return m.ins.b[v] }
-    if op == O_LOAD() { return 2 }
-    if op == O_STORE() { return 3 }
-    if op == O_BR() || op == O_SWITCH() || op == O_PROJ() { return 1 }
-    return 0
+    let n = m.ops.operands[m.ins.op[v]]
+    return if n < 4 { n } else { m.ins.b[v] }
 }
 
 fn use_at(m: Ir, v: int, i: int) -> int {
-    let op = m.ins.op[v]
-    if op == O_PHI() { return m.pool.d[m.ins.a[v] + 2 * i + 1] }
-    if op == O_CALL() || op == O_CALLP() || op == O_CALLX() || op == O_RET() || op == O_STOREN() { return m.pool.d[m.ins.a[v] + i] }
+    let n = m.ops.operands[m.ins.op[v]]
+    if n == 5 { return m.pool.d[m.ins.a[v] + 2 * i + 1] }
+    if n == 4 { return m.pool.d[m.ins.a[v] + i] }
     if i == 0 { return m.ins.a[v] }
     if i == 1 { return m.ins.b[v] }
     return m.ins.c[v]
 }
 
 fn set_use(mut m: Ir, v: int, i: int, to: int) {
-    let op = m.ins.op[v]
-    if op == O_PHI() {
+    let n = m.ops.operands[m.ins.op[v]]
+    if n == 5 {
         m.pool.d[m.ins.a[v] + 2 * i + 1] = to
-    } else if op == O_CALL() || op == O_CALLP() || op == O_CALLX() || op == O_RET() || op == O_STOREN() {
+    } else if n == 4 {
         m.pool.d[m.ins.a[v] + i] = to
     } else if i == 0 {
         m.ins.a[v] = to

@@ -3,8 +3,11 @@
 // The call n of trait function d0 for the types xt, which nobody wrote: `to` is IMPL_*
 fn auto_call(mut f: Front, mut g: Low, n: int, d0: int, xt: int, to: int) -> int {
     let c = cl_open(f, g, d0, xt, n)
+    let writes = g.s.ext.written.n
     cl_list(f, g, c, if rk(f.ast.rf.d[n]) == RK_METHOD() { f.ast.a.d[callee(f, n)] } else { 0 }, f.ast.b.d[n])
-    return auto_values(f, g, n, d0, xt, to, c)
+    let v = auto_values(f, g, n, d0, xt, to, c)
+    dim_written(f, g, writes, n)
+    return v
 }
 
 fn auto_values(mut f: Front, mut g: Low, n: int, d0: int, xt: int, to: int, c: int) -> int {

@@ -273,7 +273,7 @@ fn p_member(mut f: Front, mut p: Parser, x: int, at: int) -> int {
     return node3(f.ast, N_FIELD(), at, p_to(f, p), x, 0, 0)
 }
 
-// (a, name: b, ..rest) as a list of N_ARG
+// (a, name: b, same:, ..rest) as a list of N_ARG
 fn p_args(mut f: Front, mut p: Parser) -> int {
     let from = p.work.n
     p_enter(f, p)
@@ -287,6 +287,21 @@ fn p_args(mut f: Front, mut p: Parser) -> int {
     return p_list(f, p, from)
 }
 
+// name: before a comma or closing parenthesis is short for name: name.
+// The inner identifier has its own source span for diagnostics and AD.
+fn p_short_arg(mut f: Front, mut p: Parser, binding: bool) -> int {
+    let at = p_at(f, p)
+    let name = p_val(f, p)
+    p_next(f, p)
+    let x = node3(f.ast, if binding { P_BIND() } else { N_NAME() }, at, p_to(f, p), name, 0, 0)
+    p_next(f, p)
+    return node4(f.ast, N_ARG(), at, p_to(f, p), x, name, 0, 1)
+}
+
+fn p_short_here(f: Front, p: Parser) -> bool {
+    return p.k == TK_NAME() && p_val(f, p) != NM_WILD() && p_peek(f, p, 1) == PU_COLON() && (p.pos + 2 == p.stop || p_peek(f, p, 2) == PU_COMMA())
+}
+
 fn p_arg(mut f: Front, mut p: Parser) -> int {
     let at = p_at(f, p)
     if p.k == PU_DOT2() {
@@ -296,6 +311,7 @@ fn p_arg(mut f: Front, mut p: Parser) -> int {
     }
     mut name = 0
     if p_peek(f, p, 1) == PU_COLON() && (p.k == TK_NAME() || (p.k >= KW_FN() && p.k <= KW_LAST())) {
+        if p_short_here(f, p) { return p_short_arg(f, p, false) }
         name = p_val(f, p)
         p_next(f, p)
         p_next(f, p)
@@ -387,6 +403,7 @@ fn p_primary(mut f: Front, mut p: Parser) -> int {
     let k = p.k
     if k == TK_NAME() {
         let id = f.src.tv.d[p.pos]
+        if (p.mode & PM_HEAD()) == 0 && p_peek(f, p, 1) == PU_LBRC() && name_is(f.nm, id, "select") { return p_select(f, p) }
         if id < p.fo.known {
             mut x = 0
             if id == NM_NOTHING() { p_next(f, p) ; return node(f.ast, N_NONE(), at, p_to(f, p)) }
@@ -704,6 +721,174 @@ fn p_let_or(mut f: Front, mut p: Parser) {
     say_source(f, f.ast.at.d[f.ast.a.d[n]], f.ast.to.d[f.ast.a.d[n]])
     fix_title(f, f.dg.xat.n - 1)
     say(f, "ask for the form only")
+}
+
+// select { item = channel.recv() => body, timeout(d) => late }
+// Capture each channel and the delay exactly once, in source order. The
+// short-circuit test stops at the first successful receive. The arm bodies
+// are outside the polling loop, so return, break and continue keep their
+// ordinary meaning. The names introduced here cannot occur in a source.
+fn select_name(mut f: Front, id: int, suffix: str) -> int {
+    mut b = bytes_new(32)
+    put_str(b, "$select")
+    put_int(b, id)
+    put_str(b, suffix)
+    return name_of(f.nm, b.d, 0, b.n)
+}
+
+fn select_var(mut f: Front, anchor: int, name: int) -> int {
+    return node3(f.ast, N_NAME(), f.ast.at.d[anchor], f.ast.to.d[anchor], name, 0, 0)
+}
+
+fn select_let(mut f: Front, anchor: int, name: int, ty: int, value: int) -> int {
+    let at = f.ast.at.d[anchor]
+    let to = f.ast.to.d[anchor]
+    let pat = node4(f.ast, P_BIND(), at, to, name, 0, b2i(ty == 1), if ty == 2 { 2 } else { 0 })
+    return node3(f.ast, N_LET(), at, to, pat, 0, value)
+}
+
+fn select_call(mut f: Front, a: int, name: int, method: str, first: int, second: int) -> int {
+    let at = f.ast.at.d[a]
+    let to = f.ast.to.d[a]
+    let obj = select_var(f, a, name)
+    let field = node3(f.ast, N_FIELD(), at, to, obj, name_of_str(f.nm, method), 0)
+    mut args = 0
+    if first != 0 {
+        let v = select_var(f, a, first)
+        let arg = node3(f.ast, N_ARG(), at, to, v, 0, 0)
+        if second == 0 { args = list_one(f.ast, arg) } else {
+            let w = select_var(f, a, second)
+            let change = node3(f.ast, N_MUT(), at, to, w, 0, 0)
+            let other = node3(f.ast, N_ARG(), at, to, change, 0, 0)
+            args = rec_new(f.ast, 3)
+            f.ast.pool.d[args] = 2
+            f.ast.pool.d[args + 1] = arg
+            f.ast.pool.d[args + 2] = other
+        }
+    }
+    return node3(f.ast, N_CALL(), at, to, field, args, 0)
+}
+
+fn select_do(mut f: Front, mut p: Parser, x: int) {
+    p_push(p, node3(f.ast, N_DO(), f.ast.at.d[x], f.ast.to.d[x], x, 0, 0))
+}
+
+fn select_choose(mut f: Front, arms: Ints, late: int) -> int {
+    mut answer = if late == 0 { 0 } else { f.ast.c.d[late] }
+    mut j = arms.n
+    while j > 0 {
+        j -= 1
+        let a = arms.d[j]
+        let src = f.ast.b.d[a]
+        let id = select_name(f, a, "r")
+        let pat = f.ast.a.d[a]
+        let value = select_call(f, src, id, "received", 0, 0)
+        let binding = node3(f.ast, N_LET(), f.ast.at.d[pat], f.ast.to.d[src], pat, 0, value)
+        let stmts = list_one(f.ast, binding)
+        let body = node3(f.ast, N_BLOCK(), f.ast.at.d[a], f.ast.to.d[a], stmts, f.ast.c.d[a], 0)
+        if answer == 0 { answer = body } else {
+            let chosen = select_call(f, src, id, "selected", 0, 0)
+            answer = node3(f.ast, N_IF(), f.ast.at.d[a], f.ast.to.d[answer], chosen, body, answer)
+        }
+    }
+    return answer
+}
+
+fn select_body(mut f: Front, mut p: Parser, at: int, from: int, arms: Ints, late: int) -> int {
+    let first = arms.d[0]
+    let src = f.ast.b.d[first]
+    let watch = select_name(f, first, "w")
+    let start = select_call(f, src, select_name(f, first, "r"), "begin_select", 0, 0)
+    p_push(p, select_let(f, src, watch, 1, start))
+    if late != 0 { select_do(f, p, select_call(f, f.ast.b.d[late], watch, "bound", select_name(f, late, "d"), 0)) }
+    mut cond = 0
+    for i in irange(0, arms.n) {
+        let a = arms.d[i]
+        let x = select_call(f, f.ast.b.d[a], select_name(f, a, "r"), "pending", select_name(f, a, "c"), watch)
+        cond = if cond == 0 { x } else { node3(f.ast, N_BIN(), at, p_to(f, p), OP_LAND(), cond, x) }
+    }
+    let wait = select_call(f, src, watch, if late == 0 { "wait_next" } else { "before_timeout" }, 0, 0)
+    cond = node3(f.ast, N_BIN(), at, p_to(f, p), OP_LAND(), cond, wait)
+    let empty = node(f.ast, N_BLOCK(), at, p_to(f, p))
+    p_push(p, node3(f.ast, N_WHILE(), at, p_to(f, p), cond, 0, empty))
+    select_do(f, p, select_call(f, src, watch, "finish_select", 0, 0))
+    for i in irange(0, arms.n) {
+        let a = arms.d[i]
+        select_do(f, p, select_call(f, f.ast.b.d[a], select_name(f, a, "r"), "withdraw", select_name(f, a, "c"), 0))
+    }
+    let answer = select_choose(f, arms, late)
+    return node3(f.ast, N_BLOCK(), at, p_to(f, p), p_list(f, p, from), answer, 0)
+}
+
+fn p_select(mut f: Front, mut p: Parser) -> int {
+    let at = p_at(f, p)
+    let from = p.work.n
+    let stat = p.stat
+    mut arms = ints_new(4)
+    mut source = ints_new(4)
+    mut late = 0
+    p_next(f, p)
+    p_enter(f, p)
+    p.mode = p.mode & PM_PROOF()
+    while p.pos < p.stop {
+        if p.k == PU_COMMA() { p_next(f, p) ; continue }
+        if p.k == PU_SEMI() { p_semi(f, p) ; continue }
+        if p.k == TK_DOC() { p_loose(f, p) ; continue }
+        let begin = p.pos
+        p.stat = p.pos
+        let start = p_at(f, p)
+        let timed = p.k == TK_NAME() && name_is(f.nm, p_val(f, p), "timeout") && p_peek(f, p, 1) == PU_LPAR()
+        mut pat = 0
+        if !timed { pat = p_pattern(f, p) ; p_want(f, p, PU_EQ()) }
+        let rhs = p_expr(f, p)
+        let target = f.ast.a.d[rhs]
+        let args = f.ast.b.d[rhs]
+        mut expr = 0
+        if f.ast.k.d[rhs] == N_CALL() {
+            if timed {
+                if list_len(f.ast, args) == 1 && f.ast.k.d[target] == N_NAME() {
+                    let arg = list_at(f.ast, args, 0)
+                    if f.ast.b.d[arg] == 0 && f.ast.c.d[arg] == 0 { expr = f.ast.a.d[arg] }
+                }
+            } else if f.ast.k.d[target] == N_FIELD() && list_len(f.ast, args) == 0 {
+                if name_is(f.nm, f.ast.b.d[target], "recv") { expr = f.ast.a.d[target] }
+            }
+        }
+        if expr == 0 || (timed && late != 0) {
+            if p_err(f, p, 111, start, p_to(f, p)) >= 0 {
+                if timed && late != 0 { say(f, "a select can have only one timeout") }
+                else { say(f, "expected a receive arm like `x = ch.recv() => ...` or `timeout(duration) => ...`") }
+            }
+        }
+        p_want(f, p, PU_FAT())
+        let body = p_small(f, p)
+        let a = node4(f.ast, N_ARM(), start, p_to(f, p), pat, expr, body, rhs)
+        ints_push(source, a)
+        if expr != 0 {
+            if timed {
+                late = a
+                p_push(p, select_let(f, expr, select_name(f, a, "d"), 0, expr))
+            } else {
+                let channel = select_name(f, a, "c")
+                p_push(p, select_let(f, expr, channel, 2, expr))
+                let reserve = select_call(f, expr, channel, "select_recv", 0, 0)
+                p_push(p, select_let(f, expr, select_name(f, a, "r"), 1, reserve))
+                ints_push(arms, a)
+            }
+        }
+        if p.pos == begin { p_next(f, p) }
+        if p.pos < p.stop && p.k != PU_COMMA() && p.k != PU_SEMI() && f.src.tnl.d[p.pos] == 0 {
+            if f.src.tk.d[p.pos - 1] != PU_RBRC() || f.ast.k.d[body] != N_BLOCK() { p_arm_junk(f, p) }
+        }
+    }
+    if arms.n == 0 && (source.n == 0 || late != 0) { if p_err(f, p, 111, at, p_to(f, p)) >= 0 { say(f, "a select needs a receive arm") } }
+    p_leave(f, p)
+    p.stat = stat
+    if arms.n == 0 { p.work.n = from ; return node(f.ast, N_ERROR(), at, p_to(f, p)) }
+    if p_frame(f, p, 1, arms.n + 4, at) { p.work.n = from ; return node(f.ast, N_ERROR(), at, p_to(f, p)) }
+    let result = select_body(f, p, at, from, arms, late)
+    f.ast.c.d[result] = list_of(f.ast, source, 0)
+    return result
 }
 
 fn p_match(mut f: Front, mut p: Parser) -> int {

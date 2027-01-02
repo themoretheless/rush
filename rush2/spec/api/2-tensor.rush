@@ -18,9 +18,10 @@ impl<s> Tensor<f32, s> {
 }
 impl<n, k> Tensor<f32, [n, k]> {
     fn matmul<m>(self, b: Tensor<f32, [k, m]>) -> Tensor<f32, [n, m]>
+    fn matmul_transposed<m>(self, b: Tensor<f32, [m, k]>) -> Tensor<f32, [n, m]>
     fn matvec(self, x: Tensor<f32, [k]>) -> Tensor<f32, [n]>
     fn transpose(self) -> Tensor<f32, [k, n]>
-    fn quantize<K>(self) -> Tensor<K, [n, k]>                     // t.quantize<q8_0>(); K: f16 bf16 q8_0 q4_0 mxfp4 i8, at stage 2 q4_k q5_k q6_k
+    fn quantize<K>(self) -> Tensor<K, [n, k]>                     // t.quantize<q8_0>(); K: f16 bf16 q8_0 q4_0 q5_0 mxfp4 i8, at stage 2 q4_k q5_k q6_k
 }
 impl<K, n, k> Tensor<K, [n, k]> { fn dequantize(self) -> Tensor<f32, [n, k]> }
 impl<T: Real, n> Tensor<T, [n, n]> {                               // [2] linear algebra, for f64 and f32; written in std/linalg.rush
@@ -42,29 +43,189 @@ fn matmul<n, k, m>(a: Tensor<f32, [n, k]>, b: Tensor<f32, [k, m]>, mut out: Tens
 fn matmul_i8<K, n, k, m>(a: Tensor<K, [n, k]>, b: Tensor<f32, [k, m]>) -> Tensor<f32, [n, m]>      // [2] b is rounded to 8 bits per block first, as other programs do
 
 // module nn: layer 2. Plain functions of tensors on all cores; each has its derivative. Those that need a direction take the last index
+type Mat<rows = _, cols = _> = Tensor<f32, [rows, cols]>
+type Vector<length = _> = Tensor<f32, [length]>
 impl f32 {                                                        // functions of a number work on whole tensors too (6.4): x.silu(); gelu silu sigmoid softplus are functions of every float
     fn relu(self) -> f32
 }
 fn top_k(x: [f32], k: int) -> List<int>                           // positions of the greatest, the greatest first
 fn embedding<n, d>(table: Tensor<f32, [n, d]>, ids: [int]) -> Tensor<f32, [_, d]>      // the rows with these numbers
-fn softmax<s>(x: Tensor<f32, s>) -> Tensor<f32, s>                // known without a module; along another index: softmax[j](…) of 6.4
+fn softmax<s>(x: Tensor<f32, s>, axis: int = -1) -> Tensor<f32, s> // also softmax(x, axis: 0) without a module. Negative axes count from the end.
 fn log_softmax<s>(x: Tensor<f32, s>) -> Tensor<f32, s>
 fn logsumexp(x: [f32]) -> f32
 fn rms_norm<s>(x: Tensor<f32, s>, eps: f32 = 1e-6) -> Tensor<f32, s>
 fn layer_norm<s>(x: Tensor<f32, s>, eps: f32 = 1e-5) -> Tensor<f32, s>
-fn rope<t, h, d>(x: Tensor<f32, [t, h, d]>, offset: int = 0, base: f32 = 10000) -> Tensor<f32, [t, h, d]>      // time, heads, width: a reshape of the rows is enough
+fn rope<t, h, d>(x: Tensor<f32, [t, h, d]>, offset: int = 0, base: f32 = 10000, frequencies: [f64] = [], neighbours: bool = false) -> Tensor<f32, [t, h, d]>
 fn attention<t, h, d>(q: Tensor<f32, [t, h, d]>, k: Tensor<f32, [t, h, d]>, v: Tensor<f32, [t, h, d]>, causal: bool = true) -> Tensor<f32, [t, h, d]>
+fn grouped_attention<t, h, g, d>(q: Tensor<f32, [t, h, d]>, k: Tensor<f32, [t, g, d]>, v: Tensor<f32, [t, g, d]>, causal: bool = true, window: int = 0) -> Tensor<f32, [t, h, d]>
 fn cross_entropy<n, v>(logits: Tensor<f32, [n, v]>, targets: [int]) -> f32      // mean over the rows
 fn conv2d<h, w, c, a, b, o>(x: Tensor<f32, [h, w, c]>, kernel: Tensor<f32, [a, b, c, o]>, stride: int = 1, pad: int = 0) -> Tensor<f32, [_, _, o]>      // [2]
+// Layer and Objective opt into reverse mode with @differentiable (11.5).
+trait Layer<input, output> { fn call(self, x: Tensor<f32, input>) -> Tensor<f32, output> }
+trait Objective<input> { fn call(self, x: Tensor<f32, input>) -> f32 }
+struct Projection<input, output>                                // dyn Layer<[_, input], [_, output]>
+type Stage<width> = Projection<width, width>
+struct Linear<input, output> { weight: Mat<input, output> }
+struct Affine<input, output> { weight: Mat<input, output>, bias: Vector<output> }
+impl<input, output> Linear<input, output> {
+    fn init(mut rng: Rng) -> Self
+    fn freeze(self, nf4: bool = false) -> FrozenLinear<input, output> ! Error
+    fn lora<rank>(self, mut rng: Rng, alpha: f32? = None) -> LoRA<input, output, rank> ! Error
+    fn qlora<rank>(self, mut rng: Rng, alpha: f32? = None) -> LoRA<input, output, rank> ! Error
+}
+impl<input, output> Affine<input, output> { fn init(mut rng: Rng) -> Self }
+struct FrozenLinear<input, output>
+impl<input, output> FrozenLinear<input, output> {
+    fn is_nf4(self) -> bool
+    fn bytes(self) -> int
+    fn linear(self) -> Linear<input, output>
+    fn adapt<rank>(self, mut rng: Rng, alpha: f32? = None) -> LoRA<input, output, rank> ! Error
+}
+struct LowRank<input, output> { down: Mat<_, input>, up: Mat<output, _>, scale: f32 }
+impl<input, output> LowRank<input, output> { fn lookup(self, ids: [int]) -> Mat<_, input> }
+struct LoRA<input, output, rank> { base: FrozenLinear<input, output>, down: Mat<rank, input>, up: Mat<output, rank> }
+impl<input, output, rank> LoRA<input, output, rank> {
+    fn update(self) -> LowRank<input, output>
+    fn merged(self) -> Linear<input, output>
+}
+struct FrozenLayer<input, output>
+fn freeze_layer<input, output>(layer: dyn Layer<input, output>) -> FrozenLayer<input, output>
+impl<input, output> FrozenLayer<input, output> { fn thaw(self) -> dyn Layer<input, output> }
+struct LayerChain<input, middle, output> { first: dyn Layer<input, middle>, second: dyn Layer<middle, output> }
+struct ParallelSum<input, output> { left: dyn Layer<input, output>, right: dyn Layer<input, output> }
+struct Gated<input, output> { value: dyn Layer<input, output>, gate: dyn Layer<input, output> }
+fn chain<input, middle, output>(first: dyn Layer<input, middle>, second: dyn Layer<middle, output>) -> LayerChain<input, middle, output>
+impl<T: Layer<input, output>, input, output> T {
+    fn frozen(self) -> FrozenLayer<input, output>
+    fn then<next>(self, layer: dyn Layer<output, next>) -> LayerChain<input, output, next>
+    fn add_branch(self, other: dyn Layer<input, output>) -> ParallelSum<input, output>
+    fn gated_by(self, gate: dyn Layer<input, output>) -> Gated<input, output>
+}
+impl<T: Layer<s, s>, s> T { fn residual(self) -> Residual<s> }
+struct Sequential<s> { layers: List<dyn Layer<s, s>> = [] }
+impl<s> Sequential<s> {
+    fn init(depth: int, make: fn(int) -> dyn Layer<s, s>) -> Self
+    fn try_init(depth: int, make: fn(int) -> dyn Layer<s, s> ! Error) -> Self ! Error
+    fn push(mut self, layer: dyn Layer<s, s>)
+    fn insert(mut self, index: int, layer: dyn Layer<s, s>)
+    fn remove(mut self, index: int) -> dyn Layer<s, s>
+    fn len(self) -> int
+    fn replace(mut self, index: int, layer: dyn Layer<s, s>) -> dyn Layer<s, s>
+}
+struct Residual<s> { branch: dyn Layer<s, s> }
+struct Identity {}
+struct ReLU {}
+struct SiLU {}
+struct GELU {}
+struct Tanh {}
+struct Sigmoid {}
+struct GELUTanh {}
+struct Bias<width> { bias: Vector<width> }
+struct RMSNorm { eps: f32 = 1e-6 }
+struct RMSScale<width> { gain: Vector<width>, eps: f32 = 1e-6 }
+impl<width> RMSScale<width> { fn init(eps: f32 = 1e-6) -> Self }
+struct LayerNorm<width> { gain: Vector<width>, bias: Vector<width>, eps: f32 = 1e-5 }
+impl<width> LayerNorm<width> { fn init(eps: f32 = 1e-5) -> Self }
+struct HeadRMSNorm<width> { gain: Vector, eps: f32 = 1e-6 }
+struct SelfAttention<width, kv = width, queries = width> {
+    query: Projection<width, queries>, key: Projection<width, kv>, value: Projection<width, kv>, project: Projection<queries, width>
+    heads: int, causal: bool = true, rope_base: f32 = 10000, window: int = 0
+    frequencies: List<f64> = [], neighbours: bool = false, rotary: bool = true
+    qkv_update: LowRank<width, _>? = None
+}
+impl<width, kv, queries> SelfAttention<width, kv, queries> {
+    fn init(heads: int, mut rng: Rng, causal: bool = true, rope_base: f32 = 10000, window: int = 0, rotary: bool = true) -> Self
+}
+struct SwiGLU<width, hidden> { gate: Projection<width, hidden>, up: Projection<width, hidden>, down: Projection<hidden, width> }
+impl<width, hidden> SwiGLU<width, hidden> { fn init(mut rng: Rng) -> Self }
+struct FeedForward<width, hidden> {
+    up: Projection<width, hidden>, activation: Stage<hidden>, down: Projection<hidden, width>
+    gate: Projection<width, hidden>? = None
+}
+struct Mixture<width, count> {
+    router: Projection<width, count>, experts: List<Stage<width>>, used: int, normalize: bool = true
+    shared: Stage<width>? = None, shared_gate: Projection<width, 1,>? = None
+}
+impl<width, count> Mixture<width, count> { fn init<hidden>(used: int, mut rng: Rng) -> Self }
+fn route_experts<n, width, count>(x: Mat<n, width>, scores: Mat<n, count>, experts: [Stage<width>], used: int, normalize: bool = true) -> Mat<n, width>
+struct TransformerBlock<width> {
+    attention: Stage<width>, feed_forward: Stage<width>, before_attention: Stage<width>, before_ffn: Stage<width>
+}
+impl<width> TransformerBlock<width> { fn init<hidden, kv = width>(heads: int, mut rng: Rng, causal: bool = true) -> Self }
+struct Stack<width>                                            // Sequential<[_, width]>
+struct TransformerDecoder<vocab, width> {
+    table: Mat<vocab, width>, blocks: Stack<width>, norm: Stage<width>
+    output: Projection<width, vocab>? = None, input_scale: f32 = 1
+}
+impl<vocab, width> TransformerDecoder<vocab, width> {
+    fn from_blocks(blocks: Stack<width>, mut rng: Rng) -> Self
+    fn init<hidden, kv = width>(depth: int, heads: int, mut rng: Rng) -> Self
+    fn call(self, ids: [int]) -> Mat<_, vocab>
+    fn loss(self, ids: [int]) -> f32
+}
+struct TokenEmbedding<vocab, width>
+impl<vocab, width> TokenEmbedding<vocab, width> {
+    fn trainable(table: Mat<vocab, width>) -> Self
+    fn frozen(table: FrozenLinear<width, vocab>, update: LowRank<width, vocab>? = None) -> Self
+    fn is_frozen(self) -> bool
+    fn has_adapter(self) -> bool
+    fn call(self, ids: [int]) -> Mat<_, width>
+}
+struct EncoderBlock<width> {
+    attention: Stage<width>, feed_forward: Stage<width>, after_attention: Stage<width>, after_ffn: Stage<width>
+}
+impl<width> EncoderBlock<width> { fn init<hidden>(heads: int, mut rng: Rng, rotary: bool = false) -> Self }
+enum Pooling { Mean, First, Last }
+struct TransformerEncoder<vocab, width> {                         // also nn.Encoder<vocab, width>
+    table: TokenEmbedding<vocab, width>, norm: Stage<width>, blocks: Stack<width>, context: int
+    positions: TokenEmbedding<_, width>? = None, segments: TokenEmbedding<_, width>? = None, pooling: Pooling = Mean
+}
+impl<vocab, width> TransformerEncoder<vocab, width> {
+    fn from_blocks(blocks: Stack<width>, context: int, mut rng: Rng, learned_positions: bool = true, pooling: Pooling = Mean) -> Self
+    fn init<hidden>(depth: int, heads: int, context: int, mut rng: Rng, rotary: bool = false, pooling: Pooling = Mean) -> Self
+    fn states(self, ids: [int], types: [int] = []) -> Mat<_, width>
+    fn call(self, ids: [int]) -> Vector<width>
+    fn similarity(self, left: [int], right: [int]) -> f32
+    fn pair_loss(self, left: [int], right: [int], score: f32) -> f32
+}
+struct PackedDecoder<vocab, width> {
+    table: FrozenLinear<width, vocab>, blocks: Stack<width>, norm: Stage<width>
+    output: Projection<width, vocab>? = None, input_scale: f32 = 1
+    table_update: LowRank<width, vocab>? = None
+}
+impl<vocab, width> PackedDecoder<vocab, width> {
+    fn call(self, ids: [int]) -> Mat<_, vocab>
+    fn loss(self, ids: [int]) -> f32
+}
+fn frozen_embedding<width, vocab>(table: FrozenLinear<width, vocab>, ids: [int]) -> Mat<_, width>
+fn apply_layers<s>(x: Tensor<f32, s>, layers: [dyn Layer<s, s>]) -> Tensor<f32, s>
+fn add_bias<n, d>(x: Mat<n, d>, bias: Vector<d>) -> Mat<n, d>
+fn scale_columns<n, d>(x: Mat<n, d>, gain: Vector<d>) -> Mat<n, d>
+fn frozen_project<n, input, output>(x: Mat<n, input>, base: FrozenLinear<input, output>) -> Mat<n, output>
+fn parameter_layout<X>(x: X) -> List<u8>
+fn inspect_parameters<X>(x: X, f: fn(str, [int], [f32]))
+fn parameter_count<X>(x: X) -> int
+fn all_reduce_grads<X>(mut grads: List<X>, avg: bool = true)
+fn try_all_reduce_grads<X>(mut grads: List<X>, avg: bool = true) ! Error
 fn value_and_grad<X>(f: fn(X) -> f32, at: X) -> (f32, X)          // X is any value made of f32 tensors
 fn grad<X>(f: fn(X) -> f32, at: X) -> X
 fn check_grad<X>(f: fn(X) -> f32, at: X, step: f32 = 1e-3) -> f32 // greatest relative distance from differences of f
 fn named_parameters<X>(mut x: X, f: fn(str, mut [f32]))           // every f32 tensor inside a value with its path: "blocks.3.q"
 fn clip_grad_norm<X>(mut g: X, max_norm: f32) -> f32              // gives the norm before
 struct AdamW<X> { lr: f32 = 1e-3, weight_decay: f32 = 0.01, beta1: f32 = 0.9, beta2: f32 = 0.999, eps: f32 = 1e-8, steps: int = 0, mean: X? = None, square: X? = None }
-impl<X> AdamW<X> { fn step(mut self, mut x: X, grad: X) }
-struct SGD<X> { lr: f32 = 1e-2, momentum: f32 = 0, weight_decay: f32 = 0, velocity: X? = None }
-impl<X> SGD<X> { fn step(mut self, mut x: X, grad: X) }
+impl<X> AdamW<X> {
+    fn step(mut self, mut x: X, grad: X)
+    fn try_step(mut self, mut x: X, grad: X) ! Error
+    fn steps_done(self) -> int
+    fn reset(mut self)
+}
+struct SGD<X> { lr: f32 = 1e-2, momentum: f32 = 0, weight_decay: f32 = 0, velocity: X? = None, steps: int = 0 }
+impl<X> SGD<X> {
+    fn step(mut self, mut x: X, grad: X)
+    fn try_step(mut self, mut x: X, grad: X) ! Error
+    fn steps_done(self) -> int
+    fn reset(mut self)
+}
 
 // module fft: layer 2 [2]. Complex numbers are two runs: real and imaginary parts
 struct Fft<T> { n: int }                                          // the roots for one size, for many transforms of it

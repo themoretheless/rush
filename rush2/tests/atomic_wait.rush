@@ -2,6 +2,8 @@
 
 fn waker(a: Atomic<u32>) uses shared, waits {
     time.sleep(Duration.from_millis(5))
+    sync.atomic_wake(a, false)
+    time.sleep(Duration.from_millis(10))
     a.store(u32(2))
     sync.atomic_wake(a, true)
 }
@@ -11,26 +13,58 @@ fn main() uses shared, waits {
 
     // 1. Mismatched expected value returns immediately without blocking for timeout.
     let t0 = time.now()
-    let _ = sync.atomic_wait(a, u32(0), 50_000_000)
+    assert sync.atomic_wait(a, u32(0), 50_000_000) == 0
     let ms0 = t0.elapsed().as_millis()
     assert ms0 < 20, f"expected immediate return on mismatch, took {ms0} ms"
 
     // 2. Matching expected value waits until timeout expires.
     let t1 = time.now()
-    let _ = sync.atomic_wait(a, u32(1), 5_000_000)
+    assert sync.atomic_wait(a, u32(1), 5_000_000) == 1
     let ms1 = t1.elapsed().as_millis()
     assert ms1 >= 3 && ms1 < 200, f"expected ~5 ms timeout, took {ms1} ms"
 
-    // 3. Cross-task wake unblocks waiter promptly.
+    // 3. A wake without a change is not success. Only the following store releases the waiter.
     let t2 = time.now()
     let h = spawn waker(a)
-    while a.load() == u32(1) {
-        let _ = sync.atomic_wait(a, u32(1), 2_000_000_000)
-    }
+    assert sync.atomic_wait(a, u32(1), 2_000_000_000) == 0
+    assert a.load() == u32(2), "wake returned before the store"
     h.join()
     let ms2 = t2.elapsed().as_millis()
     assert a.load() == u32(2), "expected updated value 2"
     assert ms2 < 500, f"expected prompt wake, took {ms2} ms"
 
-    print("atomic_wait: 3 passed, 0 failed")
+    // 4. A stream of spurious wakes cannot restart the timeout.
+    let done = Atomic(false)
+    let spam = spawn {
+        for _ in 0..200 {
+            if done.load() { break }
+            time.sleep(Duration.from_millis(5))
+            sync.atomic_wake(a)
+        }
+    }
+    let t3 = time.now()
+    let result = sync.atomic_wait(a, u32(2), 50_000_000)
+    let ms3 = t3.elapsed().as_millis()
+    done.store(true)
+    spam.join()
+    assert result == 1 && ms3 >= 45 && ms3 < 500, f"timeout returned {result} in {ms3} ms"
+
+    // 5. Zero timeout still checks the word.
+    assert sync.atomic_wait(a, u32(1), 0) == 0
+    assert sync.atomic_wait(a, u32(2), 0) == 1
+
+    // 6. Cancellation ends both finite and unbounded waits.
+    for limit in [-1, 2_000_000_000] {
+        let ready = Channel<int>(1)
+        let waiter = spawn {
+            ready.send(1)
+            sync.atomic_wait(a, u32(2), limit)
+        }
+        assert ready.recv() == Some(1)
+        time.sleep(Duration.from_millis(5))
+        waiter.cancel()
+        assert waiter.join() == 2
+    }
+
+    print("atomic_wait: 6 passed, 0 failed")
 }

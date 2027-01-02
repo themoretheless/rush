@@ -1,0 +1,26 @@
+//! spec: 3.3, 3.4 an inline projection through an option transfers only the selected resource
+//! expect:
+//! | 6
+//! | 5
+//! | 0
+//! | 5
+struct Envelope { value: crypto.Secret<str>, label: String }
+struct Pair { item: Envelope?, other: crypto.Secret<str> }
+fn unpack(item: Envelope) -> int ! Error {
+    let entries = [item]
+    if entries[0].label == "" { return Err("no label") }
+    entries[0].value.len()
+}
+fn size(pair: Pair) -> int ! Error {
+    if let Some(item) = pair.item { return unpack(item) }
+    0
+}
+fn check(item: Envelope?) ! Error {
+    let pair = Pair(item, crypto.Secret.from_text("other"))
+    print(size(pair)?)
+    print(pair.other.len())
+}
+fn main() ! Error {
+    check(Envelope(crypto.Secret.from_text("sample"), "public"))?
+    check(None)?
+}

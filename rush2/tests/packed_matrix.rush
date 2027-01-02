@@ -1,0 +1,24 @@
+fn main() {
+    let a: [f32; 4] = [1, 2, 3, 4]
+    let b: [f64; 4] = [1, 2, 3, 4]
+    mut d: [f64; 4] = [0; 4]
+    mut y: [f32; 4] = [0; 4]
+    assert packed.f64_matmul(b,b,mut d,2,2,2) == 1 && d[2] == 15
+    assert packed.f32_matmul(a,a,mut y,2,2,2) == 1 && y[3] == 22
+    assert packed.f32_matmul(a,a,mut y,int.MAX,2,2) == 0 && y[3] == 22
+    assert packed.f32_dot(a,a) == 30
+    assert packed.f32_matvec(a,a,mut y,2,2) == 1 && y[1] == 11
+    assert packed.f32_axpy(mut y,a,2.0) == 1 && y[0] == 7
+    let x: [f32; 32] = [1; 32]
+    mut q: [u8; 34] = [255; 34]
+    q[0] = 0
+    q[1] = 60
+    assert packed.q8_0_matvec(q,x,mut y,1,32) == 1 && y[0] == -32
+    assert packed.q4_0_matvec(q,x,mut y,1,32) == 1 && y[0] == 224
+    assert packed.q4_0_matvec(q,x,mut y,1,31) == 0
+    assert packed.f32_rms_norm(x[..4],a,0.0,mut y) == 1 && y[2] == 3
+    assert packed.f32_softmax(x[..4],mut y) == 1 && y[0] == 0.25
+    assert packed.f32_rope(mut y,1,4,0,10000.0,0) == 1 && y[2] == 0.25
+    assert packed.f32_rope(mut y,1,4,1,10000.0,1) == 1 && y[0] < 0
+    print("packed matrix passed")
+}

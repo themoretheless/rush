@@ -1,0 +1,13 @@
+//! spec: 9.3 consecutive private directories are distinct, including in the interpreter
+//! expect:
+//! | 4
+fn main() ! Error {
+    mut paths = Set<str>()
+    for _ in 0..4 {
+        let here = fs.temp_dir()?
+        assert fs.is_dir(here)
+        assert !paths.contains(here)
+        paths.insert(here)
+    }
+    print(paths.len())
+}

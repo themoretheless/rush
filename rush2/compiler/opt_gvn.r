@@ -41,8 +41,9 @@ fn mix(h: int, x: int) -> int {
     return y ^ (y >> 29)
 }
 
-// Checked operations and checks are the same whatever their site is
-fn x_counts(m: Ir, op: int) -> bool { return (m.ops.flags[op] & 160) == 128 }
+// Checked operations and checks are the same whatever their site is.
+// A named comparison keeps its own operand order and constant correction.
+fn x_counts(m: Ir, op: int) -> bool { return op == O_ICMP() || (m.ops.flags[op] & 160) == 128 }
 
 fn gv_hash(m: Ir, v: int) -> int {
     let op = m.ins.op[v]
@@ -61,7 +62,7 @@ fn gv_hash(m: Ir, v: int) -> int {
     let b = m.ins.b[v]
     if (m.ops.flags[op] & 1) != 0 { h = mix(mix(h, a + b), a ^ b) } else { h = mix(mix(h, a), b) }
     if m.ins.c[v] >= 0 { h = mix(h, m.ins.c[v]) }
-    if x_counts(m, op) { h = mix(h, m.ins.x[v]) }
+    if x_counts(m, op) && (op != O_ICMP() || m.ins.x[v] != 0) { h = mix(h, m.ins.x[v]) }
     return h & 1152921504606846975
 }
 
@@ -145,7 +146,7 @@ fn gv_put(mut m: Ir, mut o: Opt, v: int) -> int {
     mut r = v
     mut bucket = 0
     if !rooted {
-        uses_add(m, o, v, 1)
+        uses_add(m, o.uses, v, 1)
         r = simplify(m, o, v)
     }
     if r == v {
@@ -154,7 +155,7 @@ fn gv_put(mut m: Ir, mut o: Opt, v: int) -> int {
         if p >= 0 { r = p }
     }
     if r != v {
-        uses_add(m, o, v, 0 - 1)
+        uses_add(m, o.uses, v, 0 - 1)
         m.ins.op[v] = 0
         // The row can be used again when nothing was made after it
         if v == m.ins.n - 1 { m.ins.n = v }
@@ -196,7 +197,7 @@ fn gv_replace(mut m: Ir, mut o: Opt, v: int, r: int) {
 }
 
 fn gv_drop(mut m: Ir, mut o: Opt, v: int) {
-    uses_add(m, o, v, 0 - 1)
+    uses_add(m, o.uses, v, 0 - 1)
     ins_remove(m, v)
     o.changed += 1
 }

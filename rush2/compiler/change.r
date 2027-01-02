@@ -594,10 +594,9 @@ fn svc_check(mut v: Worker, args: int) {
         from = v.svc.maps.d[0]
         to = v.svc.maps.d[1]
     }
-    // A draft with one hole: that is where the tries go
-    if js_count(v.j, tries) > 0 && name.n == 0 { hole_only(v.svc.code, name) }
     if js_count(v.j, tries) > 0 { check_tries(v, tries, name, file, from, to) ; return }
     if code_chosen(v.svc, v.j, args, file, false, open) < 0 { j_obj(v.o) ; j_kstr(v.o, "error", "That answer offered no repair with this number.") ; j_end(v.o) ; return }
+    if !open { cell_record_check(v.svc) }
     fixes_try(v.svc, file, false)
     check_answer(v, v.svc.f.src.starts.d[v.svc.file], file_end(v.svc.f, v.svc.file))
     thens_fill(v, file, false)
@@ -668,6 +667,7 @@ fn check_project(mut v: Worker, name: Bytes) {
     }
     v.svc.fixed.n = 0
     if v.svc.w.real && count_errors(v.svc.f) == 0 { if !v.svc.w.used { whole_check(v.svc, 0, 0 - 1, false) } }
+    cell_record_check(v.svc)
     check_answer(v, from, to)
     v.svc.fixes.n = 0
     thens_fill(v, name, false)
@@ -676,9 +676,13 @@ fn check_project(mut v: Worker, name: Bytes) {
 fn check_answer(mut v: Worker, from: int, to: int) {
     mut errors = 0
     mut notes = 0
+    mut holes = false
     for d in irange(0, v.svc.f.dg.code.n) {
         let at = v.svc.f.dg.at.d[d]
-        if to == 0 || (at >= from && at <= to) { if diag_note(v.svc.f, d) { notes += 1 } else { errors += 1 } }
+        if to == 0 || (at >= from && at <= to) {
+            if diag_note(v.svc.f, d) { notes += 1 } else { errors += 1 }
+            if v.svc.f.dg.code.d[d] == 350 { holes = true }
+        }
     }
     j_obj(v.o)
     j_kbool(v.o, "ok", errors == 0)
@@ -686,35 +690,78 @@ fn check_answer(mut v: Worker, from: int, to: int) {
     j_kint(v.o, "notes", notes)
     j_key(v.o, "diags")
     put_diags(v.svc, from, to, v.o)
+    if holes { check_holes(v.svc.f, from, to, v.o) }
     if v.svc.fixed.n > 0 { j_key(v.o, "fixed") ; repairs_put(v.svc, v.o) }
     if !v.svc.w.real { j_kstr(v.o, "note", "Only the syntax was checked: this server runs without the compiler.") }
     j_end(v.o)
 }
 
-// Each try in the place of a hole, a definition or the whole draft
-// `?name` when the text has exactly one hole
-fn hole_only(b: Bytes, mut name: Bytes) {
-    mut at = 0 - 1
-    for i in irange(0, b.n - 1) {
-        if b.d[i] != 63 || !word_sign(b.d[i + 1]) || is_num(b.d[i + 1]) { continue }
-        if i > 0 { if word_sign(b.d[i - 1]) || b.d[i - 1] == 41 || b.d[i - 1] == 93 || b.d[i - 1] == 63 { continue } }
-        if at >= 0 { return }
-        at = i
+// Only checked expressions carry a scope. A parser recovery node or a diagnostic
+// discarded during inference must not leak into the answer for the new draft.
+fn check_holes(mut f: Front, from: int, to: int, mut o: Bytes) {
+    mut count = 0
+    for n in irange(1, f.ast.k.n) {
+        if f.ast.k.d[n] != N_HOLE() { continue }
+        let at = f.ast.at.d[n]
+        if to != 0 && (at < from || at > to) { continue }
+        let d = f.ast.d.d[n] - 1
+        if d < 0 || d >= f.dg.code.n || f.dg.at.d[d] != at || f.dg.code.d[d] != 350 || f.dg.want.d[d] == 0 { continue }
+        if count == 0 { j_key(o, "holes") ; j_arr(o) }
+        j_obj(o)
+        j_key(o, "id") ; j_shown(o, f.src.text.d, at, f.ast.to.d[n], MOST_TYPE())
+        j_place(o, f, "at", at, 0 - 1)
+        j_key(o, "want") ; j_type(o, f, f.dg.want.d[d], false)
+        for side in irange(0, 2) {
+            let list = if side == 0 { f.ast.b.d[n] } else { f.ast.c.d[n] }
+            j_key(o, if side == 0 { "scope" } else { "fits" })
+            j_arr(o)
+            for i in irange(0, list_len(f.ast, list)) {
+                let v = list_at(f.ast, list, i)
+                mut text = bytes_new(64)
+                put_shown_name(text, f, f.lo.name.d[v], MOST_TYPE())
+                if side == 0 { put_str(text, ": ") ; type_text(f, f.lo.ty.d[v], text) }
+                j_all(o, text)
+            }
+            j_shut(o)
+        }
+        j_end(o)
+        count += 1
+        if count == MOST_SHOWN() { break }
     }
-    if at < 0 { return }
-    mut z = at + 1
-    while z < b.n && word_sign(b.d[z]) { z += 1 }
-    put_slice(name, b.d, at, z - at)
+    if count > 0 { j_shut(o) }
 }
+
+// Find the exact expression in the original draft, before repairs move its offsets.
+// Question marks in strings, comments and postfix operators never become N_HOLE.
+fn draft_hole(mut s: Service, file: Bytes, name: Bytes) -> int {
+    let first = s.f.ast.k.n
+    code_parse(s, file, false, false)
+    mut found = 0
+    for n in irange(first, s.f.ast.k.n) {
+        if s.f.ast.k.d[n] != N_HOLE() || s.f.ast.at.d[n] == s.f.ast.to.d[n] { continue }
+        if name.n > 0 {
+            let at = s.f.ast.at.d[n]
+            if name.n != s.f.ast.to.d[n] - at || !same_run(s.f.src.text.d, at, name.d, 0, name.n) { continue }
+        }
+        if found != 0 { return 0 - 1 }
+        found = n
+    }
+    return found
+}
+
+// Each try in the place of a hole, a definition or the whole draft
 fn check_tries(mut v: Worker, tries: int, name: Bytes, file: Bytes, from: int, to: int) {
     mut a = from
     mut z = to
-    if name.n > 1 && name.d[0] == 63 {
-        a = 0 - 1
-        for i in irange(0, v.svc.code.n - name.n + 1) {
-            if a < 0 && same_run(v.svc.code.d, i, name.d, 0, name.n) { a = i ; z = i + name.n }
+    if name.n == 0 || name.d[0] == 63 {
+        let hole = draft_hole(v.svc, file, name)
+        if hole < 0 { j_obj(v.o) ; j_kstr(v.o, "error", "More than one hole matches. Give each a different name and set target to one of them.") ; j_end(v.o) ; return }
+        if hole == 0 && name.n > 0 { j_obj(v.o) ; j_kstr(v.o, "error", "The code has no such hole. To try a whole definition, name it as target.") ; j_end(v.o) ; return }
+        if hole > 0 {
+            let base = v.svc.f.src.starts.d[v.svc.file]
+            a = v.svc.f.ast.at.d[hole] - base
+            z = v.svc.f.ast.to.d[hole] - base
         }
-        if a < 0 { j_obj(v.o) ; j_kstr(v.o, "error", "The code has no such hole. Holes of the project are filled with `target` = the definition and the whole new definition in `tries`.") ; j_end(v.o) ; return }
     }
     mut base = bytes_new(v.svc.code.n)
     put_slice(base, v.svc.code.d, 0, v.svc.code.n)
@@ -730,6 +777,7 @@ fn check_tries(mut v: Worker, tries: int, name: Bytes, file: Bytes, from: int, t
         js_text(v.j, k, v.svc.code)
         put_slice(v.svc.code, base.d, z, base.n - z)
         code_repair(v.svc, file, false, false)
+        cell_record_check(v.svc)
         let errors = count_errors(v.svc.f)
         if errors == 0 { good += 1 }
         j_obj(v.o)

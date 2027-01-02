@@ -268,6 +268,16 @@ fn p_param_whole(mut f: Front, mut p: Parser) {
     let doc = p_attrs(f, p, 0 - 1)
     let attrs = p_list(f, p, own)
     if p.pos >= p.stop { p_doc_loose(f, p, doc) ; return }
+    let changes = b2i(p.k == KW_MUT())
+    let first = p.pos + changes
+    if p_peek(f, p, changes + 1) == PU_COMMA() {
+        let last = p_group_end(f, p, first)
+        if last > first {
+            let at = if attrs == 0 { p_at(f, p) } else { f.ast.at.d[list_at(f.ast, attrs, 0)] }
+            p_group(f, p, first, last, at, D_PARAM(), changes, p_doc_record(f, doc, attrs))
+            return
+        }
+    }
     let x = p_param(f, p)
     if x == 0 { return }
     f.ast.xt.d[x] = p_doc_record(f, doc, attrs)
@@ -600,9 +610,63 @@ fn p_part(mut f: Front, mut p: Parser, kind: int, before: int) -> int {
     return p_member_item(f, p, kind, at, doc, from)
 }
 
+// A comma only groups names if the last name has an explicit type. A
+// trailing comma, another modifier and an inferred default end the search.
+fn p_group_end(f: Front, p: Parser, first: int) -> int {
+    if first >= p.stop || f.src.tk.d[first] != TK_NAME() { return first }
+    mut last = first
+    while last + 2 < p.stop && f.src.tk.d[last + 1] == PU_COMMA() && f.src.tk.d[last + 2] == TK_NAME() {
+        last += 2
+    }
+    if last + 1 < p.stop && f.src.tk.d[last + 1] == PU_COLON() { return last }
+    return first
+}
+
+// Keep separate declaration nodes and name positions for checking, reflection
+// and training. Only the formatter needs to put the names back together.
+fn p_group(mut f: Front, mut p: Parser, first: int, last: int, at: int, kind: int, flags: int, record: int) {
+    p_go(f, p, last + 2)
+    let ty = p_type(f, p)
+    mut init = 0
+    if p_take(f, p, PU_EQ()) { init = p_expr(f, p) }
+    let from = p.work.n
+    mut j = first
+    while j <= last {
+        let start = if j == first { at } else { f.src.ts.d[j] }
+        let x = node4(f.ast, kind, start, p_to(f, p), f.src.tv.d[j], ty, init, flags)
+        p_push(p, x)
+        j += 2
+    }
+    let head = p.work.d[from]
+    mut meta = record
+    if meta == 0 { meta = rec_new(f.ast, M_SIZE()) }
+    f.ast.xt.d[head] = meta
+    let names = p_list(f, p, from)
+    f.ast.pool.d[meta + M_GROUP()] = names
+    // Reflection sees the documentation and attributes on every field.
+    // Only the first field owns the list used for formatting.
+    mut tail = 0
+    if record != 0 {
+        tail = rec_new(f.ast, M_SIZE())
+        for i in irange(0, M_GROUP()) { f.ast.pool.d[tail + i] = f.ast.pool.d[meta + i] }
+    }
+    for i in irange(0, list_len(f.ast, names)) {
+        let part = list_at(f.ast, names, i)
+        if i > 0 { f.ast.xt.d[part] = tail }
+        p_push(p, part)
+    }
+}
+
 fn p_field(mut f: Front, mut p: Parser, at: int, doc: int, attrs: int) -> int {
     mut open = 0
     if p.k == KW_PUB() && p_peek(f, p, 1) != PU_COLON() { p_next(f, p) ; open = 1 ; foreign_pub(f, p) }
+    if p_peek(f, p, 1) == PU_COMMA() {
+        let last = p_group_end(f, p, p.pos)
+        if last > p.pos {
+            p_group(f, p, p.pos, last, at, D_FIELD(), open, p_doc_record(f, doc, attrs))
+            return 0
+        }
+    }
     let before = p.pos
     mut name = p_val(f, p)
     if p_is_word(p.k) && p_peek(f, p, 1) == PU_COLON() { p_next(f, p) } else { name = p_name(f, p, "a field") }

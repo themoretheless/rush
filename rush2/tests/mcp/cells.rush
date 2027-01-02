@@ -1001,6 +1001,39 @@ fn main() ! Error {
     let tr_res = s.tool_json("check", "{\"code\":\"let x = [1, 2].map(?f).collect()\\nprint(x[0] + 1)\",\"tries\":[\"|a| a + 1\",\"|a| \\\"x\\\"\"]}")?
     let tr_ok = jarr_of(tr_res, "tries").map(|x| jbool_of(x, "ok")).collect()
     w.ok("tries fill the only hole", tr_ok == [true, false], json.stringify(tr_res))
+    let amount = "fn amount(total: int, b: int, c: int, d: int, e: int) -> int { ?total }"
+    let hint = s.tool_json("check", f"{{\"code\":{jstr(amount)}}}")?
+    let holes = jarr_of(hint, "holes")
+    w.ok("hole is a diagnostic", !jbool_of(hint, "ok") && holes.len() == 1 && jstr_of(holes[0], "id") == "?total" &&
+        jstr_of(holes[0], "want") == "int" && jstr_of(holes[0], "at") == "code:1:64", json.stringify(hint))
+    if holes.len() == 1 {
+        let fits = jarr_of(holes[0], "fits")
+        w.ok("exact name ahead of closer locals", fits.len() == 4 && fits[0].as_str() == Some("total"), json.stringify(hint))
+    }
+    for (draft, visible, matches) in [
+        ("fn f(x: int) -> int { let x = 1; ?x }", "[\"x: int\"]", "[\"x\"]"),
+        ("fn f(x: int) -> int { let y: int; ?y }", "[\"y: int\",\"x: int\"]", "[\"x\"]"),
+        ("fn f(x: int, y: str) -> int { ?y }", "[\"y: str\",\"x: int\"]", "[\"x\"]")
+    ] {
+        let got = s.tool_json("check", f"{{\"code\":{jstr(draft)}}}")?
+        let hs = jarr_of(got, "holes")
+        w.ok(draft, hs.len() == 1 && json.stringify(jarr_of(hs[0], "scope")) == visible &&
+            json.stringify(jarr_of(hs[0], "fits")) == matches, json.stringify(got))
+    }
+    let masked = "fn twice(n: int) -> int { let s = \"?body\"; /* ?body */ ?body }"
+    for field in ["", ",\"target\":\"?body\""] {
+        let trial = s.tool_json("check", f"{{\"code\":{jstr(masked)}{field},\"tries\":[\"n * 2\",\"true\"]}}")?
+        let ok = jarr_of(trial, "tries").map(|x| jbool_of(x, "ok")).collect()
+        w.ok("replace only an expression " + field, ok == [true, false], json.stringify(trial))
+    }
+    for (draft, msg) in [
+        ("fn f(x: int) -> int { ?xx }", "no such hole"),
+        ("fn f(x: int) -> int { ?x + ?x }", "More than one"),
+        ("fn f(x: int) -> int { x } // ?x", "no such hole")
+    ] {
+        let refused = s.tool_json("check", f"{{\"code\":{jstr(draft)},\"target\":\"?x\",\"tries\":[\"x\"]}}")?
+        w.ok("no silent substitution " + draft, jstr_of(refused, "error").contains(msg), json.stringify(refused))
+    }
     for (q, name) in [("ring", "sdf.torus"), ("argv", "env.args"), ("subcommand", "cli.parse"), ("Soa", "Soa")] {
         let hs = jarr_of(s.tool_json("search", f"{{\"query\":{jstr(q)},\"detail\":\"doc\"}}")?, "hits")
         w.ok(f"search {q}", hs.any(|h| jstr_of(h, "name").ends_with(name)) && (q != "Soa" || hs.any(|h| jstr_of(h, "doc").contains("columns"))), json.stringify(hs))
@@ -1013,6 +1046,27 @@ fn main() ! Error {
     w.ok("all words first", sh3.len() < 8 && !sh3.is_empty() && sh3[0].contains("Rng"), json.stringify(sh3))
     let sh4 = jarr_of(s.tool_json("search", "{\"query\":\"Mul\"}")?, "hits").map(|h| jstr_of(h, "name")).collect()
     w.ok("no noise behind a name", sh4.len() <= 4 && !sh4.is_empty() && sh4[0].contains("Add"), json.stringify(sh4))
+    for (query, expected) in [
+        ("Map", "Map.new"), ("List", "List.new"), ("map", "Option.map"),
+        ("HashMap::get(k)", "Map.get"), ("Vec::push(x)", "List.push"), ("List.len()", "[T].len"),
+        ("fs.readText(path)?", "fs.read_text"), ("str.toLowerCase()", "str.to_lowercase"),
+        ("std::fs::read_to_string(\"file\")", "fs.read_text"), ("serde_json::from_str", "json.parse"),
+        ("json.parse<List<int>>(read())?", "json.parse"), ("console.log(x)", "print"),
+        ("[int].map(|x| x + 1)", "[T].map"), ("([f32], [f32]) -> f32", "[T].dot"),
+        ("([u8], [u8]) -> int", "[T].dot"), ("Option.unwrap_or(0)", "option")
+    ] {
+        let hits = jarr_of(s.tool_json("search", f"{{\"query\":{jstr(query)},\"limit\":1}}")?, "hits")
+        w.ok(f"first hit for {query}", hits.len() == 1 && jstr_of(hits[0], "name") == expected && !jstr_of(hits[0], "sig").is_empty(), json.stringify(hits))
+    }
+    let combined = s.tool_json("search", "{\"query\":\"str.split(\\\"|\\\") | json.loads\"}")?
+    let names = jarr_of(combined, "hits").map(|h| jstr_of(h, "name")).collect()
+    w.ok("a bar inside a call", names.contains("str.split") && names.contains("json.parse"), json.stringify(combined))
+    let limited = s.tool_json("search", "{\"query\":\"prove fn | invariant | forall\",\"limit\":1}")?
+    w.ok("chapters count against the limit", jarr_of(limited, "hits").len() == 1 && jint_of(limited, "more") == sh1.len() - 1, json.stringify(limited))
+    for (query, scope) in [("geo.area", "dev"), ("dev.recap", "std"), ("([u8], [u8]) -> u8", "std"), ("([int], [f32]) -> int", "std")] {
+        let res = s.tool_json("search", f"{{\"query\":{jstr(query)},\"scope\":{jstr(scope)}}}")?
+        w.ok(f"no false match for {query} in {scope}", jarr_of(res, "hits").is_empty(), json.stringify(res))
+    }
 
     // Drafts, project, tests
     s.run_code("1")?

@@ -1,0 +1,61 @@
+//! spec: 6.4 packed projections give the same results with and without native kernels
+//! expect:
+//! | five projection formats
+fn check(kind: weights.Kind, answer: f32) {
+    mut data = List<u8>()
+    for _ in 0..4 {
+        match kind {
+            F16 | BF16 => for _ in 0..32 { data.push_le(u16(if kind == F16 { 0x3c00 } else { 0x3f80 })) }
+            Q4_0 | Q5_0 | Q8_0 => {
+                data.push_le(u16(0x3c00))
+                if kind == Q5_0 { data.push_le(u32.MAX) }
+                let code: u8 = match kind { Q4_0 => 0xa9, Q5_0 => 0x21, _ => 2 }
+                for _ in 0..(if kind == Q8_0 { 32 } else { 16 }) { data.push(code) }
+            }
+            _ => panic("unexpected type")
+        }
+    }
+    let w = weights.Weight(name: "w", kind:, shape: [4, 32], data:)
+    mut x = [f32(0); 64]
+    x[0] = 1
+    x[31] = 1
+    x[32] = -1
+    x[63] = -1
+    mut y = [f32(42); 10]
+    w.matvec(x[..32], mut y[1..5])
+    assert y[0] == 42 && y[5] == 42 && y[1..5].all(|a| a == answer)
+    w.products(x, mut y[1..9])
+    assert y[0] == 42 && y[9] == 42
+    assert y[1..5].all(|a| a == answer) && y[5..9].all(|a| a == -answer)
+}
+
+// Compare accumulated products too. Cross one row group and one 512-column tile.
+fn dense_reference() ! Error {
+    mut rng = Rng(seed: 324)
+    for (n, d) in [(4, 32), (9, 64), (7, 288), (12, 544)] {
+        let t = Tensor<f32, [_, _]>.randn([n, d], mut rng).quantize<q5_0>()
+        let x = Tensor<f32, [_, _]>.randn([4, d], mut rng)
+        let want = x.matmul(t.dequantize().transpose())
+        mut w = weights.Weights()
+        w.add("m", t)
+        let a = w.get("m").unwrap()
+        mut y = List<f32>()
+        y.resize(n * 4, f32.NAN)
+        a.products(x.flatten(), mut y)
+        assert y == want.flatten()
+        for i in 0..4 {
+            a.matvec(x[i].flatten(), mut y[..n])
+            assert y[..n] == want[i].flatten()
+        }
+    }
+}
+
+fn main() ! Error {
+    check(F16, 2)
+    check(BF16, 2)
+    check(Q4_0, 3)
+    check(Q5_0, 3)
+    check(Q8_0, 4)
+    dense_reference()?
+    print("five projection formats")
+}

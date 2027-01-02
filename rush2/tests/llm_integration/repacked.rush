@@ -1,0 +1,29 @@
+//! Pass the path to the Qwen2.5 0.5B Q5_0 GGUF. Compare the full vocabulary
+//! at prefill, every step of decoding, and continuation after a saved prefix.
+fn main() ! Error {
+    let w = gguf.decode(fs.mmap(env.args()[0])?)?
+    let a = llm.plan(w, context: 256, sessions: 2)?
+    let b = llm.plan(w, context: 256, sessions: 2, repack: true)?
+    assert a.copied == 0 && b.copied > 0 && b.total == a.total + b.copied
+    assert llm.plan(w, context: 256, sessions: 2, repack: true, memory: b.total)? == b
+    assert llm.plan(w, context: 256, sessions: 2, repack: true, memory: b.total - 1).err().unwrap().kind == TooBig
+    let direct = llm.load(w, a)?
+    let start = time.now()
+    let ready = llm.load(w, b)?
+    print(f"panels {b.copied} bytes, prepared in {start.elapsed()}")
+    let ids = direct.tokenizer.encode("Explain how to build a language model from interchangeable layers. Start with the dimensions.")
+    assert ids.len() > 8
+    mut x = direct.session()
+    mut y = ready.session()
+    assert x.feed(ids)? == y.feed(ids)?
+    let saved = y.save()
+    mut z = llm.Session.load(ready, saved)?
+    let n = 8
+    for i in 0..n {
+        let Some(id) = x.next()? else { return Err("unexpected stop while checking the supplied model") }
+        assert y.next()? == Some(id) && z.next()? == Some(id)
+        assert y.feed([])? == x.feed([])? && z.feed([])? == x.feed([])?, f"logits at step {i}"
+    }
+    assert x.save() == y.save() && x.save() == z.save()
+    print(f"{ids.len()} input tokens, {n} steps, {direct.tokenizer.len()} logits and caches identical")
+}

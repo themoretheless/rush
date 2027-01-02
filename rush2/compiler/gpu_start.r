@@ -64,19 +64,6 @@ fn gpu_starts(mut f: Front, mut m: Ir, rows: Ints, mut spans: Ints, mut out: Byt
     if !dry { gpu_waits(m, o.seen) }
 }
 
-// always and rounds of par(gpu: always, rounds: n)
-fn gst_arg(f: Front, n: int, what: str) -> int {
-    let list = loop_rec(f.ast, f.ast.d.d[n], L_ARGS())
-    if list == 0 { return 0 }
-    for i in irange(0, list_len(f.ast, list)) {
-        let a = list_at(f.ast, list, i)
-        let x = f.ast.a.d[a]
-        if x == 0 || f.ast.b.d[a] == 0 || !name_is(f.nm, f.ast.b.d[a], what) { continue }
-        return if f.ast.k.d[x] == N_INT() { f.ast.a.d[x] } else { 1 }
-    }
-    return 0
-}
-
 fn gst_doubles(m: Ir, fun: int) -> bool {
     mut b = m.fun.first[fun]
     while b >= 0 {

@@ -1,0 +1,53 @@
+//! Windows TCP transport for distributed training, including a failed rendezvous.
+//! expect:
+//! | tcp streams and deadlines passed
+
+fn dial_only_port_one(port: int) ! Error uses net("127.0.0.1", 1) {
+    net.connect("127.0.0.1", port)?.close()
+}
+
+fn exchange(host: str) ! Error {
+    let l = net.listen(f"{host}:0")?
+    let port = l.port()
+    assert 1 < port <= 65535
+    assert dial_only_port_one(port).err().unwrap().kind == Denied
+    assert net.listen(f"{host}:{port}").is_err()
+    if const target.OS == "windows" {
+        assert net.connect(host, port, tls: true).err().unwrap().kind == Unsupported
+    }
+    let a = net.connect(host, port, timeout: Duration.from_millis(100))?
+    let b = l.accept()?
+    l.close()
+    let hello = b"hello"
+    mut buf = [u8(0); 13]
+    assert a.read(mut buf).err().unwrap().kind == Timeout
+    b.write(hello)?
+    mut done = 0
+    while done < hello.len() {
+        let n = a.read(mut buf[done..])?
+        assert n > 0
+        done += n
+    }
+    assert buf[..done] == hello
+    a.write(b"ok")?
+    a.close()
+    done = 0
+    loop {
+        let n = b.read(mut buf[done..])?
+        if n == 0 { break }
+        done += n
+    }
+    assert buf[..done] == b"ok"
+    b.close()
+    assert net.connect(host, port, timeout: Duration.from_secs(3)).err().unwrap().kind == Refused
+}
+
+fn main() ! Error {
+    exchange("127.0.0.1")?
+    exchange("localhost")?
+    exchange("[::1]")?
+    let l = net.listen("127.0.0.1:0")?
+    let no_peer = distributed.host(l, 2, "test session", Duration.from_millis(60))
+    assert no_peer.err().unwrap().kind == Timeout
+    print("tcp streams and deadlines passed")
+}

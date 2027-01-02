@@ -92,6 +92,21 @@ print(first([7])?)
 
 Behind `||` nobody knows whether the name has a value. Test without a name (`x is Some(_)`) or use `match`.
 
+## E0350 a missing expression
+
+Write `?body` in a draft when you know where an expression belongs. The checker shows its expected type and the names in scope. A candidate can have the right type and still compute the wrong answer. Choose the expression and test the result.
+
+```wrong E0350
+fn twice(n: int) -> int { ?body }
+```
+
+```rush
+fn twice(n: int) -> int { n * 2 }
+test "double" { assert twice(21) == 42 }
+```
+
+For the message `cannot be recorded`, automatic differentiation cannot record the indicated operation. Follow the reason in the diagnostic.
+
 ## E0401 to E0406 two places at once
 
 A value is changed while something else still looks at a part of it, or a part of it is changed twice in one call. Take what you need first (`let n = xs.len()`), or work on a copy (`mut own = xs`).

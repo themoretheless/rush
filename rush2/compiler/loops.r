@@ -210,12 +210,6 @@ fn lp_table(mut g: Cfg, m: Ir) {
     }
 }
 
-fn lp_build(mut g: Cfg, m: Ir, f: int) {
-    cfg_build(g, m, f)
-    lp_table(g, m)
-    lp_list(g, m)
-}
-
 // Checks and statements about memory: what they say holds wherever they lead to
 fn lp_list(mut g: Cfg, m: Ir) {
     g.w.v.checks.n = 0
@@ -320,17 +314,26 @@ fn lp_has(list: Ints, x: int) -> bool {
 // every instruction of the module, and this runs for each loop
 fn lp_count_uses(m: Ir, mut g: Cfg) {
     lp_room(g.w.x.uses, m.ins.n + 64)
-    for step in irange(0, 2) {
-        for i in irange(0, g.order.n) {
-            mut v = m.blk.first[g.order.d[i]]
-            while v >= 0 {
-                if step == 0 { g.w.x.uses.d[v] = 0 }
-                for j in irange(0, n_uses(m, v)) {
-                    let u = use_at(m, v, j)
-                    if u >= 0 { g.w.x.uses.d[u] = if step == 0 { 0 } else { g.w.x.uses.d[u] + 1 } }
+    // Ordinary operands have reachable definitions. A phi may also name a value
+    // on an unreachable edge, so clear its incoming values explicitly.
+    for i in irange(0, g.order.n) {
+        mut v = m.blk.first[g.order.d[i]]
+        while v >= 0 {
+            g.w.x.uses.d[v] = 0
+            if m.ins.op[v] == O_PHI() {
+                for j in irange(0, m.ins.b[v]) {
+                    let u = m.pool.d[m.ins.a[v] + 2 * j + 1]
+                    if u >= 0 { g.w.x.uses.d[u] = 0 }
                 }
-                v = m.ins.nx[v]
             }
+            v = m.ins.nx[v]
+        }
+    }
+    for i in irange(0, g.order.n) {
+        mut v = m.blk.first[g.order.d[i]]
+        while v >= 0 {
+            uses_add(m, g.w.x.uses, v, 1)
+            v = m.ins.nx[v]
         }
     }
 }
@@ -543,21 +546,21 @@ fn lp_canon_step(mut m: Ir, mut g: Cfg, r: int) -> bool {
     return false
 }
 
-// Builds order and table and brings every loop into canonical form
+// The order and loop table from lp_tidy (or cfg_build and lp_table) are current.
+// Refresh both after each change of edges. Only the final graph needs its check list.
 fn lp_canon(mut m: Ir, mut g: Cfg, f: int) -> bool {
     m.curfn = f
     mut any = false
-    mut again = true
-    while again {
-        again = false
-        lp_build(g, m, f)
-        mut r = 0
-        while r < g.w.t.n && !again {
-            again = lp_canon_step(m, g, r)
-            r += 1
-        }
-        if again { any = true }
+    mut r = 0
+    while r < g.w.t.n {
+        if lp_canon_step(m, g, r) {
+            any = true
+            cfg_build(g, m, f)
+            lp_table(g, m)
+            r = 0
+        } else { r += 1 }
     }
+    lp_list(g, m)
     return any
 }
 
@@ -623,8 +626,11 @@ fn lp_far_uses(m: Ir, mut g: Cfg, r: int) {
     while i < g.order.n {
         let b = g.order.d[i]
         if !lp_in(g.w.t, b, r) {
+            // Every ordinary use of a loop value is dominated by the header.
+            // A phi uses it on an edge and must be checked even at other joins.
+            let below = dominates(g, g.w.t.head.d[r], b)
             mut v = m.blk.first[b]
-            while v >= 0 {
+            while v >= 0 && (below || m.ins.op[v] == O_PHI()) {
                 let n = n_uses(m, v)
                 mut k = 0
                 while k < n {

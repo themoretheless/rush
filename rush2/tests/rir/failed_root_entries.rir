@@ -1,0 +1,29 @@
+; A failure before the normal region_free must still run the pending
+; closers in reverse order. The middle one fails too. Keep the first site
+; and skip the entry that was already closed explicitly.
+; out: 44
+; out: 33
+; out: 22
+; out: 11
+; trap: 17
+func @close_value(i64) -> (i64) {
+b0:
+  %0 = param.i64 0
+  callx @rt_test_print(%0)
+  %1 = icmp.ne.i64 %0, 22
+  chk %1, site 18
+  ret 0
+}
+
+func @main() -> (i64) {
+b0:
+  %0 = slot.i64 48 align 16
+  mfill %0, 0, 48
+  %1 = addr.i64 @close_value
+  %2 = callx.i64 @rt_region_close(%0, %1, 11)
+  %3 = callx.i64 @rt_region_close(%0, %1, 22)
+  %4 = callx.i64 @rt_region_close(%0, %1, 33)
+  %5 = callx.i64 @rt_region_close(%0, %1, 44)
+  %6 = callx.i64 @rt_entry_close(%5)
+  trap site 17
+}

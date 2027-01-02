@@ -1,0 +1,34 @@
+//! Run with mcp_http.py. Every connection is local and scripted.
+fn main() ! Error {
+    let url = env.args()[0]
+    for path in ["redirect", "revision", "capability", "session", "duplicate", "cursor", "drift", "content"] {
+        assert mcp.connect(f"{url}/{path}").is_err(), path
+    }
+    let denied = mcp.github.get_issue(42).err().unwrap()
+    assert denied.kind == Denied && denied.text.contains("catalog")
+
+    let client = mcp.connect(f"{url}/pages")?
+    let tools = client.tools()?
+    assert tools.len() == 2 && tools[0].name == "read" && tools[1].name == "add"
+    for input in ["{}", "{\"a\":true}", "{\"a\":3,\"extra\":false}", "{\"a\":[1]}"] {
+        assert client.call("add", json.parse(input)?).is_err()
+    }
+    assert client.call("unknown", {"a": 1}).is_err()
+    assert (tools[1].call)({"a": 1})? == Json.from({"sum": 2})
+    assert client.call("read", json.parse("{}")?).err().unwrap().text == "try again"
+    assert client.call("add", {"a": 2})? == Json.from({"sum": 3})
+    client.close()?
+    client.close()?
+    assert (tools[1].call)({"a": 5}).is_err()
+    let shutdown = mcp.connect(f"{url}/shutdown")?
+    assert shutdown.close().err().unwrap().text.contains("503")
+    assert shutdown.call("add", {"a": 1}).is_err()
+    shutdown.close()?
+    for path in ["replay", "invalid", "output", "missing_output", "result_and_error", "two"] {
+        let broken = mcp.connect(f"{url}/{path}")?
+        assert broken.call("add", {"a": 1}).is_err(), path
+        assert broken.call("add", {"a": 2}).is_err(), path
+        broken.close()?
+    }
+    print("MCP HTTP checks passed")
+}

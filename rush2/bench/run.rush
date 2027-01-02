@@ -7,6 +7,7 @@
 //!   run.rush --record                the table of the day: results/DATE-TIME-COMMIT.md
 //!   run.rush --gate v2m              list where v2m loses to rust or v1, fail if losses.json has no reason
 //!   run.rush --json r.json           save the samples; run.rush --show r.json [more.json] prints them again
+//!   run.rush --show a.json b.json --json new.json   merge samples, sum seconds and preserve the peak reported load
 //!   run.rush --set v2.ext=rs2 --set "v2.build=mycc {src} -o {out}" --set "v2.run={out} {args}"
 
 const SEED = "20261222"
@@ -123,6 +124,8 @@ struct Prog {
     binary: String,
     samples: List<Sample>,
     slow_cores: int,
+    slow_samples: List<Sample>,
+    fallback: bool,
     failure: String,
 }
 
@@ -133,7 +136,7 @@ fn make_prog(spec: ImplSpec, w: Workload, variant: str, root: str, bin_dir: str)
     let label = if variant == "main" { spec.name } else { f"{spec.name} {variant}" }
     let src = path.join(path.join(root, spec.dir), f"{stem}.{spec.ext}")
     let bin = path.join(bin_dir, f"{stem}.{spec.name}")
-    Prog(spec.name, spec, w.name, w.group, variant, stem, label, src, bin, List<Sample>(), 0, "")
+    Prog(spec.name, spec, w.name, w.group, variant, stem, label, src, bin, List<Sample>(), 0, List<Sample>(), false, "")
 }
 
 fn fill_template(tmpl: str, vars: Map<String, String>, p: Prog, w_args: str) -> String {
@@ -286,8 +289,13 @@ fn measure_one(cmd_toks: [String], env_pairs: [(String, String)]) -> (String, Sa
     let ins = parse_time_counter(r.stderr, "instructions retired") ?? 0
     let cyc = parse_time_counter(r.stderr, "cycles elapsed") ?? 0
     let mem = parse_time_counter(r.stderr, "peak memory footprint") ?? 0
-    let slow = (user + sys) > 0.02 && f64(cyc) < SLOW_CORE * 1e9 * (user + sys)
-    Ok(Some((r.stdout.trim(), Sample(user, sys, wall, ins, cyc, mem), slow)))
+    let sample = Sample(user, sys, wall, ins, cyc, mem)
+    Ok(Some((r.stdout.trim(), sample, slow_core(sample))))
+}
+
+fn slow_core(s: Sample) -> bool {
+    let cpu = s.user + s.system
+    cpu > 0.02 && f64(s.cycles) < SLOW_CORE * 1e9 * cpu
 }
 
 fn same_output(a: str, b: str, tol: f64) -> bool {
@@ -508,6 +516,8 @@ fn fastest_prog(progs: [Prog], impl_name: str, variants: [str], startup: Map<Str
 fn ratio_of(progs: [Prog], impl_name: str, base: str, own: [str], other: [str], startup: Map<String, int>) -> f64? {
     let a = fastest_prog(progs, impl_name, own, startup)?
     let b = fastest_prog(progs, base, other, startup)?
+    // A missing counter is not a measured one-cycle execution.
+    if sample_least_cyc(a.samples) <= 0 || sample_least_cyc(b.samples) <= 0 { return None }
     Some(f64(prog_cycles(a, startup)) / f64(prog_cycles(b, startup)))
 }
 
@@ -548,7 +558,7 @@ fn format_lang_winner(by_lang: Map<String, int>) -> (String, int, bool, String) 
     mut best_c = 0
     mut second_c = 0
     mut first = true
-    for (ln, c) in by_lang.items() {
+    for (ln, c) in by_lang {
         if first {
             best_lang = ln
             best_c = c
@@ -573,7 +583,7 @@ fn format_lang_winner_f64(by_lang: Map<String, f64>) -> String {
     mut second_v = 0.0
     mut has_second = false
     mut first = true
-    for (ln, v) in by_lang.items() {
+    for (ln, v) in by_lang {
         if first {
             best_lang = ln
             best_v = v
@@ -592,38 +602,75 @@ fn format_lang_winner_f64(by_lang: Map<String, f64>) -> String {
     if second_v <= best_v * MARGIN { "tie" } else { f"{best_lang} ({second_v / best_v:.2}x)" }
 }
 
-fn save_json(path_out: str, load: f64, took: f64, by_name: Map<String, List<Prog>>, checksums: Map<String, String>, names: [Workload]) ! Error {
+// "samples" stays compatible with old readers. An all-slow run used its
+// slow samples as a fallback. Defer that choice until all files are merged.
+fn sample_json(s: Sample, slow: bool) -> String {
+    let reason = if slow { ",\"reason\":\"slow_core\"" } else { "" }
+    f"{{\"user\":{s.user},\"system\":{s.system},\"wall\":{s.wall},\"instructions\":{s.instructions},\"cycles\":{s.cycles},\"memory\":{s.memory}{reason}}}"
+}
+
+fn select_samples(mut p: Prog) {
+    if p.samples.is_empty() && !p.slow_samples.is_empty() {
+        p.samples = p.slow_samples
+        p.slow_samples = []
+        p.fallback = true
+    }
+}
+
+fn save_json(path_out: str, load: f64, took: f64, by_name: Map<String, List<Prog>>, checksums: Map<String, String>, names: [Workload], seed: str, arguments: Map<String, String>) ! Error {
     mut w_parts = List<String>()
     for w in names {
         let progs = by_name.get(w.name) ?? []
         mut p_parts = List<String>()
         for p in progs {
-            mut s_parts = List<String>()
-            if p.failure.is_empty() {
-                for s in p.samples {
-                    s_parts.push(f"{{\"user\":{s.user},\"system\":{s.system},\"wall\":{s.wall},\"instructions\":{s.instructions},\"cycles\":{s.cycles},\"memory\":{s.memory}}}")
-                }
-            }
+            mut used = List<String>()
+            mut excluded = List<String>()
+            for s in p.samples { used.push(sample_json(s, p.fallback)) }
+            for s in p.slow_samples { excluded.push(sample_json(s, true)) }
             let fail_json = if p.failure.is_empty() { "null" } else { json.stringify(p.failure) }
-            p_parts.push(f"{json.stringify(p.label)}:{{\"slow_core_runs\":{p.slow_cores},\"samples\":[{s_parts.join(",")}],\"failure\":{fail_json}}}")
+            p_parts.push(f"{json.stringify(p.label)}:{{\"slow_core_runs\":{p.slow_cores},\"slow_core_fallback\":{p.fallback},\"samples\":[{used.join(",")}],\"excluded\":[{excluded.join(",")}],\"failure\":{fail_json}}}")
         }
         let cs = json.stringify(checksums.get(w.name) ?? "")
-        w_parts.push(f"{json.stringify(w.name)}:{{\"group\":{json.stringify(w.group)},\"arguments\":{json.stringify(w.args)},\"checksum\":{cs},\"programs\":{{{p_parts.join(",")}}}}}")
+        let args = json.stringify(arguments.get(w.name) ?? w.args)
+        w_parts.push(f"{json.stringify(w.name)}:{{\"group\":{json.stringify(w.group)},\"arguments\":{args},\"checksum\":{cs},\"programs\":{{{p_parts.join(",")}}}}}")
     }
-    let body = f"{{\"load\":{load},\"seconds\":{took},\"seed\":{json.stringify(SEED)},\"workloads\":{{{w_parts.join(",")}}}}}\n"
+    let body = f"{{\"load\":{load},\"seconds\":{took},\"seed\":{json.stringify(seed)},\"workloads\":{{{w_parts.join(",")}}}}}\n"
     fs.write_text(path_out, body)?
-
 }
 
-fn load_saved(files: [String], specs: Map<String, ImplSpec>, root: str, bin_dir: str, wmap: Map<String, Workload>) -> Map<String, List<Prog>> ! Error {
+fn saved_sample(s: Json) -> Sample {
+    Sample(j_f64(s, "user") ?? 0.0, j_f64(s, "system") ?? 0.0, j_f64(s, "wall") ?? 0.0,
+           j_int(s, "instructions") ?? 0, j_int(s, "cycles") ?? 0, j_int(s, "memory") ?? 0)
+}
+
+fn load_saved(mut files: List<String>, specs: Map<String, ImplSpec>, root: str, bin_dir: str, wmap: Map<String, Workload>, mut checksums: Map<String, String>, mut arguments: Map<String, String>) -> (String, Map<String, List<Prog>>, f64, f64) ! Error {
     mut by_name = Map<String, List<Prog>>()
-    mut starts = Map<String, List<Sample>>()
+    mut seed = ""
+    mut seconds = 0.0
+    mut load = 0.0
+    files.sort()
     for f in files {
         let doc = json.parse<Json>(fs.read_text(f)?)?
-        let Some(ws) = doc.get("workloads") else { continue }
+        seconds += j_f64(doc, "seconds") ?? 0.0
+        load = load.max(j_f64(doc, "load") ?? 0.0)
+        let current = j_str(doc, "seed") ?? ""
+        if current.is_empty() || (!seed.is_empty() && seed != current) {
+            return Err(Error(f"{f}: missing or conflicting seed", Status(2)))
+        }
+        seed = current
+        let Some(ws) = doc.get("workloads") else { return Err(Error(f"{f}: missing workloads", Status(2))) }
         for (wname, wj) in ws.items() {
             let Some(w) = wmap.get(wname) else { continue }
-            mut plist = List<Prog>()
+            let Some(args) = j_str(wj, "arguments") else { return Err(Error(f"{f}: {wname} missing arguments", Status(2))) }
+            let Some(cs) = j_str(wj, "checksum") else { return Err(Error(f"{f}: {wname} missing checksum", Status(2))) }
+            if let Some(prev) = arguments.get(wname) {
+                if prev != args { return Err(Error(f"{f}: {wname} conflicting arguments", Status(2))) }
+                if !same_output(checksums[wname], cs, w.tol) { return Err(Error(f"{f}: {wname} conflicting checksum", Status(2))) }
+            } else {
+                arguments[wname] = args
+                checksums[wname] = cs
+            }
+            mut plist = by_name.get(wname) ?? List<Prog>()
             if let Some(pj_map) = wj.get("programs") {
                 for (label, pj) in pj_map.items() {
                     let (imp, var) = match label.split_once(" ") {
@@ -631,34 +678,34 @@ fn load_saved(files: [String], specs: Map<String, ImplSpec>, root: str, bin_dir:
                         None => (label, "main")
                     }
                     let Some(sp) = specs.get(imp) else { continue }
-                    mut p = make_prog(sp, w, var, root, bin_dir)
-                    if let Some(fs_str) = j_str(pj, "failure") { p.failure = fs_str }
-                    p.slow_cores = j_int(pj, "slow_core_runs") ?? 0
-                    if let Some(sa) = j_arr(pj, "samples") {
-                        for sj in sa {
-                            p.samples.push(Sample(
-                                j_f64(sj, "user") ?? 0.0,
-                                j_f64(sj, "system") ?? 0.0,
-                                j_f64(sj, "wall") ?? 0.0,
-                                j_int(sj, "instructions") ?? 0,
-                                j_int(sj, "cycles") ?? 0,
-                                j_int(sj, "memory") ?? 0,
-                            ))
+                    let idx = plist.iter().position(|q| q.label == label) ?? plist.len()
+                    if idx == plist.len() { plist.push(make_prog(sp, w, var, root, bin_dir)) }
+                    mut p = plist[idx]
+                    if let Some(msg) = j_str(pj, "failure") { p.failure = msg }
+                    let count = j_int(pj, "slow_core_runs") ?? 0
+                    p.slow_cores += count
+                    let samples = j_arr(pj, "samples") ?? []
+                    // Older recordings only kept the selected samples and
+                    // a count. Infer fallback only when every sample fits.
+                    let fallback = j_bool(pj, "slow_core_fallback") ??
+                        (count > 0 && count == samples.len() && samples.all(|sj| slow_core(saved_sample(sj))))
+                    for sj in samples {
+                        if fallback { p.slow_samples.push(saved_sample(sj)) }
+                        else { p.samples.push(saved_sample(sj)) }
+                    }
+                    for sj in j_arr(pj, "excluded") ?? [] {
+                        if j_str(sj, "reason") != Some("slow_core") {
+                            return Err(Error(f"{f}: {wname} unknown sample exclusion", Status(2)))
                         }
+                        p.slow_samples.push(saved_sample(sj))
                     }
-                    if wname == "empty" {
-                        mut prev = starts.get(label) ?? List<Sample>()
-                        for s in p.samples { prev.push(s) }
-                        starts[label] = prev
-                        p.samples = prev
-                    }
-                    plist.push(p)
+                    plist[idx] = p
                 }
             }
             by_name[wname] = plist
         }
     }
-    Ok(by_name)
+    Ok((seed, by_name, seconds, load))
 }
 
 fn outcome(r: f64?) -> int {
@@ -693,12 +740,23 @@ fn main() ! Error {
         else if a == "--set" && i + 1 < args.len() { sets.push(args[i + 1]); i += 2 }
         else if a == "--json" && i + 1 < args.len() { json_out = args[i + 1]; i += 2 }
         else if a == "--markdown" && i + 1 < args.len() { md_out = args[i + 1]; i += 2 }
-        else if a == "--gate" && i + 1 < args.len() { gate_impl = args[i + 1]; i += 2 }
+        else if a == "--gate" {
+            if i + 1 >= args.len() || args[i + 1].is_empty() || args[i + 1].starts_with("-") {
+                eprint("--gate requires an implementation")
+                exit(2)
+            }
+            gate_impl = args[i + 1]
+            i += 2
+        }
         else if a == "--commit" && i + 1 < args.len() { commit_opt = args[i + 1]; i += 2 }
         else if a == "--record" { do_record = true; i += 1 }
         else if a == "--list" { do_list = true; i += 1 }
         else if a == "--build-only" { build_only = true; i += 1 }
         else if a == "--show" {
+            if i + 1 >= args.len() || args[i + 1].starts_with("-") {
+                eprint("--show requires a report")
+                exit(2)
+            }
             i += 1
             while i < args.len() && !args[i].starts_with("-") {
                 show_files.push(args[i])
@@ -733,6 +791,10 @@ fn main() ! Error {
         }
     }
 
+    if !gate_impl.is_empty() && (do_list || build_only) {
+        eprint("--gate requires measurements")
+        exit(2)
+    }
     if do_list {
         mut rows = List<List<String>>()
         for w in chosen { rows.push([w.name, w.group, w.args, ""]) }
@@ -743,34 +805,51 @@ fn main() ! Error {
     let root = find_bench_root()
     let bin_dir = path.join(root, "build/bin")
     let (specs, vars) = load_config(root, sets)?
+    if !gate_impl.is_empty() && !specs.contains(gate_impl) {
+        eprint(f"--gate: unknown implementation {gate_impl}")
+        exit(2)
+    }
     mut impls = List<String>()
     if !impl_opt.is_empty() {
         for x in impl_opt.split(',') { impls.push(x) }
     } else if do_record {
         for x in ["rust", "v1", "v2", "v2m", "v2p"] { impls.push(x) }
     } else {
-        for (k, sp) in specs { if !sp.optional { impls.push(k) } }
+        for (k, sp) in specs { if !sp.optional || !show_files.is_empty() { impls.push(k) } }
     }
     let variants = var_opt.split(',').collect()
 
     mut by_name = Map<String, List<Prog>>()
     mut checksums = Map<String, String>()
+    mut arguments = Map<String, String>()
     mut commit = commit_opt
     mut took_sec = 0.0
     mut final_load = 0.0
 
     if !show_files.is_empty() {
-        let loaded = load_saved(show_files, specs, root, bin_dir, wmap)?
+        if !json_out.is_empty() && fs.exists(json_out) {
+            eprint("choose a new output path when merging reports")
+            exit(2)
+        }
+        let (seed, loaded, seconds, load) = load_saved(mut show_files, specs, root, bin_dir, wmap, mut checksums, mut arguments)?
+        mut names = List<Workload>()
         for w in ws_all {
             if w.name == "empty" || chosen.any(|cw| cw.name == w.name) {
                 if let Some(plist) = loaded.get(w.name) {
                     mut keep = List<Prog>()
                     for p in plist {
-                        if impls.contains(p.impl_name) && variants.contains(p.variant) { keep.push(p) }
+                        if impls.contains(p.impl_name) && variants.contains(p.variant) {
+                            mut q = p
+                            select_samples(mut q)
+                            keep.push(q)
+                        }
                     }
-                    if !keep.is_empty() { by_name[w.name] = keep }
+                    if !keep.is_empty() { by_name[w.name] = keep; names.push(w) }
                 }
             }
+        }
+        if !json_out.is_empty() {
+            save_json(json_out, load, seconds, by_name, checksums, names, seed, arguments)?
         }
     } else {
         mut measured = List<Workload>()
@@ -824,8 +903,6 @@ fn main() ! Error {
             let Some(mut_plist) = by_name.get(w.name) else { continue }
             eprint(f"\r{w.name:<20}", end: "")
             mut plist = mut_plist
-            mut slow_lists = List<List<Sample>>()
-            for _ in 0..plist.len() { slow_lists.push(List<Sample>()) }
             mut expected_out = ""
             mut expected_lbl = ""
             mut has_expected = false
@@ -870,7 +947,7 @@ fn main() ! Error {
                                 plist[idx] = p
                                 continue
                             }
-                            if is_slow { slow_lists[idx].push(samp) }
+                            if is_slow { p.slow_samples.push(samp); p.slow_cores += 1 }
                             else { p.samples.push(samp) }
                         }
                         Ok(None) => {}
@@ -884,10 +961,7 @@ fn main() ! Error {
             }
             for idx in 0..plist.len() {
                 mut p = plist[idx]
-                p.slow_cores = slow_lists[idx].len()
-                if p.samples.is_empty() && !slow_lists[idx].is_empty() {
-                    p.samples = slow_lists[idx]
-                }
+                select_samples(mut p)
                 plist[idx] = p
             }
             by_name[w.name] = plist
@@ -897,7 +971,7 @@ fn main() ! Error {
         final_load = load_avg()?
         eprint(f"\rmeasured in {took_sec:.0} s, load {final_load:.0}")
         if !json_out.is_empty() {
-            save_json(json_out, final_load, took_sec, by_name, checksums, measured)?
+            save_json(json_out, final_load, took_sec, by_name, checksums, measured, SEED, arguments)?
         }
     }
 
@@ -976,7 +1050,7 @@ fn main() ! Error {
                     "FAILS"
                 } else if by_lang.len() == 1 {
                     mut only = ""
-                    for (ln, _) in by_lang.items() { only = ln }
+                    for (ln, _) in by_lang { only = ln }
                     only
                 } else {
                     let (best_lang, _, is_tie, _) = format_lang_winner(by_lang)
@@ -993,7 +1067,7 @@ fn main() ! Error {
         fs.write_text(out_file, text)?
         print(text)
         eprint(out_file)
-        return Ok(())
+        if gate_impl.is_empty() { return Ok(()) }
     }
 
     // Build failed list and filter working programs
@@ -1175,13 +1249,16 @@ fn main() ! Error {
     if !gate_impl.is_empty() {
         let rmap = losses.get(gate_impl) ?? Map<String, String>()
         mut silent = false
+        mut comparisons = 0
         for w in names_ok {
+            if w.name == "empty" { continue }
             let plist = working[w.name]
             for base in ["rust", "v1"] {
                 if base == gate_impl { continue }
                 let cmps: List<(str, List<str>, List<str>)> = [("", ["main"], ["main"]), ("*", ["main", "best", "lib"], ["main", "best", "lib"])]
                 for (mark, own, other) in cmps {
                     if let Some(r) = ratio_of(plist, gate_impl, base, own, other, startup) {
+                        comparisons += 1
                         if r > MARGIN {
                             if !rmap.contains(w.name) { silent = true }
                             print(f"{w.name}: {gate_impl}{mark} takes {r:.2} times as long as {base}{mark}, {rmap.get(w.name) ?? "NO REASON GIVEN"}")
@@ -1189,6 +1266,10 @@ fn main() ! Error {
                     }
                 }
             }
+        }
+        if comparisons == 0 {
+            eprint(f"--gate: no comparable pairs for {gate_impl} against rust or v1")
+            exit(1)
         }
         let own_fail = failed.any(|p| p.impl_name == gate_impl)
         exit(if silent || own_fail { 1 } else { 0 })

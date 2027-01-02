@@ -270,13 +270,15 @@ fn ob_default(mut f: Front, mut o: Ob, a: int, d: int, i: int) -> int {
     return v
 }
 
+fn ob_walk_depth(o: Ob) -> bool { return o.x.calls <= (if o.sm.lean != 0 { 0 } else { 14 }) }
+
 // Is it worth walking the body of d for this call?
 fn ob_walks(mut f: Front, mut o: Ob, d: int, base: int, np: int) -> bool {
     let a = ob_about(f, o, d)
     if (a & (AB_NONE() + AB_NATIVE())) != 0 { return false }
     if f.ty.kind.d[ty_head(f.ty, info(f, d, I_RESULT()))] == K_MUT() { return false }
     let size = a / AB_SIZE()
-    if size > o.x.nodes || o.x.calls > (if o.sm.lean != 0 { 0 } else { 14 }) { return false }
+    if size > o.x.nodes || !ob_walk_depth(o) { return false }
     if (a & (AB_HOOK() + AB_LOOP())) != 0 { if ob_active(o, d) >= 3 { return false } }
     if (a & AB_ONE()) != 0 && size < 400 { return true }
     // In a clause only what is one expression

@@ -1,0 +1,51 @@
+//! Full, grouped and multi-query attention are interchangeable stages.
+use nn.{Stage, Linear, Mat, Decoder, SelfAttention}
+
+fn count<T>(mut m: T) -> int {
+    mut n = 0
+    nn.named_parameters(mut m, |_, xs| n += xs.len())
+    n
+}
+
+fn main() ! Error {
+    mut rng = Rng(seed: 28)
+    let x = Mat<_, 8>.randn([4, 8], mut rng, scale: 0.2)
+    mut seed = rng
+    let a = SelfAttention<8>.init(4, mut rng)
+    let b = SelfAttention<8, 8>.init(4, mut seed)
+    assert a(x) == b(x) && nn.parameter_layout(a) == nn.parameter_layout(b)
+    mut full: Stage<8> = a
+    mut shared = SelfAttention<8, 4>.init(4, mut rng, rope_base: 1000000, window: 3)
+    mut single = SelfAttention<8, 2>.init(4, mut rng)
+    assert count(mut full) == 256 && count(mut shared) == 192 && count(mut single) == 160
+    let head: Stage<8> = shared
+    let loss = nn.check_grad(|t| head(t).mean(), x, 0.01)
+    assert loss < 0.001
+    mut opt = nn.AdamW<Stage<8>>()
+    let g = nn.grad(|v| v(x).mean(), head)
+    mut wrong: Stage<8> = single
+    assert opt.try_step(mut wrong, g).is_err()
+    shared.window = 2
+    wrong = shared
+    assert opt.try_step(mut wrong, g).is_err()
+    shared.window = 3
+    shared.rope_base = 10000
+    wrong = shared
+    assert opt.try_step(mut wrong, g).is_err() && opt.steps_done() == 0
+    shared.value = Linear<8, 4>.init(mut rng).qlora<2>(mut rng)?
+    assert count(mut shared) == 184
+
+    let ids = [0, 1, 2, 3, 0, 1, 2, 3, 0]
+    mut net = Decoder<4, 8>.init<16, 4>(1, 4, mut rng)
+    assert count(mut net) == 632
+    net.blocks.push(shared.residual())
+    mut adam = nn.AdamW(lr: 0.02)
+    let before = net.loss(ids)
+    for _ in 0..24 {
+        let grad = nn.grad(|m| m.loss(ids), net)
+        adam.try_step(mut net, grad)?
+    }
+    let after = net.loss(ids)
+    assert after < before * 0.1 && net([0, 1, 2])[2].argmax() == 3
+    print(f"grouped decoder loss {before} -> {after}, gradient error {loss}")
+}

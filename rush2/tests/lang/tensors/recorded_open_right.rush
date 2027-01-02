@@ -1,0 +1,20 @@
+//! spec: 11.5 a residual checks the dynamic right operand before recording
+//! expect:
+//! | [[1.0, 1.0], [1.0, 1.0], [1.0, 1.0]]
+//! trap: slice at 13
+//! stderr: tensor dimensions differ
+use nn.{Layer, Mat}
+struct Bad { w: Mat<_, 2> }
+impl Layer<[_, 2], [_, 2]> for Bad {
+    fn call(self, x: Mat<_, 2>) -> Mat<_, 2> { self.w }
+}
+struct Residual { stage: nn.Stage<2> }
+impl Residual {
+    fn call<n>(self, x: Mat<n, 2>) -> Mat<n, 2> { x + self.stage(x) }
+}
+fn main() {
+    let n = int.parse("3") ?? 0
+    let model = Residual(Bad(Mat.zeros([n, 2])))
+    print(nn.grad(|v| model(v).sum(), Mat<3, 2>.full([3, 2], 2)))
+    print(nn.grad(|v| model(v).sum(), Mat<2, 2>.full([2, 2], 1)))
+}

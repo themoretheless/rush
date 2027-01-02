@@ -15,7 +15,8 @@ struct Says {
     out: Imap,          // 32 * node + kind of the goal (GO_* in oblig.r) -> 1 = proved
     kn: Imap,           // 4 * type + depth -> 1 = nothing in it has an invariant, 2 = something has
     self: int,          // the place whose fields an invariant of a structure names
-    old: Ints,          // the numbers of `decreases` at the head of the rounds that are open: values, their count
+    old: Ints,          // entry values of `decreases` for functions and loops (loops append their count)
+    rec: Ints,          // functions with an active measure: activation, list, first in old, count
     busy: int,          // a clause is being tested: nothing is owed inside of it
     keep: int, sure: int,       // 1 = proved checks stay and are listed in `sites`; node * 32 + goal of the proved check that is made now, + 1
     sites: Ints
@@ -23,7 +24,7 @@ struct Says {
 fn SAY_ENSURES() -> int { return 11 }   // the goals of oblig.r that a clause can be
 fn SAY_INV() -> int { return 12 }
 fn SAY_DEC() -> int { return 13 }
-fn says_new(mut f: Front) -> Says { return Says { ab: about_new(f), out: imap_new(256), kn: imap_new(256), self: 0 - 1, old: ints_new(16), busy: 0, keep: 0, sure: 0, sites: ints_new(16) } }
+fn says_new(mut f: Front) -> Says { return Says { ab: about_new(f), out: imap_new(256), kn: imap_new(256), self: 0 - 1, old: ints_new(16), rec: ints_new(8), busy: 0, keep: 0, sure: 0, sites: ints_new(16) } }
 
 // Is the goal of kind k at node n proved, so that its check is not made?
 fn check_sure(mut g: Low, n: int, k: int) -> bool {
@@ -55,6 +56,8 @@ fn clause_test(mut f: Front, mut g: Low, c: int) {
 fn clause_enter(mut f: Front, mut g: Low, d: int) -> int {
     let mark = g.s.kept.n
     if g.dead == 1 || f.de.kind.d[d] != D_FN() { return mark }
+    let dimensions = g.s.pars != 0 && dim_parameters(f, g, d)
+    if g.dead == 1 { return mark }
     let list = dec(f.ast, f.de.node.d[d], R_CLAUSES())
     let count = list_len(f.ast, list)
     olds_body(f, g, d)
@@ -63,9 +66,10 @@ fn clause_enter(mut f: Front, mut g: Low, d: int) -> int {
         if f.ast.a.d[c] == CL_REQUIRES() && g.dead == 0 { if clause_wanted(f, g, f.ast.c.d[c], 0, f.ast.c.d[c]) { clause_test(f, g, c) } }
     }
     if g.dead == 1 { return mark }
-    mut said = false
+    mut said = dimensions
     for j in irange(0, count) {
         let c2 = list_at(f.ast, list, j)
+        if f.ast.a.d[c2] == CL_DECREASES() && g.s.ext.say.busy == 0 { dec_enter(f, g, f.ast.c.d[c2]) }
         if f.ast.a.d[c2] == CL_ENSURES() { if clause_wanted(f, g, f.ast.c.d[c2], SAY_ENSURES(), f.ast.c.d[c2]) { said = true ; olds_keep(f, g, f.ast.c.d[c2]) } }
     }
     let ty = g.s.ac.rty.d[g.s.act]
@@ -78,10 +82,17 @@ fn clause_enter(mut f: Front, mut g: Low, d: int) -> int {
 }
 
 fn clause_leave(mut f: Front, mut g: Low, d: int, what: int, own: int) {
+    while g.s.ext.say.rec.n > 0 {
+        let m = g.s.ext.say.rec.n - 4
+        if g.s.ext.say.rec.d[m] != g.s.act { break }
+        g.s.ext.say.old.n = g.s.ext.say.rec.d[m + 2]
+        g.s.ext.say.rec.n = m
+    }
     let to = what >> 32
     if to > 0 {
         let v = dest_close(g, to)
         let ty = g.s.ac.rty.d[g.s.act]
+        dim_results(f, g, d, v, ty)
         // First the structures: what `ensures` calls rests on their invariants
         ends_test(f, g, d, v, ty, true)
         let list = dec(f.ast, f.de.node.d[d], R_CLAUSES())
@@ -96,6 +107,7 @@ fn clause_leave(mut f: Front, mut g: Low, d: int, what: int, own: int) {
         }
         leave(f, g, own, v, ty, f.de.node.d[d])
     }
+    while g.s.ext.sizes.n >= 5 && g.s.ext.sizes.d[g.s.ext.sizes.n - 5] == g.s.act { g.s.ext.sizes.n -= 5 }
     g.s.kept.n = what & 4294967295
 }
 
@@ -217,6 +229,7 @@ fn struct_broken(mut f: Front, mut g: Low, p: int, ty: int, n: int) -> int {
 // The arguments of call c
 fn given_test(mut f: Front, mut g: Low, c: int) {
     if g.s.ext.say.busy > 0 { return }
+    if g.s.ext.say.rec.n > 0 && g.s.act >= 0 && g.s.ac.d.d[g.s.act] == cl_d(g, c) { dec_again(f, g, c) }
     for i in irange(0, cl_np(g, c)) {
         if g.dead == 0 {
             let x = cl_get(g, c, i)
@@ -339,7 +352,9 @@ fn loop_measure(f: Front, n: int) -> int {
 }
 // Appends the numbers of `decreases` as they are now; the answer is how many, 0 = they are not tested
 fn dec_values(mut f: Front, mut g: Low, x: int) -> int {
-    let list = loop_measure(f, g.s.lp.node.d[x])
+    return dec_measure(f, g, loop_measure(f, g.s.lp.node.d[x]))
+}
+fn dec_measure(mut f: Front, mut g: Low, list: int) -> int {
     if list_len(f.ast, list) == 0 || g.dead == 1 { return 0 }
     let from = g.s.wk.n
     dec_items(f, list, g.s.wk)
@@ -360,28 +375,67 @@ fn dec_values(mut f: Front, mut g: Low, x: int) -> int {
     g.s.wk.n = from
     return made
 }
-// (a, b) shrinks: a is smaller and was not negative, or it is the same and b is smaller and was not negative
+// Save the values at entry, before a mutable argument or its storage can change.
+fn dec_enter(mut f: Front, mut g: Low, list: int) {
+    let from = g.s.ext.say.old.n
+    let count = dec_measure(f, g, list)
+    if count == 0 { return }
+    ints_push(g.s.ext.say.rec, g.s.act)
+    ints_push(g.s.ext.say.rec, list)
+    ints_push(g.s.ext.say.rec, from)
+    ints_push(g.s.ext.say.rec, count)
+}
+
+// Evaluate the same expression with the arguments of a direct recursive call.
+// The arguments have been evaluated already. Borrow their places for the check.
+fn dec_again(mut f: Front, mut g: Low, c: int) {
+    let d = cl_d(g, c)
+    let a = act_new(f, g, d, cl_args(g, c), 0, 0 - 1)
+    for i in irange(0, cl_np(g, c)) {
+        let r = g.s.ac.base.d[a] + i
+        let ty = cl_ty(g, c, i)
+        let x = cl_get(g, c, i)
+        let place1 = if cl_kind(g, c, i) == 2 { x } else { place_val(g, x, row(f, g, ty), ty) }
+        g.s.vr.ty.d[r] = ty
+        g.s.vr.pl.d[r] = place1
+    }
+    let before = act_enter(g, a)
+    mut m = g.s.ext.say.rec.n
+    while m > 0 && g.dead == 0 {
+        m -= 4
+        if g.s.ext.say.rec.d[m] != before { break }
+        let list = g.s.ext.say.rec.d[m + 1]
+        dec_compare(f, g, list, g.s.ext.say.rec.d[m + 2], g.s.ext.say.rec.d[m + 3])
+    }
+    act_enter(g, before)
+}
+
 fn dec_test(mut f: Front, mut g: Low, x: int) {
     let n = g.s.ext.say.old.n - 1
     let count = g.s.ext.say.old.d[n]
     let from = n - count
     g.s.ext.say.old.n = n
-    if count > 0 && g.dead == 0 {
-        let more = dec_values(f, g, x)
-        if more == count && g.dead == 0 {
-            mut less = 0 - 1
-            mut i = count
-            while i > 0 {
-                i -= 1
-                let a = g.s.ext.say.old.d[from + i]
-                let b = g.s.ext.say.old.d[n + i]
-                let step = iop(g, O_AND(), T_I32(), icmp(g, C_LT(), T_I64(), b, a), icmp(g, C_LE(), T_I64(), num(g, 0), a))
-                less = if less < 0 { step } else { iop(g, O_OR(), T_I32(), step, iop(g, O_AND(), T_I32(), icmp(g, C_EQ(), T_I64(), a, b), less)) }
-            }
-            must(g, less, site_at(f, g, K_CLAUSE(), list_at(f.ast, loop_measure(f, g.s.lp.node.d[x]), 0)))
-        }
-    }
+    if count > 0 && g.dead == 0 { dec_compare(f, g, loop_measure(f, g.s.lp.node.d[x]), from, count) }
     g.s.ext.say.old.n = from
+}
+
+// (a, b) shrinks: a is smaller and was not negative, or it is the same and b is smaller and was not negative
+fn dec_compare(mut f: Front, mut g: Low, list: int, from: int, count: int) {
+    let n = g.s.ext.say.old.n
+    let more = dec_measure(f, g, list)
+    if more == count && g.dead == 0 {
+        mut less = 0 - 1
+        mut i = count
+        while i > 0 {
+            i -= 1
+            let a = g.s.ext.say.old.d[from + i]
+            let b = g.s.ext.say.old.d[n + i]
+            let step = iop(g, O_AND(), T_I32(), icmp(g, C_LT(), T_I64(), b, a), icmp(g, C_LE(), T_I64(), num(g, 0), a))
+            less = if less < 0 { step } else { iop(g, O_OR(), T_I32(), step, iop(g, O_AND(), T_I32(), icmp(g, C_EQ(), T_I64(), a, b), less)) }
+        }
+        must(g, less, site_at(f, g, K_CLAUSE(), list_at(f.ast, list, 0)))
+    }
+    g.s.ext.say.old.n = n
 }
 
 fn invs_test(mut f: Front, mut g: Low, x: int, again: bool) {

@@ -453,6 +453,21 @@ fn sl_xor3(mut c: A64, m: Ir, d: int, x: int, y: int) -> bool {
     return true
 }
 
+// Loading a scalar directly into D or S clears every higher bit.
+// The memory access keeps its original position, width and address.
+fn sl_low_load(mut c: A64, m: Ir, d: int, shape: int, a: int, b: int) -> bool {
+    if m.ins.op[a] != O_VSPLAT() { return false }
+    let z = m.ins.a[a]
+    if m.ins.ty[z] > T_I64() || !is_const(m, z) || const_of(m, z) != 0 { return false }
+    let ty = if shape == 3 { T_I64() } else { T_I32() }
+    if m.ins.ty[b] != ty { return false }
+    let r = sl_look(c, m, b)
+    if r < 0 || m.ins.op[r] != O_LOAD() || c.v.vr[r] != 0 || !sl_same_size(m, r, ty) { return false }
+    c.v.form[r] = LF_OTHER()
+    c.v.vr[r] = d
+    return true
+}
+
 // Both scalars enter the low half of their own register. Joining them
 // takes one zip. For two horizontal sums the pairwise add itself forms
 // the vector, with no scalar intermediates.
@@ -551,6 +566,7 @@ fn sl_vector(mut c: A64, m: Ir, v: int, want: int) {
         if m.ins.ty[v] >= T_F32() { em_dn(c, enc_scalar_lane(shape, x), d, sl_reg(c, m, a)) } else { em_dn(c, enc_umov(shape, x), d, sl_reg(c, m, a)) }
     }
     else if op == O_VINS() {
+        if x == 0 && shape >= 2 && sl_low_load(c, m, d, shape, a, b) { return }
         if shape == 3 && x == 1 && sl_pack_d(c, m, d, a, b) { return }
         let w = if m.ins.ty[b] >= T_F32() { enc_ins_lane(shape, x, 0) } else { enc_ins_reg(shape, x) }
         em_tied(c, w, d, sl_reg(c, m, b), NONE(), sl_reg(c, m, a))

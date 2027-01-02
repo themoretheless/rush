@@ -28,6 +28,7 @@ fn MB_FIELDS_LEN() -> int { return 123 }   // fields_of<T>().len(), v.fields.len
 fn MB_VARIANTS_LEN() -> int { return 124 }
 fn MB_BROKEN() -> int { return 126 }       // p.broken(), only for the library: the text of the first invariant that the finished value would not fulfil, "" = none
 fn MB_TYPE_DOC() -> int { return 125 }     // T.doc, F.doc: the first line of the documentation
+fn MB_QUALIFIED_NAME() -> int { return 127 } // T.qualified_name: including modules of type arguments
 fn MB_VALUE() -> int { return 125 }          // inside of the checker only: the function that makes a Value of a type
 
 fn meta_question(c: Check, name: int) -> int {

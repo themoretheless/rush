@@ -1,0 +1,108 @@
+//! Callable user types, shapes and field patterns through reverse-mode differentiation.
+use nn.{Mat, Vector}
+
+struct Dense<i, o> { weight: Mat<i, o> }
+
+impl<i, o> Dense<i, o> {
+    fn call<rows>(self, x: Mat<rows, i>) -> Mat<rows, o> {
+        x.matmul(self.weight).reshape([rows, o])
+    }
+}
+
+struct Block<i, o> {
+    gate, up: Dense<i, o>
+    tag: str = "first"
+}
+
+impl<i, o> Block<i, o> {
+    fn call<rows>(self, x: Mat<rows, i>) -> Mat<rows, o> {
+        let { up, gate, .. } = self
+        gate(x:) * up(x:)
+    }
+}
+
+fn reference(model: Block<_, _>, x: Mat) -> f32 {
+    let a = x.matmul(model.gate.weight)
+    let b = x.matmul(model.up.weight)
+    (a * b).sum()
+}
+
+fn projected(x, weight: Mat) -> f32 { x.matmul(weight).sum() }
+
+struct Score { scale: Vector<3> }
+impl Score { fn call(self, x: Vector<3>) -> f32 { (self.scale * x).sum() } }
+struct Model { head: Score }
+
+fn input_and_parameters() {
+    let at = Vector<3>.from([1.0, 2.0, -3.0], [3])
+    let scale = Vector<3>.from([4.0, 0.5, -1.0], [3])
+    let f = Score(scale:)
+    let model = Model(f)
+    // Passing the layer differentiates its input. Passing it as the
+    // second argument differentiates its parameters.
+    let (value, g) = nn.value_and_grad(f, at)
+    assert value == 8.0 && g == scale
+    assert nn.grad(model.head, at) == scale
+    assert nn.grad(f:, at:) == scale
+    assert nn.check_grad(f, at, 0.01) < 0.0001
+    assert nn.grad(|s| s(at), f).scale == at
+}
+
+struct Pair { left, right: Vector }
+
+fn stacked(layers: List<Pair>) -> f32 {
+    mut total = f32(0)
+    for Pair(left:, right:) in layers { total += (left * right).sum() }
+    total
+}
+
+fn optional(layer: Pair?) -> f32 {
+    if let Some({ left, right }) = layer { (left * right).sum() } else { 0.0 }
+}
+
+fn composite_patterns() {
+    let left = Vector.full([2], 2)
+    let right = Vector.full([2], 3)
+    let p = Pair(right:, left:)
+    let expected = Pair(right, left)
+    assert nn.grad(stacked, [p, p]) == [expected, expected]
+    assert nn.grad(optional, Some(p)) == Some(expected)
+    assert nn.grad(
+        |Pair(left:, right:)| (left * right).sum(),
+        p, // last explicit argument
+    ) == expected
+}
+
+fn main() {
+    input_and_parameters()
+    composite_patterns()
+    let x = Mat.from([1.0, 0.5, 0.25, 1.0, -0.5, 0.25], [2, 3])
+    let gate = Dense(Mat.from([0.25, 0.5, 0.25, -0.5, 0.75, 0.25], [3, 2]))
+    let up = Dense(Mat.from([1.0, 0.5, -1.0, -0.25, 0.5, 1.0], [3, 2]))
+    mut block = Block(up:, gate:)
+    let (value, g) = nn.value_and_grad(|b| b(x:).sum(), block)
+    let (expected, base) = nn.value_and_grad(|b| reference(b, x), block)
+    assert value == expected && value == reference(block, x)
+    assert g.gate.weight == base.gate.weight
+    assert g.up.weight == base.up.weight
+    assert g.tag == "first"
+    // Independent analytic derivatives of sum((X G) * (X U)).
+    assert g.gate.weight == x.transpose().matmul(x.matmul(up.weight))
+    assert g.up.weight == x.transpose().matmul(x.matmul(gate.weight))
+    let error = nn.check_grad(|b| b(x).sum(), block, 0.01)
+    assert error < 0.0001
+
+    // Both captured and recorded values can supply a short named argument.
+    let other = nn.grad(|{ weight }| projected(weight:, x:), gate)
+    assert other.weight == Mat.from([2.0, 2.0, 0.0, 0.0, 0.5, 0.5], [3, 2])
+    let via_match = nn.grad(|b| match b {
+        Block(gate:, up:, ..) => (gate(x) * up(x)).sum()
+    }, block)
+    assert via_match.gate.weight == g.gate.weight && via_match.up.weight == g.up.weight
+    mut names = List<String>()
+    nn.named_parameters(mut block, |path, values| names.push(f"{path}:{values.len()}"))
+    assert names == ["gate.weight:6", "up.weight:6"]
+    let offset = Vector<2>.from([0.5, 1.5], [2])
+    assert nn.grad(|v| (v * v).sum(), offset) == offset * 2
+    print(f"structures ok, {names}, gradient error {error}")
+}

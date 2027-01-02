@@ -1,0 +1,19 @@
+//! spec: 6.4 refining a mutable argument checks the shape before the first statement
+//! expect:
+//! | 23
+//! trap: slice at 18
+//! stderr: tensor dimensions differ
+//! stderr: expected equal sizes for dimension i (2 == Dense.w.shape[0])
+use nn.Mat
+struct Dense<i, o> { w: Mat<i, o> }
+impl<i, o> Dense<i, o> { fn size(self) -> int { i * 10 + o } }
+fn replace(mut x: Dense<2, 3>) {
+    print(x.size())
+    x = Dense(Mat.zeros([2, 3]))
+}
+fn main() {
+    mut a = Dense(Mat.zeros([2, 3]))
+    replace(mut a)
+    mut b = Dense(Mat.zeros([4, 3]))
+    replace(mut b)
+}

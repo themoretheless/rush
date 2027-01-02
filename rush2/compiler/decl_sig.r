@@ -71,6 +71,17 @@ fn par_uses(mut f: Front, p: int) -> int {
     for i in irange(0, 100) {
         let own = f.pa.own.d[num]
         if f.de.state.d[own] == 0 { sig(f, own) }
+        // A trait declares the roles of its shape parameters in its methods.
+        // Library signatures are lazy, so an impl or dyn use can precede the
+        // first call of any of those methods.
+        if f.de.kind.d[own] == D_TRAIT() && f.pa.uses.d[num] == 0 && f.de.state.d[own] >= 2 {
+            let members = info(f, own, I_MEMBERS())
+            for j in irange(0, pool_len(f, members)) {
+                let m = pool_at(f, members, j)
+                if f.de.kind.d[m] == D_FN() && f.de.state.d[m] == 0 { sig(f, m) }
+                if f.pa.uses.d[num] != 0 { break }
+            }
+        }
         if f.pa.uses.d[num] != 0 || f.pa.like.d[num] < 0 { return f.pa.uses.d[num] }
         num = f.pa.like.d[num]
     }
@@ -180,6 +191,12 @@ fn small_arg(mut f: Front, x: int, d: int, par: int) -> int {
     if g == par { return g }
     let u = par_uses(f, par)
     if (u & PU_SHAPE()) != 0 { return shape_node(f, x, d) }
+    // A tensor dimension in a named type has the same spelling as in
+    // the expanded shape. Array lengths and lane counts stay static.
+    if u == PU_DIM() && f.ast.k.d[x] == Y_ANY() {
+        let owner = f.de.kind.d[f.pa.own.d[f.ty.a.d[par]]]
+        if owner == D_ALIAS() || owner == D_STRUCT() { return ty_num(f.ty, 0 - 1) }
+    }
     if f.ast.k.d[x] == Y_DIMS() || is_blank(f, x) {
         let e = err(f, 218, f.ast.at.d[x], f.ast.to.d[x])
         tell_name(f, f.pa.name.d[f.ty.a.d[par]])
@@ -702,20 +719,91 @@ fn type_lanes(mut f: Front, name: int) -> int {
     return ty_make(f.ty, K_SIMD(), elem, ty_num(f.ty, lanes))
 }
 
+// A default is read in its declaration. Its references are substituted
+// at each use, after the preceding arguments have been chosen.
+fn generic_default(mut f: Front, d: int, pars: int, i: int) -> int {
+    let g = list_at(f.ast, dec(f.ast, f.de.node.d[d], R_GENS()), i)
+    let n = f.ast.c.d[g]
+    if n == 0 { return TY_ERR() }
+    if f.ast.ty.d[g] > 0 { return f.ast.ty.d[g] }
+    if f.ast.ty.d[g] < 0 {
+        err(f, 210, f.ast.at.d[n], f.ast.to.d[n])
+        say(f, "the default of a generic parameter depends on itself")
+        return TY_ERR()
+    }
+    f.ast.ty.d[g] = 0 - 1
+    let p = tl_at(f.ty, pars, i)
+    mut t = arg_node(f, n, d, p)
+    if (f.ty.flags.d[t] & TF_PAR()) != 0 {
+        // A reference to this parameter or a later one would create a
+        // forward dependency, possibly behind a type alias or a shape.
+        let base = f.ix.stk.n
+        for j in irange(0, tl_len(f.ty, pars)) {
+            ints_push(f.ix.stk, if j < i { tl_at(f.ty, pars, j) } else { TY_ERR() })
+        }
+        let earlier = stk_list(f, base)
+        if ty_subst(f.ty, t, pars, earlier) != t {
+            err(f, 210, f.ast.at.d[n], f.ast.to.d[n])
+            say(f, "a default can only refer to earlier generic parameters")
+            t = TY_ERR()
+        }
+    }
+    f.ast.ty.d[g] = t
+    return t
+}
+
+fn has_type_defaults(f: Front, td: int, given: int, pars: int) -> bool {
+    let count = tl_len(f.ty, pars)
+    let k = f.de.kind.d[td]
+    if given >= count || (k != D_ALIAS() && k != D_STRUCT() && k != D_ENUM()) { return false }
+    let gens = dec(f.ast, f.de.node.d[td], R_GENS())
+    if list_len(f.ast, gens) != count { return false }
+    for i in irange(given, count) {
+        if f.ast.c.d[list_at(f.ast, gens, i)] == 0 { return false }
+    }
+    return true
+}
+
+// f.ix.stk[base..] already holds any explicit arguments.
+fn complete_type_args(mut f: Front, td: int, pars: int, base: int) -> int {
+    let given = f.ix.stk.n - base
+    let count = tl_len(f.ty, pars)
+    if given < count && f.de.state.d[td] == 0 { sig(f, td) }
+    for i in irange(given, count) {
+        mut t = generic_default(f, td, pars, i)
+        if (f.ty.flags.d[t] & TF_PAR()) != 0 {
+            let at = f.ix.stk.n
+            for j in irange(0, count) {
+                ints_push(f.ix.stk, if j < i { f.ix.stk.d[base + j] } else { TY_ERR() })
+            }
+            let prev = stk_list(f, at)
+            t = ty_subst(f.ty, t, pars, prev)
+        }
+        ints_push(f.ix.stk, t)
+    }
+    return stk_list(f, base)
+}
+
+fn open_type_args(mut f: Front, td: int, at: int) -> int {
+    let pars = info(f, td, I_GENS())
+    if !has_type_defaults(f, td, 0, pars) { return args_unknown(f, pars, at) }
+    return complete_type_args(f, td, pars, f.ix.stk.n)
+}
+
 // Arguments of a generic type as a list of types, -1 after an error
 fn args_node(mut f: Front, n: int, args: int, d: int, td: int) -> int {
     let pars = info(f, td, I_GENS())
     let count = tl_len(f.ty, pars)
     let given = list_len(f.ast, args)
     if count == 0 && given == 0 { return 0 }
-    if given != count {
+    if given != count && !has_type_defaults(f, td, given, pars) {
         if given == 0 && in_body(f, d) { return args_unknown(f, pars, f.ast.at.d[n]) }
         args_wrong(f, n, td, given, count)
         return 0 - 1
     }
     let base = f.ix.stk.n
-    for i in irange(0, count) { ints_push(f.ix.stk, arg_node(f, list_at(f.ast, args, i), d, tl_at(f.ty, pars, i))) }
-    return stk_list(f, base)
+    for i in irange(0, given) { ints_push(f.ix.stk, arg_node(f, list_at(f.ast, args, i), d, tl_at(f.ty, pars, i))) }
+    return complete_type_args(f, td, pars, base)
 }
 
 // One unknown for each parameter
@@ -773,7 +861,7 @@ fn type_path(mut f: Front, n: int, d: int) -> int {
         return 0
     }
     gens(f, t)
-    return decl_with(f, t, args_unknown(f, info(f, t, I_GENS()), f.ast.at.d[n]))
+    return decl_with(f, t, open_type_args(f, t, f.ast.at.d[n]))
 }
 
 // The declaration of a structure, an enum or an alias that a path names, 0 = none
@@ -962,6 +1050,10 @@ fn sig(mut f: Front, d: int) -> bool {
     if k == D_TRAIT() { sig_trait(f, d) }
     if k == D_CONST() || k == D_STATIC() { sig_const(f, d) }
     if k == D_ALIAS() { info_set(f, d, I_RESULT(), type_node(f, dec(f.ast, f.de.node.d[d], R_RESULT()), d)) }
+    if k == D_ALIAS() || k == D_ENUM() || k == D_STRUCT() || k == D_FN() {
+        let pars = info(f, d, I_GENS())
+        for i in irange(0, tl_len(f.ty, pars)) { generic_default(f, d, pars, i) }
+    }
     if k == D_ATYPE() && f.ast.b.d[f.de.node.d[d]] != 0 { info_set(f, d, I_RESULT(), type_node(f, f.ast.b.d[f.de.node.d[d]], d)) }
     if f.dg.errors.n > before { flag_set(f, d, DF_BAD()) }
     if f.de.state.d[d] == 1 { f.de.state.d[d] = 2 }
@@ -977,6 +1069,20 @@ fn circle(mut f: Front, d: int) {
     if f.de.kind.d[d] == D_TRAIT() { say(f, " is a parent of itself") } else { say(f, " is defined by itself") }
 }
 
+// A group may share descriptive attributes. Giving two fields the
+// same external name would emit duplicate keys or repair to the first.
+fn group_attrs(mut f: Front, x: int) {
+    let m = f.ast.xt.d[x]
+    if m == 0 || f.ast.pool.d[m + M_GROUP()] == 0 { return }
+    let attrs = f.ast.pool.d[m + M_ATTRS()]
+    for i in irange(0, list_len(f.ast, attrs)) {
+        let a = list_at(f.ast, attrs, i)
+        let id = f.ast.a.d[a]
+        if name_is(f.nm, id, "alias") { attr_argument(f, a, "put @alias on a single field or parameter, with its own type") }
+        if f.ast.k.d[x] == D_FIELD() && name_is(f.nm, id, "name") { attr_argument(f, a, "put @name on a single field, with its own type") }
+    }
+}
+
 fn sig_fn(mut f: Front, d: int) {
     let n = f.de.node.d[d]
     let list = dec(f.ast, n, R_PARAMS())
@@ -984,7 +1090,10 @@ fn sig_fn(mut f: Front, d: int) {
     let count = list_len(f.ast, list)
     for i in irange(0, count) {
         let p = list_at(f.ast, list, i)
-        let t = param_type(f, d, p)
+        let prev = if i > 0 { list_at(f.ast, list, i - 1) } else { 0 }
+        let shared = f.ast.b.d[p] != 0 && f.ast.b.d[p] == f.ast.b.d[prev]
+        if !shared { group_attrs(f, p) }
+        let t = if shared { f.ast.ty.d[prev] } else { param_type(f, d, p) }
         f.ast.ty.d[p] = t
         ints_push(f.ix.stk, t)
         for j in irange(0, i) {
@@ -1095,11 +1204,14 @@ fn fields_read(mut f: Front, list: int, d: int, key: int) -> int {
         f.de.pool.d[r + FI_NAME()] = name
         f.de.pool.d[r + FI_NODE()] = x
         if f.ast.k.d[x] == D_FIELD() {
+            group_attrs(f, x)
             f.de.pool.d[r + FI_DEFAULT()] = f.ast.c.d[x]
-            let t = type_node(f, f.ast.b.d[x], d)
+            let prev = if j > 0 { list_at(f.ast, list, j - 1) } else { 0 }
+            let shared = f.ast.b.d[x] != 0 && f.ast.b.d[x] == f.ast.b.d[prev]
+            let t = if shared { f.ast.ty.d[prev] } else { type_node(f, f.ast.b.d[x], d) }
             f.de.pool.d[r + FI_TYPE()] = t
             f.ast.ty.d[x] = t
-            if t != TY_ERR() && f.ty.kind.d[t] == K_MUT() { field_mut(f, x) }
+            if !shared && t != TY_ERR() && f.ty.kind.d[t] == K_MUT() { field_mut(f, x) }
         }
         if name != 0 {
             if key != 0 {

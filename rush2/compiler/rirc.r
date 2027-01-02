@@ -124,6 +124,7 @@ fn rirc_read(t: Rirc, mut m: Ir, path: str) -> bool {
                 m.sites.left.d[s] = left
                 m.sites.right.d[s] = right
             }
+            if m.ins.op[v] == O_CHK() { site_comparison(m, m.ins.a[v], s) }
         }
     }
     return true

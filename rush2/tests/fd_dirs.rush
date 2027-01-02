@@ -1,0 +1,16 @@
+// Run with --allow fs.read --allow fs.write and ulimit -n 128.
+fn main() ! Error {
+    let dir = fs.temp_dir()?
+    let nested = f"{dir}/a/Привет мир"
+    for _ in 0..512 {
+        fs.create_dir(nested)?
+        fs.create_dir(nested)?
+        assert fs.is_dir(nested)
+        fs.rename(nested, f"{dir}/a/moved")?
+        fs.rename(f"{dir}/a/moved", nested)?
+        fs.remove(nested)?
+        assert fs.remove(nested).is_err()
+    }
+    fs.remove(f"{dir}/a")?
+    print("512 directory cycles passed")
+}

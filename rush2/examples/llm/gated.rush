@@ -1,0 +1,50 @@
+//! Train a residual SwiGLU block assembled from typed GGUF adapters.
+//! Its GGUF graph describes the same computation to a reader without this program.
+use nn.{Mat, Stage}
+
+fn block(job: finetune.DenseModel) -> Stage<2> ! Error {
+    let up = job.adapter_layer<2, 8>(0)?
+    let gate = job.adapter_layer<2, 8>(1)?
+    let down = job.adapter_layer<8, 2>(2)?
+    Ok(up.gated_by(gate.then(nn.SiLU())).then(down).residual())
+}
+
+fn make_weights() -> weights.Weights ! Error {
+    mut rng = Rng(seed: 23)
+    mut w = weights.Weights()
+    w.add("up", Mat<8, 2>.randn([8, 2], mut rng, scale: 0.4))
+    w.add("gate", Mat<8, 2>.randn([8, 2], mut rng, scale: 0.4))
+    w.add("down", Mat<2, 8>.randn([2, 8], mut rng, scale: 0.4))
+    // Slot 0 is the input. Each operation adds one output slot.
+    let graph = gguf.Network(2, [
+        gguf.GraphOp.Linear(0, "up", None), Linear(0, "gate", None),
+        Activate(2, Silu), Mul(1, 3), Linear(4, "down", None), Add(0, 5)
+    ])
+    gguf.decode(gguf.encode(graph.attach(w)?))
+}
+
+fn main() ! Error {
+    let w = make_weights()?
+    let job = finetune.dense(w, finetune.Config(method: QLoRA, rank: 2, alpha: 4))?
+    mut layer = block(job)?
+    let x = Mat<_, 2>.from([0.0, 1.0, 1.0, 0.0, 1.0, 1.0, 0.5, -1.0], [4, 2])
+    let target = x * 0.75
+    assert nn.parameter_count(layer) == job.plan().parameters
+    assert layer(x) == job.predict(x)?
+    let initial = job.loss(x, target)?
+    mut opt = nn.AdamW(lr: 0.02)
+    for _ in 0..32 {
+        let grad = nn.grad(|m| { let e = m(x) - target; (e * e).mean() }, layer)
+        opt.try_step(mut layer, grad)?
+    }
+    let updated = job.with_adapters(layer)?
+    let loss = updated.loss(x, target)?
+    assert loss < initial && updated.predict(x)? == layer(x)
+    let dir = fs.temp_dir()?
+    let path = f"{dir}/gated.gguf"
+    updated.save_adapter(path)?
+    let restored = finetune.dense_adapter(w, path)?
+    assert restored.predict(x)? == layer(x) && block(restored)?(x) == layer(x)
+    fs.remove(dir, all: true)?
+    print(f"SwiGLU: {nn.parameter_count(layer)} parameters, MSE {initial} -> {loss}")
+}

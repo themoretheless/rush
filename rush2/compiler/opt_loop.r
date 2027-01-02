@@ -1346,7 +1346,11 @@ fn lp_rotate_all(mut m: Ir, mut g: Cfg, f: int) -> bool {
             }
             r -= 1
         }
-        if again { any = true }
+        if again {
+            any = true
+            cfg_build(g, m, f)
+            lp_table(g, m)
+        }
     }
     if any { lp_tidy(m, g, f) }
     return any
@@ -1371,6 +1375,7 @@ fn lp_improve(mut m: Ir, mut g: Cfg, f: int, r: int) -> bool {
         lp_settle(m, f)
         return true
     }
+    if m.apple_kernels && sd_batch(m, g, r) { return true }
     if lp_peel_first(m, g, r) { return true }
     let own = (m.blk.facts[g.w.t.head.d[r]] & LF_WHOLE()) != 0
     if lp_write_out(m, g, r, if own { 480 } else if g.w.t.up.d[r] < 0 { 40 } else if g.w.t.up.d[g.w.t.up.d[r]] < 0 { 96 } else { 112 }) { return true }

@@ -1,0 +1,41 @@
+; Two switch arms enter the same loop. The header dominates the exit block
+; but not the join. The phi there still needs the value from inside the loop.
+; out: -7
+; out: 0
+; out: 15
+; expect: 55
+func @choose(i64, i64) -> (i64) noinline {
+b0:
+  %0 = param.i64 0
+  %1 = param.i64 1
+  switch %0, b1 [1 b2] [2 b2]
+b1:
+  jmp b6
+b2:
+  jmp b3
+b3:
+  %2 = phi.i64 [b2 0] [b4 %5]
+  %3 = phi.i64 [b2 0] [b4 %6]
+  %4 = icmp.lt.i64 %2, %1
+  br %4, b4, b5
+b4:
+  %5 = add.i64 %2, 1
+  %6 = add.i64 %3, %5
+  jmp b3
+b5:
+  jmp b6
+b6:
+  %7 = phi.i64 [b1 -7] [b5 %3]
+  ret %7
+}
+func @main() -> (i64) {
+b0:
+  %0 = call.i64 @choose(0, 5)
+  callx @rt_test_print(%0)
+  %1 = call.i64 @choose(1, 0)
+  callx @rt_test_print(%1)
+  %2 = call.i64 @choose(2, 5)
+  callx @rt_test_print(%2)
+  %3 = call.i64 @choose(1, 10)
+  ret %3
+}

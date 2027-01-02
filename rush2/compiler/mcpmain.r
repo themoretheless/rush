@@ -1,5 +1,12 @@
 // Commands of `rush` that belong to the server: mcp, allow, and the tools as commands with their arguments as JSON.
 
+fn mcp_help(mut b: Bytes) {
+    put_str(b, "       rush card [library | grammar | from LANGUAGE]    examples and syntax") ; put(b, 10)
+    put_str(b, "       rush search TEXT [--json] | docs NAME [--json] | explain CODE") ; put(b, 10)
+    put_str(b, "       rush mcp --no-project check --json [ARGS]    check an isolated draft or compare tries") ; put(b, 10)
+    put_str(b, "       rush mcp [install]              the server for agents; install says how it is connected") ; put(b, 10)
+}
+
 // The status when the command line is one of ours, -1 = it belongs to the driver
 fn mcp_started() -> int {
     if io_argc() == 0 { return 0 - 1 }
@@ -8,8 +15,8 @@ fn mcp_started() -> int {
     // The program starts itself with these two: the first process of the cells, and one that makes a connection. They speak over descriptor 3
     if name_eq(a, "worker") && io_argc() > 5 { return worker_main() }
     if name_eq(a, "net") && io_argc() > 4 { return net_main() }
-    if name_eq(a, "mcp") || name_eq(a, "allow") { return mcp_main() }
-    if (name_eq(a, "search") || name_eq(a, "edit") || name_eq(a, "prove")) && io_argc() > 1 {
+    if name_eq(a, "mcp") || name_eq(a, "allow") || name_eq(a, "card") || name_eq(a, "explain") || name_eq(a, "search") || name_eq(a, "docs") { return mcp_main() }
+    if (name_eq(a, "edit") || name_eq(a, "prove")) && io_argc() > 1 {
         mut b = bytes_new(32)
         put_str(b, io_arg(1))
         if name_eq(b, "--json") {
@@ -29,31 +36,64 @@ fn mcp_main() -> int {
     mut b = bytes_new(32)
     mut i = 0
     mut word = 0 - 1
+    mut standalone = false
     while i < io_argc() && word < 0 {
+        a.n = 0
+        put_str(a, io_arg(i))
+        if name_eq(a, "--no-project") { standalone = true ; i += 1 ; continue }
         let used = option_at(sv, i, root)
         if used < 0 { return 2 }
         i += used
         if used == 0 {
-            a.n = 0
-            put_str(a, io_arg(i))
             if name_eq(a, "mcp") {
                 i += 1
                 if i < io_argc() { if io_arg(i)[0] != 45 { word = i } }
             } else { word = i }
         }
     }
-    pj_find(sv, root)
+    if standalone && root.n > 0 { return cli_fail(sv, "choose either --no-project or --root DIR") }
+    if word >= 0 {
+        a.n = 0
+        put_str(a, io_arg(word))
+        if word + 1 < io_argc() { put_str(b, io_arg(word + 1)) }
+        if name_eq(a, "card") || name_eq(a, "explain") { return cli_page(sv, word, a, b) }
+    }
+    // Keep an isolated draft independent of unrelated .rush files in the
+    // working directory. With no project, project rights are absent too.
+    if !standalone { pj_find(sv, root) }
     conf_load(sv)
     if word < 0 { server_main(sv) ; return 0 }
-    a.n = 0
-    put_str(a, io_arg(word))
-    if word + 1 < io_argc() { put_str(b, io_arg(word + 1)) }
     if name_eq(a, "allow") { return allow_main(sv, word + 1) }
     if name_eq(a, "add") { return mcp_add_main(sv, word + 1) }
     if name_eq(a, "install") { return mcp_install(sv) }
     if name_eq(a, "accept") { return mcp_accept(sv, b) }
+    if name_eq(a, "docs") || (name_eq(a, "search") && !name_eq(b, "--json")) { return cli_search(sv, word, b, name_eq(a, "docs")) }
     if name_eq(b, "--json") { return cli_tool(sv, word) }
     return cli_fail(sv, "commands: mcp, mcp install, mcp add NAME -- COMMAND, mcp accept NAME, allow RIGHT, NAME --json [ARGUMENTS]")
+}
+
+// Read the same bundled pages as resources/read. A language name is checked by resource_fixed,
+// including when RUSH_HOME points at a directory instead of the built-in bundle.
+fn cli_page(mut sv: Server, word: int, cmd: Bytes, arg: Bytes) -> int {
+    let count = io_argc() - word - 1
+    mut uri = bytes_new(64)
+    if name_eq(cmd, "explain") {
+        if count != 1 || arg.n != 5 || arg.d[0] != 69 { return cli_fail(sv, "usage: rush explain E0308") }
+        for i in irange(1, arg.n) { if !is_num(arg.d[i]) { return cli_fail(sv, "usage: rush explain E0308") } }
+        put_str(uri, "rush://diag/")
+        put_slice(uri, arg.d, 0, arg.n)
+    } else if count == 0 { put_str(uri, "rush://card") }
+    else if count == 1 && name_eq(arg, "library") { put_str(uri, "rush://card/library") }
+    else if count == 1 && name_eq(arg, "grammar") { put_str(uri, "rush://grammar") }
+    else if count == 2 && name_eq(arg, "from") { put_str(uri, "rush://card/from/") ; put_str(uri, io_arg(word + 2)) }
+    else { return cli_fail(sv, "usage: rush card [library | grammar | from rust|python|swift|typescript|cpp|cuda|metal]") }
+    mut page = bytes_new(16384)
+    if !resource_fixed(sv, uri, page) {
+        if name_eq(cmd, "explain") { return cli_fail(sv, "no page for this code. See the message from rush check --json.") }
+        return cli_fail(sv, "unknown card. Try rush card, rush card library or rush card from python")
+    }
+    fd_write_all(sv.s, 1, page.d, 0, page.n)
+    return 0
 }
 
 // Takes the option at word i: how many words it has, 0 = this is no option, -1 = it is wrong (said already)
@@ -64,7 +104,7 @@ fn option_at(mut sv: Server, i: int, mut root: Bytes) -> int {
     if name_eq(a, "--debug") { sv.op.debug = 1 ; return 1 }
     if name_eq(a, "--play") { sv.op.play = 1 ; return 1 }
     if a.n < 2 || a.d[0] != 45 { return 0 }
-    if i + 1 >= io_argc() { cli_fail(sv, "options: --root DIR, --role read|prove, --memory MB, --memory-all MB, --disk MB, --time SECONDS, --trust-outer, --debug") ; return 0 - 1 }
+    if i + 1 >= io_argc() { cli_fail(sv, "options: --root DIR or --no-project, --role read|prove, --memory MB, --memory-all MB, --disk MB, --time SECONDS, --trust-outer, --debug") ; return 0 - 1 }
     mut v = bytes_new(32)
     put_str(v, io_arg(i + 1))
     if name_eq(a, "--root") { put_slice(root, v.d, 0, v.n) ; return 2 }
@@ -98,7 +138,7 @@ fn option_at(mut sv: Server, i: int, mut root: Bytes) -> int {
         sv.op.time = n * 1000000000
         return 2
     }
-    cli_fail(sv, "options: --root DIR, --role read|prove, --memory MB, --memory-all MB, --disk MB, --time SECONDS, --trust-outer, --debug")
+    cli_fail(sv, "options: --root DIR or --no-project, --role read|prove, --memory MB, --memory-all MB, --disk MB, --time SECONDS, --trust-outer, --debug")
     return 0 - 1
 }
 

@@ -1524,7 +1524,7 @@ fn link_info_sites(mut l: Link, m: Ir, first: int) {
     while i < n {
         if l.info.site.d[i] != 0 {
             if i < known {
-                l.words[w] = m.sites.kind.d[i] + ((l.info.file.d[m.sites.file.d[i]] - 1) << 32)
+                l.words[w] = m.sites.kind.d[i] + (m.sites.shape.d[i] << 16) + ((l.info.file.d[m.sites.file.d[i]] - 1) << 32)
                 l.words[w + 1] = m.sites.line.d[i] + (m.sites.col.d[i] << 32)
                 l.words[w + 2] = l.info.string.d[m.sites.text.d[i]] + (l.info.string.d[m.sites.left.d[i]] << 32)
                 l.words[w + 3] = l.info.string.d[m.sites.right.d[i]]

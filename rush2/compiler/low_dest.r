@@ -10,7 +10,7 @@ fn DK_NONE() -> int { return 0 }        // number 0: nobody wants the value
 fn DK_JOIN() -> int { return 1 }        // a = join, b = variable of the trace that holds the value there or -1
 fn DK_COND() -> int { return 2 }        // a, b = joins for true and false
 fn DK_SPLIT() -> int { return 3 }       // a = split (low_match.r)
-fn DK_CONV() -> int { return 4 }        // a = node, b = number of its next conversion, then c
+fn DK_CONV() -> int { return 4 }        // a = node, b = activation that requested the conversion, then c
 fn DK_EXIT() -> int { return 5 }        // the variables behind the first a of g.s.ends end, and the accumulators from number b - 1 on when b > 0; then c
 fn DK_RET() -> int { return 6 }         // result of the function that is made
 
@@ -55,7 +55,7 @@ fn dest_close(mut g: Low, d: int) -> int {
 // The destination of node n when its value goes to d: the conversions of n stand in between
 fn dest_conv(f: Front, mut g: Low, n: int, d: int) -> int {
     if f.ast.cv.d[n] == 0 || d == 0 { return d }
-    return dest_new(g, DK_CONV(), n, 0, d)
+    return dest_new(g, DK_CONV(), n, g.s.act, d)
 }
 
 // Does the value go to a condition or a match without anything in between?
@@ -83,7 +83,17 @@ fn leave(mut f: Front, mut g: Low, d: int, v: int, ty: int, n: int) {
         return
     }
     if k == DK_SPLIT() { split_value(f, g, a, v, ty, n, g.s.ds.lev.d[d]) ; return }
-    if k == DK_CONV() { conv_go(f, g, a, g.s.ds.b.d[d], v, ty, g.s.ds.c.d[d]) ; return }
+    if k == DK_CONV() {
+        // An expanded call can return straight to the caller's
+        // conversion. Substitute the caller's type arguments there:
+        // the callee may know nothing about its result's target rank.
+        let owner = g.s.ds.b.d[d]
+        let old = g.s.act
+        if old != owner { act_enter(g, owner) }
+        conv_go(f, g, a, 0, v, ty, g.s.ds.c.d[d])
+        if old != owner { act_enter(g, old) }
+        return
+    }
     if k == DK_EXIT() {
         let w = if g.s.ends.n > a { mem_out(f, g, v, ty, n) } else { v }
         if g.s.ds.b.d[d] > 0 { acc_leave(f, g, g.s.ds.b.d[d] - 1, n) }
@@ -171,7 +181,20 @@ fn make_new(mut f: Front, mut g: Low, r: int, ty: int, n: int) -> int {
 // The same for variant i of the enum type ty
 fn make_variant(mut f: Front, mut g: Low, ty: int, i: int, n: int) -> int {
     let r = row(f, g, ty)
-    let p = make_new(f, g, lay_variant(g.l, r, i), ty, n)
+    let vr = lay_variant(g.l, r, i)
+    let p = make_new(f, g, vr, ty, n)
+    // The enum can contain a borrowed address in another variant. In
+    // this constructor only the fields of i exist. For example, the Err
+    // arm of a Result<record.Rec, Error> carries no pointer to the tape.
+    // The absence of a bare address in such a value is known.
+    let x = g.s.pl.who.d[p]
+    if raw_var(g, x) == 1 {
+        mut plain = true
+        for j in irange(0, g.l.r.nf.d[vr]) {
+            if lent_kind(f, g, g.l.f.ty.d[g.l.r.fs.d[vr] + j]) != 1 { plain = false }
+        }
+        if plain { raw_mark(g, x, 2) }
+    }
     if g.l.r.kind.d[r] == LK_MENUM() { put_store(g, g.s.pl.a.d[p], 0 - 1, 0, g.l.r.ns.d[r], num(g, g.l.v.tag.d[g.l.r.fs.d[r] + i])) }
     return p
 }
@@ -268,6 +291,10 @@ fn RES_ERR() -> int { return 1 }
 fn conv_type(mut f: Front, mut g: Low, n: int, i: int, ty: int) -> int {
     let cv = f.ast.cv.d[n]
     mut t = cty(f, g, cv >> 32)
+    if ((cv >> (8 * i)) & 255) == CV_SHAPE() && (f.ty.flags.d[t] & TF_PAR()) != 0 {
+        ice(f, g, "a tensor conversion still has a symbolic shape after substitution", n)
+        return ty
+    }
     mut j = 3
     while j > i {
         let c = (cv >> (8 * j)) & 255
@@ -301,6 +328,7 @@ fn conv_rest(mut f: Front, mut g: Low, n: int, from: int, v0: int, t0: int) -> i
         let c = (cv >> (8 * i)) & 255
         if c != 0 && g.dead == 0 {
             let to = conv_type(f, g, n, i, ty)
+            if g.s.ext.sizes.n > 0 { dim_conversion(f, g, n, c, v, ty, 0) }
             if to != 0 && to != ty {
                 v = conv_step(f, g, n, c, v, ty, to)
                 ty = to
@@ -316,6 +344,7 @@ fn conv_go(mut f: Front, mut g: Low, n: int, i: int, v: int, ty: int, d: int) {
     let c = if i > 3 { 0 } else { (f.ast.cv.d[n] >> (8 * i)) & 255 }
     if c == 0 { leave(f, g, d, v, ty, n) ; return }
     let to = conv_type(f, g, n, i, ty)
+    if g.s.ext.sizes.n > 0 { dim_conversion(f, g, n, c, v, ty, d) }
     if to == 0 || to == ty { conv_go(f, g, n, i + 1, v, ty, d) ; return }
     let last = i == 3 || ((f.ast.cv.d[n] >> (8 * (i + 1))) & 255) == 0
     if last && (c == CV_SOME() || c == CV_OK()) {
@@ -326,13 +355,40 @@ fn conv_go(mut f: Front, mut g: Low, n: int, i: int, v: int, ty: int, d: int) {
     conv_go(f, g, n, i + 1, conv_step(f, g, n, c, v, ty, to), to, d)
 }
 
+// Two distinct named axes can both become "_" in this instance. The
+// equality is still owed, including before wrapping a tensor in Some or Ok.
+fn dim_conversion(mut f: Front, mut g: Low, n: int, c: int, v: int, ty: int, dest: int) {
+    if c != CV_SHAPE() && c != CV_SOME() && c != CV_OK() { return }
+    let raw = want_inner(f, f.ast.cv.d[n] >> 32)
+    if f.ty.kind.d[ty] != K_NOM() || !is_nom(f, raw, f.ty.a.d[ty]) { return }
+    // A direct return has the same obligation as a fall-through result.
+    // Point to the named result even when a call was expanded into it.
+    if dest > 0 && g.s.act >= 0 && g.s.ac.clo.d[g.s.act] == 0 {
+        let d = g.s.ac.d.d[g.s.act]
+        let ret = g.s.ac.ret.d[g.s.act]
+        mut out = dest
+        while out != ret && g.s.ds.k.d[out] == DK_EXIT() { out = g.s.ds.c.d[out] }
+        if out == ret && f.de.kind.d[d] == D_FN() && raw == info(f, d, I_RESULT()) {
+            dim_results(f, g, d, v, ty)
+            return
+        }
+    }
+    dim_binding(f, g, raw, v, ty, n)
+}
+
 fn conv_step(mut f: Front, mut g: Low, n: int, c: int, v: int, ty: int, to: int) -> int {
     if g.dead == 1 { return val_new(g, lay_parts(g, row(f, g, to))) }
     if c <= CV_FWIDEN() || c == CV_LITERAL() { return val1(g, num_conv(f, g, n, ty, to, part(g, v, 0))) }
     if c == CV_SOME() { return variant_value(f, g, to, OPT_SOME(), variant_of(f, g, to, OPT_SOME(), v, ty, n)) }
     if c == CV_OK() { return variant_value(f, g, to, RES_OK(), variant_of(f, g, to, RES_OK(), v, ty, n)) }
-    if c == CV_FREEZE() { return freeze(f, g, v, ty, to) }
-    if c == CV_GROW() { return grow(f, g, v, ty, to, n) }
+    if c == CV_FREEZE() || c == CV_GROW() {
+        let e = elem_of(f, ty)
+        if e != 0 && shape_conversion(f, e, elem_of(f, to)) != 0 {
+            dim_elems(f, g, place_val(g, v, row(f, g, ty), ty), elem_of(f, to), n, 0)
+        }
+        if c == CV_FREEZE() { return freeze(f, g, v, ty, to) }
+        return grow(f, g, v, ty, to, n)
+    }
     if c == CV_ITER() { return conv_iter(f, g, v, ty, to, n) }
     if c == CV_ERROR() { return conv_error(f, g, v, ty, to, n) }
     if c == CV_JSON() { return conv_json(f, g, v, ty, to, n) }
@@ -343,7 +399,10 @@ fn conv_step(mut f: Front, mut g: Low, n: int, c: int, v: int, ty: int, to: int)
     if c == CV_TEXT() { return char_text(f, g, v, n) }
     if c == CV_TENSOR() { return conv_tensor(f, g, v, ty, to, n) }
     if c == CV_ITEMS() { return conv_items(f, g, v, ty) }
-    if c == CV_SHAPE() { return conv_shape(f, g, v, ty, to, n) }
+    if c == CV_SHAPE() {
+        if of_lang(f, ty, LANG_TENSOR()) { return conv_shape(f, g, v, ty, to, n) }
+        dim_narrow(f, g, place_val(g, v, row(f, g, ty), ty), to, n, 0)
+    }
     return v
 }
 

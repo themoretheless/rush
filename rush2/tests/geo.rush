@@ -50,6 +50,8 @@ fn main() ! Error {
     let shapes_dir = path.join(root, "tests/std/shapes")
     mut sfiles = List<String>()
     for e in fs.read_dir(shapes_dir)? {
+        // Both drivers require arguments and run explicitly below.
+        if e.name == "files_io.rush" || e.name == "geom_exact.rush" { continue }
         if !e.is_dir && e.name.ends_with(".rush") { sfiles.push(e.name) }
     }
     sfiles.sort()
@@ -60,7 +62,8 @@ fn main() ! Error {
         mut p = path.join(shapes_dir, sn)
         if n == "files" {
             fs.create_dir(files_dir)?
-            _ = proc.run(rush, ["--allow", "fs.read", "--allow", "fs.write", "--allow", "proc", "--allow", "env", "tests/std/shapes/files_io.rush", files_dir, "write"], dir: root, check: false)?
+            let writer = proc.run(rush, ["--allow", "fs.read", "--allow", "fs.write", "--allow", "proc", "--allow", "env", "tests/std/shapes/files_io.rush", files_dir, "write"], dir: root, check: false)?
+            if writer.status != 0 { failed += 1; print("FAILED writing mesh fixtures"); show_tail(writer.stdout + writer.stderr); continue }
             let patched = fs.read_text(p)?.replace("FOLDER", files_dir)
             p = path.join(tmp, "files.rush")
             fs.write_text(p, patched)?
@@ -86,7 +89,7 @@ fn main() ! Error {
         if ok { passed += 1 } else { failed += 1; print(f"FAILED {n}"); show_tail(out) }
         if n == "files" {
             let fr = proc.run(rush, ["--allow", "fs.read", "--allow", "fs.write", "--allow", "proc", "--allow", "env", "tests/std/shapes/files_io.rush", files_dir, "read"], dir: root, check: false)?
-            if fr.status == 0 { passed += 1 } else { failed += 1; print("FAILED files read by python"); show_tail(fr.stdout + fr.stderr) }
+            if fr.status == 0 { passed += 1 } else { failed += 1; print("FAILED reading mesh fixtures"); show_tail(fr.stdout + fr.stderr) }
         }
     }
 

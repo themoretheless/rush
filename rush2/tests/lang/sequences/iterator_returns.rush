@@ -1,0 +1,18 @@
+//! spec: 2.5 a method using an iterator may return from inside the loop
+//! expect:
+//! | [0.0, 7.0, 0.0]
+fn main() {
+    mut scores = List<f32>()
+    scores.resize(3, 0)
+    scores[1] = 7
+    assert scores.any(|x| x > 0)
+    assert !scores.all(|x| x == 0)
+    assert scores.find(|x| x > 0) == Some(f32(7))
+    assert scores.position(|x| x > 0) == Some(1)
+    assert !scores.any(|x| x < 0)
+    assert scores.all(|x| x >= 0)
+    let empty: [int] = []
+    assert !empty.any(|x| true)
+    assert empty.all(|x| false)
+    print(scores)
+}

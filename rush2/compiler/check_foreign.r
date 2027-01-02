@@ -69,6 +69,31 @@ fn foreign_instead(mut f: Front, n: int, name: int, to: str) -> int {
 }
 
 // ---- functions ----------------------------------------------------------------------------------------------------------
+// The parser deferred console.log because a name involved may have a binding.
+// Only an unbound console and the library's own print allow this repair.
+fn call_console(mut f: Front, mut c: Check, n: int, g: int, x: int, word: int, want: int) -> int {
+    let name = foreign_console_name(word)
+    if name == 0 || c.vis.d[FW_CONSOLE()] != 0 { return 0 - 1 }
+    if name_ref(f, c, x, FW_CONSOLE()) != 0 { return 0 - 1 }
+    if c.vis.d[name] != 0 {
+        let hidden = err_at(f, 201, g)
+        say(f, "`console` is unknown and a local name hides the library function ")
+        tell_name(f, name)
+        why_node(f, hidden, f.lo.node.d[c.vis.d[name]])
+        say(f, "rename this binding to use ")
+        tell_name(f, name)
+        say(f, " for output")
+        return call_bad(f, c, n)
+    }
+    let r = past_module(f, value_find(f, c.module, name, f.ast.at.d[g]), name)
+    if rk(r) != RK_DECL() || pkg_of(f, rnum(r)) != 1 { return 0 - 1 }
+    let d = err_at(f, 205, g)
+    say(f, "a line is written with `print(x)`, or with `eprint(x)` for messages about errors")
+    fix_node(f, d, g, 1)
+    say_name(f, name)
+    return call_ref(f, c, n, g, r, want)
+}
+
 // range(a, b), iter(xs), bisect_left(xs, k), float("inf"). -1 = none of these
 fn call_known(mut f: Front, mut c: Check, n: int, g: int, name: int, want: int) -> int {
     let s = "range=1 xrange=1 iter=2 bisect_left=3 bisect_right=4 bisect=4 float=5 parseInt=6 parseFloat=7"
@@ -421,6 +446,7 @@ fn method_translated(mut f: Front, mut c: Check, n: int, fld: int, obj: int, t: 
     let count = list_len(f.ast, list)
     for i in irange(0, count) { if f.ast.b.d[list_at(f.ast, list, i)] != 0 || f.ast.a.d[list_at(f.ast, list, i)] == 0 { return 0 - 1 } }
     if row == 1 && count == 0 {
+        if name_is(f.nm, name, "toString") && text_in_sum(f, c, n, obj, t) { return typed(f, c, n, TY_STR()) }
         let d = err_at(f, 205, n)
         if is_text(f, t) {
             tell_name(f, name)
@@ -682,6 +708,20 @@ fn method_special(mut f: Front, mut c: Check, n: int, fld: int, obj: int, t: int
     let np = info(f, d, I_NPAR()) - 1
     if count == np && (count == 0 || f.ast.b.d[list_at(f.ast, list, 0)] == 0) { return 0 - 1 }
     let a = list_at(f.ast, list, 0)
+    // Only the standard Scene has these two spellings. Keep both arguments, including the name,
+    // and let the canonical method check their types and the mutability of the receiver.
+    if count == 2 && np == 1 && name_is(f.nm, name, "add_light") && pkg_of(f, d) == 1 && f.ty.kind.d[t] == K_NOM() {
+        let b = list_at(f.ast, list, 1)
+        if name_is(f.nm, f.de.name.d[f.ty.a.d[t]], "Scene") && pkg_of(f, f.ty.a.d[t]) == 1 && f.ast.b.d[a] == 0 && f.ast.c.d[a] == 0 && f.ast.c.d[b] == 0 {
+            let label = f.ast.b.d[b]
+            mut real = 0
+            if name_is(f.nm, label, "power") { real = name_of_str(f.nm, "add_point_light") }
+            if label == 0 || name_is(f.nm, label, "light") { real = name_of_str(f.nm, "add_named_light") }
+            if real != 0 && method_find(f, t, real, c.us.got) == 1 {
+                if pkg_of(f, c.us.got.d[0]) == 1 { return renamed_call(f, c, n, fld, obj, t, real, want) }
+            }
+        }
+    }
     if name == NM_GET() && count == 2 && np == 1 {
         // d.get(k, 0)
         return get_or(f, c, n, fld, obj, f.ast.a.d[a], f.ast.a.d[list_at(f.ast, list, 1)], want)

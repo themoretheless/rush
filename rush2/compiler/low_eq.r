@@ -251,7 +251,9 @@ fn eq_call(mut f: Front, mut g: Low, a: int, b: int, ty: int) -> int {
     let at = ints_push(g.m.pool, x)
     ints_push(g.m.pool, y)
     let name = inst_named(f, g, 0, ty, IK_EQ())
-    return emit(g.m, O_CALL(), T_I32(), at, 2, 0 - 1, name, A_READS())
+    // A nested Eq can allocate temporary storage. Let the call graph infer
+    // reads from the entire routine, just as for a direct call to Eq.eq.
+    return emit(g.m, O_CALL(), T_I32(), at, 2, 0 - 1, name, 0)
 }
 
 // The heads of the routines: types of parameters and results in m.pool; the number of parameters

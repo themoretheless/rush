@@ -1,0 +1,25 @@
+//! spec: 9.3 a mapped byte run is a snapshot and survives replacement and removal
+//! expect:
+//! | 1048579
+//! | [255, 0, 128]
+fn main() ! Error {
+    let dir = fs.temp_dir()?
+    let p = path.join(dir, "mapped.bin")
+    assert fs.mmap(p).is_err()
+    fs.write_bytes(p, [])?
+    assert fs.mmap(p)?.is_empty()
+    mut data = List<u8>()
+    data.resize(1048579, 41)
+    data[0] = 17
+    data[1048575] = 201
+    data[1048576] = 203
+    data[^1] = 97
+    fs.write_bytes(p, data)?
+    let first = fs.mmap(p)?
+    fs.write_bytes(p, [255, 0, 128])?
+    let second = fs.mmap(p)?
+    fs.remove(dir, all: true)?
+    assert first == data && second == [255, 0, 128]
+    print(first.len())
+    print(second)
+}

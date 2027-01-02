@@ -1,0 +1,11 @@
+; An unknown base cannot be used to store records.
+; needs: strict
+; misuse: this depends on bytes that were never written
+func @main() -> (i64) {
+b0:
+  %0 = slot.i64 8 align 8
+  %1 = load.i64 %0[0] any
+  %2 = vsplat.v.2d 1
+  storen.2d %1, %2, %2
+  ret 0
+}

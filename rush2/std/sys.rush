@@ -333,6 +333,9 @@ fn map_file(fd: int, n: int) -> ([u8], int) {
 // ---- the server and the rights ----------------------------------------------------------------------------------------------------
 
 @trusted("docs/system.md") @writes(out) extern fn rt_rights(out: Ptr<SysPiece>) -> int uses none
+@trusted("runtime/arm64/door.S, runtime/x64/windows_door.S") @reads(line) extern fn rt_http_match(line: Ptr<u8>, n: int) -> int uses none
+fn http_expecting() -> bool { rt_http_match(Ptr.empty<u8>(), 0) != 0 }
+fn http_match(line: str) -> bool { rt_http_match(mem.ptr(line.bytes()), line.len()) == 1 }
 @trusted("docs/system.md") extern fn rt_channel_is() -> int uses none
 @trusted("docs/system.md") @reads(question) @writes(answer) extern fn rt_ask(question: Ptr<u8>, n: int, kind: int, answer: Ptr<RawAnswer>) -> int uses fs.read, fs.write, net, listen, proc, env
 @trusted("docs/system.md") @writes(answer) extern fn rt_answer_wait(fd: int, deadline: int, answer: Ptr<RawAnswer>) -> int uses none
@@ -912,6 +915,9 @@ fn window_present(w: int, pixels: [color.Rgba8], width: int, height: int) requir
 @trusted("runtime/arm64/accel.S, runtime/x64/accel.S") @reads(a, x) @writes(y) extern fn rt_rk_gemv_f16(m: int, n: int, a: Ptr<u8>, lda: int, x: Ptr<f32>, y: Ptr<f32>) -> int uses none
 @trusted("runtime/arm64/accel.S, runtime/x64/accel.S") @reads(a, x) @writes(y) extern fn rt_rk_gemv_bf16(m: int, n: int, a: Ptr<u8>, lda: int, x: Ptr<f32>, y: Ptr<f32>) -> int uses none
 @trusted("runtime/arm64/accel.S, runtime/x64/accel.S") @reads(a, x) @writes(y) extern fn rt_rk_gemv_quant(kind: int, m: int, n: int, a: Ptr<u8>, stride: int, x: Ptr<f32>, y: Ptr<f32>) -> int uses none
+@trusted("runtime/arm64/accel.S, runtime/x64/accel.S") @reads(a) @writes(y) extern fn rt_rk_unpack_quant(kind: int, n: int, a: Ptr<u8>, y: Ptr<f32>) -> int uses none
+@trusted("runtime/arm64/accel.S, runtime/x64/accel.S") @reads(a) @writes(y) extern fn rt_rk_unpack_q5_0(rows: int, blocks: int, stride: int, a: Ptr<u8>, y: Ptr<f32>) -> int uses none
+@trusted("runtime/arm64/accel.S, runtime/x64/accel.S") @reads(a, x) @writes(y) extern fn rt_rk_gemv_q5_0(rows: int, blocks: int, a: Ptr<u8>, x: Ptr<f32>, y: Ptr<f32>) -> int uses none
 
 @trusted("runtime/arm64/accel.S, runtime/x64/accel.S") extern fn rt_amx_available() -> int uses none
 @trusted("runtime/arm64/accel.S, runtime/x64/accel.S") @reads(args) @writes(args) extern fn rt_amx_sgemm(args: Ptr<AmxGemmArgs>) -> int uses none
@@ -1009,7 +1015,38 @@ fn rk_gemv_bf16_bytes(m: int, n: int, a: [u8], lda: int, x: [f32], mut y: [f32])
 }
 fn rk_gemv_quant(kind: int, m: int, n: int, a: [u8], stride: int, x: [f32], mut y: [f32]) -> int {
     if m <= 0 || n <= 0 { return 0 }
+    // Weight can be constructed directly, without a GGUF header check.
+    // Validate the entire view before handing raw pointers to the kernel.
+    let (block, bytes) = match kind {
+        0 => (32, 34)
+        1 => (32, 18)
+        2 => (256, 144)
+        3 => (256, 210)
+        _ => return -22
+    }
+    if n > x.len() || m > y.len() || n % block != 0 || stride != n / block * bytes { return -22 }
+    if m > a.len() / stride { return -22 }
     rt_rk_gemv_quant(kind, m, n, mem.ptr(a), stride, mem.ptr(x), Ptr.of(mut y[0]))
+}
+fn rk_unpack_quant(kind: int, n: int, a: [u8], mut y: [f32]) -> int {
+    let (block, bytes) = match kind {
+        0 => (32, 34), 1 => (32, 18), 2 => (256, 144), 3 => (256, 210)
+        _ => return -22
+    }
+    if n <= 0 || n > y.len() || n % block != 0 || n / block > a.len() / bytes { return -22 }
+    rt_rk_unpack_quant(kind, n, mem.ptr(a), Ptr.of(mut y[0]))
+}
+fn rk_unpack_q5_0(rows: int, width: int, stride: int, a: [u8], mut y: [f32]) -> int {
+    if rows <= 0 || width <= 0 || width % 32 != 0 || rows > y.len() / width { return -22 }
+    let bytes = width / 32 * 22
+    if stride < bytes || a.len() < bytes || rows - 1 > (a.len() - bytes) / stride { return -22 }
+    rt_rk_unpack_q5_0(rows, width / 32, stride, mem.ptr(a), Ptr.of(mut y[0]))
+}
+fn rk_gemv_q5_0(a: [u8], x: [f32], mut y: [f32]) -> int {
+    if x.is_empty() || x.len() % 32 != 0 || y.is_empty() || y.len() % 4 != 0 { return -22 }
+    let blocks = x.len() / 32
+    if y.len() > a.len() / (blocks * 22) { return -22 }
+    rt_rk_gemv_q5_0(y.len(), blocks, mem.ptr(a), mem.ptr(x), Ptr.of(mut y[0]))
 }
 
 fn amx_available() -> bool { rt_amx_available() == 1 }

@@ -1,5 +1,6 @@
 //! cuda.rush: the launcher for cards of NVIDIA (runtime/arm64/cuda.S) without a card, on the imitation
-//! of the driver in tests/gpu/fakecuda. FULL=1 also runs programs with a compiler built with this runtime.
+//! of the driver in tests/gpu/fakecuda. FULL=1 always runs programs with a compiler built with this
+//! runtime. FULL=auto (tests/run.rush) repeats those programs only when the inputs have changed.
 
 fn find_root() -> String {
     mut d = String()
@@ -63,12 +64,59 @@ fn run_setting(root: str, o_dir: str, lib_p: str, settings: str, prog: str, args
     Ok(ok)
 }
 
+// Hash a deterministic manifest of names and contents. Include the compiler
+// and seed actually executed, the generated inputs to make.rush custom, and
+// whole source trees so new includes, mocks and programs enter the key.
+fn full_key(root: str) -> String ! Error {
+    mut files = List<String>()
+    for dir in ["runtime", "compiler", "tools", "std", "tests/gpu", "tests/rt"] {
+        for e in fs.walk(path.join(root, dir))? { files.push(e.path) }
+    }
+    for p in ["tests/run.rush", "tests/cuda.rush", "build/rush", "build/front_copy.r", "build/snap_tables.r",
+              "build/library.o", "build/home.o", "build/cell.o"] {
+        files.push(path.join(root, p))
+    }
+    let seed = env.get("RUSH1") ?? ""
+    let dir = path.join(root, if seed.is_empty() { "build/seed" } else { seed })
+    for p in ["build/rush", "build/obj/aot_main.o", "build/librush_asm.a"] { files.push(path.join(dir, p)) }
+    let bin = env.get("RUSH_BIN") ?? ""
+    if !bin.is_empty() { files.push(path.join(root, bin)) }
+    for extra in (env.get("EXTRA") ?? "").split_whitespace() { files.push(path.join(root, extra)) }
+    let lib = env.get("RUSH_STD") ?? ""
+    if !lib.is_empty() { for e in fs.walk(path.join(root, lib))? { files.push(e.path) } }
+    mut manifest = String()
+    for file in files {
+        // A missing generated input cannot be a hit. Let the full build
+        // report the missing dependency, and never publish an empty key.
+        if !fs.is_file(file) { return Ok("") }
+        let digest = crypto.sha256(fs.read_bytes(file)?).to_hex()
+        manifest += f"{file.len()}:{file} {digest}\n"
+    }
+    Ok(crypto.sha256(manifest.bytes()).to_hex())
+}
+
 fn main() ! Error {
     let root = find_root()
     let rush = path.join(root, "build/rush")
     let mem = env.get("RUSH_MEMORY_MB") ?? "1024"
-    let full = !(env.get("FULL") ?? "").is_empty()
+    let mode = env.get("FULL") ?? ""
     let o_dir = path.join(root, "build/cudart")
+    let marker = path.join(o_dir, "full.ok")
+    let args = env.args()
+    let status = args.len() == 1 && args[0] == "--cache-status"
+    let key = if status || !mode.is_empty() { full_key(root)? } else { "" }
+    let cached = !key.is_empty() && fs.is_file(marker) && fs.read_bytes(marker)? == (key + "\n").bytes()
+    if status {
+        let decision = if cached { "cached" } else { "full" }
+        print(if key.is_empty() { "full incomplete" } else { f"{decision} {key}" })
+        return
+    }
+    let full = !mode.is_empty() && !(mode == "auto" && cached)
+    if !mode.is_empty() {
+        print(if full { "cuda: full run" } else { "cuda: cached programs" })
+        // A failed or interrupted attempt must never validate a partial run.
+        if fs.is_file(marker) { fs.remove(marker)? }
+    }
     let k_dir = path.join(o_dir, "k")
     let g_dir = path.join(root, "tests/gpu")
     fs.create_dir(k_dir)?
@@ -91,7 +139,8 @@ fn main() ! Error {
     fs.write_text(build_log, dr.stdout + dr.stderr)?
     if dr.status != 0 { print("cuda: does not build"); exit(1) }
 
-    let rt_objs = list_ext(path.join(o_dir, "rt"), ".o")?
+    // Only link the objects selected from the current runtime sources.
+    let rt_objs = fs.read_text(path.join(o_dir, "objects"))?.split('\n')
     let c = "compiler"
     let back: [str] = [f"{c}/base.r", f"{c}/rir.r", f"{c}/rirtext.r", f"{c}/cfg.r", f"{c}/decfloat.r"]
     let gpu: [str] = [f"{c}/gpu_common.r", f"{c}/gpu_range.r", f"{c}/gpu_narrow.r", f"{c}/gpu_bound.r"]
@@ -164,12 +213,13 @@ fn main() ! Error {
 
     if full {
         let lib_dir = path.join(o_dir, "lib")
-        _ = proc.run(rush, ["--allow", "fs.read", "--allow", "fs.write", "--allow", "proc", "--allow", "env", "tools/make.rush", "library-folder", lib_dir], dir: root, check: false)?
+        _ = proc.run(rush, ["--allow", "fs.read", "--allow", "fs.write", "--allow", "proc", "--allow", "env", "tools/make.rush", "library-folder", lib_dir], dir: root, check: true)?
         let cuda_rush = path.join(o_dir, "rush")
         for f in ["matmul", "spheres", "functions", "stencil", "own", "tree", "totals", "loss", "picture"] {
             for w in ["linux", "jetson", "ats"] {
                 let pr_r = match proc.run("env", [f"RUSH_MEMORY_MB={mem}", f"RUSH_CUDA_LIBRARY={lib_p}", f"FAKECUDA=world={w}", cuda_rush, "--std", lib_dir, path.join(g_dir, f"rush/{f}.rush")], dir: root, timeout: Duration.from_secs(120), check: false) {
-                    Ok(r) => r.stdout
+                    Ok(r) if r.status == 0 => r.stdout
+                    Ok(_) => ""
                     Err(_) => ""
                 }
                 let lines = pr_r.trim_end().split('\n')
@@ -192,10 +242,13 @@ fn main() ! Error {
             if st != 101 || !txt.contains(msg) { bad += 1; print(f"FAILED program {nm}") }
         }
         print("9 programs in three kinds of machine compared with the processor, 3 that fail")
-        if bad == 0 {
-            let cr = proc.run("cksum", [path.join(root, "runtime/arm64/cuda.S"), path.join(root, "runtime/arm64/gpu_shared.inc"), path.join(root, "runtime/arm64/gpu_launch.inc")], check: false)?
-            fs.write_text(path.join(o_dir, "full.ok"), cr.stdout)?
+    }
+    if !mode.is_empty() && bad == 0 {
+        if key.is_empty() || full_key(root)? != key {
+            eprint("cuda: inputs missing or changed during the run")
+            exit(1)
         }
+        fs.write_text(marker, key + "\n")?
     }
     print(f"cuda: {bad} failed")
     if bad > 0 { exit(1) }

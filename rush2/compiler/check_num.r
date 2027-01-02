@@ -299,6 +299,13 @@ fn bin_modular(mut f: Front, mut c: Check, n: int, op: int, lt: int) -> int {
     mut hint = a
     if is_int_ty(a) && !is_signed_ty(a) { if below_zero(f, c, r) { hint = TY_INT() } }
     mut b = ty_head(f.ty, check_hint(f, c, r, hint))
+    // At this point an immutable local with a literal value can already be an N_INT.
+    if op == OP_XOR() && (f.ast.k.d[l] == N_NAME() || f.ast.k.d[l] == N_INT()) && f.ast.k.d[r] == N_INT() && f.ast.a.d[r] == 2 && (a == TY_INT() || var_class(f, a) == VC_INT()) && f.ix.mpkg.d[c.module] != 1 {
+        err_at(f, 1603, n)
+        say(f, "`^` is bitwise XOR. To square this value use ")
+        say_node(f, l)
+        say(f, ".pow(2)")
+    }
     // byte +% LIMIT: the name of a constant number is the number, which takes the type of the other side
     if is_int_ty(a) && hint == a && var_class(f, b) == VC_INT() && const_expr(f, r) {
         if const_kept(f, c, r, a) { var_bind(f, b, a) ; b = a }

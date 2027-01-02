@@ -260,6 +260,36 @@ FUNC rk_io_ramp64
     dup v2.2d, x4
     add v3.2d, v2.2d, v2.2d
     add v4.2d, v3.2d, v3.2d
+    // A period of 8..16 values fits in two overlapping groups of eight.
+    // Compute both once, then store only complete periods.
+    cmp x9, #15
+    b.hi Lramp_run
+    cmp x2, x5, lsl #1
+    b.lo Lramp_run
+    fmov d16, x3
+    add x11, x3, x4
+    mov v16.d[1], x11
+    add v17.2d, v16.2d, v3.2d
+    add v18.2d, v16.2d, v4.2d
+    add v19.2d, v17.2d, v4.2d
+    sub x10, x5, #8
+    mul x11, x10, x4
+    dup v24.2d, x11
+    add v20.2d, v16.2d, v24.2d
+    add v21.2d, v17.2d, v24.2d
+    add v22.2d, v18.2d, v24.2d
+    add v23.2d, v19.2d, v24.2d
+Lramp_period:
+    add x11, x8, x10, lsl #3
+    stp q16, q17, [x8]
+    stp q18, q19, [x8, #32]
+    stp q20, q21, [x11]
+    stp q22, q23, [x11, #32]
+    add x8, x11, #64
+    sub x2, x2, x5
+    cmp x2, x5
+    b.hs Lramp_period
+    cbz x2, 3f
 Lramp_run:
     cmp x5, #0
     ccmp x5, x2, #2, ne
@@ -788,6 +818,31 @@ FUNC rk_asm_u8_count_records
     add x9, x9, #16
 3:
     and x11, x11, #15
+    cbz x11, 4f
+    // Overlap the last complete vector. Discard its processed prefix
+    // without disturbing the carry from the previous block.
+    add x9, x9, x11
+    ldur q17, [x9, #-16]
+    ldur q19, [x9, #-15]
+    cmeq v18.16b, v17.16b, v16.16b
+    cmeq v17.16b, v17.16b, v0.16b
+    cmeq v19.16b, v19.16b, v1.16b
+    and v17.16b, v17.16b, v19.16b
+    shrn v18.8b, v18.8h, #4
+    shrn v17.8b, v17.8h, #4
+    fmov x4, d18
+    fmov x5, d17
+    neg x6, x11
+    lsl x6, x6, #2
+    lsr x4, x4, x6
+    lsr x5, x5, x6
+    mvn x6, x4
+    adcs x6, x6, x5
+    and x6, x6, x4
+    mul x6, x6, x3
+    add x0, x0, x6, lsr #60
+    mov x11, #0
+4:
 .endif
     b .Lrc_reduce
 .endm

@@ -1,0 +1,248 @@
+//! The same sentence through independent WordPiece, embedding, attention
+//! and pooling paths. Test both fused and separate QKV with nonzero biases.
+use nn.{Mat, Vector}
+
+fn file(arch: str, pooling: int) -> weights.Weights {
+    mut w = weights.Weights()
+    w.set_metadata("general.architecture", arch)
+    w.set_metadata("tokenizer.ggml.model", "bert")
+    w.set_metadata("tokenizer.ggml.tokens", ["[UNK]", "[CLS]", "[SEP]", "▁ice", "▁snow", "▁sun", "▁ocean", "▁blue", "▁hot"])
+    w.set_metadata("tokenizer.ggml.bos_token_id", 1)
+    w.set_metadata("tokenizer.ggml.eos_token_id", 2)
+    w.set_metadata("tokenizer.ggml.unknown_token_id", 0)
+    for (key, count) in [("context_length", 12), ("embedding_length", 8), ("pooling_type", pooling),
+                         ("feed_forward_length", 12), ("attention.head_count", 2), ("block_count", 2)] {
+        w.set_metadata(f"{arch}.{key}", count)
+    }
+    w.set_metadata(f"{arch}.attention.layer_norm_epsilon", 1e-5)
+    mut rng = Rng(seed: 451)
+    w.add("token_embd.weight", Mat.randn([9, 8], mut rng, scale: 0.15))
+    if pooling != 2 { w.add("token_types.weight", Mat.randn([2, 8], mut rng, scale: 0.2)) }
+    if arch == "bert" { w.add("position_embd.weight", Mat.randn([12, 8], mut rng, scale: 0.2)) }
+    mut norms = ["token_embd_norm"]
+    for i in 0..2 {
+        let p = f"blk.{i}."
+        norms.push(p + "attn_output_norm")
+        norms.push(p + "layer_output_norm")
+        mut layers = [("attn_output", 8, 8), ("ffn_up", 12, 8), ("ffn_down", 8, 12)]
+        if arch == "bert" { layers.extend([("attn_q", 8, 8), ("attn_k", 8, 8), ("attn_v", 8, 8)]) }
+        else { layers.extend([("attn_qkv", 24, 8), ("ffn_gate", 12, 8)]) }
+        for (kind, r, c) in layers {
+            w.add(f"{p}{kind}.weight", Mat.randn([r, c], mut rng, scale: 0.14))
+            w.add(f"{p}{kind}.bias", Vector.randn([r], mut rng, scale: 0.03))
+        }
+    }
+    for name in norms {
+        w.add(f"{name}.weight", Vector.full([8], 0.81))
+        w.add(f"{name}.bias", Vector.randn([8], mut rng, scale: 0.02))
+    }
+    w
+}
+
+fn compare(job: encoder.TextEncoder, net: nn.Encoder<9, 8>, ids: [int]) ! Error {
+    let expected = job.embed_ids(ids)?
+    let got = net(ids)
+    assert got.shape == [8] && got.flatten().all(|v| v.is_finite())
+    for i in 0..8 { assert (expected[i] - got[i]).abs() < 0.00002 }
+    assert ((got * got).sum() - 1).abs() < 0.00001
+}
+
+fn verify(arch: str, pooling: int) ! Error {
+    let w = file(arch, pooling)
+    let view = encoder.model(w, context: 10)?
+    assert view.depth() == 2 && view.encode("ice snow") == [1, 3, 4, 2]
+    let pair = encoder.load(w, finetune.Config(context: 10))?
+    let a = view.encode("blue ocean")
+    let b = view.encode("hot sun")
+    mut net = view.typed_encoder<9, 8, 12>()?
+    let packed = view.typed_encoder<9, 8, 12>(packed: true)?
+    assert net.table.is_frozen() == false && packed.table.is_frozen()
+    assert net.positions.is_some() == (arch == "bert") && net.segments.is_some() == (pooling != 2)
+    assert net.context == 10 && packed.context == 10
+    assert net.pooling == (if pooling == 1 { nn.Pooling.Mean } else if pooling == 2 { First } else { Last })
+    compare(pair, net, a)?
+    compare(pair, packed, b)?
+    if net.segments.is_some() {
+        assert net.states(a) == net.states(a, [0, 0, 0, 0])
+        assert net.states(a) != net.states(a, [0, 0, 1, 1])
+    }
+    assert view.typed_encoder<8, 8, 12>().is_err()
+    assert view.typed_encoder<9, 8, 12>(adapters: true).is_err()
+    assert view.typed_attention<6>(0).is_err()
+    assert view.typed_block<8, 8>(0).is_err()
+    assert view.typed_ffn<8, 12>(2).is_err()
+    let blocks = nn.Stack<8>.try_init(view.depth(), |i| {
+        let attn = view.typed_attention<8>(i, packed: true)?
+        assert !attn.causal && attn.rotary == (arch != "bert")
+        Ok(view.assemble_block<8>(i, attn, view.typed_ffn<8, 12>(i)?)?)
+    })?
+    compare(pair, view.encoder_with<9, 8>(blocks)?, a)?
+    let (v, mut g) = nn.value_and_grad(|m| m.pair_loss(a, b, 0.35), net)
+    assert v == net.pair_loss(a, b, 0.35)
+    let (u, mut pg) = nn.value_and_grad(|m| m.pair_loss(a, b, 0.35), packed)
+    assert (u - v).abs() < 0.00002
+    mut grads = Map<String, List<f32>>()
+    nn.named_parameters(mut g, |path, xs| grads[path.to_string()] = List.from(xs))
+    mut seen = 0
+    nn.named_parameters(mut pg, |path, xs| {
+        assert !path.starts_with("table.")
+        if path.starts_with("norm.") || path.starts_with("positions") || path.starts_with("segments") {
+            let values = grads[path]
+            for i in 0..xs.len() { assert (xs[i] - values[i]).abs() < 0.00005 }
+            seen += xs.len()
+        }
+    })
+    assert seen >= 16
+    mut opt = nn.AdamW(lr: 0.0001)
+    opt.try_step(mut net, g)?
+    assert net.pair_loss(a, b, 0.35) < v
+    print((arch, pooling, seen, v))
+}
+
+fn trained(arch: str, method: finetune.Tuning) ! Error {
+    let w = file(arch, 1)
+    mut c = finetune.Config(method:, context: 10, rank: 2, alpha: 4, lr: 0.001)
+    if method != Full {
+        let name = if arch == "bert" { "attn_q" } else { "attn_qkv" }
+        c.targets = ["token_embd", name, "ffn_down"]
+    }
+    mut job = encoder.load(w, c)?
+    let p = job.pair("blue ocean", "hot sun", 0.2)?
+    let before = job.evaluate([p])?
+    _ = job.step([p])?
+    _ = job.step([p])?
+    assert job.evaluate([p])? != before
+    if method == Full {
+        assert job.adapter_encoder<9, 8, 12>().is_err()
+        assert job.adapter<8, 8, 2>("blk.0.attn_output.weight").is_err()
+    } else {
+        let input = Mat<_, 8>.full([2, 8], 0.17)
+        if arch == "bert" {
+            let q = job.adapter<8, 8, 2>("blk.0.attn_q.weight")?
+            assert q.up.flatten().any(|v| v != 0)
+            let expected = job.linear<8, 8>("blk.0.attn_q.weight")?(input)
+            assert (expected - q(input)).flatten().all(|v| v.abs() < 0.000005)
+        } else {
+            let name = "blk.0.attn_qkv.weight"
+            let qkv = job.adapter<8, 24, 2>(name)?
+            let all = qkv(input)
+            for j in 0..3 {
+                let one = job.adapter<8, 8, 2>(name, first: j * 8)?
+                let values = one(input)
+                assert one.down == qkv.down
+                for r in 0..2 { for k in 0..8 { assert values[r, k] == all[r, j * 8 + k] } }
+            }
+        }
+    }
+    let source = job.model()
+    assert source.typed_encoder<9, 8, 12>(packed: true).is_err()
+    if method == Full { assert source.typed_encoder<9, 8, 12>(adapters: true).is_err() }
+    let net = source.typed_encoder<9, 8, 12>()?
+    compare(job, net, p.left)?
+    compare(job, net, p.right)?
+    assert (f64(net.pair_loss(p.left, p.right, p.score)) - job.evaluate([p])?).abs() < 0.00003
+    let kept = net(p.left)
+    _ = job.step([p])?
+    assert net(p.left) == kept
+}
+
+fn active(arch: str, method: finetune.Tuning) ! Error {
+    let w = file(arch, 1)
+    let fused = arch == "nomic-bert"
+    mut c = finetune.Config(method:, context: 10, rank: 2, alpha: 4, lr: 0.001)
+    c.targets = ["token_embd", "token_types", "ffn_down"]
+    if fused { c.targets.push("attn_qkv") }
+    else { c.targets.extend(["position_embd", "attn_q"]) }
+    mut job = encoder.load(w, c)?
+    let p = job.pair("blue ocean", "hot sun", 0.2)?
+    _ = job.step([p])?
+    _ = job.step([p])?
+    let source = job.model()
+    let attn = source.typed_attention<8>(0, adapters: true)?
+    assert attn.qkv_update.is_some() == fused
+    mut net = source.typed_encoder<9, 8, 12>(adapters: true)?
+    assert nn.parameter_count(net) == (if fused { 470 } else { 422 })
+    assert net.table.has_adapter() && net.table.is_frozen()
+    assert net.segments.unwrap().has_adapter()
+    if !fused { assert net.positions.unwrap().has_adapter() }
+    compare(job, net, p.left)?
+    compare(job, net, p.right)?
+    let expected = job.evaluate([p])?
+    let (value, g) = nn.value_and_grad(|m| m.pair_loss(p.left, p.right, p.score), net)
+    assert value == net.pair_loss(p.left, p.right, p.score)
+    assert (f64(value) - expected).abs() < 0.00003
+    mut counts = Map<String, int>()
+    nn.inspect_parameters(g, |path, shape, xs| {
+        assert xs.len() == shape.fold(1, |a, b| a * b)
+        assert xs.all(|v| v.is_finite())
+        if path == "positions.update.up" {
+            assert !fused && xs.len() == 24 && xs[20..].all(|v| v == 0)
+            assert xs[..20].any(|v| v != 0)
+        }
+        if xs.any(|v| v != 0) { counts[path.to_string()] = xs.len() }
+    })
+    assert counts["table.update.up"] == 18 && counts["segments.update.up"] == 4
+    if fused {
+        for i in 0..2 {
+            let key = f"blocks.layers.{i}.attention.qkv_update"
+            assert counts[key + ".down"] == 16 && counts[key + ".up"] == 48
+        }
+    } else { assert counts["positions.update.up"] == 24 }
+    mut only = job.adapter_encoder<9, 8, 12>()?
+    let parameters = job.plan().parameters
+    assert nn.parameter_count(only) == parameters && parameters == (if fused { 262 } else { 238 })
+    let (fixed, factors) = nn.value_and_grad(|m| m.pair_loss(p.left, p.right, p.score), only)
+    assert fixed == value && fixed == only.pair_loss(p.left, p.right, p.score)
+    let full = safetensors.decode(safetensors.encode(g))?
+    let grads = safetensors.decode(safetensors.encode(factors))?
+    let initial = safetensors.encode(only)
+    let file = safetensors.decode(initial)?
+    mut size = 0
+    for t in file.tensors() {
+        assert t.name.ends_with(".up") || t.name.ends_with(".down")
+        let a = grads.get(t.name).unwrap()
+        let b = full.get(t.name).unwrap()
+        assert a.shape == t.shape && a.shape == b.shape && a.data == b.data
+        size += t.data.len()
+    }
+    assert size == 4 * parameters && grads.tensors().len() == file.tensors().len()
+    mut adam = nn.AdamW(lr: 0.0001)
+    adam.try_step(mut only, factors)?
+    assert only.pair_loss(p.left, p.right, p.score) < value
+    assert job.with_adapters(net).is_err()
+    let back = job.with_adapters(only)?
+    assert back.steps() == 0 && job.steps() == 2
+    compare(back, only, p.left)?
+    compare(back, only, p.right)?
+    let dir = fs.temp_dir()?
+    let path = f"{dir}/update.gguf"
+    back.save_adapter(path)?
+    let attached = encoder.adapter_on(w, path)?
+    let rebuilt = attached.adapter_encoder<9, 8, 12>()?
+    assert safetensors.encode(rebuilt) == safetensors.encode(only)
+    assert attached.evaluate([p])? == back.evaluate([p])?
+    fs.remove(dir, all: true)?
+    mut broken = only
+    broken.pooling = Last
+    assert job.with_adapters(broken).is_err()
+    broken = only
+    nn.named_parameters(mut broken, |_, mut values| values[0] = f32.INFINITY)
+    assert job.with_adapters(broken).is_err()
+    assert job.evaluate([p])? == expected && job.steps() == 2
+    safetensors.load_into(file, mut only)?
+    assert safetensors.encode(only) == initial && only.pair_loss(p.left, p.right, p.score) == value
+    mut opt = nn.AdamW(lr: 0.0001)
+    opt.try_step(mut net, g)?
+    let after = net.pair_loss(p.left, p.right, p.score)
+    assert after < value && job.evaluate([p])? == expected
+    print((arch, method, nn.parameter_count(net), expected, value, after))
+}
+
+fn main() ! Error {
+    for arch in ["bert", "nomic-bert"] {
+        for pooling in 1..4 { verify(arch, pooling)? }
+        for method in [finetune.Tuning.LoRA, QLoRA, Full] { trained(arch, method)? }
+        for method in [finetune.Tuning.LoRA, QLoRA] { active(arch, method)? }
+    }
+    print("encoder snapshots, attention, pooling and step ok")
+}

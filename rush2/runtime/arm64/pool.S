@@ -315,6 +315,13 @@ LOCAL Lqueues_look
 // x19 = crew, x20 = record of this thread -> x0 = a task that is now ours, 0 = there is none.
 // The own queue gives the newest, its data is still in the caches; others give the oldest, which is
 // usually the largest piece of work
+// Extra threads have no private queue. Queue zero is borrowed for
+// publishing, so steal oldest first even there. Otherwise a producer
+// that repeatedly spawns and yields can starve the head indefinitely.
+LOCAL Ltask_steal
+    ENTER_6
+    b Lsteal_scan
+
 LOCAL Ltask_take
     ENTER_6
     ldr x21, [x20, #THREAD_QUEUE]
@@ -331,7 +338,9 @@ LOCAL Ltask_take
 1:  mov x0, x21
     bl _os_unfair_lock_unlock
     cbnz x22, 8f
-2:  ldr w23, [x19, #CREW_STARTED]
+2:
+LOCAL Lsteal_scan
+    ldr w23, [x19, #CREW_STARTED]
     add w23, w23, #1
     ldr w24, [x20, #THREAD_INDEX]
     mov w22, w23
@@ -477,7 +486,7 @@ LOCAL Lextra
     ldr w10, [x19, #CREW_BLOCKED]
     cmp w9, w10
     b.hi 2f
-    bl Ltask_take
+    bl Ltask_steal
     cbz x0, 2f
     bl _rt__task_run
     b 1b

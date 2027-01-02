@@ -1,5 +1,23 @@
 // Texts that pass the check and are seldom meant: notes N6 (spec 8.1), angles that look like degrees, and `m[k] += v` in a map that is still empty.
 
+// A literal that cannot be a vertical field of view in radians, but is in (0, 180) degrees.
+// Check the declaration itself so a user-defined field called fov keeps the ordinary diagnostic.
+fn camera_degrees(mut f: Front, n: int, wa: int) -> bool {
+    if f.ast.k.d[wa] != D_FIELD() || !name_is(f.nm, f.ast.a.d[wa], "fov") { return false }
+    if f.ast.k.d[n] == N_INT() {
+        if f.ast.a.d[n] >= 180 { return false }
+    } else {
+        // The bits of 180.0 as an f64
+        if f.ast.k.d[n] != N_FLOAT() || f.ast.a.d[n] >= 0x4066800000000000 { return false }
+    }
+    let scene = tab_get(f.ix.tab, KT_CHILD(1), name_of_str(f.nm, "scene"))
+    if scene == 0 || f.ix.nmod.d[scene] < 0 { return false }
+    let camera = tab_get(f.ix.tab, KT_MODULE(f.ix.nmod.d[scene]), name_of_str(f.nm, "Camera"))
+    if camera <= 0 || f.de.kind.d[camera] != D_STRUCT() { return false }
+    let field = field_find(f, camera, f.ast.a.d[wa])
+    return field >= 0 && f.de.pool.d[field_rec(f, camera, field) + FI_NODE()] == wa
+}
+
 // 45 for a part or parameter that is an angle: its default is radians(…), or its name says it. More than a full turn is meant in degrees
 fn angle_test(mut f: Front, n: int, wa: int) {
     let k = f.ast.k.d[n]
@@ -25,7 +43,9 @@ fn angle_test(mut f: Front, n: int, wa: int) {
     say(f, " is more than a full turn, so it is meant in degrees")
     why(f, d, f.ast.at.d[wa])
     say(f, "the angle is declared here")
-    fix_node(f, d, n, 0)
+    let camera = camera_degrees(f, n, wa)
+    fix_node(f, d, n, b2i(camera))
+    if camera { say(f, "std.geom.") }
     say(f, "radians(")
     say_node(f, n)
     say(f, ")")

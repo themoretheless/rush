@@ -1,0 +1,13 @@
+//! spec: 6.4 repeated dimensions across separate fields must agree
+//! expect:
+//! | [3, 4]
+//! trap: slice at 11
+use nn.Mat
+struct Layer<d> { left, right: Mat<_, d> }
+fn main() {
+    let n = int.parse("3") ?? 0
+    let left = Mat.zeros([n, 4])
+    print(Layer(left:, right: left).right.shape)
+    let bad = Layer(left:, right: Mat.zeros([2, n]))
+    print(bad.right.shape)
+}

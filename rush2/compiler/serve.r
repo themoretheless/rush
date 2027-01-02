@@ -151,6 +151,10 @@ fn server_watch(mut sv: Server) -> int {
     return next
 }
 
+fn server_drained(sv: Server) -> bool {
+    return sv.net.eof == 1 && sv.rq.live == 0 && sv.net.o.n == 0
+}
+
 // One round: wait, look, work. Rows may be used again while the events of one round are handled, so a worker is looked at
 // only if it is the one that was waited for
 fn server_round(mut sv: Server, most: int) {
@@ -161,6 +165,9 @@ fn server_round(mut sv: Server, most: int) {
     let mark = sv.run.live + sv.wk.live * 1000 + sv.rq.live * 1000000
     let next = server_watch(sv)
     net_write(sv)
+    // The first watch or pump can finish the last request before mark is
+    // taken. After EOF no new message will wake an idle worker or the CLI.
+    if server_drained(sv) || sv.net.broken != 0 { return }
     server_polls(sv)
     mut ms = most
     if next >= 0 {
@@ -200,7 +207,7 @@ fn server_main(mut sv: Server) {
     proc_limit_up(sv.s, L_OPEN(), 10240)
     sv.now = now_ns(sv.s)
     while sv.net.broken == 0 {
-        if sv.net.eof == 1 && sv.rq.live == 0 && sv.net.o.n == 0 { break }
+        if server_drained(sv) { break }
         if sv.net.eof == 1 && sv.op.kq != 0 - 9 {
             // The host is leaving: what runs may end within two seconds
             sv.op.kq = 0 - 9

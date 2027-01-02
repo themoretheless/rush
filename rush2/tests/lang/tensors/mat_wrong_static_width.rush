@@ -1,0 +1,10 @@
+//! spec: 2.4, 6.4 named dimensions keep the static checks of the tensor type
+//! error: E0308 at 9:17
+use nn.Mat
+struct Layer<d> { w: Mat<d, 2> }
+impl<d> Layer<d> { fn call<n>(self, x: Mat<n, d>) -> Mat<n, 2> { x.matmul(self.w) } }
+fn main() {
+    let layer = Layer(Mat<3, 2>.zeros([3, 2]))
+    let x = Mat<4, 5>.zeros([4, 5])
+    print(layer(x).shape)
+}

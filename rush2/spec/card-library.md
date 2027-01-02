@@ -34,13 +34,46 @@ struct Invoice { number: str, total: f64 }
 /// The weather in a city, now
 fn weather(city: str) -> String { f"rain in {city}" }
 
-let model = llm.load(gguf.decode(fs.mmap("model.gguf")?)?)?
-mut chat = llm.chat(model.session(), system: "You answer briefly.", tools: [tool(weather)])
+let model = llm.open("model.gguf", context: 2048)?
+mut chat = model.chat(system: "You answer briefly.", tools: [tool(weather)])
 // hosted: llm.chat(llm.remote(Messages, model: name, key: env.secret("API_KEY")?), …)
 chat.send("Is it raining in Paris?", on: |e| if let Text(t) = e { print(t, end: "") })?          // runs the tools by itself
 let invoice = chat.ask<Invoice>("Copy the data: invoice 17, total 120.50 EUR")?                  // a value of the type
 print(f"{invoice.number}: {invoice.total:.2}")
 ```
+
+Train a small decoder from text and continue a prompt without a chat template. Grant `fs.write:tiny.gguf` to save it.
+
+```rush
+let text = "abcabcabcabc"
+let tok = token.Tokenizer.train(text, vocabulary: 256)
+mut net = transformer.new(tok, dim: 32, heads: 2, layers: 1, seed: 7)?
+print(net.fit(tok.encode(text), steps: 40)?)
+net.save("tiny.gguf")?
+let model = llm.load(net.weights())?
+print(model.complete("a", max_tokens: 8, sampler: Sampler(temperature: 0))?.text)
+```
+
+For held-out text, `net.evaluate(net.encode(text))?` returns `loss`, `perplexity` and `tokens`.
+To keep training, `net.checkpoint("run.ckpt")?` saves the optimizer and random generator too.
+Reopen with `mut net = transformer.resume("run.ckpt")?` and pass the same corpus and window size to `fit`.
+
+Fine-tune a decoder in a local GGUF. Only the answer contributes to the loss.
+
+```rush
+mut job = finetune.open("base.gguf", finetune.Config(method: QLoRA, rank: 4, alpha: 8))?
+let samples = [job.example("The capital of France is", " Paris.")?]
+print(job.fit_examples(samples, steps: 3)?)
+job.save_adapter("city.adapter.gguf")?
+job.checkpoint("city.ckpt")?
+let model = finetune.attach("base.gguf", "city.adapter.gguf")?
+```
+
+`LoRA` keeps the base representation. `QLoRA` uses four-bit projections. `Full` trains the selected weights directly.
+`encoder.load` trains embeddings on pairs. `finetune.custom` trains named tensors in your own graph.
+Inspect a graph with `gguf.detect(w)?`. Match `finetune.auto(w, config)?` on `DecoderJob(job)`, `EncoderJob(job)` or `DenseJob(job)`. For one named projection use `gguf.linear<i, o>(w, name)?` or `gguf.qlora<i, o, rank>(w, name, mut rng)?`.
+Use `distributed.from_env()` and `job.fit_examples_distributed(mut group, samples, steps: n)?` on each rank with at least one example per rank.
+See [training from existing weights](11-llm.md#117-training-from-existing-weights) and [the examples](../examples/llm/).
 
 ## HTTP
 
@@ -102,6 +135,31 @@ fs.write_text("out/total.json", json.stringify({"bytes": total}))?              
 ```
 
 ## Tensors and training
+
+`nn.Layer<input, output>` is a callable trait with tensor shapes. Use `nn.Projection<8, 16>` for a replaceable projection, `nn.Stack<8>` for stages preserving width, and `a.then(b).then(c)` to change widths. Apply `.residual()` when the result can be added to the input. An implementation supplies `fn call(self, x: …) -> …`. Mark your own callable trait `@differentiable` to record `dyn` calls.
+
+```rush
+mut rng = Rng(seed: 42)
+mut model = nn.Decoder<4, 8>.init<16>(1, 2, mut rng)
+mut ff = nn.SwiGLU<8, 16>.init(mut rng)
+ff.up = nn.Linear<8, 16>.init(mut rng).qlora<2>(mut rng)?
+mut block = nn.TransformerBlock<8>.init<16>(2, mut rng)
+block.feed_forward = ff
+model.blocks.push(block)
+let ids = [0, 1, 2, 3, 0]
+mut opt = nn.AdamW(lr: 0.01)
+let (loss, g) = nn.value_and_grad_on(|m| m.loss(ids), model, Auto)?
+opt.try_step(mut model, g)?
+print(loss)
+```
+
+`model.blocks.replace(i, other)` returns the old stage. Reset the optimizer with `opt.reset()` after replacing trained parameters. Use `opt.checkpoint(model, path)?` and `opt.resume(mut model, path)?` to restore weights and moments together.
+
+Use `nn.Stack<8>.init(depth, |i| …)` to build a sequence by index and `try_init` for a fallible factory. Pass the result to `nn.Decoder<4, 8>.from_blocks(blocks, mut rng)` or `nn.Encoder<4, 8>.from_blocks(blocks, context, mut rng)`. `layer.frozen()` fixes its parameters while preserving input gradients. `nn.inspect_parameters(model, |path, shape, values| …)` visits read-only slices. `job.adapter_decoder<vocab, width, hidden, kv>()?` and `job.adapter_encoder<vocab, width, hidden>()?` keep only adapter factors trainable.
+
+To return the updated factors to GGUF, use `job.with_adapters(model)?.save_adapter(path)?`. This checks all selected parts against their original weights. `job.adapter_layer<i, o>(index)?` on a dense model includes its activation and fixed bias.
+
+`use nn.{Mat, Vector}` gives `Mat<rows, cols>` and `Vector<n>` of `f32`. Omitted dimensions default to `_`. A layer is an ordinary structure. With `struct Pair { gate, up: Mat }` write `Pair(up:, gate:)` and `let { gate, up } = pair`. Define `fn call(self, x: Mat) -> Mat` in an `impl` to use `layer(x)`. For a scalar-valued layer `nn.grad(layer, x)` differentiates the input, `nn.grad(|l| l(x), layer)` the weights. See `examples/llm/blocks.rush`.
 
 `Tensor<f32, [n, d]>` in a signature: n and d are numbers in the body; `_` is any size, `t.shape[0]`. No broadcasting except of numbers.
 

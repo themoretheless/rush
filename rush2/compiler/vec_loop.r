@@ -165,7 +165,8 @@ fn vc_sum_ones(mut m: Ir, mut g: Cfg, a: int, j: int) -> int {
     let two = apart && vc_count(g, 8) % 2 == 0
     for i in irange(0, n) {
         let k = if two { (j - j % 2) * n + 2 * i + j % 2 } else { j * n + i }
-        g.w.x.parts.d[at + i] = vc_op1(m, g, O_VCNT(), VC_16B(), vc_reg(m, g, m.ins.a[z], w, k))
+        let part_count = vc_op1(m, g, O_VCNT(), VC_16B(), vc_reg(m, g, m.ins.a[z], w, k))
+        g.w.x.parts.d[at + i] = part_count
     }
     while n > 1 {
         n = n / 2
@@ -205,7 +206,10 @@ fn vc_share_ones(mut m: Ir, mut g: Cfg, a: int) -> int {
     let w = g.w.x.wide.d[z]
     let n = w / 8
     let at = vc_new(g, 2 * n)
-    for i in irange(0, n) { g.w.x.parts.d[at + n + i] = vc_op1(m, g, O_VCNT(), VC_16B(), vc_reg(m, g, m.ins.a[z], w, i)) }
+    for i in irange(0, n) {
+        let lane_count = vc_op1(m, g, O_VCNT(), VC_16B(), vc_reg(m, g, m.ins.a[z], w, i))
+        g.w.x.parts.d[at + n + i] = lane_count
+    }
     if g.w.x.now.copy % 2 == 0 {
         vc_keep(g, z, at + n, n)
         return 0 - 2

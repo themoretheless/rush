@@ -1,0 +1,18 @@
+//! spec: 6.4 refining tuple fields and a generic wrapper
+//! expect:
+//! | 23
+//! trap: slice at 16
+//! stderr: tensor dimensions differ
+//! stderr: expected equal sizes for dimension i (2 == Dense.w.shape[0])
+use nn.Mat
+struct Dense<i, o> { w: Mat<i, o> }
+impl<i, o> Dense<i, o> { fn size(self) -> int { i * 10 + o } }
+struct Head<T> { value: T }
+fn main() {
+    let good = (1, Head(Dense(Mat.zeros([2, 3]))))
+    let h: (int, Head<Dense<2, 3>>) = good
+    print(h.1.value.size())
+    let other = (2, Head(Dense(Mat.zeros([3, 3]))))
+    let bad: (int, Head<Dense<2, 3>>) = other
+    print(bad.1.value.size())
+}

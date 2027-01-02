@@ -16,6 +16,7 @@
 #include <termios.h>
 #include <netinet/in.h>
 #include <arpa/inet.h>
+#include <netdb.h>
 
 #ifdef __linux__
 #include "linux.h"
@@ -612,7 +613,20 @@ static void test_waiting(void) {
     SAME(C3(rt_queue_signal, q, SIGUSR1, 5), 0); kill(getpid(), SIGUSR1); kill(getpid(), SIGUSR1);
     SAME(C4(rt_queue_wait, q, e, 80, rt_now() + 1000 * MS), 1); SAME(e[0].what, R_SIGNAL); SAME(e[0].token, 5); SAME(e[0].who, SIGUSR1); CHECK(e[0].count >= 1);
     SAME(C1(rt_signal_default, SIGUSR1), 0); SAME(C3(rt_queue_signal, q, 9, 5), -EINVAL);
+    // Closing one queue must not invalidate another queue's wake source.
+    i64 sibling = C0(rt_queue_new); CHECK(sibling > 2);
     drop(q);
+    SAME(C1(rt_queue_wake, sibling), 0);
+    SAME(C4(rt_queue_wait, sibling, e, 80, rt_now() + 1000 * MS), 1);
+    SAME(e[0].what, R_WAKE);
+    drop(sibling);
+    int baseline = open_count();
+    for (int j = 0; j < 32; ++j) {
+        i64 next_queue = C0(rt_queue_new); CHECK(next_queue > 2);
+        SAME(C1(rt_queue_wake, next_queue), 0);
+        drop(next_queue);
+    }
+    SAME(open_count(), baseline);
 }
 
 // ---- the network ------------------------------------------------------------------------------------------------------
@@ -647,7 +661,7 @@ static void *many_server(void *a) {     // one thread, one queue
             else { i64 k = C4(rt_io_read, e[i].token, b, sizeof b, 0); if (k > 0) C4(rt_io_write, e[i].token, b, k, FOREVER); }
         }
     }
-    close((int)q);
+    drop(q);
     for (int i = 0; i < many_taken; i++) close(many_open[i]);
     return 0;
 }
@@ -884,13 +898,21 @@ int main(int argc, char **argv) {
     base = open(".", O_RDONLY); file("a.txt", "hello"); setenv("SYS_TEST", "value=1", 1); setenv("SYS_EMPTY", "", 1);
     struct { const char *name; void (*fn)(void); } groups[] = { { "descriptors", test_fds }, { "streams", test_streams }, { "bounds", test_bounds }, { "interrupted", test_interrupted }, { "names", test_names }, { "maps", test_map }, { "paths", test_paths }, { "facts", test_facts }, { "secrets", test_secrets },
         { "waiting", test_waiting }, { "network", test_net }, { "programs", test_programs }, { "channel", test_channel }, { "random", test_random } };
+    // Darwin libc keeps process-wide resolver sockets. Establish its baseline
+    // without calling Rush so that even a first-call runtime leak is visible.
+#ifdef __APPLE__
+    struct addrinfo *addresses = NULL;
+    if (!getaddrinfo("localhost", NULL, NULL, &addresses)) freeaddrinfo(addresses);
+#endif
     int start = open_count();
     for (size_t i = 0; i < sizeof groups / sizeof *groups; i++) {
         if (argc > 1 && strcmp(argv[1], groups[i].name) && !(i < 7 && !strcmp(argv[1], "random"))) continue;
         int f = failures; i64 at = rt_now(); groups[i].fn();
+        SAME(open_count(), start);
         printf("%-12s %s, %.0f ms\n", groups[i].name, failures > f ? "FAILED" : "passed", (rt_now() - at) / 1e6);
     }
     printf("sys: %d checks, %d failed, %d descriptors more than at the start\n", checks, failures, open_count() - start);
+    close(base);
     chdir("/"); char c[1200]; snprintf(c, sizeof c, "/bin/rm -rf %s", place); if (strstr(place, "rush-sys-")) system(c);
     return failures != 0;
 }

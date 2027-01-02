@@ -1,0 +1,143 @@
+//! Reconstruct a residual gated network from GGUF and compare every update
+//! to an independently written training function with a shared matrix.
+use nn.{Mat, Vector}
+use gguf.{GraphOp, Network}
+
+fn base() -> weights.Weights {
+    mut w = weights.Weights()
+    w.set_metadata("general.architecture", "fork")
+    w.add("head", Mat.from([0.5, 0.25, -0.25, 0.5], [2, 2]))
+    w.add("shared", Mat.from([0.75, 0.125, 0.25, -0.5], [2, 2]))
+    w.add("offset", Vector.from([0.25, 0.125], [2]))
+    w.add("gain", Vector.from([0.5, 1.0], [2]))
+    w
+}
+
+fn network(scale: f32) -> Network {
+    Network(2, [
+        GraphOp.RmsNorm(0, 1e-5), Gain(1, "gain"),
+        Linear(2, "shared", "offset"), Activate(3, Silu),
+        Linear(0, "shared", None), Mul(4, 5),
+        Scale(6, scale), Add(0, 7), Linear(8, "head", None)
+    ])
+}
+
+fn data() -> Mat { Mat.from([0.5, -0.75, -0.25, 0.5, 0.25, 0.25], [3, 2]) }
+fn target() -> Mat { Mat.from([0.25, -0.5, 0.125, 0.0, 0.0, 0.875], [3, 2]) }
+
+fn reference(g: finetune.Layers) -> finetune.Activation ! Error {
+    let x = g.input(data())
+    let z = record.rms_norm(x, 1e-5) * g.vector("gain", 3)?
+    let gate = (g.linear("shared", z)? + g.vector("offset", 3)?).silu()
+    let up = g.linear("shared", x)?
+    g.linear("head", x + gate * up * 0.5)
+}
+
+fn objective(g: finetune.Layers) -> finetune.Loss ! Error {
+    let d = reference(g)? - g.input(target())
+    Ok((d * d).mean())
+}
+
+fn learn(dir: str, w: weights.Weights, method: finetune.Tuning) ! Error {
+    let c = finetune.Config(method:, rank: 2, alpha: 2, lr: 0.01)
+    let DenseJob(fresh) = finetune.auto(w, c)? else { panic("missing dense model") }
+    mut model = fresh
+    let x = data()
+    let y = target()
+    let g = model.graph()
+    assert g.layers.len() == 3 && g.nodes == network(0.5).nodes && g.widths == [2; 10]
+    assert g.linear_output() && g.input_width() == 2 && g.output_width() == 2
+    assert model.plan() == finetune.auto_plan(w, c)?
+    assert model.plan().targets.len() == (if method == Full { 4 } else { 2 })
+    mut oracle = finetune.custom(w, c)?
+    let before = model.loss(x, y)?
+    assert model.predict(x)? == oracle.forward(reference)?
+    assert model.predict(Mat.full([3, 2], f32.NAN)).is_err()
+    assert model.train(x, Mat.zeros([3, 1])).is_err() && model.steps() == 0
+    for _ in 0..12 {
+        assert model.train(x, y)? == oracle.train(objective)?
+        assert model.predict(x)? == oracle.forward(reference)?
+        assert gguf.encode(model.weights()?) == gguf.encode(oracle.weights()?)
+    }
+    assert model.steps() == 12 && model.loss(x, y)? < before
+    let file = f"{dir}/fork.gguf"
+    let checkpoint = f"{dir}/fork.chk"
+    let other = network(0.25).attach(base())?
+    let pred = model.predict(x)?
+    let a = model.linear<2, 2>(1)?
+    let b = model.affine<2, 2>(0)?
+    let c2 = model.linear<2, 2>(2)?
+    assert a.weight == b.weight
+    assert model.affine<2, 2>(1).is_err()
+    model.checkpoint(checkpoint)?
+    assert finetune.resume_auto(other, checkpoint).is_err()
+    if method != Full {
+        model.save_adapter(file)?
+        assert finetune.dense_adapter(w, file)?.predict(x)? == pred
+        assert finetune.dense_adapter(other, file).is_err()
+        // Applying two separate products and merging the weights first
+        // have different f32 rounding. Check each evaluation order exactly.
+        let stage = model.adapter_layer<2, 2>(2)?
+        let delta = model.adapter<2, 2, 2>(2)?
+        assert stage(x) == delta(x)
+        assert c2(x) == gguf.linear<2, 2>(model.weights()?, "head")?(x)
+        let basis = Mat<2, 2>.from([1.0, 0.0, 0.0, 1.0], [2, 2])
+        assert stage(basis) == c2(basis)
+        let p = stage(x)
+        let q = c2(x)
+        for i in 0..3 { for j in 0..2 { assert (p[i, j] - q[i, j]).abs() < 0.0000001 } }
+    }
+    model.save(file)?
+    let DenseJob(exported) = finetune.open_auto(file, finetune.Config(method: Full))? else { panic("missing graph") }
+    let restored = exported.predict(x)?
+    for i in 0..3 { for j in 0..2 { assert (restored[i, j] - pred[i, j]).abs() < 0.00001 } }
+    mut resumed = finetune.resume_dense(w, checkpoint)?
+    assert resumed.predict(x)? == pred
+    assert resumed.train_labels(x, [1, 0, 1])? == model.train_labels(x, [1, 0, 1])?
+    assert gguf.encode(model.weights()?) == gguf.encode(resumed.weights()?)
+    print(f"{method}: {before} -> {oracle.loss(objective)?}")
+}
+
+fn invalid(w: weights.Weights) ! Error {
+    for (i, op) in [(0, GraphOp.RmsNorm(0, 0.0)), (1, Gain(-1, "gain")), (2, Linear(2, "missing", None)),
+                    (3, Activate(4, Tanh)), (4, Linear(0, "gain", None)), (5, Mul(4, 6)), (6, Scale(5, 0.5)),
+                    (7, Add(0, 8)), (8, Linear(8, "head", "shared"))] {
+        mut net = network(0.5)
+        net.nodes[i] = op
+        assert net.attach(base()).is_err(), f"node {i + 1}"
+    }
+    for text in ["{}", "[]", "{\"input\":2,\"nodes\":[{\"op\":\"unknown\",\"x\":0}]}",
+                 json.stringify(network(0.5)).replace("\"version\":1", "\"version\":2"),
+                 json.stringify(network(0.5)).replace("\"x\":0", "\"x\":0,\"extra\":1")] {
+        mut b = w
+        b.set_metadata("rush.graph.network", text)
+        assert gguf.detect(b).is_err() && finetune.auto_plan(b).is_err() && finetune.auto(b).is_err(), text
+    }
+    mut unused = base()
+    unused.add("forgotten", Vector.zeros([2]))
+    assert network(0.5).attach(unused).is_err()
+    for (key, value) in [("rush.graph.activation", "silu"), ("fork.activation", "relu"),
+                         ("general.architecture", "llama"), ("tokenizer.ggml.model", "gpt2")] {
+        mut b = w
+        b.set_metadata(key, value)
+        assert gguf.detect(b).is_err()
+    }
+}
+
+fn main() ! Error {
+    let w = gguf.decode(gguf.encode(network(0.5).attach(base())?))?
+    assert gguf.detect(w)?.family == Dense
+    invalid(w)?
+    let dir = fs.temp_dir()?
+    for method in [finetune.Tuning.LoRA, QLoRA, Full] { learn(dir, w, method)? }
+    fs.remove(dir, all: true)?
+    mut net = network(0.5)
+    net.nodes.push(LayerNorm(9, 1e-5))
+    net.nodes.push(Offset(10, "offset"))
+    net.nodes.push(Softmax(11))
+    let model = finetune.dense(net.attach(base())?)?
+    assert !model.graph().linear_output() && model.label_loss(data(), [0, 1, 1]).is_err()
+    let p = model.predict(data())?
+    for i in 0..3 { assert (p[i, 0] + p[i, 1] - 1).abs() < 1e-6 }
+    print("branched graph, shared parameters, malformed inputs and exact resume passed")
+}

@@ -20,7 +20,7 @@ fn main() {
         values.push(f64(v))
         gate.push(v)
     }
-    let names = ["gather8", "ramp64", "concat8", "token8", "words8", "records", "gram", "scatter32", "sparse_tile8", "tile8", "tile8x4", "matvec8", "swiglu", "doti8", "pack_i8", "unit8", "normalize32", "filter", "gather", "scatter_add", "gather2", "join3", "crc", "skip_ws", "scan_ident"]
+    let names = ["gather8", "ramp64", "concat8", "token8", "words8", "records", "gram", "scatter32", "sparse_tile8", "tile8", "tile8x4", "matvec8", "swiglu", "doti8", "pack_i8", "unit8", "normalize32", "filter", "gather", "scatter_add", "gather2", "join3", "crc", "skip_ws", "scan_ident", "mask64", "compact64", "top64", "neumaier", "dot32", "dot32x", "f64_matmul", "f32_matmul", "f32_dot", "f32_matvec", "q8_0_matvec", "q4_0_matvec", "f32_axpy", "f32_rms_norm", "f32_softmax", "f32_rope"]
     print("kernel,round,ns,checksum")
     for id in 0..names.len() {
         for r in 0..6 {
@@ -32,6 +32,13 @@ fn main() {
             mut act: [f32; 256] = [0; 256]
             let spaces: [u8; 256] = [32; 256]
             let letters: [u8; 256] = [97; 256]
+            mut q: [u8; 272] = [17; 272]
+            for row in 0..8 {
+                let at = row * (if id == 35 { 34 } else { 18 })
+                q[at] = 0
+                q[at + 1] = 60
+            }
+            if id == 40 { for j in 0..n { act[j] = gate[j] } }
             mut check = 0
             let start = time.now()
             for _ in 0..256 {
@@ -60,7 +67,23 @@ fn main() {
                     21 => packed.buf_gather_join3(mut a, mut b, mut c, ids, ids, ids, ids, ids)
                     22 => int.from_bits(packed.crc32_hash(raw))
                     23 => packed.skip_ws(spaces, 0)
-                    _ => packed.scan_ident(letters, 0)
+                    24 => packed.scan_ident(letters, 0)
+                    25 => packed.mask64(ids, 0, n, 77, 4, mut a)
+                    26 => packed.compact64(ids, 0, n, [-1, 15, -1, 5], mut a)
+                    27 => packed.top64(values, letters, n, mut a, mut y, 17)
+                    28 => int.from_bits(packed.neumaier(values, 0, n))
+                    29 => int.from_bits(packed.dot32(dense, 0, 0, n))
+                    30 => int.from_bits(packed.dot32x(dense, 0, dense, 0, n))
+                    31 => packed.f64_matmul(values, values, mut y, 16, 16, 16)
+                    32 => packed.f32_matmul(gate, gate, mut act, 16, 16, 16)
+                    33 => int.from_bits(packed.f32_dot(gate, gate))
+                    34 => packed.f32_matvec(gate, gate, mut act, 16, 16)
+                    35 => packed.q8_0_matvec(q, gate, mut act, 8, 32)
+                    36 => packed.q4_0_matvec(q, gate, mut act, 8, 32)
+                    37 => packed.f32_axpy(mut act, gate, 0.5)
+                    38 => packed.f32_rms_norm(gate, gate, 0.00001, mut act)
+                    39 => packed.f32_softmax(gate, mut act)
+                    _ => packed.f32_rope(mut act, 8, 32, 1, 10000.0, 0)
                 }
                 check = check *% 31 +% v
             }

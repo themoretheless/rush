@@ -1,0 +1,15 @@
+//! spec: 5.3 a selected arm can release the task which produced its message
+//! expect:
+//! | (1, 9)
+fn main() {
+    let ch = Channel<int>(4)
+    let a = Channel<int>(1)
+    let b = Channel<int>(1)
+    let worker = spawn { a.send(1); b.recv().unwrap() }
+    let result = select {
+        timeout(Duration.from_secs(2)) => -1
+        x = ch.recv() => x ?? -2
+        got = a.recv() => { b.send(9); got ?? -3 }
+    }
+    print((result, worker.join()))
+}

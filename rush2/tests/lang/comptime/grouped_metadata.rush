@@ -1,0 +1,15 @@
+//! spec: 7.1 grouped fields keep separate indexes, defaults, documentation and annotations
+//! expect:
+//! | 0 query [projection] dense 3
+//! | 1 key [projection] dense 8
+//! | 2 value [projection] dense 3
+struct Attention {
+    /// projection
+    @role("dense") pub query, key, value: int = 3
+}
+fn main() {
+    let a = Attention(key: 8)
+    for f in fields_of<Attention>() {
+        print(f"{f.index} {f.name} [{f.doc}] {f.attr("role") ?? "none"} {f.get(a)}")
+    }
+}

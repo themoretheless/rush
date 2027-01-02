@@ -1,0 +1,15 @@
+//! spec: 3.4 nesting does not hide two references to the same list
+//! error: E0401 at 13:5
+struct Wrap<T> { v: T }
+struct Pair { left: List<int>, right: List<int> }
+
+fn add(mut x: List<int>, mut y: List<int>) {
+    x.push(1)
+    y.push(3)
+}
+
+fn main() {
+    mut tree = Wrap(Wrap(Wrap(Wrap(Wrap(Wrap(Wrap(Wrap(Wrap(Wrap(Wrap(Wrap(Pair([3], [4])))))))))))))
+    add(mut tree.v.v.v.v.v.v.v.v.v.v.v.v.left, mut tree.v.v.v.v.v.v.v.v.v.v.v.v.left)
+    print(tree.v.v.v.v.v.v.v.v.v.v.v.v)
+}

@@ -154,7 +154,6 @@
 #define PAGE_BYTES 16384
 #define ADDRESS_BITS 47
 
-#define ONCE_NEW 0x30B1BCBA
 #define DETACHED 2
 #define CLOCK_WALL 0
 #define CLOCK_STEADY 8                  // CLOCK_UPTIME_RAW
@@ -289,7 +288,13 @@ Lsym_\name:
 .zero \bytes
 .popsection
 #else
-.zerofill __DATA, __bss, \symbol, \bytes, \align
+// Pack small startup globals together. Keep large, mostly untouched
+// buffers in a separate zero-fill section so they do not split hot pages.
+.if (\bytes) >= 4096
+.zerofill __DATA, __rt_large, \symbol, \bytes, \align
+.else
+.zerofill __DATA, __rt_small, \symbol, \bytes, \align
+.endif
 #endif
 .endm
 

@@ -1,0 +1,48 @@
+//! Use a local Qwen2.5 0.5B or Nomic BERT GGUF. Relabel the metadata in
+//! memory and compare both computations on the same unmodified weights.
+fn main() ! Error {
+    let path = env.args()[0]
+    let original = gguf.open_parts([path])?
+    let a = gguf.detect(original)?
+    assert a.evidence == Declared
+    mut w = gguf.open_parts([path])?
+    let ns = a.namespace
+    let keys = w.keys().map(|k| k.to_string()).collect<List<String>>()
+    for k in keys {
+        if let Some(tail) = k.strip_prefix(f"{ns}.") {
+            let value = w.metadata(k).unwrap()
+            w.set_metadata(f"studio.{tail}", value)
+            w.set_metadata(k, Json())
+            assert w.metadata(k).is_none()
+        }
+    }
+    w.set_metadata("general.architecture", "studio")
+    let inferred = gguf.detect(w)?
+    assert inferred.family == a.family && inferred.evidence == Signature
+    assert inferred.namespace == "studio" && inferred.declared == Some("studio")
+    print(f"{a.family} -> {inferred.evidence}")
+    let c = finetune.Config(method: QLoRA, rank: 4, alpha: 8, context: 64, lr: 0.0001)
+    assert finetune.auto_plan(original, c)? == finetune.auto_plan(w, c)?
+    if a.family.encoder() {
+        mut left = encoder.load(original, c)?
+        mut right = encoder.load(w, c)?
+        let pairs = [left.pair("a model", "a neural network", 1)?, left.pair("a model", "weather forecast", 0)?]
+        assert pairs == [right.pair("a model", "a neural network", 1)?, right.pair("a model", "weather forecast", 0)?]
+        assert left.embed("проверка")? == right.embed("проверка")?
+        let v = left.step(pairs)?
+        assert v == right.step(pairs)?
+        assert left.embed("a model")? == right.embed("a model")?
+        print(f"encoder loss {v}, equal embeddings after a step")
+    } else {
+        mut left = finetune.load(original, c)?
+        mut right = finetune.load(w, c)?
+        let ids = left.encode("The capital of France is Paris.")
+        assert ids == right.encode("The capital of France is Paris.")
+        assert left.evaluate(ids)? == right.evaluate(ids)?
+        let v = left.step(ids)?
+        assert v == right.step(ids)?
+        let l = left.evaluate(ids)?
+        assert l == right.evaluate(ids)?
+        print(f"decoder loss {v} -> {l.loss}")
+    }
+}

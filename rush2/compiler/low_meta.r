@@ -26,6 +26,7 @@ fn MQ_BUILD() -> int { return 122 }
 fn MQ_FIELDS_LEN() -> int { return 123 }
 fn MQ_VARIANTS_LEN() -> int { return 124 }
 fn MQ_TYPE_DOC() -> int { return 125 }
+fn MQ_QUALIFIED_NAME() -> int { return 127 }
 fn MQ_BROKEN() -> int { return 126 }
 
 // v.fields: those of one variant; -1 = s lists something else
@@ -152,9 +153,10 @@ fn apply_call(mut f: Front, mut g: Low, n: int, d: int, me: int) -> int {
 // The value of a question
 fn ex_meta(mut f: Front, mut g: Low, n: int) -> int {
     let q = rnum(f.ast.rf.d[n])
-    if q == B_TYPE_NAME() {
+    if q == B_TYPE_NAME() || q == MQ_QUALIFIED_NAME() {
         mut o = bytes_new(32)
-        put_title(o, f, named_type(f, g, f.ast.a.d[n]))
+        let ty = named_type(f, g, f.ast.a.d[n])
+        if q == B_TYPE_NAME() { put_title(o, f, ty) } else { put_type_in(o, f, ty, 0, true) }
         return text_const(g, o, 0, o.n)
     }
     if q == MQ_TYPE_DOC() {

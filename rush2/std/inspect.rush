@@ -75,12 +75,41 @@ fn pieces(s: Scene) -> List<Piece> {
     out
 }
 
+/// Check a scene or inspect geometry as a single node named "mesh".
+pub trait Inspectable {
+    fn findings(self, rules: [Rule]) -> List<Finding>
+}
+
+impl Inspectable for Scene {
+    fn findings(self, rules: [Rule]) -> List<Finding> { check_scene(self, rules) }
+}
+
+impl Inspectable for Mesh {
+    fn findings(self, rules: [Rule]) -> List<Finding> { check_scene(Scene.from_mesh(self), rules) }
+}
+
+impl Inspectable for Sdf {
+    fn findings(self, rules: [Rule]) -> List<Finding> {
+        let size = self.size()
+        let cell = size.x.max(size.y).max(size.z) / 100
+        if !size.is_finite() || !(cell > 0) {
+            return [Finding("bounds", "mesh", Vec3.ZERO, 0, "the solid is empty or unbounded", "provide finite, positive bounds")]
+        }
+        match self.to_mesh(cell) {
+            Ok(m) => m.findings(rules)
+            Err(e) => [Finding("mesh", "mesh", self.bounds().center(), cell, e.text, f"check the solid with to_mesh(cell: {cell}) and inspect the error")]
+        }
+    }
+}
+
 /// What is wrong with a scene. Always looked for: numbers that are none, triangles without area, surfaces that look inwards or
 /// have a hole, parts that float beside others by less than a twentieth of their size, lamps that make a part more than 2 times
 /// or less than 0.02 times as bright as white. Rules add what the author means:
 /// ```inspect.check(Scene.from_mesh(geo.cube(1).flip()))[0].fix == "flip()"```
 @alias("lint", "validate")
-pub fn check(s: Scene, rules: [Rule] = []) -> List<Finding> {
+pub fn check<S: Inspectable>(s: S, rules: [Rule] = []) -> List<Finding> { s.findings(rules) }
+
+fn check_scene(s: Scene, rules: [Rule]) -> List<Finding> {
     let parts = pieces(s)
     mut out = List<Finding>()
     mut whole = List<Piece>()                                                  // those whose numbers can be used
@@ -151,7 +180,7 @@ fn gaps(parts: [Piece], mut out: List<Finding>) {
         if group[i] == group[j] { continue }
         let (from, to) = (group[i], group[j])
         for k in 0..group.len() { if group[k] == from { group[k] = to } }
-        out.push(Finding("gap", parts[i].name, a, d, f"{parts[i].name} is {scene.length(d)} from {parts[j].name} at {spot(a)}", f"move by {spot(b - a)} or unite with a fillet"))
+        out.push(Finding("gap", parts[i].name, a, d, f"{parts[i].name} is {scene.length(d)} from {parts[j].name} at {spot(a)}", f"move by {spot(b - a)} or unite with a fillet", blocking: false))
     }
 }
 
@@ -170,14 +199,14 @@ fn lamps(s: Scene, parts: [Piece], mut out: List<Finding>) {
         }
         if most > 2 {
             let lamp = if l.kind == Lamp.Sun { "the sun" } else { f"the light at {spot(l.at)}" }
-            out.push(Finding("light", parts[part].name, at, most, f"{parts[part].name} gets {digits(most)} times white from {lamp}", f"power: {digits(l.power / most)} makes it just white"))
+            out.push(Finding("light", parts[part].name, at, most, f"{parts[part].name} gets {digits(most)} times white from {lamp}", f"power: {digits(l.power / most)} makes it just white", blocking: false))
         }
     }
     if s.sky != None { return }
     let dark = (0..parts.len()).filter(|i| total[i] < 0.02).collect()
     if let Some(i) = dark.first() {
         let more = if dark.len() > 1 { f" and {dark.len() - 1} more parts" } else { "" }
-        out.push(Finding("light", parts[i].name, parts[i].mesh.bounds().center(), total[i], f"{parts[i].name}{more} gets only {digits(total[i])} times white from all lights together", "raise the power of a light or move it nearer"))
+        out.push(Finding("light", parts[i].name, parts[i].mesh.bounds().center(), total[i], f"{parts[i].name}{more} gets only {digits(total[i])} times white from all lights together", "raise the power of a light or move it nearer", blocking: false))
     }
 }
 

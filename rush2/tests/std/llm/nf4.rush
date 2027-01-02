@@ -1,0 +1,48 @@
+//! Independent quantile and derivative checks. Odd rows cut through pairs,
+//! 64-value blocks, groups of scales and the product's tile boundaries.
+type Matrix = Tensor<f32, [_, _]>
+fn main() ! Error {
+    mut w = weights.Weights()
+    let levels: [f32] = [-1, -0.69619280, -0.52507305, -0.39491749, -0.28444138, -0.18477343, -0.09105004, 0,
+        0.0795803, 0.1609302, 0.2461123, 0.33791524, 0.44070983, 0.562617, 0.7229568, 1]
+    w.add("levels", Matrix.from(levels, [2, 8]))
+    let lookup = nf4.pack(w.get("levels").unwrap())?
+    mut row = [f32(0); 8]
+    for i in 0..2 {
+        lookup.row(i, mut row)
+        for j in 0..8 { assert (row[j] - levels[i * 8 + j]).abs() < 1e-6 }
+    }
+    w.add("z", Matrix.zeros([3, 17]))
+    let z = nf4.pack(w.get("z").unwrap())?
+    mut zeros = [f32.NAN; 17]
+    z.row(2, mut zeros)
+    assert zeros.all(|v| v == 0)
+    w.add("nan", Matrix.full([1, 1], f32.NAN))
+    assert nf4.pack(w.get("nan").unwrap()).is_err()
+    let (n, k) = (357, 111)
+    mut rng = Rng(seed: 379)
+    let data = Matrix.randn([n, k], mut rng)
+    w.add("w", data)
+    let q = nf4.pack(w.get("w").unwrap())?
+    let blocks = (n * k + 63) / 64
+    assert q.bytes() == (n * k + 1) / 2 + blocks + 8 * ((blocks + 255) / 256)
+    mut dense = List<f32>()
+    dense.resize(n * k, 0)
+    for i in 0..n { q.row(i, mut dense[i * k..i * k + k]) }
+    let approx = Matrix.from(dense, [n, k])
+    let noise = (data - approx).norm() / data.norm()
+    assert 0.04 < noise < 0.12, f"relative quantization error {noise}"
+    let x = Matrix.randn([3, k], mut rng)
+    let g = Matrix.randn([3, n], mut rng)
+    mut y = List<f32>()
+    y.resize(3 * n, f32.NAN)
+    q.products(x.flatten(), mut y)
+    assert y == x.matmul(approx.transpose()).flatten()
+    mut dx = List<f32>()
+    dx.resize(3 * k, f32.NAN)
+    q.products(g.flatten(), mut dx, transpose: true)
+    assert dx == g.matmul(approx).flatten()
+    let short = weights.Weight(name: "short", shape: [1, 32], kind: Q4_0, data: [0; 17])
+    assert nf4.pack(short).is_err()
+    print(f"NF4 direct and transpose agree with dense, relative error {noise:.4}")
+}

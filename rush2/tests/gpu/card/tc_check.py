@@ -95,11 +95,14 @@ class Grid:
             self.code.append((pred, parts[0], [x for x in parts[1:] if x]))
 
     def source(self, name, n, salt):
-        addr = self.params["p_" + name] = (len(self.params) + 1) << 40
         data, bits = inputs(n, salt, self.fmt)
+        self.put(name, bits)
+        return data
+
+    def put(self, name, bits):
+        addr = self.params["p_" + name] = (len(self.params) + 1) << 40
         size = SIZE[self.fmt]
         self.read.update({addr + i * size: (size, x) for i, x in enumerate(bits)})
-        return data
 
     def output(self, name, values):
         addr = self.params["p_" + name] = (len(self.params) + 1) << 40
@@ -303,6 +306,42 @@ def gemm(kernel, m, n, k):
     return g.check((n + w - 1) // w, (m + 15) // 16)
 
 
+def tf32_boundaries():
+    # In [1, 2) a TF32 step is 2^-10, an f32 step 2^-23. Test a tie
+    # with either parity of the low retained bit on each side of zero.
+    # RNA chooses the larger magnitude at a tie. No bit mask in this oracle.
+    raw, rounded = [1.0], [1.0]
+    for sign in (1, -1):
+        for low in (1.0, 1.0 + 2**-10):
+            middle = low + 2**-11
+            for delta in (-1, 0, 1):
+                raw.append(sign * (middle + delta * 2**-23))
+                rounded.append(sign * (low if delta < 0 else low + 2**-10))
+    bits = [int.from_bytes(struct.pack("<f", x), "little") for x in raw]
+    n = len(raw)
+    for bypass in (False, True):
+        # A single product, with a unit row and column to inspect A and B
+        # separately. The control replaces only the conversions by raw moves.
+        grid = Grid("mma_tf32", "tf32", M=n, N=n, K=1)
+        grid.put("A", bits)
+        grid.put("B", bits)
+        if bypass:
+            grid.code = [
+                (pred, "mov.b32" if op == "cvt.rna.tf32.f32" else op, args)
+                for pred, op, args in grid.code
+            ]
+        ref = raw if bypass else rounded
+        grid.output("C", [a * b for a in ref for b in ref])
+        error = grid.check((n + 7) // 8, (n + 15) // 16)
+        base = grid.params["p_C"]
+        for stride in (1, n):
+            values = [grid.got[base + 4 * i * stride] for i in range(n)]
+            assert values == ref
+            if bypass:
+                assert all(abs(x - y) > 2e-5 for x, y in zip(values[1:], rounded[1:]))
+        print("mma_tf32", "bypass control" if bypass else "RNA ties", "max error", error)
+
+
 def attention(t, h, d, causal):
     scale = 1 / math.sqrt(d)
     g = Grid("flash_attn_f16", "f16", T=t, H=h, D=d, scale=scale, causal=int(causal))
@@ -332,6 +371,7 @@ for name in ("mma_f16", "mma_bf16", "mma_fp8", "mma_tf32", "wmma_f16"):
         for shape in [(1, 1, 1), (16, 16, 32), (17, 19, 65), (3, 7, 0)]
     ]
     print(name, "max error", max(errors), flush=True)
+tf32_boundaries()
 for causal in (False, True):
     errors = [
         attention(*shape, causal) for shape in [(1, 1, 1), (17, 2, 3), (3, 1, 17)]

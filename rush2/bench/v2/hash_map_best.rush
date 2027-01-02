@@ -1,5 +1,4 @@
-// A table made for this use: seven bits of the hash of every slot in a row of bytes, sixteen of them compared
-// at once, keys beside their values, the final size known, nothing is ever removed.
+// Reserve once for all distinct keys. Use the same ordered map for every input.
 // args: seed n reps
 
 /// Upper 31 bits of a 64-bit linear congruential generator, the same in every implementation.
@@ -12,66 +11,6 @@ impl Rng {
     }
 }
 
-struct Slot { key: int = 0, value: int = 0 }
-
-struct Table {
-    /// 0 = free, otherwise 128 + seven bits of the hash. The first sixteen are repeated at the end.
-    tags: List<u8>
-    slots: List<Slot>
-    count: int = 0
-    invariant slots.len() > 0 && tags.len() == slots.len() + 16
-}
-
-/// Where a key is or belongs.
-struct Place { at: int, tag: u8, found: bool }
-
-impl Table {
-    fn new(capacity: int) -> Table {
-        let size = (capacity * 8 / 7).next_power_of_two().max(16)
-        Table(tags: [0; size + 16], slots: [Slot(); size])
-    }
-
-    @inline fn find(self, key: int) -> Place {
-        // Use the upper half of the product for the starting slot. Mix
-        // in the top word separately for keys with many low zero bits.
-        let k = u64.wrapping(key)
-        let x = k *% 0x9e37_79b9_7f4a_7c15
-        let hash = x.rotate_right(32) ^ ((k >> 48) *% 0x9e37)
-        let tag = u8.wrapping(x >> 57) | 128
-        let mask = self.slots.len() - 1
-        mut start = int.wrapping(hash) & mask
-        loop {
-            let group = u8x16.load(self.tags, start)
-            if let Some(first) = (group == tag).first_true() {
-                let pos = (start + first) & mask
-                if self.slots[pos].key == key { return Place(pos, tag, found: true) }
-                for k in first + 1..16 {
-                    let at = (start + k) & mask
-                    if group[k] == tag && self.slots[at].key == key { return Place(at, tag, found: true) }
-                }
-            }
-            if let Some(k) = (group == 0).first_true() { return Place((start + k) & mask, tag, found: false) }
-            start = (start + 16) & mask
-        }
-    }
-
-    fn add(mut self, key: int, amount: int) {
-        let place = self.find(key)
-        if !place.found {
-            self.tags[place.at] = place.tag
-            if place.at < 16 { self.tags[self.slots.len() + place.at] = place.tag }
-            self.slots[place.at].key = key
-            self.count += 1
-        }
-        self.slots[place.at].value += amount
-    }
-
-    fn get(self, key: int) -> int? {
-        let place = self.find(key)
-        if place.found { Some(self.slots[place.at].value) } else { None }
-    }
-}
-
 fn main() ! Error {
     let args = env.args()
     let seed = u64.parse(args[0])?
@@ -81,13 +20,13 @@ fn main() ! Error {
     mut h = 0
     for _ in 0..reps {
         let salt = rng.next()
-        mut table = Table.new(n)
-        for i in 0..n { table.add((i ^ salt) *% 0x5bd1e995, i) }
+        mut map = Map<int, int>.with_capacity(n)
+        for i in 0..n { map.entry((i ^ salt) *% 0x5bd1e995, 0) += i }
         mut hits = 0
         for i in 0..2 * n {
-            if let Some(v) = table.get((i ^ salt) *% 0x5bd1e995) { hits += v & 7 }
+            if let Some(v) = map.get((i ^ salt) *% 0x5bd1e995) { hits += v & 7 }
         }
-        h = h *% 31 +% (hits + table.count)
+        h = h *% 31 +% (hits + map.len())
     }
     print(h)
 }

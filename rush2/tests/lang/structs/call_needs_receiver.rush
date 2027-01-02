@@ -1,0 +1,8 @@
+//! spec: 2.4 only a method with self can make a structure callable
+//! error: E0317 at 7:11: layer
+struct Layer { gain: int }
+impl Layer { fn call(x: int) -> int { x + 1 } }
+fn main() {
+    let layer = Layer(2)
+    print(layer(3))
+}

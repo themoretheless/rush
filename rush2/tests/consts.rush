@@ -54,7 +54,7 @@ fn rushc_files(root: str) -> List<String> ! Error {
     dci.sort()
     push_all(mut f, dci)
     for x in [
-        "compiler/accum.r", "compiler/rir.r", "compiler/rirtext.r", "compiler/cfg.r",
+        "compiler/accum.r", "compiler/secret.r", "compiler/record.r", "compiler/rir.r", "compiler/rirtext.r", "compiler/cfg.r",
         "compiler/opt_fold.r", "compiler/mt.r", "compiler/mtrir.r", "compiler/flowset.r",
         "compiler/flowrule.r", "compiler/flowhome.r", "compiler/flowexcl.r", "compiler/flow.r",
         "compiler/flowsay.r", "compiler/mttext.r", "compiler/flowshow.r", "compiler/host1.r",
@@ -138,7 +138,9 @@ fn main() ! Error {
     copy_tree(path.join(root, "std/core"), path.join(std_dir, "core"))?
     fs.copy(path.join(root, "std/target.rush"), path.join(std_dir, "target.rush"))?
     copy_tree(path.join(root, "tests/lower/lib/std/lab"), path.join(std_dir, "lab"))?
-    copy_tree(path.join(root, "tests/consts/data"), path.join(tmp, "data"))?
+    // embed_wrong must see the link itself. fs.copy follows it.
+    _ = proc.run("cp", ["-RP", path.join(root, "tests/consts/data"), path.join(tmp, "data")])?
+    assert fs.is_symlink(path.join(tmp, "data/link.txt"))
     let t_prefix = if tmp.ends_with("/") { tmp } else { tmp + "/" }
     let lib = collect_rush(std_dir, t_prefix)?
 

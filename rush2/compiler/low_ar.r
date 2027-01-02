@@ -90,6 +90,7 @@ fn must(mut g: Low, c: int, site: int) {
         trap(g, site)
         return
     }
+    site_comparison(g.m, x, site)
     emit(g.m, O_CHK(), 0, x, 0 - 1, 0 - 1, site, 0)
 }
 fn trap(mut g: Low, site: int) {

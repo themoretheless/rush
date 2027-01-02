@@ -5,7 +5,7 @@
 // found through a map (l.vmap), and may have another type in a register there: an i32 field in an i64 part.
 
 fn PW_CUR() -> int { return 1 }         // a = first index in g.cur
-fn PW_VAL() -> int { return 2 }         // a = first index in g.vp
+fn PW_VAL() -> int { return 2 }         // a = first index in g.vp, b = source of an inlined resource argument or -1
 fn PW_MEM() -> int { return 3 }         // a = base, b = index or -1, c = offset, fl = scale, flags and tag as in O_LOAD
 fn PW_COL() -> int { return 4 }         // an element of a Soa or a part of it, low_col.r: a = first of three parts in g.vp (address, capacity,
                                         // index), c = bytes of the columns in front of it, fl = flags and tag
@@ -157,6 +157,7 @@ fn place_read(mut g: Low, p: int) -> int {
     if g.s.pl.k.d[p] == PW_MEM() && place_mem(g, p) { way = bor(way, MF_ADDR()) }
     hold_set(g, v, g.s.pl.who.d[p], g.s.pl.path.d[p], way)
     if g.s.pl.k.d[p] != PW_VAL() { src_set(g, v, p) }
+    else if g.s.pl.b.d[p] > 0 { src_set(g, v, g.s.pl.b.d[p]) }
     lent_name(g, v, g.s.pl.ty.d[p])
     return v
 }
@@ -234,6 +235,22 @@ fn part_place(mut f: Front, mut g: Low, p0: int, i: int) -> int {
     let part = g.l.f.part.d[fld]
     g.s.pl.ty.d[q] = fty
     if g.l.f.box.d[fld] != 0 { return place_unbox(f, g, p, q, fld) }
+    // Project the owner's place along with the snapshot. A move of a
+    // field can clear that field only, even inside another inline call.
+    if g.s.pl.k.d[p] == PW_VAL() && g.s.pl.b.d[p] > 0 {
+        let source = part_place(f, g, g.s.pl.b.d[p], i)
+        g.s.pl.b.d[q] = source
+    }
+    // A borrow covers the pointer field itself (fl), but need not cover
+    // the memory behind it (way). A recorder, for example, can point to
+    // the same live tape from several read-only rows. Containers with
+    // owned storage keep the guarantees for that storage as well.
+    if f.ty.kind.d[fty] == K_PTR() && way_keep(g.s.pl.way.d[q]) != 0 {
+        let enclosing = g.s.pl.ty.d[p]
+        if enclosing <= 0 || f.ty.kind.d[enclosing] != K_NOM() || lends_raw(f, g, enclosing) {
+            g.s.pl.way.d[q] = way_mt(g.s.pl.way.d[q])
+        }
+    }
     let frow = g.l.row.d[fty]
     g.s.pl.row.d[q] = frow
     if g.s.pl.m.d[p] >= 0 {
@@ -253,7 +270,9 @@ fn place_unbox(mut f: Front, mut g: Low, p: int, q: int, fld: int) -> int {
         let off = g.s.pl.c.d[p] + g.l.f.off.d[fld]
         if g.dead == 0 { x = put_load(g, T_I64(), g.s.pl.a.d[p], g.s.pl.b.d[p], off, M_I64() + g.s.pl.fl.d[p]) }
     } else { x = place_part(g, p, part) }
-    let way = g.s.pl.way.d[q]
+    // The entry address stays fixed. close() can change the handle it points to
+    // even while the enclosing value is borrowed for reading.
+    let way = g.s.pl.way.d[q] & (if g.l.f.box.d[fld] == SB_ENTRY() { 0 - 1 - WAY_RO() } else { 0 - 1 })
     let path = if g.s.pl.who.d[q] >= 0 && (way & MF_THRU()) == 0 { mt_elem(g.t, g.s.pl.path.d[q]) } else { g.s.pl.path.d[q] }
     let fty = g.l.f.ty.d[fld]
     let r = place_at(g, x, 0 - 1, if g.l.f.box.d[fld] == SB_SHARED() { SHARED_HEAD() } else { 0 }, way_flags(way), row(f, g, fty), fty)
@@ -268,6 +287,10 @@ fn place_variant(mut g: Low, p0: int, v: int) -> int {
     let vrow = lay_variant(g.l, row, v)
     let kind = g.l.r.kind.d[row]
     let q = place_twin(g, p)
+    if g.s.pl.k.d[p] == PW_VAL() && g.s.pl.b.d[p] > 0 {
+        let source = place_variant(g, g.s.pl.b.d[p], v)
+        g.s.pl.b.d[q] = source
+    }
     g.s.pl.row.d[q] = vrow
     g.s.pl.ty.d[q] = 0
     if kind == LK_MENUM() || kind == LK_NICHE() && g.s.pl.m.d[p] < 0 { g.s.pl.er.d[q] = vrow ; return q }

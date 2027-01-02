@@ -923,7 +923,12 @@ fn sl_branch(mut c: A64, m: Ir, v: int, neg: int, kind: int) -> int {
     cmp_load(c, m, t)
     cmp_shared(c, m, t)
     if c.cm.via != 0 {
-        let i = em(c, 0, RO_FUSE() + k, NONE(), NONE(), NONE(), NONE())
+        // Keep the low word available to the overflow stub. No extra
+        // instruction is needed on the successful path.
+        let carry = c.cm.via < 0 && (c.cm.cc ^ n) == CC_HS() && kind == MK_CHK()
+        let low = if carry { c.v.vr[0 - 1 - c.cm.via] } else { NONE() }
+        let i = em(c, 0, RO_FUSE() + k + (if carry { RO_N() } else { 0 }), NONE(), low, NONE(), NONE())
+        if carry { c.s.y[i] = 2 }
         c.s.x[i] = c.cm.cc ^ n
         em_shared(c, m)
         return i
@@ -1001,6 +1006,17 @@ fn sl_chk(mut c: A64, m: Ir, v: int, site: int) {
     let op = m.ins.op[cond_root(m, v)]
     if (op == O_ICMP() || op == O_FCMP()) && !site_is_total(m, site) {
         sl_chk_sides(c, m, q, i)
+        // A checked integer conversion compares x with its truncated and
+        // extended copy. Folding the extension into CMP changes operand M,
+        // but the full original value is still in N on the failing edge.
+        if site >= 0 && site < m.sites.kind.n && m.sites.kind.d[site] == 6 && op == O_ICMP() {
+            let cmp = cond_root(m, v)
+            let x = m.ins.a[cmp]
+            if m.ins.ty[x] == T_I64() && (c.s.f[i] & RO_N()) != 0 && c.s.n[i] == c.v.vr[sl_root(m, x)] {
+                c.q.lside.d[q] = 1
+                c.q.lform.d[q] = L_X()
+            }
+        }
         check_bound(c.q, m, q, cond_root(m, v), site)
     }
 }

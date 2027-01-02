@@ -1,0 +1,67 @@
+//! A residual network whose two branches use the same GGUF projection.
+//! Run the binary with a fresh RUSH_DDP_KEY, or use mixed_ranks.py --network.
+use nn.Mat
+
+fn base(scale: f32) -> weights.Weights ! Error {
+    mut w = weights.Weights()
+    w.add("shared", Mat.from([0.5, 0.25, -0.25, 0.75], [2, 2]))
+    let net = gguf.Network(2, [
+        gguf.GraphOp.Linear(0, "shared", None), Activate(1, Tanh),
+        Scale(2, scale), Add(0, 3), Linear(4, "shared", None)
+    ])
+    gguf.decode(gguf.encode(net.attach(w)?))
+}
+
+fn train(mut group: distributed.Group, dir: str, method: finetune.Tuning) ! Error {
+    let rank = group.rank()
+    let w = base(0.5)?
+    mut model = finetune.dense(w, finetune.Config(method:, lr: 0.01, rank: 2, alpha: 2))?
+    assert model.plan().targets.len() == 1
+    let rows = rank + 1
+    let x = Mat.full([rows, 2], f32(rows))
+    let target = Mat.full([rows, 2], 0.25)
+    let label = [rank % 2; rows]
+    let initial = model.loss(x, target)?
+    mut sum: f64 = 0
+    for i in 1..4 { sum += f64(i) * f64(model.loss(Mat.full([i, 2], f32(i)), Mat.full([i, 2], 0.25))?) }
+    assert model.train_distributed(mut group, x, target)? == f32(sum / 6)
+    assert model.loss(x, target)? < initial
+    let path = f"{dir}/{method}-{rank}"
+    model.checkpoint(path)?
+    mut second = finetune.resume_dense(w, path)?
+    let loss = model.train_labels_distributed(mut group, x, label)?
+    assert second.train_labels_distributed(mut group, x, label)? == loss
+    assert gguf.encode(second.weights()?) == gguf.encode(model.weights()?)
+    assert model.steps() == 2 && model.predict(x)? == second.predict(x)?
+    second.checkpoint(path)?
+}
+
+fn worker(mode: str, dir: str) ! Error {
+    mut group = distributed.from_env(timeout: Duration.from_secs(30))?
+    if mode == "train" {
+        for method in [finetune.Tuning.LoRA, QLoRA, Full] { train(mut group, dir, method)? }
+        assert group.rounds() == 9
+    } else {
+        assert mode == "graph"
+        let scale: f32 = if group.rank() == 0 { 0.5 } else { 0.25 }
+        mut job = finetune.dense(base(scale)?, finetune.Config(method: Full))?
+        let before = gguf.encode(job.weights()?)
+        assert job.train_distributed(mut group, Mat.full([1, 2], 1), Mat.zeros([1, 2])).is_err()
+        assert job.steps() == 0 && before == gguf.encode(job.weights()?)
+    }
+    group.close()
+}
+
+fn main() ! Error {
+    let args = env.args()
+    if !args.is_empty() { return worker(args[0], args[1]) }
+    let dir = fs.temp_dir()?
+    distributed.launch(env.program(), ["train", dir], 3)?
+    for method in [finetune.Tuning.LoRA, QLoRA, Full] {
+        let first = fs.read_bytes(f"{dir}/{method}-0")?
+        for i in 1..3 { assert fs.read_bytes(f"{dir}/{method}-{i}")? == first }
+    }
+    distributed.launch(env.program(), ["graph", dir], 2)?
+    fs.remove(dir, all: true)?
+    print("branched GGUF: 9 reductions, equal checkpoints and rejected graph mismatch")
+}

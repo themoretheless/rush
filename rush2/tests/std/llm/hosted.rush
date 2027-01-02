@@ -150,7 +150,8 @@ fn serve_loop(listener: net.Listener, expected_reqs: int) -> int ! Error {
 fn main() ! Error {
     let listener = net.listen("127.0.0.1:0")?
     let port = listener.port()
-    let srv = spawn serve_loop(listener, 12)
+    // Two tools, three retry attempts, three errors, two chat, two responses and one invoice.
+    let srv = spawn serve_loop(listener, 13)
 
     let program = f"""
 struct Invoice {{ number: str, total: f64, note: str? }}

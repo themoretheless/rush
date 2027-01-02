@@ -1,0 +1,23 @@
+//! Pass Qwen2.5 0.5B Q5_0. The document, independently of the
+//! model, says how many rows there are. Never deduplicate the model's output.
+struct Line { text: str, count: int, price: f64 }
+struct Invoice<n> { number: str, lines: [Line; n], total: f64 }
+
+fn balanced<n>(bill: Invoice<n>) ! Error {
+    let sum = bill.lines.map(|l| l.price * l.count).sum()
+    if (sum - bill.total).abs() > 0.005 { return Err("the line items do not add up") }
+}
+
+fn main() ! Error {
+    let model = llm.open(env.args()[0], context: 16384, memory: 8 * GIB)?
+    mut chat = model.chat(system: "You answer briefly.")
+    _ = chat.send("What is a fillet?")?
+    let scan = "Invoice number: 420. One line. Description: apple. Quantity: 2. Price per item: 3. Total: 6.\n"
+    let bill = chat.ask_checked<Invoice<1>>(f"Copy the data of this invoice:\n{scan}", balanced<1>)?
+    assert bill == Invoice<1>("420", [Line("apple", 2, 3.0)], 6.0), json.stringify(bill)
+    print(json.stringify(bill))
+    let second = "Invoice number: 555. One line. Description: tea. Quantity: 4. Price per item: 7. Total: 28.\n"
+    let tea = chat.ask_checked<Invoice<1>>(f"Copy the data of this invoice:\n{second}", balanced<1>)?
+    assert tea == Invoice<1>("555", [Line("tea", 4, 7.0)], 28.0), json.stringify(tea)
+    print(json.stringify(tea))
+}

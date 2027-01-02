@@ -21,6 +21,7 @@
 #define EILSEQ 92
 
 #define QUEUE_BIT 62
+#define SOCKET_BIT 61                  // Winsock handles must use closesocket
 #define WIDE_UNITS (PATH_AREA + 40)     // of a path in UTF-16, with a prefix of the system
 #define WIDE_BYTES (2 * WIDE_UNITS)
 

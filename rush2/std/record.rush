@@ -8,6 +8,64 @@ pub struct Rec<s> { tape: Ptr<nn.Tape>, v: nn.Var<s>, pub shape: Shape<s> }
 /// The tape of a recording, handed to every recorded function
 pub struct Recorder { tape: Ptr<nn.Tape> }
 
+/// The virtual call returns the output slot, never a pointer obtained
+/// through an unknown implementation. The only owner is the input tape.
+pub struct Traced<input, output> { pub forward: dyn fn(Rec<input>) -> nn.Var<output> }
+impl<input, output> Traced<input, output> {
+    pub fn call(self, x: Rec<input>) -> Rec<output> { rec(x.tape, (self.forward)(x)) }
+}
+pub fn check_layer<s>(t: Recorder, x: Rec<s>) {
+    assert on_tape(t, x), "an input or output of the layer belongs to a different recording"
+}
+pub fn layer_result<s>(t: Recorder, y: Rec<s>) -> nn.Var<s> {
+    check_layer(t, y)
+    y.v
+}
+
+pub fn on_recording<s>(t: Recorder, y: Rec<s>) -> Rec<s> {
+    rec(t.tape, layer_result(t, y))
+}
+
+// Only the slot changes around the loop. Every virtual call checks that
+// both values belong to this tape, including nested and repeated layers.
+pub fn apply_layers<s>(x: Rec<s>, layers: [Traced<s, s>]) -> Rec<s> {
+    mut slot = x.v
+    for i in 0..layers.len() { slot = (layers[i].forward)(rec(x.tape, slot)) }
+    rec(x.tape, slot)
+}
+
+// A route stores two offsets per selected row, independent of the total
+// expert count. Preserve the score order used by the forward denominator.
+pub fn route_experts<n, width, count>(x: Rec<[n, width]>, scores: Rec<[n, count]>, experts: [Traced<[_, width], [_, width]>],
+                                      used: int, normalize: bool = true) -> Rec<[n, width]> {
+    assert on_tape(Recorder(x.tape), scores), "router belongs to another recording"
+    assert scores.shape == [x.shape[0], experts.len()], "router and expert list disagree"
+    let groups = nn.selections(x.tape.at(0).get(scores.v), used, normalize)
+    mut y = nn.Mat<n, width>.zeros(x.shape)
+    mut slots = List<int>()
+    slots.resize(2 * used * x.shape[0], 0)
+    mut needs = scores.v.needs
+    for (j, batch) in groups.enumerate() {
+        if batch.rows.is_empty() { continue }
+        let v = (experts[j].forward)(embedding(x, batch.rows))
+        nn.scatter_expert(mut y, batch, x.tape.at(0).get(v))
+        needs = needs || v.needs
+        for (r, slot) in batch.slots.enumerate() {
+            slots[2 * slot] = scores.v.at + batch.rows[r] * scores.shape[1] + j
+            slots[2 * slot + 1] = v.at + r * x.shape[1]
+        }
+    }
+    let first = if needs { x.tape.at(0).indices(slots) } else { 0 }
+    rec(x.tape, x.tape.at(0).push(Route(x.shape[1], used, normalize), y, needs, first))
+}
+
+/// Record each element once, in field order, preserving the fixed array length.
+pub fn enter_array<A, B, n>(xs: [A; n], enter: fn(A) -> B) -> [B; n] {
+    mut out = mem.zero<[B; n]>()
+    for i in 0..n { out[i] = enter(xs[i]) }
+    out
+}
+
 impl Recorder {
     /// A tensor enters the tape: as a parameter whose derivative is wanted, or as a constant
     pub fn enter<s>(self, x: Tensor<f32, s>, leaf: bool) -> Rec<s> { rec(self.tape, if leaf { self.tape.at(0).leaf(x) } else { self.tape.at(0).constant(x) }) }
@@ -35,7 +93,7 @@ impl<s> Rec<s> {
     pub fn len(self) -> int { self.v.len() }
     pub fn reshape<r>(self, shape: Shape<r>) -> Rec<r> { rec(self.tape, self.v.reshape(tensor.filled(shape, self.v.len()))) }
     /// The rows a..b: t[a..b]
-    pub fn part(self, a: int, b: int) -> Rec<s> { rec(self.tape, self.v.part(a, b)) }
+    pub fn part(self, a: int, b: int) -> Rec<[_; s]> { rec(self.tape, self.v.part(a, b)) }
     /// Primal scalar value (used for comparisons / branching)
     pub fn item(self) -> f32 { nn.value_of(self.tape.at(0), self.v.reshape([1])) }
     /// Single element read `t[i, j, ...]` as a recorded scalar
@@ -72,6 +130,10 @@ impl<s> Rec<s> {
     pub fn abs(self) -> Rec<s> { self.each(Abs) }
 }
 impl<n, k> Rec<[n, k]> {
+    pub fn matmul_transposed<m>(self, o: Rec<[m, k]>) -> Rec<[n, m]> {
+        assert on_tape(Recorder(self.tape), o), "projection weights belong to another recording"
+        rec(self.tape, nn.matmul_transposed(mut self.tape.at(0), self.v, o.v))
+    }
     pub fn matmul<m>(self, o: Rec<[k, m]>) -> Rec<[n, m]> { rec(self.tape, nn.matmul(mut self.tape.at(0), self.v, o.v)) }
     pub fn transpose(self) -> Rec<[k, n]> { rec(self.tape, nn.transpose(mut self.tape.at(0), self.v)) }
     pub fn row(self, i: int) -> Rec<[_]> { rec(self.tape, self.v.row(i, [self.shape[1]])) }
@@ -99,15 +161,36 @@ impl<s> Div<Rec<s>, Rec<s>> for Rec<s> { fn div(self, o: Rec<s>) -> Rec<s> { sel
 impl<s> Div<f32, Rec<s>> for Rec<s> { fn div(self, k: f32) -> Rec<s> { self.number(Divide, k, false) } }
 impl<s> Div<Rec<s>, Rec<s>> for f32 { fn div(self, x: Rec<s>) -> Rec<s> { x.number(Divide, self, true) } }
 
+/// Apply the ordinary narrowing check to a recorded tensor operand.
+pub fn as_shape<s>(x: Rec<s>) -> Rec<s> { x }
+
 // The kernels of nn under their names
+pub fn frozen_project<n, input, output>(x: Rec<[n, input]>, base: nn.FrozenLinear<input, output>) -> Rec<[n, output]> {
+    rec(x.tape, nn.frozen_project_r(mut x.tape.at(0), x.v, base))
+}
+pub fn add_bias<n, d>(x: Rec<[n, d]>, bias: Rec<[d]>) -> Rec<[n, d]> {
+    assert on_tape(Recorder(x.tape), bias), "bias belongs to another recording"
+    rec(x.tape, nn.add_bias_r(mut x.tape.at(0), x.v, bias.v))
+}
+pub fn scale_columns<n, d>(x: Rec<[n, d]>, gain: Rec<[d]>) -> Rec<[n, d]> {
+    assert on_tape(Recorder(x.tape), gain), "gain belongs to another recording"
+    rec(x.tape, nn.scale_columns_r(mut x.tape.at(0), x.v, gain.v))
+}
 pub fn embedding<n, d>(table: Rec<[n, d]>, ids: [int]) -> Rec<[_, d]> { rec(table.tape, nn.embedding_r(mut table.tape.at(0), table.v, ids)) }
 pub fn rms_norm<s>(x: Rec<s>, eps: f32 = 1e-6) -> Rec<s> { rec(x.tape, nn.rms_norm_r(mut x.tape.at(0), x.v, eps: eps)) }
 pub fn layer_norm<s>(x: Rec<s>, eps: f32 = 1e-5) -> Rec<s> { rec(x.tape, nn.layer_norm_r(mut x.tape.at(0), x.v, eps: eps)) }
-pub fn softmax<s>(x: Rec<s>) -> Rec<s> { rec(x.tape, nn.softmax_r(mut x.tape.at(0), x.v)) }
+pub fn softmax<s>(x: Rec<s>, axis: int = -1) -> Rec<s> { rec(x.tape, nn.softmax_r(mut x.tape.at(0), x.v, axis: axis)) }
 pub fn log_softmax<s>(x: Rec<s>) -> Rec<s> { rec(x.tape, nn.log_softmax_r(mut x.tape.at(0), x.v)) }
-pub fn rope<t, h, d>(x: Rec<[t, h, d]>, offset: int = 0, base: f32 = 10000) -> Rec<[t, h, d]> { rec(x.tape, nn.rope_r(mut x.tape.at(0), x.v, offset: offset, base: base)) }
+pub fn rope<t, h, d>(x: Rec<[t, h, d]>, offset: int = 0, base: f32 = 10000,
+                     frequencies: [f64] = [], neighbours: bool = false) -> Rec<[t, h, d]> {
+    rec(x.tape, nn.rope_r(mut x.tape.at(0), x.v, offset:, base:, frequencies:, neighbours:))
+}
 pub fn attention<t, h, d>(q: Rec<[t, h, d]>, k: Rec<[t, h, d]>, v: Rec<[t, h, d]>, causal: bool = true) -> Rec<[t, h, d]> {
     rec(q.tape, nn.attention_r(mut q.tape.at(0), q.v, k.v, v.v, causal: causal))
+}
+pub fn grouped_attention<t, h, g, d>(q: Rec<[t, h, d]>, k: Rec<[t, g, d]>, v: Rec<[t, g, d]>,
+                                     causal: bool = true, window: int = 0) -> Rec<[t, h, d]> {
+    rec(q.tape, nn.grouped_attention_r(mut q.tape.at(0), q.v, k.v, v.v, causal:, window:))
 }
 pub fn flash_attention<t, h, d>(q: Rec<[t, h, d]>, k: Rec<[t, h, d]>, v: Rec<[t, h, d]>, causal: bool = true, block_q: int = 32, block_kv: int = 32) -> Rec<[t, h, d]> {
     rec(q.tape, nn.flash_attention_r(mut q.tape.at(0), q.v, k.v, v.v, causal: causal, block_q: block_q, block_kv: block_kv))
@@ -117,28 +200,159 @@ pub fn conv2d<h, w, c, a, b, o>(x: Rec<[h, w, c]>, kernel: Rec<[a, b, c, o]>, st
 }
 pub fn cross_entropy<n, v>(logits: Rec<[n, v]>, targets: [int]) -> Rec<[1]> { rec(logits.tape, nn.cross_entropy_r(mut logits.tape.at(0), logits.v, targets)) }
 
-/// f runs with a tape of its own: the parameters, entered by `enter`, go in, the loss comes out. The tape lives here, longer than everything that
-/// knows its address: neither f nor enter can keep a Rec, their results are a loss and what f gets
-fn run<X, R>(f: fn(Recorder, R) -> Rec<[1]>, at: X, enter: fn(Recorder, X) -> R) -> (f32, X) {
-    // The memory of a recording is given back here; only the value and the derivatives go out
+// For fine tuning the tape owns the activations. It borrows the frozen model
+// only while computing products, so it never copies a vocabulary onto the tape.
+fn values<s>(x: Rec<s>) -> [f32] { x.tape.at(0).span(x.v.at, x.len()) }
+fn stack(rows: [Rec<[_, _]>]) -> Rec<[_, _]> {
+    let d = rows[0].shape[1]
+    let p = rows[0].tape
+    mut slots = List<int>.with_capacity(rows.len())
+    mut items = List<f32>()
+    mut needs = false
+    for r in rows {
+        assert r.shape == [1, d]
+        assert on_tape(Recorder(p), r), "rows belong to different recordings"
+        slots.push(r.v.at)
+        items.extend(values(r))
+        needs = needs || r.v.needs
+    }
+    let first = if needs { p.at(0).indices(slots) } else { 0 }
+    rec(p, p.at(0).push(StackRows(d, first), Tensor<f32, [_, _]>(items: items, shape: [rows.len(), d]), needs))
+}
+fn fixed(x: Rec<[_, _]>, index: int, part: int, y: Tensor<f32, [_, _]>) -> Rec<[_, _]> {
+    rec(x.tape, x.tape.at(0).push(Frozen(index, part, x.len()), y, x.v.needs, x.v.at))
+}
+fn rotate(x: Rec<[_, _]>, heads: int, speed: [f64], neighbours: bool) -> Rec<[_, _]> {
+    let (n, d) = (x.shape[0], speed.len() * 2)
+    assert x.shape[1] == heads * d
+    let a[p in 0..n, j in 0..speed.len()] = f64(p) * speed[j]
+    let c = a.map(|v| f32(v.cos()))
+    let s = a.map(|v| f32(v.sin()))
+    let y = nn.rotate_pairs(values(x), heads, d, c.flatten(), s.flatten(), neighbours, false)
+    let cos = x.tape.at(0).constant(c)
+    let sin = x.tape.at(0).constant(s)
+    rec(x.tape, x.tape.at(0).push(Rotate(heads, d, neighbours), Tensor<f32, [_, _]>(items: y, shape: x.shape), x.v.needs, x.v.at, cos.at, sin.at))
+}
+
+fn on_tape<s>(t: Recorder, x: Rec<s>) -> bool {
+    x.tape.cast<u8>().minus(t.tape.cast<u8>()) == 0
+}
+
+fn project_loss(f: fn(Recorder, [Rec<[_, _]>]) -> Rec<[1]>, at: List<Tensor<f32, [_, _]>>,
+                pull: fn(int, int, [f32], mut [f32]), grad: bool, device: Device) -> (f32, List<Tensor<f32, [_, _]>>) {
+    try_loss(|t, ps| Ok(f(t, ps)), at, pull, grad, device, false).unwrap()
+}
+
+// For a user-defined projection graph name and shape checks can fail at
+// any layer. Finish validation before requesting a derivative or update.
+fn try_loss(f: fn(Recorder, [Rec<[_, _]>]) -> Rec<[1]> ! Error, at: List<Tensor<f32, [_, _]>>,
+            pull: fn(int, int, [f32], mut [f32]), grad: bool, device: Device,
+            connected: bool) -> (f32, List<Tensor<f32, [_, _]>>) ! Error {
+    mut out = List<Tensor<f32, [_, _]>>()
+    let value = visit_loss(f, at, pull, grad, device, connected, |_, xs| {
+        copy_derivative(at, xs, mut out)
+        Ok(())
+    })?
+    Ok((value, out))
+}
+
+fn copy_derivative(at: List<Tensor<f32, [_, _]>>, xs: [f32], mut out: List<Tensor<f32, [_, _]>>) {
+    assert out.is_empty()
+    out.reserve(at.len())
+    mut start = 0
+    for i in 0..at.len() {
+        let end = start + at[i].len()
+        out.push(Tensor<f32, [_, _]>.from(xs[start..end], at[i].shape))
+        start = end
+    }
+    assert start == xs.len()
+}
+
+// A batch can consume the adjoints while the tape is live. The callback
+// sees the same fixed matrix layout on every example, including zero leaves.
+fn visit_loss(f: fn(Recorder, [Rec<[_, _]>]) -> Rec<[1]> ! Error, at: List<Tensor<f32, [_, _]>>,
+              pull: fn(int, int, [f32], mut [f32]), grad: bool, device: Device, connected: bool,
+              visit: fn(f32, [f32]) ! Error) -> f32 ! Error {
     region {
-        mut tape = nn.Tape()
+        mut tape = nn.Tape(device: device)
+        tape.owner = Some(mem.region_of(mut tape.values).0)
         let t = Recorder(tape: Ptr.of(mut tape))
-        let loss = f(t, enter(t, at))
-        nn.derivative(mut tape, loss.v, at)
+        mut leaves: List<Rec<[_, _]>> = []
+        for i in 0..at.len() { leaves.push(rec(t.tape, t.tape.at(0).parameter(at[i], grad))) }
+        let loss = f(t, leaves)?
+        if !on_tape(t, loss) { return Err(Error("loss from a different recording")) }
+        if connected && grad && !loss.v.needs { return Err(Error("loss is independent of every selected tensor")) }
+        let value = loss.item()
+        if grad {
+            nn.projection_backward(mut tape, loss.v, at, pull)
+            visit(value, tape.grads[..tape.prefix])?
+        }
+        Ok(value)
     }
 }
-fn run_precision<X, R>(f: fn(Recorder, R) -> Rec<[1]>, at: X, precision: nn.Precision, enter: fn(Recorder, X) -> R) -> (f32, X) {
+
+// Evaluate the very same projection graph used by training. Only the
+// requested output survives the recording, no Rec may escape its tape.
+fn project_output(f: fn(Recorder, [Rec<[_, _]>]) -> Rec<[_, _]>, at: List<Tensor<f32, [_, _]>>,
+                  device: Device) -> List<f32> {
+    try_output(|t, ps| Ok(f(t, ps)), at, device).unwrap().items
+}
+
+fn try_output(f: fn(Recorder, [Rec<[_, _]>]) -> Rec<[_, _]> ! Error, at: List<Tensor<f32, [_, _]>>,
+              device: Device) -> Tensor<f32, [_, _]> ! Error {
     region {
-        mut tape = nn.Tape(precision: precision)
+        mut tape = nn.Tape(device: device)
+        tape.owner = Some(mem.region_of(mut tape.values).0)
+        let t = Recorder(tape: Ptr.of(mut tape))
+        mut leaves: List<Rec<[_, _]>> = []
+        for i in 0..at.len() { leaves.push(rec(t.tape, t.tape.at(0).parameter(at[i], false))) }
+        let out = f(t, leaves)?
+        if !on_tape(t, out) { return Err(Error("output from a different recording")) }
+        Ok(Tensor<f32, [_, _]>(items: List.from(values(out)), shape: out.shape))
+    }
+}
+
+/// f runs with a tape of its own: the parameters, entered by `enter`, go in, the loss comes out. The tape lives here, longer than everything that
+/// knows its address: neither f nor enter can keep a Rec, their results are a loss and what f gets
+fn forward<X, R>(f: fn(Recorder, R) -> Rec<[1]>, at: X, enter: fn(Recorder, X) -> R, device: Device = Cpu) -> f32 {
+    // Same forward kernels and accumulation order as training. Discard
+    // the tape without allocating adjoints or running the backward pass.
+    region {
+        mut tape = nn.Tape(device: device)
+        tape.owner = Some(mem.region_of(mut tape.values).0)
+        let t = Recorder(tape: Ptr.of(mut tape))
+        f(t, enter(t, at)).item()
+    }
+}
+
+fn run<X, R>(f: fn(Recorder, R) -> Rec<[1]>, at: X, enter: fn(Recorder, X) -> R,
+             device: Device = Cpu, precision: nn.Precision = F32) -> (f32, X) {
+    // The output tree lives outside the tape region. Only the scalar
+    // crosses that boundary, even when X contains dynamic layers.
+    mut g = at
+    let value = region {
+        mut tape = nn.Tape(device: device, precision: precision)
+        tape.owner = Some(mem.region_of(mut tape.values).0)
         let t = Recorder(tape: Ptr.of(mut tape))
         let loss = f(t, enter(t, at))
-        nn.derivative(mut tape, loss.v, at)
+        nn.derivative_into(mut tape, loss.v, mut g)
     }
+    (value, g)
 }
 /// What calls of nn.value_and_grad, nn.grad, nn.check_grad, nn.value_and_grad_precision and nn.grad_precision become; plain is the function as it was written
 pub fn value_and_grad<X, R>(f: fn(Recorder, R) -> Rec<[1]>, at: X, enter: fn(Recorder, X) -> R) -> (f32, X) { run(f, at, enter) }
-pub fn value_and_grad_precision<X, R>(f: fn(Recorder, R) -> Rec<[1]>, at: X, precision: nn.Precision, enter: fn(Recorder, X) -> R) -> (f32, X) { run_precision(f, at, precision, enter) }
-pub fn grad_precision<X, R>(f: fn(Recorder, R) -> Rec<[1]>, at: X, precision: nn.Precision, enter: fn(Recorder, X) -> R) -> X { run_precision(f, at, precision, enter).1 }
+pub fn value_and_grad_on<X, R>(f: fn(Recorder, R) -> Rec<[1]>, at: X, device: Device, enter: fn(Recorder, X) -> R) -> (f32, X) ! Error {
+    Ok(run(f, at, enter, device: nn.training_device(device)?))
+}
+pub fn grad_on<X, R>(f: fn(Recorder, R) -> Rec<[1]>, at: X, device: Device, enter: fn(Recorder, X) -> R) -> X ! Error {
+    Ok(run(f, at, enter, device: nn.training_device(device)?).1)
+}
+pub fn value_and_grad_precision<X, R>(f: fn(Recorder, R) -> Rec<[1]>, at: X, precision: nn.Precision, enter: fn(Recorder, X) -> R) -> (f32, X) { run(f, at, enter, precision: precision) }
+pub fn grad_precision<X, R>(f: fn(Recorder, R) -> Rec<[1]>, at: X, precision: nn.Precision, enter: fn(Recorder, X) -> R) -> X { run(f, at, enter, precision: precision).1 }
 pub fn grad<X, R>(f: fn(Recorder, R) -> Rec<[1]>, at: X, enter: fn(Recorder, X) -> R) -> X { run(f, at, enter).1 }
 pub fn check_grad<X, R>(f: fn(Recorder, R) -> Rec<[1]>, at: X, enter: fn(Recorder, X) -> R, plain: fn(X) -> f32, step: f32 = 1e-3) -> f32 { nn.compare(plain, at, run(f, at, enter).1, step) }
+
+/// Both closures capture the same layer, evaluated at the original call site.
+pub fn check_layer_grad<X, R>(f: (fn(Recorder, R) -> Rec<[1]>, fn(X) -> f32), at: X, enter: fn(Recorder, X) -> R, step: f32 = 1e-3) -> f32 {
+    check_grad(f.0, at, enter, f.1, step)
+}

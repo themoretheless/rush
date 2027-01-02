@@ -1,0 +1,17 @@
+//! spec: 5.3 cancelling a parent also interrupts its waiting child
+//! expect:
+//! | 2
+fn main() {
+    let a = Atomic(u32(0))
+    let ready = Channel<bool>(1)
+    let parent = spawn {
+        let inner = spawn {
+            ready.send(true)
+            sync.atomic_wait(a, u32(0), 2_000_000_000)
+        }
+        inner.join()
+    }
+    assert ready.recv() == Some(true)
+    parent.cancel()
+    print(parent.join())
+}

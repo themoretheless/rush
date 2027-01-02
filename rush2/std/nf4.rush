@@ -1,0 +1,222 @@
+//! Frozen projections for fine tuning. Codes are packed in training memory only.
+//! GGUF on disk keeps its original types. The read and transpose paths use the
+//! very same decoded values. No full-size f32 copy of the base is needed.
+
+// NormalFloat quantiles, as in the QLoRA codebook (Dettmers et al., 2023).
+const LEVELS: [f32; 16] = [
+    -1, -0.696192801, -0.525073051, -0.394917488, -0.284441382, -0.184773430, -0.091050036, 0,
+    0.079580300, 0.160930201, 0.246112302, 0.337915242, 0.440709829, 0.562617004, 0.722956836, 1
+]
+const BLOCK = 64
+const GROUP = 256
+
+fn nearest(x: f32) -> int noalloc {
+    mut lo = 0
+    for jump in [8, 4, 2, 1] {
+        let i = lo + jump
+        if x > (LEVELS[i - 1] + LEVELS[i]) * 0.5 { lo = i }
+    }
+    lo
+}
+
+/// A tensor with the last dimension contiguous, including expert stacks.
+/// The scales of 256 successive blocks share an affine 8-bit quantizer.
+pub struct Matrix {
+    rows: int, cols: int
+    // A packed matrix is immutable. An adapter or a snapshot can share
+    // these runs without duplicating the frozen base with every gradient.
+    packed: [u8], scales: [u8], low: [f32], high: [f32]
+    // Position of the first value relative to the first scale group.
+    // A submatrix can start on the high nibble in the middle of a block.
+    offset: int = 0
+}
+
+/// Convert a matrix or a stack of matrices. Neither the source nor a dense
+/// copy of it is retained. The final row and block may have odd lengths.
+pub fn pack(w: weights.Weight) -> Matrix ! Error {
+    if !ggml.valid(w) { return Err(Error(f"cannot pack {w.name} with shape {w.shape} and type {w.kind.text()}", Format)) }
+    let count = tensor.count(w.shape)
+    let cols = w.shape[^1]
+    let blocks = (count + BLOCK - 1) / BLOCK
+    let groups = (blocks + GROUP - 1) / GROUP
+    mut codes = List<u8>.with_capacity((count + 1) / 2)
+    mut scales = List<u8>.with_capacity(blocks)
+    mut low = List<f32>.with_capacity(groups)
+    mut high = List<f32>.with_capacity(groups)
+    mut row = List<f32>()
+    row.resize(cols, 0)
+    mut chunk = [f32(0); BLOCK]
+    mut maxima = [f32(0); GROUP]
+    mut pos = 0
+    mut next = 0
+    for group in 0..groups {
+        let n = GROUP.min(blocks - group * GROUP)
+        mut (lo, hi) = (f32.INFINITY, f32(0))
+        for b in 0..n {
+            let len = BLOCK.min(count - pos)
+            mut peak: f32 = 0
+            for i in 0..len {
+                if pos == next { w.row(pos / cols, mut row); next += cols }
+                let x = row[cols + pos - next]
+                if !x.is_finite() { return Err(Error(f"nonfinite weight in {w.name} at {pos}", Format)) }
+                peak = peak.max(x.abs())
+                chunk[i] = x
+                pos += 1
+            }
+            lo = lo.min(peak)
+            hi = hi.max(peak)
+            maxima[b] = peak
+            let factor = if peak == 0 { f32(1) } else { peak }
+            for i in 0..(len + 1) / 2 {
+                let a = nearest(chunk[i * 2] / factor)
+                let c = if i * 2 + 1 < len { nearest(chunk[i * 2 + 1] / factor) } else { 7 }
+                codes.push(u8(a | (c << 4)))
+            }
+        }
+        low.push(lo)
+        high.push(hi)
+        for i in 0..n {
+            let x = if hi == lo { f32(0) } else { (maxima[i] - lo) / (hi - lo) }
+            scales.push(u8(int(x * 255 + 0.5)))
+        }
+    }
+    Ok(Matrix(rows: count / cols, cols: cols, packed: codes, scales: scales, low: low, high: high))
+}
+
+impl Matrix {
+    /// Bytes of 4-bit values and both levels of scales, excluding array descriptors.
+    pub fn bytes(self) -> int { self.packed.len() + self.scales.len() + self.low.len() * 8 }
+
+    /// Keep the exact codes and both levels of scales for a range of rows.
+    pub fn rows_view(self, first: int, count: int) -> Matrix noalloc {
+        assert first >= 0 && count > 0 && first <= self.rows - count, "invalid NF4 rows"
+        let start = self.offset + first * self.cols
+        let end = start + count * self.cols
+        let per = BLOCK * GROUP
+        let bytes = self.offset / 2
+        let blocks = self.offset / BLOCK
+        Matrix(count, self.cols,
+               self.packed[start / 2 - bytes..(end + 1) / 2 - bytes],
+               self.scales[start / BLOCK - blocks..(end + BLOCK - 1) / BLOCK - blocks],
+               self.low[start / per..(end + per - 1) / per],
+               self.high[start / per..(end + per - 1) / per], start % per)
+    }
+
+    fn unpack(self, from: int, mut out: [f32]) noalloc {
+        assert from >= 0 && from <= self.rows * self.cols - out.len()
+        let start = self.offset + from
+        let bytes = self.offset / 2
+        let blocks = self.offset / BLOCK
+        mut i = 0
+        while i < out.len() {
+            let b = (start + i) / BLOCK
+            let g = b / GROUP
+            let scale = self.low[g] + (self.high[g] - self.low[g]) * (f32(self.scales[b - blocks]) / 255)
+            let end = out.len().min((b + 1) * BLOCK - start)
+            if (start + i) % 2 == 1 {
+                out[i] = LEVELS[int(self.packed[(start + i) / 2 - bytes]) >> 4] * scale
+                i += 1
+            }
+            while i + 1 < end {
+                let v = int(self.packed[(start + i) / 2 - bytes])
+                out[i] = LEVELS[v & 15] * scale
+                out[i + 1] = LEVELS[v >> 4] * scale
+                i += 2
+            }
+            if i < end {
+                out[i] = LEVELS[int(self.packed[(start + i) / 2 - bytes]) & 15] * scale
+                i += 1
+            }
+        }
+    }
+
+    /// One row. Rows of a stack are numbered consecutively across experts.
+    pub fn row(self, i: int, mut out: [f32]) noalloc {
+        assert 0 <= i < self.rows && out.len() == self.cols
+        self.unpack(i * self.cols, mut out)
+    }
+
+    /// Apply a frozen matrix to one or more vectors, or its transpose to adjoints.
+    pub fn products(self, x: [f32], mut out: [f32], transpose: bool = false) noalloc {
+        self.apply(0, self.rows, x, mut out, transpose)
+    }
+
+    // Decode at most 128 KiB per panel even when a row is very wide. This
+    // path is shared by the training forward pass and inference with adapters.
+    fn apply(self, start: int, rows: int, x: [f32], mut out: [f32], transpose: bool) noalloc {
+        let cols = self.cols
+        let (a, b) = if transpose { (rows, cols) } else { (cols, rows) }
+        assert start >= 0 && rows > 0 && start <= self.rows - rows
+        assert x.len() % a == 0 && out.len() == x.len() / a * b
+        if out.is_empty() { return }
+        mut tile = [f32(0); 32768]
+        let batch = x.len() / a
+        let height = (tile.len() / cols).max(1)
+        mut first = 0
+        while first < rows {
+            let n = height.min(rows - first)
+            mut left = 0
+            while left < cols {
+                let width = tile.len().min(cols - left)
+                self.unpack((start + first) * cols + left, mut tile[..n * width])
+                ggml.panel(tile, n, width, x, mut out, batch, rows, cols, first, left, transpose)
+                left += width
+            }
+            first += n
+        }
+    }
+}
+
+test "both directions use the same f32 values, including the last partial tile" {
+    mut rng = Rng(seed: 719)
+    for (n, k) in [(133, 512), (3, 33024)] {
+        let w = Tensor<f32, [_, _]>.randn([n, k], mut rng)
+        let x = Tensor<f32, [_, _]>.randn([3, k], mut rng)
+        let g = Tensor<f32, [_, _]>.randn([3, n], mut rng)
+        mut data = weights.Weights()
+        data.add("q4", w.quantize<q4_0>())
+        data.add("q4k", w.quantize<q4_k>())
+        data.add("q5", w.quantize<q5_0>())
+        data.add("q5k", w.quantize<q5_k>())
+        data.add("q6k", w.quantize<q6_k>())
+        data.add("q8", w.quantize<q8_0>())
+        data.add("f16", w.quantize<f16>())
+        data.add("bf16", w.quantize<bf16>())
+        data.add("f32", w)
+        for t in data.tensors() {
+            let full = t.to_tensor<[_, _]>().unwrap()
+            mut y = List<f32>()
+            y.resize(3 * n, f32.NAN)
+            ggml.forward(t, x.flatten(), mut y)
+            assert y == x.matmul(full.transpose()).flatten(), f"forward {t.name}, {n} x {k}"
+            mut dx = List<f32>()
+            dx.resize(3 * k, f32.NAN)
+            ggml.transpose(t, g.flatten(), mut dx)
+            assert dx == g.matmul(full).flatten(), f"pullback {t.name}, {n} x {k}"
+        }
+        let q = pack(data.get("f32").unwrap()).unwrap()
+        mut dense = List<f32>()
+        dense.resize(n * k, 0)
+        q.unpack(0, mut dense)
+        let full = Tensor<f32, [_, _]>.from(dense, [n, k])
+        mut y = List<f32>()
+        y.resize(3 * n, f32.NAN)
+        q.products(x.flatten(), mut y)
+        assert y == x.matmul(full.transpose()).flatten()
+        mut dx = List<f32>()
+        dx.resize(3 * k, f32.NAN)
+        q.products(g.flatten(), mut dx, transpose: true)
+        assert dx == g.matmul(full).flatten()
+    }
+}
+
+test "native dequantization checks the source, destination and whole blocks" {
+    mut y = [f32(1); 256]
+    for (kind, n, size) in [(0, 32, 34), (1, 32, 18), (2, 256, 144), (3, 256, 210)] {
+        let data = [u8(0); size]
+        assert sys.rk_unpack_quant(kind, n, data[..size - 1], mut y) != 0
+        assert sys.rk_unpack_quant(kind, n - 1, data, mut y) != 0
+        assert sys.rk_unpack_quant(kind, n, data, mut y[..n - 1]) != 0
+    }
+    assert y.all(|v| v == 1)
+}

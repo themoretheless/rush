@@ -1,0 +1,8 @@
+//! spec: 2.4 the method signature also holds for a direct call
+//! error: E0308 at 7:17
+struct Layer { gain: int }
+impl Layer { fn call(self, x: int) -> int { self.gain * x } }
+fn main() {
+    let layer = Layer(2)
+    print(layer("x"))
+}

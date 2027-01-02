@@ -1,0 +1,16 @@
+//! spec: 2.4 a callback may forward mut arguments required by its function type
+//! expect:
+//! | [4, 5, 6]
+//! | 13
+struct Add { by: int }
+impl Add { fn call(self, mut x: int) { x += self.by } }
+fn each(mut xs: List<int>, f: fn(mut int)) { for x in mut xs { f(mut x) } }
+fn main() {
+    mut xs = [1, 2, 3]
+    each(mut xs, Add(3))
+    print(xs)
+    let add: dyn fn(mut int) = Add(4)
+    mut x = 9
+    add(mut x)
+    print(x)
+}

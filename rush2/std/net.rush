@@ -233,14 +233,19 @@ impl Listener {
     /// let b = l.accept()?
     /// ```
     pub fn accept(self) -> Socket ! Error {
+        self.accept_until(sys.FOREVER, PATIENCE)
+    }
+
+    // Collectives need a bounded rendezvous, including peers that never arrive.
+    fn accept_until(self, deadline: int, patience: int) -> Socket ! Error {
         loop {
             mut from = RawAddr()
-            let n = sys.net_accept(self.fd.n, mut from, sys.FOREVER)
+            let n = sys.net_accept(self.fd.n, mut from, deadline)
             // Somebody has hung up before it was their turn: nothing that concerns this program
             if n == -53 || n == -54 { continue }
             sys.done(n, "accept a connection at", self.name)?
             let _ = sys.net_option(n, 1, 1)
-            return Ok(Socket(SysSsl(0), SysFd(n), f"{door.addr_text(from)}:{from.port}", PATIENCE, false))
+            return Ok(Socket(SysSsl(0), SysFd(n), f"{door.addr_text(from)}:{from.port}", patience, false))
         }
     }
 
@@ -284,10 +289,11 @@ impl Socket {
     }
 
     /// Switches a plain TCP socket into blocking mode with OS-level send/receive timeouts.
-    pub fn set_blocking(mut self, timeout_ms: int = 30_000) {
-        if self.ssl.at == 0 && sys.net_blocking(self.fd.n, timeout_ms) == 0 {
-            self.blocking = true
-        }
+    /// On error the socket keeps its previous blocking mode.
+    pub fn set_blocking(mut self, timeout_ms: int = 30_000) ! Error {
+        if self.ssl.at != 0 { return Err(sys.refuse(Unsupported, "set blocking mode on a TLS socket", self.name)) }
+        sys.done(sys.net_blocking(self.fd.n, timeout_ms), "set blocking mode on", self.name)?
+        self.blocking = true
     }
 
     /// Waits until something comes and gives how many bytes it has put into `into`, 0 when the other side has closed the connection.
@@ -313,6 +319,7 @@ impl Socket {
             sys.done(n, "read from", self.name)?
             return Ok(n)
         }
+        if const target.OS == "windows" { return Err(sys.refuse(Unsupported, "TLS read from", self.name)) }
         if into.is_empty() { return Ok(0) }
         let deadline = sys.after(self.patience)
         loop {
@@ -366,6 +373,7 @@ impl Socket {
             for part in data.chunks(PIECE) { sys.done(sys.io_write(self.fd.n, part, sys.after(self.patience)), "write to", self.name)? }
             return Ok(())
         }
+        if const target.OS == "windows" { return Err(sys.refuse(Unsupported, "TLS write to", self.name)) }
         for part in data.chunks(PIECE) {
             mut off = 0
             while off < part.len() {

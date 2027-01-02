@@ -46,6 +46,8 @@ struct Walk {
 }
 
 struct Ext { sums: Sums, tasks: Tasks, consts: Consts, env: Envs, tabs: DynTabs, shares: Shares, say: Says, lanes: SimdState,
+             sizes: Ints,             // dimensions bound on entry: activation, parameter, axis, size, name
+             written: Ints,           // place, expression (0 for a containing layer, -type for a mutable parameter)
              shapes: Imap }                                      // low_simd.r, low_acc.r, low_task.r, consts.r, low_env.r, low_dyn.r, low_res.r, low_clause.r; low_fused.r: function and types, 1 = another shape, 2 = field by field
 
 fn key_mix(key: int) -> int {
@@ -94,7 +96,7 @@ fn walk_new(mut f: Front) -> Walk {
         fa: facts_new(), ist: insts_new(), me: mem_new(),
         act: 0 - 1, pars: 0, args: 0, mode: 0, dbg: 0, tc: ints_new(12288), caps: ints_new(64), ends: ints_new(16), ar: ints_new(64),
         kept: ints_new(64), w2: ints_new(256), wk: ints_new(256), out: ints_new(8), real: 0, lib: ints_new(8), ck: check_new(f), pmut: 0, stat: 0 - 1,
-        sites: imap_new(1024), texts: imap_new(256), ndata: 0, bad: 0, ext: Ext { sums: sums_new(), tasks: tasks_new(), consts: consts_new(), env: envs_new(), tabs: dtabs_new(), shares: shares_new(), say: says_new(f), lanes: simd_state(), shapes: imap_new(64) } }
+        sites: imap_new(1024), texts: imap_new(256), ndata: 0, bad: 0, ext: Ext { sums: sums_new(), tasks: tasks_new(), consts: consts_new(), env: envs_new(), tabs: dtabs_new(), shares: shares_new(), say: says_new(f), lanes: simd_state(), sizes: ints_new(32), written: ints_new(16), shapes: imap_new(64) } }
     ints_fill(w.tc, 12288, 0)
     ints_push(w.caps, 0)
     return w
@@ -119,6 +121,8 @@ fn walk_begin(mut g: Low) {
     g.s.ends.n = 0
     g.s.ar.n = 0
     g.s.kept.n = 0
+    g.s.ext.sizes.n = 0
+    g.s.ext.written.n = 0
     g.s.w2.n = 0
     g.s.wk.n = 0
     g.s.pmut = 0
@@ -197,10 +201,13 @@ fn row(mut f: Front, mut g: Low, ty: int) -> int {
     if g.l.bad != 0 {
         if g.s.bad == 0 {
             let at = if g.s.act >= 0 { f.de.node.d[g.s.ac.d.d[g.s.act]] } else { 0 }
-            low_err(f, g, 510, at)
-            say(f, "the type ")
-            say_ty(f, g.l.bad)
-            say(f, " has no end: each value would contain another, larger one")
+            if g.l.bad < 0 { ice(f, g, "an array still has a symbolic length when computing its layout", at) }
+            else {
+                low_err(f, g, 510, at)
+                say(f, "the type ")
+                say_ty(f, g.l.bad)
+                say(f, " has no end: each value would contain another, larger one")
+            }
         }
         g.l.bad = 0
     }

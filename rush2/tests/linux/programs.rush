@@ -11,7 +11,11 @@ fn main() ! Error {
         if e.is_dir || !e.name.ends_with(".want") { continue }
         let name = e.name[..e.name.len() - 5]
         let exe = path.join(dir, name)
-        if !fs.is_file(exe) { continue }
+        if !fs.is_file(exe) {
+            print(f"FAILED missing program {name}")
+            bad += 1
+            continue
+        }
         let want = fs.read_text(path.join(dir, e.name))?
         let r = proc.run(exe, [], dir: dir, check: false)?
         let got = r.stdout + r.stderr + f"status {r.status}\n"

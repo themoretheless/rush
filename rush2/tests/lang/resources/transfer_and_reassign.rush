@@ -1,0 +1,22 @@
+//! spec: 3.3, 3.4 each iteration transfers its argument before installing another value
+//! expect:
+//! | 3 3 5
+struct Envelope { value: crypto.Secret<str>, label: String }
+fn unpack(item: Envelope) -> int ! Error {
+    let entries = [item]
+    if entries[0].label == "" { return Err("no label") }
+    entries[0].value.len()
+}
+fn main() {
+    mut item = Envelope(crypto.Secret.from_text("a"), "first")
+    mut sum = 0
+    mut errors = 0
+    for i in 0..6 {
+        match unpack(item) {
+            Ok(n) => sum += n
+            Err(e) => { assert e.text == "no label"; errors += 1 }
+        }
+        item = Envelope(crypto.Secret.from_text(if i == 5 { "final" } else { "x" }), if i % 2 == 0 { "" } else { "next" })
+    }
+    print(f"{sum} {errors} {item.value.len()}")
+}

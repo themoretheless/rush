@@ -1,0 +1,15 @@
+//! spec: 9.3 a local Method, a local Request and another use of the text need explicit conversions
+//! error: E0308 at 11:16
+//! error: E0308 at 12:18
+//! error: E0308 at 13:17
+enum Method { Get, Post }
+struct Request { body: [u8] }
+fn verb(x: str) -> str { x }
+fn number(text: str) -> int { json.parse<int>(text) ?? 0 }
+fn other(text: str) -> int { print(text); json.parse<int>(text) ?? 0 }
+fn run(r: http.Request) {
+    print(verb(Method.Get))
+    print(number(Request([49]).body))
+    print(other(r.body))
+}
+fn main() {}

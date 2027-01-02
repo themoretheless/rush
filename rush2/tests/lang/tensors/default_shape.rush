@@ -1,0 +1,8 @@
+//! spec: 2.4 default arguments can use a whole tensor shape
+//! expect:
+//! | ([2, 3], [5, 3])
+struct Channels<s, t = s> { x: Tensor<f32, s>, y: Tensor<f32, t> }
+fn main() {
+    let data = Channels<[_, 3]>(nn.Mat.zeros([2, 3]), nn.Mat.zeros([5, 3]))
+    print((data.x.shape, data.y.shape))
+}

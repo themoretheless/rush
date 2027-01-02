@@ -2404,10 +2404,13 @@ impl Generator {
         b.small_values.push((cs.idx, snap.scope_id))
         self.region_take(mut b, gi)
         self.statements(mut b, self.r.randrange2(1, 4), depth - 1)
+        // Leaving collects the checksums of the live pieces of this
+        // iteration. The reset invalidates those pieces, even when their
+        // chunk stays mapped for reuse by the following turn.
+        self.leave_scope(mut b, snap)
         if self.p.funs[b.fi].cur >= 0 {
             let _ = self.p.funs[b.fi].callx("", "rt_region_reset", [b.regions[gi].at])
         }
-        self.leave_scope(mut b, snap)
         self.p.funs[b.fi].count_end(mut cs)
     }
 

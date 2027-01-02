@@ -1,0 +1,44 @@
+//! Read each column separately from hand-built blocks. Scales, high bits
+//! and nibbles differ across rows, in particular either side of each group
+//! of four. A one-hot input makes the expected result independent of GEMM.
+fn code(row: int, column: int) -> int {
+    (row * 11 + column * 7 + column / 32 * 3) % 32
+}
+
+fn main() {
+    let bits = [0x3c00, 0xc000, 0x3400, 0xb800, 0, 0x7bff, 0x0400, 0x3800]
+    let scales: [f32] = [1, -2, 0.25, -0.5, 0, 65504, 0.00006103515625, 0.5]
+    for rows in [4, 8, 12, 16, 20, 28, 36, 64] {
+        mut bytes = List<u8>()
+        for row in 0..rows {
+            for base in [0, 32] {
+                bytes.push_le(u16(bits[(row + base / 32) % 8]))
+                mut mask = u32(0)
+                for i in 0..32 {
+                    if code(row, base + i) >= 16 { mask |= u32(1) << i }
+                }
+                bytes.push_le(mask)
+                for i in 0..16 {
+                    let lo = code(row, base + i) % 16
+                    let hi = code(row, base + 16 + i) % 16
+                    bytes.push(u8(lo + 16 * hi))
+                }
+            }
+        }
+        let w = weights.Weight(name: "w", kind: Q5_0, shape: [rows, 64], data: bytes)
+        mut y = List<f32>()
+        y.resize(rows + 2, -123)
+        for column in 0..64 {
+            mut x = [f32(0); 64]
+            x[column] = 1
+            w.matvec(x, mut y[1..rows + 1])
+            assert y[0] == -123 && y[^1] == -123
+            for row in 0..rows {
+                let scale = scales[(row + column / 32) % 8]
+                let want = f32(code(row, column) - 16) * scale
+                assert y[row + 1] == want, f"row {row} of {rows}, column {column}"
+            }
+        }
+    }
+    print("Q5_0: 512 one-hot products, scales, all codes and guard values")
+}

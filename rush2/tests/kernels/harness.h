@@ -81,12 +81,24 @@ static inline double unit(void) { return (double)(rnd() >> 11) * 0x1p-53; }
 // ---- time -------------------------------------------------------------------------------------
 extern int thread_selfcounts(int, void *, size_t);
 typedef struct { u64 instructions, cycles; } Counts;
+#ifdef __APPLE__
 static inline Counts counts(int level) { Counts c[4]; memset(c, 0, sizeof c); thread_selfcounts(2, c, 32); return c[level]; }
 static inline double seconds(void) { return clock_gettime_nsec_np(CLOCK_UPTIME_RAW) * 1e-9; }
 static void fast_core(void) { pthread_set_qos_class_self_np(QOS_CLASS_USER_INTERACTIVE, 0); }
 
+#else
+// Linux correctness runs have no Darwin thread counters.
+static inline double seconds(void) {
+    struct timespec t;
+    if (clock_gettime(CLOCK_MONOTONIC, &t)) abort();
+    return t.tv_sec + t.tv_nsec * 1e-9;
+}
+static void fast_core(void) {}
+#endif
+
 // Fewest cycles, instructions and seconds of a piece of code over many rounds on a performance core
 typedef struct { double cycles, instructions, seconds; } Cost;
+#ifdef __APPLE__
 #define MEASURE(cost, budget, rounds, code) do { \
   (cost) = (Cost){1e300, 1e300, 1e300}; \
   double begin_ = seconds(); \
@@ -100,6 +112,17 @@ typedef struct { double cycles, instructions, seconds; } Cost;
     if (i_ < (cost).instructions) (cost).instructions = i_; \
     if (s_ < (cost).seconds) (cost).seconds = s_; \
   } } while (0)
+
+#else
+#define MEASURE(cost, budget, rounds, code) do { \
+  (cost) = (Cost){NAN, NAN, INFINITY}; \
+  double start_ = seconds(); \
+  for (int round_ = 0; round_ < 1000 && (round_ < 3 || seconds() - start_ < (budget)); ++round_) { \
+    double t0_ = seconds(); \
+    for (long rep_ = 0; rep_ < (rounds); ++rep_) { code; __asm__ volatile("" ::: "memory"); } \
+    (cost).seconds = fmin((cost).seconds, (seconds() - t0_) / (rounds)); \
+  } } while (0)
+#endif
 
 static int finish(const char *name) {
   printf("%s: %ld checks, %ld failures\n", name, checks, failures);

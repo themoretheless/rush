@@ -11,6 +11,7 @@ struct Foreign { known: int,         // names below this number may have a meani
                  ed: Ints, edt: Bytes, // places of the repairs in hand, see ed
                  semis: Ints,        // tokens `;` that end a line
                  mine: Ints, seen: int, own: int, // by word: 1 when the package declares it; tokens up to here have been searched for that; the package
+                 console: int,       // a possible binding of console, print or eprint: defer console.log to the checker
                  fuel: int,          // how many tokens may still be looked at ahead of the parser
                  plain: int,         // 1 inside of a pattern: a number is a number
                  brace: int,         // the `{` of a body whose first lines were clauses, or -1
@@ -23,7 +24,7 @@ fn foreign_new(mut nm: Names) -> Foreign {
     mut mine = ints_new(FW_LAST() + 2)
     ints_fill(mine, FW_LAST() + 1, 0)
     return Foreign { known: FW_KNOWN() + 1, test: 0 - 1, lets: 0, alias: ints_new(16), ed: ints_new(64), edt: bytes_new(256),
-                     semis: ints_new(64), mine: mine, seen: 0, own: 0 - 1, fuel: 0, plain: 0, brace: 0 - 1, heads: 0, trait_y: 0, self_y: 0, bars: 0 }
+                     semis: ints_new(64), mine: mine, seen: 0, own: 0 - 1, console: 0, fuel: 0, plain: 0, brace: 0 - 1, heads: 0, trait_y: 0, self_y: 0, bars: 0 }
 }
 
 fn foreign_begin(mut f: Front, mut p: Parser) {
@@ -59,7 +60,7 @@ fn foreign_finish(mut f: Front, mut p: Parser) {
 // Which of the words does the package declare itself? Such a name keeps its meaning
 fn foreign_declared(f: Front, mut p: Parser) {
     let n = f.src.tk.n
-    if p.fo.own != p.own { ints_fill(p.fo.mine, FW_LAST() + 1, 0) ; p.fo.own = p.own ; p.fo.seen = 0 }
+    if p.fo.own != p.own { ints_fill(p.fo.mine, FW_LAST() + 1, 0) ; p.fo.own = p.own ; p.fo.seen = 0 ; p.fo.console = 0 }
     mut i = p.fo.seen
     if p.own > 0 { i = max2(i, f.src.ft.d[p.own]) }
     while i + 1 < n {
@@ -68,6 +69,8 @@ fn foreign_declared(f: Front, mut p: Parser) {
         if f.src.tk.d[i] != TK_NAME() { continue }
         let id = f.src.tv.d[i]
         if id > FW_LAST() || id < NM_USES() { continue }
+        if id == FW_CONSOLE() && (i + 1 == n || f.src.tk.d[i + 1] != PU_DOT()) { p.fo.console = 1 }
+        if (id == NM_PRINT() || id == NM_EPRINT()) && (i + 1 == n || f.src.tk.d[i + 1] != PU_LPAR()) { p.fo.console = 1 }
         // fn not(self) is known only behind a dot
         if k == KW_FN() && i + 3 < n { if f.src.tk.d[i + 1] == PU_LPAR() && (f.src.tk.d[i + 2] == KW_SELF() || (f.src.tk.d[i + 2] == KW_MUT() && f.src.tk.d[i + 3] == KW_SELF())) { continue } }
         if k == KW_FN() || k == KW_STRUCT() || k == KW_ENUM() || k == KW_TRAIT() || k == KW_CONST() || k == KW_STATIC() { p.fo.mine.d[id] = 1 }
@@ -359,6 +362,15 @@ fn foreign_stmt(mut f: Front, mut p: Parser, id: int, next: int) -> int {
 fn foreign_stmt_word(mut f: Front, mut p: Parser, id: int, next: int) -> int {
     let at = p_at(f, p)
     if id == FW_VAR() || id == FW_VAL() || id == FW_AUTO() {
+        // Imported functions and local values may be called auto or val.
+        // A foreign destructuring declaration needs a type or initializer
+        // after its closing bracket. A call can end the block by itself.
+        if next == PU_LPAR() || next == PU_LBRK() {
+            if foreign_mine(p, id) { return 0 - 1 }
+            if next == PU_LBRK() && f.src.te.d[p.pos] == f.src.ts.d[p.pos + 1] { return 0 - 1 }
+            let after = p.mate.d[p.pos + 1 - p.base] + 1
+            if after >= p.stop || (f.src.tk.d[after] != PU_EQ() && f.src.tk.d[after] != PU_COLON()) { return 0 - 1 }
+        }
         if next == TK_NAME() || next == PU_LPAR() || next == PU_LBRK() { return foreign_var(f, p, id) }
         return 0 - 1
     }
@@ -1030,6 +1042,9 @@ fn foreign_for(mut f: Front, mut p: Parser, at: int, label: int, par: int, args:
         return foreign_for_each(f, p, at, label, mate)
     }
     if k == PU_LBRC() {
+        // for {q, k, ..} in layers
+        let close = p_mate(p)
+        if close + 1 < p.stop && f.src.tk.d[close + 1] == KW_IN() { return 0 }
         // for { of Go
         foreign_swap(f, p, 1518, at, f.src.te.d[word], "loop", "`for { }` is written `loop { }`")
         let rec = p_loop_record(f, p, label, 0, 0)

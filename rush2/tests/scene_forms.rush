@@ -1,0 +1,42 @@
+//! Equivalent ways of constructing a scene. Run with rush test tests/scene_forms.rush.
+test "camera arguments and the direction of a sun" {
+    let a = Camera(from: Vec3.Z, to: Vec3.Y, fov: 45.0)
+    let b = Camera(at: Vec3.Z, look_at: Vec3.Y, fov: radians(45))
+    assert a == b && a.at == Vec3.Z && a.target == Vec3.Y
+    assert Camera(Vec3.Z, fov: 1.0).fov == 1.0
+    assert Rgb(0.5, 0.75, 1) == Color(0.5, 0.75, 1)
+    mut s = Scene.from_mesh(geo.cube(1))
+    let label = "sun \"1\""
+    s.add_light(label, Light.sun(direction: -Vec3.Y, intensity: 3.0))
+    s.add_light(Vec3(1, 2, 3), power: 12.0)
+    assert s.lights.len() == 2 && s.light_names[0] == label
+    assert s.lights[0] == Light.sun(-Vec3.Y, power: 3)
+    assert s.lights[1] == Light.point(Vec3(1, 2, 3), power: 12)
+    let decoded = glb.decode(glb.encode(s))?
+    assert decoded.light_names[0] == label
+    assert (decoded.lights[0].power - 3).abs() < 1e-5
+    assert inspect.check(s).any(|f| f.rule == "light" && !f.blocking)
+}
+
+test "RGBA channels and a three-channel PNG" {
+    let a = Image.new(2, 1, Rgba8(19, 28, 37, 46))
+    assert a[0, 0, 0] == 19 && a[0, 1, 1] == 28 && a[0, 1, 2] == 37 && a[0, 1, 3] == 46
+    assert (attempt { a[0, 0, 4] }).is_err()
+    mut rgb = Tensor<u8, [_, _, 3]>.zeros([1, 2, 3])
+    for c in 0..3 { rgb[0, 1, c] = a[0, 0, c] }
+    let result = png.decode(png.encode(rgb))?
+    assert result.width() == 2 && result.height() == 1
+    assert result[0, 0] == Rgba8(0, 0, 0) && result[0, 1] == Rgba8(19, 28, 37)
+    assert png.decode(png.encode(a))?[0, 0] == a[0, 0]
+    let four = Tensor<u8, [_, _, _]>.zeros([1, 1, 4])
+    assert (attempt { png.encode(four) }).is_err()
+}
+
+test "inspection preserves errors and rules" {
+    let solid = sdf.box(Vec3.ONE)
+    assert inspect.check(solid).is_empty()
+    assert inspect.check(solid, [Size("mesh", Vec3.ZERO, Vec3.splat(0.5))]).any(|f| f.rule == "size" && f.blocking)
+    assert inspect.check(sdf.half_space(Plane(Vec3.Y))).any(|f| f.rule == "bounds" && f.blocking)
+    assert inspect.check(geo.cube(1).flip()).any(|f| f.rule == "inside out" && f.blocking)
+    assert (attempt { sdf.rounded_box(Vec3(6, 2, 5), round: 2) }).is_err()
+}

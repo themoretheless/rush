@@ -13,11 +13,34 @@ fn ob_errors(mut f: Front, mut o: Ob, d: int) {
         if k != GO_APART() && out != OUT_PROVED() && (out != OUT_IF() || strict || k == GO_MUST()) && out != OUT_TRUSTED() {
             // 1 = inside of `attempt`, 2 = in a test, which then fails by its name
             let tried = if er_tried(f, o, n) { 1 } else if f.de.kind.d[d] == D_TEST() { 2 } else { 0 }
+            if out == OUT_KEPT() && k == GO_INDEX() && !strict && tried == 0 { er_kept_index(f, o, d, n, o.go.who.d[i]) }
             if out == OUT_REFUTED() && k != GO_DEC() && k != GO_WORD() && k != GO_CALM() { er_refuted(f, o, n, k, o.go.who.d[i], tried) } else if tried != 1 {
                 if k == GO_WORD() { er_word(f, o, n, o.go.who.d[i]) } else if k == GO_CALM() { er_calm(f, o, n) } else if k == GO_MUST() { er_must(f, o, n, o.go.who.d[i]) } else { if strict || k == GO_DEC() && out == OUT_REFUTED() { er_open(f, o, n, k, o.go.who.d[i]) } }
             }
         }
     }
+}
+
+// Show the boundary at which a fixed index into a run parameter would fail.
+fn er_kept_index(mut f: Front, mut o: Ob, d: int, n: int, g: int) {
+    if g < 0 || f.ast.k.d[n] != N_INDEX() || o.go.vn.d[g] != 2 || f.de.kind.d[d] != D_FN() { return }
+    let a = f.ast.a.d[n]
+    let ref1 = f.ast.rf.d[a]
+    if f.ast.k.d[a] != N_NAME() || rk(ref1) != RK_LOCAL() { return }
+    let par = rnum(ref1) - info(f, d, I_LOCALS())
+    if par < 0 || par >= info(f, d, I_NPAR()) || f.ty.kind.d[ty_head(f.ty, f.ast.ty.d[a])] != K_RUN() { return }
+    let at = o.go.va.d[g]
+    if o.go.vs.d[at] != VW_INDEX() || o.go.vs.d[at + 3] != VW_LENGTH() { return }
+    let t = o.go.vs.d[at + 2]
+    if !t_is_int(o.p, t) || o.p.t.k.d[o.go.vs.d[at + 5]] == X_INT() { return }
+    let i = t_number(o.p, t)
+    if nu_sign(o.p.w, i) < 0 { return }
+    err_at(f, 1301, n)
+    er_words(f, o, n, GO_INDEX(), g)
+    say(f, " keeps its bounds check. Index ")
+    nu_put(f.dg.text, o.p.w, i)
+    say(f, " is out of bounds if the length is ")
+    nu_put(f.dg.text, o.p.w, i)
 }
 
 // What fails inside of `attempt` is a value there: only a note

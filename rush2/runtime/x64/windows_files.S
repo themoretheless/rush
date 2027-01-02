@@ -72,6 +72,8 @@ INNER rt__fd_handle
     jnz 2f
     bt rdi, QUEUE_BIT
     jc 2f
+    bt rdi, SOCKET_BIT
+    jc 2f
     ret
 1:  jmp rt__file
 2:  mov rax, -1
@@ -723,6 +725,8 @@ FUNC rt_fd_close
     PROBE
     bt rdi, QUEUE_BIT
     jc 2f
+    bt rdi, SOCKET_BIT
+    jc rt__sock_close
     cmp rdi, 2
     jbe 1f                              // these three stay open as long as the program
     test dil, 3

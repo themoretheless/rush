@@ -4,7 +4,10 @@
 
 #ifndef __ELF__
 
+#define ERR_INTR 4
 #define ERR_IO 5
+#define ERR_NOMEM 12
+#define ERR_FAULT 14
 #define ERR_TIMEDOUT 60
 #define CLOCK_ABSOLUTE 32               // OS_CLOCK_MACH_ABSOLUTE_TIME
 #define USER_INITIATED 0x19
@@ -69,10 +72,18 @@ INNER rt__error_words
 // x0 = address of 32 bits, w1 = value they had, x2 = nanoseconds, negative = no limit -> 1: time is over,
 // 0: something else happened
 INNER rt__sleep
-    stp x29, x30, [sp, #-16]!
-    mov x29, sp
-    mov w1, w1
-    mov x5, x2
+    ENTER_6
+    mov x19, x0
+    mov w20, w1
+    mov x21, x2
+    mov x23, x2
+    tbnz x21, #63, 5f
+    cbz x21, 6f
+    bl _rt_now
+    mov x22, x0
+5:  mov x0, x19
+    mov w1, w20
+    mov x5, x23
     mov x2, #4
     mov w3, #0
     tbnz x5, #63, 1f
@@ -84,11 +95,30 @@ INNER rt__sleep
     bl ___error
     ldr w9, [x0]
     cmp w9, #ERR_TIMEDOUT
+    b.eq 6f
+    // A transient kernel failure (including copyin on a valid page
+    // after fork) is not a wake. Fault the word in here, recheck the
+    // cancellation flag, and keep the original time budget. A successful
+    // wake still returns immediately even if the word has not changed.
+    cmp w9, #ERR_INTR
+    ccmp w9, #ERR_FAULT, #4, ne
+    ccmp w9, #ERR_NOMEM, #4, ne
     b.ne 3f
-    mov x0, #1
+    bl _sched_yield
+    ldar w9, [x19]
+    cmp w9, w20
+    b.ne 3f
+    bl _rt_cancelled
+    cbnz w0, 3f
+    tbnz x21, #63, 5b
+    bl _rt_now
+    sub x9, x0, x22
+    subs x23, x21, x9
+    b.hi 5b
+6:  mov x0, #1
     b 4f
 3:  mov x0, #0
-4:  ldp x29, x30, [sp], #16
+4:  LEAVE_6
     ret
 
 // ---- memory -----------------------------------------------------------------------------------------
@@ -141,9 +171,14 @@ LOCAL Lroom
     bl _strtoull
     lsl x9, x0, #20
     cbnz x9, 2f
-1:  ADDRESS x0, Lmemory
-    bl Lfact
-    lsr x9, x0, #2
+    // The first thread already queried physical memory. A map may also
+    // precede thread setup, so keep the system query for that path.
+1:  ADDRESS x0, _rt__machine
+    ldr x0, [x0, #MACHINE_MEMORY]
+    cbnz x0, 4f
+    ADDRESS x0, Lmemory
+    bl _rt__machine_fact
+4:  lsr x9, x0, #2
     add x9, x9, x9, lsl #1
     mov x10, #0xC0000000                // while the compiler is young: at most 3 GiB
     cmp x9, x10
@@ -217,7 +252,7 @@ FUNC rt_code_flush
 // ---- facts about the machine ------------------------------------------------------------------------
 
 // x0 = name -> value, 0 = the system does not know it
-LOCAL Lfact
+INNER rt__machine_fact
     sub sp, sp, #32
     stp x29, x30, [sp, #16]
     add x29, sp, #16
@@ -237,7 +272,7 @@ LOCAL Lfact
 
 .macro FACT name
     ADDRESS x0, \name
-    bl Lfact
+    bl _rt__machine_fact
 .endm
 
 // Fills _rt__machine

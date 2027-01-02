@@ -1,0 +1,16 @@
+//! spec: 3.3, 3.4 a shared cell owns the resource after the variable that created it ends
+//! expect:
+//! | still open
+fn store(path: str) -> Mutex<File> ! Error {
+    let file = fs.create(path)?
+    Mutex(file)
+}
+fn main() ! Error {
+    let p = path.join(fs.temp_dir()?, "shared.txt")
+    let m = store(p)?
+    m.lock(|mut f| {
+        f.write("still open")
+        f.close()
+    })?
+    print(fs.read_text(p)?)
+}

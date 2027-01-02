@@ -1,0 +1,16 @@
+; The condition 4 == x + 2 can be tested with x == 2. Diagnostics
+; must still say 4 and 5, the sides of the original comparison.
+; trap: 13
+func @limit(i64) -> (i64) export noinline {
+b0:
+  %0 = param.i64 0
+  %1 = add.i64 %0, 2
+  %2 = icmp.eq.i64 4, %1
+  chk %2, site 13
+  ret %0
+}
+func @main() -> (i64) {
+b0:
+  %0 = call.i64 @limit(3)
+  ret %0
+}

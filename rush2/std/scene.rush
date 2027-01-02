@@ -38,7 +38,7 @@ pub struct Light { pub kind: Lamp, pub at: Vec3, pub dir: Vec3, pub power: f32, 
 impl Light {
     /// Parallel light that flies along dir: ```Light.sun(Vec3(0, -2, 0)).dir == -Vec3.Y```
     @alias("directional")
-    pub fn sun(@alias("direction") dir: Vec3, power: f32 = 1, color: Color = Color.WHITE) -> Light {
+    pub fn sun(@alias("direction") dir: Vec3, @alias("intensity") power: f32 = 1, color: Color = Color.WHITE) -> Light {
         Light(Sun, Vec3.ZERO, dir.normalize(), power, color, 0)
     }
 
@@ -58,7 +58,12 @@ pub enum Sky {
 
 /// An eye at `at` that looks at `target`; `fov` is the angle from the top of the picture to its bottom, between 0 and PI:
 /// ```Camera(Vec3(0, 0, 5)).target == Vec3.ZERO```
-pub struct Camera { pub at: Vec3, pub target: Vec3 = Vec3.ZERO, pub up: Vec3 = Vec3.Y, pub fov: f32 = radians(40) }
+pub struct Camera {
+    @alias("from", "eye", "position") pub at: Vec3
+    @alias("to", "look_at") pub target: Vec3 = Vec3.ZERO
+    pub up: Vec3 = Vec3.Y
+    pub fov: f32 = radians(40)
+}
 
 impl Camera {
     /// A camera that shows the whole box with a small margin in every picture that is not higher than wide, seen from the front (+Z), azimuth to the right and elevation upwards:
@@ -118,6 +123,8 @@ pub struct Scene {
     pub lights: List<Light> = []
     pub sky: Sky? = None
     pub camera: Camera? = None
+    /// Optional labels by light index. Light itself remains plain data for kernels.
+    pub light_names: Map<int, str> = Map()
 }
 
 /// A scene as a kernel reads it: one mesh in the coordinates of the world and lists of plain elements. `materials[owner[t]]` belongs
@@ -164,7 +171,21 @@ impl Scene {
 
     /// One more light; a scene without any gets a neutral studio: ```mut s = Scene(); s.add_light(Light.sun(-Vec3.Y)); s.lights.len() == 1```
     @alias("light")
-    pub fn add_light(mut self, light: Light) { self.lights.push(light) }
+    pub fn add_light(mut self, light: Light) {
+        self.light_names.remove(self.lights.len())
+        self.lights.push(light)
+    }
+
+    /// Adds a light with a label that is preserved when exporting a scene.
+    pub fn add_named_light(mut self, name: str, light: Light) {
+        self.light_names[self.lights.len()] = name
+        self.lights.push(light)
+    }
+
+    /// Adds a point light at the specified position in metres.
+    pub fn add_point_light(mut self, at: Vec3, power: f32, color: Color = Color.WHITE, radius: f32 = 0) {
+        self.add_light(Light.point(at, power, color, radius))
+    }
 
     /// The first node with this name: ```Scene.from_mesh(geo.cube(1)).find("wheel") == None```
     pub fn find(self, name: str) -> Handle<Node>? {

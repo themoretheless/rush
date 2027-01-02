@@ -1,0 +1,146 @@
+//! Independent, little-endian GGUF blocks. The digests below are over the
+//! entire f32 output in order. Reference: ggml 1.3.0 ggml_get_type_traits()
+//! ->to_float on these bytes. For scalar integer/F32/F64 types and the two
+//! Q8 accumulator types without that API they use the file scalars directly
+//! or signed bytes times 0.25, respectively.
+
+fn block(code: int, size: int, i: int) -> List<u8> {
+    mut b = List<u8>()
+    let v = i % 21 - 10
+    match code {
+        0 => b.push_le(f32(v) / 8)
+        1 => b.push_le(f16(f32(v) / 8))
+        24 => b.push_le(i8(v))
+        25 => b.push_le(i16(v))
+        26 => b.push_le(i32(v))
+        27 => b.push_le(i64(v))
+        28 => b.push_le(f64(v) / 8)
+        30 => b.push_le(u16(u32.from_bits(f32(v) / 8) >> 16))
+        43 => b.push(u8(if i % 2 == 0 { i * 79 % 254 + 1 } else { i * 37 % 126 + 1 }))
+        _ => {}
+    }
+    if !b.is_empty() { return b }
+    for j in 0..size { b.push(u8((j * 23 + (i + 3) * (j + 1) * 7 + j * j * 37 + code * 29 + 23) % 256)) }
+    match code {
+        2 | 6 | 8 | 16 | 17 | 18 | 19 | 20 | 21 | 22 | 23 | 41 | 42 => { b[0] = 0; b[1] = 52 }
+        3 | 7 | 9 | 12 | 13 => { b[0] = 0; b[1] = 52; b[2] = 0; b[3] = 56 }
+        10 => { b[80] = 0; b[81] = 52; b[82] = 0; b[83] = 56 }
+        11 | 14 | 34 | 35 | 143 => { b[^2] = 0; b[^1] = 52 }
+        15 => { b[0] = 0; b[1] = 0; b[2] = 128; b[3] = 62 }
+        29 => { for (j, k) in [0, 0, 4, 3].enumerate() { b[49 + 2 * j] = (b[49 + 2 * j] & 15) + u8(k * 16) } }
+        39 => { b[0] = 126 }
+        40 => { b[0] = 56; b[1] = 36; b[2] = 65; b[3] = 6 }
+        _ => panic("missing reference")
+    }
+    b
+}
+
+fn verify(code: int, count: int, size: int, reference: str) ! Error {
+    let n = if count == 1 { 128 } else { 4 }
+    let columns = n * count / 2
+    mut b = List.from(b"GGUF")
+    b.push_le(u32(3))
+    b.push_le(u64(1))
+    b.push_le(u64(0))
+    b.push_le(u64(1))
+    b.push(b"w"[0])
+    b.push_le(u32(2))
+    b.push_le(u64(columns))
+    b.push_le(u64(2))
+    b.push_le(u32(code))
+    b.push_le(u64(0))
+    b.resize(96, 0)
+    for i in 0..n { b.extend(block(code, size, i)) }
+    let w = gguf.decode(b)?
+    let m = w.get("w").unwrap()
+    assert m.kind.block() == (count, size) && m.kind.gguf() == code && m.kind.text() != "other"
+    assert m.shape == [2, columns] && m.data.len() == n * size
+    let x = m.to_tensor<[_, _]>()?
+    mut raw = List<u8>()
+    for v in x.flatten() { raw.push_le(v) }
+    let hash = crypto.sha256(raw).to_hex()
+    assert hash == reference, f"{m.kind} got {hash} instead of {reference}"
+    assert gguf.decode(b[..b.len() - 1]).is_err()
+    if count > 1 {
+        mut broken = b
+        broken[37..45].copy_from(u64(3).to_le_bytes())
+        assert gguf.join([broken]).is_err(), f"accepted partial {m.kind} blocks as a model"
+        let container = gguf.decode(broken)
+        if [2, 6, 8, 12, 13, 14, 39].contains(code) { assert container.is_err() }
+        else {
+            let opaque = container?
+            let t = opaque.get("w").unwrap()
+            assert t.kind == Other(code) && t.data == b[96..]
+            assert t.to_tensor<[_, _]>().is_err() && nf4.pack(t).is_err()
+            assert finetune.custom(opaque).is_err()
+        }
+    }
+    let short = weights.Weight(..m, data: m.data[..m.data.len() - 1])
+    assert short.to_tensor<[_, _]>().is_err()
+    assert nf4.pack(short).is_err()
+    let c = finetune.Config(method: Full, targets: ["w"])
+    if code == 25 || code == 26 || code == 27 {
+        assert finetune.custom(w, c).is_err()
+        return
+    }
+    mut input = [f32(0); columns * 2]
+    input[columns / 2] = 1
+    input[^1] = -1
+    mut y = [f32(0); 4]
+    m.products_f32(input, mut y)
+    assert y == [x[0, columns / 2], x[1, columns / 2], -x[0, columns - 1], -x[1, columns - 1]], f"product of {m.kind}: {y}"
+    // The fast input quantizer has a unit scale at 127.
+    input[columns / 2] = 127
+    input[^1] = -127
+    m.products(input, mut y)
+    assert y == [127 * x[0, columns / 2], 127 * x[1, columns / 2], -127 * x[0, columns - 1], -127 * x[1, columns - 1]], f"fast {m.kind}: {y}"
+    for method in [finetune.Tuning.Full, LoRA, QLoRA] {
+        mut job = finetune.custom(w, finetune.Config(..c, method: method, rank: 2, alpha: 4))?
+        let before = job.matrices()?[0]
+        if method != QLoRA { assert x.flatten() == before.flatten(), f"{m.kind} {method}" }
+        job.step(1, [Tensor<f32, [_, _]>.full([2, columns], 0.01)])?
+        assert job.steps() == 1 && job.matrices()?[0].flatten() != before.flatten(), f"step {method} {m.kind}"
+    }
+}
+
+fn main() ! Error {
+    verify(0, 1, 4, "5ce55d05700c6afe3494d67f2f2ead2163ebc6758751241a8100f1f86cd0cf91")?
+    verify(1, 1, 2, "5ce55d05700c6afe3494d67f2f2ead2163ebc6758751241a8100f1f86cd0cf91")?
+    verify(2, 32, 18, "7c11ac83758ae203ab1c10739e5b8105de171ef4ea46b5ffa706ed9797717add")?
+    verify(3, 32, 20, "3abd97758a4befb25359e0d6c236332f7d1c56bd94b213240a3f4344f697e180")?
+    verify(6, 32, 22, "8d439c39bb4d3ab53a33d698f155a78b12a56ecdf8ebd1cfc8c7cec3fb02b413")?
+    verify(7, 32, 24, "4b857669049d19f01ed3eed0672a1db2b61f785d35dba39b2d1d5796d5e64d42")?
+    verify(8, 32, 34, "d22ac8d7efaf75e387af2c907c94cb85f2f2e980a116a32d098d8dea5586cf38")?
+    verify(9, 32, 36, "7a51b2285db3091b89b294129ea8bc49cd6a9d15e1d81fc5debc17133ff2ba21")?
+    verify(10, 256, 84, "d6fd0d7fc525c125c8daca6a8cf8bd8ecba6fc0edab81498d8fd2f02b4b7460c")?
+    verify(11, 256, 110, "47620a9799ad0207e30dc3cf2c6751f63a0441e9a410883231a590eb8d9eab3a")?
+    verify(12, 256, 144, "96e4c9ad909a82b65e85870e9475aed1e020ac6b511a6855e62b15410b8f768f")?
+    verify(13, 256, 176, "580853ef4677b2b84051baed077659a9de9f0d0dd38aa06a055cfed5d79f9f9c")?
+    verify(14, 256, 210, "5e39ed27319e49fba552f83733c0ee7a52fb295b8d0e2f777a3926c432037044")?
+    verify(15, 256, 292, "34dc1f5f54b4237a8875dbec3680c016c3c31262cb676e1abc69b8367135ee34")?
+    verify(16, 256, 66, "d93ccb9904aea1f89672ebfa6a768e0e1ce76db8c6b032cb4c9c30a4918354c2")?
+    verify(17, 256, 74, "5dd860b1d6276073a42ebc1c3fcb2f3b71d13cc51334c90d1d3a53963f17cb92")?
+    verify(18, 256, 98, "e732a6d870e16f9d2445e033ee6a0437805b7ea1a4c064874c36584f90674a35")?
+    verify(19, 256, 50, "22fb8d9bcfbe73eacc3b9e4766108072df8de2d7946aa52a4f24417f0d231d8c")?
+    verify(20, 32, 18, "8737defb02a7cb4fb30ef4796d0627e8e4b1a930a7ec3b5a1c28d700bd68d5df")?
+    verify(21, 256, 110, "6ffd32f89fe717a0cce7860a6c2af626236edd0a96b51b3bddc9d6021cc685cb")?
+    verify(22, 256, 82, "8babac6ce8878087a96bac9efdc96fc7018a82bcd072a4aac15c4336b9b0774f")?
+    verify(23, 256, 136, "99814106f081fc2df605c2025e659fdb874f7eac5664b1760e5e6609875ff448")?
+    verify(24, 1, 1, "bf0d00cce87ec33999ba31c7bde9ee495ebdc2444ba9336e5acc5c38745fe96e")?
+    verify(25, 1, 2, "bf0d00cce87ec33999ba31c7bde9ee495ebdc2444ba9336e5acc5c38745fe96e")?
+    verify(26, 1, 4, "bf0d00cce87ec33999ba31c7bde9ee495ebdc2444ba9336e5acc5c38745fe96e")?
+    verify(27, 1, 8, "bf0d00cce87ec33999ba31c7bde9ee495ebdc2444ba9336e5acc5c38745fe96e")?
+    verify(28, 1, 8, "5ce55d05700c6afe3494d67f2f2ead2163ebc6758751241a8100f1f86cd0cf91")?
+    verify(29, 256, 56, "0065583e9037a13d89229d5c01ac508be5a50b3a5f5874806f39d2980c6fe60f")?
+    verify(30, 1, 2, "5ce55d05700c6afe3494d67f2f2ead2163ebc6758751241a8100f1f86cd0cf91")?
+    verify(34, 256, 54, "c9b144c512ed5c964bb6ad8d494d8e901f5b6eca78fcb0140e9a03d1e80eec44")?
+    verify(35, 256, 66, "05e37859ebb43613103cc4431638d82dfd5376484cb1805026f8e750b5bf5f57")?
+    verify(39, 32, 17, "8602930fa1d6a84af04859f720f1292ee1c13f53204cfc35f96e49f7fa6926e2")?
+    verify(40, 64, 36, "df5d670ca4d8ebda8e2ff9a80953c8f5dbc915f72cbcf1648acaa6e09d9c9568")?
+    verify(41, 128, 18, "5403fb9b8804f9471c5ca1d51bcd0c3e7823eadd5f7081ad28b32cbdc999ded7")?
+    verify(42, 64, 18, "26669893b11a1f33613f0c809e75b9d6f78eec99630ef6c420d38b79e1a4497c")?
+    verify(43, 1, 1, "ac73e176c6592c602e3a82f40b3a049961a140d64282b833eb8c280b9ee4c2a4")?
+    verify(143, 128, 28, "eeb479af6fed67f55cbcf7331089d28de93fe1afe11d668b423dffc70e10dd99")?
+    assert weights.Kind.from_gguf(255) == Other(255)
+    print("37 GGML encodings agree with reference values, 34 trained with Full, LoRA and QLoRA")
+}

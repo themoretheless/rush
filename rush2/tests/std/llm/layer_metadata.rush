@@ -1,0 +1,47 @@
+//! Model settings are part of the layout even when all tensor bytes agree.
+use nn.{Layer, Vector}
+enum Activation { Pass, Rectify, Scaled(f32) }
+struct Transform { bias: Vector<2>, mode: Activation, label: str, revision: String }
+type Net = dyn Layer<[2], [2]>
+
+impl Layer<[2], [2]> for Transform {
+    fn call(self, x: Vector<2>) -> Vector<2> {
+        let y = x + self.bias
+        match self.mode { Pass => y, Rectify => y.relu(), Scaled(k) => y * k }
+    }
+}
+
+fn main() ! Error {
+    let x = Vector<2>.from([-2.0, 3.0], [2])
+    let a = Transform(x, Scaled(2), "aa", "left")
+    let reference: Net = a
+    let layout = nn.parameter_layout(reference)
+    let same_name = "le".to_string() + "ft"
+    let copy: Net = Transform(..a, revision: same_name)
+    assert nn.parameter_layout(copy) == layout
+    let g = nn.grad(|m| m(x).sum(), reference)
+    mut model = reference
+    mut opt = nn.AdamW<Net>()
+    opt.try_step(mut model, g)?
+    let folder = fs.temp_dir()?
+    let path = f"{folder}/net.safetensors"
+    opt.checkpoint(model, path)?
+    for v in [Transform(..a, mode: Pass), Transform(..a, mode: Rectify),
+              Transform(..a, mode: Scaled(3)), Transform(..a, label: "bb"),
+              Transform(..a, revision: "east")] {
+        mut different: Net = v
+        let old_weights = safetensors.encode(different)
+        assert old_weights == safetensors.encode(reference)
+        assert nn.parameter_layout(different) != layout
+        mut optimizer = nn.AdamW<Net>()
+        assert optimizer.try_step(mut different, g).is_err()
+        assert optimizer.resume(mut different, path).is_err()
+        assert optimizer.steps_done() == 0 && safetensors.encode(different) == old_weights
+    }
+    mut resumed = copy
+    mut fresh = nn.AdamW<Net>()
+    fresh.resume(mut resumed, path)?
+    assert fresh.steps_done() == 1 && resumed(x) == model(x)
+    fs.remove(folder, all: true)?
+    print("enum payloads, text settings and cross-model rejection ok")
+}

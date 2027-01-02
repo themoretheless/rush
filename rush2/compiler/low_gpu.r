@@ -4,6 +4,36 @@
 // lies in memory at value + offset; -2: the condition of gpu_for, behind it the block of the threads. A last field 0 means that the number of bytes stands behind it as a plain number, not as a value.
 fn GS_SPAN() -> int { return 5 }
 
+// always and rounds of par(gpu: always, rounds: n)
+fn gst_arg(f: Front, n: int, what: str) -> int {
+    let list = loop_rec(f.ast, f.ast.d.d[n], L_ARGS())
+    if list == 0 { return 0 }
+    for i in irange(0, list_len(f.ast, list)) {
+        let a = list_at(f.ast, list, i)
+        let x = f.ast.a.d[a]
+        if x == 0 || f.ast.b.d[a] == 0 || !name_is(f.nm, f.ast.b.d[a], what) { continue }
+        return if f.ast.k.d[x] == N_INT() { f.ast.a.d[x] } else { 1 }
+    }
+    return 0
+}
+
+// The VM executes the processor version after the same kernel validation.
+// Each outer iteration has its own budget, shared by all loops inside.
+fn gpu_vm_round(mut f: Front, mut g: Low, n: int) {
+    if g.dead != 0 { return }
+    let kernel = g.s.ext.tasks.kernel
+    if kernel == 0 { return }
+    if n == kernel {
+        let limit = gst_arg(f, n, "rounds")
+        rt_call2(g, "rt_vm_kernel", num(g, if limit > 0 { limit } else { 1 << 24 }), num(g, site_at(f, g, K_OTHER(), n)))
+    } else { rt_call2(g, "rt_vm_kernel", num(g, 0 - 1), num(g, 0)) }
+}
+
+fn gpu_vm_end(mut g: Low) {
+    rt_call2(g, "rt_vm_kernel", num(g, 0), num(g, 0))
+    g.s.ext.tasks.kernel = 0
+}
+
 // A loop with par(gpu). It is written twice when its rounds may run on several threads: once in order, which the kernel is cut out of, and once for the
 // threads. In front stands a condition that is 0; gpu_start.r makes it 1 when there is a kernel, and lets its launch go to the threads when it says no
 fn gpu_for(mut f: Front, mut g: Low, n: int) {
@@ -12,7 +42,8 @@ fn gpu_for(mut f: Front, mut g: Low, n: int) {
     mut threads = g.s.ext.tasks.inside == 0 && g.s.ext.consts.run == 0 && dims != 0
     if threads { threads = par_fits(f, g, n, dims) }
     if threads { threads = g.s.ext.tasks.floats == 0 || dims <= 1 }
-    if !threads {
+    let vm = (f.va.target & 8) != 0 && g.s.ext.tasks.kernel == 0 && g.s.ext.consts.run == 0
+    if !threads && !vm {
         let first = g.m.blk.n
         gpu_look(f, g, n, first)
         for_go(f, g, n)
@@ -33,7 +64,11 @@ fn gpu_for(mut f: Front, mut g: Low, n: int) {
     edge_to(g, end, no_val())
     join_close(g, many)
     if g.s.me.phase == 2 { gpu_span_row(g, first2, c, 0 - 2, g.m.cur, 0) }
-    par_go(f, g, n)
+    if threads { par_go(f, g, n) } else {
+        g.s.ext.tasks.kernel = n
+        for_go(f, g, n)
+        gpu_vm_end(g)
+    }
     edge_to(g, end, no_val())
     join_close(g, end)
 }

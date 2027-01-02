@@ -319,7 +319,7 @@ fn pat_ctor(mut f: Front, mut c: Check, p: int, t: int, v: int) -> bool {
     let name = last_name(f, path)
     if f.ty.kind.d[t] == K_NOM() {
         let d = f.ty.a.d[t]
-        if f.de.kind.d[d] == D_ENUM() {
+        if path != 0 && f.de.kind.d[d] == D_ENUM() {
             sig(f, d)
             let i = variant_find(f, d, name)
             if i >= 0 && path_fits(f, c, path, d) {
@@ -329,12 +329,17 @@ fn pat_ctor(mut f: Front, mut c: Check, p: int, t: int, v: int) -> bool {
                 return pat_fields_sure(f, c, args) && info(f, d, I_NFIELDS()) == 1
             }
         }
-        if f.de.kind.d[d] == D_STRUCT() && f.de.name.d[d] == name {
+        if f.de.kind.d[d] == D_STRUCT() && (path == 0 || f.de.name.d[d] == name) {
             sig(f, d)
             f.ast.rf.d[p] = RK_NEW()
             pat_fields(f, c, p, args, t, d, info(f, d, I_FIELDS()), info(f, d, I_NFIELDS()))
             return pat_fields_sure(f, c, args)
         }
+    }
+    if path == 0 {
+        if t != TY_ERR() { msg_pattern(f, c, p, t, v, 0) }
+        for i in irange(0, list_len(f.ast, args)) { pat(f, c, f.ast.a.d[list_at(f.ast, args, i)], TY_ERR(), 0) }
+        return false
     }
     return pat_ctor_other(f, c, p, path, args, name, t, v)
 }
@@ -398,7 +403,10 @@ fn pat_fields(mut f: Front, mut c: Check, p: int, args: int, t: int, d: int, fie
         }
         mut ft = TY_ERR()
         if k >= 0 {
-            ft = field_type(f, t, d, fields + k * FI_SIZE())
+            let r = fields + k * FI_SIZE()
+            if c.pm.seen.d[from + k] != 0 { msg_part_twice(f, c, a, f.de.pool.d[r + FI_NAME()]) }
+            if !field_near(f, c, d, r) { msg_hidden(f, c, a, d, r) }
+            else { ft = field_type(f, t, d, r) }
             f.ast.rf.d[a] = ref_make(RK_FIELD(), k)
             c.pm.seen.d[from + k] = 1
         }
@@ -455,8 +463,15 @@ fn only_variant(f: Front, ty: int) -> bool {
 fn pat_run(mut f: Front, mut c: Check, p: int, t: int, v: int) -> bool {
     mut e = elem_of(f, t)
     if e == 0 && var_class(f, t) == VC_ANY() {
-        e = fresh(f, VC_ANY(), p)
-        unify(f, t, ty_run(f.ty, e))
+        // A pattern only looks at the elements. Keep the owning List and its
+        // item type when Gather has supplied one, just as a run argument does.
+        let d = default_of(f, t)
+        if d != 0 && is_list(f, ty_head(f.ty, d)) && unify(f, t, d) {
+            e = elem_of(f, t)
+        } else {
+            e = fresh(f, VC_ANY(), p)
+            unify(f, t, ty_run(f.ty, e))
+        }
     }
     if e == 0 {
         if t != TY_ERR() { msg_pattern(f, c, p, t, v, ty_run(f.ty, TY_ERR())) }

@@ -1,0 +1,15 @@
+//! spec: 6.4 a list can be the sole witness to a structure's width
+//! expect:
+//! | 2
+//! trap: slice at 14
+//! stderr: tensor dimensions differ
+//! stderr: expected equal sizes for dimension n (first present size == Stack.layers[].shape[0])
+use nn.Mat
+struct Stack<n> { layers: List<Mat<n, 3>> }
+fn main() {
+    let a: Mat<_, 3> = Mat.zeros([2, 3])
+    let b: Mat<_, 3> = Mat.zeros([4, 3])
+    mut s = Stack([a, a])
+    print(s.layers.len())
+    s.layers.push(b)
+}

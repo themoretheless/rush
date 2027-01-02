@@ -1,0 +1,26 @@
+//! spec: 5.3 waiting for a word must respect other deadlines and cancellation
+//! expect:
+//! | 0
+//! | 2
+//! | 1
+fn main() {
+    let a = Atomic(u32(8))
+    let ready = Channel<bool>(2)
+    let slow = spawn {
+        ready.send(true)
+        sync.atomic_wait(a, u32(8), 5_000_000_000)
+    }
+    assert ready.recv() == Some(true)
+    let b = Atomic(u32(0))
+    let fast = spawn {
+        time.sleep(Duration.from_millis(4))
+        b.store(u32(1))
+        sync.atomic_wake(b)
+    }
+    print(sync.atomic_wait(b, u32(0), 1_000_000_000))
+    fast.join()
+    assert !slow.is_finished()
+    slow.cancel()
+    print(slow.join())
+    print(sync.atomic_wait(a, u32(8), 0))
+}

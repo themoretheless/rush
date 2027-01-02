@@ -1,0 +1,10 @@
+//! spec: 6.4 no width can be read from an empty collection or absent variants
+//! expect:
+//! trap: missing at 6
+//! stderr: no input tensor supplies dimension n
+use nn.Mat
+fn width<n>(xs: List<Mat<n, 3>?>) -> int { n }
+fn main() {
+    let absent: List<Mat<_, 3>?> = [None, None]
+    print(width(absent))
+}

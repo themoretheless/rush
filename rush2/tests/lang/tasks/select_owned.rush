@@ -1,0 +1,16 @@
+//! spec: 5.3 owned messages survive the select and the channel is borrowed
+//! expect:
+//! | [1, 2, 3]
+//! | Some([4, 5])
+fn main() {
+    let ch = Channel<List<int>>(2)
+    let other = Channel<int>(1)
+    ch.send([1, 2, 3])
+    let v = select {
+        data = ch.recv() => data.unwrap()
+        _ = other.recv() => [9]
+    }
+    print(v)
+    ch.send([4, 5])
+    print(ch.recv())
+}

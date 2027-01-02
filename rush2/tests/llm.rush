@@ -1,5 +1,5 @@
 //! llm.rush: tensors, training, model files, tokens and language models:
-//! std/{tensor,nn,weights,gguf,safetensors,token,tools,llm,eval}.rush.
+//! std/{tensor,nn,weights,gguf,safetensors,jinja,token,tools,mcp,llm,transformer,eval,nf4,finetune,distributed,wordpiece,encoder}.rush.
 //! The tests and examples inside of the modules, then the programs of tests/std/llm.
 
 fn find_root() -> String {
@@ -71,10 +71,22 @@ fn run_programs(root: str, out_dir: str, rush: str, extra_env: [str]) -> (List<S
     scripts.sort()
     for fn_name in scripts {
         let nm = fn_name[..fn_name.len() - 5]
-        let (_, ok, txt) = run_one(root, out_dir, nm, [rush, "--allow", "fs.read", "--allow", "fs.write", "--allow", "proc", "--allow", "env", path.join(llm_dir, fn_name)], extra_env)?
-        if !ok { failed.push(nm) }
-        let ls = txt.trim_end().split('\n')
-        if !ls.is_empty() && !ls[^1].is_empty() { said.push(ls[^1]) }
+        mut command: List<str> = [rush, "--allow", "fs.read", "--allow", "fs.write", "--allow", "proc", "--allow", "env"]
+        if nm == "hosted" || nm == "distributed" { command.push("--allow"); command.push("listen:0") }
+        command.push(path.join(llm_dir, fn_name))
+        let (_, ok, txt) = run_one(root, out_dir, nm, command, extra_env)?
+        // A missing address origin in an Err arm used to force deep copies
+        // of the entire model, including every mapped shard.
+        let fallback = nm == "finetune_layers" && txt.contains("note: everything is copied for this program")
+        if !ok || fallback { failed.push(nm) }
+        // The log retains stderr. Keep compiler copy notes out of the
+        // summary so the last line from the program itself stays visible.
+        mut last = ""
+        for line in txt.lines() {
+            if line.is_empty() || line.starts_with("note[") || line.starts_with("and ") && line.ends_with(" more notes") { continue }
+            last = line
+        }
+        said.push(if last.is_empty() { nm } else { last })
     }
     Ok((failed, said))
 }
@@ -97,7 +109,7 @@ fn main() ! Error {
     mut extra_env: List<str> = [f"RUSH={rush}", f"RUSH_MEMORY_MB={mem}"]
     if use_rush_run { extra_env.push(f"RUSH_RUN={rush} run {{}}") }
 
-    let raw_mods = env.get("MODULES") ?? "tensor nn weights gguf safetensors jinja token tools llm eval"
+    let raw_mods = env.get("MODULES") ?? "tensor nn weights gguf safetensors jinja token tools llm transformer eval nf4 finetune distributed wordpiece encoder mcp"
     mut mods = List<String>()
     for m in raw_mods.split_whitespace() {
         if fs.is_file(path.join(root, f"std/{m}.rush")) { mods.push(m) }
@@ -125,6 +137,7 @@ fn main() ! Error {
         print(f"llm: FAILED: {all_failed.join(" ")}")
         exit(1)
     }
-    print(f"llm: {mods.len()} modules, {examples} examples; {said.join(" ")}")
+    for line in said { print(line) }
+    print(f"llm: {mods.len()} modules, {examples} examples, {said.len()} programs")
     if (env.get("KEEP") ?? "").is_empty() { _ = fs.remove(out_dir, all: true) }
 }

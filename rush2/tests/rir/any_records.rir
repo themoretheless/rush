@@ -1,0 +1,18 @@
+; Even when the remaining fields are blank, one initialized value can
+; travel through an interleaved load, widening, and a reordered store.
+; expect: 18
+func @main() -> (i64) {
+b0:
+  %0 = slot.i64 32 align 16
+  store.i64 9, %0[0]
+  %1 = loadn.v.2d %0, 2 any
+  %2 = proj.v %1, 1
+  %3 = slot.i64 32 align 16
+  storen.2d %3, %2, %1
+  %4 = load.i64 %3[8]
+  %5 = vsplat.v.4s 1
+  %6 = vumull.v.4s %1, %5, 0
+  %7 = vext.i64.2d %6, 0
+  %8 = add.i64 %4, %7
+  ret %8
+}

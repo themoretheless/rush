@@ -22,7 +22,7 @@ fn make_values() -> [u32; 256] {
 /// ```base64.encode(b"Man is") == "TWFuIGlz" && base64.encode(b"\xff\xfe") == "//4="```
 /// `url` takes the other alphabet: ```base64.encode(b"\xff\xfe", url: true) == "__4"```
 pub fn encode(data: [u8], url: bool = false) -> String notrap {
-    if const target.ARCH == "arm64" {
+    if const target.ENGINE != "interp" && target.ARCH == "arm64" {
         if !mem.computing() {
             mut out: List<u8> = [0; (data.len() + 2) / 3 * 4]
             let n = rk_base64_encode(mem.ptr(data), data.len(), mem.ptr(out), if url { 3 } else { 0 })
@@ -60,7 +60,7 @@ pub fn decode(text: str) -> List<u8> ! Error notrap {
 }
 
 fn decoded(text: str) -> List<u8> ! Error {
-    if const target.ARCH == "arm64" {
+    if const target.ENGINE != "interp" && target.ARCH == "arm64" {
         if !mem.computing() {
             let b = text.bytes()
             mut out: List<u8> = [0; b.len() / 4 * 3 + 3]
@@ -164,7 +164,7 @@ pub fn decode_into(text: str, mut out: [u8]) -> int ! Error {
     if n % 4 == 1 { return Err(Error(f"base64: {b.len()} characters make no whole number of bytes", Format)) }
     let size = n / 4 * 3 + n % 4 * 3 / 4
     if out.len() < size { return Err(Error("base64: output is too short", Format)) }
-    if const target.ARCH == "arm64" {
+    if const target.ENGINE != "interp" && target.ARCH == "arm64" {
         if size > 0 && !mem.computing() {
             let bare = if fill == 0 { 2 } else { 0 }
             for other in 0..2 {

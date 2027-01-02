@@ -1,0 +1,10 @@
+//! spec: 3.4 equal scalar values in disjoint fields have distinct storage
+//! expect:
+//! | Point(x: 9, y: 6)
+struct Point { x: int, y: int }
+fn shift(mut x: int, mut y: int) { x += 2; y -= 1 }
+fn main() {
+    mut p = Point(7, 7)
+    shift(mut p.x, mut p.y)
+    print(p)
+}

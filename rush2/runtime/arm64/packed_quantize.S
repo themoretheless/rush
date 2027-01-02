@@ -293,3 +293,87 @@ FUNC rk_io_normalize32
     b.ne 5b
 7:
     ret
+
+// Four independent accumulators, pairwise sum, scalar f64 tail.
+FUNC rk_io_dot32
+    mov x4, x3
+    mov x3, x2
+    mov x2, x0
+FUNC rk_io_dot32x
+    mov x12, x30
+    mov x5, #2
+    mov x6, #2
+    bl Lvector_spans
+    mov x30, x12
+    movi d0, #0
+    cbnz x0, 4f
+    movi v0.4s, #0
+    movi v1.4s, #0
+    movi v2.4s, #0
+    movi v3.4s, #0
+    cmp x3, #16
+    b.lo 2f
+1:
+    ld1 {v4.4s-v7.4s}, [x1], #64
+    ld1 {v16.4s-v19.4s}, [x2], #64
+    fmla v0.4s, v4.4s, v16.4s
+    fmla v1.4s, v5.4s, v17.4s
+    fmla v2.4s, v6.4s, v18.4s
+    fmla v3.4s, v7.4s, v19.4s
+    sub x3, x3, #16
+    cmp x3, #16
+    b.hs 1b
+    fadd v0.4s, v0.4s, v1.4s
+    fadd v2.4s, v2.4s, v3.4s
+    fadd v0.4s, v0.4s, v2.4s
+    faddp v0.4s, v0.4s, v0.4s
+    faddp s0, v0.2s
+    fcvt d0, s0
+2:
+    cbz x3, 4f
+3:
+    ldr s1, [x1], #4
+    ldr s2, [x2], #4
+    fcvt d1, s1
+    fcvt d2, s2
+    fmul d1, d1, d2
+    fadd d0, d0, d1
+    subs x3, x3, #1
+    b.ne 3b
+4:
+    ret
+
+// Deterministic compensated f64 sum. Preserve the scalar Neumaier order,
+// including cancellation, across both backends. Invalid spans return zero.
+.p2align 4
+FUNC rk_io_neumaier
+    fmov d0, xzr
+    cbz x0, 3f
+    cbz x2, 3f
+    ldr x9, [x0, #BUF_ES_OFF]
+    cmp x9, #8
+    b.ne 3f
+    ldp x8, x9, [x0, #BUF_DATA_OFF]
+    subs x9, x9, x1
+    b.lo 3f
+    cmp x2, x9
+    b.hi 3f
+    add x8, x8, x1, lsl #3
+    fmov d1, xzr
+1:
+    ldr d2, [x8], #8
+    fadd d3, d0, d2
+    fabs d4, d0
+    fabs d5, d2
+    fcmp d4, d5
+    fcsel d6, d0, d2, ge
+    fcsel d7, d2, d0, ge
+    fsub d6, d6, d3
+    fmov d0, d3
+    fadd d6, d6, d7
+    fadd d1, d1, d6
+    subs x2, x2, #1
+    b.ne 1b
+    fadd d0, d0, d1
+3:
+    ret

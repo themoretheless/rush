@@ -6,8 +6,17 @@
 @builtin("a_ptr") extern fn a_ptr<T>(a: Atomic<T>) -> Ptr<T>
 
 /// Waits until `a` differs from `expected` or `timeout_ns` expires (-1 = forever).
+/// Returns 0 on a different value, 1 on timeout, or 2 on task cancellation.
 pub fn atomic_wait(a: Atomic<u32>, expected: u32, timeout_ns: int = -1) -> int uses shared, waits {
-    rt_wait(a_ptr(a), expected, timeout_ns)
+    if a.load() != expected { return 0 }
+    let end = if timeout_ns < 0 { -1 } else { sys.after(timeout_ns) }
+    loop {
+        let left = if end < 0 { -1 } else { (end - sys.now()).max(0) }
+        let status = rt_wait(a_ptr(a), expected, left)
+        if status != 0 { return status }
+        // A wake is only a hint. Retry with what remains of the original timeout.
+        if a.load() != expected { return 0 }
+    }
 }
 /// Wakes one or all tasks waiting on `a`.
 pub fn atomic_wake(a: Atomic<u32>, all: bool = true) uses shared {

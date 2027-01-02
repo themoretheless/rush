@@ -1,0 +1,85 @@
+//! Qwen2.5 0.5B Q5_0. Train a QLoRA projection, transfer its learned
+//! factors to a typed stack, compare every logit and take one more step.
+fn main() ! Error {
+    verify(false)?
+    verify(true)?
+}
+
+fn verify(only: bool) ! Error {
+    let config = finetune.Config(method: QLoRA, context: 32, rank: 4, alpha: 8, lr: 0.0003,
+                                 targets: ["blk.23.attn_output.weight"])
+    mut trainer = finetune.open(env.args()[0], config)?
+    let corpus = trainer.encode("The capital of France is Paris.")
+    let first = trainer.evaluate(corpus)?.loss
+    _ = trainer.step(corpus)?
+    _ = trainer.step(corpus)?
+    let expected = trainer.evaluate(corpus)?.loss
+    assert expected < first
+    let m = trainer.model()?
+    let ids = m.tokenizer.encode("The capital of France is")
+    print((m.depth(), m.tokenizer.len(), ids))
+    mut model = if only { trainer.adapter_decoder<151936, 896, 4864, 128>()? }
+                else { m.packed_decoder<151936, 896, 4864, 128>(adapters: true)? }
+    let y = model(ids)
+    assert y.shape == [ids.len(), 151936]
+    mut session = m.f32_projections().session()
+    mut worst: f32 = 0
+    for (i, id) in ids.enumerate() {
+        let logits = session.feed([id])?
+        assert logits.len() == 151936
+        let row = y[i]
+        let top = row.argmax()
+        let other = nn.Vector.from(logits, [logits.len()]).argmax()
+        mut err: f32 = 0
+        for j in 0..logits.len() {
+            assert row[j].is_finite() && logits[j].is_finite()
+            err = err.max((row[j] - logits[j]).abs())
+        }
+        assert top == other && err < 0.0002
+        print((i, top, other, err))
+        worst = worst.max(err)
+    }
+    print((worst, m.tokenizer.decode([y[ids.len()-1].argmax()])))
+    let count = if only { 7168 } else { 78720 }
+    assert trainer.plan().parameters == 7168 && nn.parameter_count(model) == count
+    let (value, mut g) = nn.value_and_grad(|d| d.loss(corpus), model)
+    print((first, expected, value))
+    assert (f64(value) - expected).abs() < 0.0001
+    assert value == model.loss(corpus) && nn.parameter_count(g) == count
+    mut a = 0
+    mut total = 0
+    nn.named_parameters(mut g, |name, xs| {
+        total += xs.len()
+        assert xs.all(|v| v.is_finite())
+        if name.ends_with(".down") || name.ends_with(".up") {
+            assert xs.any(|v| v != 0)
+            a += xs.len()
+        }
+    })
+    assert a == 7168 && total == count
+    mut opt = nn.AdamW(lr: 0.0001)
+    opt.try_step(mut model, g)?
+    let after = model.loss(corpus)
+    assert after < value && trainer.evaluate(corpus)?.loss == expected
+    let data = safetensors.encode(model)
+    if only {
+        assert data.len() < 30000
+        let w = safetensors.decode(data)?
+        assert w.tensors().len() == 2
+        for t in w.tensors() { assert t.name.starts_with("blocks.layers.23.") }
+        let exported = trainer.with_adapters(model)?
+        let dir = fs.temp_dir()?
+        let path = f"{dir}/typed.gguf"
+        exported.save_adapter(path)?
+        let reloaded = finetune.from_adapter(env.args()[0], path)?
+        assert reloaded.steps() == 0 && trainer.steps() == 2
+        let via_session = reloaded.evaluate(corpus)?.loss
+        assert via_session == exported.evaluate(corpus)?.loss
+        assert (via_session - f64(after)).abs() < 0.0001
+        let rebuilt = reloaded.adapter_decoder<151936, 896, 4864, 128>()?
+        assert safetensors.encode(rebuilt) == data && rebuilt(ids) == model(ids)
+        print(("reloaded GGUF", fs.read_bytes(path)?.len(), via_session))
+        fs.remove(dir, all: true)?
+    }
+    print((only, count, data.len(), value, after))
+}

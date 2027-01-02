@@ -49,7 +49,8 @@ pub fn encode(s: Scene) -> List<u8> {
     for l in s.lights {
         let turn = Quat.from_rotation_arc(-Vec3.Z, if l.kind == Lamp.Sun { l.dir } else { -Vec3.Z })
         roots.push(nodes.len())
-        nodes.push(f"{{\"name\":\"light {lights.len()}\",\"translation\":{three(l.at)},\"rotation\":[{number(turn.x)},{number(turn.y)},{number(turn.z)},{number(turn.w)}],\"extensions\":{{\"KHR_lights_punctual\":{{\"light\":{lights.len()}}}}}}}")
+        let label = s.light_names.get(lights.len()) ?? f"light {lights.len()}"
+        nodes.push(f"{{\"name\":{json.stringify(label)},\"translation\":{three(l.at)},\"rotation\":[{number(turn.x)},{number(turn.y)},{number(turn.z)},{number(turn.w)}],\"extensions\":{{\"KHR_lights_punctual\":{{\"light\":{lights.len()}}}}}}}")
         // a colour of the format has no part above 1; what is above goes into the strength
         let strong = l.color.r.max(l.color.g).max(l.color.b).max(1)
         let c = l.color / strong
@@ -483,7 +484,8 @@ impl Reading {
             let color = Color(some(c[0], 1)?, some(c[1], 1)?, some(c[2], 1)?)
             let power = some(l["intensity"], 1)? / PI
             // a spot shines like a point, only without its cone
-            s.lights.push(if l["type"].as_str() == Some("directional") { Light.sun(-at.z, power, color) } else { Light.point(at.t, power, color, some(l["extras"]["radius"], 0)?) })
+            let light = if l["type"].as_str() == Some("directional") { Light.sun(-at.z, power, color) } else { Light.point(at.t, power, color, some(l["extras"]["radius"], 0)?) }
+            if let Some(name) = n["name"].as_str() { s.add_named_light(name, light) } else { s.add_light(light) }
         }
         if !n["camera"].is_null() && s.camera == None {
             let c = cameras.get(whole(n["camera"], 1 << 60)) ?? return Err(bad("a node carries a camera that does not exist"))

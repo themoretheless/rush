@@ -192,7 +192,8 @@ fn msg_pat_count(mut f: Front, mut c: Check, p: int, decl: int, fields: int, nf:
     let args = f.ast.b.d[p]
     let n = list_len(f.ast, args)
     let d = err_at(f, 322, p)
-    tell_node(f, f.ast.a.d[p])
+    let inferred = f.ast.a.d[p] == 0
+    if inferred { tell_name(f, f.de.name.d[decl]) } else { tell_node(f, f.ast.a.d[p]) }
     say(f, " has ")
     say_count(f, nf, "part")
     say(f, ", the pattern ")
@@ -202,6 +203,7 @@ fn msg_pat_count(mut f: Front, mut c: Check, p: int, decl: int, fields: int, nf:
     if n < nf {
         // The rest does not matter
         let end = f.ast.to.d[p] - 1
+        if n == 0 && inferred { fix_node(f, d, p, 0) ; say(f, "{ .. }") ; return }
         if n == 0 { fix_node(f, d, p, 1) ; say_node(f, f.ast.a.d[p]) ; say(f, "(..)") ; return }
         let x = fix(f, d, end, end, 0)
         say(f, ", ..")

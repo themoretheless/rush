@@ -1,6 +1,6 @@
 //! End-to-end verification and benchmarks of Rush 2 hardware ML acceleration:
 //! Apple SME, Apple AMX (Accelerate), Metal MPS (FP32/FP16/SoftMax), Metal simdgroup_matrix,
-//! FlashAttention-2 (CPU tiled & Metal GPU fwd/bwd), FP8 (E4M3/E5M2), GradScaler, FP8Scaler,
+//! FlashAttention-2 (CPU tiled, optional Metal forward, CPU backward), FP8 (E4M3/E5M2), GradScaler, FP8Scaler,
 //! Mixed-Precision Training (F32/F16/BF16/FP8), cuBLAS/cuDNN/NCCL dynamic bindings, and DDP all_reduce_grads.
 
 struct MiniMlp {
@@ -100,7 +100,8 @@ fn main() ! Error {
         print(f"ok Metal MPS f32 diff={d_mps:.2e} f16 diff={d_mps_h:.2e} softmax diff={d_sm:.2e} simdgroup f32={d_sg:.2e} f16={d_sg_h:.2e} (1024^3 MPS: {dtm.as_millis():.1}ms {gflops(bm,bn,bk,dtm.as_nanos()):.1} GF/s)")
     }
 
-    // 4. FlashAttention-2 (CPU tiled & live Metal GPU kernel) fwd + bwd check_grad
+    // 4. The explicit Metal request permits CPU fallback. The flash-metal
+    // target separately requires successful device returns and checks LSE.
     let (tt, hh, dd) = (24, 2, 16)
     let q = Tensor<f32, [_, _, _]>.randn([tt, hh, dd], mut rng, scale: 0.5)
     let kk = Tensor<f32, [_, _, _]>.randn([tt, hh, dd], mut rng, scale: 0.5)
@@ -115,14 +116,14 @@ fn main() ! Error {
         assert d_auto < 1e-4, f"FlashAttention auto causal={causal} diff={d_auto}"
         let fa_gpu = nn.flash_attention_gpu(q, kk, vv, causal: causal)
         let d_gpu = max_abs_diff(ref_a.flatten(), fa_gpu.flatten())
-        assert d_gpu < 1e-4, f"FlashAttention Metal GPU causal={causal} diff={d_gpu}"
+        assert d_gpu < 1e-4, f"FlashAttention Metal request causal={causal} diff={d_gpu}"
     }
     let q_small = Tensor<f32, [_, _, _]>.randn([6, 2, 4], mut rng, scale: 0.4)
     let k_small = Tensor<f32, [_, _, _]>.randn([6, 2, 4], mut rng, scale: 0.4)
     let v_small = Tensor<f32, [_, _, _]>.randn([6, 2, 4], mut rng, scale: 0.4)
     let ge = nn.check_grad(|x| nn.flash_attention(x, k_small, v_small, causal: true, block_q: 3, block_kv: 2).sum(), q_small)
     assert ge < 0.02, f"FlashAttention backward check_grad failed: {ge}"
-    print(f"ok FlashAttention-2 (causal & full, CPU tiled + Metal GPU, check_grad={ge:.4})")
+    print(f"ok FlashAttention-2 (causal & full, CPU tiled, auto, Metal request with fallback, check_grad={ge:.4})")
 
     // 5. FP8 (f8e4m3, f8e5m2), FP8Scaler, GradScaler
     assert f8e4m3.from_f32(0.0).to_f32() == 0.0

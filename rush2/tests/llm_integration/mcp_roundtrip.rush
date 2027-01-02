@@ -1,0 +1,36 @@
+//! Build and run as an executable. It connects to a copy of itself over stdio.
+struct Reading { count: int, label: str }
+
+/// Return a structured reading.
+fn read_count(count: int, label: str = "sum") -> Reading ! Error {
+    if count < 0 { return Err("negative reading") }
+    Reading(count, label)
+}
+
+/// A second, independent tool.
+fn echo(text: str) -> str { text }
+
+fn main() ! Error {
+    if !env.args().is_empty() { return mcp.serve([tool(read_count), tool(echo)]) }
+    assert mcp.serve([tool(echo), tool(echo)]).is_err()
+    let s = mcp.connect(json.stringify([env.program(), "child"]))?
+    let all = s.tools()?
+    assert all.len() == 2 && all[0].name == "read_count" && all[1].name == "echo"
+    assert s.digest().len() == 64
+    assert all[0].input["required"] == Json.from(["count"])
+    let got = (all[0].call)({"count": 42})?
+    assert got == Json.from(Reading(42, "sum")), json.stringify(got)
+    assert s.call("unknown", {"count": 42}).is_err()
+    assert s.call("echo", Json()).is_err()
+    assert (all[0].call)({"count": -1}).err().unwrap().text.contains("negative reading")
+    assert (all[0].call)({"count": "wrong"}).is_err()
+    assert (all[0].call)({"extra": 4, "count": 4}).is_err()
+    let text = "Есть \"кавычки\"\nи перенос"
+    let reply = (all[1].call)({"text": text})?
+    assert reply[0]["text"].as_str() == Some(text)
+    assert s.call("read_count", {"count": 2})? == Json.from(Reading(2, "sum"))
+    s.close()?
+    s.close()?
+    assert (all[1].call)({"text": "after close"}).is_err()
+    print("stdio MCP round trip passed")
+}

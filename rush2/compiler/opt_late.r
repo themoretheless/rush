@@ -1021,7 +1021,8 @@ fn late_range(mut m: Ir, mut o: Opt, b: int) -> bool {
         e = o.fl.unext.d[e]
         for i in irange(0, n_uses(m, w)) { if use_at(m, w, i) == d { set_use(m, w, i, below) } }
     }
-    m.ins.b[c] = put_number(m, c, m.ins.ty[d], most)
+    let bound_value = put_number(m, c, m.ins.ty[d], most)
+    m.ins.b[c] = bound_value
     m.ins.k[c] = (if yes { C_ULE() } else { C_UGT() }) + (m.ins.k[c] & (0 - 256))
     o.fl.listed = false
     return true
@@ -1140,6 +1141,84 @@ fn late_link(mut m: Ir, b: int, v: int) -> bool {
     return true
 }
 
+// A scanner compares a byte with two delimiters and a lower bound.
+// Bytes above all three values can take the ordinary loop path at
+// once. Only bypass the comparisons, keeping all loads and checks.
+fn late_ordinary(mut m: Ir, o: Opt, b: int) -> bool {
+    if o.g.header.d[b] != b { return false }
+    let byte = case_value(m, o, b, true)
+    if byte < 0 || m.ins.op[byte] != O_LOAD() || m.ins.blk[byte] != b || lp_mem_fmt(m, byte) != M_U8() || m.ins.ty[byte] != T_I64() { return false }
+    let term = m.blk.last[b]
+    let first = m.ins.a[term]
+    if m.ins.nx[byte] != first || m.ins.nx[first] != term || !one_use(o, first) { return false }
+    let mid = case_target(m, b, false)
+    if n_preds(o.g, mid) != 1 || case_value(m, o, mid, false) != byte { return false }
+    let second = m.ins.a[m.blk.last[mid]]
+    if m.blk.first[mid] != second || m.ins.nx[second] != m.blk.last[mid] { return false }
+    let low = case_target(m, mid, false)
+    let check = m.blk.first[low]
+    let edge = m.blk.last[low]
+    if n_preds(o.g, low) != 1 || m.ins.op[edge] != O_BR() || m.ins.a[edge] != check || m.ins.nx[check] != edge { return false }
+    if m.ins.op[check] != O_ICMP() || m.ins.a[check] != byte || !is_constant(m, m.ins.b[check]) || !one_use(o, check) { return false }
+    let cc = m.ins.k[check] & 255
+    if cc != C_GE() && cc != C_LT() { return false }
+    let normal = if cc == C_GE() { m.ins.b[edge] } else { m.ins.c[edge] }
+    if n_preds(o.g, normal) != 1 || has_phis(m, normal) || o.g.header.d[normal] != b { return false }
+    let limit = max2(right_num(m, first), max2(right_num(m, second), right_num(m, check)))
+    if limit < 0 || limit > 127 { return false }
+    let cold = blk_new(m)
+    blk_place_after(m, cold, b)
+    fl_rename_edge(m, m.ins.b[term], b, cold)
+    fl_rename_edge(m, m.ins.c[term], b, cold)
+    ins_unlink(m, first)
+    ins_link_last(m, first, cold)
+    ins_unlink(m, term)
+    ins_link_last(m, term, cold)
+    m.cur = b
+    m.pos = m.ins.pos[first]
+    ir_br(m, ir_cmp(m, C_GT(), T_I64(), byte, ir_const(m, T_I64(), limit)), normal, cold)
+    return true
+}
+
+// Character set membership used only by a branch. When the byte is
+// outside the mask, skip both the variable shift and the bit test.
+fn late_set_branch(mut m: Ir, o: Opt, b: int) -> bool {
+    let t = m.blk.last[b]
+    if m.ins.op[t] != O_BR() || m.ins.b[t] == m.ins.c[t] { return false }
+    let v = m.ins.a[t]
+    if m.ins.op[v] != O_AND() || m.ins.ty[v] != T_I32() || m.ins.nx[v] != t || !one_use(o, v) { return false }
+    let cmp = m.ins.a[v]
+    let bit = m.ins.b[v]
+    if m.ins.op[cmp] != O_ICMP() || m.ins.op[bit] != O_TRUNC() || !one_use(o, bit) { return false }
+    if m.ins.k[cmp] != bor(C_ULT(), T_I64() << 8) || !is_constant(m, m.ins.b[cmp]) || !late_small_byte(m, m.ins.a[cmp], 1) { return false }
+    if right_num(m, cmp) < 1 || right_num(m, cmp) > 64 { return false }
+    let shift = m.ins.a[bit]
+    if m.ins.op[shift] != O_SHR() || !one_use(o, shift) || m.ins.ty[shift] != T_I64() { return false }
+    if !is_constant(m, m.ins.a[shift]) || m.ins.b[shift] != m.ins.a[cmp] { return false }
+    if m.ins.nx[cmp] != shift || m.ins.nx[shift] != bit || m.ins.nx[bit] != v { return false }
+    m.pos = m.ins.pos[t]
+    let part = blk_new(m)
+    blk_place_after(m, part, b)
+    let yes = m.ins.b[t]
+    let no = m.ins.c[t]
+    fl_rename_edge(m, yes, b, part)
+    mut p = m.blk.first[no]
+    while m.ins.op[p] == O_PHI() {
+        phi_add(m, p, part, phi_on(m, p, b))
+        p = m.ins.nx[p]
+    }
+    ins_unlink(m, shift)
+    ins_link_last(m, shift, part)
+    ins_remove(m, bit)
+    ins_remove(m, v)
+    m.ins.a[t] = cmp
+    m.ins.b[t] = part
+    m.cur = part
+    let selected = ir_bin(m, O_AND(), T_I64(), shift, ir_const(m, T_I64(), 1))
+    ir_br(m, ir_cmp(m, C_NE(), T_I64(), selected, ir_const(m, T_I64(), 0)), yes, no)
+    return true
+}
+
 fn late(mut m: Ir, mut o: Opt) -> bool {
     mut any = false
     if late_sets(m, o) { any = true }
@@ -1172,6 +1251,14 @@ fn late(mut m: Ir, mut o: Opt) -> bool {
     for i in irange(0, o.g.order.n) { if late_sums(m, o, o.g.order.d[i], time) { any = true } }
     o.time = time
     count_uses(m, o)
+    if m.ops.flags[O_NO_RECORDS()] == 0 {
+        for i in irange(0, o.g.order.n) {
+            let b = o.g.order.d[i]
+            if o.g.depth.d[b] > 0 {
+                if late_ordinary(m, o, b) || late_set_branch(m, o, b) { any = true }
+            }
+        }
+    }
     for i in irange(0, o.g.order.n) { if late_split(m, o, o.g.order.d[i]) { any = true } }
     mut copies = ints_new(8)
     for i in irange(0, o.g.order.n) {

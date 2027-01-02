@@ -1,0 +1,18 @@
+//! spec: 2.4 a fallible call method preserves both Ok and Err in a callback
+//! expect:
+//! | (8, true, true)
+struct Projection { width: int }
+impl Projection {
+    fn call(self, n: int) -> int ! Error {
+        if n <= 0 { return Err(Error("need at least one row")) }
+        Ok(n * self.width)
+    }
+}
+fn count(f: fn(int) -> int ! Error, n: int) -> int ! Error { Ok(f(n)?) }
+fn main() ! Error {
+    let width = 4
+    let layer = Projection(width:)
+    let result = count(layer, 2)?
+    let failed = count(Projection(width:), 0)
+    print((result, failed.is_err(), layer(0).is_err()))
+}

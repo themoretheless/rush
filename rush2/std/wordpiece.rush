@@ -1,0 +1,114 @@
+//! WordPiece in GGUF BERT vocabularies. Text is plain user data. Only
+//! encode adds the classifier and separator, never the input text itself.
+
+pub struct WordPiece {
+    words: Map<String, int>, longest: int, size: int
+    start: int, stop: int, unknown: int, lowercase: bool, accents: bool
+}
+
+fn special(w: weights.Weights, key: str, alt: str, n: int) -> int ! Error {
+    let v = w.metadata(f"tokenizer.ggml.{key}_token_id") ?? w.metadata(f"tokenizer.ggml.{alt}_token_id") ?? Json()
+    let id = v.as_int() ?? -1
+    if id < 0 || id >= n { return Err(Error(f"invalid BERT {key} token", Format)) }
+    Ok(id)
+}
+
+/// Read the GGUF representation with U+2581 before the first piece of
+/// a word. Explicit flags support cased vocabularies.
+pub fn from_gguf(w: weights.Weights, lowercase: bool = true, strip_accents: bool = true) -> WordPiece ! Error {
+    if w.metadata("tokenizer.ggml.model").and_then(|j| j.as_str()) != Some("bert") {
+        return Err(Error("expected a BERT WordPiece vocabulary", Unsupported))
+    }
+    let tokens = w.texts("tokenizer.ggml.tokens").ok_or(Error("missing BERT vocabulary", Format))?
+    let n = tokens.len()
+    let start = special(w, "cls", "bos", n)?
+    let stop = if w.metadata("tokenizer.ggml.separator_token_id").is_some() { special(w, "separator", "eos", n)? }
+               else { special(w, "seperator", "eos", n)? }
+    let unknown = special(w, "unknown", "unk", n)?
+    if start == stop || start == unknown || stop == unknown { return Err(Error("duplicate BERT special IDs", Format)) }
+    let types = w.numbers("tokenizer.ggml.token_type")
+    if let Some(kinds) = types { if kinds.len() != n { return Err(Error("incomplete BERT token types", Format)) } }
+    mut longest = 0
+    mut words = Map<String, int>()
+    for (i, s) in tokens.enumerate() {
+        if i == start || i == stop || i == unknown || s.is_empty() { continue }
+        if let Some(kinds) = types { if kinds[i] != 1 { continue } }
+        if words.contains(s) { return Err(Error(f"repeated WordPiece {s}", Format)) }
+        words.insert(s.to_string(), i)
+        longest = longest.max(s.len())
+    }
+    if longest == 0 { return Err(Error("empty BERT vocabulary", Format)) }
+    Ok(WordPiece(words, longest, n, start, stop, unknown, lowercase, strip_accents))
+}
+
+fn han(c: int) -> bool {
+    0x3400 <= c && c <= 0x4dbf || 0x4e00 <= c && c <= 0x9fff || 0xf900 <= c && c <= 0xfaff ||
+    0x20000 <= c && c <= 0x2a6df || 0x2a700 <= c && c <= 0x2ebef || 0x2f800 <= c && c <= 0x2fa1f
+}
+
+impl WordPiece {
+    pub fn len(self) -> int { self.size }
+
+    fn emit(self, word: str, mut ids: List<int>) {
+        if word.is_empty() { return }
+        let key = f"▁{word}"
+        let before = ids.len()
+        mut i = 0
+        while i < key.len() {
+            mut j = (i + self.longest).min(key.len())
+            while j > i {
+                if j == key.len() || key.byte_at(j) & 0xc0 != 0x80 {
+                    if let Some(id) = self.words.get(key[i..j]) { ids.push(id); break }
+                }
+                j -= 1
+            }
+            if j == i { ids.truncate(before); ids.push(self.unknown); return }
+            i = j
+        }
+    }
+
+    /// Sentence A with the leading CLS and trailing SEP expected by the encoder.
+    pub fn encode(self, text: str) -> List<int> {
+        mut ids = List<int>()
+        ids.push(self.start)
+        mut word = String()
+        for c in text.chars() {
+            if c.is_whitespace() { self.emit(word, mut ids); word.clear(); continue }
+            let n = u32(c)
+            if n == 0xfffd || unicode.is_in(CONTROLS, n) || self.accents && unicode.is_in(MARKS, n) { continue }
+            let bare = if self.accents { mem.char_of(unicode.other_case(BASE, n)) } else { c }
+            let letter = if self.lowercase { bare.to_lowercase() } else { bare }
+            if c.is_punctuation() || han(int(n)) {
+                self.emit(word, mut ids)
+                word.clear()
+                self.emit(f"{letter}", mut ids)
+            } else { word.push(letter) }
+        }
+        self.emit(word, mut ids)
+        ids.push(self.stop)
+        ids
+    }
+}
+
+// Unicode 17.0.0, encoded as in core/unicode. Controls are Cc/Cf,
+// marks are Mn. BASE maps a canonical decomposition that is a single
+// base plus one or more nonspacing marks to that base, before case folding.
+const CONTROLS: [u32; 46] = unicode.spread("0P1p2Q1=1cZ16F1P61b11P<2a21[j31mp15J5b151:`eh11j73QV41?1Rl8@PSR14`V58Ve[H1NP3")
+const MARKS: [u32; 730] = unicode.spread("PHa3d85Y8^111121211X2;a1E@1U37262214S11NKl2;k1991H4191315[13l19Z1H1P1h1111484137:2M1k114481D2J122j1142422331N231;2j11451241D2F611k1121148172;2N1n11<1c1131h1113531472;2M1k11216152D2L2j124481D2M1X217311k2127<8R3129;7Y22K11111h1>15125;1T191V34161222I243@4=12261?1pE3cM3M2N2N2P2217812;91^1311f32R11g33429163l6221k11171111286:21a1>1O2<D4a11151151X19<2P142213i11123113k1822i431=17416132V6P2aF=413<op23^41P3P1ZA4[32e_M14:P12a22a813141I251h42JB=1V18I;_13a112422W11S262222<181`11d1113225211Z1281_712141ajC1QG@@@^N1R71f45Ve131254X1341U52nA4Q25n92^26V2;b14l31g1?Y1122:3b142271n13T1518o11<2e19:421p2321126121n4138E2j1231U1735V26=11111>2f282311G1e26114212_746212K2f282112Z31112611U31112415S8912P821141a442241P1:X1624819623_1=12V611311Y671611c2F271212k3631121711X223111l:2;2e155111G1UW516?XV;<33P_25l17iP11p14b21iUC2Qd4_12GPA3A827N4e43ln1h14c181>1F51?aZ171A271215T31P57h;1n14m?4o72d71217251k>7^37fnUHa7")
+const BASE: [unicode.CaseRange; 939] = unicode.ranges("P611p7111Q8111S8111U8111W8111Y8211Y8111W8111Y8111[8111^8111W8111Y8111[8111^8221W8111Y8111[8111^8111`8311Y8111[8111^8111`8111Y8311p7111Q8111S8111U8111W8111Y8211Y8111W8111Y8111[8111^8111W8111Y8111[8111^8221W8111Y8111[8111^8111`8311Y8111[8111^8111`8111Y8211^8111p;111Q:111S<111U:111W<111Y:111W<111Y:111[<111^:111`<111b:111d<111f:111f<111h:311l<111n:111p<111Q;111S=111U;111W=111Y;111[=111^;111[=111^;111`=111b;111d=111f;111h=111j;111j=111l;311p=111Q<111S>111U<111W>111Y<111[>111^<111`>411f>111h<111h>111j<211l>111n<111p>111Q=111S?111U=511[?111^=111`?111b=111d?111f=411l?111n=111p?111Q>111S@111U>311U@111W>111Y@111[>111^@111`>111`@111b>111d@111f>111h@111j>111l@111n>111n@111p>111QA111S?311WA111Y?111[A111^?111`A111b?111dA111f?111hA111j?111lA111n?111lA111n?111lA111n?121pA111Q@111SB111U@111WB111Y@R111SE111UC>11fE111hCM11jH111lF111^H111`F111UH111WF111nG111pE111QH111SF111UH111WF111YH111[F111^H111`F211lI111nG111pI111QH111jA111l?311pI111QH111lI111nG111hI111jG111lI111nG111`3111V:111^H411lJ111nH311fJ111hH111dK111fI111^C111`A111^B111`@111pK111QJ111SL111UJ111pK111QJ111SL111UJ111pK111QJ111SL111UJ111lK111nI111pK111QJ111nK111pI111QL111SJ111pK111QJ111SL111UJ111[L111^J111^L111`J311^M111`K711[N111^L111WN111YL111hM111jK111lM111nK111pM111QL111SN111UL111dM111fKc:11l^1111F211J111L111N211V1211_1111e1111c2J11S1111=111:111@111B111D111Z1J11S1111=111K111A111;51131115]111Z1111X1211P14113511L111F111Z1;113P1113G11h1111j1211Q24113511U2111[2111h1H215Z211h:111j8>11Q<111S:111U<111W:311S<111U:3215111^<111`:111`<111b:311f<111h:111j<111l:111b<111d:3215111p;111Q:111h<111j:111l<111n:111p<111Q;111l<111n:311l<111n:Y911:1118111X21114111X2k411Z12113A113gB11381133113T131W4111p3121h3111W3111Q3n321h3211Q3e21133114S121W4111p3311W3Z7113D21h3nC113Y;113:113511351135113=11d2n5113k_311pl>111Qk>111Qm>111Sk>111Um>111Wk>111Ym>111[k>111[m>111^k>111^m>111`k>111bm>111dk>111fm>111hk>111jm>111lk>111nm>111pk>111pm>111Ql>111Sn>111Ul>111Wn>111Yl>111[n>111^l>111`n>111bl>111bn>111dl>111dn>111fl>111fn>111hl>111jn>111ll>111nn>111pl>111Qo>111Sm>111Uo>111Wm>111Wo>111Ym>111[o>111^m>111[o>111^m>111`o>111bm>111do>111fm>111fo>111hm>111jo>111lm>111no>111pm>111Qp>111Sn>111Sp>111Un>111Wp>111Yn>111[p>111^n>111^p>111`n>111bp>111dn>111fp>111hn>111jp>111ln>111lp>111nn>111pp>111Qo>111SP?111Uo>111WP?111Yo>111YP?111[o>111^P?111`o>111^P?111`o>111bP?111do>111fP?111ho>111jP?111lo>111lP?111no>111pP?111Qp>111SQ?111Up>111WQ?111Yp>111[Q?111^p>111^Q?111`p>111bQ?111dp>111fQ?111hp>111jQ?111lp>111lQ?111np>111pQ?111QP?111SR?111UP?111WR?111YP?111[R?111^P?111^R?111`P?111bR?111dP?111dR?111fP?111hR?111jP?111lR?111nP?111pR?111QQ?111SS?111UQ?111US?111WQ?111YS?111[Q?111[S?111^Q?111^S?111`Q?111bS?111dQ?111fS?111hQ?111nR?111WR?111SR?111QR?211jb>511pU?111QT?111SV?111UT?111WV?111YT?111[V?111^T?111`V?111bT?111dV?111fT?111hV?111jT?111lV?111nT?111pV?111QU?111SW?111UU?111WW?111YU?111[W?111^U?111WW?111YU?111[W?111^U?111`W?111bU?111dW?111fU?111hW?111jU?111lW?111nU?111pW?111QV?111SX?111UV?111pW?111QV?111SX?111UV?111lW?111nU?111pW?111QV?111SX?111UV?111WX?111YV?111[X?111^V?111`X?111bV?111dX?111fV?111hX?111jV?111lX?111nV?111pX?111QW?111SY?111UW?111WY?111YW?111pX?111QW?111SY?111UW?111WY?111YW?111[Y?111^W?111`Y?111bW?111dY?111fW?111hY?111jW?111dY?111fW?111hY?111jW?111lY?111nW?111pY?111QX?711pe=111Qf=111Sf=111Uf=111Wf=111Yf=111[f=111^f=111`h=111bh=111dh=111fh=111hh=111jh=111lh=111nh=111hf=111jf=111lf=111nf=111pf=111Qg=311Wi=111Yi=111[i=111^i=111`i=111bi=311dg=111fg=111hg=111jg=111lg=111ng=111pg=111Qh=111Sj=111Uj=111Wj=111Yj=111[j=111^j=111`j=111bj=111`h=111bh=111dh=111fh=111hh=111jh=111lh=111nh=111pj=111Qk=111Sk=111Uk=111Wk=111Yk=111[k=111^k=111Si=111Ui=111Wi=111Yi=111[i=111^i=311dk=111fk=111hk=111jk=111lk=111nk=311hi=111ji=111li=111ni=111pi=111Qj=111Sj=111Uj=211Yl=211^l=211bl=211fl=111`j=111bj=111dj=111fj=111hj=111jj=111lj=111nj=111pl=111Qm=111Sm=111Um=111Wm=111Ym=111[m=111^m=111pl=111Qm=111ll=111nl=111ll=111nl=111ll=111nl=111dl=111fl=111[l=111^l=111Wl=111Yl=311pm=111Qn=111Sn=111Un=111Wn=111Yn=111[n=111^n=111`p=111bp=111dp=111fp=111hp=111jp=111lp=111np=111dn=111fn=111hn=111jn=111ln=111nn=111pn=111Qo=111SP>111UP>111WP>111YP>111[P>111^P>111`P>111bP>111`n=111bn=111dn=111fn=111hn=111jn=111ln=111nn=111pp=111QP>111SP>111UP>111WP>111YP>111[P>111^P>111pp=111QP>111SP>111UP>111WP>211[P>111^P>111`R>111bR>111dR>111fR>111hR>511db?111hP>111jP>111lP>211pP>111QQ>111WS>111YS>111WS>111YS>111[S>111M111O111Q1111`Q>111bQ>111dQ>111fQ>311lQ>111nQ>111pS>111QT>111ST>111UT>211R2111P2111o1111hQ>111jQ>111lQ>111nQ>111WR>111YR>111SR>111UR>111WT>111YT>111[T>111^T>111hT>111[e?111^e?411dR>111fR>111hR>211lR>111nR>111dU>111fU>111SU>111UU>111WU>`911f_@`311E111CC11f1O116111<1116f111351133113H1132113K11;311331152113G11WRA2113;11Q2111USA111SSA121I32153215721=32153215S111E121;1119b121Y6121S5741b3`p1112a[1113211321132113211321132113211321132113211321133113211321137113111521131115211311152113111521131115G11n4:113>113211321132113211321132113211321132113211321133113211321137113111521131115211311152113111521131115G11n4341A4113pac111Yek3211lck3;11Sek3111Uek3111Wek3111Yek3111nfk3111pfk3171Qgk3251Qgk3211Qgk3221Qgk3221Qgk3251Qgk3111^hk3111hhk3111Uhk3111fgk3ld211BK11Egf21132113?11=kF113g9115")
+
+test "a WordPiece failure rolls the entire word back" {
+    mut w = weights.Weights()
+    w.set_metadata("tokenizer.ggml.model", "bert")
+    w.set_metadata("tokenizer.ggml.tokens", ["[UNK]", "[CLS]", "[SEP]", "▁e", "x", "▁É", "▁é", "▁京", "▁東", "▁!"])
+    w.set_metadata("tokenizer.ggml.unknown_token_id", 0)
+    w.set_metadata("tokenizer.ggml.cls_token_id", 1)
+    w.set_metadata("tokenizer.ggml.separator_token_id", 2)
+    let t = from_gguf(w).unwrap()
+    assert t.encode("éx exz") == [1, 3, 4, 0, 2]
+    assert t.encode("東京! e\u{301}") == [1, 8, 7, 9, 3, 2]
+    assert from_gguf(w, lowercase: false, strip_accents: false).unwrap().encode("É é") == [1, 5, 6, 2]
+    assert from_gguf(w, strip_accents: false).unwrap().encode("É é") == [1, 6, 6, 2]
+    w.set_metadata("tokenizer.ggml.token_type", [1])
+    assert from_gguf(w).is_err()
+}

@@ -13,9 +13,9 @@
 // wide: par_totals takes min max & | ^ too; thread: 1 = the text is that of one thread of the GPU (low_total.r); base: accumulators around its loop
 // gpu: loops with par(gpu) for gpu_out.r, five numbers for each: row of the function, its blocks from .. to, number of ranges, node
 // spans: how long the memory is that they reach, gpu_start.r
-struct Tasks { on: Ints, own: Ints, more: int, inside: int, starts: Ints, sums: int, round: int, unit: int, gpu: Ints, spans: Ints, floats: int, vals: int, how: int, wide: int, thread: int, base: int }
-fn tasks_new() -> Tasks { return Tasks { on: ints_new(8), own: ints_new(8), more: 0, inside: 0, starts: ints_new(256), sums: 0, round: 0, unit: 0, gpu: ints_new(8), spans: ints_new(8), floats: 0, vals: 0, how: 0, wide: 0, thread: 0, base: 0 } }
-fn tasks_begin(mut g: Low) { g.s.ext.tasks.on.n = 0 ; g.s.ext.tasks.inside = 0 ; g.s.ext.tasks.round = 0 ; g.s.ext.tasks.thread = 0 ; g.s.ext.tasks.base = 0 }       // a new function
+struct Tasks { on: Ints, own: Ints, more: int, inside: int, starts: Ints, sums: int, round: int, unit: int, gpu: Ints, spans: Ints, floats: int, vals: int, how: int, wide: int, thread: int, base: int, kernel: int }
+fn tasks_new() -> Tasks { return Tasks { on: ints_new(8), own: ints_new(8), more: 0, inside: 0, starts: ints_new(256), sums: 0, round: 0, unit: 0, gpu: ints_new(8), spans: ints_new(8), floats: 0, vals: 0, how: 0, wide: 0, thread: 0, base: 0, kernel: 0 } }
+fn tasks_begin(mut g: Low) { g.s.ext.tasks.on.n = 0 ; g.s.ext.tasks.inside = 0 ; g.s.ext.tasks.round = 0 ; g.s.ext.tasks.thread = 0 ; g.s.ext.tasks.base = 0 ; g.s.ext.tasks.kernel = 0 }       // a new function
 
 fn static_place(mut f: Front, mut g: Low, d: int, n: int) -> int {
     let v = static_value(f, g, d, n)
@@ -237,8 +237,12 @@ fn task_reads(mut f: Front, mut g: Low, v: int, r: int, p: int, ty: int) -> bool
     return ok
 }
 
+fn task_local(f: Front, n: int) -> bool {
+    return f.ast.k.d[n] == N_NAME() && rk(f.ast.rf.d[n]) == RK_LOCAL() && f.ast.cv.d[n] == 0
+}
+
 fn task_name(f: Front, n: int, v: int) -> bool {
-    return f.ast.k.d[n] == N_NAME() && rk(f.ast.rf.d[n]) == RK_LOCAL() && rnum(f.ast.rf.d[n]) == v && f.ast.cv.d[n] == 0
+    return task_local(f, n) && rnum(f.ast.rf.d[n]) == v
 }
 
 // Neighbouring channel cells help only if the same two tasks pass
@@ -248,27 +252,236 @@ struct RingPlan { bind: int, first: int, second: int, init: int, used: bool }
 
 fn ring_plan() -> RingPlan { return RingPlan { bind: 0, first: 0, second: 0, init: 0 - 1, used: false } }
 
-// Candidate: an immutable local, made here outside any loop with
-// capacity zero or one and a value that the runtime passes in one word.
-fn ring_binding(mut f: Front, mut g: Low, n: int, pat: int) -> int {
-    if f.ast.k.d[n] != N_CALL() || rk(f.ast.rf.d[n]) != RK_NEW() || g.s.me.rings.second != 0 { return 0 }
-    if g.s.lp.st.n != 0 || f.ast.cv.d[n] != 0 || (f.va.target & 1) != 0 || g.s.ext.consts.run == 1 { return 0 }
-    let ty = ty_of(f, g, n)
-    if !of_lang(f, ty, LANG_CHANNEL()) || list_len(f.ast, f.ast.b.d[n]) != 1 { return 0 }
+fn core_inherent(f: Front, d: int, item: int, module_name: str) -> bool {
+    if d == 0 { return false }
+    let own = f.de.own.d[d]
+    if own == 0 || f.de.kind.d[own] != D_IMPL() || info(f, own, I_TRAIT()) != 0 { return false }
+    let ty = ty_head(f.ty, info(f, own, I_SELF()))
+    return of_lang(f, ty, item) && in_module(f, d, module_name)
+}
+
+// A direct use of a local channel as the receiver of an inherent
+// method in core.task. Only the producer may close the slot.
+fn ring_method(f: Front, d: int) -> int {
+    if !core_inherent(f, d, LANG_CHANNEL(), "task") { return 0 }
+    let name = f.de.name.d[d]
+    if name_is(f.nm, name, "send") || name_is(f.nm, name, "try_send") || name_is(f.nm, name, "close") { return 1 }
+    if name_is(f.nm, name, "recv") || name_is(f.nm, name, "try_recv") { return 2 }
+    return 0
+}
+
+// Only ordinary sequential loops. Clause expressions and parallel
+// arguments can introduce more users outside the loop body.
+fn serial_loop(t: Ast, rec: int) -> bool {
+    return loop_rec(t, rec, L_PAR()) == 0 && loop_rec(t, rec, L_ARGS()) == 0 && loop_rec(t, rec, L_INV()) == 0 && loop_rec(t, rec, L_DEC()) == 0
+}
+
+// A turn is one blocking send and one successful receive on distinct
+// channels. Keep the two name nodes so the full walk below can reject
+// every other use, including a second send, a try operation or an alias.
+struct RingTurn { put: int, take: int, sends_first: bool }
+
+fn ring_none() -> RingTurn { return RingTurn { put: 0, take: 0, sends_first: false } }
+
+fn ring_call(f: Front, n: int, name: str) -> int {
+    if n == 0 || f.ast.k.d[n] != N_CALL() || rk(f.ast.rf.d[n]) != RK_METHOD() || f.ast.k.d[callee(f, n)] != N_FIELD() { return 0 }
+    let d = rnum(f.ast.rf.d[n])
+    if d == 0 || !name_is(f.nm, f.de.name.d[d], name) { return 0 }
+    if f.de.name.d[d] == NM_UNWRAP() {
+        if !core_inherent(f, d, LANG_OPTION(), "option") { return 0 }
+        return f.ast.a.d[callee(f, n)]
+    }
+    let x = f.ast.a.d[callee(f, n)]
+    return if ring_method(f, d) != 0 && task_local(f, x) { x } else { 0 }
+}
+
+// Both operations must be unconditional on every back edge. Only
+// follow the right operand of eager operators. In particular &&, ||
+// and ?? can skip it. The walk rejects all continues on either side.
+fn ring_turn(f: Front, body: int) -> RingTurn {
+    if f.ast.k.d[body] != N_BLOCK() { return ring_none() }
+    let statements = f.ast.a.d[body]
+    mut loop_node = 0
+    for i in irange(0, list_len(f.ast, statements)) {
+        let n = list_at(f.ast, statements, i)
+        if f.ast.k.d[n] == N_FOR() {
+            if loop_node != 0 { return ring_none() }
+            loop_node = n
+        }
+    }
+    if loop_node == 0 { return ring_none() }
+    let seq = f.ast.b.d[loop_node]
+    let rf = f.ast.rf.d[loop_node]
+    mut take = 0
+    if rk(rf) == RK_DECL() && rnum(rf) == lang_of(f, LANG_ITER()) && task_local(f, seq) { take = seq }
+    let block = f.ast.c.d[loop_node]
+    let list = f.ast.a.d[block]
+    let count = list_len(f.ast, list)
+    mut put = 0
+    mut sends_first = false
+    for i in irange(0, count + 1) {
+        let n = if i == count { f.ast.b.d[block] } else { list_at(f.ast, list, i) }
+        if n == 0 { continue }
+        let k = f.ast.k.d[n]
+        mut x = n
+        if k == N_DO() { x = f.ast.a.d[n] }
+        else if k == N_LET() && f.ast.d.d[n] == 0 { x = f.ast.c.d[n] }
+        else if k == N_ASSIGN() && f.ast.b.d[n] == 0 && f.ast.k.d[f.ast.a.d[n]] == N_NAME() { x = f.ast.c.d[n] }
+        let send = ring_call(f, x, "send")
+        if send != 0 {
+            if put != 0 { return ring_none() }
+            put = send
+            sends_first = take == 0
+            continue
+        }
+        while x != 0 && f.ast.k.d[x] == N_BIN() && f.ast.a.d[x] < OP_LAND() { x = f.ast.c.d[x] }
+        let recv = ring_call(f, ring_call(f, x, "unwrap"), "recv")
+        if recv != 0 {
+            if take != 0 { return ring_none() }
+            take = recv
+        }
+    }
+    if put == 0 || take == 0 { return ring_none() }
+    return RingTurn { put: put, take: take, sends_first: sends_first }
+}
+
+
+// Scan either the parent or its one child. A bare use of v can
+// give the channel another name or let it escape. The two sides
+// must use opposite ends, with no second task or parallel loop.
+fn ring_side(f: Front, mut w: Ints, body: int, v: int, skip: int, turn: RingTurn) -> int {
+    let both = turn.put != 0
+    let peer = if both { rnum(f.ast.rf.d[turn.take]) } else { v }
+    let start = w.n
+    kid(w, body)
+    mut side = 0
+    mut ok = true
+    while w.n > start && ok {
+        let n = ints_pop(w)
+        if n == skip || n == turn.take { continue }
+        let k = f.ast.k.d[n]
+        let rf = f.ast.rf.d[n]
+        if k == N_NAME() {
+            if rk(rf) == RK_LOCAL() && (rnum(rf) == v || rnum(rf) == peer) { ok = false }
+        } else if k == N_CLOSURE() || k == N_SPAWN() || k == N_TLET() || k == N_REDUCE() || k == N_SCOPE() ||
+                  k == N_ATTEMPT() || k == N_DEFER() || k == N_QUANT() || both && k == N_CONTINUE() { ok = false }
+        else if k == N_CALL() && rk(rf) == RK_METHOD() && f.ast.k.d[callee(f, n)] == N_FIELD() && task_name(f, f.ast.a.d[callee(f, n)], v) {
+            let act = ring_method(f, rnum(rf))
+            if act == 0 || side != 0 && side != act { ok = false }
+            if both && f.ast.a.d[callee(f, n)] != turn.put && !name_is(f.nm, f.de.name.d[rnum(rf)], "close") { ok = false }
+            side = act
+            kid_list(f.ast, w, f.ast.b.d[n])
+        } else if k == N_FOR() && task_name(f, f.ast.b.d[n], v) {
+            // The core iterator only calls recv.
+            let rec = f.ast.d.d[n]
+            if side == 1 || !serial_loop(f.ast, rec) || rk(rf) != RK_DECL() || rnum(rf) != lang_of(f, LANG_ITER()) { ok = false }
+            side = 2
+            kid(w, f.ast.a.d[n])
+            kid(w, f.ast.c.d[n])
+        } else {
+            if k == N_FOR() || k == N_LOOP() || k == N_WHILE() {
+                let rec = if k == N_FOR() { f.ast.d.d[n] } else { f.ast.b.d[n] }
+                if !serial_loop(f.ast, rec) { ok = false }
+            }
+            kids(f.ast, w, n)
+        }
+    }
+    w.n = start
+    return if ok { side } else { 0 }
+}
+
+// The two loops run in opposite order. The responder cannot make a
+// second reply before the requester has received the first one. Thus
+// neither queue can contain two messages, even with arbitrary capacity.
+fn ring_pair(f: Front, mut w: Ints, body: int, task: int, v: int) -> bool {
+    let a = ring_turn(f, body)
+    if a.put == 0 { return false }
+    let b = ring_turn(f, f.ast.a.d[task])
+    if b.put == 0 || a.sends_first == b.sends_first { return false }
+    let p = rnum(f.ast.rf.d[a.put])
+    let q = rnum(f.ast.rf.d[b.put])
+    if p == q || v != p && v != q || !task_name(f, a.take, q) || !task_name(f, b.take, p) { return false }
+    // A parameter or a second name could introduce a third endpoint.
+    // The partner must also be a fresh immutable local before the spawn.
+    let peer = if v == p { q } else { p }
+    if f.lo.mu.d[peer] != 0 { return false }
+    let list = f.ast.a.d[body]
+    for i in irange(0, list_len(f.ast, list)) {
+        let n = list_at(f.ast, list, i)
+        let pat = f.ast.a.d[n]
+        if f.ast.k.d[n] == N_LET() {
+            if f.ast.c.d[n] == task { return false }
+            if f.ast.k.d[pat] == P_BIND() && f.ast.b.d[pat] == 0 && rk(f.ast.rf.d[pat]) == RK_LOCAL() && rnum(f.ast.rf.d[pat]) == peer {
+                if f.ast.d.d[n] != 0 || ring_ctor(f, f.ast.c.d[n]) == 0 { return false }
+                return ring_side(f, w, body, p, task, a) == 1 && ring_side(f, w, f.ast.a.d[task], q, 0, b) == 1
+            }
+        } else if f.ast.k.d[n] == N_DO() && pat == task { return false }
+    }
+    return false
+}
+
+// One argument for capacity, all private fields fresh.
+fn ring_ctor(f: Front, n: int) -> int {
+    if n == 0 || f.ast.k.d[n] != N_CALL() || rk(f.ast.rf.d[n]) != RK_NEW() || f.ast.cv.d[n] != 0 { return 0 }
+    if !of_lang(f, ty_head(f.ty, f.ast.ty.d[n]), LANG_CHANNEL()) || list_len(f.ast, f.ast.b.d[n]) != 1 { return 0 }
     let a = list_at(f.ast, f.ast.b.d[n], 0)
     if f.ast.c.d[a] != 0 || rnum(f.ast.rf.d[a]) != 0 { return 0 }
-    let cap = f.ast.a.d[a]
-    if f.ast.k.d[cap] != N_INT() || f.ast.b.d[cap] != 0 || f.ast.a.d[cap] > 1 { return 0 }
+    return f.ast.a.d[a]
+}
+
+
+fn ring_single(f: Front, mut g: Low, v: int, pat: int, wide: bool) -> bool {
+    let a = g.s.act
+    let x = g.s.ist.now
+    if a < 0 || g.s.ac.depth.d[a] != 0 || g.s.ist.kind.d[x] != IK_FN() { return false }
+    let d = g.s.ist.d.d[x]
+    if f.de.kind.d[d] != D_FN() || f.de.node.d[d] == 0 { return false }
+    let body = dec(f.ast, f.de.node.d[d], R_BODY())
+    if body == 0 || f.ast.k.d[body] != N_BLOCK() { return false }
+    // Both the fresh local and the spawn must be statements of this
+    // activation. A spawn inside a loop could create many workers.
+    let statements = f.ast.a.d[body]
+    mut made = false
+    mut task = 0
+    for i in irange(0, list_len(f.ast, statements)) {
+        let n = list_at(f.ast, statements, i)
+        let k = f.ast.k.d[n]
+        if k == N_LET() && f.ast.a.d[n] == pat { made = true }
+        let child = if k == N_LET() { f.ast.c.d[n] } else if k == N_DO() { f.ast.a.d[n] } else { 0 }
+        if child != 0 && f.ast.k.d[child] == N_SPAWN() {
+            if !made || task != 0 { return false }
+            task = child
+        }
+    }
+    if task == 0 { return false }
+    if wide { return ring_pair(f, g.s.fa.w, body, task, v) }
+    let parent = ring_side(f, g.s.fa.w, body, v, task, ring_none())
+    if parent == 0 { return false }
+    let other = ring_side(f, g.s.fa.w, f.ast.a.d[task], v, 0, ring_none())
+    return other != 0 && parent != other
+}
+
+// A fresh immutable local carrying a plain word. For a larger or
+// unknown capacity, require the proof of alternating transfers.
+fn ring_binding(mut f: Front, mut g: Low, n: int, pat: int) -> int {
+    if g.s.me.rings.second != 0 || g.s.lp.st.n != 0 || (f.va.target & 1) != 0 || g.s.ext.consts.run == 1 { return 0 }
+    let cap = ring_ctor(f, n)
+    if cap == 0 { return 0 }
+    let ty = ty_of(f, g, n)
+    let wide = f.ast.k.d[cap] != N_INT() || f.ast.b.d[cap] != 0 || f.ast.a.d[cap] > 1
     let v = rnum(f.ast.rf.d[pat])
     if f.lo.mu.d[v] != 0 { return 0 }
     let e = ty_head(f.ty, ty_arg(f, ty, 0))
     if mem_bits(f, g, e) != 0 || row_of_size(f, g, e) > 8 { return 0 }
-    return var_row(f, g, v) + 1
+    // A negative row additionally proves one producer and one consumer.
+    let key = var_row(f, g, v) + 1
+    if ring_single(f, g, v, pat, wide) { return 0 - key }
+    return if wide { 0 } else { key }
 }
 
 // Only enable the reservation when a single spawn captures both.
 // A separate user, or a repeated spawn, disables it again. The test
-// controls placement only. The full queue protocol is always used.
+// controls placement only. The single-owner proof is independent.
 fn ring_capture(mut g: Low, e: int) {
     if g.s.me.rings.init < 0 { return }
     mut a = false
@@ -288,13 +501,15 @@ fn ring_capture(mut g: Low, e: int) {
 // A single slot needs its first two words, its mask, capacity and
 // waiter counts. Keep the two capacity-one rings' live words adjacent.
 // The other offsets (including the VM's two turns per ring) are disjoint:
-//   flags, value 0..15 ; goes 128..135 ; header 256..295 ; turns 384..415.
+//   flags, value and optional direction/close word 0..23 ; goes 128..135 ; header 256..303 ; turns 384..415.
+// Single slots never read the block padding at offset 304.
 // A gap of 48 means that both active pairs share a 64-byte line. No
-// other ring can use the space. The hint is private until make_ring
-// publishes the address and may be discarded if capacity changed.
+// other ring can use the space. A private slot can be installed
+// immediately. A shared one still needs the capacity check in make_ring.
 fn ring_hint(mut f: Front, mut g: Low) -> int {
     let zero = num(g, 0)
-    let bind = g.s.me.rings.bind
+    let single = g.s.me.rings.bind < 0
+    let bind = if single { 0 - g.s.me.rings.bind } else { g.s.me.rings.bind }
     if bind == 0 || g.s.me.rings.second != 0 { return zero }
     let task = region_task(g)
     if g.m.ins.op[task] != O_CALLX() || !name_is(g.m.names, g.m.ins.x[task], "rt_region_own") { return zero }
@@ -340,7 +555,20 @@ fn ring_hint(mut f: Front, mut g: Low) -> int {
     }
     put_store(g, slot, 0 - 1, 0, M_I64(), iop(g, O_ADD(), T_I64(), p, num(g, 48)))
     edge_to(g, done, val1(g, p))
-    return iop(g, O_SUB(), T_I64(), zero, part(g, join_close(g, done), 0))
+    let pointer = part(g, join_close(g, done), 0)
+    if single {
+        // Mark only the slot that was actually reserved for this local.
+        // Ordinary ring allocations, including the fallback, stay shared.
+        let mark = join_open(g, 0)
+        let end = join_open(g, 0)
+        edge_pair(g, icmp(g, C_NE(), T_I64(), pointer, zero), mark, end)
+        join_close(g, mark)
+        put_store(g, pointer, 0 - 1, 16, M_I64(), one)
+        edge_to(g, end, no_val())
+        join_close(g, end)
+        return pointer
+    }
+    return iop(g, O_SUB(), T_I64(), zero, pointer)
 }
 
 // ---- spawn and join --------------------------------------------------------------------------------------------------------------------------

@@ -1,0 +1,52 @@
+//! An explicit Gpu must submit real work. A requested GPU test cannot
+//! pass by falling back to CPU. The default suite also covers CPU-only hosts.
+fn main() ! Error {
+    let source = transformer.new(token.Tokenizer.train("abc", vocabulary: 256), dim: 32, heads: 4, layers: 2, context: 16, seed: 3)?
+    mut fresh = source
+    let ids = source.encode("abcabcabc")
+    let available = gpu.is_available()
+    if !available {
+        mut job = finetune.load(source.weights())?
+        assert job.use_device(Gpu).is_err() && job.device() == Cpu
+        job.use_device(Auto)?
+        assert job.device() == Cpu
+        assert fresh.use_device(Gpu).is_err() && fresh.device() == Cpu
+        fresh.use_device(Auto)?
+        assert fresh.device() == Cpu
+        assert env.args().is_empty()
+        print("GPU unavailable, rejected explicit Gpu and chose Cpu with Auto")
+        return
+    }
+    print(f"{gpu.devices()[0].name} available")
+    fresh.use_device(Gpu)?
+    assert fresh.device() == Gpu
+    let n = gpu.stats().launches
+    let l = fresh.step(ids)?
+    assert (f64(l) - source.evaluate(ids)?.loss).abs() < 1e-5
+    assert gpu.stats().launches > n
+    print(f"fresh {l} {gpu.stats().launches - n} submissions")
+    for mode in [finetune.Tuning.LoRA, QLoRA, Full] {
+        let c = finetune.Config(method: mode, rank: 4, alpha: 4, lr: 0.001)
+        mut a = finetune.load(source.weights(), c)?
+        mut b = finetune.load(source.weights(), c)?
+        b.use_device(Gpu)?
+        let initial = b.evaluate(ids)?
+        let before = gpu.stats().launches
+        let v = b.step(ids)?
+        let delta = gpu.stats().launches - before
+        let u = a.step(ids)?
+        print(f"{mode} loss {u} cpu vs {v} gpu, {delta} submissions")
+        assert delta >= (if mode == Full { 45 } else { 24 }) && (u-v).abs() < 1e-5
+        let end = b.evaluate(ids)?
+        assert end.loss < initial.loss && (end.loss - a.evaluate(ids)?.loss).abs() < 0.00005
+        let dir = fs.temp_dir()?
+        source.save(f"{dir}/base")?
+        b.checkpoint(f"{dir}/checkpoint")?
+        mut resumed = finetune.resume(f"{dir}/base", f"{dir}/checkpoint")?
+        assert resumed.device() == Cpu
+        resumed.use_device(Gpu)?
+        assert resumed.step(ids)? == b.step(ids)?
+        assert gguf.encode(resumed.weights()?) == gguf.encode(b.weights()?)
+        fs.remove(dir, all: true)?
+    }
+}

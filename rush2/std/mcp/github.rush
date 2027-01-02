@@ -1,0 +1,12 @@
+//! Portable GitHub tools for programs. A configured server in a cell supplies its own module.
+
+/// Lists issues of a repository. The service may provide the repository by default.
+pub fn list_issues(owner: str? = None, repo: str? = None, state: str? = None, page: int? = None, per_page: int? = None) -> Json ! Error {
+    std.mcp.named("github.list_issues", {"owner": Json.from(owner), "repo": Json.from(repo), "state": Json.from(state),
+        "page": Json.from(page), "per_page": Json.from(per_page)})
+}
+
+/// Reads one issue by its number in the repository.
+pub fn get_issue(issue_number: int, owner: str? = None, repo: str? = None) -> Json ! Error {
+    std.mcp.named("github.get_issue", {"issue_number": Json.from(issue_number), "owner": Json.from(owner), "repo": Json.from(repo)})
+}

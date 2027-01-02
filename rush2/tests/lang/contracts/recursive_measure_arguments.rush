@@ -1,0 +1,34 @@
+//! spec: 4.2 a recursive call must decrease the entry tuple even when a loop also has a measure
+//! expect:
+//! | 8
+//! | 4
+//! trap: contract at 7
+fn steps(a: int, b: int, skip: bool = false) -> int
+    decreases (a, b)
+{
+    if skip { return steps(a, b) }
+    if b > 0 { return 1 + steps(a, b - 1) }
+    if a == 0 { return 0 }
+    mut k = 0
+    while k < 2
+        decreases 2 - k
+    {
+        k += 1
+    }
+    1 + steps(a - 1, k)
+}
+
+fn consume(mut n: int) -> int
+    decreases n
+{
+    if n == 0 { return 0 }
+    n -= 1
+    1 + consume(mut n)
+}
+
+fn main() {
+    print(steps(2, 2))
+    mut n = 4
+    print(consume(mut n))
+    print(steps(n, 1, true))
+}

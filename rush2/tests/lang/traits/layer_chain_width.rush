@@ -1,0 +1,9 @@
+//! spec: 11.5 adjacent projections agree on their hidden width
+//! error: E0308 at 7:68: second
+use nn.{Linear, Mat}
+fn main() {
+    let first = Linear(Mat<2, 3>.full([2, 3], 1))
+    let second = Linear(Mat<4, 1>.full([4, 1], 1))
+    let broken: nn.Chain<[1, 2], [1, 3], [1, 1]> = nn.chain(first, second)
+    print(broken(Mat<1, 2>.full([1, 2], 1)))
+}

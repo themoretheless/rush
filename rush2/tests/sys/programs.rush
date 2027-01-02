@@ -93,7 +93,7 @@ fn run_one(root_repo: str, rush_bin: str?, command: [String], file_path: str) ->
         None => full
     }
     let rx = Regex.new(r"(?m)^// (rights|args|input|server)(?:: (.*))?$")?
-    let base_tmp = env.get("TMPDIR") ?? "/tmp"
+    let base_tmp = fs.canonicalize(env.get("TMPDIR") ?? "/tmp")?
     let tmp_root = path.join(base_tmp, f"rush-sys-{time.now().unix()}")
     let tmp_dir = path.join(tmp_root, "tmp")
     let work_dir = path.join(tmp_root, "work")
@@ -156,11 +156,11 @@ fn run_one(root_repo: str, rush_bin: str?, command: [String], file_path: str) ->
         cmd.push("--rights")
         cmd.push(rlines.join("\n"))
     }
-    mut run_args: List<String> = []
+    mut run_args: List<String> = ["SYS_TEST=value", cmd[0]]
     for i in 1..cmd.len() { run_args.push(cmd[i]) }
     if pass_path { run_args.push(file_path) }
     for a in prog_args { run_args.push(a) }
-    let res = proc.run(cmd[0], run_args, input: given, dir: work_dir, timeout: Duration.from_secs(120), check: false)
+    let res = proc.run("env", run_args, input: given, dir: work_dir, timeout: Duration.from_secs(120), check: false)
     let _ = fs.remove(tmp_root, all: true)
     let raw = match res {
         Ok(o) => {

@@ -1,0 +1,36 @@
+//! One local instruction model, a typed extraction and a tool with a visible result.
+//! rush --allow fs.read:model.gguf run examples/llm/assistant.rush model.gguf
+struct Invoice { vendor: str, total: f64, paid: bool }
+
+/// Looks up the delivery status of an order by number in the example store.
+fn delivery(number: int) -> str {
+    match number {
+        1001 => "shipped, arrives tomorrow"
+        1002 => "being packed"
+        _ => f"there is no order {number}"
+    }
+}
+
+fn main() ! Error {
+    let args = env.args()
+    if args.len() != 1 { return Err(Error("usage: assistant.rush model.gguf")) }
+    let model = llm.open(args[0], context: 2048)?
+    let how = Sampler(temperature: 0)
+    let limits = llm.Limits(max_tokens: 128, max_rounds: 3)
+    mut reader = model.chat(system: "Extract the invoice exactly as written.", sampler: how, limits: limits)
+    let bill = reader.ask<Invoice>("Acme Ltd billed 120.50 EUR, not paid yet.")?
+    print(f"{bill.vendor}  {bill.total:.2}  paid={bill.paid}")
+
+    mut support = model.chat(system: "Answer briefly. Always use the delivery tool to look up an order.",
+                             tools: [tool(delivery)], sampler: how, limits: limits)
+    mut found = false
+    let reply = support.send("Where is order 1001?", on: |e| {
+        if let Called(c) = e { print(f"{c.name} {c.input}") }
+        if let Answered(r) = e {
+            print(f"tool result: {r.text}")
+            if !r.failed { found = true }
+        }
+    })?
+    if !found { return Err(Error("no successful lookup. Use a model with a tool-capable template")) }
+    print(reply.text)
+}

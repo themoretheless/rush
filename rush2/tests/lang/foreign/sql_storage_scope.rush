@@ -1,0 +1,16 @@
+//! spec: 9.3 Storage does not convert other errors or supply payloads
+//! error: E0326 at 11:43
+//! error: E0326 at 12:48
+//! error: E0326 at 13:67
+//! error: E0326 at 14:70
+//! error: E0326 at 15:53
+enum Fault { Missing, Storage }
+enum Detail { Storage(str) }
+struct Db {}
+impl Db { fn query(self) -> int ! Error { Err("custom") } }
+fn other() -> int ! Fault { int.parse("1")? }
+fn imitated(db: Db) -> int ! Fault { db.query()? }
+fn payload(db: sql.Db) -> int ! Detail { db.query<int>("select 1")?.len() }
+fn another(db: sql.Db) -> int ! Fault { db.query_one<int>("select 1")? ?? 0 }
+fn opening() ! Fault { let db = sql.open(":memory:")? }
+fn main() { }

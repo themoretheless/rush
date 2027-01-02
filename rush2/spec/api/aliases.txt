@@ -62,7 +62,7 @@ char.to_uppercase: to_upper upper toupper to_ascii_uppercase
 char.to_lowercase: to_lower lower tolower to_ascii_lowercase
 char.to_digit: digit
 char.len_utf8: utf8_len
-u8.is_digit: is_ascii_digit isdigit
+u8.is_digit: is_ascii_digit isdigit is_numeric
 u8.is_alphabetic: is_alpha isalpha is_letter is_ascii_alphabetic
 u8.is_alphanumeric: is_alnum isalnum is_ascii_alphanumeric
 u8.is_whitespace: is_space isspace is_ascii_whitespace
@@ -72,6 +72,7 @@ u8.is_lowercase: is_lower islower is_ascii_lowercase
 u8.to_uppercase: to_upper upper toupper to_ascii_uppercase
 u8.to_lowercase: to_lower lower tolower to_ascii_lowercase
 u8.to_digit: digit
+str.len: size length
 str.byte_at: byte
 str.bytes: as_bytes
 str.slice: substring cut
@@ -141,15 +142,18 @@ Chain.group_by: groupby
 Chain.to_map: to_dict collect_map
 Chain.any: some
 Chain.all: every
-List.push: append add
+List.push: append add push_back
+List.pop: pop_back
 List.extend: extend_from_slice append_all add_all
 List.retain: remove_if_not keep
 List.truncate: shrink_to
 List.reserve: grow
+Map.len: size length
 Map.contains: contains_key has has_key
 Map.entry: get_or_insert setdefault
 Map.insert: put set
 Map.remove: delete
+Set.len: size length
 Set.insert: add
 Set.contains: has
 Set.remove: delete discard
@@ -393,7 +397,7 @@ Bvh.closest_point: nearest closest
 Bvh.query: query_aabb overlaps query_box
 Bvh.refit: update
 Sdf: Solid
-sdf.box: cuboid rounded_box
+sdf.box: cuboid
 sdf.torus: ring donut
 sdf.half_space: half plane
 sdf.extrude: prism
@@ -450,6 +454,7 @@ Scene.flatten: flat flatten_gpu
 Scene.tree: describe text dump tree_string
 Light.sun: directional
 Light.sun(dir): direction
+Light.sun(power): intensity
 Material.color: base base_color albedo diffuse
 Camera.fit: frame fit_bounds
 Camera.at: from eye position
@@ -625,5 +630,4 @@ Server.call: call_tool invoke
 # np.sort, sorted: `xs.sorted()` gives a new list, `xs.sort()` changes xs
 # Tensor.size: `t.len()` or `t.shape`
 # Vec3.mul(b), v * w: by parts; `dot` or `cross`
-# Rgb(0.8, 0.8, 0.78): `Color`, linear floats; `Rgba8` has whole numbers from 0 to 255
 # Light.intensity: `power`, where 1 makes a white surface just white; the number of glTF divided by PI, for the watts of Blender see 10.9

@@ -435,6 +435,12 @@ static void test_images(void) {
         code[i] = copy_code(&block[i]);
         CHECK(rt_image_add(block[i]) == 1);
     }
+    // Reuse the first row with a different image while the rest stay live.
+    // Both the first row and the last one must still be found by the handler.
+    rt_image_remove(code_info);
+    rt_image_remove(block[N - 1]);
+    CHECK(rt_image_add(block[N - 1]) == 1);
+    CHECK(rt_image_add(code_info) == 1);
     i64 at = (char *)code_at - (code_info + *(i64 *)(code_info + 8));
     for (int i = 0; i < N; i++) {
         i64 (*leaf)(i64, i64) = (i64 (*)(i64, i64))(code[i] + at);

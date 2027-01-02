@@ -1,0 +1,75 @@
+//! Train, export, reopen and sample. The reference loss uses the inference path one token at a time.
+fn reference(model: llm.Model, ids: [int]) -> f32 ! Error {
+    mut session = model.session()
+    mut total: f32 = 0
+    for i in 1..ids.len() {
+        let scores = session.feed([ids[i - 1]])?
+        total += nn.logsumexp(scores) - scores[ids[i]]
+    }
+    Ok(total / f32(ids.len() - 1))
+}
+
+fn main() ! Error {
+    let text = "abcabcabcabc"
+    let tok = token.Tokenizer.train(text, vocabulary: 256)
+    let ids = tok.encode(text)
+    assert transformer.new(tok, dim: 12, heads: 4).is_err()
+    assert transformer.new(tok, dim: 16, heads: 3).is_err()
+    assert transformer.new(tok, heads: 0).is_err()
+    assert transformer.new(tok, layers: 0).is_err()
+    assert transformer.new(tok, context: 0).is_err()
+    assert transformer.new(tok, lr: 0).is_err()
+    mut trainer = transformer.new(tok, dim: 32, heads: 2, layers: 2, context: 16, seed: 7)?
+    let initial = llm.load(trainer.weights())?
+    let expected = reference(initial, ids)?
+    assert trainer.step([0]).is_err()
+    assert trainer.step([1, -1]).is_err()
+    assert trainer.step([tok.len(), 1]).is_err()
+    assert trainer.step([1; 18]).is_err()
+    assert trainer.fit(ids, steps: 0).is_err()
+    assert trainer.fit(ids, steps: 1, window: ids.len()).is_err()
+    assert trainer.fit(ids, steps: 1, window: 0).is_err()
+    let first = trainer.step(ids)?
+    assert (expected - first).abs() < 0.002, f"inference {expected} training {first}"
+    mut losses: List<f32> = []
+    let last = trainer.fit(ids, steps: 40, window: 8, on: |i, value| {
+        assert i == losses.len() + 1
+        losses.push(value)
+    })?
+    assert losses.len() == 40 && losses[^1] == last && last < first * 0.05
+    let dir = fs.temp_dir()?
+    let file = path.join(dir, "tiny.gguf")
+    assert llm.open(file).is_err()
+    fs.write_bytes(file, b"GGUF")?
+    assert llm.open(file).is_err()
+    trainer.save(file)?
+    assert llm.open(file, context: 0).is_err()
+    assert llm.open(file, memory: 1).is_err()
+    assert llm.open(file, memory: -1).is_err()
+    let model = llm.open(file, context: 512)?
+    assert model.context == 16 && model.tokenizer.encode(text) == ids
+    assert llm.open(file, context: 7)?.context == 7
+    let memory = llm.load(trainer.weights())?
+    mut a = memory.session()
+    mut b = model.session()
+    assert a.feed(ids)? == b.feed(ids)?
+    let after = reference(model, ids)?
+    assert after < first * 0.05
+    assert (trainer.step(ids)? - after).abs() < 0.002
+    assert model.complete("", max_tokens: 1).is_err()
+    assert model.complete("a", max_tokens: -1).is_err()
+    assert model.complete("abcdefghijklmnopqrstuvwxyz").is_err()
+    let short = llm.open(file, context: 4)?
+    assert short.complete("a")?.output_tokens == 3
+    assert short.complete("abca").is_err()
+    assert short.complete("a", max_tokens: 4).is_err()
+    assert model.complete("a", max_tokens: 0)?.text == ""
+    mut chunks = String()
+    let reply = model.complete("a", max_tokens: 8, sampler: Sampler(temperature: 0), on: |part| { chunks += part })?
+    assert chunks == "bcabcabc" && reply.text == chunks
+    assert reply.input_tokens == 1 && reply.output_tokens == 8 && reply.stop_reason == MaxTokens
+    let closed = model.complete("a", max_tokens: 8, sampler: Sampler(grammar: llm.Grammar.one_of(["b"])))?
+    assert closed.text == "b" && closed.output_tokens == 1 && closed.stop_reason == End
+    fs.remove(dir, all: true)?
+    print(f"decoder loss {first:.4} -> {after:.4}, reloaded continuation {reply.text}")
+}

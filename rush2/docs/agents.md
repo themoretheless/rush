@@ -43,6 +43,10 @@ host (agent) ── stdio, JSON-RPC ── SERVER (rights of the user, compiles 
 new and changeable variables are put back at the end (`incell.keep(3, xs)`), each deep copied into a region of its own (std/incell.rush, tools/cell_arm64.S). Types travel as text. Places of messages lead back through the repairs and these additions to the text of the author.
 What cannot be kept (moved away, resources, closures) does not stay. `fn main()` without statements is run, a result is the value; tests of a cell run after it.
 
+Each cell that saves values also emits complete method tables for its dynamic receivers, including inherited methods and copy routines. Later cells can use a method for the first time. A differentiable layer can be created before the first gradient request, so the compiler prepares its recording method at construction time too.
+
+`whole.r` runs the file compiler's recording pass on private source texts. It keeps the original module selection for drafts and cells, checks the generated declarations and maps diagnostics and test entries back to the user's sources. The session retains the original declarations. [Session tests](../tests/llm_integration/test_mcp_training.py) run the public server over stdio and exercise forward evaluation, backward passes, layer replacement and rollback.
+
 Certain repairs are applied and everything is checked again, up to 8 rounds; others get numbers `F1…`, and `cell` + `fix` replay the text with them. `then` comes from trying: at most 8 repairs, half a second.
 A mistake inside of the library is one message without repairs. A cell that names no module of the project does not suffer from its mistakes.
 

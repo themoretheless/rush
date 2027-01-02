@@ -164,6 +164,7 @@ fn msg_mismatch(mut f: Front, mut c: Check, node1: int, h: int, w: int, wk: int,
     tell_ty(f, w)
     if h == TY_UNIT() { say(f, ", but this has no value") } else { say(f, ", found ") ; tell_ty(f, h) }
     why_type(f, d, n, w, wk, wa)
+    if wk == WHY_PARAM() && w == TY_STR() && http_arg(f, c, d, n, h, wa) { return }
     if f.ast.k.d[n] == N_NAME() && rk(f.ast.rf.d[n]) == RK_LOCAL() && elem_of(f, h) != 0 && is_list(f, w) {
         // mut all = [""] and later `return all` for a List<String>: the type belongs to the first line
         let v = rnum(f.ast.rf.d[n])
@@ -926,7 +927,7 @@ fn msg_shift(mut f: Front, n: int, t: int) {
     say(f, " has ")
     say_int(f, int_bits(t))
     say(f, " bits")
-    if t != TY_U64() && t != TY_INT() {
+    if int_bits(t) < 64 && f.ast.a.d[f.ast.c.d[n]] < 64 {
         let l = f.ast.b.d[n]
         fix_node(f, d, l, 0)
         if is_signed_ty(t) { say(f, "int(") } else { say(f, "u64(") }
@@ -935,7 +936,13 @@ fn msg_shift(mut f: Front, n: int, t: int) {
         return
     }
     fix_node(f, d, n, 0)
-    if f.ast.a.d[n] == OP_SHL() || t == TY_U64() { say(f, "0") } else { say_operand(f, f.ast.b.d[n]) ; say(f, " >> 63") }
+    if f.ast.a.d[n] == OP_SHL() || !is_signed_ty(t) {
+        say(f, "0")
+    } else {
+        say_operand(f, f.ast.b.d[n])
+        say(f, " >> ")
+        say_int(f, int_bits(t) - 1)
+    }
 }
 
 // ---- values nobody uses -----------------------------------------------------------------------------------------------------
@@ -1235,7 +1242,8 @@ fn msg_hidden(mut f: Front, mut c: Check, a: int, decl: int, r: int) {
         let g = pool_at(f, list, i)
         if left > 0 && f.de.kind.d[g] == D_FN() { if is_pub(f, g) && !has_self(f, g) { why(f, d, decl_at(f, g)) ; say_decl(f, g) ; left -= 1 } }
     }
-    fix_node(f, d, a, 0)
+    if f.ast.k.d[a] == N_ARG() { fix_drop_arg(f, d, a) }
+    else { fix_node(f, d, a, 0) }
 }
 
 fn msg_mut_extra(mut f: Front, mut c: Check, x: int) {

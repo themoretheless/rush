@@ -822,7 +822,21 @@ fn person(w: World, args: [str], says: str, term: bool = true) -> (String, int) 
 
     let lin = net.listen("127.0.0.1:0")?
     let lout = net.listen("127.0.0.1:0")?
-    let cmd = f"exec < /dev/tcp/127.0.0.1/{lin.port()} > /dev/tcp/127.0.0.1/{lout.port()} 2>&1; exec /usr/bin/script -q /dev/null {env_parts.join(" ")}"
+    // The two redirected sockets are not terminals. macOS script(1) itself
+    // requires a tty for tcgetattr. Give the command a fresh controlling
+    // terminal and preserve its real exit status and interactive prompts.
+    // Python 3.9 on macOS removes an input from select on EOF, then
+    // selects an empty set forever. Report the same EOF as a Linux pty.
+    let bridge = """
+    import os, pty, sys
+    def read_master(fd):
+        data = os.read(fd, 65536)
+        if not data:
+            raise OSError("end of terminal")
+        return data
+    sys.exit(os.waitstatus_to_exitcode(pty.spawn(sys.argv[1:], master_read=read_master)))
+    """
+    let cmd = f"exec < /dev/tcp/127.0.0.1/{lin.port()} > /dev/tcp/127.0.0.1/{lout.port()} 2>&1; exec /usr/bin/python3 -I -c {sh_quote(bridge)} {env_parts.join(" ")}"
     let ctrl = Channel<int>(4)
     let done = Channel<int>(4)
     let tc = spawn run_child(cmd, w.proj, ctrl, done)
@@ -890,14 +904,14 @@ fn main() ! Error {
         for x in more { cmd.push(x) }
         cmd.push("--")
         cmd.push(rush_bin)
+        // A broker starts suppliers in HOME. The test supplier needs
+        // one input and one append log, never access to HOME itself.
+        cmd.push("--only-allow")
+        cmd.push(f"fs.read:{word}")
         cmd.push("--allow")
-        cmd.push("fs.read")
-        cmd.push("--allow")
-        cmd.push("fs.write")
+        cmd.push(f"fs.write:{lp}")
         cmd.push("--allow")
         cmd.push("env")
-        cmd.push("--allow")
-        cmd.push("proc")
         cmd.push(friend_rush)
         cmd.push(era)
         cmd.push(lp)

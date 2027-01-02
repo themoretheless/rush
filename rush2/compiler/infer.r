@@ -447,6 +447,10 @@ fn trait_of(mut f: Front, td: int, self_ty: int) -> int {
 }
 
 fn found_put(mut f: Front, key: int, s: int, r: int, full: int) {
+    // Finding an impl for Linear<i,o> can leave the batch dimension
+    // unknown. A speculative lookup rolls back its variables and the next
+    // lookup may reuse their numbers. Only cache fully resolved answers.
+    if (f.ty.flags.d[full] & TF_VAR()) != 0 || (list_flags(f.ty, f.ix.se.got) & TF_VAR()) != 0 { return }
     let at = ints_push(f.ix.se.found, r)
     ints_push(f.ix.se.found, f.ix.se.got)
     ints_push(f.ix.se.found, f.ix.se.epoch)

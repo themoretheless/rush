@@ -1,0 +1,32 @@
+//! spec: 2.4 a callback evaluates its receiver once, even if never invoked or stored
+//! expect:
+//! | ([4, 5, 6], 1)
+//! | ([], 2)
+//! | ([20, 25], 3)
+//! | (12, 4)
+struct Gain { by: int }
+impl Gain { fn call(self, x: int) -> int { x * self.by } }
+
+fn make(mut calls: int) -> Gain {
+    calls += 1
+    Gain(calls)
+}
+
+fn index(mut calls: int) -> int {
+    calls += 1
+    0
+}
+
+fn main() {
+    mut calls = 0
+    let a = [4, 5, 6].map(make(mut calls)).collect()
+    print((a, calls))
+    let empty: List<int> = []
+    let b = empty.map(make(mut calls)).collect()
+    print((b, calls))
+    let layers = [Gain(5)]
+    let c = [4, 5].map(layers[index(mut calls)]).collect()
+    print((c, calls))
+    let saved: dyn fn(int) -> int = make(mut calls)
+    print((saved(3), calls))
+}

@@ -1,0 +1,8 @@
+//! spec: 3.4 cannot close the old name after ownership passes to a shared cell
+//! error: E0402 at 6:5
+fn main() ! Error {
+    let file = fs.create(path.join(fs.temp_dir()?, "a.txt"))?
+    let cell = Mutex(file)
+    file.close()?
+    cell.lock(|f| f.close())?
+}

@@ -1,0 +1,15 @@
+//! spec: 5.3 only the first ready channel is consumed even with a zero timeout
+//! expect:
+//! | (23, Some("x"), None)
+fn main() {
+    let a = Channel<int>(1)
+    let b = Channel<str>(1)
+    b.send("x")
+    a.send(23)
+    let v = select {
+        x = a.recv() => x ?? -2
+        _ = b.recv() => 13
+        timeout(Duration.from_millis(0)) => 0
+    }
+    print((v, b.recv(), a.try_recv()))
+}

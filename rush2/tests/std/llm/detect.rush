@@ -1,0 +1,186 @@
+//! Unknown names, recognized computations, exact gradients and closed failures.
+type M = Tensor<f32, [_, _]>
+type V = Tensor<f32, [_]>
+
+fn tiny(f: gguf.Family, prefix: str) -> weights.Weights {
+    mut w = weights.Weights()
+    w.set_metadata("general.architecture", prefix)
+    let enc = f.encoder()
+    let vocab = if enc {
+        w.set_metadata("tokenizer.ggml.model", "bert")
+        w.set_metadata("tokenizer.ggml.tokens", ["[UNK]", "[CLS]", "[SEP]", "▁cat", "▁pet", "▁sun"])
+        w.set_metadata("tokenizer.ggml.token_type", [3, 3, 3, 1, 1, 1])
+        w.set_metadata("tokenizer.ggml.bos_token_id", 1)
+        w.set_metadata("tokenizer.ggml.eos_token_id", 2)
+        w.set_metadata("tokenizer.ggml.unknown_token_id", 0)
+        6
+    } else {
+        let t = token.Tokenizer.train("a train in the rain", vocabulary: 256)
+        t.to_gguf(mut w)
+        w.set_metadata("tokenizer.ggml.pre", if f == Llama { "llama-bpe" } else { "qwen2" })
+        if f == Gemma3 {
+            w.set_metadata("tokenizer.ggml.model", "llama")
+            w.set_metadata("tokenizer.ggml.scores", [0.0; t.len()])
+        }
+        t.len()
+    }
+    let d = 8
+    for (k, v) in [("block_count", 1), ("embedding_length", d), ("attention.head_count", 2),
+                   ("context_length", 12), ("feed_forward_length", 16)] {
+        w.set_metadata(f"{prefix}.{k}", v)
+    }
+    w.set_metadata(f"{prefix}.attention.causal", !enc)
+    mut rng = Rng(seed: 673)
+    w.add("token_embd.weight", M.randn([vocab, d], mut rng, scale: 0.2))
+    if enc {
+        for n in ["token_embd_norm", "blk.0.attn_output_norm", "blk.0.layer_output_norm"] {
+            w.add(f"{n}.weight", V.full([d], 1))
+            w.add(f"{n}.bias", V.zeros([d]))
+        }
+        if f == Bert { w.add("position_embd.weight", M.randn([12, d], mut rng, scale: 0.1)) }
+    } else {
+        for k in ["output_norm", "blk.0.attn_norm", "blk.0.ffn_norm"] { w.add(f"{k}.weight", V.full([d], 1)) }
+        if f == Gemma3 {
+            w.set_metadata(f"{prefix}.attention.sliding_window", 3)
+            w.set_metadata(f"{prefix}.rope.freq_base_swa", 256.0)
+            w.add("blk.0.post_attention_norm.weight", V.full([d], 1))
+            w.add("blk.0.post_ffw_norm.weight", V.full([d], 1))
+        }
+    }
+    if f == NomicBert { w.add("blk.0.attn_qkv.weight", M.randn([3 * d, d], mut rng, scale: 0.2)) }
+    else {
+        for k in ["q", "k", "v"] {
+            w.add(f"blk.0.attn_{k}.weight", M.randn([d, d], mut rng, scale: 0.2))
+            if f == Qwen2 || f == Qwen2Moe { w.add(f"blk.0.attn_{k}.bias", V.zeros([d])) }
+            if k != "v" && (f == Qwen3 || f == Qwen3Moe || f == Gemma3) {
+                w.add(f"blk.0.attn_{k}_norm.weight", V.full([d / 2], 1))
+            }
+        }
+    }
+    w.add("blk.0.attn_output.weight", M.randn([d, d], mut rng, scale: 0.2))
+    if f == Qwen2Moe || f == Qwen3Moe {
+        w.set_metadata(f"{prefix}.expert_count", 2)
+        w.set_metadata(f"{prefix}.expert_used_count", 2)
+        w.add("blk.0.ffn_gate_inp.weight", M.randn([2, d], mut rng, scale: 0.2))
+        for k in ["gate", "up"] {
+            w.add(f"blk.0.ffn_{k}_exps.weight", Tensor<f32, [_, _, _]>.randn([2, 16, d], mut rng, scale: 0.2))
+        }
+        w.add("blk.0.ffn_down_exps.weight", Tensor<f32, [_, _, _]>.randn([2, d, 16], mut rng, scale: 0.2))
+    } else {
+        w.add("blk.0.ffn_up.weight", M.randn([16, d], mut rng, scale: 0.2))
+        if f != Bert { w.add("blk.0.ffn_gate.weight", M.randn([16, d], mut rng, scale: 0.2)) }
+        w.add("blk.0.ffn_down.weight", M.randn([d, 16], mut rng, scale: 0.2))
+    }
+    w
+}
+
+fn verify(f: gguf.Family, mode: finetune.Tuning) ! Error {
+    let original = gguf.decode(gguf.encode(tiny(f, f.key())))?
+    let novel = gguf.decode(gguf.encode(tiny(f, "lab")))?
+    assert gguf.detect(original)?.evidence == Declared
+    let a = gguf.detect(novel)?
+    assert a.family == f && a.namespace == "lab" && a.evidence == Signature && a.declared == Some("lab")
+    let c = finetune.Config(method: mode, lr: 0.001, rank: 2, alpha: 4)
+    let plan = finetune.auto_plan(novel, c)?
+    let detected = finetune.auto(novel, c)?
+    assert plan == detected.plan() && detected.steps() == 0
+    if f.encoder() {
+        assert llm.load(novel).is_err()
+        mut left = encoder.load(original, c)?
+        mut right = encoder.load(novel, c)?
+        let EncoderJob(fresh) = detected else { panic("expected an encoder") }
+        mut selected = fresh
+        let pairs = [left.pair("cat", "pet", 1)?, right.pair("cat", "sun", 0)?]
+        assert left.embed("cat")? == right.embed("cat")?
+        mut reference = left
+        assert selected.step(pairs)? == reference.step(pairs)?
+        assert left.step(pairs)? == right.step(pairs)?
+        assert left.embed("cat")? == right.embed("cat")?
+        assert selected.embed("cat")? == right.embed("cat")?
+    } else {
+        assert encoder.load(novel).is_err()
+        let ids = [7, 9, 14, 15, 7, 8]
+        let model = llm.load(novel)?
+        assert model.context == 12 && model.architecture == a
+        assert eval.perplexity(llm.load(original)?, ids)? == eval.perplexity(model, ids)?
+        mut left = finetune.load(original, c)?
+        mut right = finetune.load(novel, c)?
+        let DecoderJob(fresh) = detected else { panic("expected a decoder") }
+        mut selected = fresh
+        mut reference = left
+        assert selected.step(ids)? == reference.step(ids)?
+        assert left.step(ids)? == right.step(ids)?
+        assert left.evaluate(ids)? == right.evaluate(ids)?
+        assert selected.evaluate(ids)? == right.evaluate(ids)?
+        assert gguf.detect(right.weights()?)? == a
+    }
+}
+
+fn invalid() ! Error {
+    for prefix in ["qwen2", "lab"] {
+        mut t = tiny(Qwen2, prefix)
+        t.set_metadata("general.type", "adapter")
+        assert gguf.detect(t).is_err() && finetune.auto(t).is_err()
+        t.set_metadata("general.type", "model")
+        let groups = f"{prefix}.attention.head_count_kv"
+        t.set_metadata(groups, -2)
+        assert gguf.detect(t).is_err() && llm.load(t).is_err()
+        t.set_metadata(groups, [2, 2])
+        assert gguf.detect(t).is_err()
+        t.set_metadata(groups, [2])
+        t.set_metadata(f"{prefix}.feed_forward_length", [16])
+        assert gguf.detect(t)?.family == Qwen2
+        let eps = f"{prefix}.attention.layer_norm_rms_epsilon"
+        t.set_metadata(eps, -1)
+        assert gguf.detect(t).is_err() && finetune.auto_plan(t).is_err()
+        t.set_metadata(eps, 1e-5)
+        t.set_metadata(f"{prefix}.rope.scaling.type", 123)
+        assert gguf.detect(t).is_err()
+        t.set_metadata(f"{prefix}.rope.scaling.type", "none")
+        t.set_metadata(f"{prefix}.rope.dimension_count", 2)
+        assert gguf.detect(t).is_err()
+        t.set_metadata(f"{prefix}.rope.dimension_count", 4)
+        assert gguf.detect(t)?.family == Qwen2
+        t.set_metadata("rush.graph.activation", "relu")
+        assert gguf.detect(t).is_err()
+    }
+    mut malformed = tiny(NomicBert, "experiment")
+    malformed.set_metadata("experiment.pooling_type", "wrong")
+    assert gguf.detect(malformed).is_err() && encoder.load(malformed).is_err()
+    mut w = tiny(Qwen2, "qwen2")
+    w.set_metadata("general.architecture", "renamed")
+    assert gguf.detect(w)?.evidence == Namespace
+    assert gguf.detect(w)?.namespace == "qwen2" && llm.load(w)?.context == 12
+    w.set_metadata("general.architecture", Json())
+    assert gguf.detect(w)?.declared == None
+    w.set_metadata("another.block_count", 1)
+    w.set_metadata("another.attention.head_count", 2)
+    assert gguf.detect(w).is_err()
+    mut x = tiny(Qwen2, "trial")
+    x.set_metadata("trial.attention.causal", false)
+    assert gguf.detect(x).is_err() && finetune.load(x).is_err()
+    x.set_metadata("trial.attention.causal", true)
+    x.add("blk.0.attn_k.weight", M.zeros([2, 8]))
+    assert gguf.detect(x).is_err() && llm.load(x).is_err()
+    mut y = tiny(Bert, "trial")
+    y.add("blk.0.unknown.weight", V.zeros([3]))
+    assert gguf.detect(y).is_err() && encoder.load(y).is_err()
+    mut z = tiny(Llama, "other")
+    z.set_metadata("tokenizer.ggml.pre", "qwen2")
+    assert gguf.detect(z).is_err() && llm.load(z).is_err()
+    z.set_metadata("rush.graph.family", "llama")
+    assert gguf.detect(z)?.evidence == Hint
+    z.set_metadata("rush.graph.family", "nonsense")
+    assert gguf.detect(z).is_err()
+    mut bad = tiny(Qwen3, "qwen3")
+    bad.set_metadata("rush.graph.family", "qwen2")
+    assert gguf.detect(bad).is_err()
+}
+
+fn main() ! Error {
+    for family in [gguf.Family.Qwen2, Qwen3, Qwen2Moe, Qwen3Moe, Llama, Gemma3, Bert, NomicBert] {
+        for method in [finetune.Tuning.LoRA, QLoRA, Full] { verify(family, method)? }
+    }
+    invalid()?
+    print("8 GGUF signatures, 24 training comparisons and ambiguous graph rejection ok")
+}

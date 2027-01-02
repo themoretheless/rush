@@ -1,0 +1,15 @@
+; The optimiser writes (1 >= x) as (x < 2). Diagnostics must keep
+; the original order and limit. Export keeps x unknown until the call.
+; trap: 13
+func @limit(i64) -> (i64) export noinline {
+b0:
+  %0 = param.i64 0
+  %1 = icmp.ge.i64 1, %0
+  chk %1, site 13
+  ret %0
+}
+func @main() -> (i64) {
+b0:
+  %0 = call.i64 @limit(3)
+  ret %0
+}

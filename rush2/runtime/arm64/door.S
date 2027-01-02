@@ -68,6 +68,7 @@ SHARED_ZEROS _rt__rights, RIGHTS_BYTES, 16
 #endif
 ZEROS Lchannel, CHANNEL_BYTES, 3
 ZEROS Lprivate, PRIVATE_BYTES, 3
+ZEROS Lhttp_plan, 8, 3
 
 TEXTS
 Lpath_variable:
@@ -126,6 +127,71 @@ FUNC rt_rights
 1:  add x9, x9, #RIGHTS_TEXT
     stp x9, x11, [x0]
     mov x0, #0
+    ret
+
+// Only the in-process driver installs a transcript, before starting the
+// program. The record and all its strings live until the driver returns.
+// [seen, total, failed, matched, (expected bytes, size)...], all 64-bit.
+FUNC rt_http_expect_set
+    ADDRESS x9, Lhttp_plan
+    stlr x0, [x9]
+    mov x0, #0
+    ret
+
+// rt_http_match(line, n): 0 = ordinary program, 1 = exact match, -1 =
+// a missing or different record. A zero length only queries the mode.
+// A failure is sticky even if the application catches the client error.
+FUNC rt_http_match
+    ADDRESS x9, Lhttp_plan
+    ldar x9, [x9]
+    cbz x9, 4f
+    cbz x1, 3f
+    mov x10, #1
+    ldaddal x10, x11, [x9]
+    ldp x12, x13, [x9, #8]
+    cbnz x13, 5f
+    cmp x11, x12
+    b.hs 5f
+    add x12, x9, x11, lsl #4
+    ldp x13, x14, [x12, #32]
+    cmp x1, x14
+    b.ne 5f
+1:  ldrb w14, [x0], #1
+    ldrb w15, [x13], #1
+    cmp w14, w15
+    b.ne 5f
+    subs x1, x1, #1
+    b.ne 1b
+    add x9, x9, #24
+    ldaddal x10, x11, [x9]
+3:  mov x0, #1
+    ret
+4:  mov x0, #0
+    ret
+5:  add x9, x9, #16
+    stlr x10, [x9]
+    mov x0, #-1
+    ret
+
+// Explicit exit(0) bypasses the return to the in-process driver. A slot
+// claimed by a concurrent client only counts after its last byte matches.
+FUNC rt__http_complete
+    ADDRESS x9, Lhttp_plan
+    ldar x9, [x9]
+    cbz x9, 1f
+    add x10, x9, #24
+    ldar x11, [x10]
+    ldr x12, [x9, #8]
+    cmp x11, x12
+    b.ne 2f
+    ldar x10, [x9]
+    cmp x10, x12
+    b.ne 2f
+    ldr x10, [x9, #16]
+    cbnz x10, 2f
+1:  mov x0, #1
+    ret
+2:  mov x0, #0
     ret
 
 // rt_bound(record, i, out) -> 1: address and bytes of the right at place i in a bound that holds now, record 0 is that of the
@@ -915,23 +981,38 @@ LOCAL Lfds_take
     subs w10, w10, #CMSG_DATA
     b.lo 7f
     lsr w22, w10, #2                    // number of descriptors
-    cmp w22, #FDS_MOST
-    b.hi 7f
+    // recvmsg has already installed these, even when the answer is invalid.
+    // Darwin fits five descriptors in 32 bytes. Never overwrite an earlier
+    // batch received on another fragment of the same header.
     mov x20, #0
+    cmp w22, #FDS_MOST
+    b.hi 5f
+    ldr x9, [x21, #ANSWER_FDS]
+    tbz x9, #63, 5f
 1:  cmp x20, x22
     b.eq 2f
     add x9, x19, #(TAKE_CONTROL + CMSG_DATA)
     ldrsw x0, [x9, x20, lsl #2]
     bl _rt__fd_high
     mov x23, x0
-    tbnz x0, #63, 9f
+    tbnz x0, #63, 4f
     mov w1, #F_SETFD
     mov x2, #FD_CLOEXEC
     bl _rt__fcntl
     add x9, x21, #ANSWER_FDS
     str x23, [x9, x20, lsl #3]
+    tbnz x0, #63, 4f
     add x20, x20, #1
     b 1b
+4:  // fd_high consumed this one or the caller now owns it in ANSWER_FDS.
+    add x20, x20, #1
+5:  cmp x20, x22
+    b.hs 7f
+    add x9, x19, #(TAKE_CONTROL + CMSG_DATA)
+    ldr w0, [x9, x20, lsl #2]
+    bl _close
+    add x20, x20, #1
+    b 5b
 2:  ldr w9, [x19, #MSG_FLAGS]
     tbnz w9, #MSG_CTRUNC_BIT, 7f        // more came than fit
 8:  mov x0, #0

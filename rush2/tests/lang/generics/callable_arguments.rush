@@ -1,0 +1,13 @@
+//! spec: 2.4 explicit and inferred type arguments on a callable
+//! expect:
+//! | (3, "ok", 4, 5)
+//! | [4, 7]
+struct Identity {}
+impl Identity { fn call<T>(self, x: T) -> T { x } }
+struct Model { inner: Identity }
+fn main() {
+    let identity = Identity()
+    let model = Model(identity)
+    print((identity(3), identity<str>("ok"), model.inner<int>(4), [identity][0]<int>(5)))
+    print([4, 7].map(identity).collect())
+}

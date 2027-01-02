@@ -395,7 +395,7 @@ fn p_generics(mut f: Front, mut p: Parser) -> int {
         mut bounds = 0
         if p_take(f, p, PU_COLON()) { bounds = p_bounds(f, p) }
         mut other = 0
-        if p_take(f, p, PU_EQ()) { other = p_type(f, p) }
+        if p_take(f, p, PU_EQ()) { other = p_type_arg(f, p) }
         p_push(p, node3(f.ast, D_GENERIC(), at, p_to(f, p), name, bounds, other))
         if p.k == PU_COMMA() { p_next(f, p) ; continue }
         if p.pos == before || !p_angle_end(p.k) { break }
@@ -447,6 +447,7 @@ fn p_pattern_one(mut f: Front, mut p: Parser) -> int {
         return node3(f.ast, P_TUPLE(), at, p_to(f, p), list, 0, 0)
     }
     if k == PU_LBRK() { return p_pattern_run(f, p) }
+    if k == PU_LBRC() { return p_pattern_parts(f, p, at, 0) }
     if k == PU_DOT() && p_peek(f, p, 1) == TK_NAME() {
         let path = p_dot_name(f, p)
         if p.k == PU_LPAR() && f.src.tnl.d[p.pos] == 0 { return p_pattern_parts(f, p, at, path) }
@@ -575,7 +576,7 @@ fn p_number_next(f: Front, p: Parser) -> bool {
     return (next >= TK_INT() && next <= TK_CHAR()) || next == PU_SUB()
 }
 
-// Some(x), Circle(r: 0.0, ..)
+// Some(x), Circle(r: 0.0, ..), {x, y: other, ..}
 fn p_pattern_parts(mut f: Front, mut p: Parser, at: int, path: int) -> int {
     let from = p.work.n
     mut open = 0
@@ -584,8 +585,14 @@ fn p_pattern_parts(mut f: Front, mut p: Parser, at: int, path: int) -> int {
         let before = p.pos
         let start = p_at(f, p)
         if p.k == PU_DOT2() && !p_number_next(f, p) {
+            if open == 1 {
+                let d = p_err(f, p, 139, start, f.src.te.d[p.pos])
+                if d >= 0 { say(f, "a pattern may leave out the other parts with `..` only once") }
+            }
             open = 1
             p_next(f, p)
+        } else if p_short_here(f, p) {
+            p_push(p, p_short_arg(f, p, true))
         } else {
             mut name = 0
             if p_is_word(p.k) && p_peek(f, p, 1) == PU_COLON() {
@@ -594,7 +601,17 @@ fn p_pattern_parts(mut f: Front, mut p: Parser, at: int, path: int) -> int {
                 p_next(f, p)
             }
             let x = p_pattern_any(f, p)
-            p_push(p, node3(f.ast, N_ARG(), start, p_to(f, p), x, name, 0))
+            mut short = 0
+            if path == 0 && name == 0 {
+                if f.ast.k.d[x] == P_BIND() && f.ast.b.d[x] == 0 {
+                    name = f.ast.a.d[x]
+                    short = 2
+                } else {
+                    let d = p_err(f, p, 120, start, p_to(f, p))
+                    if d >= 0 { say(f, "each part of a structure pattern in braces needs a name, as in `{x, y: other, ..}`") }
+                }
+            }
+            p_push(p, node4(f.ast, N_ARG(), start, p_to(f, p), x, name, 0, short))
         }
         p_list_next(f, p)
         if p.pos == before { p_next(f, p) }

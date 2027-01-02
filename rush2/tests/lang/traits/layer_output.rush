@@ -1,0 +1,11 @@
+//! spec: 11.5 a recorded virtual method cannot return an index
+//! error: E0350 at 4:31: call takes one tensor
+use nn.Vector
+@differentiable trait Index { fn call(self, v: Vector<2>) -> int }
+struct Pick { }
+impl Index for Pick { fn call(self, v: Vector<2>) -> int { v.argmax() } }
+fn main() {
+    let obj: dyn Index = Pick()
+    let x = Vector<2>.full([2], 1)
+    print(nn.grad(|v| f32(obj(v)), x))
+}

@@ -1,0 +1,18 @@
+//! spec: 1.4 only an unbound console.log is print
+//! expect:
+//! | hello
+//! | 41
+//! | 42
+//! fixed: 14:     print("hello")
+//! fixed: 16:     print(console.log(1))
+struct Logger { base: int }
+impl Logger {
+    fn log(self, n: int) -> int { self.base + n }
+}
+fn read(console: Logger) -> int { console.log(2) }
+fn main() {
+    console.log("hello")
+    let console = Logger(40)
+    print(console.log(1))
+    print(read(console))
+}

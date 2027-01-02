@@ -911,12 +911,13 @@ INNER rt__output_left
 // ---- queues of events ---------------------------------------------------------------------------------------
 // A queue is a descriptor of epoll. That remembers one number of 64 bits for each descriptor it watches, and one wish for both
 // directions. So a table in memory has the tokens: for each queue one record, found by the number of the descriptor.
-// Closing a queue does not tell us; its record waits for the next queue with the same number.
+// Keep reusable records, but release shared eventfds when the last queue closes.
 //
 // The number that epoll gives back: the descriptor, or one of these with the signal
 #define MARK_WAKE 1                     // in the upper half
 #define MARK_SIGNAL 2
 
+#define QUEUE_LIVE 4
 #define QUEUE_LOCK 0
 #define QUEUE_WATCHED 8                 // records WATCH_* by the number of the descriptor
 #define QUEUE_ROOM 16                   // how many
@@ -933,7 +934,9 @@ INNER rt__output_left
 #define ALL_LIST 8                      // addresses of the queues by the number of their descriptor
 #define ALL_ROOM 16
 #define ALL_SIGNALS 24                  // 32 bits for each signal: descriptor that counts it, 0 = none
-#define ALL_BYTES (ALL_SIGNALS + 4 * (SIGNALS_MOST + 2))
+#define ALL_COUNT (ALL_SIGNALS + 4 * (SIGNALS_MOST + 1))
+#define ALL_HANDLERS (ALL_COUNT + 4)
+#define ALL_BYTES (ALL_HANDLERS + 4)
 ZEROS Lqueues, ALL_BYTES, 3
 
 // x0 = address of (list, room), x1 = place, x2 = bytes of a record -> x0 = address of the record, 0 = no memory. The list
@@ -975,6 +978,10 @@ LOCAL Lqueue_of
     cmp x19, x10
     b.hs 1f
     ldr x21, [x9, x19, lsl #3]
+    cbz x21, 1f
+    ldr w9, [x21, #QUEUE_LIVE]
+    cmp w9, #0
+    csel x21, x21, xzr, ne
 1:  mov x0, x20
     bl _rt__lock_give
     mov x0, x21
@@ -1046,6 +1053,12 @@ FUNC rt_queue_new
     bl Lepoll
     bl _rt__error_own
     cbnz x0, 7f
+    ldr x9, [x22]
+    mov w10, #1
+    str w10, [x9, #QUEUE_LIVE]
+    ldr w9, [x20, #ALL_COUNT]
+    add w9, w9, #1
+    str w9, [x20, #ALL_COUNT]
     mov x0, x20
     bl _rt__lock_give
     mov x0, x19
@@ -1053,12 +1066,61 @@ FUNC rt_queue_new
     ret
 6:  mov x0, #-ENOMEM
 7:  mov x22, x0
-    mov x0, x20
+    ldr w9, [x20, #ALL_COUNT]
+    cbnz w9, 8f
+    ldr w0, [x20, #ALL_BELL]
+    cbz w0, 8f
+    str wzr, [x20, #ALL_BELL]
+    SYSTEM SYS_CLOSE
+8:  mov x0, x20
     bl _rt__lock_give
     mov x0, x19
     SYSTEM SYS_CLOSE
     mov x0, x22
     b 9b
+
+// Called before close, while fd reuse is impossible. The queue owner has
+// joined its users. Other queues still share the bell and signal counters.
+INNER rt__queue_closing
+    ADDRESS x9, Lqueues
+    ldr w10, [x9, #ALL_COUNT]
+    cbz w10, 9f
+    ENTER_6
+    mov x19, x0
+    mov x20, x9
+    mov x0, x20
+    bl _rt__lock_take
+    ldp x9, x10, [x20, #ALL_LIST]
+    cmp x19, x10
+    b.hs 8f
+    ldr x9, [x9, x19, lsl #3]
+    cbz x9, 8f
+    ldr w10, [x9, #QUEUE_LIVE]
+    cbz w10, 8f
+    str wzr, [x9, #QUEUE_LIVE]
+    ldr w10, [x20, #ALL_COUNT]
+    sub w10, w10, #1
+    str w10, [x20, #ALL_COUNT]
+    cbnz w10, 8f
+    ldr w0, [x20, #ALL_BELL]
+    str wzr, [x20, #ALL_BELL]
+    SYSTEM SYS_CLOSE
+    add x21, x20, #ALL_SIGNALS
+    mov x22, #SIGNALS_MOST
+1:  ldr w0, [x21, x22, lsl #2]
+    cbz w0, 3f
+    str wzr, [x21, x22, lsl #2]
+    dmb ish
+2:  ldr w9, [x20, #ALL_HANDLERS]
+    cbnz w9, 2b
+    dmb ish
+    SYSTEM SYS_CLOSE
+3:  subs x22, x22, #1
+    b.ne 1b
+8:  mov x0, x20
+    bl _rt__lock_give
+    LEAVE_6
+9:  ret
 
 // w0 = WATCH_WHAT -> w3 = events of epoll. Changes w9
 LOCAL Levents
@@ -1282,14 +1344,21 @@ FUNC rt_queue_signal
 // w0 = signal. It may interrupt anything, so it counts the signal and nothing else
 LOCAL Lon_signal
     ADDRESS x9, Lqueues
+    add x10, x9, #ALL_HANDLERS
+    mov w11, #1
+    ldaddal w11, w12, [x10]
+    dmb ish
     add x9, x9, #ALL_SIGNALS
     ldr w0, [x9, w0, uxtw #2]
+    cbz w0, 1f
     mov x9, #1
     str x9, [sp, #-16]!
     mov x1, sp
     mov x2, #8
     SYSTEM SYS_WRITE
     add sp, sp, #16
+1:  mov w11, #-1
+    ldaddal w11, w12, [x10]
     ret
 
 // rt_queue_wait(queue, out, most, deadline) -> number of events HAPPENED_*, at least one

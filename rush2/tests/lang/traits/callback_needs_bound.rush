@@ -1,0 +1,7 @@
+//! spec: 2.4 an unbounded type parameter has no call method
+//! error: E0308 at 6:38
+struct Bias { offset: int }
+impl Bias { fn call(self, x: int) -> int { self.offset + x } }
+fn apply(f: fn(int) -> int) -> int { f(5) }
+fn shift<T>(layer: T) -> int { apply(layer) }
+fn main() { print(shift(Bias(10))) }

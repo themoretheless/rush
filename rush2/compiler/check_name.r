@@ -132,10 +132,76 @@ fn unknown_name(mut f: Front, mut c: Check, n: int, name: int) {
         return
     }
     if name == NM_SELF() { msg_self(f, c, n) ; return }
-    near_locals(f, c, name)
-    name_unknown(f, c.module, name, f.ast.at.d[n], f.ast.to.d[n], NW_VALUE())
+    // In Scale(gain:) a replacement at the identifier would change the
+    // field too. Explain the missing value without renaming the field.
+    let arg = around(f, n)
+    if f.ast.k.d[arg] == N_ARG() && f.ast.d.d[arg] == 1 && f.ast.a.d[arg] == n {
+        let msg = err_at(f, 201, n)
+        tell_name(f, name)
+        say(f, " is not known here")
+        why_node(f, msg, arg)
+        say(f, "give this argument a value after the colon")
+    } else if !library_paths(f, c, n, name) {
+        near_locals(f, c, name)
+        name_unknown(f, c.module, name, f.ast.at.d[n], f.ast.to.d[n], NW_VALUE())
+    }
     let v = local_new(f, c, name, n, TY_ERR(), 1, LK_ERROR())
     local_show(f, c, v)
+}
+
+// The spelling is exact but a library function needs its module. Several
+// modules can offer it, and a call can require rights. Never choose for the user.
+fn library_paths(mut f: Front, c: Check, n: int, name: int) -> bool {
+    if f.ix.mpkg.d[c.module] == 1 || f.ix.nears >= 60 { return false }
+    mut entry = tab_first(f.ix.tab, KT_PACKAGE(1), name)
+    mut count = 0
+    mut x = 0
+    mut call = 0
+    while entry >= 0 && count < 4 {
+        let d = f.ix.tab.val.d[entry]
+        entry = f.ix.tab.next.d[entry]
+        if f.de.kind.d[d] != D_FN() || !is_pub(f, d) || has_flag(f, d, DF_PRELUDE()) { continue }
+        let node = f.ix.mnode.d[f.de.mod.d[d]]
+        if node <= 1 || name_is(f.nm, f.ix.nname.d[node], "incell") { continue }
+        if count == 0 {
+            f.ix.nears += 1
+            x = err_at(f, 201, n)
+            tell_name(f, name)
+            say(f, " is not known here")
+            call = around(f, n)
+            if f.ast.k.d[call] == N_INST() { call = around(f, call) }
+        }
+        why(f, x, decl_at(f, d))
+        say(f, "near: ")
+        say_path(f, d)
+        say(f, "  ")
+        say_decl(f, d)
+        if library_call_fits(f, d, call) {
+            fix_node(f, x, n, 0)
+            say_path(f, d)
+        }
+        count += 1
+    }
+    return count > 0
+}
+
+// A qualified name alone cannot repair missing or extra arguments. Still show
+// the signature in that case, and leave the original arguments untouched.
+fn library_call_fits(f: Front, d: int, call: int) -> bool {
+    if f.ast.k.d[call] != N_CALL() { return true }
+    let args = f.ast.b.d[call]
+    let np = info(f, d, I_NPAR())
+    if list_len(f.ast, args) > np { return false }
+    for i in irange(0, np) {
+        let p = param_node(f, d, i)
+        if i >= list_len(f.ast, args) {
+            if f.ast.c.d[p] == 0 { return false }
+        } else {
+            let label = f.ast.b.d[list_at(f.ast, args, i)]
+            if label != 0 && label != f.ast.a.d[p] { return false }
+        }
+    }
+    return true
 }
 
 // `self` in a function that has none
@@ -247,17 +313,26 @@ fn ref_type(mut f: Front, mut c: Check, n: int, t: int) -> int {
 fn args_fresh(mut f: Front, pars: int, n: int) -> int {
     if pars == 0 { return 0 }
     let xt = args_unknown(f, pars, f.ast.at.d[n])
-    // fn parse<T = Json>: what counts when neither the arguments nor the wanted type say it
     let own = f.pa.own.d[f.ty.a.d[tl_at(f.ty, pars, tl_len(f.ty, pars) - 1)]]
-    if own > 0 {
-        let list = dec(f.ast, f.de.node.d[own], R_GENS())
-        let skip = tl_len(f.ty, pars) - list_len(f.ast, list)
-        for i in irange(0, list_len(f.ast, list)) {
-            let y = f.ast.c.d[list_at(f.ast, list, i)]
-            if y != 0 && skip >= 0 { ints_push(f.ix.defs, tl_at(f.ty, xt, skip + i)) ; ints_push(f.ix.defs, type_node(f, y, own)) }
+    args_defaults(f, own, pars, xt)
+    return xt
+}
+
+// Record defaults only for the selected declaration. Method lookup
+// supplies its own fresh variables after the receiver's type arguments.
+fn args_defaults(mut f: Front, d: int, pars: int, xt: int) {
+    if d <= 0 || info(f, d, I_GENS()) == 0 { return }
+    let list = dec(f.ast, f.de.node.d[d], R_GENS())
+    let count = list_len(f.ast, list)
+    let skip = tl_len(f.ty, pars) - count
+    if skip < 0 || tl_len(f.ty, xt) != skip + count { return }
+    for i in irange(0, count) {
+        if f.ast.c.d[list_at(f.ast, list, i)] != 0 {
+            let value = generic_default(f, d, info(f, d, I_GENS()), i)
+            ints_push(f.ix.defs, tl_at(f.ty, xt, skip + i))
+            ints_push(f.ix.defs, ty_subst(f.ty, value, pars, xt))
         }
     }
-    return xt
 }
 
 fn ref_decl(mut f: Front, mut c: Check, n: int, d: int) -> int {
@@ -393,7 +468,7 @@ fn alias_open(mut f: Front, t: int, at: int) -> int {
     if own <= 0 { return t }
     if f.de.kind.d[own] != D_ALIAS() { return t }
     let pars = info(f, own, I_GENS())
-    return ty_subst(f.ty, t, pars, args_unknown(f, pars, at))
+    return ty_subst(f.ty, t, pars, open_type_args(f, own, at))
 }
 fn first_par(f: Front, ty: int, depth: int) -> int {
     let t = ty_head(f.ty, ty)
@@ -460,7 +535,10 @@ fn name_special(mut f: Front, mut c: Check, n: int, name: int) -> int {
     return ref_make(RK_TYPE(), t)
 }
 
-fn name_at(f: Front, n: int) -> int { return f.ast.to.d[n] - f.nm.size.d[f.ast.b.d[n]] }
+fn name_at(f: Front, n: int) -> int {
+    if f.ast.k.d[n] == N_FIELD() && f.ast.d.d[n] == 1 { return f.ast.at.d[n] }
+    return f.ast.to.d[n] - f.nm.size.d[f.ast.b.d[n]]
+}
 
 fn ck_field(mut f: Front, mut c: Check, n: int, want: int) -> int {
     let x = f.ast.a.d[n]
@@ -559,6 +637,7 @@ fn type_member(mut f: Front, mut c: Check, n: int, t: int, name: int, want: int)
     }
     if count > 1 { return msg_ambiguous(f, c, n, t, name) }
     if name == c.nm.d[CN_NAME()] { return refer(f, c, n, ref_make(RK_BUILTIN(), B_TYPE_NAME()), TY_STR()) }
+    if name_is(f.nm, name, "qualified_name") { return refer(f, c, n, ref_make(RK_BUILTIN(), MB_QUALIFIED_NAME()), TY_STR()) }
     if name == c.nm.d[CN_DOC()] { return refer(f, c, n, ref_make(RK_BUILTIN(), MB_TYPE_DOC()), TY_STR()) }
     if name == NM_MAX() || name == NM_MIN() { if t >= TY_I8() && t <= TY_F64() { return type_limit(f, c, n, t, name) } }
     let q = meta_question(c, name)
@@ -590,7 +669,11 @@ fn ref_member(mut f: Front, mut c: Check, n: int, g: int, xt: int) -> int {
     f.ast.xt.d[n] = xt
     use_decl(f, c, g, n)
     if xt != 0 { ints_push(c.us.insts, n) }
-    if f.de.kind.d[g] == D_FN() { return typed(f, c, n, ty_subst(f.ty, fn_type(f, g), fn_pars(f, g), xt)) }
+    if f.de.kind.d[g] == D_FN() {
+        let pars = fn_pars(f, g)
+        args_defaults(f, g, pars, xt)
+        return typed(f, c, n, ty_subst(f.ty, fn_type(f, g), pars, xt))
+    }
     let ct = const_type(f, c, g)
     if ct == TY_ERR() { return typed(f, c, n, ct) }
     if xt == 0 { return const_ref(f, c, n, g, ct) }
@@ -622,7 +705,11 @@ fn field_of(mut f: Front, mut c: Check, n: int, x: int, t: int, name: int, want:
             let i = field_find(f, d, name)
             if i >= 0 {
                 let r = field_rec(f, d, i)
-                if field_near(f, c, d, r) { if name_is(f.nm, name, "status") { note_status(f, c, n, d) } ; return refer(f, c, n, ref_make(RK_FIELD(), i), ty_head(f.ty, field_type(f, t, d, r))) }
+                if field_near(f, c, d, r) {
+                    if name_is(f.nm, name, "status") { note_status(f, c, n, d) }
+                    let ft = ty_head(f.ty, field_type(f, t, d, r))
+                    return refer(f, c, n, ref_make(RK_FIELD(), i), ft)
+                }
             }
             if d == f.lang.d[LANG_SOA()] {
                 let col = soa_column(f, c, n, t, name)
@@ -739,13 +826,11 @@ fn var_settle(mut f: Front, mut c: Check, x: int, t: int, want: int) -> int {
         var_bind(f, t, u)
         return u
     }
-    let v = f.ty.a.d[t]
     mut i = 0
     while i < f.ix.defs.n {
         if ty_head(f.ty, f.ix.defs.d[i]) == t {
             let to = f.ix.defs.d[i + 1]
-            f.ty.vto.d[v] = to
-            return ty_head(f.ty, to)
+            if ty_head(f.ty, to) != t && unify(f, t, to) { return ty_head(f.ty, t) }
         }
         i += 2
     }

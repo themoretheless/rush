@@ -205,12 +205,116 @@ record only through fixed, disjoint integer fields. Passing its address twice, r
 observing it in any other way prevents the split. The call gets a temporary slot with those fields.
 On return only fields the callee could write are copied back. Padding is never read.
 
+For a fresh local `Map<int, int>` immediately followed by a loop over `0..n`, lowering can
+use `with_capacity` for a nonnegative literal or immutable bound up to the map limit of 2^31. The loop
+must contain exactly one indexed assignment, insertion or addition to a new zero
+entry. The key must be the loop variable, optionally transformed by XOR, wrapping
+addition or subtraction of a fixed integer, wrapping multiplication by a
+literal, or a literal left shift. The lowest differing bit can move up by
+each shift and by the trailing zeros of each multiplier. If the total is
+`k`, reserve only when `k < 64` and `n <= 2^(64-k)`, so no two
+iterations insert the same key. The index initially skips those `k` low
+bits, which cannot vary in the loop. Later inserts still compare keys
+and check for collisions. The value is a literal or an immutable local.
+With no lost low bits, the key can also pass through a checked
+non-generic function of one integer. Every statement must keep the
+argument or replace it with a permutation of all 64 bits. The proof
+accepts fixed XOR, wrapping addition or subtraction, odd wrapping
+multiplication, bit-preserving conversions between `int` and `u64`
+and XOR with a copy shifted by 1 through 63 bits. Only unsigned
+right shifts qualify. The shifted XOR can be undone from the end
+whose bits are unchanged. The resulting keys can still collide in
+the index, so the ordinary collision checks remain necessary.
+
+For `i % d` or `(i ^ salt) % d`, optionally passed through the same permutation,
+a full block of `w` indices yields exactly `d` distinct keys. Here `d` is a
+positive integer literal greater than 16 and `w` is the smallest
+power of two at least `d`. XOR with a fixed word permutes an aligned block
+of `w` consecutive integers of one sign. In a prefix of that block the first
+`w/2` keys are distinct, and the total number of duplicates is at most
+`w - d`. This bounds the number of distinct keys even in an incomplete block.
+
+For a positive bound, reserve for `min(n, d)` entries. An explicit
+`with_capacity(n)` using the same immutable local as the loop bound
+retains its argument and checks, even for `n > d`. Let `s` be the usual
+power of two covering the reservation, at least 2. Use `s` slots for
+`d <= s` and `2s` otherwise. The entry array holds exactly
+the reservation. A later insertion can grow it to the full slot count
+without increasing the index size.
+
+For `d <= 2s`, two different remainders of one sign have distinct low
+slot bits. For `d > 2s`, the XOR inputs lie in one aligned interval of
+length `s`. Its remainders are consecutive or wrap once at a multiple
+of `d`. In the latter case one piece is inside `[-s, s)` and the other
+is outside. Keep the low bits of the remainder and append one bit for
+this distinction. The boundary stays fixed if the index grows. A further
+permutation can cause collisions, so the map always checks the real key.
+Repeated additions must use the index or a literal in `0..=2147483648` so their
+sum fits an integer.
+
+A negative or excessive bound skips automatic reservation. Every original insertion
+and its usual checks still run.
+
+A local integer map can use the argument of a common permutation as its
+private key. Two such keys compare equal exactly when their arguments do.
+Starting from the outside, remove one common permutation at a time.
+Each step must be the same proven function, XOR, wrapping addition,
+wrapping subtraction or wrapping multiplication by an odd literal.
+For XOR, addition and subtraction, the fixed operand can be a literal or
+an immutable integer bound earlier in the same block as the map.
+Require the same binding or literal on the same side at every access.
+A name bound inside a loop can have a different value on each iteration,
+even when immutable. Stop at the first differing expression and keep
+all remaining operations. Estimate the space from the resulting private key.
+The compiler checks every use in the rest of the block. The map can report
+its size, get, test, insert, remove or update an entry. If the program
+also walks the map directly by value, only the outer call of a proven
+permutation may be removed. Apply the function to the stored key as
+each pair reaches the loop pattern. The iterator keeps the original
+insertion order and the map still uses private keys during and after
+the loop. Mutable iteration, explicit iterators, indexing with a possible
+missing-key diagnostic, aliases, closures or disagreement on the outer
+operation keep the original keys. Argument expressions still execute
+once, in order. An explicit capacity is preserved.
+
+On arm64 the lowering of two local channels captured by one spawn may reserve adjacent
+single slots. For each handle separately, a fresh immutable binding and a single top-level
+spawn allow a check of both bodies. One side can only send and close, the other only
+receive or iterate. Aliases, escapes, additional tasks and parallel loops rule out this
+one-way protocol. For capacity zero or one the proof for this handle suffices.
+For a larger or unknown capacity, require two fresh handles and opposite turns.
+Each side uses one sequential loop with one blocking send and one successful
+receive on the other handle, in reverse order on the two sides. A channel
+iterator or an unconditional `recv().unwrap()` establishes the receive.
+A continue could skip it and is rejected. Before either side can send again,
+the other side must have taken the previous value. This bounds each queue at
+one live message without changing its declared capacity. If the reservation
+fails, the ordinary shared ring still works.
+
 On arm64 a loop of consecutive sends or a fold over a channel can claim several positions at once.
-This requires a standard channel recognised during lowering. The fast path must be a chain of total
+The compiler passes the maximum number of words it can process. The runtime
+checks the position and returns a whole block with its length and release turn.
+This also covers two blocks of unequal length on a short ring. Only a standard
+channel recognised during lowering qualifies. The fast path must be a chain of total
 integer operations with no intervening effects or exits. The sending loop leaves at least its last round
 to the original code. A receive can stop only on the ordinary path. A successful claim is followed
 by all transfers in order and one release store to the final turn (see `docs/runtime.md`). Failure,
 including the interpreter declining the claim, leads back to the original single operation.
+
+A send with a 64-bit operand whose high 32 bits are provably zero can store
+the word in four bytes. The proof accepts zero extension, nonnegative
+constants below `2^32`, AND with such a mask and logical right shifts by
+32 to 63. Keep all loop variables and calculations at their original width.
+A receiver checks the width returned by each successful claim. It zero
+extends a narrow load before using it. Scalar transfers and blocks from
+other senders can still contain arbitrary 64-bit words.
+
+A single wrapping 64-bit recurrence of the form `h = h * k + word` with a constant `k`
+can accumulate four residue classes separately. Each advances by `k^4`. The old `h`
+starts the fourth class, then the four results combine in order modulo `2^64`.
+A short block need not be a multiple of four. Its last one to three transfers follow the
+original chain of dependencies before the release. Checked arithmetic and observable
+operations keep their original evaluation order.
 
 Attributes of functions and calls: `pure` depends on the arguments only, neither reads nor writes memory;
 `reads` may read memory, writes nothing; both have no output. The slots of the function itself, memory it takes after the call
@@ -300,6 +404,13 @@ a barrier disables reuse along that path for the rest of the loop. An error posi
 The interpreter (`tool_interp`) is the reference. With `--strict` it also refuses programs that read bytes nobody wrote or break a promise:
 `pure`, `reads`, `total`, `noret`, `ro`, `nt`, `tag`, `independent`. Programs for `tests/rir` pass it, and so should what an optimiser makes
 of them. `tools/rirgen.rush` makes random programs that keep these rules, `tools/rirfuzz.rush` runs them through several tools.
+
+For an exact comparison, build `make interp rirc` with both release and debug tools. Run
+`build/rush --allow fs.read --allow fs.write --allow proc --allow env tools/rirfuzz.rush 1 20 --corpus --regions`
+on Apple Silicon. Omit `--regions` for the ordinary generator. `--corpus` runs the C translation with Clang and
+requires both strict interpreters and any extra `--tool` to match the entire output, including the trap site.
+It adds the resulting expectations to separate copies for `rirc corpus --strict --check`. Both builds must
+finish all five ways with no skips or changes to diagnostics. Failures leave the inputs in `build/fuzz/corpus-*`.
 
 It counts steps: every instruction that it runs, and one more for each 16 bytes that `mcopy`, `mfill` or a region get. `--steps N` ends a program at a jump backwards
 or a call once N steps are over. A module may grow between two runs (constants, docs/consts.md): `vm_more` tells what was added, `vm_run_more` runs it, and only data

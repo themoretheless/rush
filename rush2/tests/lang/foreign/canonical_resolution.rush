@@ -1,0 +1,14 @@
+//! spec: 1.4 local names and user methods keep their meaning during fix
+//! expect:
+//! | 42
+//! fixed: 12:     let bag = Bag.new()
+//! fixed: 13:     for i64 in bag.iter_mut() { print(i64) }
+struct Bag { n: int = 0 }
+impl Bag {
+    fn new() -> Bag { Bag(42) }
+    fn iter_mut(self) -> [int] { [self.n] }
+}
+fn main() {
+    let bag = Bag.new()
+    for i64 in bag.iter_mut() { print(i64) }
+}

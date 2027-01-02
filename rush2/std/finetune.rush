@@ -1,0 +1,1975 @@
+//! Fine tuning of existing GGUF models. Full training uses f32 master weights.
+//! LoRA reads the original weights in place. QLoRA uses frozen four-bit
+//! projections. Only selected parameters and their AdamW state are mutable.
+
+type Matrix = Tensor<f32, [_, _]>
+/// An activation matrix and a scalar objective on a training recording.
+pub type Activation = record.Rec<[_, _]>
+pub type Loss = record.Rec<[1]>
+type Row = Activation
+type Params = List<Matrix>
+
+pub enum Tuning { LoRA, QLoRA, Full }
+
+/// Targets are exact GGUF names, or roles such as "attn_q" across blocks.
+/// An empty list selects query and value for adapters, all parameters for Full.
+pub struct Config {
+    pub method: Tuning = LoRA, pub rank: int = 8, pub alpha: f32 = 16
+    pub targets: List<String> = [], pub lr: f32 = 0.001, pub weight_decay: f32 = 0
+    pub context: int = 512, pub seed: int = 0
+    pub max_parameters: int? = None
+}
+
+/// Counts refer to distinct tensors. A tied output and token table is counted once.
+pub struct TuningPlan {
+    pub targets: List<String>, pub parameters: int, pub base_bytes: int
+    pub nf4_bytes: int, pub four_bit_matrices: int, pub optimizer_bytes: int
+}
+
+struct Layout { slots: List<llm.Slot>, indices: List<int>, plan: TuningPlan, custom: bool }
+struct State {
+    config: Config, layout: Layout, packed: List<nf4.Matrix>, values: Params
+    opt: nn.AdamW<Params>, rng: Rng, identity: String
+    device: Device = Cpu
+}
+
+/// Training state, sharing the base model for every step and validation pass.
+pub struct FineTuner { base: llm.Model, state: State }
+
+fn validate(c: Config) ! Error {
+    if c.context <= 0 || c.context > 1 << 40 { return Err(Error("context must be positive and fit the model")) }
+    // Clip bounds every moment by one. The first AdamW update has the
+    // smallest bias correction and the denominator is at least epsilon.
+    let opt = nn.AdamW<Params>()
+    if !(c.lr / (1 - opt.beta1) / opt.eps).is_finite() || c.lr <= 0 ||
+        !c.weight_decay.is_finite() || c.weight_decay < 0 || c.lr * c.weight_decay >= 1 {
+        return Err(Error("invalid learning rate or weight decay"))
+    }
+    if !c.alpha.is_finite() || c.method != Full && (c.rank <= 0 || c.rank > 1 << 20 || c.alpha <= 0 || c.alpha / f32(c.rank) <= 0) {
+        return Err(Error("adapter rank and alpha must be positive and finite"))
+    }
+    if let Some(n) = c.max_parameters { if n <= 0 { return Err(Error("max_parameters must be positive")) } }
+    mut used = Set<String>()
+    for target in c.targets {
+        if target.trim().is_empty() || used.contains(target) { return Err(Error(f"empty or repeated target {target}")) }
+        used.insert(target)
+    }
+}
+
+// Use only tensors that the model actually consumes. This prevents a misspelt
+// target or unused auxiliary tensor in a GGUF from silently receiving zeroes.
+fn add_layers(mut used: Set<int>, l: llm.Layers) {
+    for i in [l.up, l.gate, l.down] { used.insert(i) }
+}
+
+fn consumed(m: llm.Model) -> Set<int> {
+    mut used = Set<int>()
+    for i in [m.table, m.last, m.out] { used.insert(i) }
+    for b in m.blocks {
+        let h = b.heads
+        for i in [b.norm, b.after, b.mlp_norm, b.mlp_after, h.q, h.k, h.v, h.out,
+                  h.q_bias, h.k_bias, h.v_bias, h.q_norm, h.k_norm] { used.insert(i) }
+        match b.mlp {
+            One(l) => add_layers(mut used, l)
+            Many(e) => {
+                for i in [e.router, e.up, e.gate, e.down, e.shared_gate] { used.insert(i) }
+                if let Some(s) = e.shared { add_layers(mut used, s) }
+            }
+        }
+    }
+    used
+}
+
+fn role(name: str) -> str {
+    let Some(key) = name.strip_suffix(".weight") else { return name }
+    if let Some((_, field)) = key.rsplit_once(".") { return field }
+    key
+}
+
+fn parts(shape: [int]) -> int { if shape.len() >= 3 { tensor.count(shape[..shape.len() - 2]) } else { 1 } }
+fn height(shape: [int]) -> int { if shape.len() < 2 { 1 } else { shape[^2] } }
+fn width(shape: [int]) -> int { if shape.is_empty() { 1 } else { shape[^1] } }
+fn native_four(k: weights.Kind) -> bool {
+    match k { Q4_0 | Q4_1 | Q4_K | IQ4_NL | IQ4_XS | MXFP4 | NVFP4 => true, _ => false }
+}
+
+fn layout(w: weights.Weights, used: Set<int>, c: Config) -> Layout ! Error {
+    layout_entries(w.entries, used, c, custom: false)
+}
+
+fn layout_entries(entries: [weights.Entry], used: Set<int>, c: Config, custom: bool) -> Layout ! Error {
+    validate(c)?
+    mut wanted = c.targets
+    if !custom && c.method != Full && wanted.is_empty() { wanted = ["attn_q", "attn_v"] }
+    mut found = Set<String>()
+    mut names: List<String> = []
+    mut indices: List<int> = []
+    mut slots: List<llm.Slot> = []
+    mut (parameters, total, bytes, many, packs, next) = (0, 0, 0, 0, 0, 0)
+    for (i, entry) in entries.enumerate() {
+        total += entry.len
+        mut slot = llm.Slot()
+        if used.contains(i) {
+            let shape = entry.shape
+            let key = role(entry.name)
+            let n = tensor.count(shape)
+            if n == 0 || shape.len() > gguf.MOST_DIMENSIONS || entry.kind.indices() || entry.kind.bytes(n) != Some(entry.len) || entry.kind.bytes(width(shape)) == None {
+                return Err(Error(f"invalid or unsupported parameter {entry.name} of shape {shape}", Unsupported))
+            }
+            mut selected = wanted.is_empty()
+            for target in wanted {
+                if entry.name == target || !custom && key == target {
+                    if selected { return Err(Error(f"targets overlap at {entry.name}")) }
+                    found.insert(target)
+                    selected = true
+                }
+            }
+            if selected {
+                if c.method != Full && shape.len() < 2 { return Err(Error(f"an adapter needs a matrix, got {entry.name}")) }
+                slot.first = next
+                indices.push(i)
+                names.push(entry.name)
+                if c.method == Full {
+                    parameters += n
+                    next += 1
+                } else {
+                    let count = parts(shape) * (height(shape) + shape[^1])
+                    if count > (1 << 54) / c.rank { return Err(Error("adapter is too large", TooBig)) }
+                    parameters += c.rank * count
+                    next += 2
+                }
+                if parameters > (c.max_parameters ?? (1 << 54)) { return Err(Error(f"training needs at least {parameters} parameters, above max_parameters", TooBig)) }
+            }
+            // Embeddings and the vocabulary head stay in their original format.
+            if c.method == QLoRA && shape.len() >= 2 && (custom || entry.name != "token_embd.weight" && entry.name != "output.weight") {
+                many += 1
+                if !native_four(entry.kind) {
+                    let blocks = (n + 63) / 64
+                    bytes += (n + 1) / 2 + blocks + 8 * ((blocks + 255) / 256)
+                    slot.packed = packs
+                    packs += 1
+                }
+            }
+        }
+        slots.push(slot)
+    }
+    for target in wanted { if !found.contains(target) { return Err(Error(f"no trainable tensor matches {target}", NotFound)) } }
+    if parameters == 0 { return Err(Error("no parameters selected")) }
+    if c.method == QLoRA && many == 0 { return Err(Error("no projection to quantize")) }
+    Ok(Layout(slots: slots, indices: indices, custom: custom, plan: TuningPlan(targets: names, parameters: parameters, base_bytes: total,
+        nf4_bytes: bytes, four_bit_matrices: many, optimizer_bytes: parameters * 8)))
+}
+
+fn as_matrix(w: weights.Weight) -> Matrix ! Error {
+    let cols = width(w.shape)
+    let rows = tensor.count(w.shape) / cols
+    let x = weights.Weight(..w, shape: [rows, cols]).to_tensor<[_, _]>()?
+    if !x.flatten().all(|v| v.is_finite()) { return Err(Error(f"nonfinite weight in {w.name}", Format)) }
+    Ok(x)
+}
+
+// Bind checkpoints and adapters to the actual base, including its tokenizer
+// and metadata. No extra copy of a mapped GGUF is needed to hash it.
+fn identity(w: weights.Weights) -> String {
+    if !w.file.is_empty() && !w.edited && w.own.is_empty() {
+        if w.parts.is_empty() { return crypto.sha256(w.file).to_hex() }
+        // Order by split.no. Every shard, including non-trainable tensors,
+        // is part of the checkpoint, adapter and distributed training key.
+        mut hashes = List.from(b"RUSHGGUF\x01")
+        hashes.extend(crypto.sha256(w.file))
+        for file in w.parts { hashes.extend(crypto.sha256(file)) }
+        return crypto.sha256(hashes).to_hex()
+    }
+    crypto.sha256(gguf.encode(w)).to_hex()
+}
+
+fn initialize(w: weights.Weights, layout: Layout, c: Config) -> State ! Error {
+    mut rng = Rng(seed: c.seed)
+    mut values: Params = []
+    let packed = repack(w, layout)?
+    for (i, slot) in layout.slots.enumerate() {
+        if slot.first < 0 { continue }
+        let shape = w.entries[i].shape
+        let (p, r, k) = (parts(shape), height(shape), width(shape))
+        if c.method == Full { values.push(as_matrix(w.weight(w.entries[i]))?) }
+        else {
+            // B starts at zero: the adapter changes no logit before its first update.
+            values.push(Matrix.randn([p * c.rank, k], mut rng, scale: f32(k).rsqrt()))
+            values.push(Matrix.zeros([p * r, c.rank]))
+        }
+    }
+    let opt = nn.AdamW<Params>(lr: c.lr, weight_decay: c.weight_decay)
+    Ok(State(config: c, layout: layout, packed: packed, values: values, opt: opt, rng: rng, identity: identity(w)))
+}
+
+fn describe(w: weights.Weights, c: Config) -> llm.Model ! Error {
+    decoder(w, c, gguf.resolve(w)?)
+}
+
+fn decoder(w: weights.Weights, c: Config, a: gguf.Architecture) -> llm.Model ! Error {
+    validate(c)?
+    let m = llm.describe_architecture(w, c.context, a)?
+    if m.vocabulary < 2 || !m.eps.is_finite() || m.eps <= 0 { return Err(Error("invalid vocabulary or normalization epsilon", Format)) }
+    Ok(m)
+}
+
+/// Inspect the selected parameters before allocating optimizer state or quantizing.
+pub fn plan(w: weights.Weights, config: Config = Config()) -> TuningPlan ! Error {
+    let base = describe(w, config)?
+    Ok(layout(base.w, consumed(base), config)?.plan)
+}
+
+/// Start training a model that the GGUF reader has already decoded.
+pub fn load(w: weights.Weights, config: Config = Config()) -> FineTuner ! Error {
+    start(describe(w, config)?, config)
+}
+
+fn start(base: llm.Model, config: Config) -> FineTuner ! Error {
+    let state = initialize(base.w, layout(base.w, consumed(base), config)?, config)?
+    Ok(FineTuner(base: base, state: state))
+}
+
+/// Map a local GGUF and attach the requested trainable parameters.
+pub fn open(path: str, config: Config = Config()) -> FineTuner ! Error uses fs.read(path) {
+    load(gguf.decode(fs.mmap(path)?)?, config)
+}
+
+impl FineTuner {
+    pub fn plan(self) -> TuningPlan { self.state.layout.plan }
+    pub fn config(self) -> Config { self.state.config }
+    pub fn steps(self) -> int { self.state.opt.steps }
+    /// Trainable adapter factors with their original immutable base.
+    pub fn adapter<input, output, rank>(self, name: str, part: int = 0, first: int? = None) -> nn.LoRA<input, output, rank> ! Error {
+        typed_adapter<input, output, rank>(self.base.w, self.state, name, part, first)
+    }
+    /// A standalone typed snapshot with the current adapter already applied.
+    pub fn linear<input, output>(self, name: str, part: int = 0) -> nn.Linear<input, output> ! Error {
+        typed_linear<input, output>(self.base.w, self.state, name, part)
+    }
+    pub fn affine<input, output>(self, name: str, bias: str, part: int = 0) -> nn.Affine<input, output> ! Error {
+        let w = self.linear<input, output>(name, part:)?
+        Ok(nn.Affine(w.weight, typed_bias<output>(self.base.w, self.state, bias)?))
+    }
+
+    pub fn encode(self, text: str) -> List<int> { self.base.tokenizer.encode(text) }
+
+    /// Select the local device for trainable matrices and their gradients.
+    /// Each distributed rank chooses its own device after open or resume.
+    pub fn use_device(mut self, device: Device) ! Error { self.state.device = nn.training_device(device)? }
+    pub fn device(self) -> Device { self.state.device }
+}
+
+// Tape leaves are in the same order as the optimizer parameters. Everything
+// else is a view, including the read-only tensors of the original file.
+struct Graph {
+    t: record.Recorder, params: [Row], slots: [llm.Slot], packed: [nf4.Matrix]
+    full: bool, rank: int, scale: f32
+}
+
+fn graph(s: State, t: record.Recorder, ps: [Row]) -> Graph {
+    Graph(t: t, params: ps, slots: s.layout.slots, packed: s.packed, full: s.config.method == Full, rank: s.config.rank,
+          scale: if s.config.method == Full { f32(1) } else { s.config.alpha / f32(s.config.rank) })
+}
+
+fn source(w: weights.Weights, i: int, part: int) -> weights.Weight {
+    let e = w.entries[i]
+    if e.shape.len() == 2 { return w.weight(e) }
+    let stride = e.len / parts(e.shape)
+    weights.Weight(name: e.name, kind: e.kind, shape: e.shape[e.shape.len() - 2..],
+                   data: w.weight(e).data[part * stride..(part + 1) * stride])
+}
+
+fn pull(w: weights.Weights, s: State, i: int, part: int, g: [f32], mut dx: [f32]) {
+    let q = s.layout.slots[i].packed
+    if q >= 0 {
+        let shape = w.entries[i].shape
+        s.packed[q].apply(part * shape[^2], shape[^2], g, mut dx, true)
+    } else { ggml.transpose(source(w, i, part), g, mut dx) }
+}
+
+impl Graph {
+    fn linear(self, w: weights.Weights, i: int, x: Row, part: int = 0) -> Row {
+        let slot = self.slots[i]
+        let (rows, cols) = (w.entries[i].shape[^2], w.entries[i].shape[^1])
+        let first = part * rows
+        assert x.shape[1] == cols && part >= 0 && part < parts(w.entries[i].shape)
+        if self.full && slot.first >= 0 {
+            return x.matmul_transposed(self.params[slot.first].part(first, first + rows))
+        }
+        let n = x.shape[0]
+        mut data = List<f32>()
+        data.resize(n * rows, 0)
+        if slot.packed >= 0 {
+            self.packed[slot.packed].apply(first, rows, record.values(x), mut data, false)
+        } else { ggml.forward(source(w, i, part), record.values(x), mut data) }
+        let y = record.fixed(x, i, part, Matrix(items: data, shape: [n, rows]))
+        if slot.first < 0 { return y }
+        let a = self.params[slot.first].part(part * self.rank, (part + 1) * self.rank)
+        let b = self.params[slot.first + 1].part(first, first + rows)
+        y + x.matmul_transposed(a).matmul_transposed(b) * self.scale
+    }
+
+    fn embedding(self, w: weights.Weights, i: int, ids: [int]) -> Row {
+        let slot = self.slots[i]
+        if self.full && slot.first >= 0 { return record.embedding(self.params[slot.first], ids) }
+        let d = w.entries[i].shape[1]
+        mut data = List<f32>()
+        data.resize(ids.len() * d, 0)
+        for (r, id) in ids.enumerate() {
+            if slot.packed >= 0 { self.packed[slot.packed].row(id, mut data[r * d..(r + 1) * d]) }
+            else { w.weight(w.entries[i]).row(id, mut data[r * d..(r + 1) * d]) }
+        }
+        let y = self.t.lift(Matrix(items: data, shape: [ids.len(), d]))
+        if slot.first < 0 { return y }
+        y + record.embedding(self.params[slot.first + 1], ids).matmul(self.params[slot.first]) * self.scale
+    }
+
+    fn vector(self, w: weights.Weights, i: int, n: int) -> Row {
+        let j = self.slots[i].first
+        // Embedding with repeated id 0 also sums the bias or gain gradient.
+        if j >= 0 { return record.embedding(self.params[j], [0; n]) }
+        let d = w.entries[i].shape[0]
+        mut data = List<f32>()
+        data.resize(d, 0)
+        w.weight(w.entries[i]).row(0, mut data)
+        record.embedding(self.t.lift(Matrix(items: data, shape: [1, d])), [0; n])
+    }
+
+    fn norm(self, m: llm.Model, i: int, x: Row) -> Row {
+        if i < 0 { return x }
+        let d = m.w.entries[i].shape[0]
+        let n = x.len() / d
+        let y = record.rms_norm(x.reshape([n, d]), eps: m.eps) * self.vector(m.w, i, n)
+        y.reshape(x.shape)
+    }
+
+    fn project(self, m: llm.Model, x: Row, i: int, bias: int, gain: int) -> Row {
+        let y = self.linear(m.w, i, x)
+        let z = if bias < 0 { y } else { y + self.vector(m.w, bias, x.shape[0]) }
+        self.norm(m, gain, z)
+    }
+
+    fn attend(self, m: llm.Model, h: llm.Heads, x: Row) -> Row {
+        let (n, heads, groups, d) = (x.shape[0], h.count, h.groups, h.width)
+        let q = self.project(m, x, h.q, h.q_bias, h.q_norm)
+        let k = self.project(m, x, h.k, h.k_bias, h.k_norm)
+        let v = self.project(m, x, h.v, h.v_bias, -1)
+        let speed = m.turns[h.turn].speed
+        let qr = record.rotate(q, heads, speed, m.kind.neighbours)
+        let kr = record.rotate(k, groups, speed, m.kind.neighbours)
+        let a = record.grouped_attention(qr.reshape([n, heads, d]), kr.reshape([n, groups, d]),
+                                         v.reshape([n, groups, d]), window: h.window)
+        self.linear(m.w, h.out, a.reshape([n, heads * d]))
+    }
+
+    fn gated(self, m: llm.Model, x: Row, up: int, gate: int, down: int, part: int = 0) -> Row {
+        let u = self.linear(m.w, up, x, part)
+        let y = if gate < 0 { activate(m.kind.act, u) } else { activate(m.kind.act, self.linear(m.w, gate, x, part)) * u }
+        self.linear(m.w, down, y, part)
+    }
+
+    fn layers(self, m: llm.Model, x: Row, l: llm.Layers) -> Row {
+        self.gated(m, x, l.up, l.gate, l.down)
+    }
+
+    // Top-k indices are piecewise constant. The selected probabilities stay
+    // on tape, including their denominator when the family renormalizes.
+    fn experts(self, m: llm.Model, x: Row, e: llm.Experts) -> Row {
+        let scores = record.softmax(self.linear(m.w, e.router, x))
+        mut rows: List<Row> = []
+        for i in 0..x.shape[0] {
+            let p = scores.part(i, i + 1)
+            let input = x.part(i, i + 1)
+            mut pick = List.from(record.values(p))
+            mut y = self.t.lift(Matrix.zeros([1, m.dim]))
+            mut sum_p = self.t.number(0)
+            for _ in 0..e.used {
+                mut best = 0
+                for k in 1..e.count { if pick[k] > pick[best] { best = k } }
+                pick[best] = -1
+                let v = p.elem([0, best])
+                y = y + self.gated(m, input, e.up, e.gate, e.down, best).scale_mul(v)
+                sum_p = sum_p + v
+            }
+            if m.kind.scores == Share { y = y.scale_div(sum_p) }
+            rows.push(y)
+        }
+        let routed = record.stack(rows)
+        if let Some(shared) = e.shared {
+            let common = self.layers(m, x, shared)
+            if e.shared_gate < 0 { return routed + common }
+            let gate = self.linear(m.w, e.shared_gate, x).sigmoid()
+            let columns = record.embedding(gate.transpose(), [0; m.dim]).transpose()
+            return routed + common * columns
+        }
+        routed
+    }
+
+    fn loss(self, m: llm.Model, ids: [int], start: int) -> record.Rec<[1]> {
+        let n = ids.len() - 1
+        mut x = self.embedding(m.w, m.table, ids[..n])
+        if m.kind.root { x = x * f32(m.dim).sqrt() }
+        for b in m.blocks {
+            let a = self.attend(m, b.heads, self.norm(m, b.norm, x))
+            x = x + self.norm(m, b.after, a)
+            let z = self.norm(m, b.mlp_norm, x)
+            let y = match b.mlp {
+                One(l) => self.layers(m, z, l)
+                Many(e) => self.experts(m, z, e)
+            }
+            x = x + self.norm(m, b.mlp_after, y)
+        }
+        // Skip the prompt's targets before the (possibly huge) output matmul.
+        let logits = self.linear(m.w, m.out, self.norm(m, m.last, x.part(start - 1, n)))
+        record.cross_entropy(logits, ids[start..])
+    }
+}
+
+fn activate(a: llm.Act, x: Row) -> Row {
+    match a {
+        Silu => x.silu()
+        GeluTanh => (x * 0.5) * (((x + x * x * x * 0.044715) * 0.7978845608028654).tanh() + 1.0)
+    }
+}
+
+fn compute(m: llm.Model, s: State, ids: [int], start: int, grad: bool) -> (f32, Params) {
+    record.project_loss(|t, ps| graph(s, t, ps).loss(m, ids, start), s.values,
+                        |i, p, g, mut dx| pull(m.w, s, i, p, g, mut dx), grad, s.device)
+}
+
+impl State {
+    fn apply(mut self, loss: f32, mut grad: Params) ! Error {
+        if self.opt.steps == int.MAX { return Err(Error("optimizer step counter is full", TooBig)) }
+        if !loss.is_finite() || !nn.clip_grad_norm(mut grad, 1).is_finite() { return Err(Error("nonfinite loss or gradient")) }
+        self.opt.try_step(mut self.values, grad)?
+    }
+}
+
+impl FineTuner {
+    fn valid(self, ids: [int], start: int) ! Error {
+        if start < 1 || start >= ids.len() { return Err(Error("the sequence must have a prefix and at least one target")) }
+        let n = self.base.vocabulary
+        if let Some(id) = ids.find(|i| i < 0 || i >= n) { return Err(Error(f"token {id} is outside 0..{n}")) }
+    }
+
+    fn window(self, ids: [int], size: int?) -> int ! Error {
+        self.valid(ids, 1)?
+        let n = size ?? self.base.context.min(ids.len() - 1)
+        if n <= 0 || n > self.base.context || n >= ids.len() { return Err(Error("window must fit the context and leave one target")) }
+        Ok(n)
+    }
+
+    /// One optimizer update. With start = prompt.len(), only the completion
+    /// contributes targets. The full prefix still participates in attention.
+    pub fn step(mut self, ids: [int], start: int = 1) -> f32 ! Error {
+        let (value, mut grad) = self.local_gradient(ids, start)?
+        self.state.apply(value, mut grad)?
+        Ok(value)
+    }
+
+    pub fn fit(mut self, ids: [int], steps: int, window: int? = None, on: fn(int, f32) = |i, v| {}) -> f32 ! Error {
+        let n = self.window(ids, window)?
+        if steps <= 0 { return Err(Error("steps must be positive")) }
+        mut last: f32 = 0
+        for i in 0..steps {
+            mut rng = self.state.rng
+            let at = rng.range(0..ids.len() - n)
+            last = self.step(ids[at..at + n + 1])?
+            self.state.rng = rng
+            on(i + 1, last)
+        }
+        Ok(last)
+    }
+
+    /// Validation in consecutive windows. Each target has the same weight.
+    pub fn evaluate(self, ids: [int], window: int? = None) -> transformer.Metrics ! Error {
+        let n = self.window(ids, window)?
+        let count = ids.len() - 1
+        mut (at, total) = (0, 0.0)
+        while at < count {
+            let len = n.min(count - at)
+            let value = compute(self.base, self.state, ids[at..at + len + 1], 1, false).0
+            total += f64(value) * f64(len)
+            at += len
+        }
+        let mean = total / f64(count)
+        let ppl = mean.exp()
+        if !ppl.is_finite() { return Err(Error("nonfinite validation loss or perplexity")) }
+        Ok(transformer.Metrics(loss: mean, perplexity: ppl, tokens: count))
+    }
+}
+
+
+// ---- Supervised fine tuning --------------------------------------------------------------------
+
+/// One independent sequence. All tokens before start are context only.
+/// For pre-tokenized chat data, include any model-specific control tokens.
+pub struct Example { pub ids: List<int>, pub start: int = 1 }
+
+impl FineTuner {
+    /// Encode a prompt and completion separately so a BPE merge can never
+    /// shift the loss mask. An optional EOS token is itself a target.
+    pub fn example(self, prompt: str, completion: str, eos: bool = false) -> Example ! Error {
+        if prompt.is_empty() || completion.is_empty() { return Err(Error("need a prompt and a completion")) }
+        let tok = self.base.tokenizer
+        mut ids = tok.encode(prompt)
+        let start = ids.len()
+        if tok.pieces { tok.put_word(completion.bytes(), mut ids) }
+        else { tok.put(completion, mut ids) }
+        self.valid(ids, start)?
+        if eos { ids.push(tok.end.ok_or(Error("the tokenizer has no EOS token"))?) }
+        let sample = Example(ids, start)
+        self.check_example(sample)?
+        Ok(sample)
+    }
+
+    fn check_example(self, sample: Example) ! Error {
+        self.valid(sample.ids, sample.start)?
+        if sample.ids.len() - 1 > self.base.context {
+            return Err(Error(f"example needs {sample.ids.len() - 1} inputs, context is {self.base.context}", TooBig))
+        }
+    }
+
+    /// Independent contexts, weighted by the number of unmasked targets.
+    pub fn evaluate_examples(self, samples: [Example]) -> transformer.Metrics ! Error {
+        if samples.is_empty() { return Err(Error("empty validation set")) }
+        mut (total, count) = (0.0, 0)
+        for (i, sample) in samples.enumerate() {
+            self.check_example(sample).context(f"example {i}")?
+            let n = sample.ids.len() - sample.start
+            let v = compute(self.base, self.state, sample.ids, sample.start, false).0
+            total += f64(v) * f64(n)
+            count += n
+        }
+        let loss = total / f64(count)
+        let ppl = loss.exp()
+        if !loss.is_finite() || !ppl.is_finite() { return Err(Error("nonfinite validation loss or perplexity")) }
+        Ok(transformer.Metrics(loss: loss, perplexity: ppl, tokens: count))
+    }
+
+    // Accumulate gradients before clipping. At most one sample's tape is
+    // live at a time, regardless of the local batch size.
+    fn example_grad(self, samples: [Example], at: int, stride: int, batch: int) -> (distributed.Stats, Params) ! Error {
+        if batch <= 0 || batch > samples.len() / stride { return Err(Error("need one distinct example per batch slot")) }
+        mut sum = distributed.Batch()
+        for j in 0..batch {
+            let sample = samples[(at + j * stride) % samples.len()]
+            let (loss, mut grad) = self.local_gradient(sample.ids, sample.start)?
+            let n = sample.ids.len() - sample.start
+            if batch == 1 { return Ok((distributed.Stats(loss, n), grad)) }
+            sum.add(mut grad, loss, n)?
+            if j == batch - 1 {
+                let mean = sum.mean(mut grad)?
+                return Ok((mean, grad))
+            }
+        }
+        Err(Error("empty batch"))
+    }
+
+    /// One optimizer step on all supplied examples, with no sampling.
+    pub fn step_examples(mut self, samples: [Example]) -> f32 ! Error {
+        let (mean, mut grad) = self.example_grad(samples, 0, 1, samples.len())?
+        self.state.apply(mean.loss, mut grad)?
+        Ok(mean.loss)
+    }
+
+    fn example_plan(self, samples: [Example], steps: int, batch: int, ranks: int) -> [u8; 32] ! Error {
+        if steps <= 0 || batch <= 0 || batch > samples.len() / ranks {
+            return Err(Error("need positive steps and a full batch per rank"))
+        }
+        mut digest = sha2.Sha256()
+        digest.update(b"RUSH-SFT\x01")
+        for n in [steps, batch, ranks, samples.len()] { digest.update(n.to_le_bytes()) }
+        for (i, s) in samples.enumerate() {
+            self.check_example(s).context(f"example {i}")?
+            digest.update(s.start.to_le_bytes())
+            digest.update(s.ids.len().to_le_bytes())
+            digest.update(Tensor<int, [_]>.over(s.ids, [s.ids.len()]).bytes())
+        }
+        Ok(digest.finish())
+    }
+
+    /// Sample a cyclic block of distinct examples at each step. The sampler
+    /// advances only after a successful update and is saved in checkpoints.
+    pub fn fit_examples(mut self, samples: [Example], steps: int, batch: int = 1,
+                        on: fn(int, f32) = |i, value| {}) -> f32 ! Error {
+        _ = self.example_plan(samples, steps, batch, 1)?
+        mut rng = self.state.rng
+        mut last: f32 = 0
+        for i in 0..steps {
+            let at = rng.range(0..samples.len())
+            let (stats, mut grad) = self.example_grad(samples, at, 1, batch)?
+            self.state.apply(stats.loss, mut grad)?
+            self.state.rng = rng
+            last = stats.loss
+            on(i + 1, last)
+        }
+        Ok(last)
+    }
+
+    fn train_examples(mut self, mut group: distributed.Group, samples: [Example], steps: int, batch: int,
+                      on: fn(int, f32)) -> f32 ! Error {
+        let tag = self.example_plan(samples, steps, batch, group.size())?
+        mut rng = self.state.rng
+        mut last: f32 = 0
+        for i in 0..steps {
+            let start = rng.range(0..samples.len()) + group.rank()
+            let (stats, mut grad) = self.example_grad(samples, start, group.size(), batch)?
+            let mean = group.reduce(mut grad, stats.loss, stats.tokens, self.state.training_key(tag))?
+            self.state.apply(mean.loss, mut grad)?
+            self.state.rng = rng
+            last = mean.loss
+            on(i + 1, last)
+        }
+        Ok(last)
+    }
+
+    /// The same corpus, masks and ordering on every rank. Each rank processes
+    /// batch distinct sequences, then one weighted global AdamW step follows.
+    pub fn fit_examples_distributed(mut self, mut group: distributed.Group, samples: [Example], steps: int,
+                                    batch: int = 1, on: fn(int, f32) = |i, value| {}) -> f32 ! Error {
+        let result = self.train_examples(mut group, samples, steps, batch, on)
+        if result.is_err() { group.close() }
+        result
+    }
+}
+
+// ---- Materializing a standalone model ----------------------------------------------------------
+
+fn changed(s: State, i: int) -> bool {
+    let slot = s.layout.slots[i]
+    slot.first >= 0 || slot.packed >= 0
+}
+
+// Decode one expert panel into a reusable buffer. The rank product uses
+// the same f32 kernel and reduction order as Tensor.matmul.
+fn merge_panel(w: weights.Weights, s: State, i: int, p: int, first: int, n: int, mut data: [f32], mut delta: [f32]) ! Error {
+    let shape = w.entries[i].shape
+    let (r, k) = (height(shape), width(shape))
+    let start = p * r + first
+    let slot = s.layout.slots[i]
+    assert data.len() == n * k
+    if slot.packed >= 0 { s.packed[slot.packed].unpack(start * k, mut data) }
+    else {
+        for j in 0..n { w.weight(w.entries[i]).row(start + j, mut data[j * k..(j + 1) * k]) }
+    }
+    if slot.first >= 0 {
+        let rank = s.config.rank
+        let a = Matrix.over(s.values[slot.first].flatten()[p * rank * k..(p + 1) * rank * k], [rank, k])
+        let b = Matrix.over(s.values[slot.first + 1].flatten()[start * rank..(start + n) * rank], [n, rank])
+        assert delta.len() == data.len()
+        if sys.rk_gemm_f32(n, k, rank, b.items, rank, a.items, k, mut delta, k) != 0 {
+            delta.copy_from(b.matmul(a).flatten())
+        }
+        let scale = s.config.alpha / f32(rank)
+        for (j, v) in delta.enumerate() { data[j] += scale * v }
+    }
+    if !data.all(|v| v.is_finite()) { return Err(Error(f"nonfinite merged weights in {w.entries[i].name}")) }
+}
+
+fn merged_rows(w: weights.Weights, s: State, i: int, p: int, first: int, n: int) -> Matrix ! Error {
+    let shape = w.entries[i].shape
+    let k = width(shape)
+    let slot = s.layout.slots[i]
+    if s.config.method == Full && slot.first >= 0 {
+        let start = (p * height(shape) + first) * k
+        return Ok(Matrix.from(s.values[slot.first].flatten()[start..start + n * k], [n, k]))
+    }
+    mut data = Matrix.zeros([n, k])
+    mut delta = List<f32>()
+    if slot.first >= 0 { delta.resize(n * k, 0) }
+    merge_panel(w, s, i, p, first, n, mut data.items, mut delta)?
+    Ok(data)
+}
+
+// Read one panel, including one expert of a stacked tensor, without
+// materializing any other projection. GGUF stores [output, input].
+fn projection_index(w: weights.Weights, name: str, part: int, input: int, output: int) -> int ! Error {
+    let i = w.places.get(name).ok_or(Error(f"no GGUF projection named {name}", NotFound))?
+    let e = w.entries[i]
+    if !ggml.valid(w.weight(e)) || !(0 <= part < parts(e.shape)) || width(e.shape) != input || height(e.shape) != output {
+        return Err(Error(f"{name} {e.shape} part {part} does not supply Linear<{input}, {output}>", Format))
+    }
+    Ok(i)
+}
+
+// Keep the two factors separate. The optional output range is useful for
+// a fused QKV projection. Without it the complete matrix shape must match.
+fn adapters(s: State, freeze_auxiliary: bool = false) -> llm.Edits {
+    assert s.config.method != Full
+    llm.Edits(slots: s.layout.slots, packed: s.packed, factors: s.values, scale: s.config.alpha / f32(s.config.rank), freeze_auxiliary:)
+}
+
+fn typed_adapter<input, output, rank>(w: weights.Weights, s: State, name: str, part: int, first: int?) -> nn.LoRA<input, output, rank> ! Error {
+    if s.config.method == Full { return Err(Error("full training has no separate adapter", Unsupported)) }
+    mut layer = extract_adapter<input, output, rank>(w, adapters(s), name, part, first)?
+    if s.layout.custom {
+        layer.origin.link.source = source_key(s)
+        layer.origin.link.layout = crypto.sha256(nn.parameter_layout(layer))
+    }
+    Ok(layer)
+}
+
+fn extract_adapter<input, output, rank>(w: weights.Weights, edits: llm.Edits, name: str, part: int, first: int?) -> nn.LoRA<input, output, rank> ! Error {
+    let i = w.places.get(name).ok_or(Error(f"no GGUF projection named {name}", NotFound))?
+    if edits.slots.is_empty() || edits.slots[i].first < 0 { return Err(Error(f"no adapter for {name}", NotFound)) }
+    let actual = edits.factors[edits.slots[i].first + 1].shape[1]
+    if rank <= 0 || rank != actual { return Err(Error(f"{name} has adapter rank {actual}, expected {rank}", Format)) }
+    let (base, delta) = projection_parts<input, output>(w, edits, i, part, first)?
+    let d = delta.ok_or(Error(f"no adapter for {name}", NotFound))?
+    Ok(nn.LoRA<input, output, rank>(base, d.down, d.up, d.scale, d.origin))
+}
+
+fn projection_parts<input, output>(w: weights.Weights, edits: llm.Edits, i: int, part: int, first: int? = None)
+        -> (nn.FrozenLinear<input, output>, nn.LowRank<input, output>?) ! Error {
+    projection_rows<input, output>(w, edits, i, part, first, [output, input])
+}
+
+fn projection_rows<input, output>(w: weights.Weights, edits: llm.Edits, i: int, part: int, first: int?, shape: Shape<[output, input]>)
+        -> (nn.FrozenLinear<input, output>, nn.LowRank<input, output>?) ! Error {
+    let e = w.entries[i]
+    let (n, rows) = (parts(e.shape), height(e.shape))
+    let start = first ?? 0
+    let take = shape[0]
+    if input <= 0 || take <= 0 || !ggml.valid(w.weight(e)) || input != width(e.shape) ||
+       !(0 <= part < n) || start < 0 || start > rows - take || first.is_none() && rows != take {
+        return Err(Error(f"{e.name} {e.shape} part {part} cannot supply Projection<{input}, {take}>", Format))
+    }
+    let slot = if edits.slots.is_empty() { llm.Slot() } else { edits.slots[i] }
+    let row = part * rows + start
+    let stride = e.len / n / rows
+    let (begin, end) = (row * stride, (row + take) * stride)
+    let base = if slot.packed >= 0 {
+        // Only the identity of the original bytes is needed for NF4.
+        // Never retain the file encoding alongside the packed data.
+        let raw = crypto.sha256(w.entry_bytes(e)[begin..end])
+        if n == 1 && rows == take {
+            nn.frozen_view<input, output>(e.kind, raw, edits.packed[slot.packed], true, shape)
+        } else {
+            let m = edits.packed[slot.packed].rows_view(row, take)
+            nn.frozen_view<input, output>(e.kind, raw, m, false, shape)
+        }
+    } else if e.shape == shape {
+        nn.frozen_shape<input, output>(w.weight(e), false, shape)?
+    } else {
+        nn.frozen_shape<input, output>(weights.Weight(e.name, e.kind, [take, input], w.entry_bytes(e)[begin..end]), false, shape)?
+    }
+    if slot.first < 0 { return Ok((base, None)) }
+    let a = edits.factors[slot.first]
+    let b = edits.factors[slot.first + 1]
+    let rank = b.shape[1]
+    if rank <= 0 || a.shape != [n * rank, input] || b.shape[0] != n * rows {
+        return Err(Error(f"inconsistent factors for {e.name}", Format))
+    }
+    let down = nn.Mat<_, input>.from(a.flatten()[part * rank * input..(part + 1) * rank * input], [rank, input])
+    let up = nn.Mat<output, _>.from(b.flatten()[row * rank..(row + take) * rank], [take, rank])
+    Ok((base, Some(nn.LowRank<input, output>(down, up, edits.scale, nn.FactorRef(slot.first, part)))))
+}
+
+fn adapted_projection<input, output>(w: weights.Weights, edits: llm.Edits, i: int, part: int) -> nn.Projection<input, output> ! Error {
+    if edits.slots.is_empty() { return Err(Error("expected a model with separate adapters", Unsupported)) }
+    let (base, delta) = projection_parts<input, output>(w, edits, i, part)?
+    if let Some(d) = delta { return Ok(nn.LoRA<input, output, _>(base, d.down, d.up, d.scale, d.origin)) }
+    Ok(base)
+}
+
+fn typed_linear<input, output>(w: weights.Weights, state: State, name: str, part: int) -> nn.Linear<input, output> ! Error {
+    let i = projection_index(w, name, part, input, output)?
+    let weight: nn.Mat<output, input> = merged_rows(w, state, i, part, 0, output)?
+    if !weight.flatten().all(|v| v.is_finite()) { return Err(Error(f"nonfinite weight in {name}", Format)) }
+    Ok(nn.Linear(weight.transpose()))
+}
+
+fn typed_bias<output>(w: weights.Weights, state: State, name: str) -> nn.Vector<output> ! Error {
+    let i = w.places.get(name).ok_or(Error(f"no GGUF bias named {name}", NotFound))?
+    let e = w.entries[i]
+    if e.shape != [output] || e.kind.indices() || e.kind.bytes(output) != Some(e.len) {
+        return Err(Error(f"{name} {e.shape} does not supply a bias of length {output}", Format))
+    }
+    let x = merged_rows(w, state, i, 0, 0, 1)?
+    Ok(x.reshape([output]))
+}
+
+fn effective(w: weights.Weights, s: State, i: int) -> Matrix ! Error {
+    let shape = w.entries[i].shape
+    let (count, h, k) = (parts(shape), height(shape), width(shape))
+    if count == 1 { return merged_rows(w, s, i, 0, 0, h) }
+    mut items = List<f32>.with_capacity(count * h * k)
+    for p in 0..count { items.extend(merged_rows(w, s, i, p, 0, h)?.flatten()) }
+    Ok(Matrix(items: items, shape: [count * h, k]))
+}
+
+// Adapters are trained against f32 activations. Requantizing them at inference
+// also changes projections unrelated to an adapter (e.g. a tied output head).
+// Preserve the base's ordinary decoding for an untouched LoRA, including a
+// reloaded zero adapter whose optimizer step count is unavailable.
+fn exact_inputs(w: weights.Weights, s: State) -> bool {
+    if s.layout.custom || !w.entries.any(|e| e.kind != F32 && e.kind != Q5_0) { return false }
+    if s.config.method == Full || !s.packed.is_empty() { return true }
+    for slot in s.layout.slots {
+        if slot.first >= 0 && s.values[slot.first + 1].flatten().any(|v| v != 0) { return true }
+    }
+    false
+}
+
+fn export_metadata(w: weights.Weights, s: State) -> weights.Weights {
+    mut out = w
+    out.meta.remove("general.file_type")
+    if exact_inputs(w, s) { out.set_metadata("rush.inference.f32_projections", true) }
+    out
+}
+
+fn merged(w: weights.Weights, s: State) -> weights.Weights ! Error {
+    mut out = export_metadata(w, s)
+    for (i, e) in w.entries.enumerate() {
+        if !changed(s, i) { continue }
+        out.add(e.name, effective(w, s, i)?)
+        // add replaces the data in place by name. Restore the original
+        // rank, including scalars, vectors and arbitrary expert stacks.
+        out.entries[i].shape = e.shape
+    }
+    Ok(out)
+}
+
+// A header contains only the raw metadata and the new directory. Keep
+// the GGUF scalar types and key order without copying the weights.
+fn header_metadata(w: weights.Weights, s: State) -> weights.Weights {
+    mut out = weights.Weights()
+    for (key, m) in w.meta {
+        let from = out.own.len()
+        out.own.extend(w.bytes(m.from, m.len, m.own))
+        out.meta.insert(key, weights.Meta(kind: m.kind, from:, len: m.len, own: true))
+    }
+    out.meta.remove("general.file_type")
+    if exact_inputs(w, s) { out.set_metadata("rush.inference.f32_projections", true) }
+    out
+}
+
+fn stream(file: door.DoorFile, w: weights.Weights, s: State) ! Error {
+    let step = gguf.alignment(w)?
+    let padding = [u8(0); step]
+    mut entries = w.entries
+    for i in 0..entries.len() {
+        if changed(s, i) {
+            entries[i].kind = F32
+            entries[i].len = tensor.count(entries[i].shape) * 4
+        }
+    }
+    file.put(gguf.header(header_metadata(w, s), entries, step))?
+    mut data = List<f32>()
+    mut delta = List<f32>()
+    for (i, e) in entries.enumerate() {
+        if !changed(s, i) { file.put(w.weight(w.entries[i]).data)? }
+        else if s.config.method == Full {
+            let j = s.layout.slots[i].first
+            if e.len != s.values[j].len() * 4 || !s.values[j].flatten().all(|v| v.is_finite()) {
+                return Err(Error(f"invalid trained values for {e.name}", Format))
+            }
+            file.put(s.values[j].bytes())?
+        }
+        else {
+            let r = height(e.shape)
+            let k = width(e.shape)
+            let panel = (262144 / k).max(1)
+            let size = panel.min(r) * k
+            if data.len() < size { data.resize(size, 0) }
+            let adapted = s.layout.slots[i].first >= 0
+            if adapted && delta.len() < size { delta.resize(size, 0) }
+            for p in 0..parts(e.shape) {
+                mut first = 0
+                while first < r {
+                    let n = panel.min(r - first)
+                    let end = if adapted { n * k } else { 0 }
+                    merge_panel(w, s, i, p, first, n, mut data[..n * k], mut delta[..end])?
+                    file.put(Matrix.over(data[..n * k], [n, k]).bytes())?
+                    first += n
+                }
+            }
+        }
+        let tail = e.len % step
+        if tail != 0 { file.put(padding[..step - tail])? }
+    }
+}
+
+fn save_model(path: str, w: weights.Weights, s: State) ! Error uses fs.write(path) {
+    mut cloned = false
+    let f = door.fresh(path, "write tuned GGUF", mut cloned, atomic: true)?
+    let result = stream(f, w, s)
+    if result.is_err() { f.drop(); return result }
+    f.commit()?
+}
+
+impl FineTuner {
+    /// A snapshot for further work with the tensors. Changing the trainer later
+    /// leaves it unchanged. For large models use the streaming save method.
+    pub fn weights(self) -> weights.Weights ! Error { merged(self.base.w, self.state) }
+
+    /// Export a self-contained inference model. Changed tensors are written in
+    /// f32. The tokenizer and all unmodified tensors keep their file encoding.
+    pub fn save(self, path: str) ! Error uses fs.write(path) { save_model(path, self.base.w, self.state) }
+
+    /// An inference snapshot. Adapters keep their factors separate so the
+    /// frozen matrices remain packed even while using chat or generation.
+    pub fn model(self) -> llm.Model ! Error {
+        if self.state.config.method == Full { return llm.describe_at(self.weights()?, self.base.context) }
+        let edits = adapters(self.state)
+        Ok(llm.Model(..self.base, edits: edits, f32_inputs: self.base.f32_inputs || exact_inputs(self.base.w, self.state)))
+    }
+
+    /// Import all adapter factors, leaving every other parameter fixed.
+    /// The new model has its own parameter tree and takes a new optimizer.
+    pub fn adapter_decoder<vocab, width, hidden, kv = width, queries = width, experts = llm.DENSE_EXPERTS, shared = hidden>(self) -> nn.PackedDecoder<vocab, width> ! Error {
+        if self.state.config.method == Full { return Err(Error("full training has no separate adapter", Unsupported)) }
+        let source = llm.Model(..self.base, edits: adapters(self.state, freeze_auxiliary: true))
+        mut net = source.packed_decoder<vocab, width, hidden, kv, queries, experts, shared>(adapters: true)?
+        if nn.parameter_count(net) != self.plan().parameters { return Err(Error("decoder adapter parameter count differs from plan", Format)) }
+        net.binding.source = source_key(self.state)
+        net.binding.layout = crypto.sha256(nn.parameter_layout(net))
+        Ok(net)
+    }
+
+    /// Bring an updated adapter_decoder back to GGUF. The new trainer
+    /// starts with fresh moments. Use save_adapter or save for export.
+    pub fn with_adapters<vocab, width>(self, model: nn.PackedDecoder<vocab, width>) -> Self ! Error {
+        Ok(FineTuner(self.base, collect_adapter(self.state, model, model.binding)?))
+    }
+}
+
+
+// Export is possible only for an unmodified graph with the original
+// frozen weights. Trainable values are deliberately absent from the key.
+fn source_key(s: State) -> [u8; 32] {
+    mut key = List.from(b"rush.adapter.layers.v1")
+    key.extend(s.identity.bytes())
+    key.push(if s.config.method == QLoRA { 1 } else { 0 })
+    key.push_le(s.config.rank)
+    key.push_le(s.config.alpha)
+    key.push_le(s.config.context)
+    for i in s.layout.indices { key.push_le(i) }
+    crypto.sha256(key)
+}
+
+struct Collected {
+    values: Params, rank: int, seen: Set<(int, int)> = Set(), count: int = 0
+}
+impl Collected {
+    fn put(mut self, first, part: int, down, up: Matrix) -> bool {
+        if first < 0 || first >= self.values.len() - 1 || first % 2 != 0 || part < 0 || self.seen.contains((first, part)) {
+            return false
+        }
+        let a = self.values[first].shape
+        let b = self.values[first + 1].shape
+        let n = a[0] / self.rank
+        if part >= n || a[0] % self.rank != 0 || b[0] % n != 0 || b[1] != self.rank ||
+           down.shape != [self.rank, a[1]] || up.shape != [b[0] / n, self.rank] { return false }
+        if !down.flatten().all(|v| v.is_finite()) || !up.flatten().all(|v| v.is_finite()) { return false }
+        self.seen.insert((first, part))
+        for j in 0..2 {
+            let data = if j == 0 { down.flatten() } else { up.flatten() }
+            let size = data.len()
+            let dest = mut self.values[first + j].items[part * size..(part + 1) * size]
+            dest.copy_from(data)
+            self.count += size
+        }
+        true
+    }
+}
+
+fn collect_adapter<T>(s: State, net: T, link: nn.AdapterBinding? = None) -> State ! Error {
+    if s.config.method == Full { return Err(Error("full training has no separate adapter", Unsupported)) }
+    let key = source_key(s)
+    if let Some(whole) = link && whole != nn.AdapterBinding(key, crypto.sha256(nn.parameter_layout(net))) {
+        return Err(Error("adapter belongs to another GGUF, target list or layer layout", Format))
+    }
+    // Stage in new storage. The weights, moments and step of the calling
+    // trainer remain unchanged on both success and failure.
+    mut output = Collected(values: s.values.map(|v| Matrix.zeros(v.shape)).collect(), rank: s.config.rank)
+    mut ok = true
+    nn.inspect_factors(net, |origin, down, up, layout| {
+        // A custom graph has no predefined topology. Check the binding
+        // of every individual projection instead of the whole graph.
+        if link.is_none() && origin.link != nn.AdapterBinding(key, layout) { ok = false }
+        if !output.put(origin.first, origin.part, down, up) { ok = false }
+    })
+    if !ok || output.count != s.layout.plan.parameters || nn.parameter_count(net) != output.count {
+        return Err(Error("missing, duplicate, incompatible or nonfinite adapter factors", Format))
+    }
+    let opt = nn.AdamW<Params>(lr: s.config.lr, weight_decay: s.config.weight_decay)
+    Ok(State(..s, values: output.values, opt:, rng: Rng(seed: s.config.seed)))
+}
+
+// ---- Separate adapters and resumable training state ---------------------------------------------
+
+const MAGIC: [u8] = b"RUSHFTN\x01"
+struct Saved {
+    base: String, config: Config, steps: int, custom: bool = false
+    seed: int, stream: int, lane: int, drawn: int, spare: int
+}
+
+fn text(w: weights.Weights, key: str) -> String ! Error {
+    let v = w.metadata(key).and_then(|j| j.as_str()).ok_or(Error(f"missing text {key}", Format))?
+    Ok(v.to_string())
+}
+
+fn saved(s: State) -> Saved {
+    Saved(base: s.identity, config: s.config, steps: s.opt.steps, custom: s.layout.custom, seed: s.rng.seed, stream: int.from_bits(s.rng.stream),
+        lane: int.from_bits(s.rng.lane), drawn: int.from_bits(s.rng.drawn), spare: int.from_bits(s.rng.spare))
+}
+
+const PAD: [u8; 32] = [0; 32]
+
+fn value_entries(mut entries: List<weights.Entry>, name: str, values: Params) {
+    for (i, x) in values.enumerate() {
+        entries.push(weights.Entry(name: f"{name}.{i}", kind: F32, shape: List.from(x.shape), from: 0, len: x.len() * 4, own: false))
+    }
+}
+
+fn checkpoint_header(s: State) -> List<u8> {
+    mut w = weights.Weights()
+    w.set_metadata("rush.finetune.state", json.stringify(saved(s)))
+    mut entries: List<weights.Entry> = []
+    value_entries(mut entries, "parameters", s.values)
+    if let Some(mean) = s.opt.mean { value_entries(mut entries, "mean", mean) }
+    if let Some(square) = s.opt.square { value_entries(mut entries, "square", square) }
+    gguf.header(w, entries, 32)
+}
+
+fn visit_values(values: Params, put: fn([u8]) ! Error) ! Error {
+    for i in 0..values.len() {
+        put(values[i].bytes())?
+        let tail = (values[i].len() * 4) % 32
+        if tail != 0 { put(PAD[..32 - tail])? }
+    }
+}
+
+fn payload(s: State, header: [u8], put: fn([u8]) ! Error) ! Error {
+    put(header)?
+    visit_values(s.values, put)?
+    if let Some(mean) = s.opt.mean { visit_values(mean, put)? }
+    if let Some(square) = s.opt.square { visit_values(square, put)? }
+}
+
+// Checkpoint v1 starts with the checksum. Walk the exact same byte runs
+// twice. Holding views in an owning list would copy all the parameters and
+// both moments when running with --copies.
+fn write_archive(s: State, put: fn([u8]) ! Error) ! Error {
+    let header = checkpoint_header(s)
+    mut digest = sha2.Sha256()
+    payload(s, header, |b| { digest.update(b); Ok(()) })?
+    put(MAGIC)?
+    put(digest.finish())?
+    payload(s, header, put)
+}
+
+fn archive(s: State) -> List<[u8]> {
+    mut out: List<[u8]> = []
+    write_archive(s, |b| { out.push(b); Ok(()) }).unwrap()
+    out
+}
+
+fn save_checkpoint(path: str, s: State) ! Error uses fs.write(path) {
+    mut cloned = false
+    let f = door.fresh(path, "write checkpoint", mut cloned, atomic: true)?
+    let result = write_archive(s, |b| f.put(b))
+    if result.is_err() { f.drop(); return result }
+    f.commit()?
+}
+
+fn read_archive(data: [u8]) -> (Saved, weights.Weights) ! Error {
+    let start = MAGIC.len() + 32
+    if data.len() < start || !data.starts_with(MAGIC) { return Err(Error("expected a Rush fine-tuning checkpoint v1", Format)) }
+    if crypto.sha256(data[start..]) != data[MAGIC.len()..start] { return Err(Error("damaged fine-tuning checkpoint", Format)) }
+    let w = gguf.decode(data[start..])?
+    let c = json.parse<Saved>(text(w, "rush.finetune.state")?, strict: true)?
+    validate(c.config)?
+    if c.steps < 0 || c.seed != c.config.seed { return Err(Error("invalid step or RNG state", Format)) }
+    Ok((c, w))
+}
+
+fn shapes(w: weights.Weights, l: Layout, c: Config) -> List<(int, int)> {
+    mut out: List<(int, int)> = []
+    for i in l.indices {
+        let shape = w.entries[i].shape
+        let p = parts(shape)
+        if c.method == Full { out.push((p * height(shape), width(shape))) }
+        else { out.push((p * c.rank, shape[^1])); out.push((p * height(shape), c.rank)) }
+    }
+    out
+}
+
+fn read_values(w: weights.Weights, name: str, sizes: [(int, int)]) -> Params ! Error {
+    mut out: Params = []
+    for (i, size) in sizes.enumerate() {
+        out.push(transformer.get_matrix(w, f"{name}.{i}", size.0, size.1)?)
+    }
+    Ok(out)
+}
+
+fn repack(w: weights.Weights, l: Layout) -> List<nf4.Matrix> ! Error {
+    mut packed: List<nf4.Matrix> = []
+    for (i, slot) in l.slots.enumerate() {
+        if slot.packed >= 0 { packed.push(nf4.pack(w.weight(w.entries[i]))?) }
+    }
+    Ok(packed)
+}
+
+// Construct the job before loading its writable arrays. Returning a populated
+// state through another struct would also copy the parameters and both moments.
+fn restore_header(w: weights.Weights, l: Layout, c: Saved, entries: int) -> State ! Error {
+    if l.custom != c.custom { return Err(Error("checkpoint uses a different training graph", Format)) }
+    if identity(w) != c.base { return Err(Error("the checkpoint belongs to a different base GGUF", Format)) }
+    let matrices = l.indices.len() * (if c.config.method == Full { 1 } else { 2 })
+    let copies = if c.steps == 0 { 1 } else { 3 }
+    if entries != matrices * copies { return Err(Error("wrong number of checkpoint tensors", Format)) }
+    let opt = nn.AdamW<Params>(lr: c.config.lr, weight_decay: c.config.weight_decay, steps: c.steps)
+    let rng = Rng(seed: c.seed, stream: u64.from_bits(c.stream), lane: u64.from_bits(c.lane),
+                  drawn: u64.from_bits(c.drawn), spare: u64.from_bits(c.spare))
+    Ok(State(config: c.config, layout: l, packed: repack(w, l)?, values: [], opt: opt, rng: rng, identity: c.base))
+}
+
+fn restore_tensors(mut s: State, w: weights.Weights, data: weights.Weights) ! Error {
+    let sizes = shapes(w, s.layout, s.config)
+    s.values = read_values(data, "parameters", sizes)?
+    if s.opt.steps > 0 {
+        let mean = read_values(data, "mean", sizes)?
+        let square = read_values(data, "square", sizes)?
+        if mean.any(|x| x.flatten().any(|v| v.abs() > 1)) || square.any(|x| x.flatten().any(|v| v > 1)) {
+            return Err(Error("checkpoint moments exceed the gradient clip bound", Format))
+        }
+        s.opt.mean = Some(mean)
+        s.opt.square = Some(square)
+    }
+}
+
+fn restore(w: weights.Weights, l: Layout, c: Saved, data: weights.Weights) -> State ! Error {
+    mut s = restore_header(w, l, c, data.entries.len())?
+    restore_tensors(mut s, w, data)?
+    Ok(s)
+}
+
+/// Resume AdamW, including both moments and the exact position of the sampler.
+/// Neither the source corpus nor a second copy of the base is saved.
+pub fn resume(base: str, checkpoint: str) -> FineTuner ! Error uses fs.read(base), fs.read(checkpoint) {
+    resume_on(gguf.decode(fs.mmap(base)?)?, checkpoint)
+}
+
+/// Resume on a decoded base, including one mapped by gguf.open_parts.
+pub fn resume_on(w: weights.Weights, checkpoint: str) -> FineTuner ! Error uses fs.read(checkpoint) {
+    let (c, data) = read_archive(fs.mmap(checkpoint)?)?
+    let m = describe(w, c.config)?
+    let state = restore_header(m.w, layout(m.w, consumed(m), c.config)?, c, data.entries.len())?
+    mut job = FineTuner(base: m, state: state)
+    restore_tensors(mut job.state, job.base.w, data)?
+    Ok(job)
+}
+
+fn put_factor(mut out: weights.Weights, name: str, m: Matrix, p: int, stack: bool) {
+    if stack { out.add(name, m.reshape([p, m.shape[0] / p, m.shape[1]])) }
+    else { out.add(name, m) }
+}
+
+// A: [rank, in], B: [out, rank] in row-major memory. Embedding lookup
+// applies the factors in the opposite order and GGUF swaps their names.
+fn adapter_file(w: weights.Weights, s: State) -> weights.Weights ! Error {
+    if s.config.method == Full { return Err(Error("full fine tuning has no low-rank adapter")) }
+    mut out = weights.Weights()
+    out.set_metadata("general.type", "adapter")
+    if w.meta.contains("general.architecture") { out.set_metadata("general.architecture", text(w, "general.architecture")?) }
+    out.set_metadata("adapter.type", "lora")
+    out.set_float("adapter.lora.alpha", s.config.alpha)
+    out.set_metadata("rush.adapter.version", 1)
+    if s.layout.custom { out.set_metadata("rush.adapter.custom", 1) }
+    out.set_metadata("rush.adapter.base_sha256", s.identity)
+    out.set_metadata("rush.adapter.config", json.stringify(s.config))
+    for i in s.layout.indices {
+        let e = w.entries[i]
+        let j = s.layout.slots[i].first
+        if e.name == "token_embd.weight" && e.shape.len() == 2 {
+            out.add(f"{e.name}.lora_a", s.values[j + 1])
+            out.add(f"{e.name}.lora_b", s.values[j].transpose())
+        } else {
+            put_factor(mut out, f"{e.name}.lora_a", s.values[j], parts(e.shape), e.shape.len() >= 3)
+            put_factor(mut out, f"{e.name}.lora_b", s.values[j + 1], parts(e.shape), e.shape.len() >= 3)
+        }
+    }
+    let digest = crypto.sha256(gguf.encode(out)).to_hex()
+    out.set_metadata("rush.adapter.sha256", digest)
+    Ok(out)
+}
+
+fn read_factor(w: weights.Weights, name: str, shape: [int], external: bool) -> Matrix ! Error {
+    let t = w.get(name).ok_or(Error(f"missing adapter tensor {name}", Format))?
+    let supported = t.kind == F32 || external && (t.kind == F16 || t.kind == BF16)
+    if !supported || t.shape != shape { return Err(Error(f"wrong type or shape for {name}, expected {shape}", Format)) }
+    as_matrix(t)
+}
+
+fn get_factor(data: weights.Weights, name: str, p: int, r: int, k: int, stack: bool, external: bool) -> Matrix ! Error {
+    if stack { return read_factor(data, name, [p, r, k], external) }
+    read_factor(data, name, [r, k], external)
+}
+
+fn adapter_config(mut data: weights.Weights) -> Config ! Error {
+    if text(data, "general.type")? != "adapter" || text(data, "adapter.type")? != "lora"
+        || data.metadata("rush.adapter.version").and_then(|j| j.as_int()) != Some(1) {
+        return Err(Error("expected a Rush GGUF adapter v1", Format))
+    }
+    let digest = text(data, "rush.adapter.sha256")?
+    data.meta.remove("rush.adapter.sha256")
+    if crypto.sha256(gguf.encode(data)).to_hex() != digest { return Err(Error("damaged adapter", Format)) }
+    let c = json.parse<Config>(text(data, "rush.adapter.config")?, strict: true)?
+    validate(c)?
+    if c.method == Full || data.metadata("adapter.lora.alpha").and_then(|j| j.as_f64()) != Some(f64(c.alpha)) {
+        return Err(Error("inconsistent adapter metadata", Format))
+    }
+    Ok(c)
+}
+
+fn read_adapter(w: weights.Weights, l: Layout, c: Config, data: weights.Weights) -> State ! Error {
+    let mode = data.metadata("rush.adapter.custom")
+    if l.custom && mode.and_then(|j| j.as_int()) != Some(1) || !l.custom && mode.is_some() {
+        return Err(Error("adapter uses a different training graph", Format))
+    }
+    let hash = text(data, "rush.adapter.base_sha256")?
+    if identity(w) != hash || w.metadata("general.architecture") != data.metadata("general.architecture") {
+        return Err(Error("the adapter belongs to a different base GGUF", Format))
+    }
+    read_pairs(w, l, c, data, hash, false)
+}
+
+fn read_pairs(w: weights.Weights, l: Layout, c: Config, data: weights.Weights, hash: String, external: bool) -> State ! Error {
+    if data.entries.len() != 2 * l.indices.len() { return Err(Error("wrong number of adapter tensors", Format)) }
+    mut values: Params = []
+    for i in l.indices {
+        let e = w.entries[i]
+        let (p, r, k) = (parts(e.shape), height(e.shape), e.shape[^1])
+        let (a, b) = (f"{e.name}.lora_a", f"{e.name}.lora_b")
+        if e.name == "token_embd.weight" && e.shape.len() == 2 {
+            values.push(read_factor(data, b, [k, c.rank], external)?.transpose())
+            values.push(read_factor(data, a, [r, c.rank], external)?)
+        } else {
+            values.push(get_factor(data, a, p, c.rank, k, e.shape.len() >= 3, external)?)
+            values.push(get_factor(data, b, p, r, c.rank, e.shape.len() >= 3, external)?)
+        }
+    }
+    let opt = nn.AdamW<Params>(lr: c.lr, weight_decay: c.weight_decay)
+    Ok(State(config: c, layout: l, packed: repack(w, l)?, values: values, opt: opt, rng: Rng(seed: c.seed), identity: hash))
+}
+
+// An external GGUF has no Rush base digest or optimizer. Never fall back
+// to this reader for a damaged or unrecognized Rush adapter.
+fn foreign_config(w: weights.Weights, data: weights.Weights, lr: f32, context: int, max_parameters: int?) -> Config ! Error {
+    gguf.complete(data)?
+    if data.keys().any(|k| k.starts_with("rush.") || k.starts_with("adapter.alora.")) ||
+        text(data, "general.type")? != "adapter" || text(data, "adapter.type")? != "lora" {
+        return Err(Error("expected an external GGUF LoRA adapter", Format))
+    }
+    if w.metadata("general.architecture") != data.metadata("general.architecture") {
+        return Err(Error("different architecture in adapter", Format))
+    }
+    let alpha = data.metadata("adapter.lora.alpha").and_then(|j| j.as_f64()).ok_or(Error("missing adapter.lora.alpha", Format))?
+    mut targets: List<String> = []
+    mut rank = 0
+    for e in data.entries {
+        if e.name.ends_with(".lora_b") { continue }
+        let name = e.name.strip_suffix(".lora_a").ok_or(Error(f"unknown adapter tensor {e.name}", Format))?
+        if !w.places.contains(name) || e.shape.len() < 2 { return Err(Error(f"invalid adapter target {name}", Format)) }
+        let r = if name == "token_embd.weight" && e.shape.len() == 2 { e.shape[^1] } else { e.shape[^2] }
+        if r <= 0 || rank != 0 && rank != r { return Err(Error("a positive uniform LoRA rank is required", Unsupported)) }
+        rank = r
+        targets.push(name.to_string())
+    }
+    let c = Config(method: LoRA, rank: rank, alpha: f32(alpha), targets: targets, lr: lr, context: context, max_parameters: max_parameters)
+    validate(c)?
+    Ok(c)
+}
+
+/// Explicitly import a third-party GGUF LoRA with a uniform rank. The caller
+/// chooses the matching base. Both factors are required for every projection.
+/// For Rush adapters use adapter_on to verify the checksum and base digest.
+pub fn import_lora(w: weights.Weights, data: weights.Weights, lr: f32 = 0.001, context: int = 512,
+                   max_parameters: int? = None) -> FineTuner ! Error {
+    let c = foreign_config(w, data, lr, context, max_parameters)?
+    let m = describe(w, c)?
+    let l = layout(m.w, consumed(m), c)?
+    Ok(FineTuner(base: m, state: read_pairs(m.w, l, c, data, identity(m.w), true)?))
+}
+
+/// Open a saved adapter on the original base with fresh AdamW moments.
+/// Use resume instead to keep the optimizer and random generator.
+pub fn from_adapter(base: str, adapter: str) -> FineTuner ! Error uses fs.read(base), fs.read(adapter) {
+    adapter_on(gguf.decode(fs.mmap(base)?)?, adapter)
+}
+
+/// Attach to a decoded base. Call .model() on the result for inference.
+pub fn adapter_on(w: weights.Weights, adapter: str) -> FineTuner ! Error uses fs.read(adapter) {
+    let data = gguf.decode(fs.mmap(adapter)?)?
+    mut check = data
+    let c = adapter_config(mut check)?
+    let m = describe(w, c)?
+    let state = read_adapter(m.w, layout(m.w, consumed(m), c)?, c, data)?
+    Ok(FineTuner(base: m, state: state))
+}
+
+/// Load an inference model with the saved adapter. This does not merge or
+/// rewrite the GGUF and requires no optimizer state.
+pub fn attach(base: str, adapter: str) -> llm.Model ! Error uses fs.read(base), fs.read(adapter) {
+    from_adapter(base, adapter)?.model()
+}
+
+impl FineTuner {
+    pub fn checkpoint(self, path: str) ! Error uses fs.write(path) { save_checkpoint(path, self.state) }
+    pub fn save_adapter(self, path: str) ! Error uses fs.write(path) { fs.replace_bytes(path, gguf.encode(adapter_file(self.base.w, self.state)?)) }
+}
+
+
+// Hash one matrix at a time. The frozen base is already bound by saved(s).
+// This avoids materializing a checkpoint for every distributed round.
+fn append_hashes(mut key: List<u8>, values: Params) {
+    for x in values { key.extend(crypto.sha256(x.bytes())) }
+}
+
+impl State {
+    fn training_key(self, data: [u8; 32]) -> [u8; 32] {
+        mut key = List.from(data)
+        key.extend(crypto.sha256(json.stringify(saved(self)).bytes()))
+        append_hashes(mut key, self.values)
+        if let Some(mean) = self.opt.mean { append_hashes(mut key, mean) }
+        if let Some(square) = self.opt.square { append_hashes(mut key, square) }
+        crypto.sha256(key)
+    }
+}
+
+impl distributed.Trainable<Params> for FineTuner {
+    fn training_key(self, data: [u8; 32]) -> [u8; 32] { self.state.training_key(data) }
+    fn corpus_context(self, ids: [int]) -> int ! Error { self.valid(ids, 1)?; Ok(self.base.context) }
+    fn training_rng(self) -> Rng { self.state.rng }
+    fn set_training_rng(mut self, rng: Rng) { self.state.rng = rng }
+    fn local_gradient(self, ids: [int], start: int) -> (f32, Params) ! Error {
+        if self.state.opt.steps == int.MAX { return Err(Error("optimizer step counter is full", TooBig)) }
+        self.valid(ids, start)?
+        if ids.len() - 1 > self.base.context { return Err(Error("training sequence exceeds context", TooBig)) }
+        Ok(compute(self.base, self.state, ids, start, true))
+    }
+    fn apply_gradient(mut self, loss: f32, mut grad: Params) ! Error { self.state.apply(loss, mut grad) }
+
+}
+
+impl FineTuner {
+    /// One optimizer step on independent sequences. Each prediction has
+    /// the same weight. This is the serial equivalent of step_distributed.
+    pub fn step_batch(mut self, batch: [List<int>]) -> f32 ! Error {
+        distributed.batch(mut self, batch)
+    }
+
+    /// One synchronous update from one local sequence per rank.
+    /// Rank-local lengths may differ. Returns the global mean loss.
+    pub fn step_distributed(mut self, mut group: distributed.Group, ids: [int], start: int = 1) -> f32 ! Error {
+        distributed.step(mut self, mut group, ids, start)
+    }
+
+    /// Every rank supplies the same corpus. Each step samples disjoint
+    /// target windows, then averages gradients before clipping and AdamW.
+    pub fn fit_distributed(mut self, mut group: distributed.Group, ids: [int], steps: int,
+                           window: int? = None, on: fn(int, f32) = |i, value| {}) -> f32 ! Error {
+        distributed.fit(mut self, mut group, ids, steps, window, on)
+    }
+}
+
+// ---- User-defined architectures ---------------------------------------------------------------
+
+/// A training session with a Rush-defined forward pass. No tokenizer,
+/// architecture name or tensor naming convention is required. The order of
+/// matrices and gradients is plan().targets, in GGUF file order.
+pub struct Custom { base: weights.Weights, state: State }
+
+fn custom_layout(w: weights.Weights, c: Config) -> Layout ! Error {
+    gguf.complete(w)?
+    select_entries(w.entries, w.places, c)
+}
+
+fn select_entries(entries: [weights.Entry], places: Map<String, int>, c: Config) -> Layout ! Error {
+    mut selected = Set<int>()
+    if c.targets.is_empty() {
+        for (i, e) in entries.enumerate() {
+            if !e.kind.indices() && (c.method == Full || e.shape.len() >= 2) { selected.insert(i) }
+        }
+    } else {
+        for name in c.targets {
+            let i = places.get(name).ok_or(Error(f"no GGUF tensor named {name}", NotFound))?
+            selected.insert(i)
+        }
+    }
+    layout_entries(entries, selected, c, custom: true)
+}
+
+/// Inspect an arbitrary tensor set. Use exact names in config.targets to
+/// leave out auxiliary data and tensors in formats unknown to the reader.
+pub fn custom_plan(w: weights.Weights, config: Config = Config(method: Full)) -> TuningPlan ! Error {
+    Ok(custom_layout(w, config)?.plan)
+}
+
+/// Plan the same custom targets using only tensor descriptors. No model
+/// mapping, optimizer state or quantized buffers are needed.
+pub fn directory_plan(d: gguf.Directory, config: Config = Config(method: Full)) -> TuningPlan ! Error {
+    Ok(select_entries(d.entries, d.places, config)?.plan)
+}
+
+/// Fine tune any chosen tensors using a custom model and loss. With empty
+/// targets, Full selects numeric tensors and adapters select matrices.
+pub fn custom(w: weights.Weights, config: Config = Config(method: Full)) -> Custom ! Error {
+    let l = custom_layout(w, config)?
+    Ok(Custom(w, initialize(w, l, config)?))
+}
+
+/// Restore a custom trainer on the very same base, including AdamW moments.
+pub fn resume_custom(w: weights.Weights, checkpoint: str) -> Custom ! Error uses fs.read(checkpoint) {
+    let (c, data) = read_archive(fs.mmap(checkpoint)?)?
+    let state = restore_header(w, custom_layout(w, c.config)?, c, data.entries.len())?
+    mut job = Custom(w, state)
+    restore_tensors(mut job.state, job.base, data)?
+    Ok(job)
+}
+
+/// Load custom low-rank weights for use with a Rush-defined forward pass.
+pub fn custom_adapter(w: weights.Weights, adapter: str) -> Custom ! Error uses fs.read(adapter) {
+    let data = gguf.decode(fs.mmap(adapter)?)?
+    mut check = data
+    let c = adapter_config(mut check)?
+    Ok(Custom(w, read_adapter(w, custom_layout(w, c)?, c, data)?))
+}
+
+/// The external LoRA reader for architectures with a user-defined loss.
+pub fn import_custom_lora(w: weights.Weights, data: weights.Weights, lr: f32 = 0.001,
+                          max_parameters: int? = None) -> Custom ! Error {
+    let c = foreign_config(w, data, lr, 512, max_parameters)?
+    Ok(Custom(w, read_pairs(w, custom_layout(w, c)?, c, data, identity(w), true)?))
+}
+
+fn panel(x: Matrix, index: int, n: int, k: int) -> Matrix {
+    let first = index * n * k
+    Matrix.over(x.flatten()[first..first + n * k], [n, k])
+}
+
+// G is dL/dW for W = W0 + scale * B A. Work on one matrix of a
+// higher-rank tensor at a time. No derivative is taken through W0.
+fn backward_factors(mut result: Params, state: State, first: int, shape: [int], g: Matrix) {
+    let (r, k, p, rank) = (height(shape), width(shape), parts(shape), state.config.rank)
+    let scale = state.config.alpha / f32(rank)
+    mut da = List<f32>.with_capacity(p * rank * k)
+    mut db = List<f32>.with_capacity(p * r * rank)
+    for j in 0..p {
+        let a = panel(state.values[first], j, rank, k)
+        let b = panel(state.values[first + 1], j, r, rank)
+        let grad = panel(g, j, r, k)
+        da.extend((nn.training_product(b.transpose(), grad, state.device) * scale).flatten())
+        db.extend((nn.training_product(grad, a.transpose(), state.device) * scale).flatten())
+    }
+    result.push(Matrix(items: da, shape: [p * rank, k]))
+    result.push(Matrix(items: db, shape: [p * r, rank]))
+}
+
+impl Custom {
+    pub fn plan(self) -> TuningPlan { self.state.layout.plan }
+    /// Recover a complete set of trained projections in any declaration
+    /// order. All parts of every selected tensor must occur exactly once.
+    pub fn with_adapters<T>(self, model: T) -> Self ! Error {
+        Ok(Custom(self.base, collect_adapter(self.state, model)?))
+    }
+    pub fn config(self) -> Config { self.state.config }
+    pub fn steps(self) -> int { self.state.opt.steps }
+
+    /// Trainable adapter factors with their original immutable base.
+    pub fn adapter<input, output, rank>(self, name: str, part: int = 0, first: int? = None) -> nn.LoRA<input, output, rank> ! Error {
+        typed_adapter<input, output, rank>(self.base, self.state, name, part, first)
+    }
+    /// A standalone typed snapshot with the current adapter already applied.
+    pub fn linear<input, output>(self, name: str, part: int = 0) -> nn.Linear<input, output> ! Error {
+        typed_linear<input, output>(self.base, self.state, name, part)
+    }
+    pub fn affine<input, output>(self, name: str, bias: str, part: int = 0) -> nn.Affine<input, output> ! Error {
+        let w = self.linear<input, output>(name, part:)?
+        Ok(nn.Affine(w.weight, typed_bias<output>(self.base, self.state, bias)?))
+    }
+
+    /// The position of a named parameter in matrices() and step().
+    pub fn index(self, name: str) -> int ! Error {
+        for (i, target) in self.state.layout.plan.targets.enumerate() {
+            if target == name { return Ok(i) }
+        }
+        Err(Error(f"{name} is not a target", NotFound))
+    }
+
+    /// Materialize only the selected effective weights as f32 matrices for
+    /// nn.value_and_grad. The last axis is kept, the other axes form rows.
+    /// The original rank and dimensions are restored in weights() and save().
+    pub fn matrices(self) -> List<Tensor<f32, [_, _]>> ! Error {
+        if self.state.config.method == Full { return Ok(self.state.values) }
+        mut out: Params = []
+        for i in self.state.layout.indices { out.push(effective(self.base, self.state, i)?) }
+        Ok(out)
+    }
+
+    fn backward(self, gradients: [Matrix]) -> Params ! Error {
+        let s = self.state
+        if s.opt.steps == int.MAX { return Err(Error("optimizer step counter is full", TooBig)) }
+        if gradients.len() != s.layout.indices.len() { return Err(Error("need one gradient per selected tensor")) }
+        mut out: Params = []
+        for (j, i) in s.layout.indices.enumerate() {
+            let e = self.base.entries[i]
+            let g = gradients[j]
+            if g.shape != [parts(e.shape) * height(e.shape), width(e.shape)] || !g.flatten().all(|v| v.is_finite()) {
+                return Err(Error(f"wrong shape or nonfinite gradient for {e.name}"))
+            }
+            if s.config.method == Full { out.push(g) }
+            else { backward_factors(mut out, s, s.layout.slots[i].first, e.shape, g) }
+        }
+        Ok(out)
+    }
+
+    /// Apply derivatives with respect to the effective matrices. For adapters
+    /// only the two factor gradients are clipped, optimized and checkpointed.
+    pub fn step(mut self, loss: f32, gradients: [Tensor<f32, [_, _]>]) ! Error {
+        mut grad = self.backward(gradients)?
+        self.state.apply(loss, mut grad)
+    }
+
+    /// Run a loss-and-gradient callback on the effective matrices and apply
+    /// one update. For automatic derivatives use |p| nn.value_and_grad(loss, p).
+    pub fn minimize(mut self, objective: fn(List<Tensor<f32, [_, _]>>) -> (f32, List<Tensor<f32, [_, _]>>)) -> f32 ! Error {
+        let (loss, gradients) = objective(self.matrices()?)
+        self.step(loss, gradients)?
+        Ok(loss)
+    }
+
+    /// Reduce the trainable gradient, including only the factors for adapters.
+    /// Use the same nonempty objective identifier on every rank.
+    pub fn step_distributed(mut self, mut group: distributed.Group, loss: f32,
+                            gradients: [Tensor<f32, [_, _]>], tokens: int, objective: str) -> f32 ! Error {
+        if objective.is_empty() { group.close(); return Err(Error("name the shared training objective")) }
+        let result = self.backward(gradients)
+        if let Err(e) = result { group.close(); return Err(e) }
+        mut grad = result.unwrap()
+        self.reduce(mut group, loss, mut grad, tokens, objective)
+    }
+
+    pub fn weights(self) -> weights.Weights ! Error { merged(self.base, self.state) }
+    pub fn save(self, path: str) ! Error uses fs.write(path) { save_model(path, self.base, self.state) }
+    pub fn checkpoint(self, path: str) ! Error uses fs.write(path) { save_checkpoint(path, self.state) }
+    pub fn save_adapter(self, path: str) ! Error uses fs.write(path) { fs.replace_bytes(path, gguf.encode(adapter_file(self.base, self.state)?)) }
+}
+
+// A custom projection graph keeps the base matrices in the original GGUF
+// (or packed NF4). Only the parameters and activations go on the tape.
+// The recorder and all of its views live just for the callback.
+pub struct Layers { g: Graph, w: weights.Weights }
+
+impl Layers {
+    fn matrix(self, name: str) -> int ! Error {
+        let i = self.w.places.get(name).ok_or(Error(f"no GGUF tensor named {name}", NotFound))?
+        let e = self.w.entries[i]
+        if !ggml.valid(self.w.weight(e)) {
+            return Err(Error(f"{name} must be a decodable matrix or stack of matrices, got {e.shape}", Unsupported))
+        }
+        Ok(i)
+    }
+
+    /// A constant on this recording, for example input or target activations.
+    pub fn input(self, data: Tensor<f32, [_, _]>) -> Activation { self.g.t.lift(data) }
+
+    /// x W^T. For a stack, part is the flattened index of the matrix
+    /// in the leading dimensions. Unselected projections are frozen.
+    pub fn linear(self, name: str, x: Activation, part: int = 0) -> Activation ! Error {
+        let i = self.matrix(name)?
+        let dims = self.w.entries[i].shape
+        if !record.on_tape(self.g.t, x) { return Err(Error(f"{name} received input from a different recording")) }
+        if !(0 <= part < parts(dims)) || x.shape[0] <= 0 || x.shape[1] != dims[^1] {
+            return Err(Error(f"{name} {dims} part {part} cannot project input {x.shape}"))
+        }
+        Ok(self.g.linear(self.w, i, x, part))
+    }
+
+    /// Gather a batch of embeddings. Repeated ids accumulate gradients.
+    pub fn embedding(self, name: str, ids: [int]) -> Activation ! Error {
+        let i = self.matrix(name)?
+        let dims = self.w.entries[i].shape
+        if dims.len() != 2 || ids.is_empty() || !ids.all(|id| 0 <= id < dims[0]) {
+            return Err(Error(f"expected nonempty row indices into {name} {dims}"))
+        }
+        Ok(self.g.embedding(self.w, i, ids))
+    }
+
+    /// Broadcast a gain or bias. Full training sums its gradient over rows.
+    pub fn vector(self, name: str, rows: int) -> Activation ! Error {
+        let i = self.w.places.get(name).ok_or(Error(f"no GGUF tensor named {name}", NotFound))?
+        let e = self.w.entries[i]
+        if e.shape.len() != 1 || e.shape[0] < 1 || e.kind.indices() || e.kind.bytes(e.shape[0]) != Some(e.len) {
+            return Err(Error(f"{name} must be a decodable vector, got {e.shape}", Unsupported))
+        }
+        if rows < 1 || rows > (1 << 50) / e.shape[0] { return Err(Error(f"invalid broadcast of {name} to {rows} rows")) }
+        Ok(self.g.vector(self.w, i, rows))
+    }
+}
+
+impl Custom {
+    /// Dense matrix products on a recording use the device of this rank.
+    pub fn use_device(mut self, device: Device) ! Error { self.state.device = nn.training_device(device)? }
+    pub fn device(self) -> Device { self.state.device }
+
+    /// Run a named projection graph without computing gradients.
+    pub fn forward(self, body: fn(Layers) -> Activation ! Error) -> Tensor<f32, [_, _]> ! Error {
+        let y = record.try_output(|t, ps| body(Layers(graph(self.state, t, ps), self.base)),
+                                  self.state.values, self.device())?
+        if !y.flatten().all(|v| v.is_finite()) { return Err(Error("nonfinite model output")) }
+        Ok(y)
+    }
+
+    fn compute(self, body: fn(Layers) -> Loss ! Error, grad: bool) -> (f32, Params) ! Error {
+        record.try_loss(|t, ps| body(Layers(graph(self.state, t, ps), self.base)), self.state.values,
+                        |i, p, g, mut dx| pull(self.base, self.state, i, p, g, mut dx), grad, self.device(), true)
+    }
+
+    /// Evaluate the objective without advancing the optimizer.
+    pub fn loss(self, body: fn(Layers) -> Loss ! Error) -> f32 ! Error {
+        let (loss, _) = self.compute(body, false)?
+        if !loss.is_finite() { return Err(Error("nonfinite loss")) }
+        Ok(loss)
+    }
+
+    /// Record the objective, differentiate through frozen and trainable
+    /// projections, then update the selected parameters once.
+    pub fn train(mut self, body: fn(Layers) -> Loss ! Error) -> f32 ! Error {
+        let (loss, mut grad) = self.compute(body, true)?
+        self.state.apply(loss, mut grad)?
+        Ok(loss)
+    }
+
+    /// The callback returns a local mean. count is the number of examples
+    /// or targets in that mean. All ranks use the same objective identifier.
+    pub fn train_distributed(mut self, mut group: distributed.Group, count: int, objective: str,
+                             body: fn(Layers) -> Loss ! Error) -> f32 ! Error {
+        if count <= 0 || objective.is_empty() { group.close(); return Err(Error("need a positive count and a shared objective")) }
+        let result = self.compute(body, true)
+        if let Err(e) = result { group.close(); return Err(e) }
+        let (loss, mut grad) = result.unwrap()
+        self.reduce(mut group, loss, mut grad, count, objective)
+    }
+
+    fn reduce(mut self, mut group: distributed.Group, loss: f32, mut grad: Params, count: int, objective: str) -> f32 ! Error {
+        let key = self.state.training_key(crypto.sha256(objective.bytes()))
+        let mean = group.reduce(mut grad, loss, count, key)?
+        if let Err(e) = self.state.apply(mean.loss, mut grad) { group.close(); return Err(e) }
+        Ok(mean.loss)
+    }
+}
+
+/// The same encoder returned by encoder.load.
+pub type Encoder = encoder.TextEncoder
+
+/// Match the job to supply tokens, pairs of texts or rows of features.
+pub enum Trainable { DecoderJob(FineTuner), EncoderJob(Encoder), DenseJob(DenseModel) }
+
+/// Select a compatible graph, validate it and inspect its memory needs.
+/// Does not allocate trainable matrices, NF4 storage or optimizer state.
+pub fn auto_plan(w: weights.Weights, config: Config = Config()) -> TuningPlan ! Error {
+    let a = gguf.resolve(w)?
+    if a.family == Dense {
+        _ = gguf.dense_graph(w, a.namespace)?
+        return custom_plan(w, config)
+    }
+    if a.family.encoder() { return Ok(encoder.layout(encoder.assemble(w, config, a)?, config)?.plan) }
+    let base = decoder(w, config, a)?
+    Ok(layout(base.w, consumed(base), config)?.plan)
+}
+
+/// Start training without a family-specific entry point or a hand-written graph.
+pub fn auto(w: weights.Weights, config: Config = Config()) -> Trainable ! Error {
+    let a = gguf.resolve(w)?
+    if a.family == Dense {
+        let schema = gguf.dense_graph(w, a.namespace)?
+        return Ok(DenseJob(DenseModel(schema, custom(w, config)?)))
+    }
+    if a.family.encoder() { return Ok(EncoderJob(encoder.start(encoder.assemble(w, config, a)?, config)?)) }
+    Ok(DecoderJob(start(decoder(w, config, a)?, config)?))
+}
+
+pub fn open_auto(path: str, config: Config = Config()) -> Trainable ! Error uses fs.read(path) {
+    auto(gguf.decode(fs.mmap(path)?)?, config)
+}
+
+pub fn resume_auto(w: weights.Weights, checkpoint: str) -> Trainable ! Error uses fs.read(checkpoint) {
+    let a = gguf.resolve(w)?
+    if a.family == Dense { return Ok(DenseJob(resume_dense(w, checkpoint)?)) }
+    if a.family.encoder() { return Ok(EncoderJob(encoder.resume(w, checkpoint)?)) }
+    Ok(DecoderJob(resume_on(w, checkpoint)?))
+}
+
+impl Trainable {
+    pub fn plan(self) -> TuningPlan {
+        match self { DecoderJob(d) => d.plan(), EncoderJob(e) => e.plan(), DenseJob(m) => m.plan() }
+    }
+    pub fn steps(self) -> int {
+        match self { DecoderJob(d) => d.steps(), EncoderJob(e) => e.steps(), DenseJob(m) => m.steps() }
+    }
+}
+
+// ---- Automatic projection networks ----------------------------------------------------------
+
+/// A projection network reconstructed from GGUF. The graph cannot be
+/// edited independently of its weights, optimizer and checkpoint identity.
+pub struct DenseModel { schema: gguf.DenseGraph, job: Custom }
+
+pub fn dense(w: weights.Weights, config: Config = Config()) -> DenseModel ! Error {
+    let schema = gguf.projections(w)?
+    Ok(DenseModel(schema, custom(w, config)?))
+}
+
+pub fn resume_dense(w: weights.Weights, checkpoint: str) -> DenseModel ! Error uses fs.read(checkpoint) {
+    let schema = gguf.projections(w)?
+    Ok(DenseModel(schema, resume_custom(w, checkpoint)?))
+}
+
+pub fn dense_adapter(w: weights.Weights, path: str) -> DenseModel ! Error uses fs.read(path) {
+    let schema = gguf.projections(w)?
+    Ok(DenseModel(schema, custom_adapter(w, path)?))
+}
+
+fn transfer(y: Activation, kind: gguf.Transfer) -> Activation {
+    match kind {
+        PassThrough => y
+        Relu => y.relu()
+        Silu => y.silu()
+        Gelu => y.gelu()
+        Tanh => y.tanh()
+        Sigmoid => y.sigmoid()
+    }
+}
+
+// The validated graph holds no executable code. Every edge uses the same
+// recording, so gradients from multiple consumers meet at the original slot.
+fn apply_network(g: Layers, schema: gguf.DenseGraph, x: Matrix) -> Activation ! Error {
+    let rows = x.shape[0]
+    mut slots = [g.input(x)]
+    for (i, op) in schema.nodes.enumerate() {
+        let width = schema.widths[i + 1]
+        if rows > (1 << 50) / width { return Err(Error("network output is too large", TooBig)) }
+        let out = match op {
+            Linear(a, name, bias) => {
+                let z = g.linear(name, slots[a])?
+                if let Some(b) = bias { z + g.vector(b, rows)? } else { z }
+            }
+            Add(a, b) => slots[a] + slots[b]
+            Mul(a, b) => slots[a] * slots[b]
+            Gain(a, name) => slots[a] * g.vector(name, rows)?
+            Offset(a, name) => slots[a] + g.vector(name, rows)?
+            Scale(a, factor) => slots[a] * factor
+            Activate(a, kind) => transfer(slots[a], kind)
+            RmsNorm(a, eps) => record.rms_norm(slots[a], eps)
+            LayerNorm(a, eps) => record.layer_norm(slots[a], eps)
+            Softmax(a) => record.softmax(slots[a])
+        }
+        if !record.values(out).all(|v| v.is_finite()) { return Err(Error(f"nonfinite output from GGUF node {i + 1}")) }
+        slots.push(out)
+    }
+    Ok(slots[^1])
+}
+
+fn apply_dense(g: Layers, schema: gguf.DenseGraph, x: Matrix) -> Activation ! Error {
+    let rows = x.shape[0]
+    if rows <= 0 || x.shape[1] != schema.input_width() || !x.flatten().all(|v| v.is_finite()) {
+        return Err(Error(f"expected a finite nonempty input of width {schema.input_width()}"))
+    }
+    if !schema.nodes.is_empty() { return apply_network(g, schema, x) }
+    mut y = g.input(x)
+    for p in schema.layers {
+        if rows > (1 << 50) / p.output { return Err(Error("projection output is too large", TooBig)) }
+        y = g.linear(p.weight, y)?
+        if let Some(b) = p.bias { y = y + g.vector(b, rows)? }
+        // ReLU and saturating nonlinearities can mask a nonfinite input.
+        if !record.values(y).all(|v| v.is_finite()) { return Err(Error(f"nonfinite output from {p.weight}")) }
+        y = transfer(y, p.activation)
+    }
+    Ok(y)
+}
+
+fn dense_mse(g: Layers, schema: gguf.DenseGraph, x: Matrix, target: Matrix) -> Loss ! Error {
+    if target.shape != [x.shape[0], schema.output_width()] || !target.flatten().all(|y| y.is_finite()) {
+        return Err(Error(f"expected finite targets of shape [{x.shape[0]}, {schema.output_width()}]"))
+    }
+    // The fallible call returns a slot on this recording. Check that
+    // boundary explicitly before combining the result with another input.
+    let prediction = record.on_recording(g.g.t, apply_dense(g, schema, x)?)
+    let d = prediction - g.input(target)
+    Ok((d * d).mean())
+}
+
+fn dense_ce(g: Layers, schema: gguf.DenseGraph, x: Matrix, labels: [int]) -> Loss ! Error {
+    let n = schema.output_width()
+    if n < 2 || labels.len() != x.shape[0] || !labels.all(|k| 0 <= k < n) {
+        return Err(Error(f"expected one label in 0..{n} for every row of logits"))
+    }
+    if !schema.linear_output() { return Err(Error("classification needs a linear output layer")) }
+    let logits = record.on_recording(g.g.t, apply_dense(g, schema, x)?)
+    Ok(record.cross_entropy(logits, labels))
+}
+
+impl DenseModel {
+    pub fn graph(self) -> gguf.DenseGraph { self.schema }
+    pub fn with_adapters<T>(self, model: T) -> Self ! Error {
+        Ok(DenseModel(self.schema, self.job.with_adapters(model)?))
+    }
+    /// A complete stage from the file, including activation and fixed
+    /// bias. Layers outside the training plan keep their frozen weights.
+    pub fn adapter_layer<input, output>(self, index: int) -> nn.Projection<input, output> ! Error {
+        if !(0 <= index < self.schema.layers.len()) { return Err(Error("unknown dense layer", NotFound)) }
+        let p = self.schema.layers[index]
+        if input != p.input || output != p.output {
+            return Err(Error(f"{p.weight} needs Projection<{p.input}, {p.output}>", Format))
+        }
+        let state = self.job.state
+        if state.config.method == Full { return Err(Error("full training has no separate adapter", Unsupported)) }
+        let w = self.job.base
+        let i = w.places[p.weight]
+        let (base, delta) = projection_parts<input, output>(w, adapters(state), i, 0)?
+        mut stage: nn.Projection<input, output> = base
+        if let Some(d) = delta {
+            mut layer = nn.LoRA<input, output, _>(base, d.down, d.up, d.scale, d.origin)
+            layer.origin.link.source = source_key(state)
+            layer.origin.link.layout = crypto.sha256(nn.parameter_layout(layer))
+            stage = layer
+        }
+        if let Some(name) = p.bias {
+            let bias = nn.Bias<output>(typed_bias<output>(w, state, name)?)
+            stage = stage.then(nn.freeze_layer<[_, output], [_, output]>(bias))
+        }
+        let activation: nn.Stage<output> = match p.activation {
+            PassThrough => return Ok(stage)
+            Relu => nn.ReLU()
+            Silu => nn.SiLU()
+            Gelu => nn.GELU()
+            Tanh => nn.Tanh()
+            Sigmoid => nn.Sigmoid()
+        }
+        Ok(stage.then(activation))
+    }
+    pub fn plan(self) -> TuningPlan { self.job.plan() }
+    pub fn steps(self) -> int { self.job.steps() }
+    pub fn config(self) -> Config { self.job.config() }
+    pub fn use_device(mut self, device: Device) ! Error { self.job.use_device(device) }
+    pub fn device(self) -> Device { self.job.device() }
+
+    /// Extract the adapter of an unbiased projection.
+    pub fn adapter<input, output, rank>(self, index: int) -> nn.LoRA<input, output, rank> ! Error {
+        if !(0 <= index < self.schema.layers.len()) { return Err(Error("unknown dense layer", NotFound)) }
+        let p = self.schema.layers[index]
+        if p.bias.is_some() { return Err(Error(f"{p.weight} has a bias, use adapted")) }
+        self.job.adapter<input, output, rank>(p.weight)
+    }
+    /// One adapter and its optional bias, before the activation.
+    pub fn adapted<input, output, rank>(self, index: int) -> nn.Projection<input, output> ! Error {
+        if !(0 <= index < self.schema.layers.len()) { return Err(Error("unknown dense layer", NotFound)) }
+        let p = self.schema.layers[index]
+        let a = self.job.adapter<input, output, rank>(p.weight)?
+        if let Some(name) = p.bias {
+            let bias = typed_bias<output>(self.job.base, self.job.state, name)?
+            return Ok(a.then(nn.Bias<output>(bias)))
+        }
+        Ok(a)
+    }
+    /// Extract a typed stage, including trained parameters.
+    pub fn linear<input, output>(self, index: int) -> nn.Linear<input, output> ! Error {
+        if !(0 <= index < self.schema.layers.len()) { return Err(Error("unknown dense layer", NotFound)) }
+        let p = self.schema.layers[index]
+        if p.bias.is_some() { return Err(Error(f"{p.weight} has a bias, use affine")) }
+        self.job.linear<input, output>(p.weight)
+    }
+    pub fn affine<input, output>(self, index: int) -> nn.Affine<input, output> ! Error {
+        if !(0 <= index < self.schema.layers.len()) { return Err(Error("unknown dense layer", NotFound)) }
+        let p = self.schema.layers[index]
+        let name = p.bias.ok_or(Error(f"{p.weight} has no bias, use linear"))?
+        self.job.affine<input, output>(p.weight, name)
+    }
+
+    pub fn predict(self, x: nn.Mat) -> nn.Mat ! Error {
+        self.job.forward(|g| apply_dense(g, self.schema, x))
+    }
+    /// Mean squared error over all rows and output columns.
+    pub fn loss(self, x: nn.Mat, target: nn.Mat) -> f32 ! Error {
+        self.job.loss(|g| dense_mse(g, self.schema, x, target))
+    }
+    pub fn train(mut self, x: nn.Mat, target: nn.Mat) -> f32 ! Error {
+        let schema = self.schema
+        self.job.train(|g| dense_mse(g, schema, x, target))
+    }
+    pub fn train_distributed(mut self, mut group: distributed.Group, x: nn.Mat, target: nn.Mat) -> f32 ! Error {
+        let schema = self.schema
+        self.job.train_distributed(mut group, x.shape[0], "dense.mse.1", |g| dense_mse(g, schema, x, target))
+    }
+    /// Cross entropy for a classifier whose final projection produces logits.
+    pub fn label_loss(self, x: nn.Mat, labels: [int]) -> f32 ! Error {
+        self.job.loss(|g| dense_ce(g, self.schema, x, labels))
+    }
+    pub fn train_labels(mut self, x: nn.Mat, labels: [int]) -> f32 ! Error {
+        let schema = self.schema
+        self.job.train(|g| dense_ce(g, schema, x, labels))
+    }
+    pub fn train_labels_distributed(mut self, mut group: distributed.Group, x: nn.Mat, labels: [int]) -> f32 ! Error {
+        let schema = self.schema
+        self.job.train_distributed(mut group, x.shape[0], "dense.ce.1", |g| dense_ce(g, schema, x, labels))
+    }
+    pub fn weights(self) -> weights.Weights ! Error { self.job.weights() }
+    pub fn save(self, path: str) ! Error uses fs.write(path) { self.job.save(path) }
+    pub fn checkpoint(self, path: str) ! Error uses fs.write(path) { self.job.checkpoint(path) }
+    pub fn save_adapter(self, path: str) ! Error uses fs.write(path) { self.job.save_adapter(path) }
+}
+
+test "the gradients of both factors and unfrozen weights agree with central differences through frozen blocks" {
+    let source = transformer.new(token.Tokenizer.train("abc", vocabulary: 256), dim: 8, heads: 2, layers: 2, context: 8, seed: 33).unwrap()
+    let ids = source.encode("abcacbcb")
+    for method in [Tuning.LoRA, QLoRA, Full] {
+        let c = Config(method: method, rank: 2, alpha: 3, lr: 0.012, targets: ["blk.0.attn_q.weight", "blk.0.attn_v.weight"])
+        mut job = load(source.weights(), c).unwrap()
+        _ = job.step(ids).unwrap()   // B is nonzero, so A now has a gradient.
+        let (value, g) = compute(job.base, job.state, ids, 4, true)
+        assert value.is_finite() && g.len() == (if method == Full { 2 } else { 4 })
+        for (i, one) in g.enumerate() {
+            let at = one.map(|v| v.abs()).argmax()
+            let expected = one.flatten()[at]
+            assert expected.abs() > 0.0001
+            let h: f32 = 0.001
+            let saved = job.state.values[i].items[at]
+            job.state.values[i].items[at] = saved + h
+            let high = compute(job.base, job.state, ids, 4, false).0
+            job.state.values[i].items[at] = saved - h
+            let low = compute(job.base, job.state, ids, 4, false).0
+            job.state.values[i].items[at] = saved
+            let diff = (high - low) / (2 * h)
+            assert (diff - expected).abs() < 0.0008 + 0.004 * expected.abs(), f"{method} tensor {i} predicted {expected}, numeric {diff}"
+        }
+    }
+}
+
+test "a damaged moment, tensor count or parameter shape is rejected even with a valid GGUF" {
+    let source = transformer.new(token.Tokenizer.train("abc", vocabulary: 256), dim: 8, heads: 2, layers: 1).unwrap()
+    let w = source.weights()
+    mut job = load(w, Config(rank: 2)).unwrap()
+    _ = job.step([1, 2, 1]).unwrap()
+    mut raw: List<u8> = []
+    for b in archive(job.state) { raw.extend(b) }
+    let (meta, data) = read_archive(raw).unwrap()
+    assert gguf.encode(data) == raw[MAGIC.len() + 32..]
+    let layout = job.state.layout
+    assert restore(w, layout, meta, data).is_ok()
+    mut bad = data
+    bad.add("square.0", Matrix.full([2, 8], -0.5))
+    assert restore(w, layout, meta, bad).is_err()
+    bad = data
+    bad.add("parameters.0", Matrix.zeros([8, 2]))
+    assert restore(w, layout, meta, bad).is_err()
+    bad = data
+    bad.add("mean.0", Matrix.full([2, 8], f32.INFINITY))
+    assert restore(w, layout, meta, bad).is_err()
+    bad = data
+    bad.add("surplus", Matrix.zeros([1, 1]))
+    assert restore(w, layout, meta, bad).is_err()
+}

@@ -93,7 +93,7 @@ FUNC rt_trapped
     b.hs 1f
     add x9, x23, x9
     add x9, x9, x10, lsl #5             // SITE_ROW_BYTES
-    ldr w10, [x9, #SITE_KIND]
+    ldrh w10, [x9, #SITE_KIND]
     str w10, [x22, #TRAP_KIND]
     str x9, [x22, #TRAP_SITE]
     mov w0, w24
@@ -243,7 +243,7 @@ FUNC rt_fail
     bl _rt__thread
     mov x19, x0
     TRAP_RECORD x9, x19
-    ldr w10, [x20, #SITE_KIND]
+    ldrh w10, [x20, #SITE_KIND]
     mov w11, #FORM_SIGNED + (FORM_SIGNED << 4)
     stp w10, w11, [x9, #TRAP_KIND]
     ldr w10, [x20, #SITE_BLOCK]
@@ -276,7 +276,7 @@ INNER rt__fail_instead
     bl _rt__thread
     mov x19, x0
     TRAP_RECORD x9, x19
-    ldr w10, [x20, #SITE_KIND]
+    ldrh w10, [x20, #SITE_KIND]
     mov w11, #FORM_SIGNED + (FORM_SIGNED << 4)
     stp w10, w11, [x9, #TRAP_KIND]
     ldr w10, [x20, #SITE_BLOCK]

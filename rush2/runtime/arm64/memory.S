@@ -24,7 +24,26 @@
 #define KEEP_MIN 0x4000000              // but at least 64 MiB
 
 SHARED_ZEROS _rt__pool, POOL_BYTES, 7
-ZEROS Lmap_roots, 8 * MAP_ROOTS, 7
+// The low 256 GiB cover the usual program heap. Put this small part
+// of the directory among the hot globals, leaving the rest untouched.
+#define MAP_LOW 16
+ZEROS Lmap_low, 8 * MAP_LOW, 7
+ZEROS Lmap_roots, 8 * (MAP_ROOTS - MAP_LOW), 7
+
+.macro MAP_ROOT out, index
+    ADDRESS \out, Lmap_low
+    cmp \index, #MAP_LOW
+    b.lo 87f
+    ADDRESS \out, Lmap_roots
+    sub \index, \index, #MAP_LOW
+87: add \out, \out, \index, lsl #3
+.endm
+#ifndef __ELF__
+// Tables live as long as the pool. Reserve one in zero-fill so that registering
+// the first block needs no second mapping, whatever its address.
+ZEROS Lmap_first, MAP_LEAF_BYTES, 7
+ZEROS Lmap_used, 4, 2
+#endif
 SHARED_ZEROS _rt__debug_flags, 4, 2
 SHARED_ZEROS _rt__quick_secret, 8, 3
 ZEROS Lrooms_age, 4, 2
@@ -42,9 +61,8 @@ Lbatch:                                 // chunks that move together between a t
 FUNC rt_block_of
     lsr x9, x0, #ADDRESS_BITS
     cbnz x9, 9f
-    ADDRESS x10, Lmap_roots
     lsr x9, x0, #20 + MAP_LEAF_BITS
-    add x10, x10, x9, lsl #3
+    MAP_ROOT x10, x9
     ldar x10, [x10]                     // pairs with stlr in Lmap_set: the table is zero or complete
     cbz x10, 9f
     ubfx x9, x0, #20, #MAP_LEAF_BITS
@@ -73,18 +91,27 @@ LOCAL Lmap_set
     lsr x22, x2, #20
     lsr x9, x0, #ADDRESS_BITS           // the system never does that; the table could not hold it
     cbnz x9, 8f
-1:  ADDRESS x23, Lmap_roots
-    lsr x9, x20, #MAP_LEAF_BITS
-    add x23, x23, x9, lsl #3
+1:  lsr x9, x20, #MAP_LEAF_BITS
+    MAP_ROOT x23, x9
     ldr x24, [x23]
     cbnz x24, 2f
     cbz x22, 3f
+#ifndef __ELF__
+    ADDRESS x10, Lmap_used             // the pool lock covers all writers
+    ldr w11, [x10]
+    cbnz w11, 4f
+    mov w11, #1
+    str w11, [x10]
+    ADDRESS x24, Lmap_first
+    b 5f
+4:
+#endif
     mov x0, #MAP_LEAF_BYTES
     mov x1, #PAGE_BYTES
     bl _rt__map
     cbz x0, 8f
     mov x24, x0
-    stlr x24, [x23]
+5:  stlr x24, [x23]
 2:  and x9, x20, #(1 << MAP_LEAF_BITS) - 1
     str w22, [x24, x9, lsl #2]
     cmp x20, x21

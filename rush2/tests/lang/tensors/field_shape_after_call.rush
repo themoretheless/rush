@@ -1,0 +1,15 @@
+//! spec: 6.4 field shape after call
+//! expect:
+//! | [2, 2]
+//! trap: slice at 14
+//! stderr: tensor dimensions differ
+//! stderr: expected equal sizes for dimension d (Pair.left.shape[0] == Pair.right.shape[0]
+use nn.Mat
+struct Pair<d> { left, right: Mat<d, 2> }
+fn resize(mut x: Mat, rows: int) { x = Mat.zeros([rows, 2]) }
+fn main() {
+    mut p = Pair(Mat.zeros([2, 2]), Mat.zeros([2, 2]))
+    resize(mut p.left, 2)
+    print(p.left.shape)
+    resize(mut p.left, 3)
+}

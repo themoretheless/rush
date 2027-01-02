@@ -1,0 +1,14 @@
+//! spec: 2.4 a method default sees both its receiver and its own earlier parameters
+//! expect:
+//! | (4, 2, 6, 5, 7, 9)
+struct Axis<n = 4> { values: [int; n] }
+impl<n> Axis<n> {
+    fn size<m = n>(self) -> int { m }
+    fn inner<k, m = k>() -> int { m }
+}
+fn size<n, k = n>() -> int { k }
+fn main() {
+    let a: Axis = Axis([1, 2, 3, 4])
+    let b = Axis([5, 6])
+    print((a.size(), b.size(), b.size<6>(), Axis<2>.inner<5>(), size<7>(), size<7, 9>()))
+}

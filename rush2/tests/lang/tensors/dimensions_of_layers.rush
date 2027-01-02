@@ -1,0 +1,22 @@
+//! spec: 2.4, 6.4 read dynamic dimensions in ordinary fields, parameters and tuples
+//! expect:
+//! | (38, 3, 24)
+//! | ([2, 8], [3], [2, 5])
+use nn.{Mat, Vector}
+struct Dense<i, o> { w: Mat<i, o> }
+impl<i, o> Dense<i, o> {
+    fn width(self) -> int { i * 10 + o }
+    fn call<n>(self, x: Mat<n, i>) -> Mat<n, o> { x.matmul(self.w).reshape([n, o]) }
+}
+struct Block<d> { fc: Dense<d, 8> }
+fn width<d>(x: Block<d>) -> int { d }
+fn size<n, m>(pair: (int, Dense<n, m>)) -> int { n * m }
+fn main() {
+    let w = Mat.full([3, 8], 0.5)
+    let h: Dense<_, _> = Dense(w:)
+    print((h.width(), width(Block(h)), size((2, h))))
+    let x: Mat<_, 3> = Mat.zeros([2, 3])
+    let bias: Vector<3> = Vector.zeros([3])
+    let y: Mat<2> = Mat.zeros([2, 5])
+    print((h(x).shape, bias.shape, y.shape))
+}

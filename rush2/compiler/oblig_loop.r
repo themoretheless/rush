@@ -1385,9 +1385,13 @@ fn ob_for_blind(mut f: Front, mut o: Ob, n: int, v: int) {
 // The source is walked by the library: e.visit(|x| { body; true }). The body is a closure of a special kind: `break` leaves the call, `return` the
 // function around. false = the trait has no such function
 fn ob_for_each(mut f: Front, mut o: Ob, n: int, v: int) -> bool {
+    // An opaque visit can still run the body and return from the enclosing
+    // function. Walk an unknown round in that case, just as for a loop
+    // without visit. Otherwise any, find, etc. only have their final return.
+    if !ob_walk_depth(o) { return false }
     let d = ob_trait_fn(f, rnum(f.ast.rf.d[n]), word(f, WR_EACH()))
     if d == 0 { return false }
-    if (ob_about(f, o, d) & AB_NONE()) != 0 || o.x.calls > 30 { return false }
+    if (ob_about(f, o, d) & AB_NONE()) != 0 { return false }
     let q = loop_push(o.lp)
     o.lp.up.d[q] = o.x.lp
     o.lp.node.d[q] = n

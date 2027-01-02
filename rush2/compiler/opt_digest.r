@@ -256,3 +256,43 @@ fn digest_block(mut m: Ir, o: Opt, f: int) -> bool {
     emit(m, O_RET(), T_NONE(), m.pool.n, 0, 0 - 1, 0, 0)
     return true
 }
+
+// Consecutive full blocks in a counted loop. The state is a fresh
+// allocation before the loop, so delaying its stores until the last
+// block cannot change any input byte. No other effect or live-out.
+fn sd_batch(mut m: Ir, mut g: Cfg, r: int) -> bool {
+    if g.w.t.count.d[r] != 1 || g.w.t.pre.d[r] < 0 { return false }
+    let h = g.w.t.head.d[r]
+    let pre = g.w.t.pre.d[r]
+    let br = m.blk.last[h]
+    if m.ins.op[br] != O_BR() || m.ins.b[br] != h || m.ins.c[br] == h { return false }
+    let iv = m.blk.first[h]
+    if !lp_is_phi(m, iv) || m.ins.ty[iv] != T_I64() || m.ins.b[iv] != 2 || !lp_const_is(m, lp_phi_of(m, iv, pre), 0) { return false }
+    let offset = m.ins.nx[iv]
+    if m.ins.op[offset] != O_SHL() || m.ins.a[offset] != iv || !lp_const_is(m, m.ins.b[offset], 6) { return false }
+    let ptr = m.ins.nx[offset]
+    if m.ins.op[ptr] != O_ADD() || m.ins.b[ptr] != offset { return false }
+    let base = m.ins.a[ptr]
+    if m.ins.blk[base] == h || m.ins.blk[base] == pre { return false }
+    let call = m.ins.nx[ptr]
+    if m.ins.op[call] != O_CALLX() || m.ins.b[call] != 3 || m.ins.ty[call] != T_NONE() || !name_is(m.names, m.ins.x[call], "rk_sha256_blocks") { return false }
+    let state = use_at(m, call, 0)
+    let alloc = m.ins.blk[state]
+    if alloc != pre && (n_preds(g, pre) != 1 || pred_at(g, pre, 0) != alloc) { return false }
+    if m.ins.blk[base] == alloc || !dominates(g, m.ins.blk[base], alloc) || !rc_more(m, state) || !lp_const_is(m, use_at(m, state, 1), 32) { return false }
+    if use_at(m, call, 1) != ptr || !lp_const_is(m, use_at(m, call, 2), 1) { return false }
+    let next = m.ins.nx[call]
+    if m.ins.op[next] != O_ADD() || m.ins.a[next] != iv || !lp_const_is(m, m.ins.b[next], 1) || lp_phi_of(m, iv, h) != next { return false }
+    let cmp = m.ins.nx[next]
+    if m.ins.op[cmp] != O_ICMP() || m.ins.k[cmp] != C_LT() + (T_I64() << 8) || m.ins.a[cmp] != next || m.ins.nx[cmp] != br || m.ins.a[br] != cmp { return false }
+    let limit = m.ins.b[cmp]
+    if m.ins.blk[limit] == h || lp_is_phi(m, m.blk.first[m.ins.c[br]]) { return false }
+    lp_far_uses(m, g, r)
+    if g.w.z.n != 0 { return false }
+    // A rotated loop executes at least once, even for a nonpositive limit.
+    let count = put_in(m, call, O_SMAX(), T_I64(), limit, m.ins.b[next], 0, 0)
+    set_use(m, call, 1, base)
+    set_use(m, call, 2, count)
+    lp_settle_branch(m, h, m.ins.c[br], h)
+    return true
+}

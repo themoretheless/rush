@@ -136,7 +136,11 @@ fn total_for(mut f: Front, mut g: Low, n: int, dims: int) {
     edge_to(g, end, no_val())
     join_close(g, many)
     if g.s.me.phase == 2 { gpu_span_row(g, first, c, 0 - 2, g.m.cur, b2i(lanes)) }
-    if g.dead == 0 { if !par_go(f, g, n) { for_go(f, g, n) } }
+    if g.dead == 0 && !par_go(f, g, n) {
+        if (f.va.target & 8) != 0 { g.s.ext.tasks.kernel = n }
+        for_go(f, g, n)
+        if g.s.ext.tasks.kernel == n { gpu_vm_end(g) }
+    }
     edge_to(g, end, no_val())
     join_close(g, end)
 }

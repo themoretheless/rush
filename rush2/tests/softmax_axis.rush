@@ -1,0 +1,51 @@
+//! Run with build/rush tests/softmax_axis.rush or build/rush test tests/softmax_axis.rush.
+
+fn close(actual: [f32], expected: [f32]) {
+    assert actual.len() == expected.len()
+    for (i, p) in actual.enumerate() {
+        assert (p - expected[i]).abs() < 1e-6, f"probability {i} was {p}, expected {expected[i]}"
+    }
+}
+
+fn main() {
+    // Large logits require subtracting the maximum separately for every row or column.
+    let m = Tensor<f32, [2, 3]>.from([1000, 1001, 1002, 1004, 1003, 1002], [2, 3])
+    let rows: Tensor<f32, [2, 3]> = nn.softmax(m)
+    close(rows.flatten(), [0.09003057, 0.24472847, 0.66524096, 0.66524096, 0.24472847, 0.09003057])
+    for axis in [1, -1] { close(softmax(m, axis: axis).flatten(), rows.flatten()) }
+    for axis in [0, -2] {
+        let cols = nn.softmax(m, axis: axis)
+        assert cols.shape == m.shape
+        close(cols.flatten(), [0.01798621, 0.11920292, 0.5, 0.98201379, 0.88079708, 0.5])
+    }
+
+    let x = Tensor<f32, [_, _, _]>.from([-1, 1, 0, 0, 1, -1, 1, 3, 1, 3, 1, 3], [2, 3, 2])
+    for axis in [1, -2] {
+        let p = softmax(x, axis: axis)
+        assert p.shape == x.shape
+        close(p.flatten(), [0.09003057, 0.66524096, 0.24472847, 0.24472847, 0.66524096, 0.09003057,
+                            0.33333333, 0.33333333, 0.33333333, 0.33333333, 0.33333333, 0.33333333])
+    }
+    for axis in [2, -3, int.MIN, int.MAX] {
+        let bad = attempt { softmax(m, axis: axis) }
+        assert bad.is_err() && f"{bad}".contains(f"softmax axis {axis} outside")
+    }
+    let empty = Tensor<f32, [_, _]>.zeros([2, 0])
+    for axis in [0, 1] { assert softmax(empty, axis: axis).shape == empty.shape }
+
+    // A weighted sum has a nonzero gradient. A plain sum cannot distinguish a wrong axis in the backward pass.
+    let a = nn.check_grad(|z| (softmax(z, axis: 0) * x).sum(), x, step: 0.01)
+    let b = nn.check_grad(|z| (nn.softmax(z, axis: -2) * x).sum(), x, step: 0.01)
+    let c = nn.check_grad(|z| (nn.softmax(z) * x).sum(), x, step: 0.01)
+    assert a < 0.002 && b < 0.002 && c < 0.002, f"softmax gradients {a}, {b}, {c}"
+    print(f"softmax gradients {a}, {b}, {c}")
+
+    mut rng = Rng(seed: 7)
+    mut reference = rng
+    for _ in 0..8 {
+        let v: f64 = rng.float()
+        assert v == reference.f64() && 0.0 <= v < 1.0
+    }
+}
+
+test "softmax axes, gradients and Rng.float" { main() }

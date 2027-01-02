@@ -1,0 +1,16 @@
+//! spec: 6.4 returning a named shape
+//! expect:
+//! | [2, 3]
+//! trap: slice at 8
+//! stderr: tensor dimensions differ
+//! stderr: expected equal sizes for dimension n (x.shape[0] == result.shape[0]
+use nn.Mat
+fn resize<n>(x: Mat<n, 3>, grow: bool) -> Mat<n, 3> {
+    if grow { return Mat.zeros([n + 1, 3]) }
+    x
+}
+fn main() {
+    let x = Mat.zeros([2, 3])
+    print(resize(x, false).shape)
+    print(resize(x, true).shape)
+}

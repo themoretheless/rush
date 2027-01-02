@@ -1,0 +1,18 @@
+//! spec: 1.4 is_numeric keeps Unicode semantics for characters
+//! expect:
+//! | true
+//! | false
+//! | true
+//! | true
+//! | false
+//! fixed: 10: fn number(c: char) -> bool { c.is_numeric() }
+//! fixed: 13:     print(c.is_numeric())
+fn number(c: char) -> bool { c.is_numeric() }
+fn main() {
+    let c = '٣'
+    print(c.is_numeric())
+    print(c.is_digit())
+    print(number('½'))
+    print(number('8'))
+    print(number('a'))
+}

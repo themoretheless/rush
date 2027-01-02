@@ -1,0 +1,98 @@
+//! Train the cosine similarity of sentence pairs. Supply JSONL records
+//! with fields left, right, score. Use --distributed for a batch across ranks.
+struct Args {
+    base: str
+    pairs: str
+    output: str
+    part: List<String> = []
+    valid: str?
+    method: finetune.Tuning = LoRA
+    rank: int = 4
+    alpha: f32 = 8
+    context: int = 128
+    lr: f32 = 0.0001
+    steps: int = 4
+    /// Also replace OUTPUT.ckpt every N updates. Zero saves at the end.
+    save_every: int = 0
+    target: List<String> = []
+    max_parameters: int?
+    device: Device = Cpu
+    distributed: bool = false
+    timeout: int = 120
+    resume: bool = false
+    merge: bool = false
+}
+
+struct Pair { left: String, right: String, score: f32 }
+
+fn read(job: encoder.TextEncoder, file: str) -> List<encoder.SentencePair> ! Error {
+    mut pairs: List<encoder.SentencePair> = []
+    let lines = fs.read_text(file)?
+    for (i, line) in lines.lines().enumerate() {
+        if line.trim().is_empty() { continue }
+        let where = f"{file}, line {i + 1}"
+        let p = json.parse<Pair>(line, strict: true).context(where)?
+        pairs.push(job.pair(p.left, p.right, p.score).context(where)?)
+    }
+    if pairs.is_empty() { return Err(Error(f"empty set of sentence pairs in {file}")) }
+    Ok(pairs)
+}
+
+fn main() ! Error {
+    let a = cli.parse<Args>()
+    let ckpt = f"{a.output}.ckpt"
+    let adapter = f"{a.output}.adapter.gguf"
+    let model = f"{a.output}.gguf"
+    if a.steps <= 0 || a.timeout <= 0 { return Err(Error("choose positive steps and timeout")) }
+    if a.save_every < 0 { return Err(Error("save interval cannot be negative")) }
+    mut parts: List<str> = [a.base]
+    for path in a.part { parts.push(path) }
+    mut sources = parts
+    sources.extend([a.pairs, a.valid ?? a.pairs])
+    for path in [ckpt, adapter, model] {
+        if !fs.exists(path) { continue }
+        if !a.resume { return Err(Error(f"{path} exists, use --resume or a new output prefix")) }
+        for file in sources {
+            if fs.canonicalize(path)? == fs.canonicalize(file)? { return Err(Error("use separate input and output files")) }
+        }
+    }
+    let base = gguf.open_parts(parts)?
+    let cfg = finetune.Config(method: a.method, rank: a.rank, alpha: a.alpha, context: a.context,
+                              targets: a.target, lr: a.lr, max_parameters: a.max_parameters)
+    mut job = if a.resume { encoder.resume(base, ckpt)? } else { encoder.load(base, cfg)? }
+    job.use_device(a.device)?
+    let train = read(job, a.pairs)?
+    let held = if let Some(file) = a.valid { read(job, file)? } else { List<encoder.SentencePair>() }
+    print(f"{job.plan().parameters} trainable on {job.device()}")
+    mut team = if a.distributed { Some(distributed.from_env(timeout: Duration.from_secs(a.timeout))?) } else { None }
+    let writer = if let Some(group) = mut team {
+        group.barrier(f"embeddings {a.steps} {a.save_every}")?
+        print(f"rank {group.rank()} of {group.size()}")
+        group.rank() == 0
+    } else { true }
+    if writer && !held.is_empty() { print(f"step {job.steps()} validation MSE {job.evaluate(held)?:.7}") }
+    mut remaining = a.steps
+    while remaining > 0 {
+        let n = if a.save_every == 0 { remaining } else { remaining.min(a.save_every) }
+        if let Some(group) = mut team {
+            let initial = job.steps()
+            _ = job.fit_distributed(mut group, train, n, on: |i, v| {
+                if writer { print(f"step {initial + i} MSE {v:.7}") }
+            })?
+        } else {
+            for _ in 0..n {
+                let v = job.step(train)?
+                print(f"step {job.steps()} MSE {v:.7}")
+            }
+        }
+        remaining -= n
+        if writer { job.checkpoint(ckpt)?; print(f"step {job.steps()}, checkpoint {ckpt}") }
+        if let Some(group) = mut team { group.barrier(f"checkpoint {job.steps()}")? }
+    }
+    if writer {
+        if !held.is_empty() { print(f"step {job.steps()} validation MSE {job.evaluate(held)?:.7}") }
+        if job.config().method != Full { job.save_adapter(adapter)? }
+        if job.config().method == Full || a.merge { job.save(model)? }
+    }
+    if let Some(group) = mut team { group.barrier("exported")?; group.close() }
+}

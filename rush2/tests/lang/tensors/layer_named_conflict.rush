@@ -1,0 +1,7 @@
+//! spec: 2.4 distinct named dimensions do not unify
+//! error: E0308 at 6:48
+use nn.Mat
+struct Dense<i, o> { w: Mat<i, o> }
+impl<i, o> Dense<i, o> { fn size(self) -> int { i * 10 + o } }
+fn swap<i, o>(a: Dense<i, o>) -> Dense<o, i> { a }
+fn main() { print(swap(Dense(Mat.zeros([2, 3]))).size()) }

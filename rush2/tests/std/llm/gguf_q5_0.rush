@@ -1,0 +1,90 @@
+//! A GGUF fixture assembled independently of the tensor packer.
+
+fn file(cols: int = 64) -> List<u8> {
+    mut b = List.from(b"GGUF")
+    b.push_le(u32(3))
+    b.push_le(u64(1))
+    b.push_le(u64(0))
+    b.push_le(u64(1))
+    b.push(b"w"[0])
+    b.push_le(u32(2))
+    b.push_le(u64(cols))
+    b.push_le(u64(2))
+    b.push_le(u32(6))
+    b.push_le(u64(0))
+    b.resize(96, 0)
+    for scale in [0x3c00, 0xc000, 0x3400, 0x3800] {
+        b.push_le(u16(scale))
+        b.extend([0x81, 0x24, 0xbe, 0x53])
+        b.extend([0xf0, 0xe1, 0xd2, 0xc3, 0xb4, 0xa5, 0x96, 0x87,
+                  0x78, 0x69, 0x5a, 0x4b, 0x3c, 0x2d, 0x1e, 0x0f])
+    }
+    b.resize(192, 0)
+    b
+}
+
+fn main() ! Error {
+    let b = file()
+    let model = gguf.decode(b)?
+    let w = model.get("w").unwrap()
+    assert w.kind.text() == "q5_0" && w.kind.gguf() == 6
+    assert w.kind.block() == (32, 22) && w.kind.bytes(31) == None
+    assert w.shape == [2, 64] && w.data == b[96..184]
+    assert gguf.encode(model) == b
+    let codes: [f32] = [0, -15, -14, -13, -12, -11, -10, 7, -8, -7, 10, -5, -4, 13, -2, -1,
+                        -1, 14, 13, 12, 11, 10, -7, 8, 7, 6, -11, -12, 3, -14, 1, -16]
+    let scales: [f32] = [1, -2, 0.25, 0.5]
+    let t = w.to_tensor<[2, 64]>()?
+    let view = w.view<q5_0, [2, 64]>()?
+    assert view.dequantize() == t
+    // Each block contains -16 times its scale. Encoding the exact values recovers every bit.
+    mut rebuilt = weights.Weights()
+    rebuilt.add("w", t.quantize<q5_0>())
+    assert gguf.encode(rebuilt) == b
+    let zero = Tensor<f32, [1, 32]>.zeros([1, 32])
+    assert zero.quantize<q5_0>().dequantize() == zero
+    mut row = [f32(0); 64]
+    for i in 0..2 {
+        w.row(i, mut row)
+        for j in 0..64 {
+            let want = scales[i * 2 + j / 32] * codes[j % 32]
+            assert row[j] == want && t[i, j] == want, f"row {i}, column {j}"
+        }
+    }
+    mut x = [f32(1); 128]
+    for i in 0..64 { x[64 + i] = f32(i - 32) }
+    mut out = [f32(0); 4]
+    w.products(x, mut out)
+    assert out == [48.0, -36.0, 1672.0, 282.0]
+    for i in 0..2 {
+        mut y = [f32(0); 2]
+        w.matvec(x[i * 64..i * 64 + 64], mut y)
+        assert y == out[i * 2..i * 2 + 2]
+    }
+    assert w.view<q4_0, [_, _]>().is_err()
+    assert w.to_tensor<[2, 32]>().is_err()
+    // Two 16-wide rows cannot share a block, even though the total is 32.
+    assert gguf.decode(file(16)).is_err()
+    assert gguf.decode(b[..183]).is_err()
+    assert gguf.decode(b[..184]).is_ok()
+
+    // Both dimensions cross tile boundaries. A batch and its individual vectors
+    // must produce the same bits as ordinary matrix multiplication.
+    mut rng = Rng(seed: 1975)
+    let packed = Tensor<f32, [_, _]>.randn([17, 288], mut rng).quantize<q5_0>()
+    let vectors = Tensor<f32, [_, _]>.randn([5, 288], mut rng)
+    let expected = vectors.matmul(packed.dequantize().transpose())
+    rebuilt.add("wide", packed)
+    let wide = rebuilt.get("wide").unwrap()
+    mut many = [f32(1); 85]
+    wide.products(vectors.flatten(), mut many)
+    assert many == expected.flatten()
+    for i in 0..5 {
+        mut one = [f32(1); 17]
+        wide.matvec(vectors[i].flatten(), mut one)
+        assert one == expected[i].flatten()
+    }
+    print("Q5_0 rows, products, GGUF round trip and malformed blocks passed")
+}
+
+test "Q5_0 weights" { main().unwrap() }

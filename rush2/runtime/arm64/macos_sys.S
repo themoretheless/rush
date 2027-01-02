@@ -408,7 +408,7 @@ INNER rt__output_left
 // ---- queues of events ---------------------------------------------------------------------------------------
 
 // x0 = queue, x1 = who, w2 = filter, w3 = flags, w4 = flags of the filter, x5 = token -> 0 or minus an error
-LOCAL Lqueue_change
+INNER rt__queue_change
     FRAME (EVENT_BYTES)
     mov x19, x0
     str x1, [sp, #EVENT_IDENT]
@@ -448,7 +448,7 @@ FUNC rt_queue_new
     mov w3, #(EV_ADD | EV_CLEAR)
     mov w4, #0
     mov x5, #0
-    bl Lqueue_change
+    bl _rt__queue_change
     tbnz x0, #63, 2f
     mov x0, x19
 1:  LEAVE_6
@@ -487,7 +487,7 @@ LOCAL Lwatch
     csel w3, w3, w9, eq
     mov w4, #0
     mov x5, x22
-    b Lqueue_change
+    b _rt__queue_change
 
 // rt_queue_forget(queue, fd, what) -> 0. A descriptor that is closed is forgotten without this
 FUNC rt_queue_forget
@@ -500,7 +500,7 @@ FUNC rt_queue_forget
     mov w3, #EV_DELETE
     mov w4, #0
     mov x5, #0
-    bl Lqueue_change
+    bl _rt__queue_change
 1:  tbz w21, #1, 2f
     mov x0, x19
     mov x1, x20
@@ -508,7 +508,7 @@ FUNC rt_queue_forget
     mov w3, #EV_DELETE
     mov w4, #0
     mov x5, #0
-    bl Lqueue_change
+    bl _rt__queue_change
 2:  mov x0, #0                          // it is not watched any more, whether it was or not
     LEAVE_6
     ret
@@ -520,7 +520,7 @@ FUNC rt_queue_wake
     mov w3, #0
     mov w4, #NOTE_TRIGGER
     mov x5, #0
-    b Lqueue_change
+    b _rt__queue_change
 
 // rt_queue_signal(queue, signal, token) -> 0: this signal does not end the process any more, the queue tells it
 FUNC rt_queue_signal
@@ -539,7 +539,7 @@ FUNC rt_queue_signal
     mov w3, #(EV_ADD | EV_CLEAR)
     mov w4, #0
     mov x5, x21
-    bl Lqueue_change
+    bl _rt__queue_change
     LEAVE_6
     ret
 1:  bl _rt__errno

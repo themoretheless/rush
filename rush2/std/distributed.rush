@@ -1,0 +1,644 @@
+//! Synchronous data-parallel training over TCP. Rank zero is also a worker.
+//! The wire carries gradients, never data sets or optimizer state. Use a
+//! private network or an encrypted tunnel: the payload is not encrypted.
+
+const MAGIC: [u8] = b"RUSHDDP\x02"
+// One MiB on the wire. The accumulator, receive buffer and temporary
+// result at rank zero are independent of the total model size.
+const PIECE = 262144
+const HELLO = 1
+const READY = 2
+const LOCAL = 3
+const MEAN = 4
+const RECEIVED = 5
+const COMMIT = 6
+const ARRIVE = 7
+const RELEASE = 8
+
+type Digest = [u8; 32]
+struct Link { id: int, socket: net.Socket, key: crypto.Secret<[u8]> }
+
+/// An ordered group of independent processes. A failed round closes the
+/// group. Resume all ranks from the same committed checkpoint to retry.
+pub struct Group {
+    id: int, world: int, peers: List<Link>, order: List<int>
+    turn: int = 0, barriers: int = 0, closed: bool = false
+}
+
+/// Global mean per prediction and total number of predictions.
+pub struct Stats { pub loss: f32, pub tokens: int }
+struct Frame { rank: int, stats: Stats, xs: List<f32> }
+
+fn settings(size: int, key: str, timeout: Duration) ! Error {
+    if size < 2 || size > 65536 { return Err(Error("a TCP group needs 2 to 65536 ranks")) }
+    if key.is_empty() { return Err(Error("use a shared key unique to the training run")) }
+    if timeout.ns <= 0 { return Err(Error("timeout must be positive")) }
+}
+
+fn read_exact(socket: net.Socket, n: int) -> List<u8> ! Error {
+    mut data = List<u8>()
+    data.resize(n, 0)
+    mut at = 0
+    while at < n {
+        let got = socket.read(mut data[at..])?
+        if got == 0 { return Err(Error("training peer closed the connection", Closed)) }
+        at += got
+    }
+    Ok(data)
+}
+
+fn raw(xs: [f32]) -> [u8] { Tensor<f32, [_]>.over(xs, [xs.len()]).bytes() }
+
+// Fixed-width header. All payload sizes are determined locally, including
+// the number of gradients. A peer can never request a larger allocation.
+fn send(peer: Link, kind: int, turn: int, rank: int, size: int, tag: Digest,
+        stats: Stats = Stats(0, 0), xs: [f32] = []) ! Error {
+    mut head = List<u8>.with_capacity(160)
+    head.extend(MAGIC)
+    for n in [kind, turn, rank, size, xs.len(), stats.tokens] { head.push_le(n) }
+    head.push_le(f64(stats.loss))
+    head.extend(tag)
+    head.extend(crypto.sha256(raw(xs)))
+    let mac = crypto.hmac_sha256(peer.key, head)
+    head.extend(mac)
+    assert head.len() == 160
+    peer.socket.write(head)?
+    if !xs.is_empty() { peer.socket.write(raw(xs))? }
+}
+
+fn receive(peer: Link, kind: int, turn: int, rank: int, size: int, tag: Digest, count: int = 0) -> Frame ! Error {
+    let head = read_exact(peer.socket, 160)?
+    if !crypto.constant_time_eq(crypto.hmac_sha256(peer.key, head[..128]), head[128..]) {
+        return Err(Error("wrong training key or damaged header", Format))
+    }
+    mut r = bytes.Reader(head)
+    if r.take(8)? != MAGIC || r.read_le<int>()? != kind || r.read_le<int>()? != turn {
+        return Err(Error("unexpected training protocol, operation or round", Format))
+    }
+    let source = r.read_le<int>()?
+    if !(0 <= source < size) || rank >= 0 && source != rank || r.read_le<int>()? != size {
+        return Err(Error("unexpected training rank or group size", Format))
+    }
+    if r.read_le<int>()? != count { return Err(Error("gradient counts differ", Format)) }
+    let tokens = r.read_le<int>()?
+    let loss = r.read_le<f64>()?
+    if !loss.is_finite() || !f32(loss).is_finite() || tokens < 0 || count == 0 && (tokens != 0 || loss != 0) || count > 0 && tokens == 0 {
+        return Err(Error("invalid training statistics", Format))
+    }
+    if r.take(32)? != tag { return Err(Error("different training state, data plan or gradient layout", Format)) }
+    let bytes_in = read_exact(peer.socket, count * 4)?
+    if r.take(32)? != crypto.sha256(bytes_in) { return Err(Error("damaged gradient payload", Format)) }
+    mut xs = List<f32>()
+    if count > 0 {
+        let values = Tensor<f32, [_]>.of_bytes(bytes_in, [count]).ok_or(Error("misaligned gradients", Format))?
+        if !values.flatten().all(|v| v.is_finite()) { return Err(Error("nonfinite peer gradient", Format)) }
+        xs.extend(values.flatten())
+    }
+    Ok(Frame(source, Stats(f32(loss), tokens), xs))
+}
+
+fn session_key(key: str, challenge: [u8]) -> crypto.Secret<[u8]> {
+    crypto.Secret.from_bytes(crypto.hmac_sha256(crypto.Secret.from_bytes(key.bytes()), challenge))
+}
+
+/// Join a listener as rank zero. Addresses and ports are chosen by the
+/// caller. A port of zero is convenient when launching local processes.
+pub fn host(listener: net.Listener, size: int, key: str, timeout: Duration = Duration.from_secs(120)) -> Group ! Error {
+    settings(size, key, timeout)?
+    let end = time.limit(timeout)
+    mut order = [-1; size]
+    mut peers: List<Link> = []
+    let tag: Digest = [0; 32]
+    for _ in 1..size {
+        let socket = listener.accept_until(end, timeout.ns)?
+        let challenge = entropy.bytes(32)
+        socket.write(challenge)?
+        mut peer = Link(id: -1, socket: socket, key: session_key(key, challenge))
+        let id = receive(peer, HELLO, 0, -1, size, tag)?.rank
+        if id == 0 || order[id] >= 0 { return Err(Error(f"duplicate training rank {id}", Format)) }
+        peer.id = id
+        order[id] = peers.len()
+        peers.push(peer)
+    }
+    for i in 0..peers.len() { send(peers[i], READY, 0, 0, size, tag)? }
+    Ok(Group(id: 0, world: size, peers: peers, order: order))
+}
+
+/// Connect one worker (1 through size - 1) to an already listening rank zero.
+pub fn join(host: str, port: int, rank: int, size: int, key: str,
+            timeout: Duration = Duration.from_secs(120)) -> Group ! Error uses net(host, port) {
+    settings(size, key, timeout)?
+    if !(1 <= rank < size) { return Err(Error("worker rank must be in 1..size")) }
+    let socket = net.connect(host, port, timeout: timeout)?
+    let challenge = read_exact(socket, 32)?
+    let peer = Link(id: 0, socket: socket, key: session_key(key, challenge))
+    let tag: Digest = [0; 32]
+    send(peer, HELLO, 0, rank, size, tag)?
+    _ = receive(peer, READY, 0, 0, size, tag)?
+    Ok(Group(id: rank, world: size, peers: [peer], order: []))
+}
+
+impl Group {
+    pub fn rank(self) -> int { self.id }
+    pub fn size(self) -> int { self.world }
+    pub fn rounds(self) -> int { self.turn }
+    pub fn close(mut self) {
+        if self.closed { return }
+        self.closed = true
+        for i in 0..self.peers.len() { self.peers[i].socket.close() }
+    }
+}
+
+// Every worker sends a mean. Promote to f64 and accumulate in rank order so
+// that unequal shards and short final batches have the same weight per token.
+struct Average { count: int = 0, sum: f64 = 0, totals: List<f64> = [] }
+
+fn checked(stats: Stats, xs: [f32]) ! Error {
+    if stats.tokens <= 0 || !stats.loss.is_finite() { return Err(Error("need a finite loss and a positive sample count")) }
+    if xs.is_empty() || !xs.all(|v| v.is_finite()) { return Err(Error("empty or nonfinite gradient")) }
+}
+
+impl Average {
+    fn begin(mut self, stats: Stats, size: int) -> f64 ! Error {
+        if stats.tokens > int.MAX - self.count { return Err(Error("sample count overflow", TooBig)) }
+        if self.count == 0 { self.totals.resize(size, 0) }
+        if self.totals.len() != size { return Err(Error("gradient counts differ")) }
+        let weight = f64(stats.tokens)
+        self.count += stats.tokens
+        self.sum += weight * f64(stats.loss)
+        Ok(weight)
+    }
+    fn add(mut self, stats: Stats, xs: [f32]) ! Error {
+        checked(stats, xs)?
+        let weight = self.begin(stats, xs.len())?
+        for (i, x) in xs.enumerate() { self.totals[i] += weight * f64(x) }
+    }
+    fn finish(self) -> Frame {
+        assert self.count > 0
+        let n = f64(self.count)
+        Frame(0, Stats(f32(self.sum / n), self.count), self.totals.map(|v| f32(v / n)).collect())
+    }
+}
+
+fn inspect<X>(mut gradient: X, state: Digest) -> (Digest, int) {
+    mut names = List.from(state)
+    // Include the concrete dynamic stages, even when they have identical
+    // parameter names and widths or no parameters at all.
+    let layout = nn.parameter_layout(gradient)
+    names.push_le(layout.len())
+    names.extend(layout)
+    mut count = 0
+    nn.named_tensors(mut gradient, |name, shape, mut xs| {
+        names.push_le(name.len())
+        names.extend(name.bytes())
+        names.push_le(shape.len())
+        for n in shape { names.push_le(n) }
+        count += xs.len()
+    })
+    (crypto.sha256(names), count)
+}
+
+fn flatten<X>(mut gradient: X, state: Digest) -> (Digest, List<f32>) {
+    let (tag, count) = inspect(mut gradient, state)
+    mut flat = List<f32>.with_capacity(count)
+    nn.named_parameters(mut gradient, |name, mut xs| { flat.extend(xs) })
+    assert flat.len() == count
+    (tag, flat)
+}
+
+fn restore<X>(mut gradient: X, mean: [f32]) {
+    mut off = 0
+    nn.named_parameters(mut gradient, |name, mut xs| {
+        xs.copy_from(mean[off..off + xs.len()])
+        off += xs.len()
+    })
+    assert off == mean.len()
+}
+
+// The receipt covers the actual result, including the sample count and loss.
+// An optimizer update is allowed only after every rank accepted this round.
+fn receipt(tag: Digest, stats: Stats, xs: [f32]) -> Digest {
+    mut data = List.from(tag)
+    data.push_le(stats.tokens)
+    data.push_le(f64(stats.loss))
+    data.extend(crypto.sha256(raw(xs)))
+    crypto.sha256(data)
+}
+
+impl Group {
+    fn piece(self, tag: Digest, stats: Stats, mut xs: [f32], mut seen: [Stats]) -> Stats ! Error {
+        if self.id != 0 {
+            send(self.peers[0], LOCAL, self.turn, self.id, self.world, tag, stats, xs)?
+            let result = receive(self.peers[0], MEAN, self.turn, 0, self.world, tag, xs.len())?
+            if result.stats.tokens < self.world || result.stats.tokens - stats.tokens < self.world - 1 {
+                return Err(Error("invalid global sample count", Format))
+            }
+            xs.copy_from(result.xs)
+            return Ok(result.stats)
+        }
+        mut avg = Average()
+        avg.add(stats, xs)?
+        for rank in 1..self.world {
+            let r = receive(self.peers[self.order[rank]], LOCAL, self.turn, rank, self.world, tag, xs.len())?
+            if seen[rank].tokens != 0 && seen[rank] != r.stats {
+                return Err(Error("rank changed training statistics within one round", Format))
+            }
+            seen[rank] = r.stats
+            avg.add(r.stats, r.xs)?
+        }
+        let result = avg.finish()
+        for i in 0..self.peers.len() { send(self.peers[i], MEAN, self.turn, 0, self.world, tag, result.stats, result.xs)? }
+        xs.copy_from(result.xs)
+        Ok(result.stats)
+    }
+
+    fn exchange(self, tag: Digest, stats: Stats, mut staged: [f32]) -> Stats ! Error {
+        checked(stats, staged)?
+        if self.turn == int.MAX { return Err(Error("training round counter is full", TooBig)) }
+        mut seen = [Stats(0, 0); self.world]
+        mut at = 0
+        while at < staged.len() {
+            let end = staged.len().min(at + PIECE)
+            let mean = region {
+                mut key = List.from(tag)
+                key.push_le(staged.len())
+                key.push_le(at)
+                self.piece(crypto.sha256(key), stats, mut staged[at..end], mut seen)?
+            }
+            if at != 0 && seen[0] != mean { return Err(Error("inconsistent global statistics", Format)) }
+            seen[0] = mean
+            at = end
+        }
+        // Acknowledge the entire assembled gradient once. If a late piece,
+        // its position, or the final receipt is invalid, discard all pieces.
+        self.confirm(RECEIVED, COMMIT, receipt(tag, seen[0], staged))?
+        Ok(seen[0])
+    }
+
+    fn confirm(self, arrived: int, release: int, tag: Digest) ! Error {
+        if self.id != 0 {
+            send(self.peers[0], arrived, self.turn, self.id, self.world, tag)?
+            _ = receive(self.peers[0], release, self.turn, 0, self.world, tag)?
+            return
+        }
+        for i in 0..self.peers.len() { _ = receive(self.peers[i], arrived, self.turn, self.peers[i].id, self.world, tag)? }
+        for i in 0..self.peers.len() { send(self.peers[i], release, self.turn, 0, self.world, tag)? }
+    }
+
+    /// Wait for all ranks at the same named point between training rounds.
+    /// For example, rank zero can commit a checkpoint before entering. Every
+    /// other rank waits for that write, without advancing rounds() or AdamW.
+    pub fn barrier(mut self, name: str) ! Error {
+        if self.closed { return Err(Error("training group is closed", Closed)) }
+        if name.is_empty() { self.close(); return Err(Error("need a shared barrier name")) }
+        if self.barriers == int.MAX { self.close(); return Err(Error("barrier counter is full", TooBig)) }
+        mut key = List.from(self.barriers.to_le_bytes())
+        key.extend(name.bytes())
+        let result = self.confirm(ARRIVE, RELEASE, crypto.sha256(key))
+        if result.is_err() { self.close(); return result }
+        self.barriers += 1
+    }
+
+    /// Synchronously replace f32 gradient tensors by the mean over the group.
+    /// Pass local means, their weight and a digest identifying the common
+    /// model and optimizer state. A failure leaves the input unchanged.
+    pub fn reduce<X>(mut self, mut gradient: X, loss: f32, tokens: int, state: [u8; 32]) -> Stats ! Error {
+        if self.closed { return Err(Error("training group is closed", Closed)) }
+        let (tag, mut flat) = flatten(mut gradient, state)
+        let result = self.exchange(tag, Stats(loss, tokens), mut flat)
+        if let Err(e) = result { self.close(); return Err(e) }
+        let mean = result.unwrap()
+        restore(mut gradient, flat)
+        self.turn += 1
+        Ok(mean)
+    }
+}
+
+
+// A per-rank check covers the dynamic implementations and all tensor
+// bytes, including moments. Hash one view at a time, without serializing
+// the model or transferring its weights over the network.
+fn append_rank_state<T>(mut key: List<u8>, tree: T) ! Error {
+    let layout = nn.parameter_layout(tree)
+    key.push_le(layout.len())
+    key.extend(layout)
+    mut valid = true
+    nn.inspect_parameters(tree, |path, _, xs| {
+        if !xs.all(|v| v.is_finite()) { valid = false }
+        key.push_le(path.len())
+        key.extend(path.bytes())
+        key.extend(crypto.sha256(nn.Vector.over(xs, [xs.len()]).bytes()))
+    })
+    if !valid { return Err(Error("nonfinite parameters or optimizer state")) }
+}
+
+fn rank_mean<X, O>(mut group: Group, model: X, opt: O, mut grad: X,
+                   stats: Stats, objective: str, mut key: List<u8>) -> Stats ! Error {
+    if objective.trim().is_empty() || nn.parameter_layout(model) != nn.parameter_layout(grad) {
+        group.close()
+        return Err(Error("need a shared objective name and a gradient for this model layout"))
+    }
+    key.extend(crypto.sha256(objective.bytes()))
+    if let Err(e) = append_rank_state(mut key, model) { group.close(); return Err(e) }
+    if let Err(e) = append_rank_state(mut key, opt) { group.close(); return Err(e) }
+    group.reduce(mut grad, stats.loss, stats.tokens, crypto.sha256(key))
+}
+
+impl<X> nn.AdamW<X> {
+    /// Average local means by count and update every rank once. The
+    /// objective name must identify all non-tensor training settings.
+    pub fn step_distributed(mut self, mut group: Group, mut model: X, mut grad: X,
+                            loss: f32, count: int, objective: str) -> Stats ! Error {
+        mut key = List.from(b"nn.AdamW.1")
+        key.push_le(self.steps)
+        for p in [self.lr, self.weight_decay, self.beta1, self.beta2, self.eps] { key.push_le(p) }
+        let stats = rank_mean(mut group, model, self, mut grad, Stats(loss, count), objective, mut key)?
+        if let Err(e) = self.try_step(mut model, grad) { group.close(); return Err(e) }
+        Ok(stats)
+    }
+}
+
+impl<X> nn.SGD<X> {
+    /// Average local means by count and update every rank once. The
+    /// objective name must identify all non-tensor training settings.
+    pub fn step_distributed(mut self, mut group: Group, mut model: X, mut grad: X,
+                            loss: f32, count: int, objective: str) -> Stats ! Error {
+        mut key = List.from(b"nn.SGD.1")
+        for p in [self.lr, self.weight_decay, self.momentum] { key.push_le(p) }
+        let stats = rank_mean(mut group, model, self, mut grad, Stats(loss, count), objective, mut key)?
+        if let Err(e) = self.try_step(mut model, grad) { group.close(); return Err(e) }
+        Ok(stats)
+    }
+}
+
+/// A local reference for data parallelism. Accumulate in rank order, then
+/// replace one gradient with the mean before clipping and stepping once.
+pub struct Batch { avg: Average = Average(), layout: Digest = [0; 32] }
+
+impl Batch {
+    /// Begin another batch. Keep the allocation, never a previous sum.
+    pub fn clear(mut self) {
+        self.avg.totals.clear()
+        self.avg.count = 0
+        self.avg.sum = 0
+        self.layout = [0; 32]
+    }
+
+    // Local accumulation needs no wire buffer. Validate every tensor before
+    // changing the running sum, including a nonfinite last element.
+    pub fn add<X>(mut self, mut gradient: X, loss: f32, tokens: int) ! Error {
+        let (tag, count) = inspect(mut gradient, [0; 32])
+        if self.avg.count > 0 && self.layout != tag { return Err(Error("different gradient layouts")) }
+        if tokens <= 0 || !loss.is_finite() { return Err(Error("need a finite loss and a positive sample count")) }
+        mut finite = count > 0
+        nn.named_parameters(mut gradient, |_, xs| {
+            if !xs.all(|x| x.is_finite()) { finite = false }
+        })
+        if !finite { return Err(Error("empty or nonfinite gradient")) }
+        let weight = self.avg.begin(Stats(loss, tokens), count)?
+        mut offset = 0
+        nn.named_parameters(mut gradient, |_, xs| {
+            let dst = mut self.avg.totals[offset..offset + xs.len()]
+            for (i, x) in xs.enumerate() { dst[i] += weight * f64(x) }
+            offset += xs.len()
+        })
+        assert offset == count
+        self.layout = tag
+    }
+
+    pub fn mean<X>(self, mut gradient: X) -> Stats ! Error {
+        if self.avg.count == 0 { return Err(Error("empty batch")) }
+        let (tag, size) = inspect(mut gradient, [0; 32])
+        if self.layout != tag || self.avg.totals.len() != size { return Err(Error("different gradient layouts")) }
+        let weight = f64(self.avg.count)
+        mut offset = 0
+        nn.named_parameters(mut gradient, |_, mut xs| {
+            for i in 0..xs.len() { xs[i] = f32(self.avg.totals[offset + i] / weight) }
+            offset += xs.len()
+        })
+        assert offset == size
+        Ok(Stats(f32(self.avg.sum / weight), self.avg.count))
+    }
+}
+
+// Compute the data plan once per fit, not once per step. Consecutive
+// shards share a boundary input but no target tokens.
+struct Shards { n: int, tag: Digest }
+
+impl Group {
+    fn shards(self, ids: [int], steps: int, context: int, window: int?) -> Shards ! Error {
+        if steps <= 0 { return Err(Error("steps must be positive")) }
+        let limit = context.min((ids.len() - 1) / self.world)
+        let n = window ?? limit
+        if n <= 0 || n > limit { return Err(Error("each rank needs a full window and one target token")) }
+        mut key = List.from(crypto.sha256(Tensor<int, [_]>.over(ids, [ids.len()]).bytes()))
+        for v in [steps, n, self.world] { key.push_le(v) }
+        Ok(Shards(n, crypto.sha256(key)))
+    }
+
+    fn sample(self, shards: Shards, ids: [int], mut rng: Rng) -> [int] {
+        let offset = rng.range(0..ids.len() - shards.n * self.world)
+        let at = offset + self.id * shards.n
+        ids[at..at + shards.n + 1]
+    }
+}
+
+
+// Both trainers use these paths. Each local gradient is computed against
+// the same snapshot. Clipping and AdamW happen once after the reduction.
+trait Trainable<G> {
+    fn training_key(self, data: [u8; 32]) -> [u8; 32]
+    fn training_rng(self) -> Rng
+    fn set_training_rng(mut self, rng: Rng)
+    fn corpus_context(self, ids: [int]) -> int ! Error
+    fn local_gradient(self, ids: [int], start: int) -> (f32, G) ! Error
+    fn apply_gradient(mut self, loss: f32, mut grad: G) ! Error
+}
+
+fn batch<G, T: Trainable<G>>(mut trainer: T, groups: [List<int>]) -> f32 ! Error {
+    if groups.is_empty() { return Err(Error("empty training batch")) }
+    mut b = Batch()
+    for (i, ids) in groups.enumerate() {
+        let (loss, mut grad) = trainer.local_gradient(ids, 1)?
+        b.add(mut grad, loss, ids.len() - 1)?
+        if i + 1 == groups.len() {
+            let mean = b.mean(mut grad)?
+            trainer.apply_gradient(mean.loss, mut grad)?
+            return Ok(mean.loss)
+        }
+    }
+    Err(Error("empty training batch"))
+}
+
+fn train_step<G, T: Trainable<G>>(mut trainer: T, mut team: Group, ids: [int], start: int, data: Digest) -> f32 ! Error {
+    let (loss, mut grad) = trainer.local_gradient(ids, start)?
+    let mean = team.reduce(mut grad, loss, ids.len() - start, trainer.training_key(data))?
+    trainer.apply_gradient(mean.loss, mut grad)?
+    Ok(mean.loss)
+}
+
+fn step<G, T: Trainable<G>>(mut trainer: T, mut team: Group, ids: [int], start: int) -> f32 ! Error {
+    let result = train_step(mut trainer, mut team, ids, start, [0; 32])
+    if result.is_err() { team.close() }
+    result
+}
+
+fn train<G, T: Trainable<G>>(mut trainer: T, mut team: Group, ids: [int], steps: int, window: int?, on: fn(int, f32)) -> f32 ! Error {
+    let context = trainer.corpus_context(ids)?
+    let shards = team.shards(ids, steps, context, window)?
+    mut last: f32 = 0
+    mut rng = trainer.training_rng()
+    for i in 0..steps {
+        let local = team.sample(shards, ids, mut rng)
+        last = train_step(mut trainer, mut team, local, 1, shards.tag)?
+        trainer.set_training_rng(rng)
+        on(i + 1, last)
+    }
+    Ok(last)
+}
+
+fn fit<G, T: Trainable<G>>(mut trainer: T, mut team: Group, ids: [int], steps: int, window: int?, on: fn(int, f32)) -> f32 ! Error {
+    let result = train(mut trainer, mut team, ids, steps, window, on)
+    if result.is_err() { team.close() }
+    result
+}
+
+
+/// Start a rank on a fixed TCP endpoint. Workers can start before rank zero.
+/// Only a refused connection is retried, within the startup timeout.
+pub fn start(master: str, port: int, rank: int, size: int, key: str,
+             timeout: Duration = Duration.from_secs(120)) -> Group ! Error {
+    settings(size, key, timeout)?
+    if master.is_empty() || !(1 <= port <= 65535) { return Err(Error("need a master host and TCP port in 1..65535")) }
+    if !(0 <= rank < size) { return Err(Error("rank must be in 0..size")) }
+    if rank == 0 { return host(net.listen(f"{master}:{port}")?, size, key, timeout) }
+    let started = time.now()
+    loop {
+        match join(master, port, rank, size, key, timeout) {
+            Ok(group) => return Ok(group)
+            Err(e) => {
+                if e.kind != Refused || started.elapsed() >= timeout { return Err(e) }
+                time.sleep(Duration.from_millis(50))
+            }
+        }
+    }
+}
+
+fn variable(name: str) -> str ! Error uses env(name) {
+    env.get(name).ok_or(Error(f"set {name} for distributed training"))
+}
+
+fn number(name: str) -> int ! Error uses env(name) {
+    int.parse(variable(name)?).map_err(|e| Error(f"{name} must be an integer"))
+}
+
+/// Read MASTER_ADDR, MASTER_PORT, WORLD_SIZE, RANK and a fresh RUSH_DDP_KEY.
+/// Give rank zero permission to listen and workers permission to connect.
+pub fn from_env(timeout: Duration = Duration.from_secs(120)) -> Group ! Error {
+    let key = env.secret("RUSH_DDP_KEY")?
+    start(variable("MASTER_ADDR")?, number("MASTER_PORT")?, number("RANK")?, number("WORLD_SIZE")?, key.expose(), timeout)
+}
+
+test "a rejected minibatch cannot affect the next mean" {
+    mut sum = Batch()
+    mut x = Tensor<f32, [_, _]>.from([1.0, 4.0], [1, 2])
+    mut y = Tensor<f32, [_, _]>.from([3.0, -4.0], [1, 2])
+    mut swapped = Tensor<f32, [_, _]>.zeros([2, 1])
+    mut bad = Tensor<f32, [_, _]>.full([1, 2], f32.NAN)
+    mut empty: List<Tensor<f32, [_, _]>> = []
+    assert sum.mean(mut x).is_err() && sum.add(mut empty, 1, 1).is_err()
+    sum.add(mut x, 2, 1).unwrap()
+    assert sum.add(mut y, 3, 0).is_err() && sum.add(mut y, 1, int.MAX).is_err()
+    assert sum.add(mut bad, 0, 3).is_err() && sum.add(mut y, f32.INFINITY, 3).is_err()
+    assert sum.add(mut swapped, 1, 3).is_err() && sum.mean(mut swapped).is_err()
+    assert swapped.flatten() == [0, 0] && x.flatten() == [1, 4] && y.flatten() == [3, -4]
+    sum.add(mut y, 4, 3).unwrap()
+    let mean = sum.mean(mut x).unwrap()
+    assert mean.tokens == 4 && mean.loss == 3.5 && x.flatten() == [2.5, -2.0]
+}
+
+// Match only the key. Windows compares variable names without case.
+fn variable_name(pair: str) -> str {
+    let name = pair.split_once("=").map(|p| p.0) ?? pair
+    if const target.OS == "windows" { name.to_uppercase() } else { name }
+}
+
+fn override(inherited: [str], changes: [str]) -> List<str> {
+    mut keys = Set<str>()
+    mut result = List.from(changes)
+    for pair in changes { keys.insert(variable_name(pair)) }
+    for pair in inherited {
+        if !keys.contains(variable_name(pair)) { result.push(pair) }
+    }
+    if const target.OS == "windows" {
+        result.sort_by(|x, y| variable_name(x) < variable_name(y))
+    }
+    result
+}
+
+// Pass settings to the child directly. No shell, intermediary executable,
+// mutation of the parent environment or secret in a command-line argument.
+fn start_worker(program: str, args: [str], variables: List<str>) -> proc.Child ! Error uses proc(program) {
+    let child = door.start(program, args, ".", false, "start", variables: Some(variables))?
+    Ok(proc.Child(child))
+}
+
+/// Run one prebuilt executable per local rank and wait for every exit.
+/// Pass a fresh RUSH_DDP_KEY in the parent environment. The optional
+/// CUDA list maps each rank to a different visible device.
+pub fn launch(program: str, args: [str], size: int, cuda: [int] = []) ! Error uses env, proc(program), listen("127.0.0.1:0") {
+    if !(2 <= size <= 65536) { return Err(Error("choose 2 to 65536 local processes")) }
+    if program.is_empty() || program.starts_with("-") || program.contains("=") {
+        return Err(Error("expected a program path"))
+    }
+    if !cuda.is_empty() && cuda.len() != size { return Err(Error("need one CUDA device number per rank")) }
+    mut devices = Set<int>()
+    for id in cuda {
+        if id < 0 || devices.contains(id) { return Err(Error("use distinct nonnegative device numbers")) }
+        devices.insert(id)
+    }
+    let key = env.secret("RUSH_DDP_KEY")?
+    if key.expose().is_empty() { return Err(Error("set RUSH_DDP_KEY to a fresh shared key")) }
+    let inherited = door.environment("start", program)?
+    let socket = net.listen("127.0.0.1:0")?
+    let port = socket.port()
+    socket.close()
+    // Rank zero binds the endpoint. The others retry refused connections
+    // while the first process reads a checkpoint or initializes the device.
+    mut workers = List<proc.Child>()
+    for rank in 0..size {
+        mut changes: List<str> = [f"RANK={rank}", f"LOCAL_RANK={rank}", f"WORLD_SIZE={size}",
+                                  "MASTER_ADDR=127.0.0.1", f"MASTER_PORT={port}"]
+        if !cuda.is_empty() { changes.push(f"CUDA_VISIBLE_DEVICES={cuda[rank]}") }
+        match start_worker(program, args, override(inherited, changes)) {
+            Ok(worker) => workers.push(worker)
+            Err(e) => {
+                for worker in workers { worker.kill() }
+                for worker in workers { _ = worker.wait() }
+                return Err(e)
+            }
+        }
+    }
+    mut failed = false
+    for i in 0..workers.len() {
+        let status = workers[i].wait()?
+        if status != 0 { failed = true; eprint(f"rank {i} exited with status {status}") }
+    }
+    if failed { return Err(Error("distributed training failed")) }
+}
+
+test "local rank variables are replaced by name, never by matching values" {
+    let a: [str] = ["A=x=one", "Rank=3", "Z=RANK=0", "world_size=3", "RANK_OTHER=8"]
+    let vars = override(a, ["WORLD_SIZE=5", "RANK=1"])
+    if const target.OS == "windows" {
+        assert vars == ["A=x=one", "RANK=1", "RANK_OTHER=8", "WORLD_SIZE=5", "Z=RANK=0"]
+    } else {
+        assert vars == ["WORLD_SIZE=5", "RANK=1", "A=x=one", "Rank=3", "Z=RANK=0", "world_size=3", "RANK_OTHER=8"]
+    }
+    assert override(["RANK=3"], ["RANK=1"]) == ["RANK=1"]
+    assert launch("worker", [], 1).is_err()
+    assert launch("worker", [], 2, cuda: [1, 1]).is_err()
+    assert launch("worker", [], 2, cuda: [3]).is_err()
+    assert launch("worker", [], 2, cuda: [1, -2]).is_err()
+    assert launch("NAME=value", [], 2).is_err()
+}

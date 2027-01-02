@@ -1,0 +1,52 @@
+//! Batch and single-vector kernels must round exactly as dense f32 matmul.
+//! Include complete and partial tiles of rows and columns, and odd heights.
+fn main() ! Error {
+    mut rng = Rng(seed: 7300288)
+    // Include the parallel threshold and a final short range of four-row groups.
+    let shapes = [(4, 32), (8, 64), (4, 288), (36, 544), (128, 896), (17, 1024), (5, 1056),
+                  (256, 1024), (260, 1024), (900, 896)]
+    for (n, d) in shapes {
+        let packed = Tensor<f32, [_, _]>.randn([n, d], mut rng).quantize<q5_0>()
+        let x = Tensor<f32, [_, _]>.randn([3, d], mut rng)
+        let expected = x.matmul(packed.dequantize().transpose())
+        mut w = weights.Weights()
+        w.add("p", packed)
+        let a = w.get("p").unwrap()
+        if n == 8 {
+            // Equal aspect ratio but only one and a half vectors.
+            assert (attempt {
+                mut short = [f32(0); 12]
+                a.products(x.flatten()[..96], mut short)
+                short
+            }).is_err()
+        }
+        mut many = List<f32>()
+        many.resize(n * 3, 1)
+        a.products(x.flatten(), mut many)
+        assert many == expected.flatten(), f"batch {n} x {d}"
+        for i in 0..3 {
+            mut y = List<f32>()
+            y.resize(n, 2)
+            a.matvec(x[i].flatten(), mut y)
+            assert y == expected[i].flatten(), f"vector {n} x {d}, row {i}"
+        }
+    }
+    // Cover the corners of a panel, including a partial row tile and
+    // partial width in the same multiplication at the full prefill batch.
+    for (n, d) in [(63, 512), (64, 544), (65, 1024), (129, 1056)] {
+        let packed = Tensor<f32, [_, _]>.randn([n, d], mut rng).quantize<q5_0>()
+        let dense = packed.dequantize().transpose()
+        mut w = weights.Weights()
+        w.add("p", packed)
+        let a = w.get("p").unwrap()
+        for batch in [2, 31, 32, 63, 64] {
+            let x = Tensor<f32, [_, _]>.randn([batch, d], mut rng)
+            let expected = x.matmul(dense)
+            mut y = List<f32>()
+            y.resize(batch * n, f32.NAN)
+            a.products(x.flatten(), mut y)
+            assert y == expected.flatten(), f"{batch} vectors, {n} x {d}"
+        }
+    }
+    print(f"Q5_0 products match dense f32 on {shapes.len() + 4} shapes")
+}

@@ -152,7 +152,6 @@ fn main() ! Error {
     let root = find_root()
     let listener = net.listen("127.0.0.1:0")?
     let port = listener.port()
-    let _ = spawn accept_loop(listener)
 
     let base_tmp = env.get("TMPDIR") ?? "/tmp"
     let top = path.join(base_tmp, f"rush-client-{time.now().unix()}")
@@ -177,10 +176,12 @@ fn main() ! Error {
     let br = proc.run(rush, bargs, timeout: Duration.from_secs(120), check: false)?
     mut out = br.stdout + br.stderr
     if br.status == 0 {
+        let server = spawn accept_loop(listener)
         match proc.run(prog, [f"{port}"], timeout: Duration.from_secs(60), check: false) {
             Ok(rr) => { out = rr.stdout + rr.stderr }
             Err(e) => { out = f"{e}\n" }
         }
+        server.cancel()
     }
     let _ = fs.remove(top, all: true)
     if out != WANT {

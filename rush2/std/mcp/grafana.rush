@@ -1,0 +1,7 @@
+//! Portable Grafana tools for programs.
+
+/// Runs a query over an optional time range on the selected data source.
+pub fn query(query: str, datasource: str? = None, start: str? = None, end: str? = None) -> Json ! Error {
+    std.mcp.named("grafana.query", {"query": Json.from(query), "datasource": Json.from(datasource),
+        "start": Json.from(start), "end": Json.from(end)})
+}

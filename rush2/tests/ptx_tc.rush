@@ -37,7 +37,15 @@ fn main() ! Error {
         check_balanced(ptx, kind)
         print(f"ok ptx_tc {kind} ({ptx.len()} bytes, {target})")
     }
-    let bad = proc.run("./build/rush", ["kernel", "--tc", "nonexistent"], check: false)?
-    assert bad.status != 0, "expected error for unknown --tc kind"
-    print(f"ptx_tc: {cases.len() + 1} passed, 0 failed")
+    let invalid: List<List<str>> = [
+        ["kernel", "--tc", "nonexistent"],
+        ["kernel", "--tc"],
+        ["kernel", "--tc", "mma_f16", "--bogus"],
+        ["kernel", "--tc", "mma_f16", "mma_bf16"],
+    ]
+    for args in invalid {
+        let bad = proc.run("./build/rush", args, check: false)?
+        assert bad.status != 0 && bad.stdout.is_empty() && bad.stderr.contains("error:"), args.join(" ")
+    }
+    print(f"ptx_tc: {cases.len() + invalid.len()} passed, 0 failed")
 }

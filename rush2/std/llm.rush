@@ -26,10 +26,16 @@ enum Act { Silu, GeluTanh }
 /// Share: the numbers of the chosen experts are divided by their sum; Plain: taken as they are
 enum Scores { Share, Plain }
 
-fn family(name: str) -> Family ! Error {
-    let known = [Family(name: "llama", neighbours: true), Family(name: "qwen2"), Family(name: "qwen3"), Family(name: "qwen2moe", scores: Plain), Family(name: "qwen3moe"),
-                 Family(name: "gemma3", root: true, wide: 6, act: GeluTanh)]
-    known.find(|f| f.name == name).ok_or(Error(f"models of the family `{name}` are not known", Unsupported))
+fn family(a: gguf.Architecture) -> Family ! Error {
+    let name = a.declared ?? a.namespace
+    match a.family {
+        Llama => Ok(Family(name:, neighbours: true))
+        Qwen2 | Qwen3 | Qwen3Moe => Ok(Family(name:))
+        Qwen2Moe => Ok(Family(name:, scores: Plain))
+        Gemma3 => Ok(Family(name:, root: true, wide: 6, act: GeluTanh))
+        Dense => Err(Error(f"{name} contains dense projections, use finetune.dense", Unsupported))
+        Bert | NomicBert => Err(Error(f"{name} is a text encoder, use encoder.load", Unsupported))
+    }
 }
 
 /// Attention of one block. The matrices are numbers of tensors in the file, -1 where there is none
@@ -49,10 +55,20 @@ struct Block { norm: int, heads: Heads, after: int, mlp_norm: int, mlp: Mlp, mlp
 /// Angles of rotary positions: how fast each pair turns, for one position
 struct Turn { speed: List<f64> }
 
+// Optional read-only factors. Indices correspond to validated GGUF entries,
+// so the hot path never looks up a tensor by name or forms B * A.
+struct Slot { first: int = -1, packed: int = -1 }
+struct Edits {
+    slots: List<Slot> = [], packed: List<nf4.Matrix> = []
+    factors: List<Tensor<f32, [_, _]>> = [], scale: f32 = 0
+    freeze_auxiliary: bool = false
+}
+
 /// A model that can be used; it keeps what it was made from, and sessions only read it
 pub struct Model {
     pub tokenizer: token.Tokenizer
     pub context: int
+    pub architecture: gguf.Architecture
     w: weights.Weights
     kind: Family
     blocks: List<Block>
@@ -61,6 +77,9 @@ pub struct Model {
     dim: int, eps: f32, vocabulary: int
     stops: List<int>                                 // tokens that end an answer
     advice: Sampler                                  // what the file recommends
+    edits: Edits = Edits()
+    f32_inputs: bool = false
+    panels: List<[f32]> = []                         // optional, by tensor number, shared across sessions
 }
 
 const TOGETHER: int = 64                                 // tokens that go through the model at once
@@ -77,17 +96,50 @@ impl Settings {
         match self.int(key) { Some(n) if n > 0 => Ok(n), _ => Err(Error(f"the file has no usable value `{self.name}.{key}`", Format)) }
     }
     fn float(self, key: str) -> f64? { self.w.metadata(f"{self.name}.{key}")?.as_f64().filter(|x| x.is_finite()) }
-    /// A value that may be a list with one entry for each layer
-    fn layer(self, key: str, i: int) -> int? {
-        if let Some(n) = self.int(key) { return Some(n) }
-        self.w.metadata(f"{self.name}.{key}")?.as_array()?.get(i)?.as_int().filter(|n| 0 <= n && n <= 1 << 40)
+    // A malformed optional field cannot be silently replaced with a default.
+    fn integer(self, key: str, fallback: int) -> int ! Error {
+        if !self.w.meta.contains(f"{self.name}.{key}") { return Ok(fallback) }
+        self.int(key).ok_or(Error(f"invalid integer {self.name}.{key}", Format))
+    }
+    fn positive(self, key: str, fallback: f64) -> f64 ! Error {
+        if !self.w.meta.contains(f"{self.name}.{key}") { return Ok(fallback) }
+        self.float(key).filter(|v| v > 0).ok_or(Error(f"expected a finite positive {self.name}.{key}", Format))
+    }
+    /// A scalar or exactly one positive entry per block.
+    fn per_layer(self, key: str, n: int, fallback: int) -> List<int> ! Error {
+        let field = f"{self.name}.{key}"
+        mut values = List<int>()
+        if let Some(raw) = self.w.metadata(field).and_then(|x| x.as_array()) {
+            if raw.len() != n { return Err(Error(f"expected {n} entries for {field}", Format)) }
+            for (i, j) in raw.enumerate() {
+                let v = j.as_int() ?? 0
+                if v < 1 || v > 1 << 40 { return Err(Error(f"invalid {field} at layer {i}", Format)) }
+                values.push(v)
+            }
+        } else {
+            let v = self.integer(key, fallback)?
+            if v <= 0 { return Err(Error(f"missing or invalid {field}", Format)) }
+            values.resize(n, v)
+        }
+        Ok(values)
     }
 }
 
 /// Finds the tensors of a model and compares every shape with what the kernels will read, so that nothing in a file can break them
-struct Builder { w: weights.Weights, wrong: Error? = None }
+struct Builder {
+    w: weights.Weights, padded: bool, wrong: Error? = None
+    strict: bool = false, seen: Map<int, bool> = Map()
+}
 
 impl Builder {
+    fn finish(self) ! Error {
+        if let Some(e) = self.wrong { return Err(e) }
+        if self.strict {
+            for (i, e) in self.w.entries.enumerate() {
+                if !self.seen.contains(i) { return Err(Error(f"unrecognized tensor {e.name} in detected GGUF graph", Unsupported)) }
+            }
+        }
+    }
     /// The number of a tensor with this shape; the first one that is wrong is remembered
     fn need(mut self, name: str, shape: [int]) -> int {
         let i = self.maybe(name, shape)
@@ -96,41 +148,67 @@ impl Builder {
     }
     fn maybe(mut self, name: str, shape: [int]) -> int {
         let Some(i) = self.w.places.get(name) else { return -1 }
+        if self.strict { self.seen.insert(i, true) }
+        // gguf-split may serialize GGML_MAX_DIMS dimensions for every
+        // tensor. Check all four axes including singleton padding before
+        // exposing the graph's logical shape. Keep raw GGUF views intact.
+        if self.padded && shape.len() < 4 {
+            let raw = self.w.entries[i].shape
+            let pad = 4 - shape.len()
+            if raw[..pad].all(|d| d == 1) && raw[pad..] == shape {
+                self.w.entries[i].shape = List.from(shape)
+            }
+        }
         let e = self.w.entries[i]
         let text = if e.shape != shape { f"`{name}` has the shape {e.shape}, not {shape}" }
-            else if e.kind.block().0 == 0 || e.kind == I32 { f"`{name}` is of the kind {e.kind.gguf()}, which cannot be read" } else { "" }
+            else if e.kind.block().0 == 0 || e.kind.indices() { f"`{name}` is of the kind {e.kind.gguf()}, which cannot be read" }
+            else if e.kind.bytes(shape[^1]) == None || e.kind.bytes(tensor.count(shape)) != Some(e.len) {
+                f"the bytes of `{name}` do not match its shape and type"
+            } else { "" }
         if text != "" && self.wrong is None { self.wrong = Some(Error(text, Unsupported)) }
         i
     }
 }
 
 fn describe(w: weights.Weights, context: int) -> Model ! Error {
-    let name = w.metadata("general.architecture").and_then(|j| j.as_str()).ok_or(Error("the file does not say what it is: `general.architecture` is missing", Format))?
-    let kind = family(name)?
+    decode_model(w, context, gguf.resolve(w)?)
+}
+
+fn decode_model(w: weights.Weights, context: int, a: gguf.Architecture) -> Model ! Error {
+    let name = a.namespace
+    let kind = family(a)?
     let set = Settings(w: w, name: name)
-    if (w.metadata("split.count").and_then(|j| j.as_int()) ?? 1) > 1 { return Err(Error("a model in several files is not known", Unsupported)) }
     let (dim, count, layers) = (set.must("embedding_length")?, set.must("attention.head_count")?, set.must("block_count")?)
     let tokenizer = token.Tokenizer.from_gguf(w)?
     let vocabulary = tokenizer.len()
     if dim > 1 << 20 || layers > 4096 || count > 4096 { return Err(Error(f"{layers} blocks of width {dim} with {count} heads", Unsupported)) }
-    let width = set.int("attention.key_length") ?? dim / count
+    let width = set.integer("attention.key_length", dim / count)?
     if width == 0 || width % 2 != 0 || width > 1 << 16 { return Err(Error(f"heads of {width} numbers", Unsupported)) }
-    if let Some(v) = set.int("attention.value_length") { if v != width { return Err(Error("heads whose values have another width are not known", Unsupported)) } }
-    let hidden = set.must("feed_forward_length")?
-    mut b = Builder(w: w)
+    if set.integer("attention.value_length", width)? != width { return Err(Error("expected matching key and value widths", Unsupported)) }
+    if set.integer("rope.dimension_count", width)? != width { return Err(Error("partial rotary dimensions are unsupported", Unsupported)) }
+    if context <= 0 || set.integer("context_length", context)? <= 0 { return Err(Error("expected a positive context length", Format)) }
+    let hidden = set.per_layer("feed_forward_length", layers, 0)?
+    let kv = set.per_layer("attention.head_count_kv", layers, count)?
+    let eps = f32(set.positive("attention.layer_norm_rms_epsilon", 1e-5)?)
+    if !eps.is_finite() || eps <= 0 { return Err(Error("invalid RMS normalization epsilon", Format)) }
+    mut b = Builder(w: w, padded: w.entries.all(|e| e.shape.len() == 4), strict: a.evidence != Declared)
     let factors = b.maybe("rope_freqs.weight", [width / 2])
-    let base = set.float("rope.freq_base") ?? 10000
-    let scaling = w.metadata(f"{name}.rope.scaling.type").and_then(|j| j.as_str()) ?? "none"
+    // The rotation table reads its tensor before the other layers are built.
+    if let Some(e) = b.wrong { return Err(e) }
+    let base = set.positive("rope.freq_base", 10000)?
+    let scaling = gguf.graph_text(w, f"{name}.rope.scaling.type")? ?? "none"
     if scaling != "none" && scaling != "linear" { return Err(Error(f"positions that are stretched by `{scaling}` are not known", Unsupported)) }
-    let stretch = if scaling == "linear" { set.float("rope.scaling.factor") ?? 1 } else { 1 }
+    let stretch = if scaling == "linear" { set.positive("rope.scaling.factor", 1)? } else { 1 }
     if !(base > 0) || !(stretch > 0) { return Err(Error("the settings of the positions are not positive", Format)) }
-    mut turns = [turn_of(w, width, base, stretch, factors)]
-    if kind.wide > 0 { turns.push(turn_of(w, width, set.float("rope.freq_base_swa") ?? 10000, 1, -1)) }
-    let window = set.int("attention.sliding_window") ?? 0
+    mut turns = [turn_of(w, width, base, stretch, factors)?]
+    if kind.wide > 0 { turns.push(turn_of(w, width, set.positive("rope.freq_base_swa", 10000)?, 1, -1)?) }
+    let window = set.integer("attention.sliding_window", 0)?
+    let experts = set.integer("expert_count", 0)?
+    mut routed = false
     mut blocks: List<Block> = []
     for i in 0..layers {
         let p = f"blk.{i}"
-        let groups = set.layer("attention.head_count_kv", i) ?? count
+        let groups = kv[i]
         if groups == 0 || count % groups != 0 { return Err(Error(f"{count} heads cannot share {groups} heads of keys", Format)) }
         let narrow = window > 0 && (kind.wide == 0 || i % kind.wide != kind.wide - 1)
         let heads = Heads(
@@ -139,28 +217,34 @@ fn describe(w: weights.Weights, context: int) -> Model ! Error {
             q_bias: b.maybe(f"{p}.attn_q.bias", [count * width]), k_bias: b.maybe(f"{p}.attn_k.bias", [groups * width]), v_bias: b.maybe(f"{p}.attn_v.bias", [groups * width]),
             q_norm: b.maybe(f"{p}.attn_q_norm.weight", [width]), k_norm: b.maybe(f"{p}.attn_k_norm.weight", [width]),
             count: count, groups: groups, width: width, turn: if narrow && kind.wide > 0 { 1 } else { 0 }, window: if narrow { window } else { 0 })
-        let experts = set.int("expert_count") ?? 0
-        let mlp = if experts > 0 && w.places.contains(f"{p}.ffn_gate_inp.weight") {
-            let size = set.int("expert_feed_forward_length") ?? hidden
+        let mlp = if w.places.contains(f"{p}.ffn_gate_inp.weight") {
+            routed = true
+            let size = set.integer("expert_feed_forward_length", hidden[i])?
+            if size == 0 || experts == 0 { return Err(Error(f"missing expert dimensions in {p}", Format)) }
             let used = set.must("expert_used_count")?
             if used > experts { return Err(Error(f"{used} of {experts} experts", Format)) }
-            let own = set.int("expert_shared_feed_forward_length") ?? 0
+            let own = set.integer("expert_shared_feed_forward_length", 0)?
+            if own == 0 && w.places.contains(f"{p}.ffn_gate_inp_shexp.weight") {
+                return Err(Error(f"{p} has a gate without a shared expert", Format))
+            }
             Many(Experts(router: b.need(f"{p}.ffn_gate_inp.weight", [experts, dim]), up: b.need(f"{p}.ffn_up_exps.weight", [experts, size, dim]),
                 gate: b.maybe(f"{p}.ffn_gate_exps.weight", [experts, size, dim]), down: b.need(f"{p}.ffn_down_exps.weight", [experts, dim, size]), hidden: size, count: experts, used: used,
                 shared: if own > 0 { Some(layers_of(mut b, p, "_shexp", dim, own)) } else { None }, shared_gate: b.maybe(f"{p}.ffn_gate_inp_shexp.weight", [1, dim])))
-        } else { One(layers_of(mut b, p, "", dim, set.layer("feed_forward_length", i) ?? hidden)) }
+        } else { One(layers_of(mut b, p, "", dim, hidden[i])) }
         blocks.push(Block(norm: b.need(f"{p}.attn_norm.weight", [dim]), heads: heads, after: b.maybe(f"{p}.post_attention_norm.weight", [dim]),
             mlp_norm: b.need(f"{p}.ffn_norm.weight", [dim]), mlp: mlp, mlp_after: b.maybe(f"{p}.post_ffw_norm.weight", [dim])))
     }
+    if experts > 0 && !routed { return Err(Error("no routers for the declared experts", Format)) }
     let table = b.need("token_embd.weight", [vocabulary, dim])
     let last = b.need("output_norm.weight", [dim])
     let own_out = b.maybe("output.weight", [vocabulary, dim])
-    if let Some(e) = b.wrong { return Err(e) }
+    b.finish()?
     mut stops = [w.metadata("tokenizer.ggml.eos_token_id"), w.metadata("tokenizer.ggml.eot_token_id"), w.metadata("tokenizer.ggml.eom_token_id")].filter_map(|j| j.and_then(|x| x.as_int())).collect<List<int>>()
     for s in ["<|im_end|>", "<|eot_id|>", "<|end|>", "<|endoftext|>", "<end_of_turn>", "<|return|>"] { if let Some(id) = tokenizer.special(s) { stops.push(id) } }
     let advice = Settings(w: w, name: "general.sampling")
-    Ok(Model(tokenizer: tokenizer, context: context, w: w, kind: kind, blocks: blocks, turns: turns, table: table, last: last, out: if own_out >= 0 { own_out } else { table },
-        dim: dim, eps: f32(set.float("attention.layer_norm_rms_epsilon") ?? 1e-5), vocabulary: vocabulary, stops: stops,
+    Ok(Model(tokenizer: tokenizer, context: context, architecture: a, w: b.w, kind: kind, blocks: blocks, turns: turns, table: table, last: last, out: if own_out >= 0 { own_out } else { table },
+        f32_inputs: w.metadata("rush.inference.f32_projections").and_then(|v| v.as_bool()) ?? false,
+        dim: dim, eps: eps, vocabulary: vocabulary, stops: stops,
         advice: Sampler(temperature: advice.float("temp").map(|x| f32(x)), top_k: advice.int("top_k"), top_p: advice.float("top_p").map(|x| f32(x)), min_p: advice.float("min_p").map(|x| f32(x)))))
 }
 
@@ -168,49 +252,432 @@ fn layers_of(mut b: Builder, p: str, mark: str, dim: int, hidden: int) -> Layers
     Layers(up: b.need(f"{p}.ffn_up{mark}.weight", [hidden, dim]), gate: b.maybe(f"{p}.ffn_gate{mark}.weight", [hidden, dim]), down: b.need(f"{p}.ffn_down{mark}.weight", [dim, hidden]), hidden: hidden)
 }
 
-fn turn_of(w: weights.Weights, width: int, base: f64, stretch: f64, factors: int) -> Turn {
+fn turn_of(w: weights.Weights, width: int, base: f64, stretch: f64, factors: int) -> Turn ! Error {
     mut row = List<f32>()
     row.resize(width / 2, 1)
     if factors >= 0 { w.weight(w.entries[factors]).row(0, mut row) }
-    Turn(speed: (0..width / 2).map(|i| base.pow(-2.0 * f64(i) / f64(width)) / stretch / f64(row[i])).collect())
+    if !(base > 0) || row.any(|v| !v.is_finite() || v <= 0) { return Err(Error("invalid rotary factors", Format)) }
+    let turn = Turn(speed: (0..width / 2).map(|i| base.pow(-2.0 * f64(i) / f64(width)) / stretch / f64(row[i])).collect())
+    if turn.speed.any(|v| !v.is_finite() || v <= 0) { return Err(Error("invalid rotary frequencies", Format)) }
+    Ok(turn)
 }
 
-/// What a session needs of own memory: the cache, and room for the tokens that go through at once
-fn sizes(m: Model) -> (int, int) {
-    mut (cache, room) = (0, 0)
+// Use the same maxima for planning and allocation. The widest attention,
+// expert and shared feed-forward layer need not belong to the same block.
+fn buffers(m: Model) -> (int, int, int, int) {
+    mut (heads, hidden, experts) = (0, 0, 0)
     for b in m.blocks {
-        cache += 2 * 2 * m.context * b.heads.groups * b.heads.width
-        room = room.max(b.heads.count * b.heads.width * 4 + match b.mlp { One(l) => 2 * l.hidden, Many(e) => 2 * e.hidden + e.count + 2 * m.dim })
+        heads = heads.max(b.heads.count * b.heads.width)
+        match b.mlp {
+            One(l) => hidden = hidden.max(l.hidden)
+            Many(e) => { hidden = hidden.max(e.hidden).max(e.shared.map(|l| l.hidden) ?? 0); experts = experts.max(e.count) }
+        }
     }
-    (cache, 4 * (TOGETHER * (3 * m.dim + room) + m.vocabulary))
+    (heads, hidden, experts, m.turns[0].speed.len())
 }
 
-/// What the model will need, before anything is loaded. Err when a tensor is missing, when it has another shape than the metadata say, or
-/// when more than `memory` bytes are needed; then the text says which context fits:
-/// ```llm.plan(weights.Weights()).is_err()```
-pub fn plan(w: weights.Weights, context: int = 8192, sessions: int = 1, memory: int? = None, device: Device = Auto, repack: bool = false) -> Plan ! Error {
-    assert context > 0 && sessions > 0, "a plan for no tokens or no session"
-    if repack { return Err(Error("repack is not built yet", Unsupported)) }
-    let trained = w.metadata("general.architecture").and_then(|j| j.as_str()).and_then(|a| w.metadata(f"{a}.context_length")).and_then(|j| j.as_int()) ?? context
-    let most = context.min(trained.max(1))
-    let m = describe(w, most)?
-    let (cache, scratch) = sizes(m)
-    let mapped = w.entries.map(|e| e.len).sum()
-    let total = mapped + sessions * (cache + scratch)
+// Decode the tokenizer and validate the tensors once per open, even when
+// the caller wants a memory limit as well as a model.
+fn describe_at(w: weights.Weights, context: int) -> Model ! Error {
+    describe_architecture(w, context, gguf.resolve(w)?)
+}
+
+fn describe_architecture(w: weights.Weights, context: int, a: gguf.Architecture) -> Model ! Error {
+    let trained = w.metadata(f"{a.namespace}.context_length").and_then(|j| j.as_int()) ?? context
+    decode_model(w, context.min(trained.max(1)), a)
+}
+
+// Only actual projections get panels. Count a tied embedding/output once.
+// Keep kernels which quantize their inputs in the original arithmetic mode.
+fn panel_sizes(m: Model) -> List<int> {
+    let used = finetune.consumed(m)
+    mut sizes = List<int>()
+    for (i, e) in m.w.entries.enumerate() {
+        let native = match e.kind { Q8_0 | Q4_0 | Q4_K | Q6_K => !m.f32_inputs, _ => false }
+        let needed = !native && e.shape.len() >= 2 && used.contains(i) && (i != m.table || i == m.out)
+        sizes.push(if needed { tensor.count(e.shape) } else { 0 })
+    }
+    sizes
+}
+
+fn footprint(m: Model, sessions: int, memory: int?, device: Device, panels: [int] = []) -> Plan ! Error {
+    let most = m.context
+    let (heads, hidden, experts, half) = buffers(m)
+    let bytes = if m.f32_inputs { 4 } else { 2 }
+    let kv = m.blocks.map(|b| 2 * bytes * b.heads.groups * b.heads.width).sum()
+    // Per session: five residual buffers, Q/K/V/O, up/gate, routing,
+    // sin/cos, output logits, two index arrays, token history and scores.
+    let floats = 5 * m.dim + 4 * heads + 2 * hidden + experts.max(1) + experts + 2 * half * m.turns.len()
+    let fixed = 4 * (TOGETHER * floats + m.vocabulary) + 8 * TOGETHER * (1 + experts)
+    let mapped = m.w.entries.map(|e| e.len).sum()
+    let overflow = Error("the planned model exceeds the addressable size", TooBig)
+    mut copied = 0
+    for n in panels {
+        if n > (int.MAX - mapped - copied) / 4 { return Err(overflow) }
+        copied += 4 * n
+    }
+    if sessions <= 0 || most <= 0 || most > (int.MAX - fixed - 4 * experts) / (kv + 12) { return Err(overflow) }
+    let cache = kv * most
+    let scratch = fixed + 8 * most + 4 * most.max(experts)
+    let shared = mapped + copied
+    if sessions > (int.MAX - shared) / (cache + scratch) { return Err(overflow) }
+    let total = shared + sessions * (cache + scratch)
     if let Some(limit) = memory {
         if total > limit {
-            let left = limit - mapped - sessions * scratch
-            let fits = if left > 0 { left / sessions / (cache / most) } else { 0 }
+            let left = if limit > shared { (limit - shared) / sessions - fixed } else { 0 }
+            let fits = (left / (kv + 12)).min((left - 4 * experts) / (kv + 8))
             return Err(Error(f"{total / MIB} MiB are needed, {limit / MIB} allowed; " + (if fits > 0 { f"a context of {fits} tokens fits" } else { "no context fits" }), TooBig))
         }
     }
-    Ok(Plan(context: most, sessions: sessions, device: device, mapped: mapped, copied: 0, cache: sessions * cache, scratch: sessions * scratch, total: total))
+    Ok(Plan(context: most, sessions: sessions, device: device, mapped: mapped, copied: copied, cache: sessions * cache, scratch: sessions * scratch, total: total))
+}
+
+/// What the model will need, before anything is loaded. Err when a tensor is missing, when it has another shape than the metadata say, or
+/// when more than `memory` bytes are needed. The error says which context fits.
+/// `repack` budgets shared f32 panels for projections that take f32 inputs.
+/// ```llm.plan(weights.Weights()).is_err()```
+pub fn plan(w: weights.Weights, context: int = 8192, sessions: int = 1, memory: int? = None, device: Device = Auto, repack: bool = false) -> Plan ! Error {
+    assert context > 0 && sessions > 0, "a plan for no tokens or no session"
+    let m = describe_at(w, context)?
+    footprint(m, sessions, memory, device, if repack { panel_sizes(m) } else { [] })
+}
+
+fn prepared(w: weights.Weights, context: int, memory: int?) -> Model ! Error {
+    let m = describe_at(w, context)?
+    _ = footprint(m, 1, memory, Auto)?
+    Ok(m)
+}
+
+const PANEL_ROWS = 64
+
+// Store input-major panels so every token in a batch can multiply them
+// directly. Transpose each expert independently, without a second dense
+// matrix. The packed source remains available for saving and training.
+fn make_panel(w: weights.Weight) -> [f32] {
+    let (rows, cols) = (w.shape[^2], w.shape[^1])
+    let stride = w.kind.bytes(cols).unwrap()
+    let parts = finetune.parts(w.shape)
+    mut out = room<f32>(parts * rows * cols)
+    mut tile = [f32(0); 32768]
+    let code = match w.kind { Q8_0 => 0, Q4_0 => 1, Q4_K => 2, Q6_K => 3, _ => -1 }
+    for p in 0..parts {
+        mut first = 0
+        while first < rows {
+            let n = (rows - first).min(PANEL_ROWS)
+            mut left = 0
+            while left < cols {
+                let width = (cols - left).min(tile.len() / PANEL_ROWS)
+                let offset = ((p * rows) + first) * stride + w.kind.bytes(left).unwrap()
+                let decoded = if w.kind == Q5_0 { sys.rk_unpack_q5_0(n, width, stride, w.data[offset..], mut tile) == 0 }
+                    else if code >= 0 && width == cols { sys.rk_unpack_quant(code, n * width, w.data[offset..], mut tile) == 0 }
+                    else { false }
+                if !decoded {
+                    let size = w.kind.bytes(width).unwrap()
+                    for j in 0..n {
+                        let start = offset + j * stride
+                        let row = weights.Weight(..w, shape: [1, width], data: w.data[start..start + size])
+                        row.row(0, mut tile[j * width..(j + 1) * width])
+                    }
+                }
+                for (k, j) in (0..width, 0..n) {
+                    out[(p * rows + first) * cols + (left + k) * n + j] = tile[j * width + k]
+                }
+                left += width
+            }
+            first += n
+        }
+    }
+    out
 }
 
 /// A model from the tensors of a file, which stay where they lie. Without a plan the usual one: ```llm.load(weights.Weights()).is_err()```
 pub fn load(w: weights.Weights, plan: Plan? = None) -> Model ! Error {
-    let p = match plan { Some(p) => p, None => llm.plan(w)? }
-    describe(w, p.context)
+    let Some(p) = plan else { return prepared(w, 8192, None) }
+    if p.sessions <= 0 || p.context <= 0 { return Err(Error("invalid model plan", Format)) }
+    let m = describe_at(w, p.context)?
+    let sizes = if p.copied != 0 { panel_sizes(m) } else { [] }
+    if footprint(m, p.sessions, None, p.device, sizes)? != p {
+        return Err(Error("the memory plan does not match these weights", Format))
+    }
+    if p.copied == 0 { return Ok(m) }
+    mut panels = List<[f32]>()
+    for (i, n) in sizes.enumerate() {
+        if n == 0 { panels.push([]) }
+        else { panels.push(make_panel(m.at(i))) }
+    }
+    Ok(Model(..m, panels:))
+}
+
+/// Opens a local GGUF with one session in the memory plan. The file stays mapped for the lifetime of the model.
+pub fn open(path: str, context: int = 8192, memory: int? = None) -> Model ! Error uses fs.read(path) {
+    if context <= 0 { return Err(Error("context must be positive")) }
+    if let Some(size) = memory { if size < 0 { return Err(Error("memory must be a nonnegative byte count")) } }
+    let w = gguf.decode(fs.mmap(path)?)?
+    prepared(w, context, memory)
+}
+
+// ---- Typed snapshots of a decoder ----------------------------------------------------------------------------
+
+/// The number of routed experts in an ordinary feed-forward block.
+pub const DENSE_EXPERTS = 0
+
+/// Projection widths are totals across the heads. They may change from
+/// one block to the next, even with a fixed residual stream.
+pub struct BlockShape {
+    pub width, queries, kv, heads, groups, hidden, experts: int
+}
+
+// Materialize just one matrix, in file order, including a live adapter.
+// The factor product follows the same f32 order as finetune.save.
+fn snapshot_matrix<input, output>(m: Model, i: int, part: int) -> nn.Mat<output, input> ! Error {
+    let e = m.w.entries[i]
+    if !ggml.valid(m.at(i)) || !(0 <= part < finetune.parts(e.shape)) ||
+       finetune.width(e.shape) != input || finetune.height(e.shape) != output {
+        return Err(Error(f"cannot load {e.name} as a {output} by {input} matrix", Format))
+    }
+    let slot = if m.edits.slots.is_empty() { Slot() } else { m.edits.slots[i] }
+    let start = part * output
+    mut out = nn.Mat<output, input>.zeros([output, input])
+    if slot.packed >= 0 { m.edits.packed[slot.packed].unpack(start * input, mut out.items) }
+    else {
+        for r in 0..output { m.at(i).row(start + r, mut out.items[r * input..(r + 1) * input]) }
+    }
+    if slot.first >= 0 {
+        let a = m.edits.factors[slot.first]
+        let b = m.edits.factors[slot.first + 1]
+        let rank = b.shape[1]
+        let down = nn.Mat.over(a.flatten()[part * rank * input..(part + 1) * rank * input], [rank, input])
+        let up = nn.Mat.over(b.flatten()[start * rank..(start + output) * rank], [output, rank])
+        let delta = up.matmul(down)
+        for (j, v) in delta.flatten().enumerate() { out.items[j] += m.edits.scale * v }
+    }
+    if !out.flatten().all(|x| x.is_finite()) { return Err(Error(f"nonfinite matrix {e.name}", Format)) }
+    Ok(out)
+}
+
+fn snapshot_vector(m: Model, i: int, width: int) -> nn.Vector ! Error {
+    let e = m.at(i)
+    if e.shape != [width] || e.kind.indices() { return Err(Error(f"expected {width} numbers in {e.name}", Format)) }
+    let v = e.to_tensor<[_]>()?
+    if !v.flatten().all(|x| x.is_finite()) { return Err(Error(f"nonfinite vector {e.name}", Format)) }
+    Ok(v)
+}
+
+// Keep the original fine-tuning parameter set when a trainer exports
+// an adapter-only model. Ordinary editable snapshots expose the gains
+// and biases as trainable layers.
+fn auxiliary_layer<width>(layer: nn.Stage<width>, fixed: bool) -> nn.Stage<width> {
+    if fixed { return nn.freeze_layer<[_, width], [_, width]>(layer) }
+    layer
+}
+
+fn snapshot_norm<width>(m: Model, i: int) -> nn.Stage<width> ! Error {
+    let gain = snapshot_vector(m, i, width)?.reshape([width])
+    Ok(auxiliary_layer<width>(nn.RMSScale<width>(gain, m.eps), m.edits.freeze_auxiliary))
+}
+
+enum ProjectionMode { Trainable, Fixed, Preserve }
+
+fn projection_mode(packed: bool, adapters: bool) -> ProjectionMode {
+    if adapters { Preserve } else if packed { Fixed } else { Trainable }
+}
+
+fn snapshot_projection<input, output>(m: Model, i: int, mode: ProjectionMode, part: int = 0) -> nn.Projection<input, output> ! Error {
+    if mode == Preserve { return finetune.adapted_projection<input, output>(m.w, m.edits, i, part) }
+    if mode == Fixed {
+        if !m.edits.slots.is_empty() { return Err(Error("packed projections require the original GGUF without live adapters", Unsupported)) }
+        let weight = finetune.source(m.w, i, part)
+        let fixed = nn.frozen<input, output>(weight, false)?
+        return Ok(fixed)
+    }
+    let weights = snapshot_matrix<input, output>(m, i, part)?
+    Ok(nn.Linear<input, output>(weights.transpose()))
+}
+
+fn snapshot_head<input, output>(m: Model, i: int, bias: int, gain: int, d: int, mode: ProjectionMode) -> nn.Projection<input, output> ! Error {
+    mut layer = snapshot_projection<input, output>(m, i, mode)?
+    if bias >= 0 {
+        let offset = snapshot_vector(m, bias, output)?.reshape([output])
+        layer = layer.then(auxiliary_layer<output>(nn.Bias<output>(offset), m.edits.freeze_auxiliary))
+    }
+    if gain >= 0 {
+        let norm = nn.HeadRMSNorm<output>(snapshot_vector(m, gain, d)?, m.eps)
+        layer = layer.then(auxiliary_layer<output>(norm, m.edits.freeze_auxiliary))
+    }
+    Ok(layer)
+}
+
+impl Model {
+    /// Trainable adapter factors with their original immutable base.
+    pub fn adapter<input, output, rank>(self, name: str, part: int = 0, first: int? = None) -> nn.LoRA<input, output, rank> ! Error {
+        finetune.extract_adapter<input, output, rank>(self.w, self.edits, name, part, first)
+    }
+    pub fn depth(self) -> int { self.blocks.len() }
+
+    pub fn block_shape(self, index: int) -> BlockShape ! Error {
+        if !(0 <= index < self.depth()) { return Err(Error(f"block {index} is outside this decoder")) }
+        let block = self.blocks[index]
+        let h = block.heads
+        let (hidden, experts) = match block.mlp { One(l) => (l.hidden, 0), Many(e) => (e.hidden, e.count) }
+        Ok(BlockShape(self.dim, h.count * h.width, h.groups * h.width, h.count, h.groups, hidden, experts))
+    }
+
+    /// Build an independently replaceable attention stage with the actual
+    /// head widths, rotary frequencies, projection biases and Q/K gains.
+    pub fn typed_attention<width, kv = width, queries = width>(self, index: int, packed: bool = false, adapters: bool = false) -> nn.SelfAttention<width, kv, queries> ! Error {
+        let mode = projection_mode(packed, adapters)
+        let s = self.block_shape(index)?
+        if width != s.width || kv != s.kv || queries != s.queries {
+            return Err(Error(f"block {index} needs SelfAttention<{s.width}, {s.kv}, {s.queries}>", Format))
+        }
+        let h = self.blocks[index].heads
+        Ok(nn.SelfAttention<width, kv, queries>(
+            query: snapshot_head<width, queries>(self, h.q, h.q_bias, h.q_norm, h.width, mode)?,
+            key: snapshot_head<width, kv>(self, h.k, h.k_bias, h.k_norm, h.width, mode)?,
+            value: snapshot_head<width, kv>(self, h.v, h.v_bias, -1, h.width, mode)?,
+            project: snapshot_projection<queries, width>(self, h.out, mode)?,
+            heads: h.count, window: h.window,
+            frequencies: self.turns[h.turn].speed, neighbours: self.kind.neighbours
+        ))
+    }
+}
+
+// The same reader handles a dense branch and an individual expert.
+fn snapshot_ffn<width, hidden>(m: Model, l: Layers, mode: ProjectionMode, part: int) -> nn.FeedForward<width, hidden> ! Error {
+    if width != m.dim || hidden != l.hidden {
+        return Err(Error(f"expected FeedForward<{m.dim}, {l.hidden}>", Format))
+    }
+    let activation: nn.Stage<hidden> = match m.kind.act { Silu => nn.SiLU(), GeluTanh => nn.GELUTanh() }
+    let up = snapshot_projection<width, hidden>(m, l.up, mode, part)?
+    let down = snapshot_projection<hidden, width>(m, l.down, mode, part)?
+    mut out = nn.FeedForward<width, hidden>(up:, activation:, down:)
+    if l.gate >= 0 { out.gate = Some(snapshot_projection<width, hidden>(m, l.gate, mode, part)?) }
+    Ok(out)
+}
+
+impl Model {
+    /// Load the MLP of a dense block, or one explicitly selected expert.
+    pub fn typed_ffn<width, hidden>(self, index: int, expert: int? = None, packed: bool = false, adapters: bool = false) -> nn.FeedForward<width, hidden> ! Error {
+        let mode = projection_mode(packed, adapters)
+        _ = self.block_shape(index)?
+        match self.blocks[index].mlp {
+            One(l) => {
+                if expert.is_some() { return Err(Error(f"block {index} has no experts")) }
+                snapshot_ffn<width, hidden>(self, l, mode, 0)
+            }
+            Many(e) => {
+                let n = expert.ok_or(Error("select a routed expert explicitly", Unsupported))?
+                if !(0 <= n < e.count) { return Err(Error(f"expert {n} is outside block {index}")) }
+                snapshot_ffn<width, hidden>(self, Layers(e.up, e.gate, e.down, e.hidden), mode, n)
+            }
+        }
+    }
+
+    /// Retain routing, optional shared expert and optional sigmoid gate.
+    pub fn typed_moe<width, hidden, count, shared = hidden>(self, index: int, packed: bool = false, adapters: bool = false) -> nn.Mixture<width, count> ! Error {
+        let mode = projection_mode(packed, adapters)
+        let s = self.block_shape(index)?
+        if width != s.width || hidden != s.hidden || count != s.experts {
+            return Err(Error(f"block {index} needs expert dimensions {s.width}, {s.hidden}, {s.experts}", Format))
+        }
+        let e = match self.blocks[index].mlp {
+            Many(params) => params
+            One(_) => return Err(Error(f"block {index} has no experts", Format))
+        }
+        let router = snapshot_projection<width, count>(self, e.router, mode)?
+        let branches = Layers(e.up, e.gate, e.down, e.hidden)
+        mut experts = List<nn.Stage<width>>()
+        for j in 0..e.count { experts.push(snapshot_ffn<width, hidden>(self, branches, mode, j)?) }
+        mut mixture = nn.Mixture<width, count>(router:, experts:, used: e.used, normalize: self.kind.scores == Share)
+        if let Some(l) = e.shared {
+            mixture.shared = Some(snapshot_ffn<width, shared>(self, l, mode, 0)?)
+            if e.shared_gate >= 0 { mixture.shared_gate = Some(snapshot_projection<width, 1>(self, e.shared_gate, mode)?) }
+        }
+        Ok(mixture)
+    }
+
+    /// Reassemble user-selected stages with the original pre- and post-norms.
+    pub fn assemble_block<width>(self, index: int, attention: nn.Stage<width>, feed_forward: nn.Stage<width>) -> nn.TransformerBlock<width> ! Error {
+        let s = self.block_shape(index)?
+        if width != s.width { return Err(Error(f"block {index} expects width {s.width}", Format)) }
+        let b = self.blocks[index]
+        mut attn = attention
+        mut ff = feed_forward
+        if b.after >= 0 { attn = attn.then(snapshot_norm<width>(self, b.after)?) }
+        if b.mlp_after >= 0 { ff = ff.then(snapshot_norm<width>(self, b.mlp_after)?) }
+        Ok(nn.TransformerBlock<width>(
+            attention: attn, feed_forward: ff,
+            before_attention: snapshot_norm<width>(self, b.norm)?,
+            before_ffn: snapshot_norm<width>(self, b.mlp_norm)?
+        ))
+    }
+
+    /// An owned block. Packed matrix weights stay frozen, while all
+    /// biases and gains remain ordinary trainable tensors.
+    pub fn typed_block<width, hidden, kv = width, queries = width, experts = DENSE_EXPERTS, shared = hidden>(self, index: int, packed: bool = false, adapters: bool = false) -> nn.TransformerBlock<width> ! Error {
+        let s = self.block_shape(index)?
+        if width != s.width || hidden != s.hidden || kv != s.kv || queries != s.queries || experts != s.experts {
+            return Err(Error(f"block {index} needs widths {s.width}, {s.hidden}, {s.kv}, {s.queries} and {s.experts} experts", Format))
+        }
+        let attention = self.typed_attention<width, kv, queries>(index, packed:, adapters:)?
+        if experts > 0 {
+            let ff = self.typed_moe<width, hidden, experts, shared>(index, packed:, adapters:)?
+            return self.assemble_block<width>(index, attention, ff)
+        }
+        self.assemble_block<width>(index, attention, self.typed_ffn<width, hidden>(index, packed:, adapters:)?)
+    }
+
+    /// Supply a stack of your choice, retaining the original embedding,
+    /// final normalization and tied or independent output projection.
+    pub fn decoder_with<vocab, width>(self, blocks: nn.Stack<width>, packed: bool = false) -> nn.Decoder<vocab, width> ! Error {
+        if vocab != self.vocabulary || width != self.dim {
+            return Err(Error(f"expected Decoder<{self.vocabulary}, {self.dim}>", Format))
+        }
+        let table = snapshot_matrix<width, vocab>(self, self.table, 0)?
+        let scale = if self.kind.root { f32(width).sqrt() } else { f32(1) }
+        mut out = nn.Decoder<vocab, width>(table:, blocks:, norm: snapshot_norm<width>(self, self.last)?, input_scale: scale)
+        if self.out != self.table {
+            out.output = Some(snapshot_projection<width, vocab>(self, self.out, projection_mode(packed, false))?)
+        }
+        Ok(out)
+    }
+
+    /// All blocks with common widths. Use decoder_with for heterogeneous stacks.
+    pub fn typed_decoder<vocab, width, hidden, kv = width, queries = width, experts = DENSE_EXPERTS, shared = hidden>(self, packed: bool = false) -> nn.Decoder<vocab, width> ! Error {
+        if vocab != self.vocabulary || width != self.dim {
+            return Err(Error(f"expected Decoder<{self.vocabulary}, {self.dim}>", Format))
+        }
+        mut blocks = nn.Stack<width>()
+        for i in 0..self.depth() { blocks.push(self.typed_block<width, hidden, kv, queries, experts, shared>(i, packed:)?) }
+        self.decoder_with<vocab, width>(blocks, packed:)
+    }
+}
+
+impl Model {
+    /// Packed embeddings and output for an arbitrary stack. The table
+    /// stays out of gradients, optimizer state and checkpoints.
+    pub fn packed_decoder_with<vocab, width>(self, blocks: nn.Stack<width>, adapters: bool = false) -> nn.PackedDecoder<vocab, width> ! Error {
+        if vocab != self.vocabulary || width != self.dim {
+            return Err(Error(f"expected PackedDecoder<{self.vocabulary}, {self.dim}>", Format))
+        }
+        if adapters == self.edits.slots.is_empty() { return Err(Error("adapters must match the presence of live adapter factors", Unsupported)) }
+        let (table, table_update) = finetune.projection_parts<width, vocab>(self.w, self.edits, self.table, 0)?
+        let scale = if self.kind.root { f32(width).sqrt() } else { f32(1) }
+        mut out = nn.PackedDecoder<vocab, width>(table:, blocks:, norm: snapshot_norm<width>(self, self.last)?, input_scale: scale, table_update:)
+        if self.out != self.table {
+            out.output = Some(snapshot_projection<width, vocab>(self, self.out, projection_mode(true, adapters))?)
+        }
+        Ok(out)
+    }
+
+    pub fn packed_decoder<vocab, width, hidden, kv = width, queries = width, experts = DENSE_EXPERTS, shared = hidden>(self, adapters: bool = false) -> nn.PackedDecoder<vocab, width> ! Error {
+        if vocab != self.vocabulary || width != self.dim {
+            return Err(Error(f"expected PackedDecoder<{self.vocabulary}, {self.dim}>", Format))
+        }
+        mut blocks = nn.Stack<width>()
+        for i in 0..self.depth() { blocks.push(self.typed_block<width, hidden, kv, queries, experts, shared>(i, packed: true, adapters:)?) }
+        self.packed_decoder_with<vocab, width>(blocks, adapters:)
+    }
 }
 
 // ---- a session -------------------------------------------------------------------------------------------------------
@@ -220,6 +687,7 @@ pub struct Session {
     model: Model
     fed: List<int> = []
     keys: List<List<f16>>, values: List<List<f16>>          // for each block: head, position, numbers
+    wide_keys: List<List<f32>>, wide_values: List<List<f32>>  // populated instead for f32 inference
     x: List<f32>, n: List<f32>, y: List<f32>                 // the sum that goes through, what a part gets and gives; TOGETHER rows
     q: List<f32>, k: List<f32>, v: List<f32>, o: List<f32>
     up: List<f32>, gate: List<f32>, some: List<f32>, some_y: List<f32>
@@ -235,20 +703,29 @@ pub struct Checkpoint { fed: List<int>, numbers: List<f32> }
 
 fn room<T: Num>(n: int) -> List<T> { mut xs = List<T>(); xs.resize(n, T.default()); xs }
 
+fn cache_room<T: Num>(m: Model, active: bool) -> List<List<T>> {
+    if !active { return [] }
+    m.blocks.map(|b| room<T>(m.context * b.heads.groups * b.heads.width)).collect()
+}
+
+fn save_cache<T: Num>(mut w: weights.Weights, name: str, all: [T], g: int, n: int, d: int, context: int) {
+    mut some: List<T> = []
+    for k in 0..g { some.extend(all[k * context * d..(k * context + n) * d]) }
+    w.add(name, Tensor<T, [_, _, _]>.from(some, [g, n, d]))
+}
+
+fn load_cache<T: Num>(t: weights.Weight, mut all: [T], g: int, n: int, d: int, context: int) ! Error {
+    let from = t.view<T, [_, _, _]>()?.flatten()
+    for k in 0..g { for i in 0..n * d { all[k * context * d + i] = from[k * n * d + i] } }
+}
+
 impl Model {
     /// A new conversation. It owns its cache and shares the numbers of the model
     pub fn session(self) -> Session {
-        mut (heads, hidden, experts) = (0, 0, 0)
-        for b in self.blocks {
-            heads = heads.max(b.heads.count * b.heads.width)
-            match b.mlp {
-                One(l) => hidden = hidden.max(l.hidden)
-                Many(e) => { hidden = hidden.max(e.hidden).max(e.shared.map(|l| l.hidden) ?? 0); experts = experts.max(e.count) }
-            }
-        }
-        let half = self.turns[0].speed.len()
+        let (heads, hidden, experts, half) = buffers(self)
         Session(model: self,
-            keys: self.blocks.map(|b| room<f16>(self.context * b.heads.groups * b.heads.width)).collect(), values: self.blocks.map(|b| room<f16>(self.context * b.heads.groups * b.heads.width)).collect(),
+            keys: cache_room<f16>(self, !self.f32_inputs), values: cache_room<f16>(self, !self.f32_inputs),
+            wide_keys: cache_room<f32>(self, self.f32_inputs), wide_values: cache_room<f32>(self, self.f32_inputs),
             x: room(TOGETHER * self.dim), n: room(TOGETHER * self.dim), y: room(TOGETHER * self.dim),
             q: room(TOGETHER * heads), k: room(TOGETHER * heads), v: room(TOGETHER * heads), o: room(TOGETHER * heads),
             up: room(TOGETHER * hidden), gate: room(TOGETHER * hidden), some: room(TOGETHER * self.dim), some_y: room(TOGETHER * self.dim),
@@ -259,12 +736,67 @@ impl Model {
 
     fn at(self, i: int) -> weights.Weight noalloc { self.w.weight(self.w.entries[i]) }
 
+    /// Keep projection inputs and attention keys and values in f32, including
+    /// for packed GGUF weights. This doubles the KV cache and avoids rounding
+    /// intermediate activations when comparing to a training graph.
+    pub fn f32_projections(self) -> Model { Model(..self, f32_inputs: true) }
+
+    fn project(self, i: int, x: [f32], mut y: [f32], part: int = 0) noalloc {
+        let stack = self.w.entries[i].shape.len() == 3
+        let slot = if self.edits.slots.is_empty() { Slot() } else { self.edits.slots[i] }
+        if slot.packed >= 0 {
+            let rows = self.w.entries[i].shape[^2]
+            self.edits.packed[slot.packed].apply(part * rows, rows, x, mut y, false)
+        } else if self.panels.is_empty() || self.panels[i].is_empty() || !self.from_panel(i, part, x, mut y) {
+            if stack { apply_projection(self.at(i).part(part), x, mut y, self.f32_inputs) }
+            else { apply_projection(self.at(i), x, mut y, self.f32_inputs) }
+        }
+        if slot.first >= 0 {
+            let rows = self.w.entries[i].shape[^2]
+            let cols = self.w.entries[i].shape[^1]
+            let rank = self.edits.factors[slot.first].shape[0] / (if stack { self.w.entries[i].shape[0] } else { 1 })
+            add_factors(self.edits.factors[slot.first].flatten(), self.edits.factors[slot.first + 1].flatten(),
+                        rows, cols, rank, part, self.edits.scale, x, mut y)
+        }
+    }
+
+    fn from_panel(self, i: int, part: int, x: [f32], mut y: [f32]) -> bool noalloc {
+        let (rows, cols) = (self.w.entries[i].shape[^2], self.w.entries[i].shape[^1])
+        let matrix = rows * cols
+        let n = x.len() / cols
+        assert x.len() == n * cols && y.len() == n * rows && 0 <= part && part < self.panels[i].len() / matrix
+        mut first = 0
+        while first < rows {
+            let width = (rows - first).min(PANEL_ROWS)
+            let offset = part * matrix + first * cols
+            if sys.rk_gemm_f32(n, width, cols, x, cols, self.panels[i][offset..offset + width * cols], width, mut y[first..], rows) != 0 {
+                return false
+            }
+            first += width
+        }
+        true
+    }
+
+    fn token_row(self, token: int, mut y: [f32]) noalloc {
+        self.at(self.table).row(token, mut y)
+        if self.edits.slots.is_empty() { return }
+        let j = self.edits.slots[self.table].first
+        if j < 0 { return }
+        // The very same factors also modify the logits of a tied vocabulary.
+        let rank = self.edits.factors[j].shape[0]
+        for k in 0..y.len() {
+            mut v: f32 = 0
+            for r in 0..rank { v += self.edits.factors[j + 1][token, r] * self.edits.factors[j][r, k] }
+            y[k] += v * self.edits.scale
+        }
+    }
+
     /// What a text means as a vector of length 1: the mean over its tokens when the file asks for that (`pooling_type` 1), otherwise the last
     /// one. The cosine of two texts is the dot product of their vectors
     @alias("embedding", "encode_text") pub fn embed(self, text: str) -> Tensor<f32, [_]> ! Error {
         let ids = self.tokenizer.encode(text)
         if ids.is_empty() || ids.len() > self.context { return Err(Error(f"a text of {ids.len()} tokens for a context of {self.context}", TooBig)) }
-        let mean = Settings(w: self.w, name: self.kind.name).int("pooling_type") == Some(1)
+        let mean = Settings(w: self.w, name: self.architecture.namespace).int("pooling_type") == Some(1)
         mut s = self.session()
         mut (sum, row) = (room<f32>(self.dim), room<f32>(self.dim))
         mut from = 0
@@ -395,10 +927,12 @@ impl Session {
         w.add("numbers", Tensor<f32, [_]>.from(self.numbers, [self.numbers.len()]))
         for (l, b) in self.model.blocks.enumerate() {
             let (g, d) = (b.heads.groups, b.heads.width)
-            for (name, all) in [("keys", self.keys[l]), ("values", self.values[l])] {
-                mut some: List<f16> = []
-                for k in 0..g { some.extend(all[k * self.model.context * d..(k * self.model.context + n) * d]) }
-                w.add(f"{name}.{l}", Tensor<f16, [_, _, _]>.from(some, [g, n, d]))
+            if self.model.f32_inputs {
+                save_cache(mut w, f"keys.{l}", self.wide_keys[l], g, n, d, self.model.context)
+                save_cache(mut w, f"values.{l}", self.wide_values[l], g, n, d, self.model.context)
+            } else {
+                save_cache(mut w, f"keys.{l}", self.keys[l], g, n, d, self.model.context)
+                save_cache(mut w, f"values.{l}", self.values[l], g, n, d, self.model.context)
             }
         }
         gguf.encode(w)
@@ -422,12 +956,15 @@ impl Session {
             let (g, d) = (b.heads.groups, b.heads.width)
             for name in ["keys", "values"] {
                 let t = w.get(f"{name}.{l}").ok_or(Error(f"`{name}.{l}` is missing", Format))?
-                if t.shape != [g, n, d] || t.kind != F16 { return Err(Error("the state belongs to another model", Format)) }
-                let from = t.view<f16, [_, _, _]>()?.flatten()
-                for k in 0..g { for i in 0..n * d {
-                    let to = k * m.context * d + i
-                    if name == "keys" { s.keys[l][to] = from[k * n * d + i] } else { s.values[l][to] = from[k * n * d + i] }
-                } }
+                let expected = if m.f32_inputs { weights.Kind.F32 } else { weights.Kind.F16 }
+                if t.shape != [g, n, d] || t.kind != expected { return Err(Error("the state belongs to another model or KV precision", Format)) }
+                if m.f32_inputs {
+                    if name == "keys" { load_cache(t, mut s.wide_keys[l], g, n, d, m.context)? }
+                    else { load_cache(t, mut s.wide_values[l], g, n, d, m.context)? }
+                } else {
+                    if name == "keys" { load_cache(t, mut s.keys[l], g, n, d, m.context)? }
+                    else { load_cache(t, mut s.values[l], g, n, d, m.context)? }
+                }
             }
         }
         Ok(s)
@@ -435,15 +972,16 @@ impl Session {
 
     /// Up to TOGETHER tokens through all blocks; last: also the numbers for the next one
     fn pass(mut self, ids: [int], last: bool) noalloc {
-        let (m, t, at) = (self.model, ids.len(), self.fed.len())
-        let d = m.dim
-        let table = m.at(m.table)
+        let (t, at) = (ids.len(), self.fed.len())
+        let d = self.model.dim
         let root = f32(d).sqrt()
         for i in 0..t {
-            table.row(ids[i], mut self.x[i * d..i * d + d])
-            if m.kind.root { for v in mut self.x[i * d..i * d + d] { v *= root } }
+            // Borrow the embedding matrix at the call. A local Weight would
+            // materialize the entire vocabulary on each pass under --copies.
+            self.model.token_row(ids[i], mut self.x[i * d..i * d + d])
+            if self.model.kind.root { for v in mut self.x[i * d..i * d + d] { v *= root } }
         }
-        for (k, turn) in m.turns.enumerate() {
+        for (k, turn) in self.model.turns.enumerate() {
             let half = turn.speed.len()
             for i in 0..t {
                 for c in 0..half {
@@ -453,21 +991,21 @@ impl Session {
                 }
             }
         }
-        for (l, b) in m.blocks.enumerate() {
-            norm(self.x[0..t * d], m.at(b.norm), m.eps, mut self.n[0..t * d])
+        for (l, b) in self.model.blocks.enumerate() {
+            norm(self.x[0..t * d], self.model.at(b.norm), self.model.eps, mut self.n[0..t * d])
             self.attend(l, b.heads, t, at)
             self.add(b.after, t)
-            norm(self.x[0..t * d], m.at(b.mlp_norm), m.eps, mut self.n[0..t * d])
+            norm(self.x[0..t * d], self.model.at(b.mlp_norm), self.model.eps, mut self.n[0..t * d])
             match b.mlp {
-                One(h) => layers(m, h, self.n[0..t * d], mut self.up, mut self.gate, mut self.y[0..t * d])
+                One(h) => layers(self.model, h, self.n[0..t * d], mut self.up, mut self.gate, mut self.y[0..t * d])
                 Many(e) => self.experts(e, t)
             }
             self.add(b.mlp_after, t)
         }
         for i in ids { self.fed.push(i) }
         if last {
-            norm(self.x[(t - 1) * d..t * d], m.at(m.last), m.eps, mut self.n[0..d])
-            m.at(m.out).products(self.n[0..d], mut self.numbers)
+            norm(self.x[(t - 1) * d..t * d], self.model.at(self.model.last), self.model.eps, mut self.n[0..d])
+            self.model.project(self.model.out, self.n[0..d], mut self.numbers)
         }
     }
 
@@ -482,26 +1020,32 @@ impl Session {
 
     /// Attention of block l for t tokens, whose rows stand in n; the result goes to y
     fn attend(mut self, l: int, h: Heads, t: int, at: int) noalloc {
-        let m = self.model
-        let (d, w, all, few) = (m.dim, h.width, h.count * h.width, h.groups * h.width)
-        m.at(h.q).products(self.n[0..t * d], mut self.q[0..t * all])
-        m.at(h.k).products(self.n[0..t * d], mut self.k[0..t * few])
-        m.at(h.v).products(self.n[0..t * d], mut self.v[0..t * few])
-        if h.q_bias >= 0 { add_bias(mut self.q[0..t * all], m.at(h.q_bias), mut self.o) }
-        if h.k_bias >= 0 { add_bias(mut self.k[0..t * few], m.at(h.k_bias), mut self.o) }
-        if h.v_bias >= 0 { add_bias(mut self.v[0..t * few], m.at(h.v_bias), mut self.o) }
-        if h.q_norm >= 0 { norm(self.q[0..t * all], m.at(h.q_norm), m.eps, mut self.o[0..t * all]); for i in 0..t * all { self.q[i] = self.o[i] } }
-        if h.k_norm >= 0 { norm(self.k[0..t * few], m.at(h.k_norm), m.eps, mut self.o[0..t * few]); for i in 0..t * few { self.k[i] = self.o[i] } }
+        let (d, w, all, few) = (self.model.dim, h.width, h.count * h.width, h.groups * h.width)
+        self.model.project(h.q, self.n[0..t * d], mut self.q[0..t * all])
+        self.model.project(h.k, self.n[0..t * d], mut self.k[0..t * few])
+        self.model.project(h.v, self.n[0..t * d], mut self.v[0..t * few])
+        if h.q_bias >= 0 { add_bias(mut self.q[0..t * all], self.model.at(h.q_bias), mut self.o) }
+        if h.k_bias >= 0 { add_bias(mut self.k[0..t * few], self.model.at(h.k_bias), mut self.o) }
+        if h.v_bias >= 0 { add_bias(mut self.v[0..t * few], self.model.at(h.v_bias), mut self.o) }
+        if h.q_norm >= 0 { norm(self.q[0..t * all], self.model.at(h.q_norm), self.model.eps, mut self.o[0..t * all]); for i in 0..t * all { self.q[i] = self.o[i] } }
+        if h.k_norm >= 0 { norm(self.k[0..t * few], self.model.at(h.k_norm), self.model.eps, mut self.o[0..t * few]); for i in 0..t * few { self.k[i] = self.o[i] } }
         let half = w / 2
         for i in 0..t {
             let (c, s) = (self.cos[h.turn][i * half..i * half + half], self.sin[h.turn][i * half..i * half + half])
-            for a in 0..h.count { turn_head(mut self.q[i * all + a * w..i * all + a * w + w], c, s, m.kind.neighbours) }
+            for a in 0..h.count { turn_head(mut self.q[i * all + a * w..i * all + a * w + w], c, s, self.model.kind.neighbours) }
             for g in 0..h.groups {
-                turn_head(mut self.k[i * few + g * w..i * few + g * w + w], c, s, m.kind.neighbours)
-                let place = (g * m.context + at + i) * w
-                for j in 0..w {
-                    self.keys[l][place + j] = f16(self.k[i * few + g * w + j])
-                    self.values[l][place + j] = f16(self.v[i * few + g * w + j])
+                turn_head(mut self.k[i * few + g * w..i * few + g * w + w], c, s, self.model.kind.neighbours)
+                let place = (g * self.model.context + at + i) * w
+                if self.model.f32_inputs {
+                    for j in 0..w {
+                        self.wide_keys[l][place + j] = self.k[i * few + g * w + j]
+                        self.wide_values[l][place + j] = self.v[i * few + g * w + j]
+                    }
+                } else {
+                    for j in 0..w {
+                        self.keys[l][place + j] = f16(self.k[i * few + g * w + j])
+                        self.values[l][place + j] = f16(self.v[i * few + g * w + j])
+                    }
                 }
             }
         }
@@ -510,20 +1054,26 @@ impl Session {
             let end = at + i + 1
             let start = if h.window > 0 { (end - h.window).max(0) } else { 0 }
             for a in 0..h.count {
-                let first = (a * h.groups / h.count * m.context + start) * w
-                attention(self.q[i * all + a * w..i * all + a * w + w], self.keys[l][first..first + (end - start) * w], self.values[l][first..first + (end - start) * w], scale,
-                    mut self.score[0..end - start], mut self.o[i * all + a * w..i * all + a * w + w])
+                let first = (a * h.groups / h.count * self.model.context + start) * w
+                let last = first + (end - start) * w
+                let from = i * all + a * w
+                if self.model.f32_inputs {
+                    attention(self.q[from..from + w], self.wide_keys[l][first..last], self.wide_values[l][first..last], scale,
+                        mut self.score[0..end - start], mut self.o[from..from + w])
+                } else {
+                    attention(self.q[from..from + w], self.keys[l][first..last], self.values[l][first..last], scale,
+                        mut self.score[0..end - start], mut self.o[from..from + w])
+                }
             }
         }
-        m.at(h.out).products(self.o[0..t * all], mut self.y[0..t * d])
+        self.model.project(h.out, self.o[0..t * all], mut self.y[0..t * d])
     }
 
     /// A mixture of experts for t tokens. Each expert takes the rows of all tokens that chose it in one pass, so its matrices are read once;
     /// the parts of a token are added in the order of the experts, whoever else is in the pass
     fn experts(mut self, e: Experts, t: int) noalloc {
-        let m = self.model
-        let d = m.dim
-        m.at(e.router).products(self.n[0..t * d], mut self.router[0..t * e.count])
+        let d = self.model.dim
+        self.model.project(e.router, self.n[0..t * d], mut self.router[0..t * e.count])
         for i in 0..t {
             mut row = mut self.router[i * e.count..i * e.count + e.count]
             shares(mut row)
@@ -538,7 +1088,7 @@ impl Session {
                 sum += row[best]
                 row[best] = -1
             }
-            if m.kind.scores == Share { for u in 0..e.used { self.share[i * e.used + u] /= sum } }
+            if self.model.kind.scores == Share { for u in 0..e.used { self.share[i * e.used + u] /= sum } }
         }
         for v in mut self.y[0..t * d] { v = 0 }
         for k in 0..e.count {
@@ -552,15 +1102,15 @@ impl Session {
                 }
             }
             if n == 0 { continue }
-            expert(m, e, k, self.some[0..n * d], mut self.up, mut self.gate, mut self.some_y[0..n * d])
+            expert(self.model, e, k, self.some[0..n * d], mut self.up, mut self.gate, mut self.some_y[0..n * d])
             for r in 0..n {
                 let (to, part) = (self.who[r] / e.used * d, self.share[self.who[r]])
                 for j in 0..d { self.y[to + j] += part * self.some_y[r * d + j] }
             }
         }
         if let Some(s) = e.shared {
-            layers(m, s, self.n[0..t * d], mut self.up, mut self.gate, mut self.some_y[0..t * d])
-            if e.shared_gate >= 0 { m.at(e.shared_gate).products(self.n[0..t * d], mut self.router[0..t]) }
+            layers(self.model, s, self.n[0..t * d], mut self.up, mut self.gate, mut self.some_y[0..t * d])
+            if e.shared_gate >= 0 { self.model.project(e.shared_gate, self.n[0..t * d], mut self.router[0..t]) }
             for i in 0..t {
                 let part = if e.shared_gate >= 0 { self.router[i].sigmoid() } else { 1 }
                 for j in 0..d { self.y[i * d + j] += part * self.some_y[i * d + j] }
@@ -571,20 +1121,46 @@ impl Session {
 
 /// down(act(gate(x)) * up(x)), or down(act(up(x))) without a gate
 fn layers(m: Model, h: Layers, x: [f32], mut up: [f32], mut gate: [f32], mut out: [f32]) noalloc {
-    gated(m.kind.act, m.at(h.up), if h.gate >= 0 { Some(m.at(h.gate)) } else { None }, m.at(h.down), h.hidden, x, mut up, mut gate, mut out)
+    gated(m, h.up, h.gate, h.down, 0, h.hidden, x, mut up, mut gate, mut out)
 }
 fn expert(m: Model, e: Experts, k: int, x: [f32], mut up: [f32], mut gate: [f32], mut out: [f32]) noalloc {
-    gated(m.kind.act, m.at(e.up).part(k), if e.gate >= 0 { Some(m.at(e.gate).part(k)) } else { None }, m.at(e.down).part(k), e.hidden, x, mut up, mut gate, mut out)
+    gated(m, e.up, e.gate, e.down, k, e.hidden, x, mut up, mut gate, mut out)
 }
-fn gated(a: Act, w_up: weights.Weight, w_gate: weights.Weight?, w_down: weights.Weight, hidden: int, x: [f32], mut up: [f32], mut gate: [f32], mut out: [f32]) noalloc {
-    let n = x.len() / w_up.shape[1] * hidden
-    w_up.products(x, mut up[0..n])
-    if let Some(g) = w_gate {
-        g.products(x, mut gate[0..n])
-        act(a, mut gate[0..n])
+fn gated(m: Model, w_up: int, w_gate: int, w_down: int, part: int, hidden: int, x: [f32], mut up: [f32], mut gate: [f32], mut out: [f32]) noalloc {
+    let n = x.len() / m.w.entries[w_up].shape[^1] * hidden
+    m.project(w_up, x, mut up[0..n], part)
+    if w_gate >= 0 {
+        m.project(w_gate, x, mut gate[0..n], part)
+        act(m.kind.act, mut gate[0..n])
         for i in 0..n { up[i] *= gate[i] }
-    } else { act(a, mut up[0..n]) }
-    w_down.products(up[0..n], mut out)
+    } else { act(m.kind.act, mut up[0..n]) }
+    m.project(w_down, up[0..n], mut out, part)
+}
+
+// Borrow at the call site. A local Weight bound to the result of a branch
+// would copy the entire projection on every token under --copies.
+fn apply_projection(w: weights.Weight, x: [f32], mut y: [f32], exact: bool) noalloc {
+    if exact { ggml.forward(w, x, mut y) } else { w.products(x, mut y) }
+}
+
+fn add_factors(a: [f32], b: [f32], rows: int, cols: int, rank: int, part: int, scale: f32, x: [f32], mut y: [f32]) noalloc {
+    mut z = [f32(0); 256]
+    for i in 0..x.len() / cols {
+        let v = x[i * cols..(i + 1) * cols]
+        mut k = 0
+        while k < rank {
+            let n = (rank - k).min(z.len())
+            for j in 0..n {
+                let at = (part * rank + k + j) * cols
+                z[j] = v.dot(a[at..at + cols])
+            }
+            for r in 0..rows {
+                let at = (part * rows + r) * rank + k
+                y[i * rows + r] += scale * z[..n].dot(b[at..at + n])
+            }
+            k += n
+        }
+    }
 }
 
 /// Turns the pairs of a head by the angles of its position
@@ -599,7 +1175,7 @@ fn turn_head(mut x: [f32], c: [f32], s: [f32], neighbours: bool) noalloc {
 }
 
 /// One head at one position: out[c] = sum[j](share of q · k[j] * v[j, c]) over the positions it sees
-fn attention(q: [f32], keys: [f16], values: [f16], scale: f32, mut score: [f32], mut out: [f32]) noalloc {
+fn attention<T: Num>(q: [f32], keys: [T], values: [T], scale: f32, mut score: [f32], mut out: [f32]) noalloc {
     let w = q.len()
     for j in 0..score.len() { score[j] = sum[c in 0..w](q[c] * f32(keys[j * w + c])) * scale }
     shares(mut score)
@@ -634,13 +1210,23 @@ impl Session {
             }
         }
         if let Some(g) = how.grammar { if self.writing is None { self.writing = Some(Writing.new(g)) } }
-        let id = self.choose(how)
-        // most tokens fit; only when one does not, all are looked at
-        let id = if self.allowed(id) { id } else {
-            mut any = false
-            for i in 0..self.numbers.len() { if self.allowed(i) { any = true } else { self.numbers[i] = -f32.INFINITY } }
-            if !any { return Err(Error("no token of the model continues the grammar")) }
-            self.choose(how)
+        mut id = self.choose(how)
+        // The common case needs one grammar check. At temperature zero keep the
+        // first maximum, testing only candidates that can still beat it. A full
+        // vocabulary of multi-byte strings can be very expensive to parse.
+        if let Some(w) = self.writing {
+            if !w.allowed(self.model.tokenizer, self.model.stops, id) {
+                if !((how.temperature ?? self.model.advice.temperature ?? 0) > 0) {
+                    id = w.best(self.model.tokenizer, self.model.stops, self.numbers)
+                } else {
+                    let any = w.mask(self.model.tokenizer, self.model.stops, mut self.numbers)
+                    id = if any { self.choose(how) } else { -1 }
+                    // A degenerate distribution (all legal scores -infinity)
+                    // must not bring a forbidden id back through the fallback.
+                    if id >= 0 && !w.allowed(self.model.tokenizer, self.model.stops, id) { id = -1 }
+                }
+                if id < 0 { return Err(Error("no token of the model continues the grammar")) }
+            }
         }
         if self.model.stops.contains(id) { return Ok(None) }
         if let Some(w) = mut self.writing { w.take(self.model.tokenizer.bytes(id)) }
@@ -648,15 +1234,8 @@ impl Session {
         Ok(Some(id))
     }
 
-    fn allowed(self, id: int) -> bool {
-        let Some(w) = self.writing else { return true }
-        if self.model.stops.contains(id) { return w.complete() }
-        let b = self.model.tokenizer.bytes(id)
-        !b.is_empty() && self.model.tokenizer.kinds[id] != token.CONTROL && w.fits(b)
-    }
-
     fn choose(self, how: Sampler) -> int {
-        let x = self.numbers
+        let x = self.numbers[..]
         let advice = self.model.advice
         let t = how.temperature ?? advice.temperature ?? 0
         mut best = 0
@@ -985,6 +1564,30 @@ impl Maker {
 struct Writing { g: Grammar, nodes: List<(int, int)> = [], known: Map<(int, int), int> = Map(), tops: List<int> = [], done: bool = false }
 
 impl Writing {
+    // The parser needs token bytes and stops, never a copy of the session,
+    // its model or the KV cache. Keep that boundary even under --copies.
+    fn allowed(self, vocab: token.Tokenizer, stops: [int], id: int) -> bool {
+        if stops.contains(id) { return self.complete() }
+        let b = vocab.bytes(id)
+        !b.is_empty() && vocab.kinds[id] != token.CONTROL && self.fits(b)
+    }
+
+    fn best(self, vocab: token.Tokenizer, stops: [int], scores: [f32]) -> int {
+        mut id = -1
+        for i in 0..scores.len() {
+            if (id < 0 || scores[i] > scores[id] || scores[id].is_nan()) && self.allowed(vocab, stops, i) { id = i }
+        }
+        id
+    }
+
+    fn mask(self, vocab: token.Tokenizer, stops: [int], mut scores: [f32]) -> bool {
+        mut any = false
+        for i in 0..scores.len() {
+            if self.allowed(vocab, stops, i) { any = true } else { scores[i] = -f32.INFINITY }
+        }
+        any
+    }
+
     fn new(g: Grammar) -> Writing {
         mut w = Writing(g: g)
         for start in g.rules[0] { w.enter(start, -1) }
@@ -1026,7 +1629,11 @@ impl Writing {
     /// Whether these bytes can come next
     fn fits(self, b: [u8]) -> bool {
         if b.is_empty() { return true }
-        if !self.tops.any(|n| has(self.g.items[self.nodes[n].0], b[0])) { return false }
+        mut first = false
+        for n in self.tops {
+            if has(self.g.items[self.nodes[n].0], b[0]) { first = true; break }
+        }
+        if !first { return false }
         mut w = self
         for x in b { w.step(x); if w.tops.is_empty() && !w.done { return false } }
         true
@@ -1048,8 +1655,36 @@ pub struct Limits { pub max_tokens: int = 4096, pub max_rounds: int = 32, pub ti
 /// The last answer; the tokens are those of all rounds
 pub struct Reply { pub text: str, pub stop_reason: StopReason, pub input_tokens: int, pub output_tokens: int }
 
+impl Model {
+    /// Starts a conversation using this model's own chat template. Keep the Chat between calls to send.
+    pub fn chat(self, system: str = "", tools: List<tools.Tool> = [], sampler: Sampler = Sampler(), limits: Limits = Limits()) -> Chat<Session> {
+        llm.chat(self.session(), system: system, tools: tools, sampler: sampler, limits: limits)
+    }
+
+    /// Continues raw text in a fresh session. The callback sees only complete characters of the continuation.
+    /// By default generate up to 128 tokens in the remaining context. An explicit budget still uses Session.next's context check.
+    pub fn complete(self, prompt: str, max_tokens: int? = None, sampler: Sampler = Sampler(), on: fn(str) = |piece| {}) -> Reply ! Error {
+        if let Some(n) = max_tokens { if n < 0 { return Err(Error("max_tokens must be nonnegative")) } }
+        let ids = self.tokenizer.encode(prompt)
+        mut s = self.session()
+        s.feed(ids)?
+        let budget = max_tokens ?? (self.context - ids.len()).min(128)
+        if budget == 0 && max_tokens is None { return Err(Error("no context left for a continuation", TooBig)) }
+        mut (decoder, text, n, why) = (self.tokenizer.decoder(), String(), 0, StopReason.MaxTokens)
+        while n < budget {
+            let Some(id) = s.next(sampler)? else { why = End; break }
+            n += 1
+            let piece = decoder.push(id)
+            if !piece.is_empty() { text += piece; on(piece) }
+            if let Some(w) = s.writing { if w.finished() { why = End; break } }
+        }
+        Ok(Reply(text: text, stop_reason: why, input_tokens: ids.len(), output_tokens: n))
+    }
+}
+
 /// Somebody who answers a conversation: a session of a model, a hosted model, or a structure of a test. One turn: the message that comes
-/// next, and why it ended. A message has calls only when the model has stopped to have them run
+/// next, and why it ended. A message has calls only when the model has stopped to have them run.
+/// A speaker that gives the text in the message alone may leave Reply.text empty.
 pub trait Speaker {
     fn turn(mut self, messages: [token.Message], tools: [tools.Tool], how: Sampler, limits: Limits, on: fn(Event)) -> (token.Message, Reply) ! Error
 }
@@ -1063,21 +1698,49 @@ pub fn chat<S: Speaker>(speaker: S, system: str = "", tools: List<tools.Tool> = 
     Chat(speaker: speaker, messages: first, tools: tools, sampler: sampler, limits: limits)
 }
 
+fn typed_answer<T>(r: Reply, max_tokens: int) -> T ! Error {
+    match r.stop_reason {
+        End => json.parse<T>(json.stringify(without_nulls(json.parse<Json>(r.text)?))).context("the answer")
+        MaxTokens => Err(Error(f"the answer is not complete after {max_tokens} tokens", TooBig))
+        _ => Err(Error("the model gives no answer"))
+    }
+}
+
 impl<S: Speaker> Chat<S> {
     /// Asks, runs the tools that the model wants, gives it all their results, and asks again until it ends or a limit is reached. A tool
     /// that fails tells the model why. After an Err the messages are those from before the call
     @alias("ask_text", "say") pub fn send(mut self, text: str, on: fn(Event) = |e| {}) -> Reply ! Error { self.talk(text, self.tools, self.sampler, on) }
 
     /// The answer as a value: the model can write nothing but the JSON of T. Tools are not offered:
-    /// for a file a grammar holds the model to it, for a hosted model the schema that goes along
+    /// for a file a grammar holds the model to it, for a hosted model the schema that goes along.
+    /// A failed request leaves the conversation as it was.
     @alias("extract", "structured") pub fn ask<T>(mut self, text: str) -> T ! Error {
+        let before = self.messages.len()
         mut how = self.sampler
         how.grammar = Some(Grammar.of<T>())
         let r = self.talk(text, [], how, |_| {})?
-        match r.stop_reason {
-            End => json.parse<T>(json.stringify(without_nulls(json.parse<Json>(r.text)?))).context("the answer")
-            MaxTokens => Err(Error(f"the answer is not complete after {self.limits.max_tokens} tokens", TooBig))
-            _ => Err(Error("the model gives no answer"))
+        let result = typed_answer<T>(r, self.limits.max_tokens)
+        if result.is_err() { self.messages.truncate(before) }
+        result
+    }
+
+    /// Ask for a T and check its meaning before keeping the exchange.
+    /// On a validation error an optional correction is appended to the
+    /// original question once. No rejected answer or validator diagnostic
+    /// is sent back. Each attempt uses the normal limits and no tools.
+    pub fn ask_checked<T>(mut self, text: str, validate: fn(T) ! Error, retry: str = "") -> T ! Error {
+        let before = self.messages.len()
+        mut question = text
+        loop {
+            let value = self.ask<T>(question)?
+            match validate(value) {
+                Ok(_) => return Ok(value)
+                Err(e) => {
+                    self.messages.truncate(before)
+                    if retry.is_empty() || question != text { return Err(e) }
+                    question = f"{text}\n{retry}"
+                }
+            }
         }
     }
 
@@ -1103,7 +1766,8 @@ impl<S: Speaker> Chat<S> {
                 }
                 let why = if m.calls.is_empty() { r.stop_reason } else if late { Timeout } else { MaxRounds }
                 on(Stopped(why))
-                return Ok(Reply(text: r.text, stop_reason: why, input_tokens: input, output_tokens: output))
+                let answer = if r.text.is_empty() { m.text } else { r.text }
+                return Ok(Reply(text: answer, stop_reason: why, input_tokens: input, output_tokens: output))
             }
             mut results: List<token.CallResult> = []
             for c in m.calls {
@@ -1139,11 +1803,93 @@ fn without_nulls(j: Json) -> Json {
 
 // ---- a model of this machine -----------------------------------------------------------------------------------------
 
+// JSON Schema lists the names of required fields twice. A short type for
+// tables of simple records names each field once, after the user's data.
+// This is a prompt hint only. The grammar still checks the original schema,
+// including the distinction between integer and number.
+struct RecordHint { text: String = "", table: bool = false }
+
+impl RecordHint {
+    fn write(mut self, j: Json, depth: int) -> bool {
+        if depth > 12 || self.text.len() > 4096 { return false }
+        let kind = j["type"].as_str() ?? ""
+        let keys = j.items().len()
+        if kind == "object" {
+            let fields = j["properties"].items()
+            let Some(required) = j["required"].as_array() else { return false }
+            if keys != 3 || fields.is_empty() || fields.len() != required.len() { return false }
+            self.text += "{ "
+            for (i, (name, field)) in fields.enumerate() {
+                if name.is_empty() || required[i].as_str() != Some(name) { return false }
+                for (k, c) in name.chars().enumerate() {
+                    if !(c.is_alphabetic() || c == '_' || (k > 0 && c.is_digit())) { return false }
+                }
+                if i > 0 { self.text += ", " }
+                self.text += name
+                self.text += ": "
+                if !self.write(field, depth + 1) { return false }
+            }
+            self.text += " }"
+        } else if kind == "array" {
+            if keys != 2 { return false }
+            let item = j["items"]
+            if item["type"].as_str() == Some("object") { self.table = true }
+            self.text += "Array<"
+            if !self.write(item, depth + 1) { return false }
+            self.text += ">"
+        } else {
+            if keys != 1 || !["boolean", "number", "integer", "string"].contains(kind) { return false }
+            self.text += kind
+        }
+        true
+    }
+}
+
+// Keep the format and the data in the same user turn. Descriptions and
+// questions are never placed in a system message or saved with the hint.
+fn local_prompt(messages: [token.Message], how: Sampler) -> [token.Message] {
+    let Some(g) = how.grammar else { return messages }
+    if g.schema.is_null() || messages.is_empty() || messages[^1].role != User { return messages }
+    mut prompt = List.from(messages)
+    mut hint = RecordHint()
+    prompt[^1].text = if hint.write(g.schema, 0) && hint.table {
+        f"{messages[^1].text}\nReturn only JSON matching this type:\n{hint.text}"
+    } else {
+        f"{messages[^1].text}\nReturn only a JSON value matching this schema. Keep lists concise and avoid repeating items unless requested.\n{json.stringify(g.schema)}"
+    }
+    prompt
+}
+
+// Constrain the payload only after the model chooses to open <tool_call>.
+// Each name is paired with its own argument grammar. References in one
+// tool's schema must never resolve to the definitions of another tool.
+fn tool_payload(offered: [tools.Tool]) -> Grammar ! Error {
+    mut b = Maker()
+    let start = b.rule()
+    let space = b.one([[], b.text("\n"), b.text(" ")])
+    let (colon, comma) = (b.sign(":"), b.sign(","))
+    for t in offered {
+        b.refs = Map()
+        b.root = t.input
+        let args = b.schema(t.input, 0).context(f"arguments of {t.name}")?
+        mut w: List<Item> = [Rule(space)]
+        w.extend(b.text("{\"name\""))
+        w.push(Rule(colon))
+        w.extend(b.text(json.stringify(t.name)))
+        w.push(Rule(comma))
+        w.extend(b.text("\"arguments\""))
+        w.extend([Rule(colon), Rule(args)])
+        w.extend(b.text("}"))
+        b.way(start, w)
+    }
+    Ok(b.g)
+}
+
 /// Goes back to the last token that the conversation has in common with what the session has seen, so only what is new goes through the model
 impl Speaker for Session {
     fn turn(mut self, messages: [token.Message], tools: [tools.Tool], how: Sampler, limits: Limits, on: fn(Event)) -> (token.Message, Reply) ! Error {
         let start = time.now()
-        let ids = self.model.tokenizer.apply_chat_template(messages, tools)?
+        let ids = self.model.tokenizer.apply_chat_template(local_prompt(messages, how), tools)?
         if ids.is_empty() { return Err(Error("the template of the model writes nothing for this conversation")) }
         mut same = 0
         while same < ids.len() - 1 && same < self.fed.len() && ids[same] == self.fed[same] { same += 1 }
@@ -1155,8 +1901,23 @@ impl Speaker for Session {
             if start.elapsed() >= limits.timeout { why = Timeout; break }
             let Some(id) = self.next(how)? else { why = End; break }
             n += 1
-            s.push(d.push(id), on)
-            if let Some(w) = self.writing { if w.finished() { why = End; break } }
+            let before = s.raw.len()
+            let piece = d.push(id)
+            // A marker inside a structured value is part of the value.
+            if how.grammar is Some(_) { s.say(piece, on) } else { s.push(piece, on) }
+            if how.grammar is None && !tools.is_empty() && s.place == 2 && s.raw.len() > before {
+                mut w = Writing.new(tool_payload(tools)?)
+                w.take(s.raw[^1].bytes())
+                self.writing = Some(w)
+            }
+            if let Some(w) = self.writing {
+                if w.finished() {
+                    if how.grammar is Some(_) { why = End; break }
+                    // A tool payload is complete. Let the model close its
+                    // template marker and optionally make further calls.
+                    self.writing = None
+                }
+            }
         }
         s.end(on)
         let calls = if why == End && how.grammar is None { s.calls() } else { [] }
@@ -1234,12 +1995,24 @@ impl Sorter {
 pub enum Api { Messages, Responses, Completions }
 
 /// A model of a service. The key goes only into the header of a request and cannot be printed
-pub struct Remote { api: Api, model: String, key: crypto.Secret<str>, url: String, extra: Json }
+pub struct Remote { api: Api, model: String, key: crypto.Secret<str>, url: String, extra: Json, loopback: bool = false }
 
 /// url "": the usual address of the service, otherwise the whole address that takes the requests; extra: members that are added to every
 /// request, for settings that have no name here: ```let r = llm.remote(Messages, "a-model", crypto.Secret.from_text("key")); true```
 pub fn remote(api: Api, model: str, key: crypto.Secret<str>, url: str = "", extra: Json? = None) -> Remote {
     let usual = match api { Messages => "https://api.anthropic.com/v1/messages", Responses => "https://api.openai.com/v1/responses", Completions => "https://api.openai.com/v1/chat/completions" }
+    // An explicit URL always belongs to the application. The launch option
+    // can replace a provider default only, and never sends its credentials.
+    if url.is_empty() {
+        for line in (str.from_utf8(sys.rights_text()) ?? "").lines() {
+            if let Some(port) = line.strip_prefix("llm.loopback ") {
+                if port.len() > 0 && port.len() <= 5 && port.bytes().all(|x| x.is_digit()) {
+                    let path = match api { Messages => "messages", Responses => "responses", Completions => "chat/completions" }
+                    return Remote(api: api, model: model, key: crypto.Secret.from_text(""), url: f"http://127.0.0.1:{port}/v1/{path}", extra: extra ?? Json(), loopback: true)
+                }
+            }
+        }
+    }
     Remote(api: api, model: model, key: key, url: if url == "" { usual } else { url }, extra: extra ?? Json())
 }
 
@@ -1250,8 +2023,11 @@ impl Speaker for Remote {
     fn turn(mut self, messages: [token.Message], tools: [tools.Tool], how: Sampler, limits: Limits, on: fn(Event)) -> (token.Message, Reply) ! Error {
         let start = time.now()
         let body = request(self.api, self.model, messages, tools, how, limits, self.extra)
-        mut headers: Map<str, str> = Map()
-        if self.api == Messages { headers = {"content-type": "application/json", "x-api-key": self.key.expose(), "anthropic-version": "2026-10-21"} } else { headers = {"content-type": "application/json", "authorization": f"Bearer {self.key.expose()}"} }
+        mut headers: Map<str, str> = {"content-type": "application/json"}
+        if self.api == Messages {
+            headers["anthropic-version"] = "2026-10-21"
+            if !self.loopback { headers["x-api-key"] = self.key.expose() }
+        } else if !self.loopback { headers["authorization"] = f"Bearer {self.key.expose()}" }
         mut tries = 0
         loop {
             let left = limits.timeout - start.elapsed()
@@ -1801,6 +2577,68 @@ test "schemas in the form of the services" {
     let s = strict(json.parse<Json>("{\"type\":\"object\",\"properties\":{\"a\":{\"type\":\"integer\",\"minimum\":0},\"b\":{\"default\":1,\"type\":\"number\"}},\"required\":[\"a\"]}").unwrap())
     assert f"{s}" == "{\"type\":\"object\",\"properties\":{\"a\":{\"type\":\"integer\"},\"b\":{\"anyOf\":[{\"type\":\"number\"},{\"type\":\"null\"}]}},\"required\":[\"a\",\"b\"],\"additionalProperties\":false}", f"{s}"
     assert f"{without_nulls(json.parse<Json>("{\"a\":null,\"b\":[{\"c\":null}],\"d\":0}").unwrap())}" == "{\"b\":[{}],\"d\":0}"
+}
+
+test "local calls associate the name with just that tool's argument schema" {
+    let a: Json = {"$ref": "#/$defs/Args", "$defs": {"Args": {"type": "object", "properties": {"n": {"type": "integer"}}, "required": ["n"]}}}
+    let b: Json = {"$ref": "#/$defs/Args", "$defs": {"Args": {"type": "object", "properties": {"s": {"type": "string"}}, "required": ["s"]}}}
+    let g = tool_payload([tools.Tool(name: "count", doc: "", input: a, call: |j| Ok(j)),
+                          tools.Tool(name: "echo", doc: "", input: b, call: |j| Ok(j))]).unwrap()
+    assert g.accepts("\n{\"name\": \"count\", \"arguments\": {\"n\": 27}}")
+    assert g.accepts("{\"name\":\"echo\",\"arguments\":{\"s\":\"x\"}}")
+    assert !g.accepts("{\"name\":\"echo\",\"arguments\":{\"n\":27}}")
+    assert !g.accepts("{\"name\":\"count\",\"arguments\":{\"n\":\"27\"}}")
+    assert !g.accepts("{\"name\":\"other\",\"arguments\":{\"n\":27}}")
+    assert !g.accepts("{{\"name\":\"count\",\"arguments\":{\"n\":27}}")
+    assert !g.accepts("{\"name\":\"count\",\"arguments\":{}}")
+}
+
+test "a local typed prompt keeps the original history and unstructured questions" {
+    let m = [token.Message(role: System, text: "answer"), token.Message(role: User, text: "which?")]
+    assert local_prompt(m, Sampler()) == m
+    assert local_prompt(m, Sampler(grammar: Grammar.one_of(["x", "y"]))) == m
+    let g = Grammar.of<List<bool>>()
+    let prompt = local_prompt(m, Sampler(grammar: g))
+    assert prompt.len() == 2 && prompt[0] == m[0] && prompt[1].role == User
+    assert prompt[1].text.starts_with("which?\n") && prompt[1].text.ends_with(json.stringify(g.schema))
+    assert m[1].text == "which?"
+}
+
+test "a list of records keeps its exact grammar and all schema constraints" {
+    let row: Json = {"type": "object", "properties": {"value": {"type": "integer"}}, "required": ["value"]}
+    let g = Grammar.from_schema({"type": "array", "items": row})?
+    let m = [token.Message(role: System, text: "rules"), token.Message(role: User, text: "source")]
+    let prompt = local_prompt(m, Sampler(grammar: g))
+    assert prompt.len() == 2 && m[1].text == "source" && prompt[0] == m[0] && prompt[1].role == User
+    assert prompt[1].text == "source\nReturn only JSON matching this type:\nArray<{ value: integer }>"
+    assert g.accepts("[]") && g.accepts("[{\"value\":2}]") && g.accepts("[{\"value\":2},{\"value\":2}]")
+    assert !g.accepts("[{\"value\":2.5}]") && !g.accepts("[{}]")
+    let fixed: Json = {"type": "array", "items": row, "minItems": 1, "maxItems": 1}
+    let described: Json = {"type": "array", "items": row, "description": "keep order"}
+    let optional: Json = {"type": "array", "items": {"type": "object", "properties": row["properties"], "required": []}}
+    for schema in [fixed, described, optional] {
+        let how = Sampler(grammar: Grammar.from_schema(schema)?)
+        let question = local_prompt(m, how)
+        assert question[1].text.ends_with(json.stringify(schema))
+    }
+}
+
+test "grammar search keeps the first legal maximum and excludes special tokens" {
+    let vocab = token.Tokenizer.train("", special: ["<special>"])
+    let w = Writing.new(Grammar.one_of(["a", "b"]))
+    let a = vocab.encode("a")[0]
+    let b = vocab.encode("b")[0]
+    let c = vocab.encode("c")[0]
+    mut scores = List<f32>()
+    scores.resize(vocab.len(), 0)
+    scores[a] = 2
+    scores[b] = 2
+    scores[c] = 3
+    assert w.best(vocab, [], scores) == a.min(b)
+    assert w.best(vocab, [a], scores) == b
+    assert w.best(vocab, [a, b], scores) == -1
+    assert w.mask(vocab, [a], mut scores) && scores[b] == 2
+    assert scores[a] == -f32.INFINITY && scores[c] == -f32.INFINITY
 }
 
 test "the text of a local model is taken apart" {

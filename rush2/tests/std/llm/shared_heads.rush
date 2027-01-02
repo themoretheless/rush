@@ -1,0 +1,37 @@
+//! Compare directly shared key/value heads with explicit expansion.
+type Cube = Tensor<f32, [_, _, _]>
+struct Weights { q, k, v: Cube }
+fn expand(x: Cube, heads: int) -> Cube {
+    let (t, g, d) = (x.shape[0], x.shape[1], x.shape[2])
+    let ids = (0..t * heads).map(|i| i * g / heads).collect<List<int>>()
+    nn.embedding(x.reshape([t * g, d]), ids).reshape([t, heads, d])
+}
+fn explicit(w: Weights, causal: bool) -> Cube {
+    let h = w.q.shape[1]
+    nn.attention(w.q, expand(w.k, h), expand(w.v, h), causal:)
+}
+fn check(groups: int, causal: bool, mut rng: Rng) {
+    let w = Weights(Cube.randn([4, 4, 2], mut rng), Cube.randn([4, groups, 2], mut rng), Cube.randn([4, groups, 2], mut rng))
+    let upstream = Cube.randn([4, 4, 2], mut rng)
+    assert nn.grouped_attention(w.q, w.k, w.v, causal:) == explicit(w, causal)
+    let (value, g) = nn.value_and_grad(|p| (nn.grouped_attention(p.q, p.k, p.v, causal:) * upstream).sum(), w)
+    let (ref_value, dg) = nn.value_and_grad(|p| (explicit(p, causal) * upstream).sum(), w)
+    assert value == ref_value && g.q == dg.q && g.k == dg.k && g.v == dg.v
+    // Each of these tensors has <=32 entries. Check every coordinate,
+    // including the keys and values shared across all the query heads.
+    assert nn.check_grad(|q| (nn.grouped_attention(q, w.k, w.v, causal:) * upstream).mean(), w.q, 0.01) < 0.001
+    assert nn.check_grad(|k| (nn.grouped_attention(w.q, k, w.v, causal:) * upstream).mean(), w.k, 0.01) < 0.001
+    assert nn.check_grad(|v| (nn.grouped_attention(w.q, w.k, v, causal:) * upstream).mean(), w.v, 0.01) < 0.001
+    // Above 64 entries check_grad uses random directions scaled by the parameter RMS.
+    assert nn.check_grad(|p| (nn.grouped_attention(p.q, p.k, p.v, causal:) * upstream).mean(), w) < 0.001
+}
+fn main() {
+    mut rng = Rng(seed: 794)
+    for g in [1, 2, 4] { for causal in [true, false] { check(g, causal, mut rng) } }
+    let w = Weights(Cube.randn([3, 4, 2], mut rng), Cube.randn([3, 2, 2], mut rng), Cube.randn([3, 2, 2], mut rng))
+    assert nn.grouped_attention(w.q, w.k, w.v, window: 1) == expand(w.v, 4)
+    let g = nn.grad(|p| nn.grouped_attention(p.q, p.k, p.v, window: 1).sum(), w)
+    assert g.q == Cube.zeros([3, 4, 2]) && g.k == Cube.zeros([3, 2, 2]) && g.v == Cube.full([3, 2, 2], 2)
+    assert nn.check_grad(|p| nn.grouped_attention(p.q, p.k, p.v, window: 2).mean(), w, 0.01) < 0.001
+    print("shared heads, explicit gather, windows and derivatives ok")
+}

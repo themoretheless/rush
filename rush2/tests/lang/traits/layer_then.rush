@@ -1,0 +1,7 @@
+//! spec: 11.5 the next stage must accept the previous output width
+//! error: E0308 at 6:22: Linear<7, 2>
+fn main() {
+    mut rng = Rng(seed: 10)
+    let a = nn.Linear<4, 8>.init(mut rng)
+    let bad = a.then(nn.Linear<7, 2>.init(mut rng))
+}

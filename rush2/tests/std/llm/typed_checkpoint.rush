@@ -1,0 +1,92 @@
+//! Restart typed AD with a fresh model. Every invalid file must leave
+//! parameters and optimizer unchanged, including the next update.
+use nn.{Decoder, Linear, Layer, Mat, Projection}
+type P = Projection<3, 2>
+type Net = Decoder<4, 8>
+const IDS: [int; 6] = [0, 1, 2, 3, 0, 1]
+
+fn adam(dir: str, mut rng: Rng) ! Error {
+    let path = f"{dir}/adam.safetensors"
+    let second = f"{dir}/other.safetensors"
+    mut net = Net.init<16>(1, 2, mut rng)
+    mut opt = nn.AdamW<Net>(lr: 0.008, weight_decay: 0.025, beta1: 0.83, beta2: 0.9995, eps: 3e-7)
+    mut twin = Net.init<16>(1, 2, mut rng)
+    mut resume = nn.AdamW<Net>(lr: 0.75)
+    opt.checkpoint(net, path)?
+    resume.resume(mut twin, path)?
+    assert twin(IDS) == net(IDS) && resume.steps_done() == 0
+    for _ in 0..3 {
+        let (_, g) = nn.value_and_grad(|m| m.loss(IDS), net)
+        opt.try_step(mut net, g)?
+    }
+    opt.checkpoint(net, path, tag: "objective-v1")?
+    let data = fs.read_bytes(path)?
+    let archive = safetensors.decode(data)?
+    assert archive.get("model.table").unwrap().shape == [4, 8]
+    assert archive.get("first.table").is_some() && archive.get("second.table").is_some()
+    assert resume.resume(mut twin, path, tag: "other").is_err()
+    assert resume.steps_done() == 0
+    resume.resume(mut twin, path, tag: "objective-v1")?
+    assert twin(IDS) == net(IDS) && resume.steps_done() == 3
+    assert resume.lr == opt.lr && resume.weight_decay == opt.weight_decay
+    assert resume.beta1 == opt.beta1 && resume.beta2 == opt.beta2 && resume.eps == opt.eps
+    mut wrong = nn.SGD<Net>()
+    assert wrong.resume(mut twin, path, tag: "objective-v1").is_err()
+    mut other = Net.init<16>(1, 1, mut rng)
+    let before = safetensors.encode(other)
+    assert resume.resume(mut other, path, tag: "objective-v1").is_err()
+    assert before == safetensors.encode(other)
+    mut broken = data
+    broken[^4] ^= 1
+    fs.write_bytes(second, broken)?
+    assert resume.resume(mut twin, second, tag: "objective-v1").is_err()
+    fs.write_bytes(second, data[..^1])?
+    assert resume.resume(mut twin, second, tag: "objective-v1").is_err()
+    assert resume.steps_done() == 3 && safetensors.encode(twin) == safetensors.encode(net)
+    opt.try_step(mut net, nn.grad(|m| m.loss(IDS), net))?
+    resume.try_step(mut twin, nn.grad(|m| m.loss(IDS), twin))?
+    assert safetensors.encode(twin) == safetensors.encode(net)
+    opt.checkpoint(net, path, tag: "objective-v1")?
+    resume.checkpoint(twin, second, tag: "objective-v1")?
+    assert fs.read_bytes(path)? == fs.read_bytes(second)?
+    let prior = fs.read_bytes(path)?
+    net.table[0, 0] = f32.NAN
+    assert opt.checkpoint(net, path).is_err()
+    assert fs.read_bytes(path)? == prior
+}
+
+fn sgd(dir: str, mut rng: Rng, momentum: f32) ! Error {
+    let path = f"{dir}/sgd.safetensors"
+    let base = Linear<3, 2>.init(mut rng)
+    mut net: P = base.qlora<2>(mut rng)?
+    let x = Mat<_, 3>.randn([2, 3], mut rng)
+    mut opt = nn.SGD<P>(lr: 0.1, momentum:, weight_decay: 0.02)
+    for _ in 0..2 { opt.try_step(mut net, nn.grad(|p| p(x).mean(), net))? }
+    opt.checkpoint(net, path)?
+    mut twin: P = Linear<3, 2>.init(mut rng).qlora<2>(mut rng)?
+    let before = twin(x)
+    mut other = nn.SGD<P>()
+    assert other.resume(mut twin, path).is_err()
+    assert twin(x) == before && other.steps_done() == 0
+    twin = base.lora<2>(mut rng)?
+    assert other.resume(mut twin, path).is_err()
+    twin = base.qlora<2>(mut rng)?
+    other.resume(mut twin, path)?
+    assert twin(x) == net(x) && other.steps_done() == 2
+    assert other.lr == opt.lr && other.momentum == momentum && other.weight_decay == opt.weight_decay
+    opt.try_step(mut net, nn.grad(|p| p(x).mean(), net))?
+    other.try_step(mut twin, nn.grad(|p| p(x).mean(), twin))?
+    assert twin(x) == net(x) && safetensors.encode(twin) == safetensors.encode(net)
+    other.reset()
+    assert other.steps_done() == 0
+}
+
+fn main() ! Error {
+    let d = fs.temp_dir()?
+    mut rng = Rng(seed: 827)
+    adam(d, mut rng)?
+    sgd(d, mut rng, 0.0)?
+    sgd(d, mut rng, 0.85)?
+    fs.remove(d, all: true)?
+    print("AdamW and SGD exact restart, frozen weights and atomic rejection ok")
+}

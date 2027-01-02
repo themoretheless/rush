@@ -21,6 +21,12 @@ fn types_in_brackets(mut f: Front, mut c: Check, n: int, g: int) -> bool {
     return true
 }
 
+// The callee without explicit type arguments, for both lowering and AD.
+fn callee(f: Front, n: int) -> int {
+    let c = f.ast.a.d[n]
+    return if f.ast.k.d[c] == N_INST() { f.ast.a.d[c] } else { c }
+}
+
 fn ck_call(mut f: Front, mut c: Check, n: int, want: int) -> int {
     let g = f.ast.a.d[n]
     let k = f.ast.k.d[g]
@@ -69,6 +75,18 @@ fn call_name(mut f: Front, mut c: Check, n: int, g: int, name: int, want: int) -
     }
     if r == 0 && name == NM_SELFTYPE() { r = ref_make(RK_TYPE(), self_or_error(f, c, g)) }
     if r == 0 { r = past_module(f, value_find(f, c.module, name, f.ast.at.d[g]), name) }
+    // A local enum variant can share a name with a visible constructor.
+    // The expected type selects the constructor just as it selects a
+    // variant above. Without that context the local variant still wins.
+    if want != 0 && r > 0 && rk(r) == RK_VARIANT() {
+        let w = ty_head(f.ty, want)
+        if f.ty.kind.d[w] == K_NOM() {
+            let d = f.ty.a.d[w]
+            if f.de.kind.d[d] == D_STRUCT() && f.de.name.d[d] == name {
+                if name_decl(f, c.module, name, f.ast.at.d[g]) == d { r = ref_of(f, d) }
+            }
+        }
+    }
     if r == 0 { r = name_special(f, c, g, name) }
     if r == 0 || rk(r) == RK_MODULE() {
         let q = call_known(f, c, n, g, name, want)
@@ -90,7 +108,7 @@ fn call_ref(mut f: Front, mut c: Check, n: int, g: int, r: int, want: int) -> in
         let pars = fn_pars(f, x)
         mut xt = 0
         if pars != 0 {
-            xt = args_fresh(f, pars, g)
+            xt = args_unknown(f, pars, f.ast.at.d[g])
             if f.ast.k.d[g] == N_INST() { args_written(f, c, g, x, xt) }
         } else { if f.ast.k.d[g] == N_INST() { args_wrong(f, g, x, list_len(f.ast, f.ast.b.d[g]), 0) } }
         f.ast.rf.d[g] = r
@@ -151,6 +169,10 @@ fn call_field(mut f: Front, mut c: Check, n: int, g: int, want: int) -> int {
         if rk(p) == RK_TYPE() { return call_static(f, c, n, g, rnum(p), name, want) }
         return call_in_module(f, c, n, g, g, rnum(p), name, want)
     }
+    if f.ast.k.d[x] == N_NAME() && f.ast.a.d[x] == FW_CONSOLE() {
+        let out = call_console(f, c, n, g, x, name, want)
+        if out >= 0 { return out }
+    }
     if f.ast.k.d[x] == N_CALL() {
         let e = entry_call(f, c, n, g, want)
         if e >= 0 { return e }
@@ -168,6 +190,19 @@ fn call_in_module(mut f: Front, mut c: Check, n: int, g: int, fld: int, node: in
     return call_bad(f, c, n)
 }
 
+// A heap of (priority, value) pairs gives the highest priority first.
+// The ordinary constructor is checked again after the spelling change.
+fn pair_heap(mut f: Front, c: Check, n: int, g: int, x: int) -> bool {
+    if !name_is(f.nm, f.ast.a.d[x], "Heap") || f.ast.b.d[n] != 0 { return false }
+    let args = f.ast.b.d[g]
+    if list_len(f.ast, args) != 1 { return false }
+    let t = list_at(f.ast, args, 0)
+    if f.ast.k.d[t] != Y_TUPLE() || list_len(f.ast, f.ast.a.d[t]) != 2 { return false }
+    let name = name_of_str(f.nm, "MaxHeap")
+    let d = name_decl(f, c.module, name, f.ast.at.d[x])
+    return d > 0 && pkg_of(f, d) == 1 && c.vis.d[name] == 0
+}
+
 // f<int>(x), List<int>(), json.read<T>(text), x.parse<int>()
 fn call_inst(mut f: Front, mut c: Check, n: int, g: int, want: int) -> int {
     let p = path_of(f, c, g)
@@ -180,6 +215,10 @@ fn call_inst(mut f: Front, mut c: Check, n: int, g: int, want: int) -> int {
         if c.vis.d[name] == 0 {
             let r = name_find(f, c.module, name, f.ast.at.d[x])
             if r > 0 { return call_ref(f, c, n, g, r, want) }
+            if r == 0 && pair_heap(f, c, n, g, x) {
+                foreign_instead(f, x, name, "MaxHeap")
+                return call_bad(f, c, n)
+            }
             if r == 0 { unknown_name(f, c, x, name) }
             return call_bad(f, c, n)
         }
@@ -201,7 +240,9 @@ fn call_inst(mut f: Front, mut c: Check, n: int, g: int, want: int) -> int {
         let t = ty_head(f.ty, check_hint(f, c, obj, 0))
         return call_method(f, c, n, x, obj, t, want)
     }
-    check_hint(f, c, x, 0)
+    let value = ty_head(f.ty, check_hint(f, c, x, 0))
+    let result = call_object(f, c, n, x, value, want)
+    if result >= 0 { return result }
     msg_no_generics(f, c, g)
     return call_bad(f, c, n)
 }
@@ -420,6 +461,7 @@ fn call_text(mut f: Front, mut c: Check, n: int, g: int, t: int) -> int {
     let u = ty_head(f.ty, check_hint(f, c, a, 0))
     typed(f, c, n, t)
     if u == TY_ERR() || u == TY_NEVER() { return t }
+    if t != TY_BOOL() && text_in_sum(f, c, n, a, u) { return t }
     let x = err(f, 206, f.ast.at.d[n], f.ast.to.d[n])
     if t == TY_BOOL() {
         say(f, "a condition is written as a comparison")
@@ -439,6 +481,28 @@ fn call_text(mut f: Front, mut c: Check, n: int, g: int, t: int) -> int {
     fix(f, x, f.ast.at.d[n], f.ast.to.d[n], 1)
     say_ftext(f, a)
     return t
+}
+
+// Show.to_string() gives String, interpolation gives str. They are interchangeable
+// in a sum with a text literal: + freezes both sides and always gives str.
+fn text_in_sum(mut f: Front, mut c: Check, n: int, x: int, t: int) -> bool {
+    if !is_number(f, t) || f.lang.d[LANG_SHOW()] == 0 { return false }
+    let b = around(f, n)
+    if f.ast.k.d[b] != N_BIN() || f.ast.a.d[b] != OP_ADD() { return false }
+    let left = f.ast.b.d[b]
+    let right = f.ast.c.d[b]
+    if !(left == n && f.ast.k.d[right] == N_STR() || right == n && f.ast.k.d[left] == N_STR()) { return false }
+    mut ty = t
+    if var_class(f, t) == VC_INT() { ty = TY_INT() }
+    if var_class(f, t) == VC_FLOAT() { ty = TY_F64() }
+    if method_find(f, ty, name_of_str(f.nm, "to_string"), c.us.got) != 1 { return false }
+    if f.de.own.d[c.us.got.d[0]] != f.lang.d[LANG_SHOW()] { return false }
+    let d = err_at(f, 205, n)
+    say(f, "use `.to_string()` to join a number with text")
+    fix_node(f, d, n, 1)
+    if rk(f.ast.rf.d[x]) == RK_LOCAL() { say_node(f, x) } else { say_operand(f, x) }
+    say(f, ".to_string()")
+    return true
 }
 
 // f"{x}" for the text of node a
@@ -537,7 +601,17 @@ fn fields_fill(mut f: Front, mut c: Check, n: int, t: int, d: int, first: int, n
         }
     }
     mut missing = 0
-    if old == 0 { for s in irange(0, nf) { if c.out.d[from + s] == 0 && f.de.pool.d[first + s * FI_SIZE() + FI_DEFAULT()] == 0 { missing += 1 } } }
+    if old == 0 {
+        mut defaults = false
+        for s in irange(0, nf) {
+            if c.out.d[from + s] == 0 {
+                if f.de.pool.d[first + s * FI_SIZE() + FI_DEFAULT()] == 0 { missing += 1 } else { defaults = true }
+            }
+        }
+        // Library field initializers have a body too. Check them before
+        // lowering and account for the calls that a default makes.
+        if defaults { use_decl(f, c, d, n) }
+    }
     if wrong != 0 { if part_free(f, c, wrong, t, d, first, nf, from) { missing -= 1 } }
     if missing > 0 || extra > 0 { msg_parts(f, c, n, d, first, nf, from, missing + extra * 65536) }
     c.out.n = from
@@ -698,7 +772,12 @@ fn type_moved(mut f: Front, mut c: Check, n: int, d: int, xt: int) -> bool {
     if f.ast.k.d[x] == N_INST() { head = f.ast.a.d[x] }
     if mine != 1 || f.ast.k.d[head] != N_NAME() || f.ast.k.d[g] == N_INST() { return false }
     if !is_capital(f, f.ast.a.d[head]) || c.vis.d[f.ast.a.d[head]] != 0 { return false }
+    // This is only a probe for a misplaced type argument. A value
+    // such as Auto needs its parameter's expected enum to disambiguate
+    // it. Check a non-type normally in arg_to, including all errors.
+    let mark = diags_mark(f)
     mut r = name_find(f, c.module, f.ast.a.d[head], f.ast.at.d[head])
+    if rk(r) != RK_TYPE() { diags_drop(f, mark) ; return false }
     if head != x && rk(r) == RK_TYPE() { r = path_of(f, c, x) }
     if rk(r) != RK_TYPE() || rnum(r) == 0 { return false }
     if f.ty.kind.d[rnum(r)] == K_TRAIT() { return false }
@@ -753,6 +832,7 @@ fn call_fn(mut f: Front, mut c: Check, n: int, d: int, xt: int, obj: int, want: 
     mut pars = 0
     if xt != 0 {
         pars = fn_pars(f, d)
+        args_defaults(f, d, pars, xt)
         f.ast.xt.d[n] = xt
         ints_push(c.us.insts, n)
     }
@@ -1073,7 +1153,20 @@ fn arg_shape(mut f: Front, mut c: Check, x: int, t: int) {
         check_hint(f, c, x, 0)
         c.us.early = x
         let o = ty_head(f.ty, seen_type(f, f.ast.a.d[x]))
-        if is_nom(f, o, f.lang.d[LANG_TENSOR()]) { unify(f, r, nom_arg(f, o, 1)) }
+        // Recover the dimensions before substitution reduces Shape<s>
+        // to [int; rank]. Tensor, the tape and user wrappers can each
+        // carry their shape in a different type argument.
+        if f.ty.kind.d[o] != K_NOM() || rk(f.ast.rf.d[x]) != RK_FIELD() { return }
+        let d = f.ty.a.d[o]
+        if f.de.kind.d[d] != D_STRUCT() { return }
+        let field = field_find(f, d, c.nm.d[CN_SHAPE()])
+        if field < 0 { return }
+        let ft = f.de.pool.d[field_rec(f, d, field) + FI_TYPE()]
+        if f.ty.kind.d[ft] != K_ARR() { return }
+        let rank = f.ty.b.d[ft]
+        if f.ty.kind.d[rank] != K_RANK() { return }
+        let shape = ty_subst(f.ty, f.ty.a.d[rank], info(f, d, I_GENS()), f.ty.b.d[o])
+        unify(f, r, shape)
     }
 }
 
@@ -1172,7 +1265,18 @@ fn call_value(mut f: Front, mut c: Check, n: int, g: int, t: int, want: int) -> 
     let k = f.ty.kind.d[t]
     if t == TY_ERR() || t == TY_NEVER() { args_any(f, c, n) ; return typed(f, c, n, t) }
     if k == K_MUT() { return call_value(f, c, n, g, ty_head(f.ty, f.ty.a.d[t]), want) }
-    if k != K_FN() && k != K_DFN() { return msg_not_callable(f, c, n, g, t) }
+    if k != K_FN() && k != K_DFN() {
+        let out = call_object(f, c, n, g, t, want)
+        if out >= 0 { return out }
+        if f.ast.k.d[g] == N_NAME() && rk(f.ast.rf.d[g]) == RK_LOCAL() {
+            // Something else has the same name outside of the function.
+            let mark = diags_mark(f)
+            let r = name_find(f, c.module, f.ast.a.d[g], f.ast.at.d[g])
+            diags_drop(f, mark)
+            if r > 0 && rk(r) != RK_MODULE() { msg_hides(f, c, n, g, rnum(f.ast.rf.d[g]), r) ; return call_bad(f, c, n) }
+        }
+        return msg_not_callable(f, c, n, g, t)
+    }
     f.ast.rf.d[n] = RK_CALLVAL()
     let list = f.ast.b.d[n]
     let count = list_len(f.ast, list)
@@ -1201,12 +1305,5 @@ fn call_local(mut f: Front, mut c: Check, n: int, g: int, v: int, want: int) -> 
     if h == TY_ERR() { return call_bad(f, c, n) }
     let k = f.ty.kind.d[h]
     if k == K_PAR() && item_spread(f, n) && f.lang.d[LANG_NAMED()] != 0 { return item_call(f, c, n, g, h, want) }
-    if k != K_FN() && k != K_DFN() && k != K_MUT() {
-        // Something else has the same name outside of the function
-        let mark = diags_mark(f)
-        let r = name_find(f, c.module, f.ast.a.d[g], f.ast.at.d[g])
-        diags_drop(f, mark)
-        if r > 0 && rk(r) != RK_MODULE() { msg_hides(f, c, n, g, v, r) ; return call_bad(f, c, n) }
-    }
     return call_value(f, c, n, g, h, want)
 }

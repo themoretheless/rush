@@ -83,7 +83,9 @@ fn main() ! Error {
         if !build_custom(root, "build/schematest", [f"{c}/base.r", f"{c}/ast.r", f"{c}/json.r", f"{c}/schema.r", f"{t}/schematest.r"])? { bad += 1 }
         if !build_custom(root, "build/rightstest", [f"{c}/base.r", f"{c}/ast.r", f"{c}/json.r", f"{c}/schema.r", f"{c}/rights.r", f"{t}/rightstest.r"])? { bad += 1 }
         if !build_custom(root, "build/storetest", [f"{c}/base.r", f"{c}/ast.r", f"{c}/store.r", f"{t}/storetest.r"])? { bad += 1 }
-        if !build_custom(root, "build/proctest", [f"{c}/base.r", f"{c}/ast.r", f"{c}/host1.r", f"{c}/proc.r", f"{t}/proctest.r"])? { bad += 1 }
+        // proc.r reads permission lines with run_is from rights.r.
+        if !build_custom(root, "build/proctest", [f"{c}/base.r", f"{c}/ast.r", f"{c}/host1.r",
+            f"{c}/json.r", f"{c}/schema.r", f"{c}/rights.r", f"{c}/proc.r", f"{t}/proctest.r"])? { bad += 1 }
         if !run_say(root, rush, ["--allow", "fs.read", "--allow", "fs.write", "--allow", "proc", "--allow", "env", f"{t}/json_check.rush", "build"])? { bad += 1 }
         if !run_say(root, rush, ["--allow", "fs.read", "--allow", "fs.write", "--allow", "proc", "--allow", "env", f"{t}/schema_check.rush", "build", "agent/tools.json"])? { bad += 1 }
         for b in ["build/rightstest", "build/rightstest.dbg"] {

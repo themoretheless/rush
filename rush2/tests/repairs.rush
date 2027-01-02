@@ -19,11 +19,11 @@ fn find_root() -> String {
     cur
 }
 
-fn collect_rush(dir: str) -> List<String> ! Error {
+fn collect_rush(root: str, dir: str) -> List<String> ! Error {
     mut out = List<String>()
     if !fs.is_dir(dir) { return Ok(out) }
     for e in fs.walk(dir, skip: [])? {
-        if !e.is_dir && e.name.ends_with(".rush") { out.push(e.path) }
+        if !e.is_dir && e.name.ends_with(".rush") { out.push(e.path.strip_prefix(root + "/") ?? e.path) }
     }
     out.sort()
     Ok(out)
@@ -55,29 +55,29 @@ fn main() ! Error {
     }
     let args = env.args()
     let write_mode = !args.is_empty() && args[0] == "write"
-    let lib = collect_rush(path.join(root, "std"))?
-    mut progs = collect_rush(path.join(root, "tests/lang"))?
-    for p in collect_rush(path.join(root, "tests/models"))? { progs.push(p) }
+    let lib = collect_rush(root, path.join(root, "std"))?
+    mut progs = collect_rush(root, path.join(root, "tests/lang"))?
+    for p in collect_rush(root, path.join(root, "tests/models"))? { progs.push(p) }
     progs.sort()
 
     mut lines = List<String>()
-    for p in progs {
-        mut bargs: List<str> = ["repairs"]
-        for l in lib { bargs.push(l) }
-        bargs.push(p)
-        match proc.run(bf, bargs, dir: root, timeout: Duration.from_secs(60), check: false) {
-            Ok(r) => {
-                for l in (r.stdout + r.stderr).split('\n') {
-                    if !l.is_empty() && !l.contains("repairs tried") { lines.push(l) }
-                }
-                if r.status != 0 {
-                    lines.push(f"{p}: ended with {r.status}")
-                }
-            }
-            Err(_) => {
-                lines.push(f"{p}: ended with 142")
-            }
+    mut first = 0
+    while first < progs.len() {
+        let end = (first + 4).min(progs.len())
+        mut batch = List<Task<List<String> ! Error>>()
+        for i in first..end {
+            let file = progs[i]
+            let modules = lib
+            let dir = root
+            let compiler = bf
+            batch.push(spawn check_repairs(compiler, dir, modules, file))
         }
+        // Merge in source order even when workers finish in a different order.
+        for job in batch {
+            let errors = job.join()?
+            for line in errors { lines.push(line) }
+        }
+        first = end
     }
     let got = if lines.is_empty() { "" } else { lines.join("\n") + "\n" }
     let want_p = path.join(root, "tests/repairs.txt")
@@ -90,4 +90,33 @@ fn main() ! Error {
         print("repairs: other result")
         exit(1)
     }
+}
+
+fn check_repairs(bf: str, root: str, lib: [String], p: str) -> List<String> ! Error {
+    mut lines = List<String>()
+    mut bargs: List<str> = ["repairs"]
+    for l in lib { bargs.push(l) }
+    // bodyfuzz edits the last file. Supply its package siblings first.
+    let dir = path.parent(p)
+    let members = if fs.is_file(path.join(root, dir + "/rush.toml")) {
+        collect_rush(root, path.join(root, dir))?
+    } else { List<String>() }
+    for other in members {
+        if other != p && path.parent(other) == dir { bargs.push(other) }
+    }
+    bargs.push(p)
+    match proc.run(bf, bargs, dir: root, timeout: Duration.from_secs(60), check: false) {
+        Ok(r) => {
+            for l in (r.stdout + r.stderr).split('\n') {
+                if !l.is_empty() && !l.contains("repairs tried") { lines.push(l) }
+            }
+            if r.status != 0 {
+                lines.push(f"{p}: ended with {r.status}")
+            }
+        }
+        Err(_) => {
+            lines.push(f"{p}: ended with 142")
+        }
+    }
+    Ok(lines)
 }

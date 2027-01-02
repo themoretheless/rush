@@ -1,4 +1,4 @@
-// Repeated floating reductions with one write between scans. A sum cannot
+// Repeated floating reductions with one write between scans. A general sum cannot
 // be adjusted by subtraction: even its low bits must agree with the loop.
 // Keep the private lanes from the previous scan and replay the affected
 // lane from its original seed, in order. Other lanes and the final tree
@@ -7,7 +7,7 @@
 
 struct LaneScan {
     slot: int, read: int, other: int, store: int, seed: int, clear: int,
-    index: int, length: int, limit: int, exit: int
+    put: int, index: int, length: int, limit: int, exit: int
 }
 
 fn cy_test(m: Ir, v: int, cc: int, a: int) -> bool {
@@ -172,12 +172,96 @@ fn cy_edges(m: Ir, g: Cfg, outer: int, mut s: LaneScan) -> bool {
                 if base == m.ins.a[s.read] && (m.ins.k[s.read] & MF_RO()) != 0 { return false }
                 if s.other >= 0 && base == m.ins.a[s.other] && (m.ins.k[s.other] & MF_RO()) != 0 { return false }
                 if lp_mem_fmt(m, v) != lp_mem_fmt(m, s.read) || lp_mem_scale(m, v) != sh || m.ins.b[v] < 0 { return false }
+                s.put = v
                 s.index = m.ins.b[v]
             } else if lp_is_call(op) || (lp_effect(m, v) & (EF_WRITES() + EF_BARRIER())) != 0 { return false }
             v = m.ins.nx[v]
         }
     }
     return s.index >= 0 && m.ins.ty[s.index] == T_I64()
+}
+
+// One block has at most 512 terms per lane. With nonnegative integer
+// factors through 2^7 (f32) or 2^21 (f64) the sums with and without
+// any product are exact: at most 2^23 or 2^51. The unsigned comparison
+// also excludes -0. A nonempty lane has a +0 even with a -0 seed.
+fn cy_small(mut m: Ir, x: int) -> int {
+    let ty = m.ins.ty[x]
+    let it = if ty == T_F32() { T_I32() } else { T_I64() }
+    let bound = if ty == T_F32() { (127 + 7) << 23 } else { (1023 + 21) << 52 }
+    let bits = emit(m, O_BITS(), it, x, 0 - 1, 0 - 1, 0, ty)
+    let small = ir_cmp(m, C_ULE(), it, bits, ir_const(m, it, bound))
+    let whole = ir_cmp(m, C_EQ(), ty, x, ir_un(m, O_FTRUNC(), ty, x))
+    return ir_bin(m, O_AND(), T_I32(), small, whole)
+}
+
+// Validate once, after the original sweep has visited every address.
+// A failed check permanently selects ordinary ordered lane replay.
+fn cy_exact(mut m: Ir, mut g: Cfg, outer: int, s: LaneScan, one: int, index: int, replay: int, ordered: int) -> int {
+    let head = g.w.t.head.d[outer]
+    let last = g.w.t.latch.d[outer]
+    let pre = g.w.t.pre.d[outer]
+    let ty = m.ins.ty[s.read]
+    let mask = if ty == T_F32() { 0x7fffffff } else { LP_MAX() }
+    if s.limit > 16384 || m.ins.op[s.seed] != O_CONST() || (m.ins.x[s.seed] & mask) != 0 ||
+        n_preds(g, s.exit) != 1 || !dominates(g, s.exit, last) { return head }
+    let tail = pred_at(g, s.exit, 0)
+    let start = lp_block_before(m, s.exit)
+    let test = lp_block_before(m, s.exit)
+    let advance = lp_block_before(m, s.exit)
+    let choose = lp_block_before(m, replay)
+    let fast = lp_block_before(m, replay)
+    lp_at_end(g, m, pre)
+    let zero = lp_int(m, g, T_I64(), 0)
+    let no = lp_int(m, g, T_I32(), 0)
+    let yes = lp_int(m, g, T_I32(), 1)
+    let first = hc_phi(m, head, T_I32(), pre, one)
+    lp_phi_add(m, first, last, no)
+    let exact = hc_phi(m, head, T_I32(), pre, no)
+    let before = hc_phi(m, head, ty, pre, lp_int(m, g, ty, 0))
+    let a = m.ins.a[s.read]
+    let b = m.ins.a[s.other]
+    let k = lp_mem_fmt(m, s.read) + (lp_mem_scale(m, s.read) << 4)
+    lp_turn(m, tail, s.exit, start)
+    lp_branch(m, start, first, test, s.exit)
+    let i = hc_phi(m, test, T_I64(), start, zero)
+    m.cur = test
+    let ax = cy_small(m, ir_load(m, ty, a, i, 0, k))
+    let bx = cy_small(m, ir_load(m, ty, b, i, 0, k))
+    ir_br(m, ir_bin(m, O_AND(), T_I32(), ax, bx), advance, s.exit)
+    m.cur = advance
+    let next = ir_bin(m, O_ADD(), T_I64(), i, ir_const(m, T_I64(), 1))
+    lp_phi_add(m, i, advance, next)
+    ir_br(m, ir_cmp(m, C_LT(), T_I64(), next, s.length), test, s.exit)
+
+    let good = hc_phi(m, s.exit, T_I32(), advance, yes)
+    lp_phi_add(m, good, start, no)
+    lp_phi_add(m, good, test, no)
+    lp_phi_add(m, good, ordered, no)
+    lp_phi_add(m, good, fast, yes)
+    // Read the old factors before the single store, even when they are
+    // aliases. Off the validated path the signed loop bound need not
+    // be positive. Only element zero is known to have been visited.
+    lp_at(g, s.put)
+    let in_range = lp_both(m, g, good, lp_cmp(m, g, C_ULT(), s.index, s.length))
+    let at = lp_select(m, g, in_range, s.index, zero)
+    let x = put_in(m, s.put, O_LOAD(), ty, a, at, 0, k)
+    let y = put_in(m, s.put, O_LOAD(), ty, b, at, 0, k)
+    lp_phi_add(m, before, last, lp_bin(m, g, O_FMUL(), ty, x, y))
+    lp_phi_add(m, exact, last, good)
+    m.cur = choose
+    let valid = cy_small(m, ir_load(m, ty, m.ins.a[s.put], index, 0, k))
+    ir_br(m, ir_bin(m, O_AND(), T_I32(), exact, valid), fast, replay)
+    m.cur = fast
+    let lane = ir_bin(m, O_AND(), T_I64(), index, ir_const(m, T_I64(), 31))
+    let old = ir_load(m, ty, s.slot, lane, 0, k)
+    let rest = ir_bin(m, O_FSUB(), ty, old, before)
+    let factor = ir_load(m, ty, a, index, 0, k)
+    let value = ir_load(m, ty, b, index, 0, k)
+    let out = emit(m, O_FMA(), ty, factor, value, rest, 0, 0)
+    ir_store(m, s.slot, lane, out, 0, k)
+    ir_jmp(m, s.exit)
+    return choose
 }
 
 fn cy_emit(mut m: Ir, mut g: Cfg, outer: int, first: int, s: LaneScan) {
@@ -222,8 +306,15 @@ fn cy_emit(mut m: Ir, mut g: Cfg, outer: int, first: int, s: LaneScan) {
 
     m.blk.facts[replay] = LF_DONE()
     let ty = m.ins.ty[s.read]
-    let i = hc_phi(m, replay, T_I64(), head, lane)
-    let acc = hc_phi(m, replay, ty, head, s.seed)
+    mut from = head
+    mut ordered = 0 - 1
+    if s.other >= 0 {
+        ordered = lp_block_before(m, s.exit)
+        from = cy_exact(m, g, outer, s, one, index, replay, ordered)
+        if from != head { lp_turn(m, head, replay, from) }
+    }
+    let i = hc_phi(m, replay, T_I64(), from, lane)
+    let acc = hc_phi(m, replay, ty, from, s.seed)
     m.cur = replay
     let x = ir_load(m, ty, m.ins.a[s.read], i, 0, m.ins.k[s.read])
     mut sum = 0 - 1
@@ -241,7 +332,6 @@ fn cy_emit(mut m: Ir, mut g: Cfg, outer: int, first: int, s: LaneScan) {
     if s.other >= 0 {
         // Streaming and scalar FMA can propagate different NaN payloads.
         // Leave the original path in charge whenever the lane is NaN.
-        let ordered = lp_block_before(m, s.exit)
         ir_br(m, ir_cmp(m, C_EQ(), ty, sum, sum), ordered, init)
         m.cur = ordered
     }
@@ -260,7 +350,7 @@ fn cy_loop(mut m: Ir, mut g: Cfg, r: int) {
     mut store = m.blk.first[b]
     while store >= 0 && m.ins.op[store] != O_STORE() { store = m.ins.nx[store] }
     if store < 0 { return }
-    mut s = LaneScan { slot: 0, read: 0, other: 0 - 1, store: store, seed: 0, clear: 0, index: 0 - 1, length: 0, limit: 0, exit: 0 }
+    mut s = LaneScan { slot: 0, read: 0, other: 0 - 1, store: store, seed: 0, clear: 0, put: 0, index: 0 - 1, length: 0, limit: 0, exit: 0 }
     if cy_body(m, g, r, outer, s) && cy_block(m, g, r, group, outer, s) && cy_edges(m, g, outer, s) {
         cy_emit(m, g, outer, g.w.t.head.d[group], s)
     }

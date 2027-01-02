@@ -4,7 +4,7 @@
 fn quote(s: str) -> String {
     mut out = "\""
     for c in s.chars() {
-        if c == '"' || c == '\\' { out += "\\"; out.push(c) } else if c >= ' ' && c <= '~' { out.push(c) } else { out += f"\\u{{{u32(c):x}}}" }
+        if c == '"' || c == '\\' { out += "\\"; out.push(c) } else if c >= ' ' { out.push(c) } else { out += f"\\u{{{u32(c):x}}}" }
     }
     out += "\""
     out
@@ -172,9 +172,10 @@ fn roundtrip(t: str) {
     let j = json.parse<Json>(t).unwrap()
     let s = toml.stringify(j)
     let back = toml.parse(s).unwrap()
-    print(if json.stringify(back) == json.stringify(j) { "ok" } else { f"diff {s}" })
+    print(if back == j && toml.stringify(back) == s { "ok" } else { f"diff {json.stringify(s)}" })
 }"""
-    let (got, err) = run_prog(f"{head}\nfn main() {{\n    {calls.join(\"\\n    \")}\n}}\n")?
+    let body = calls.join("\n    ")
+    let (got, err) = run_prog(f"{head}\nfn main() {{\n    {body}\n}}\n")?
     mut wrong = (got.len() - calls.len()).abs()
     mut taken = 0
     if wrong > 0 { print(f"toml: {got.len()} of {calls.len()} {err}") }

@@ -1,0 +1,104 @@
+//! Inspect GGUF files before writing a custom training graph.
+//! Only reads the index and metadata. No tokenizer, optimizer or training data.
+//! rush --allow fs.read tools/tensors.rush model.gguf --contains attn_q.weight --method QLoRA --rank 4
+struct Args {
+    base: str
+    /// Additional shards of the same model, once each.
+    part: List<String> = []
+    /// Show names containing this literal substring.
+    contains: str? = None
+    /// Select exact names instead of a substring. Repeat for more tensors.
+    target: List<String> = []
+    /// Also validate the targets and estimate the custom training state.
+    method: finetune.Tuning? = None
+    /// Adapter rank for LoRA or QLoRA. Defaults to 8.
+    rank: int? = None
+    max_parameters: int? = None
+    /// Emit one JSON document.
+    json: bool = false
+}
+
+struct Entry { name: str, kind: str, shape: [int], bytes: int }
+struct Report {
+    architecture: str?
+    tensors: List<Entry>
+    method: finetune.Tuning?
+    plan: finetune.TuningPlan?
+}
+
+fn inspect(w: gguf.Directory, a: Args) -> Report ! Error {
+    mut targets = a.target
+    if let Some(key) = a.contains {
+        if key.is_empty() || !targets.is_empty() { return Err(Error("use a nonempty --contains or exact --target names")) }
+        for t in w.tensors() {
+            if t.name.contains(key) { targets.push(t.name.to_string()) }
+        }
+        // An empty target list otherwise means "all".
+        if targets.is_empty() { return Err(Error(f"no tensor name contains {key}", NotFound)) }
+    }
+    mut wanted = Set<String>()
+    for name in targets {
+        if wanted.contains(name) { return Err(Error(f"repeated tensor name {name}")) }
+        if w.get(name).is_none() { return Err(Error(f"no tensor named {name}", NotFound)) }
+        wanted.insert(name)
+    }
+    mut plan: finetune.TuningPlan? = None
+    if let Some(method) = a.method {
+        if method == Full && a.rank.is_some() { return Err(Error("--rank requires LoRA or QLoRA")) }
+        let c = finetune.Config(method: method, rank: a.rank ?? 8, targets: targets, max_parameters: a.max_parameters)
+        plan = Some(finetune.directory_plan(w, c)?)
+    } else if a.max_parameters.is_some() || a.rank.is_some() {
+        return Err(Error("--rank and --max-parameters need --method"))
+    }
+    mut rows: List<Entry> = []
+    for t in w.tensors() {
+        if !wanted.is_empty() && !wanted.contains(t.name) { continue }
+        let kind = match t.kind { Other(n) => f"other({n})", _ => t.kind.text() }
+        rows.push(Entry(t.name, kind, t.shape, t.bytes))
+    }
+    Ok(Report(w.architecture, rows, a.method, plan))
+}
+
+fn main() ! Error {
+    let a = cli.parse<Args>()
+    mut parts: List<str> = [a.base]
+    for path in a.part { parts.push(path) }
+    let report = inspect(gguf.directory(parts)?, a)?
+    if a.json { print(json.stringify(report)); return }
+    if let Some(arch) = report.architecture { print(f"architecture {json.stringify(arch)}") }
+    print("name\tkind\tshape\tbytes")
+    for t in report.tensors { print(f"{json.stringify(t.name)}\t{t.kind}\t{t.shape}\t{t.bytes}") }
+    if let Some(p) = report.plan {
+        print(f"custom {report.method.unwrap()}, {p.targets.len()} tensors, {p.parameters} trainable parameters")
+        print(f"{p.base_bytes} base bytes, {p.optimizer_bytes} AdamW bytes, {p.nf4_bytes} NF4 bytes")
+    }
+}
+
+test "an unnamed architecture can be planned without a vocabulary" {
+    mut base = weights.Weights()
+    base.add("proj.a", Tensor<f32, [_, _]>.zeros([3, 5]))
+    base.add("bias", Tensor<f32, [_]>.zeros([3]))
+    base.add("proj.b", Tensor<f32, [_, _]>.zeros([5, 2]))
+    let dir = fs.temp_dir().unwrap()
+    let file = f"{dir}/model.gguf"
+    fs.write_bytes(file, gguf.encode(base)).unwrap()
+    let w = gguf.directory([file]).unwrap()
+    fs.remove(dir, all: true).unwrap()
+    let inventory = inspect(w, Args(base: "")).unwrap()
+    assert inventory.architecture.is_none() && inventory.plan.is_none()
+    assert inventory.tensors.len() == 3 && inventory.tensors[1].bytes == 12
+    let a = Args(base: "", contains: Some("proj."), method: Some(QLoRA), rank: Some(2))
+    let report = inspect(w, a).unwrap()
+    assert report.tensors.len() == 2 && report.tensors[0].shape == [3, 5]
+    let p = report.plan.unwrap()
+    assert p.targets == ["proj.a", "proj.b"] && p.parameters == 30
+    assert p.optimizer_bytes == 240 && p.base_bytes == 112 && p.nf4_bytes == 31
+    assert inspect(w, Args(base: "", contains: Some("absent"), method: Some(Full))).is_err()
+    assert inspect(w, Args(base: "", target: ["bias"], method: Some(LoRA))).is_err()
+    assert inspect(w, Args(base: "", target: ["proj.a", "proj.a"])).is_err()
+    assert inspect(w, Args(base: "", target: ["proj.a", "missing"])).is_err()
+    assert inspect(w, Args(base: "", target: ["bias"], contains: Some("proj."))).is_err()
+    assert inspect(w, Args(base: "", rank: Some(4))).is_err()
+    assert inspect(w, Args(base: "", method: Some(Full), rank: Some(4))).is_err()
+    assert inspect(w, Args(base: "", method: Some(Full), max_parameters: Some(27))).is_err()
+}

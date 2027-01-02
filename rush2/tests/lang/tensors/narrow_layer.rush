@@ -1,0 +1,16 @@
+//! spec: 6.4 a concrete layer argument checks the actual tensor before entry
+//! expect:
+//! | 23
+//! trap: slice at 15
+//! stderr: tensor dimensions differ
+//! stderr: expected equal sizes for dimension i (2 == Dense.w.shape[0])
+use nn.Mat
+struct Dense<i, o> { w: Mat<i, o> }
+impl<i, o> Dense<i, o> { fn size(self) -> int { i * 10 + o } }
+fn width(a: Dense<2, 3>) -> int { a.size() }
+fn main() {
+    let n = int.parse("2") ?? 0
+    print(width(Dense(Mat.zeros([n, 3]))))
+    let bad = Dense(Mat.zeros([n + 2, 3]))
+    print(width(bad))
+}

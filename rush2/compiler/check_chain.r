@@ -63,6 +63,31 @@ fn chain_endless(f: Front, v: int, first: int) -> bool {
     return open
 }
 
+// The rest of the block has not been resolved yet. A pattern with the same
+// name hides the outer variable in its own scope, after its initializer.
+fn chain_hidden(f: Front, n: int, x: int, block: int) -> bool {
+    let at = f.ast.at.d[x]
+    for p in irange(n + 1, x) {
+        if f.ast.k.d[p] != P_BIND() || f.ast.a.d[p] != f.ast.a.d[x] { continue }
+        mut y = around(f, p)
+        while y != 0 && y <= block {
+            let k = f.ast.k.d[y]
+            if k == N_LET() && at < f.ast.to.d[y] { break }
+            if k == N_BLOCK() || k == N_ARM() {
+                if at >= f.ast.at.d[y] && at < f.ast.to.d[y] { return true }
+                break
+            }
+            if k == N_CLOSURE() || k == N_FOR() || k == N_WHILE() || k == N_IF() {
+                let body = if k == N_IF() { f.ast.b.d[y] } else { f.ast.c.d[y] }
+                if at >= f.ast.at.d[body] && at < f.ast.to.d[body] { return true }
+                break
+            }
+            y = around(f, y)
+        }
+    }
+    return false
+}
+
 // Is the name used behind statement n more than once, or in a loop or closure that does not contain the declaration? c.len() alone counts nothing
 fn chain_again(f: Front, c: Check, n: int, name: int) -> bool {
     if c.us.block == 0 { return false }
@@ -73,7 +98,7 @@ fn chain_again(f: Front, c: Check, n: int, name: int) -> bool {
     for x in irange(n + 1, c.us.block) {
         if f.ast.k.d[x] == N_NAME() && f.ast.a.d[x] == name {
             let at = f.ast.at.d[x]
-            if at >= from && at < to && !only_counted(f, x) {
+            if at >= from && at < to && !only_counted(f, x) && !chain_hidden(f, n, x, c.us.block) {
                 if use1 != 0 && at != f.ast.at.d[use1] { return true }
                 use1 = x
             }
@@ -100,6 +125,19 @@ fn only_counted(f: Front, x: int) -> bool {
     return true
 }
 
+// A single use by position needs a list too. A later repair at the subscript
+// would hide the allocation note on the declaration.
+fn chain_indexed(f: Front, c: Check, n: int, name: int) -> bool {
+    if c.us.block == 0 { return false }
+    for x in irange(n + 1, c.us.block) {
+        if f.ast.k.d[x] != N_INDEX() { continue }
+        let a = f.ast.a.d[x]
+        if f.ast.k.d[a] != N_NAME() || f.ast.a.d[a] != name { continue }
+        if f.ast.at.d[a] >= f.ast.to.d[n] && f.ast.at.d[a] < f.ast.to.d[c.us.block] && !chain_hidden(f, n, a, c.us.block) { return true }
+    }
+    return false
+}
+
 // let c = <chain v of type t>, statement n, first node of v. The type of the variable, after v got `.collect()` or, for a chain that is moved by
 // hand (mut), `.iter()` behind it
 fn chain_named(mut f: Front, mut c: Check, n: int, p: int, v: int, t: int, first: int) -> int {
@@ -114,11 +152,12 @@ fn chain_named(mut f: Front, mut c: Check, n: int, p: int, v: int, t: int, first
         if f.ast.k.d[v] == N_MUT() || seq_of(f, h, item, LANG_ITER()) { return t }
         return chain_then(f, c, n, v, h, c.nm.d[CN_ITER()], 0)
     }
-    if !calls_for_items(f, h, 0) && !is_text(f, item) { return t }
     if chain_endless(f, v, first) { return t }
+    let indexed = chain_indexed(f, c, n, f.ast.a.d[p])
+    if !indexed && !calls_for_items(f, h, 0) && !is_text(f, item) { return t }
     let acts = chain_acts(f, c, v, first)
-    if !acts && !chain_again(f, c, n, f.ast.a.d[p]) { return t }
-    note_stored(f, v, f.ast.a.d[p], acts)
+    if !indexed && !acts && !chain_again(f, c, n, f.ast.a.d[p]) { return t }
+    note_stored(f, v, f.ast.a.d[p], acts, indexed)
     return chain_then(f, c, n, v, h, name_of_str(f.nm, "collect"), nom1(f, LANG_LIST(), item))
 }
 
@@ -150,11 +189,12 @@ fn is_container(mut f: Front, t: int) -> bool {
     return false
 }
 
-fn note_stored(mut f: Front, v: int, name: int, acts: bool) {
+fn note_stored(mut f: Front, v: int, name: int, acts: bool, indexed: bool) {
     let d = err(f, 1201, f.ast.at.d[v], f.ast.to.d[v])
     say(f, "the elements of ")
     tell_name(f, name)
-    if acts { say(f, " are stored here, because a function that computes them may do something else as well: change a variable, print") } else { say(f, " are stored here, because they are used more than once") }
-    fix(f, d, f.ast.to.d[v], f.ast.to.d[v], 0)
+    if indexed { say(f, " are stored here because they are accessed by index") }
+    else if acts { say(f, " are stored here, because a function that computes them may do something else as well: change a variable, print") } else { say(f, " are stored here, because they are used more than once") }
+    if is_tight(f, v) { fix_behind(f, d, v, b2i(indexed)) } else { fix_node(f, d, v, b2i(indexed)) ; say_operand(f, v) }
     say(f, ".collect()")
 }

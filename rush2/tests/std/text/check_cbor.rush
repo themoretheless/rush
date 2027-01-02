@@ -300,7 +300,8 @@ fn main() ! Error {
     mut calls: List<String> = []
     for d in datas { calls.push(f"read({bytes_of(d)})") }
     let head = """fn read(b: [u8]) { print(match cbor.decode(b) { Ok(j) => json.stringify(j), Err(_) => "Err" }) }"""
-    let (got, err) = run_prog(f"{head}\nfn main() {{\n    {calls.join(\"\\n    \")}\n}}\n")?
+    let body = calls.join("\n    ")
+    let (got, err) = run_prog(f"{head}\nfn main() {{\n    {body}\n}}\n")?
     mut wrong = (got.len() - calls.len()).abs()
     if wrong > 0 { print(f"cbor: {got.len()} of {calls.len()} {err}") }
     for i in 0..got.len().min(calls.len()) {

@@ -1,0 +1,25 @@
+use nn.{Mat, Linear, ReLU, Stack, apply_layers}
+
+fn main() {
+    mut rng = Rng(seed: 24)
+    let x = Mat<_, 4>.randn([6, 4], mut rng)
+    let a = Linear<4, 4>.init(mut rng)
+    let b = Linear<4, 4>.init(mut rng)
+    let stack = Stack<4>([a, ReLU(), b])
+    let result = apply_layers(x, stack.layers[1..])
+    assert result == b(x.relu())
+    assert apply_layers(x, stack.layers[..0]) == x
+    assert apply_layers(x, stack.layers) == stack(x)
+    let dx = nn.grad(|z| apply_layers(z, stack.layers[1..]).mean(), x)
+    let ex = nn.grad(|z| b(z.relu()).mean(), x)
+    assert dx == ex
+    let (value, mut g) = nn.value_and_grad(|s| apply_layers(x, s.layers[1..]).mean(), stack)
+    assert value == result.mean()
+    mut found = 0
+    nn.named_parameters(mut g, |name, values| {
+        if name == "layers.0.weight" { assert values.all(|v| v == 0); found += 1 }
+        if name == "layers.2.weight" { assert values.any(|v| v != 0); found += 1 }
+    })
+    assert found == 2
+    assert nn.grad(|z| apply_layers(z, stack.layers[..0]).sum(), x).flatten().all(|v| v == 1)
+}

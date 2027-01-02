@@ -55,6 +55,8 @@ struct LoopWork {
     within: bool,                       // something inside asks for the sum of a chain so far
     x: VecWork
 }
+fn VEC_NOTE() -> int { return 6 }
+
 // Plan of the vectoriser, see opt_vec.r
 struct VecWork {
     tick: int,
@@ -73,7 +75,7 @@ struct VecWork {
     ring: Ints,                         // 32 lanes in memory that rounds are added to in turn, see vec_lanes.r
     late: Ints, last: Ints,             // stores that wait for the checks of their turn, and for the end of the vector loops
     ones: Ints,                         // rows (key, n, n registers): what a copy leaves for a later one of the same turn, see vc_keep
-    notes: Ints,                        // rows (function, source position, NO_*, rounds in a vector, vectors in a turn)
+    notes: Ints,                        // rows (function, source position, NO_*, rounds in a vector, vectors in a turn, early exit)
     now: VecNow
 }
 struct VecNow {
@@ -163,21 +165,23 @@ fn cfg_order(mut g: Cfg, m: Ir, f: int) {
     let entry = m.fun.first[f]
     if entry < 0 { return }
     ints_push(g.stack, entry)
-    g.state.d[entry] = 1
+    // Zero means unseen. Otherwise the state is one plus the number of successors
+    // still to visit. Count incoming edges here, including repeated switch targets.
+    g.state.d[entry] = n_succ(m, entry) + 1
     while g.stack.n > 0 {
         let b = g.stack.d[g.stack.n - 1]
-        let i = g.state.d[b] - 1
-        let n = n_succ(m, b)
-        if i < n {
-            g.state.d[b] = i + 2
+        let left = g.state.d[b] - 1
+        if left > 0 {
+            g.state.d[b] = left
             // Visiting the last successor first keeps the first one next to its branch
-            let s = succ_at(m, b, n - 1 - i)
+            let s = succ_at(m, b, left - 1)
+            g.pcount.d[s] += 1
             if g.state.d[s] == 0 {
-                g.state.d[s] = 1
+                g.state.d[s] = n_succ(m, s) + 1
                 ints_push(g.stack, s)
             }
         } else {
-            ints_pop(g.stack)
+            g.stack.n -= 1
             ints_push(g.order, b)
         }
     }
@@ -199,20 +203,7 @@ fn cfg_order(mut g: Cfg, m: Ir, f: int) {
 
 fn cfg_preds(mut g: Cfg, m: Ir) {
     mut i = 0
-    mut total = 0
-    while i < g.order.n {
-        let b = g.order.d[i]
-        let n = n_succ(m, b)
-        mut j = 0
-        while j < n {
-            g.pcount.d[succ_at(m, b, j)] += 1
-            j += 1
-        }
-        total += n
-        i += 1
-    }
     mut at = 0
-    i = 0
     while i < g.order.n {
         let b = g.order.d[i]
         g.pstart.d[b] = at
@@ -220,7 +211,10 @@ fn cfg_preds(mut g: Cfg, m: Ir) {
         g.pcount.d[b] = 0
         i += 1
     }
-    ints_fill(g.preds, total, 0)
+    // Every slot is written in predecessor order below.
+    g.preds.n = 0
+    ints_room(g.preds, at)
+    g.preds.n = at
     i = 0
     while i < g.order.n {
         let b = g.order.d[i]

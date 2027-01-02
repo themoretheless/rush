@@ -52,7 +52,7 @@ struct Lays {
     so: Ints, sf: Ints, st: Ints,       // scalars: offset, memory format, type of RIR (0 = known while compiling)
     sa: Ints,                           // 1 = not every variant of an enum has it: its bytes may never have been written
     vmap: Ints,                         // part of a variant to part of the enum
-    busy: Ints, again: int, bad: int,   // types being made; 1 = start over, a cycle was found; type without end
+    busy: Ints, again: int, bad: int,   // types being made; 1 = start over; type without end or -array with unresolved length
     scc: Ints, head: Ints, sccs: int,   // recursive types: group, 1 = stored behind an address inside its group
     num: Ints, low: Ints, st1: Ints, nums: int,
     w: Ints, t: Ints,
@@ -294,7 +294,12 @@ fn lay_array(mut f: Front, mut l: Lays, ty: int) -> int {
     let elem = ty_head(f.ty, f.ty.a.d[ty])
     let box = b2i(lay_boxed(l, ty, elem))
     let e = if box == 1 { 0 } else { lay_make(f, l, elem) }
-    let n = f.ty.a.d[ty_head(f.ty, f.ty.b.d[ty])]
+    // K_RANK and K_PAR store type and parameter identifiers where
+    // K_NUM stores a length. Never let an identifier become a byte count.
+    let length = ty_head(f.ty, f.ty.b.d[ty])
+    let known = f.ty.kind.d[length] == K_NUM() && f.ty.a.d[length] >= 0
+    if !known { l.vague = 1 ; if l.bad == 0 { l.bad = 0 - ty } }
+    let n = if known { f.ty.a.d[length] } else { 0 }
     let r = lay_row(l, ty, LK_ARRAY(), if box == 1 { 8 * n } else { l.r.size.d[e] * n }, if box == 1 { 8 } else { l.r.align.d[e] })
     l.r.fs.d[r] = lay_field(l, elem, 0, 0, box)
     l.r.nf.d[r] = 1

@@ -1,0 +1,45 @@
+//! A callback and the numerical reference must share one instance of a computed layer.
+use nn.Vector
+
+struct Score<n> { w: Vector<n> }
+impl<n> Score<n> {
+    fn call(self, x: Vector<n>) -> f32 { (self.w * x).sum() }
+}
+
+struct Model<n> { head: Score<n> }
+
+fn make(mut calls: int, w: Vector<3>) -> Score<3> {
+    calls = calls * 10 + 1
+    Score(w:)
+}
+
+fn input(mut calls: int, x: Vector<3>) -> Vector<3> {
+    calls = calls * 10 + 2
+    x
+}
+
+fn index(mut calls: int) -> int {
+    calls = calls * 10 + 3
+    0
+}
+
+fn main() {
+    let w = Vector<3>.full([3], 3)
+    let x = Vector<3>.full([3], 2)
+    mut calls = 0
+    let layers = [Score(w:)]
+    assert nn.grad(Score(w:), x) == w
+    let (y, dx) = nn.value_and_grad(make(mut calls, w), input(mut calls, x))
+    assert y == 18 && dx == w && calls == 12
+    calls = 0
+    let err = nn.check_grad(at: input(mut calls, x), f: Model(make(mut calls, w)).head, step: 0.01)
+    assert err < 0.0001 && calls == 21
+    calls = 0
+    assert nn.check_grad(layers[index(mut calls)], x, 0.01) < 0.0001
+    assert calls == 3
+    assert nn.grad_precision(make(mut calls, w), x, nn.Precision.F32) == w
+    assert calls == 31
+    let pair = nn.value_and_grad_precision(layers[index(mut calls)], x, nn.Precision.F32)
+    assert pair.0 == 18 && pair.1 == w && calls == 313
+    print(f"computed layer evaluated once, gradient error {err}")
+}

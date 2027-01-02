@@ -1,6 +1,11 @@
 //! Training: the kernels of neural networks as plain functions of tensors, each with the rule of its derivative; derivatives of whole
 //! functions (value_and_grad), their check by differences, and the optimisers. How a recording runs is described in docs/grad.md
 
+/// A rank-two f32 tensor. `Mat<_, 64>` fixes the width, `Mat` leaves both dimensions dynamic.
+pub type Mat<rows = _, cols = _> = Tensor<f32, [rows, cols]>
+/// A rank-one f32 tensor. `Vector<64>` fixes the length, `Vector` reads it at run time.
+pub type Vector<length = _> = Tensor<f32, [length]>
+
 impl f32 {
     /// The number when it is above 0, otherwise 0: ```f32(-2).relu() == 0.0```
     pub fn relu(self) -> f32 { if self > 0 { self } else { 0 } }
@@ -82,13 +87,47 @@ fn heapify_scores(x: [f32], mut ids: [int]) {
     e
 }
 
+/// Add one learned bias per column, without constructing a tiled matrix.
+pub fn add_bias<n, d>(x: Mat<n, d>, bias: Vector<d>) -> Mat<n, d> {
+    assert x.shape[1] == bias.shape[0], "the bias and the rows have different widths"
+    let y[i, j] = x[i, j] + bias[j]
+    y
+}
+
+/// Multiply each column by its own gain.
+pub fn scale_columns<n, d>(x: Mat<n, d>, gain: Vector<d>) -> Mat<n, d> {
+    assert x.shape[1] == gain.shape[0], "the gain and the rows have different widths"
+    let y[i, j] = x[i, j] * gain[j]
+    y
+}
+
 /// All dimensions but the last one as one
 fn rows<s>(x: Tensor<f32, s>) -> Tensor<f32, [_, _]> { x.reshape([_, x.shape[^1]]) }
 
-/// exp(x - m) / sum(exp(x - m)) along the last index, m the greatest number of the row: ```nn.softmax(Tensor<f32, [_]>.from([1.0, 1.0], [2])).flatten() == [0.5, 0.5]```
-pub fn softmax<s>(x: Tensor<f32, s>) -> Tensor<f32, s> {
-    let r = rows(x)
-    let y[i, j] = softmax[j](r[i, j])
+/// Normalize exp(x - max(x)) along one axis. Negative axes count from the end, starting at -1.
+/// ```nn.softmax(Tensor<f32, [_]>.from([1.0, 1.0], [2])).flatten() == [0.5, 0.5]```
+@prelude pub fn softmax<s>(x: Tensor<f32, s>, axis: int = -1) -> Tensor<f32, s> {
+    let (width, stride) = softmax_layout(x.shape, axis)
+    softmax_along(x, width, stride)
+}
+
+// All axes before and after the selected one collapse into two dimensions without moving any elements.
+fn softmax_layout(shape: [int], axis: int) -> (int, int) {
+    let rank = shape.len()
+    assert -rank <= axis && axis < rank, f"softmax axis {axis} outside {-rank}..{rank} for shape {shape}"
+    let a = if axis < 0 { rank + axis } else { axis }
+    (shape[a], tensor.count(shape[a + 1..]))
+}
+
+fn softmax_along<s>(x: Tensor<f32, s>, width: int, stride: int) -> Tensor<f32, s> {
+    if x.len() == 0 { return x }
+    if stride == 1 {
+        let r = x.reshape([_, width])
+        let p[i, j] = softmax[j](r[i, j])
+        return p.reshape(x.shape)
+    }
+    let r = x.reshape([_, width, stride])
+    let y[i, j, k] = softmax[j](r[i, j, k])
     y.reshape(x.shape)
 }
 
@@ -123,28 +162,40 @@ pub fn log_softmax<s>(x: Tensor<f32, s>) -> Tensor<f32, s> {
 /// Turns each pair (x[i], x[i + d/2]) of every head by the angle (offset + position) * base^(-2i/d), whose cos and sin are computed in f64.
 /// This is the form of most models; the loader of llm reorders q and k of files that pair neighbours instead:
 /// ```let x = Tensor<f32, [_, _, _]>.full([2, 1, 2], 1.0); nn.rope(x)[1, 0, 0] == -0.30116868```
-@alias("apply_rope", "rotary", "rotary_embedding") pub fn rope<t, h, d>(x: Tensor<f32, [t, h, d]>, offset: int = 0, base: f32 = 10000) -> Tensor<f32, [t, h, d]> {
-    assert d % 2 == 0, f"heads of {d} numbers have no pairs"
-    let half = d / 2
-    let (c, s) = angles(t, d, offset, base)
-    let y[p, a, i in 0..d] = if i < half { x[p, a, i] * c[p, i] - x[p, a, i + half] * s[p, i] } else { x[p, a, i] * c[p, i - half] + x[p, a, i - half] * s[p, i - half] }
-    y.reshape(x.shape)
+@alias("apply_rope", "rotary", "rotary_embedding") pub fn rope<t, h, d>(x: Tensor<f32, [t, h, d]>, offset: int = 0, base: f32 = 10000,
+                                                                    frequencies: [f64] = [], neighbours: bool = false) -> Tensor<f32, [t, h, d]> {
+    let (c, s) = angles(t, d, offset, base, frequencies)
+    let y = rotate_pairs(x.flatten(), h, d, c.flatten(), s.flatten(), neighbours, false)
+    Tensor<f32, [t, h, d]>(items: y, shape: x.shape)
 }
 
-/// cos and sin of the angle of every position and pair
-fn angles(t: int, d: int, offset: int, base: f32) -> (Tensor<f32, [_, _]>, Tensor<f32, [_, _]>) {
-    let a[p in 0..t, i in 0..d / 2] = f64(offset + p) * f64(base).pow(-f64(2 * i) / f64(d))
+/// Exact speeds from a model include any stretch or per-pair factors.
+fn angles(t: int, d: int, offset: int, base: f32, frequencies: [f64] = []) -> (Tensor<f32, [_, _]>, Tensor<f32, [_, _]>) {
+    assert d > 0 && d % 2 == 0, f"heads of {d} numbers have no pairs"
+    assert base.is_finite() && base > 0
+    assert frequencies.is_empty() || frequencies.len() == d / 2 && frequencies.all(|v| v.is_finite() && v > 0)
+    let a[p in 0..t, i in 0..d / 2] = f64(offset + p) * (if frequencies.is_empty() { f64(base).pow(-f64(2 * i) / f64(d)) } else { frequencies[i] })
     (a.map(|v| f32(v.cos())), a.map(|v| f32(v.sin())))
 }
 
 /// For each head the rows of v weighted by softmax(q · k / sqrt(d)) over the positions, with causal only those up to the own one:
 /// ```let x = Tensor<f32, [_, _, _]>.full([2, 1, 2], 1.0); nn.attention(x, x, x)[1, 0, 1] == 1.0```
 @alias("scaled_dot_product_attention") pub fn attention<t, h, d>(q: Tensor<f32, [t, h, d]>, k: Tensor<f32, [t, h, d]>, v: Tensor<f32, [t, h, d]>, causal: bool = true) -> Tensor<f32, [t, h, d]> {
-    // Head by head, so that every product is one of two matrices
+    grouped_attention(q, k, v, causal:)
+}
+
+/// Consecutive query heads share a key and a value head. A causal
+/// window of w includes the current position and at most w-1 earlier ones.
+pub fn grouped_attention<t, h, g, d>(q: Tensor<f32, [t, h, d]>, k: Tensor<f32, [t, g, d]>, v: Tensor<f32, [t, g, d]>,
+                                     causal: bool = true, window: int = 0) -> Tensor<f32, [t, h, d]> {
+    assert h > 0 && d > 0 && g > 0 && h % g == 0, "key/value heads must evenly divide query heads"
+    assert window >= 0 && (window == 0 || causal), "a sliding window needs causal attention"
+    let share = h / g
     mut out = Tensor<f32, [_, _, _]>.zeros([t, h, d])
     for a in 0..h {
-        let w = attention_weights(head(q, a), head(k, a), causal)
-        put_head(mut out, a, w.matmul(head(v, a)))
+        let b = a / share
+        let w = attention_weights(head(q, a), head(k, b), causal, window)
+        put_head(mut out, a, w.matmul(head(v, b)))
     }
     out.reshape(q.shape)
 }
@@ -154,10 +205,10 @@ fn head(x: Tensor<f32, [_, _, _]>, a: int) -> Tensor<f32, [_, _]> { let (t, d) =
 fn put_head(mut out: Tensor<f32, [_, _, _]>, a: int, x: Tensor<f32, [_, _]>) { for i in 0..x.shape[0] { for c in 0..x.shape[1] { out[i, a, c] = x[i, c] } } }
 
 /// The weights of one head: for each position i the shares of the positions j
-fn attention_weights(q: Tensor<f32, [_, _]>, k: Tensor<f32, [_, _]>, causal: bool) -> Tensor<f32, [_, _]> {
+fn attention_weights(q: Tensor<f32, [_, _]>, k: Tensor<f32, [_, _]>, causal: bool, window: int) -> Tensor<f32, [_, _]> {
     let (t, scale) = (q.shape[0], f32(q.shape[1]).rsqrt())
     let score = q.matmul(k.transpose())
-    let masked[i in 0..t, j in 0..t] = if causal && j > i { -f32.INFINITY } else { score[i, j] * scale }
+    let masked[i in 0..t, j in 0..t] = if causal && j > i || window > 0 && i - j >= window { -f32.INFINITY } else { score[i, j] * scale }
     softmax(masked)
 }
 
@@ -449,14 +500,35 @@ pub fn flash_attention<t, h, d>(
     flash_attention_cpu(q, k, v, causal: causal, block_q: block_q, block_kv: block_kv).0
 }
 
+// Points only into the immutable matrix list owned by the caller of
+// record.try_loss/try_output. Neither the table nor a view leaves the
+// recording. The length bounds each lookup to one matrix.
+struct Input { at: int, data: Ptr<f32>, len: int }
+
 /// The steps of a recording: the values of all steps one behind the other, then the derivatives at the same places
 pub struct Tape {
+    owner: Region? = None
+    inputs: List<Input> = []
+    fixed: List<RecordedProjection> = []
+    prefix: int = 0
     values: List<f32> = []
     grads: List<f32> = []
     steps: List<Step> = []
     ints: List<int> = []
     leaves: List<(int, int)> = []
     precision: Precision = F32
+    device: Device = Cpu
+}
+
+// A recording passes the address of its tape through operators and closures.
+// In particular an operator may be in a shorter-lived loop region. Every
+// expansion of a tape buffer must use the recording's original region.
+// These append-only buffers start empty and no slice survives a growth.
+fn tape_room<T>(mut xs: List<T>, n: int, owner: Region?) {
+    if xs.cap - xs.len() >= n { return }
+    if let Some(r) = owner {
+        (xs.ptr, xs.cap) = mem.grow((r, true), xs.ptr, xs.len(), xs.cap, n)
+    }
 }
 
 /// One step: what it computed (`len` numbers from `at`) out of which places (a, b, c)
@@ -473,14 +545,21 @@ enum Op {
     Total(int)                      // the sum of the n numbers at a
     Average(int)
     MatMul(int, int, int)           // [n, k] times [k, m]
+    Project(int, int, int)          // [n, k] times the transpose of [m, k]
+    Columns(int, bool)              // width and whether to multiply instead of adding
     Transpose(int, int)             // of [n, k]
     Embedding(int, int)             // width of the rows; where the numbers stand in ints
     RmsNorm(int, f32)               // width of the rows, eps
     LayerNorm(int, f32)
-    Softmax(int)
+    Softmax(int, int)               // number of elements on the selected axis, distance between them
     LogSoftmax(int)
     Rope(int, int, int, f32)        // heads, width, offset, base
-    Attention(int, int, int, bool)  // positions, heads, width, causal
+    Attention(int, int, int, int, bool, int)  // positions, query heads, KV heads, width, causal, window
+    Rotate(int, int, bool)          // heads, width, neighbouring pairs. cos and sin at b and c
+    Frozen(int, int, int)           // index of a read-only linear map, part, length of its input
+    AdapterBase(int, int)           // recorded packed matrix and length of its input
+    Route(int, int, bool)          // row width, top-k, renormalization. Pairs of tape offsets at ints[a]
+    StackRows(int, int)             // row width, first offset in ints
     FlashAttention(int, int, int, bool, int) // positions, heads, width, causal, offset of lse[t*h] in values
     CrossEntropy(int, int, int)     // rows, width of the rows, where the targets stand in ints
     Conv(int)                       // where h w c a b o stride pad stand in ints
@@ -507,8 +586,8 @@ impl<s> Var<s> {
         assert tensor.count(shape) == self.len(), f"{self.shape} has another number of elements than {shape}"
         Var(at: self.at, needs: self.needs, shape: shape)
     }
-    /// The rows a..b, as t[a..b]
-    fn part(self, a: int, b: int) -> Var<s> {
+    /// The rows a..b, as t[a..b]. The rank stays the same, the row count changes.
+    fn part(self, a: int, b: int) -> Var<[_; s]> {
         assert 0 <= a && a <= b && b <= self.shape[0], f"rows {a}..{b} of {self.shape[0]}"
         mut shape = self.shape
         shape[0] = b - a
@@ -522,48 +601,110 @@ impl<s> Var<s> {
 }
 
 impl Tape {
+    // In a projection graph every parameter comes from the same immutable
+    // model, which the caller keeps for the whole recording. Give them the
+    // first offsets on the tape, so a row and a reshape are still just views.
+    // Ordinary enter/lift also accept temporaries and still copy those.
+    fn parameter<s>(mut self, x: Tensor<f32, s>, grad: bool) -> Var<s> {
+        assert self.values.is_empty() && self.steps.is_empty()
+        let at = self.prefix
+        let n = x.len()
+        if n > 0 {
+            tape_room(mut self.inputs, 1, self.owner)
+            self.inputs.push(Input(at, mem.ptr(x.items), n))
+            self.prefix += n
+        }
+        if grad {
+            tape_room(mut self.leaves, 1, self.owner)
+            self.leaves.push((at, n))
+        }
+        Var(at:, needs: grad, shape: x.shape)
+    }
+    fn size(self) -> int { self.prefix + self.values.len() }
+    fn span(self, at: int, n: int) -> [f32] {
+        if at >= self.prefix {
+            let start = at - self.prefix
+            return self.values[start..start + n]
+        }
+        mut lo = 0
+        mut hi = self.inputs.len()
+        while lo + 1 < hi {
+            let mid = (lo + hi) / 2
+            if self.inputs[mid].at <= at { lo = mid } else { hi = mid }
+        }
+        let start = at - self.inputs[lo].at
+        let input = self.inputs[lo]
+        mem.run(input.data, input.len)[start..start + n]
+    }
+    fn scalar(self, at: int) -> f32 {
+        if at >= self.prefix { self.values[at - self.prefix] } else { self.span(at, 1)[0] }
+    }
+    fn primal2(self, at: int, n: int, k: int) -> Tensor<f32, [_, _]> { Tensor<f32, [_, _]>.over(self.span(at, n * k), [n, k]) }
+    fn primal3(self, at: int, t: int, h: int, d: int) -> Tensor<f32, [_, _, _]> { Tensor<f32, [_, _, _]>.over(self.span(at, t * h * d), [t, h, d]) }
+    fn indices(mut self, data: [int]) -> int {
+        let first = self.ints.len()
+        tape_room(mut self.ints, data.len(), self.owner)
+        self.ints.extend(data)
+        first
+    }
     /// The values of v where they lie
-    fn get<s>(self, v: Var<s>) -> Tensor<f32, s> { Tensor<f32, s>.over(self.values[v.at..v.at + v.len()], v.shape) }
+    fn get<s>(self, v: Var<s>) -> Tensor<f32, s> { Tensor<f32, s>.over(self.span(v.at, v.len()), v.shape) }
     /// A step with these values; a step that no parameter reaches is not written
     fn push<s>(mut self, op: Op, y: Tensor<f32, s>, needs: bool, a: int = 0, b: int = 0, c: int = 0) -> Var<s> {
-        let at = self.values.len()
+        let at = self.size()
+        tape_room(mut self.values, y.len(), self.owner)
         self.values.extend(y.flatten())
-        if needs { self.steps.push(Step(op: op, at: at, len: y.len(), a: a, b: b, c: c)) }
+        if needs {
+            tape_room(mut self.steps, 1, self.owner)
+            self.steps.push(Step(op: op, at: at, len: y.len(), a: a, b: b, c: c))
+        }
         Var(at: at, needs: needs, shape: y.shape)
     }
     /// A tensor whose derivative is wanted
     fn leaf<s>(mut self, x: Tensor<f32, s>) -> Var<s> {
-        self.leaves.push((self.values.len(), x.len()))
+        tape_room(mut self.leaves, 1, self.owner)
+        self.leaves.push((self.size(), x.len()))
         let v = self.push(Negate, x, false)
         Var(at: v.at, needs: true, shape: v.shape)
     }
     /// A tensor whose derivative is not wanted, such as one that f only captures
     fn constant<s>(mut self, x: Tensor<f32, s>) -> Var<s> { self.push(Negate, x, false) }
     /// The derivatives of the number `from` by every value before it
-    fn backward(mut self, from: Var<[1]>) {
+    fn backward(mut self, from: Var<[1]>, pull: fn(int, int, [f32], mut [f32])) {
         self.grads.clear()
-        self.grads.resize(self.values.len(), 0)
+        tape_room(mut self.grads, self.size(), self.owner)
+        self.grads.resize(self.size(), 0)
         self.grads[from.at] = 1
-        for i in (0..self.steps.len()).rev() { self.back(self.steps[i]) }
+        // Only a frozen projection needs the caller's closure. Passing it
+        // through back would specialize every derivative at each grad site.
+        for i in (0..self.steps.len()).rev() {
+            let s = self.steps[i]
+            if let Some((index, part, size)) = self.back(s) {
+                mut dx = List<f32>()
+                dx.resize(size, 0)
+                pull(index, part, self.grads[s.at..s.at + s.len], mut dx)
+                self.add(s.a, dx)
+            }
+        }
     }
     /// Adds d to the derivatives from `at` on
     fn add(mut self, at: int, d: [f32]) { for (i, x) in d.enumerate() { self.grads[at + i] += x } }
 
     /// The rule of one step: the derivative of its result, g, gives those of its sources
-    fn back(mut self, s: Step) {
+    fn back(mut self, s: Step) -> (int, int, int)? {
         let n = s.len
         let g = self.grads[s.at..s.at + n]
-        let y = self.values[s.at..s.at + n]
+        let y = self.span(s.at, n)
         match s.op {
             Pair(op) => {
-                let (a, b) = (self.values[s.a..s.a + n], self.values[s.b..s.b + n])
+                let (a, b) = (self.span(s.a, n), self.span(s.b, n))
                 let da[i in 0..n] = match op { Plus => g[i], Minus => g[i], Times => g[i] * b[i], Divide => g[i] / b[i] }
                 let db[i in 0..n] = match op { Plus => g[i], Minus => -g[i], Times => g[i] * a[i], Divide => -(g[i] * y[i]) / b[i] }
                 self.add(s.a, da.flatten())
                 self.add(s.b, db.flatten())
             }
             Number(op, k, first) => {
-                let a = self.values[s.a..s.a + n]
+                let a = self.span(s.a, n)
                 let d[i in 0..n] = match op {
                     Plus => g[i]
                     Minus => if first { -g[i] } else { g[i] }
@@ -574,14 +715,14 @@ impl Tape {
             }
             Negate => { let d[i in 0..n] = -g[i]; self.add(s.a, d.flatten()) }
             Each(f) => {
-                let x = self.values[s.a..s.a + n]
+                let x = self.span(s.a, n)
                 let d[i in 0..n] = g[i] * slope(f, x[i], y[i])
                 self.add(s.a, d.flatten())
             }
             Total(m) => { let d[i in 0..m] = g[0]; self.add(s.a, d.flatten()) }
             Average(m) => { let d[i in 0..m] = g[0] / f32(m); self.add(s.a, d.flatten()) }
             MatMul(r, k, m) => {
-                let (a_raw, b_raw, gm_raw) = (self.matrix(self.values, s.a, r, k), self.matrix(self.values, s.b, k, m), self.matrix(self.grads, s.at, r, m))
+                let (a_raw, b_raw, gm_raw) = (self.primal2(s.a, r, k), self.primal2(s.b, k, m), self.matrix(self.grads, s.at, r, m))
                 let bp = match self.precision {
                     F32 => Precision.F32
                     F16 => Precision.F16
@@ -591,7 +732,17 @@ impl Tape {
                 let a = cast_tensor_precision(a_raw, bp)
                 let b = cast_tensor_precision(b_raw, bp)
                 let gm = cast_tensor_precision(gm_raw, bp)
-                let (da, db) = (gm.matmul(b.transpose()), a.transpose().matmul(gm))
+                let da = training_product(gm, b.transpose(), self.device)
+                let db = training_product(a.transpose(), gm, self.device)
+                self.add(s.a, da.flatten())
+                self.add(s.b, db.flatten())
+            }
+            Project(r, k, m) => {
+                let gm = self.matrix(self.grads, s.at, r, m)
+                // As for MatMul, accumulate both adjoints. The weight
+                // gradient is already in the row order of the checkpoint.
+                let da = training_product(gm, self.primal2(s.b, m, k), self.device)
+                let db = training_product(gm.transpose(), self.primal2(s.a, r, k), self.device)
                 self.add(s.a, da.flatten())
                 self.add(s.b, db.flatten())
             }
@@ -600,18 +751,32 @@ impl Tape {
                 let d[i, j] = gm[j, i]
                 self.add(s.a, d.flatten())
             }
+            Columns(d, scale) => {
+                if n == 0 { return None }
+                if scale {
+                    let (x, w) = (self.span(s.a, n), self.span(s.b, d))
+                    let dx[i in 0..n] = g[i] * w[i % d]
+                    let dw[j in 0..d] = sum[i in 0..n / d](g[i * d + j] * x[i * d + j])
+                    self.add(s.a, dx.flatten())
+                    self.add(s.b, dw.flatten())
+                } else {
+                    let dw[j in 0..d] = sum[i in 0..n / d](g[i * d + j])
+                    self.add(s.a, g)
+                    self.add(s.b, dw.flatten())
+                }
+            }
             Embedding(d, first) => {
                 for r in 0..n / d { self.add(s.a + self.ints[first + r] * d, g[r * d..r * d + d]) }
             }
             RmsNorm(d, eps) => {
-                let (x, gm, ym) = (self.matrix(self.values, s.a, n / d, d), self.matrix(self.grads, s.at, n / d, d), self.matrix(self.values, s.at, n / d, d))
+                let (x, gm, ym) = (self.primal2(s.a, n / d, d), self.matrix(self.grads, s.at, n / d, d), self.primal2(s.at, n / d, d))
                 let r[i] = (mean[j](x[i, j] * x[i, j]) + eps).rsqrt()
                 let gy[i] = mean[j](gm[i, j] * ym[i, j])
                 let dx[i, j] = r[i] * (gm[i, j] - ym[i, j] * gy[i])
                 self.add(s.a, dx.flatten())
             }
             LayerNorm(d, eps) => {
-                let (x, gm, ym) = (self.matrix(self.values, s.a, n / d, d), self.matrix(self.grads, s.at, n / d, d), self.matrix(self.values, s.at, n / d, d))
+                let (x, gm, ym) = (self.primal2(s.a, n / d, d), self.matrix(self.grads, s.at, n / d, d), self.primal2(s.at, n / d, d))
                 let m[i] = mean[j](x[i, j])
                 let r[i] = (mean[j]((x[i, j] - m[i]) * (x[i, j] - m[i])) + eps).rsqrt()
                 let gmean[i] = mean[j](gm[i, j])
@@ -619,14 +784,17 @@ impl Tape {
                 let dx[i, j] = r[i] * (gm[i, j] - gmean[i] - ym[i, j] * gy[i])
                 self.add(s.a, dx.flatten())
             }
-            Softmax(d) => {
-                let (gm, ym) = (self.matrix(self.grads, s.at, n / d, d), self.matrix(self.values, s.at, n / d, d))
-                let gy[i] = sum[j](gm[i, j] * ym[i, j])
-                let dx[i, j] = ym[i, j] * (gm[i, j] - gy[i])
+            Softmax(d, stride) => {
+                if n == 0 { return None }
+                let outer = n / d / stride
+                let gm = self.cube(self.grads, s.at, outer, d, stride)
+                let ym = self.primal3(s.at, outer, d, stride)
+                let gy[i, k] = sum[j](gm[i, j, k] * ym[i, j, k])
+                let dx[i, j, k] = ym[i, j, k] * (gm[i, j, k] - gy[i, k])
                 self.add(s.a, dx.flatten())
             }
             LogSoftmax(d) => {
-                let (gm, ym) = (self.matrix(self.grads, s.at, n / d, d), self.matrix(self.values, s.at, n / d, d))
+                let (gm, ym) = (self.matrix(self.grads, s.at, n / d, d), self.primal2(s.at, n / d, d))
                 let total[i] = sum[j](gm[i, j])
                 let dx[i, j] = gm[i, j] - ym[i, j].exp() * total[i]
                 self.add(s.a, dx.flatten())
@@ -635,20 +803,61 @@ impl Tape {
                 let dx = rope_back(self.cube(self.grads, s.at, n / (h * d), h, d), offset, base)
                 self.add(s.a, dx.flatten())
             }
-            Attention(t, h, d, causal) => {
-                let (q, k, v) = (self.cube(self.values, s.a, t, h, d), self.cube(self.values, s.b, t, h, d), self.cube(self.values, s.c, t, h, d))
-                let (dq, dk, dv) = attention_back(self.cube(self.grads, s.at, t, h, d), q, k, v, causal)
+            Frozen(index, part, size) => return Some((index, part, size))
+            AdapterBase(index, size) => {
+                mut dx = List<f32>()
+                dx.resize(size, 0)
+                self.fixed[index].view().apply(g, mut dx, true)
+                self.add(s.a, dx)
+            }
+            Route(d, used, normalize) => {
+                if n == 0 { return None }
+                // y = sum(p * h) / total. The selected indices are locally
+                // constant. The probabilities and the divisor stay on tape.
+                for i in 0..n / d {
+                    let first = s.a + i * used * 2
+                    mut total: f32 = 1
+                    if normalize {
+                        total = 0
+                        for r in 0..used { total += self.scalar(self.ints[first + 2 * r]) }
+                    }
+                    for r in 0..used {
+                        let p = self.ints[first + 2 * r]
+                        let h = self.ints[first + 2 * r + 1]
+                        let gain = self.scalar(p) / total
+                        let v = self.span(h, d)
+                        mut delta: f32 = 0
+                        for j in 0..d {
+                            let k = i * d + j
+                            delta += g[k] * (v[j] - (if normalize { y[k] } else { 0 }))
+                            self.grads[h + j] += g[k] * gain
+                        }
+                        self.grads[p] += delta / total
+                    }
+                }
+            }
+            StackRows(d, first) => {
+                for i in 0..n / d { self.add(self.ints[first + i], g[i * d..i * d + d]) }
+            }
+            Rotate(h, d, neighbours) => {
+                let count = n / h / 2
+                let dx = rotate_pairs(g, h, d, self.span(s.b, count), self.span(s.c, count), neighbours, true)
+                self.add(s.a, dx)
+            }
+            Attention(t, h, groups, d, causal, window) => {
+                let (q, k, v) = (self.primal3(s.a, t, h, d), self.primal3(s.b, t, groups, d), self.primal3(s.c, t, groups, d))
+                let (dq, dk, dv) = attention_back(self.cube(self.grads, s.at, t, h, d), q, k, v, causal, window)
                 self.add(s.a, dq.flatten())
                 self.add(s.b, dk.flatten())
                 self.add(s.c, dv.flatten())
             }
             FlashAttention(t, h, d, causal, lse_at) => {
-                let q = self.cube(self.values, s.a, t, h, d)
-                let k = self.cube(self.values, s.b, t, h, d)
-                let v = self.cube(self.values, s.c, t, h, d)
-                let o = self.cube(self.values, s.at, t, h, d)
+                let q = self.primal3(s.a, t, h, d)
+                let k = self.primal3(s.b, t, h, d)
+                let v = self.primal3(s.c, t, h, d)
+                let o = self.primal3(s.at, t, h, d)
                 let go = self.cube(self.grads, s.at, t, h, d)
-                let lse = self.values[lse_at..lse_at + t * h]
+                let lse = self.span(lse_at, t * h)
                 let (dq, dk, dv) = flash_attention_back(go, o, q, k, v, lse, causal)
                 self.add(s.a, dq.flatten())
                 self.add(s.b, dk.flatten())
@@ -656,14 +865,14 @@ impl Tape {
             }
             Conv(first) => self.back_conv(s, first)
             CrossEntropy(r, v, first) => {
-                let p = softmax(self.matrix(self.values, s.a, r, v))
+                let p = softmax(self.primal2(s.a, r, v))
                 let share = g[0] / f32(r)
                 let dx[i, j] = share * (p[i, j] - (if j == self.ints[first + i] { 1.0 } else { 0.0 }))
                 self.add(s.a, dx.flatten())
             }
             ScalarBroadcast(op, first) => {
-                let a = self.values[s.a..s.a + n]
-                let sc = self.values[s.b]
+                let a = self.span(s.a, n)
+                let sc = self.scalar(s.b)
                 let d[i in 0..n] = match op {
                     Plus => g[i]
                     Minus => if first { -g[i] } else { g[i] }
@@ -700,7 +909,7 @@ impl Tape {
                 self.grads[s.a + s.b] += g[0]
             }
             PairMax => {
-                let (a, b) = (self.values[s.a..s.a + n], self.values[s.b..s.b + n])
+                let (a, b) = (self.span(s.a, n), self.span(s.b, n))
                 for i in 0..n {
                     if a[i] > b[i] { self.grads[s.a + i] += g[i] }
                     else if b[i] > a[i] { self.grads[s.b + i] += g[i] }
@@ -708,7 +917,7 @@ impl Tape {
                 }
             }
             PairMin => {
-                let (a, b) = (self.values[s.a..s.a + n], self.values[s.b..s.b + n])
+                let (a, b) = (self.span(s.a, n), self.span(s.b, n))
                 for i in 0..n {
                     if a[i] < b[i] { self.grads[s.a + i] += g[i] }
                     else if b[i] < a[i] { self.grads[s.b + i] += g[i] }
@@ -716,19 +925,19 @@ impl Tape {
                 }
             }
             ClampOp(lo, hi) => {
-                let x = self.values[s.a..s.a + n]
+                let x = self.span(s.a, n)
                 for i in 0..n {
                     if x[i] > lo && x[i] < hi { self.grads[s.a + i] += g[i] }
                 }
             }
             PowScalar(p) => {
-                let x = self.values[s.a..s.a + n]
+                let x = self.span(s.a, n)
                 for i in 0..n {
                     self.grads[s.a + i] += g[i] * p * x[i].pow(p - 1.0)
                 }
             }
             PowRec => {
-                let (a, b) = (self.values[s.a..s.a + n], self.values[s.b..s.b + n])
+                let (a, b) = (self.span(s.a, n), self.span(s.b, n))
                 for i in 0..n {
                     self.grads[s.a + i] += g[i] * b[i] * a[i].pow(b[i] - 1.0)
                     if a[i] > 0.0 { self.grads[s.b + i] += g[i] * y[i] * a[i].ln() }
@@ -738,13 +947,14 @@ impl Tape {
                 self.grads[s.a] += g[0] * slope
             }
             LogSumExpOp(m) => {
-                let x = self.values[s.a..s.a + m]
+                let x = self.span(s.a, m)
                 let y0 = y[0]
                 for i in 0..m {
                     self.grads[s.a + i] += g[0] * (x[i] - y0).exp()
                 }
             }
         }
+        None
     }
     fn back_conv(mut self, s: Step, first: int) {
         let z = List.from(self.ints[first..first + 8])
@@ -756,13 +966,35 @@ impl Tape {
             for m in 0..c { for k in 0..o {
                 let (at, kat) = (s.a + (r * w + q) * c + m, s.b + ((u * b + v) * c + m) * o + k)
                 let g = self.grads[s.at + (i * cols + j) * o + k]
-                self.grads[at] += g * self.values[kat]
-                self.grads[kat] += g * self.values[at]
+                self.grads[at] += g * self.scalar(kat)
+                self.grads[kat] += g * self.scalar(at)
             } }
         } } } }
     }
     fn matrix(self, xs: [f32], at: int, n: int, k: int) -> Tensor<f32, [_, _]> { Tensor<f32, [_, _]>.over(xs[at..at + n * k], [n, k]) }
     fn cube(self, xs: [f32], at: int, t: int, h: int, d: int) -> Tensor<f32, [_, _, _]> { Tensor<f32, [_, _, _]>.over(xs[at..at + t * h * d], [t, h, d]) }
+}
+
+// A file can specify one frequency per pair and different tables by layer.
+// Negating the sine is the transpose used in the chain rule.
+fn rotate_pairs(x: [f32], heads: int, width: int, cos: [f32], sin: [f32], neighbours: bool, inverse: bool) -> List<f32> {
+    let half = width / 2
+    assert width == half * 2 && heads > 0 && half > 0 && x.len() % (heads * width) == 0
+    assert cos.len() == x.len() / heads / 2 && sin.len() == cos.len()
+    mut y = List<f32>()
+    y.resize(x.len(), 0)
+    for row in 0..x.len() / width {
+        for i in 0..half {
+            let j = row / heads * half + i
+            let p = row * width + (if neighbours { 2 * i } else { i })
+            let q = p + (if neighbours { 1 } else { half })
+            let c = cos[j]
+            let s = if inverse { -sin[j] } else { sin[j] }
+            y[p] = x[p] * c - x[q] * s
+            y[q] = x[p] * s + x[q] * c
+        }
+    }
+    y
 }
 
 /// The turn of rope backwards
@@ -774,19 +1006,28 @@ fn rope_back(g: Tensor<f32, [_, _, _]>, offset: int, base: f32) -> Tensor<f32, [
     dx
 }
 
+fn add_head(mut out: Tensor<f32, [_, _, _]>, a: int, x: Tensor<f32, [_, _]>) {
+    for i in 0..x.shape[0] { for c in 0..x.shape[1] { out[i, a, c] += x[i, c] } }
+}
+
 /// The derivatives of q, k and v, head by head. For a head with the weights w = softmax(q kT * scale) and the derivative g of its result:
 /// dv = wT g, dw = g vT, ds = w * (dw - sum(dw * w)) * scale, dq = ds k, dk = dsT q
-fn attention_back(g: Tensor<f32, [_, _, _]>, q: Tensor<f32, [_, _, _]>, k: Tensor<f32, [_, _, _]>, v: Tensor<f32, [_, _, _]>, causal: bool) -> (Tensor<f32, [_, _, _]>, Tensor<f32, [_, _, _]>, Tensor<f32, [_, _, _]>) {
-    let zero = Tensor<f32, [_, _, _]>.zeros(q.shape)
+fn attention_back(g: Tensor<f32, [_, _, _]>, q: Tensor<f32, [_, _, _]>, k: Tensor<f32, [_, _, _]>, v: Tensor<f32, [_, _, _]>, causal: bool, window: int = 0) -> (Tensor<f32, [_, _, _]>, Tensor<f32, [_, _, _]>, Tensor<f32, [_, _, _]>) {
     let scale = f32(q.shape[2]).rsqrt()
-    mut (dq, dk, dv) = (zero, zero, zero)
+    let share = q.shape[1] / k.shape[1]
+    mut dq = Tensor<f32, [_, _, _]>.zeros(q.shape)
+    mut dk = Tensor<f32, [_, _, _]>.zeros(k.shape)
+    mut dv = Tensor<f32, [_, _, _]>.zeros(v.shape)
     for a in 0..q.shape[1] {
-        let (qa, ka, ga) = (head(q, a), head(k, a), head(g, a))
-        let w = attention_weights(qa, ka, causal)
-        put_head(mut dv, a, w.transpose().matmul(ga))
-        let ds = weights_back(ga.matmul(head(v, a).transpose()), w, scale)
+        let b = a / share
+        let (qa, ka, ga) = (head(q, a), head(k, b), head(g, a))
+        let w = attention_weights(qa, ka, causal, window)
+        let ds = weights_back(ga.matmul(head(v, b).transpose()), w, scale)
         put_head(mut dq, a, ds.matmul(ka))
-        put_head(mut dk, a, ds.transpose().matmul(qa))
+        // Accumulate in query-head order, as in an explicit gather and
+        // its adjoint, without ever expanding the shared heads on tape.
+        add_head(mut dk, b, ds.transpose().matmul(qa))
+        add_head(mut dv, b, w.transpose().matmul(ga))
     }
     (dq, dk, dv)
 }
@@ -904,10 +1145,53 @@ fn apply(f: Unary, x: f32) -> f32 {
 }
 @twin("Tensor.sum") fn total<s>(mut t: Tape, a: Var<s>) -> Var<[1]> { t.push(Total(a.len()), Tensor<f32, [1]>.full([1], t.get(a).sum()), a.needs, a.at) }
 @twin("Tensor.mean") fn average<s>(mut t: Tape, a: Var<s>) -> Var<[1]> { t.push(Average(a.len()), Tensor<f32, [1]>.full([1], t.get(a).mean()), a.needs, a.at) }
+// Device choice is per trainer and per rank. It is not optimizer state,
+// so the same checkpoint can also be reopened on a CPU-only machine.
+fn training_device(requested: Device) -> Device ! Error {
+    if requested == Cpu { return Ok(Cpu) }
+    if gpu.is_available() { return Ok(Gpu) }
+    if requested == Gpu { return Err(Error("no GPU is available for training on this rank", Unsupported)) }
+    Ok(Cpu)
+}
+
+fn training_product<n, k, m>(a: Tensor<f32, [n, k]>, b: Tensor<f32, [k, m]>, on: Device) -> Tensor<f32, [n, m]> {
+    if on == Cpu || n == 0 || k == 0 || m == 0 { return a.matmul(b) }
+    mut out = Tensor<f32, [n, m]>.zeros([n, m])
+    par(gpu: always) for (i, j) in (0..n, 0..m) {
+        mut v: f32 = 0
+        for z in 0..k { v += a[i, z] * b[z, j] }
+        out[i, j] = v
+    }
+    out
+}
+
+// GGUF stores rows of weights. Retaining a transposed matrix per use can
+// exceed the size of the model several times in a single training step.
+fn training_projection<n, k, m>(a: Mat<n, k>, w: Mat<m, k>, on: Device) -> Mat<n, m> {
+    if on == Cpu || n == 0 || k == 0 || m == 0 { return a.matmul_transposed(w) }
+    mut out = Mat<n, m>.zeros([n, m])
+    par(gpu: always) for (i, j) in (0..n, 0..m) {
+        mut v: f32 = 0
+        strict for z in 0..k { v += a[i, z] * w[j, z] }
+        out[i, j] = v
+    }
+    out
+}
+
+@twin("Tensor.matmul_transposed") fn matmul_transposed<n, k, m>(mut t: Tape, a: Var<[n, k]>, b: Var<[m, k]>) -> Var<[n, m]> {
+    assert a.shape[1] == b.shape[1], "the input width and projection width differ"
+    if t.precision != F32 {
+        let bt = transpose(mut t, b)
+        return matmul(mut t, a, bt)
+    }
+    let y = training_projection(t.get(a), t.get(b), t.device)
+    t.push(Project(a.shape[0], a.shape[1], b.shape[0]), y, a.needs || b.needs, a.at, b.at)
+}
+
 @twin("Tensor.matmul") fn matmul<n, k, m>(mut t: Tape, a: Var<[n, k]>, b: Var<[k, m]>) -> Var<[n, m]> {
     let (xa, xb) = (t.get(a), t.get(b))
     let y = match t.precision {
-        F32 => xa.matmul(xb)
+        F32 => training_product(xa, xb, t.device)
         F16 => {
             if sys.mps_available() && a.shape[0] * b.shape[1] * a.shape[1] >= 268_435_456 {
                 let ah = xa.quantize<f16>()
@@ -926,21 +1210,46 @@ fn apply(f: Unary, x: f32) -> f32 {
     t.push(MatMul(a.shape[0], a.shape[1], b.shape[1]), y, a.needs || b.needs, a.at, b.at)
 }
 @twin("Tensor.transpose") fn transpose<n, k>(mut t: Tape, a: Var<[n, k]>) -> Var<[k, n]> { t.push(Transpose(a.shape[0], a.shape[1]), t.get(a).transpose(), a.needs, a.at) }
+@twin("nn.add_bias") fn add_bias_r<n, d>(mut t: Tape, x: Var<[n, d]>, bias: Var<[d]>) -> Var<[n, d]> {
+    let y = add_bias(t.get(x), t.get(bias))
+    t.push(Columns(x.shape[1], false), y, x.needs || bias.needs, x.at, bias.at)
+}
+@twin("nn.scale_columns") fn scale_columns_r<n, d>(mut t: Tape, x: Var<[n, d]>, gain: Var<[d]>) -> Var<[n, d]> {
+    let y = scale_columns(t.get(x), t.get(gain))
+    t.push(Columns(x.shape[1], true), y, x.needs || gain.needs, x.at, gain.at)
+}
 @twin("nn.embedding") fn embedding_r<n, d>(mut t: Tape, table: Var<[n, d]>, ids: [int]) -> Var<[_, d]> {
-    let first = t.ints.len()
-    t.ints.extend(ids)
+    let first = t.indices(ids)
     t.push(Embedding(table.shape[1], first), embedding(t.get(table), ids), table.needs, table.at)
 }
 @twin("nn.rms_norm") fn rms_norm_r<s>(mut t: Tape, x: Var<s>, eps: f32 = 1e-6) -> Var<s> { t.push(RmsNorm(x.shape[^1], eps), rms_norm(t.get(x), eps: eps), x.needs, x.at) }
 @twin("nn.layer_norm") fn layer_norm_r<s>(mut t: Tape, x: Var<s>, eps: f32 = 1e-5) -> Var<s> { t.push(LayerNorm(x.shape[^1], eps), layer_norm(t.get(x), eps: eps), x.needs, x.at) }
-@twin("nn.softmax") fn softmax_r<s>(mut t: Tape, x: Var<s>) -> Var<s> { t.push(Softmax(x.shape[^1]), softmax(t.get(x)), x.needs, x.at) }
+@twin("nn.softmax") fn softmax_r<s>(mut t: Tape, x: Var<s>, axis: int = -1) -> Var<s> {
+    let (width, stride) = softmax_layout(x.shape, axis)
+    let y = softmax_along(t.get(x), width, stride)
+    t.push(Softmax(width, stride), y, x.needs, x.at)
+}
 @twin("nn.log_softmax") fn log_softmax_r<s>(mut t: Tape, x: Var<s>) -> Var<s> { t.push(LogSoftmax(x.shape[^1]), log_softmax(t.get(x)), x.needs, x.at) }
-@twin("nn.rope") fn rope_r<t, h, d>(mut tp: Tape, x: Var<[t, h, d]>, offset: int = 0, base: f32 = 10000) -> Var<[t, h, d]> {
-    tp.push(Rope(x.shape[1], x.shape[2], offset, base), rope(tp.get(x), offset: offset, base: base), x.needs, x.at)
+@twin("nn.rope") fn rope_r<t, h, d>(mut tp: Tape, x: Var<[t, h, d]>, offset: int = 0, base: f32 = 10000,
+                                    frequencies: [f64] = [], neighbours: bool = false) -> Var<[t, h, d]> {
+    if frequencies.is_empty() && !neighbours {
+        return tp.push(Rope(x.shape[1], x.shape[2], offset, base), rope(tp.get(x), offset:, base:), x.needs, x.at)
+    }
+    let (n, heads, width) = (x.shape[0], x.shape[1], x.shape[2])
+    let (c, s) = angles(n, width, offset, base, frequencies)
+    let y = rotate_pairs(tp.span(x.at, n * heads * width), heads, width, c.flatten(), s.flatten(), neighbours, false)
+    let cos = tp.constant(c)
+    let sin = tp.constant(s)
+    tp.push(Rotate(heads, width, neighbours), Tensor<f32, [t, h, d]>(items: y, shape: x.shape), x.needs, x.at, cos.at, sin.at)
 }
 @twin("nn.attention") fn attention_r<t, h, d>(mut tp: Tape, q: Var<[t, h, d]>, k: Var<[t, h, d]>, v: Var<[t, h, d]>, causal: bool = true) -> Var<[t, h, d]> {
-    let y = attention(tp.get(q), tp.get(k), tp.get(v), causal: causal)
-    tp.push(Attention(q.shape[0], q.shape[1], q.shape[2], causal), y, q.needs || k.needs || v.needs, q.at, k.at, v.at)
+    grouped_attention_r(mut tp, q, k, v, causal:)
+}
+@twin("nn.grouped_attention") fn grouped_attention_r<t, h, g, d>(mut tp: Tape, q: Var<[t, h, d]>, k: Var<[t, g, d]>, v: Var<[t, g, d]>,
+                                                               causal: bool = true, window: int = 0) -> Var<[t, h, d]> {
+    let y = grouped_attention(tp.get(q), tp.get(k), tp.get(v), causal:, window:)
+    let op = Attention(q.shape[0], q.shape[1], k.shape[1], q.shape[2], causal, window)
+    tp.push(op, y, q.needs || k.needs || v.needs, q.at, k.at, v.at)
 }
 @twin("nn.flash_attention") fn flash_attention_r<t, h, d>(mut tp: Tape, q: Var<[t, h, d]>, k: Var<[t, h, d]>, v: Var<[t, h, d]>, causal: bool = true, block_q: int = 32, block_kv: int = 32) -> Var<[t, h, d]> {
     let (qt, kt, vt) = (tp.get(q), tp.get(k), tp.get(v))
@@ -963,20 +1272,19 @@ fn apply(f: Unary, x: f32) -> f32 {
         y = res.0
         lse = res.1
     }
-    let lse_at = tp.values.len()
+    let lse_at = tp.size()
+    tape_room(mut tp.values, lse.len(), tp.owner)
     tp.values.extend(lse)
     tp.push(FlashAttention(tt, hh, dd, causal, lse_at), y, q.needs || k.needs || v.needs, q.at, k.at, v.at)
 }
 @twin("nn.conv2d") fn conv2d_r<h, w, c, a, b, o>(mut t: Tape, x: Var<[h, w, c]>, kernel: Var<[a, b, c, o]>, stride: int = 1, pad: int = 0) -> Var<[_, _, o]> {
-    let first = t.ints.len()
-    t.ints.extend(x.shape)
-    t.ints.extend(kernel.shape[0..2])
-    t.ints.extend([kernel.shape[3], stride, pad])
+    let first = t.indices(x.shape)
+    t.indices(kernel.shape[0..2])
+    t.indices([kernel.shape[3], stride, pad])
     t.push(Conv(first), conv2d(t.get(x), t.get(kernel), stride: stride, pad: pad), x.needs || kernel.needs, x.at, kernel.at)
 }
 @twin("nn.cross_entropy") fn cross_entropy_r<n, v>(mut t: Tape, logits: Var<[n, v]>, targets: [int]) -> Var<[1]> {
-    let first = t.ints.len()
-    t.ints.extend(targets)
+    let first = t.indices(targets)
     let l = cross_entropy(t.get(logits), targets)
     t.push(CrossEntropy(logits.shape[0], logits.shape[1], first), Tensor<f32, [1]>.full([1], l), logits.needs, logits.at)
 }
@@ -993,11 +1301,11 @@ fn flat_offset<s>(shape: Shape<s>, idx: [int]) -> int {
     off
 }
 
-fn value_of(t: Tape, x: Var<[1]>) -> f32 { t.values[x.at] }
+fn value_of(t: Tape, x: Var<[1]>) -> f32 { t.scalar(x.at) }
 
 fn scalar_broadcast<s>(mut t: Tape, a: Var<s>, sc: Var<[1]>, op: Arith, first: bool) -> Var<s> {
     let x = t.get(a)
-    let k = t.values[sc.at]
+    let k = t.scalar(sc.at)
     let z = match op {
         Plus => x.map(|v| v + k)
         Minus => if first { x.map(|v| k - v) } else { x.map(|v| v - k) }
@@ -1009,14 +1317,14 @@ fn scalar_broadcast<s>(mut t: Tape, a: Var<s>, sc: Var<[1]>, op: Arith, first: b
 
 fn elem_r<s>(mut t: Tape, a: Var<s>, idx: [int]) -> Var<[1]> {
     let off = flat_offset(a.shape, idx)
-    let v = t.values[a.at + off]
+    let v = t.scalar(a.at + off)
     t.push(GatherElem(off), Tensor<f32, [1]>.full([1], v), a.needs, a.at)
 }
 
 fn with_elem_r<s>(mut t: Tape, a: Var<s>, idx: [int], val: Var<[1]>) -> Var<s> {
     let off = flat_offset(a.shape, idx)
-    mut items = List<f32>.from(t.values[a.at..a.at + a.len()])
-    items[off] = t.values[val.at]
+    mut items = List<f32>.from(t.span(a.at, a.len()))
+    items[off] = t.scalar(val.at)
     t.push(ScatterElem(off), Tensor<f32, s>(items: items, shape: a.shape), a.needs || val.needs, a.at, val.at)
 }
 
@@ -1027,8 +1335,8 @@ fn from_elems_r<s>(mut t: Tape, elems: [Var<[1]>], shape: Shape<s>) -> Var<s> {
     mut items = List<f32>.with_capacity(n)
     mut needs = false
     for e in elems {
-        t.ints.push(e.at)
-        items.push(t.values[e.at])
+        t.indices([e.at])
+        items.push(t.scalar(e.at))
         if e.needs { needs = true }
     }
     t.push(FromElems(first), Tensor<f32, s>(items: items, shape: shape), needs)
@@ -1037,10 +1345,10 @@ fn from_elems_r<s>(mut t: Tape, elems: [Var<[1]>], shape: Shape<s>) -> Var<s> {
 fn reduce_max_r<s>(mut t: Tape, a: Var<s>) -> Var<[1]> {
     let n = a.len()
     assert n > 0, "max of empty tensor"
-    mut best = t.values[a.at]
+    mut best = t.scalar(a.at)
     mut best_i = 0
     for i in 1..n {
-        let v = t.values[a.at + i]
+        let v = t.scalar(a.at + i)
         if v > best { best = v; best_i = i }
     }
     t.push(ReduceMax(n), Tensor<f32, [1]>.full([1], best), a.needs, a.at, best_i)
@@ -1049,10 +1357,10 @@ fn reduce_max_r<s>(mut t: Tape, a: Var<s>) -> Var<[1]> {
 fn reduce_min_r<s>(mut t: Tape, a: Var<s>) -> Var<[1]> {
     let n = a.len()
     assert n > 0, "min of empty tensor"
-    mut best = t.values[a.at]
+    mut best = t.scalar(a.at)
     mut best_i = 0
     for i in 1..n {
-        let v = t.values[a.at + i]
+        let v = t.scalar(a.at + i)
         if v < best { best = v; best_i = i }
     }
     t.push(ReduceMin(n), Tensor<f32, [1]>.full([1], best), a.needs, a.at, best_i)
@@ -1061,14 +1369,14 @@ fn reduce_min_r<s>(mut t: Tape, a: Var<s>) -> Var<[1]> {
 fn pair_max_r<s>(mut t: Tape, a: Var<s>, b: Var<s>) -> Var<s> {
     let n = a.len()
     mut items = List<f32>.with_capacity(n)
-    for i in 0..n { items.push(t.values[a.at + i].max(t.values[b.at + i])) }
+    for i in 0..n { items.push(t.scalar(a.at + i).max(t.scalar(b.at + i))) }
     t.push(PairMax, Tensor<f32, s>(items: items, shape: a.shape), a.needs || b.needs, a.at, b.at)
 }
 
 fn pair_min_r<s>(mut t: Tape, a: Var<s>, b: Var<s>) -> Var<s> {
     let n = a.len()
     mut items = List<f32>.with_capacity(n)
-    for i in 0..n { items.push(t.values[a.at + i].min(t.values[b.at + i])) }
+    for i in 0..n { items.push(t.scalar(a.at + i).min(t.scalar(b.at + i))) }
     t.push(PairMin, Tensor<f32, s>(items: items, shape: a.shape), a.needs || b.needs, a.at, b.at)
 }
 
@@ -1085,18 +1393,18 @@ fn pow_scalar_r<s>(mut t: Tape, a: Var<s>, p: f32) -> Var<s> {
 fn pow_rec_r<s>(mut t: Tape, a: Var<s>, b: Var<s>) -> Var<s> {
     let n = a.len()
     mut items = List<f32>.with_capacity(n)
-    for i in 0..n { items.push(t.values[a.at + i].pow(t.values[b.at + i])) }
+    for i in 0..n { items.push(t.scalar(a.at + i).pow(t.scalar(b.at + i))) }
     t.push(PowRec, Tensor<f32, s>(items: items, shape: a.shape), a.needs || b.needs, a.at, b.at)
 }
 
 fn logsumexp_r(mut t: Tape, a: Var<[_]>) -> Var<[1]> {
     let n = a.len()
-    let l = logsumexp(t.values[a.at..a.at + n])
+    let l = logsumexp(t.span(a.at, n))
     t.push(LogSumExpOp(n), Tensor<f32, [1]>.full([1], l), a.needs, a.at)
 }
 
 fn apply_fd_r(mut t: Tape, x: Var<[1]>, f: fn(f32) -> f32) -> Var<[1]> {
-    let x0 = t.values[x.at]
+    let x0 = t.scalar(x.at)
     let y0 = f(x0)
     let h = 1e-4 * x0.abs().max(1.0)
     let slope = (f(x0 + h) - f(x0 - h)) / (2.0 * h)
@@ -1115,6 +1423,18 @@ pub fn value_and_grad<X>(f: fn(X) -> f32, at: X) -> (f32, X) {
     let loss = record(mut tape, f, at)
     derivative(mut tape, loss, at)
 }
+/// Record a typed model with matrix products on this rank's device.
+/// Gpu is strict. Auto selects a GPU when available and Cpu otherwise.
+pub fn value_and_grad_on<X>(f: fn(X) -> f32, at: X, device: Device) -> (f32, X) ! Error {
+    mut tape = Tape(device: training_device(device)?)
+    let loss = record(mut tape, f, at)
+    Ok(derivative(mut tape, loss, at))
+}
+/// Only the derivative, with the same device contract as value_and_grad_on.
+pub fn grad_on<X>(f: fn(X) -> f32, at: X, device: Device) -> X ! Error {
+    let (_, g) = value_and_grad_on(f, at, device)?
+    Ok(g)
+}
 /// Same as `value_and_grad`, running matrix multiplications in the requested mixed precision (F32, F16, BF16, FP8E4M3, FP8E5M2).
 pub fn value_and_grad_precision<X>(f: fn(X) -> f32, at: X, precision: Precision) -> (f32, X) {
     mut tape = Tape(precision: precision)
@@ -1123,48 +1443,96 @@ pub fn value_and_grad_precision<X>(f: fn(X) -> f32, at: X, precision: Precision)
 }
 /// Same as `grad`, running matrix multiplications in the requested mixed precision.
 pub fn grad_precision<X>(f: fn(X) -> f32, at: X, precision: Precision) -> X { value_and_grad_precision(f, at, precision).1 }
-/// Synchronizes (sums or averages) gradients across data-parallel ranks using collective reduction.
+/// Synchronize the gradients of equally weighted local replicas.
 pub fn all_reduce_grads<X>(mut grads: List<X>, avg: bool = true) {
+    try_all_reduce_grads(mut grads, avg).unwrap()
+}
+
+/// As all_reduce_grads, returning an error before changing any replica
+/// when layer implementations, settings or tensor shapes disagree.
+/// A single private accumulator uses the local collective's f32 order.
+pub fn try_all_reduce_grads<X>(mut grads: List<X>, avg: bool = true) ! Error {
     let nr = grads.len()
-    if nr <= 1 { return }
-    let g = nccl.LocalGroup.new(nr)
-    let op = if avg { nccl.ReduceOp.Avg } else { nccl.ReduceOp.Sum }
-    mut bufs = List<List<f32>>.with_capacity(nr)
+    if nr == 0 { return Ok(()) }
+    let schema = parameter_layout(grads[0])
     mut layout = List<String>()
+    mut total = List<f32>()
     for r in 0..nr {
-        mut flat = List<f32>()
-        mut pos = 0
+        if r != 0 && parameter_layout(grads[r]) != schema {
+            return Err(Error("gradient shape mismatch or different layer settings"))
+        }
+        mut (pos, off) = (0, 0)
+        mut valid = true
         grads[r].each_named("", |name, shape, xs| {
-            let key = f"{name}:{shape}"
-            if r == 0 { layout.push(key) }
-            else { assert pos < layout.len() && layout[pos] == key, "gradient shape mismatch" }
+            let key = f"{name}:{shape}:{xs.len()}"
+            if r == 0 {
+                layout.push(key)
+                total.extend(xs)
+            } else if pos >= layout.len() || layout[pos] != key || xs.len() > total.len() - off {
+                valid = false
+            } else {
+                for i in 0..xs.len() { total[off + i] += xs[i] }
+            }
+            off += xs.len()
             pos += 1
-            for x in xs { flat.push(x) }
         })
-        assert pos == layout.len(), "gradient count mismatch"
-        bufs.push(flat)
+        if !valid { return Err(Error("gradient shape mismatch")) }
+        if pos != layout.len() || off != total.len() { return Err(Error("gradient count mismatch")) }
     }
-    let reduced = g.all_reduce(mut bufs, op: op)
+    if !total.all(|x| x.is_finite()) { return Err(Error("nonfinite local gradient sum")) }
+    if nr == 1 { return Ok(()) }
+    if avg {
+        let scale = 1.0 / f32(nr)
+        for x in mut total { x *= scale }
+    }
     for r in 0..nr {
         mut off = 0
-        grads[r].each_run(|mut xs| {
+        grads[r].each_named("", |_name, _shape, mut xs| {
             let n = xs.len()
-            xs.copy_from(reduced[r][off..off + n])
+            xs.copy_from(total[off..off + n])
             off += n
         })
     }
 }
+// A projection recording enters its named matrices first, in order. The
+// caller can consume this contiguous span before releasing the tape.
+fn projection_backward(mut tape: Tape, loss: Var<[1]>, at: List<Mat<_, _>>,
+                       pull: fn(int, int, [f32], mut [f32])) {
+    assert tape.leaves.len() == at.len(), "a parameter is missing from the recording"
+    mut total = 0
+    for i in 0..at.len() {
+        let (from, n) = tape.leaves[i]
+        assert from == total && n == at[i].len(), "the recorded parameter has another offset or size"
+        total += n
+    }
+    assert total == tape.prefix
+    if loss.needs { tape.backward(loss, pull) }
+    else {
+        tape_room(mut tape.grads, total, tape.owner)
+        tape.grads.resize(total, 0)
+    }
+}
+
 /// What a finished recording says: the value of the loss, and the derivatives of the leaves in the form of `at`
 fn derivative<X>(mut tape: Tape, loss: Var<[1]>, at: X) -> (f32, X) {
-    if loss.needs { tape.backward(loss) } else { tape.grads.resize(tape.values.len(), 0) }
     mut g = at
+    let value = derivative_into(mut tape, loss, mut g)
+    (value, g)
+}
+
+fn derivative_into<X>(mut tape: Tape, loss: Var<[1]>, mut g: X) -> f32 {
+    if loss.needs { tape.backward(loss, |i, p, gs, mut dx| panic("missing linear map")) }
+    else { tape.grads.resize(tape.size(), 0) }
     mut leaf = 0
     g.each_run(|mut xs| {
+        assert leaf < tape.leaves.len(), "a parameter is missing from the recording"
         let (from, n) = tape.leaves[leaf]
+        assert n == xs.len(), "the recorded parameter has another size"
         xs.copy_from(tape.grads[from..from + n])
         leaf += 1
     })
-    (tape.values[loss.at], g)
+    assert leaf == tape.leaves.len(), "a recorded parameter has no place in the gradient"
+    tape.scalar(loss.at)
 }
 
 /// The derivative alone: ```let w = Tensor<f32, [_]>.from([3.0], [1]); nn.grad(|x| (x * x).sum(), w).flatten() == [6.0]```
@@ -1214,7 +1582,16 @@ fn compare<X>(f: fn(X) -> f32, at: X, g: X, step: f32) -> f32 {
 // ---- parameters and optimisers ------------------------------------------------------------------------------------------------------------
 
 /// A value made of f32 tensors, walked in a fixed order: the fields of structures, the elements of lists, the value of an option
-trait Params {
+pub trait Params {
+    /// Append the sizes, option tags and dynamic implementations, without
+    /// materializing parameter values. Used before a coordinated update.
+    fn param_layout(self, mut out: List<u8>) { describe_fields(self, mut out) }
+    /// Read-only traversal. Keep custom visitors that only implement
+    /// each_named compatible. Standard trees borrow their storage below.
+    fn each_view(self, path: str, f: fn(str, [int], [f32])) {
+        mut _copy = self
+        _copy.each_named(path, |p, shape, xs| f(p, shape, xs))
+    }
     /// f for every f32 tensor with its path and shape
     fn each_named(mut self, path: str, f: fn(str, [int], mut [f32]))
     /// f for the numbers of every f32 tensor
@@ -1226,6 +1603,11 @@ trait Params {
 fn join(path: str, name: str) -> String { if path.is_empty() { name } else { f"{path}.{name}" } }
 
 impl<s> Params for Tensor<f32, s> {
+    fn each_view(self, path: str, f: fn(str, [int], [f32])) { f(path, self.shape, self.items) }
+    fn param_layout(self, mut out: List<u8>) {
+        out.push_le(self.shape.len())
+        for d in self.shape { out.push_le(d) }
+    }
     fn each_named(mut self, path: str, f: fn(str, [int], mut [f32])) { f(path, self.shape, mut self.items) }
     fn each_run(mut self, f: fn(mut [f32])) { f(mut self.items) }
     fn each4(mut self, mut b: Self, mut c: Self, d: Self, f: fn(mut [f32], mut [f32], mut [f32], [f32])) {
@@ -1233,7 +1615,30 @@ impl<s> Params for Tensor<f32, s> {
         f(mut self.items, mut b.items, mut c.items, d.items)
     }
 }
+// Text settings use their contents. Capacity and backing addresses differ
+// between two processes that built exactly the same model.
+impl Params for str {
+    fn each_view(self, path: str, f: fn(str, [int], [f32])) {}
+    fn param_layout(self, mut out: List<u8>) { out.push_le(self.len()); out.extend(self.bytes()) }
+    fn each_named(mut self, path: str, f: fn(str, [int], mut [f32])) {}
+    fn each_run(mut self, f: fn(mut [f32])) {}
+    fn each4(mut self, mut b: Self, mut c: Self, d: Self, f: fn(mut [f32], mut [f32], mut [f32], [f32])) {}
+}
+impl Params for String {
+    fn each_view(self, path: str, f: fn(str, [int], [f32])) {}
+    fn param_layout(self, mut out: List<u8>) { self[..].param_layout(mut out) }
+    fn each_named(mut self, path: str, f: fn(str, [int], mut [f32])) {}
+    fn each_run(mut self, f: fn(mut [f32])) {}
+    fn each4(mut self, mut b: Self, mut c: Self, d: Self, f: fn(mut [f32], mut [f32], mut [f32], [f32])) {}
+}
 impl<T> Params for List<T> {
+    fn each_view(self, path: str, f: fn(str, [int], [f32])) {
+        for i in 0..self.len() { self[i].each_view(join(path, i.to_string()), f) }
+    }
+    fn param_layout(self, mut out: List<u8>) {
+        out.push_le(self.len())
+        for x in self { x.param_layout(mut out) }
+    }
     fn each_named(mut self, path: str, f: fn(str, [int], mut [f32])) { for i in 0..self.len() { self[i].each_named(join(path, i.to_string()), f) } }
     fn each_run(mut self, f: fn(mut [f32])) { for i in 0..self.len() { self[i].each_run(f) } }
     fn each4(mut self, mut b: Self, mut c: Self, d: Self, f: fn(mut [f32], mut [f32], mut [f32], [f32])) {
@@ -1242,11 +1647,24 @@ impl<T> Params for List<T> {
     }
 }
 impl<T, n> Params for [T; n] {
+    fn each_view(self, path: str, f: fn(str, [int], [f32])) {
+        for i in 0..n { self[i].each_view(join(path, i.to_string()), f) }
+    }
+    fn param_layout(self, mut out: List<u8>) {
+        for x in self { x.param_layout(mut out) }
+    }
     fn each_named(mut self, path: str, f: fn(str, [int], mut [f32])) { for i in 0..n { self[i].each_named(join(path, i.to_string()), f) } }
     fn each_run(mut self, f: fn(mut [f32])) { for i in 0..n { self[i].each_run(f) } }
     fn each4(mut self, mut b: Self, mut c: Self, d: Self, f: fn(mut [f32], mut [f32], mut [f32], [f32])) { for i in 0..n { self[i].each4(mut b[i], mut c[i], d[i], f) } }
 }
 impl<T> Params for T? {
+    fn each_view(self, path: str, f: fn(str, [int], [f32])) {
+        if let Some(x) = self { x.each_view(path, f) }
+    }
+    fn param_layout(self, mut out: List<u8>) {
+        if let Some(x) = self { out.push(1); x.param_layout(mut out) }
+        else { out.push(0) }
+    }
     fn each_named(mut self, path: str, f: fn(str, [int], mut [f32])) { if let Some(x) = mut self { x.each_named(path, f) } }
     fn each_run(mut self, f: fn(mut [f32])) { if let Some(x) = mut self { x.each_run(f) } }
     fn each4(mut self, mut b: Self, mut c: Self, d: Self, f: fn(mut [f32], mut [f32], mut [f32], [f32])) {
@@ -1255,6 +1673,10 @@ impl<T> Params for T? {
     }
 }
 impl<T> Params for T {
+    fn each_view(self, path: str, f: fn(str, [int], [f32])) {
+        if const T.is_struct { for p in fields_of<T>() { p.get(self).each_view(join(path, p.name), f) } }
+    }
+    fn param_layout(self, mut out: List<u8>) { describe_fields(self, mut out) }
     fn each_named(mut self, path: str, f: fn(str, [int], mut [f32])) {
         if const T.is_struct { for p in fields_of<T>() { p.at(mut self).each_named(join(path, p.name), f) } }
     }
@@ -1264,6 +1686,1116 @@ impl<T> Params for T {
     fn each4(mut self, mut b: Self, mut c: Self, d: Self, f: fn(mut [f32], mut [f32], mut [f32], [f32])) {
         if const T.is_struct { for p in fields_of<T>() { p.at(mut self).each4(mut p.at(mut b), mut p.at(mut c), p.get(d), f) } }
     }
+}
+
+fn describe_fields<T>(x: T, mut out: List<u8>) {
+    if const T.is_struct {
+        for p in fields_of<T>() {
+            out.push_le(p.name.len())
+            out.extend(p.name.bytes())
+            p.get(x).param_layout(mut out)
+        }
+    } else if const T.is_enum {
+        for v in variants_of<T>() {
+            if v.is(x) {
+                out.push_le(v.name.len())
+                out.extend(v.name.bytes())
+                for p in v.fields {
+                    out.push_le(p.name.len())
+                    out.extend(p.name.bytes())
+                    p.get(x).param_layout(mut out)
+                }
+                return
+            }
+        }
+    } else if T.sorts_as() != 0 {
+        // Scalars are settings, unlike the trainable f32 tensors. Include
+        // the head count, the attention mask and normalization epsilons
+        // even when the tensor names and sizes are exactly the same.
+        out.push_le(x.key())
+    }
+}
+
+/// Two stages may share their shapes and names but compute different
+/// functions, even when neither has any parameters (ReLU and SiLU).
+pub fn describe_layer<T>(x: T, mut out: List<u8>) {
+    out.push_le(T.qualified_name.len())
+    out.extend(T.qualified_name.bytes())
+    x.param_layout(mut out)
+}
+
+/// The structure of a parameter tree, independent of its numeric values.
+pub fn parameter_layout<X>(x: X) -> List<u8> {
+    mut out = List<u8>()
+    describe_layer(x, mut out)
+    out
+}
+
+/// Visit the concrete fields behind a dynamic layer during this call.
+/// A visitor can borrow a tensor, but cannot store the view in the layer.
+pub fn visit_layer<T>(mut layer: T, path: str, visit: fn(str, [int], mut [f32])) {
+    layer.each_named(path, visit)
+}
+pub fn inspect_layer<T>(layer: T, path: str, visit: fn(str, [int], [f32])) {
+    layer.each_view(path, visit)
+}
+pub fn visit_values<T>(mut layer: T, visit: fn(mut [f32])) {
+    layer.each_run(visit)
+}
+
+// Dynamic receivers keep their own concrete parameter order. A snapshot is
+// local to a visitor, so no mutable view or tape escapes the virtual call.
+pub struct LayerState {
+    kind: String
+    names: List<String>
+    shapes: List<List<int>>
+    data: List<List<f32>>
+}
+
+pub fn read_layer_state<T>(x: T) -> LayerState {
+    mut state = LayerState(T.qualified_name.to_string(), [], [], [])
+    inspect_parameters(x, |path, shape, xs| {
+        state.names.push(path.to_string())
+        state.shapes.push(List.from(shape))
+        state.data.push(List.from(xs))
+    })
+    state
+}
+
+pub fn put_layer_state<T>(mut x: T, state: LayerState) {
+    assert T.qualified_name == state.kind, "the layer implementation has changed"
+    mut i = 0
+    x.each_named("", |path, shape, mut xs| {
+        assert i < state.data.len() && path == state.names[i] && shape == state.shapes[i], "different layer parameters"
+        assert xs.len() == state.data[i].len(), "different layer sizes"
+        xs.copy_from(state.data[i])
+        i += 1
+    })
+    assert i == state.data.len(), "missing layer parameters"
+}
+
+impl LayerState {
+    fn same(self, b: LayerState) -> bool {
+        self.kind == b.kind && self.names == b.names && self.shapes == b.shapes
+    }
+    pub fn together(mut self, mut b: LayerState, mut c: LayerState, d: LayerState, f: fn(mut [f32], mut [f32], mut [f32], [f32])) {
+        assert self.same(b) && self.same(c) && self.same(d), "the layer, its gradient and the optimiser have different parameters"
+        for i in 0..self.data.len() { f(mut self.data[i], mut b.data[i], mut c.data[i], d.data[i]) }
+    }
+}
+
+/// A replaceable map between two tensor shapes. Only `call` is required.
+@differentiable pub trait Layer<input, output> {
+    fn call(self, x: Tensor<f32, input>) -> Tensor<f32, output>
+    fn layer_view(self, path: str, f: fn(str, [int], [f32])) { inspect_layer(self, path, f) }
+    fn layer_factors(self, f: fn(FactorRef, Mat, Mat, [u8; 32])) { inspect_factors(self, f) }
+    fn layer_layout(self, mut out: List<u8>) { describe_layer(self, mut out) }
+    fn layer_named(mut self, path: str, f: fn(str, [int], mut [f32])) { visit_layer(mut self, path, f) }
+    fn layer_values(mut self, f: fn(mut [f32])) { visit_values(mut self, f) }
+    fn layer_state(self) -> LayerState { read_layer_state(self) }
+    fn layer_restore(mut self, state: LayerState) { put_layer_state(mut self, state) }
+}
+
+impl<input, output> Params for dyn Layer<input, output> {
+    fn each_view(self, path: str, f: fn(str, [int], [f32])) { self.layer_view(path, f) }
+    fn param_layout(self, mut out: List<u8>) { self.layer_layout(mut out) }
+    fn each_named(mut self, path: str, f: fn(str, [int], mut [f32])) {
+        self.layer_named(path, f)
+    }
+    fn each_run(mut self, f: fn(mut [f32])) {
+        self.layer_values(f)
+    }
+    fn each4(mut self, mut b: Self, mut c: Self, d: Self, f: fn(mut [f32], mut [f32], mut [f32], [f32])) {
+        mut x = self.layer_state()
+        mut y = b.layer_state()
+        mut z = c.layer_state()
+        x.together(mut y, mut z, d.layer_state(), f)
+        self.layer_restore(x)
+        b.layer_restore(y)
+        c.layer_restore(z)
+    }
+}
+
+/// A callable scalar loss. Pass it directly to `grad` or `value_and_grad`.
+@differentiable pub trait Objective<input> {
+    fn call(self, x: Tensor<f32, input>) -> f32
+    fn objective_view(self, path: str, f: fn(str, [int], [f32])) { inspect_layer(self, path, f) }
+    fn objective_layout(self, mut out: List<u8>) { describe_layer(self, mut out) }
+    fn objective_named(mut self, path: str, f: fn(str, [int], mut [f32])) { visit_layer(mut self, path, f) }
+    fn objective_values(mut self, f: fn(mut [f32])) { visit_values(mut self, f) }
+    fn objective_state(self) -> LayerState { read_layer_state(self) }
+    fn objective_restore(mut self, state: LayerState) { put_layer_state(mut self, state) }
+}
+
+impl<input> Params for dyn Objective<input> {
+    fn each_view(self, path: str, f: fn(str, [int], [f32])) { self.objective_view(path, f) }
+    fn param_layout(self, mut out: List<u8>) { self.objective_layout(mut out) }
+    fn each_named(mut self, path: str, f: fn(str, [int], mut [f32])) {
+        self.objective_named(path, f)
+    }
+    fn each_run(mut self, f: fn(mut [f32])) {
+        self.objective_values(f)
+    }
+    fn each4(mut self, mut b: Self, mut c: Self, d: Self, f: fn(mut [f32], mut [f32], mut [f32], [f32])) {
+        mut x = self.objective_state()
+        mut y = b.objective_state()
+        mut z = c.objective_state()
+        x.together(mut y, mut z, d.objective_state(), f)
+        self.objective_restore(x)
+        b.objective_restore(y)
+        c.objective_restore(z)
+    }
+}
+
+/// A matrix projection. The caller supplies the batch dimension.
+@differentiable pub struct Linear<input, output> { pub weight: Mat<input, output> }
+impl<input, output> Linear<input, output> {
+    pub fn init(mut rng: Rng) -> Self {
+        assert input > 0 && output > 0
+        Linear(Mat<input, output>.randn([input, output], mut rng, scale: 1 / f32(input).sqrt()))
+    }
+}
+
+impl<batch, input, output> Layer<[batch, input], [batch, output]> for Linear<input, output> {
+    fn call(self, x: Mat<batch, input>) -> Mat<batch, output> { x.matmul(self.weight) }
+}
+
+// A frozen projection is read-only. The normal path keeps the source
+// encoding, including GGML quantization. QLoRA keeps NF4 and its scales.
+struct FrozenData {
+    rows, cols: int
+    kind: weights.Kind
+    data: [u8]
+    scales: [u8] = []
+    low, high: [f32] = []
+    offset: int = 0
+}
+
+impl FrozenData {
+    fn raw(self) -> weights.Weight {
+        weights.Weight("projection", self.kind, [self.rows, self.cols], self.data)
+    }
+    fn quantized(self) -> nf4.Matrix {
+        nf4.Matrix(self.rows, self.cols, self.data, self.scales, self.low, self.high, self.offset)
+    }
+    fn apply(self, x: [f32], mut out: [f32], transpose: bool) {
+        if !self.scales.is_empty() { self.quantized().products(x, mut out, transpose:) }
+        else if transpose { ggml.transpose(self.raw(), x, mut out) }
+        else { ggml.forward(self.raw(), x, mut out) }
+    }
+}
+
+// A base may be constructed inside a branch of the forward pass. If the
+// input needs an adjoint, keep the compressed bytes in the tape's region.
+// No pointer to a temporary or expanded f32 matrix survives that branch.
+struct RecordedProjection {
+    rows, cols: int
+    kind: weights.Kind
+    data, scales: List<u8> = []
+    low, high: List<f32> = []
+    offset: int = 0
+}
+
+fn tape_extend<T>(mut dst: List<T>, xs: [T], owner: Region?) {
+    tape_room(mut dst, xs.len(), owner)
+    dst.extend(xs)
+}
+
+impl RecordedProjection {
+    fn capture(mut self, src: FrozenData, owner: Region?) {
+        self.offset = src.offset
+        tape_extend(mut self.data, src.data, owner)
+        tape_extend(mut self.scales, src.scales, owner)
+        tape_extend(mut self.low, src.low, owner)
+        tape_extend(mut self.high, src.high, owner)
+    }
+    fn view(self) -> FrozenData {
+        FrozenData(self.rows, self.cols, self.kind, self.data, self.scales, self.low, self.high, self.offset)
+    }
+}
+
+/// A read-only projection. The fingerprint binds an adapter and its
+/// optimizer to the exact base without visiting the base as a parameter.
+@differentiable pub struct FrozenLinear<input, output> {
+    source: FrozenData
+    identity: [u8; 32]
+}
+
+fn frozen<input, output>(w: weights.Weight, nf: bool) -> FrozenLinear<input, output> ! Error {
+    frozen_shape<input, output>(w, nf, [output, input])
+}
+
+// The position and segment tables of an encoder have a run-time row
+// count. Keep their column count in the type, and check both axes.
+fn frozen_shape<input, output>(w: weights.Weight, nf: bool, shape: Shape<[output, input]>) -> FrozenLinear<input, output> ! Error {
+    if !ggml.valid(w) || w.shape != shape { return Err(Error("wrong frozen projection shape or type", Format)) }
+    let rows = shape[0]
+    let digest = crypto.sha256(w.data)
+    if nf {
+        let m = nf4.pack(w)?
+        let src = FrozenData(rows, input, w.kind, m.packed, m.scales, m.low, m.high)
+        return Ok(FrozenLinear<input, output>(src, digest))
+    }
+    mut row = List<f32>()
+    row.resize(input, 0)
+    for r in 0..rows {
+        w.row(r, mut row)
+        if !row.all(|x| x.is_finite()) { return Err(Error(f"nonfinite weight in {w.name}", Format)) }
+    }
+    Ok(FrozenLinear<input, output>(FrozenData(rows, input, w.kind, w.data), digest))
+}
+
+// Partial views share quantization scales with nearby rows. Two identical
+// byte ranges in distinct parent matrices can therefore decode differently.
+fn frozen_view<input, output>(kind: weights.Kind, raw: [u8; 32], m: nf4.Matrix, whole: bool, shape: Shape<[output, input]>) -> FrozenLinear<input, output> {
+    assert m.rows == shape[0] && m.cols == input && shape == [m.rows, m.cols]
+    let identity = if whole { raw } else { view_digest(raw, m) }
+    FrozenLinear<input, output>(FrozenData(m.rows, input, kind, m.packed, m.scales, m.low, m.high, m.offset), identity)
+}
+
+fn view_digest(raw: [u8; 32], m: nf4.Matrix) -> [u8; 32] {
+    mut key = List.from(b"RUSHNF4VIEW\x01")
+    key.extend(raw)
+    key.push_le(m.offset)
+    key.extend(crypto.sha256(m.packed))
+    key.extend(crypto.sha256(m.scales))
+    for v in m.low { key.push_le(v) }
+    for v in m.high { key.push_le(v) }
+    crypto.sha256(key)
+}
+
+impl<input, output> Params for FrozenLinear<input, output> {
+    fn each_view(self, path: str, f: fn(str, [int], [f32])) {}
+    fn param_layout(self, mut out: List<u8>) {
+        out.push_le(self.source.cols)
+        out.push_le(self.source.rows)
+        out.push_le(self.source.kind.gguf())
+        out.push(u8(self.is_nf4()))
+        out.extend(self.identity)
+    }
+    fn each_named(mut self, path: str, f: fn(str, [int], mut [f32])) {}
+    fn each_run(mut self, f: fn(mut [f32])) {}
+    fn each4(mut self, mut b: Self, mut c: Self, d: Self, f: fn(mut [f32], mut [f32], mut [f32], [f32])) {}
+}
+
+pub fn frozen_project<n, input, output>(x: Mat<n, input>, base: FrozenLinear<input, output>) -> Mat<n, output> {
+    mut y = Mat<n, output>.zeros([x.shape[0], base.source.rows])
+    base.source.apply(x.flatten(), mut y.items, false)
+    y
+}
+
+@twin("nn.frozen_project") fn frozen_project_r<n, input, output>(mut t: Tape, x: Var<[n, input]>,
+                                                              base: FrozenLinear<input, output>) -> Var<[n, output]> {
+    let y = frozen_project(t.get(x), base)
+    let i = t.fixed.len()
+    if x.needs {
+        tape_room(mut t.fixed, 1, t.owner)
+        t.fixed.push(RecordedProjection(base.source.rows, input, base.source.kind))
+        t.fixed[i].capture(base.source, t.owner)
+    }
+    t.push(AdapterBase(i, x.len()), y, x.needs, x.at)
+}
+
+impl<n, input, output> Layer<[n, input], [n, output]> for FrozenLinear<input, output> {
+    fn call(self, x: Mat<n, input>) -> Mat<n, output> { frozen_project(x, self) }
+}
+
+impl<input, output> FrozenLinear<input, output> {
+    pub fn is_nf4(self) -> bool { !self.source.scales.is_empty() }
+    pub fn bytes(self) -> int {
+        if self.is_nf4() { self.source.quantized().bytes() } else { self.source.data.len() }
+    }
+    pub fn linear(self) -> Linear<input, output> {
+        mut w = Mat<output, input>.zeros([self.source.rows, input])
+        for i in 0..self.source.rows {
+            let row = mut w.items[i * input..(i + 1) * input]
+            if self.is_nf4() { self.source.quantized().row(i, mut row) }
+            else { self.source.raw().row(i, mut row) }
+        }
+        Linear(w.transpose())
+    }
+    /// Add two trainable factors. Their product starts at zero.
+    pub fn adapt<rank>(self, mut rng: Rng, alpha: f32? = None) -> LoRA<input, output, rank> ! Error {
+        let a = alpha ?? f32(rank)
+        if rank <= 0 || rank > 1 << 20 || !a.is_finite() || a <= 0 || a / f32(rank) <= 0 {
+            return Err(Error("need positive adapter rank and finite positive scaling"))
+        }
+        let down = Mat<rank, input>.randn([rank, input], mut rng, scale: f32(input).rsqrt())
+        let up = Mat<output, rank>.zeros([self.source.rows, rank])
+        Ok(LoRA(self, down, up, a / f32(rank)))
+    }
+}
+
+// A frozen GGUF has a stable order of factor pairs. Keep that order
+// independent of traversal order, field names and the concrete layer
+// selected for a projection. An expert owns just one part of a pair.
+struct FactorRef { first: int = -1, part: int = 0, link: AdapterBinding = AdapterBinding() }
+
+// Include the base and training plan in optimizer, checkpoint and rank
+// compatibility. The layout digest cannot include itself.
+struct AdapterBinding { source, layout: [u8; 32] = [0; 32] }
+impl Params for AdapterBinding {
+    fn param_layout(self, mut out: List<u8>) { out.extend(self.source) }
+    fn each_view(self, path: str, f: fn(str, [int], [f32])) {}
+    fn each_named(mut self, path: str, f: fn(str, [int], mut [f32])) {}
+    fn each_run(mut self, f: fn(mut [f32])) {}
+    fn each4(mut self, mut b: Self, mut c: Self, d: Self, f: fn(mut [f32], mut [f32], mut [f32], [f32])) {}
+}
+
+trait FactorTree {
+    fn visit_factors(self, f: fn(FactorRef, Mat, Mat, [u8; 32]))
+}
+impl<T> FactorTree for T {
+    fn visit_factors(self, f: fn(FactorRef, Mat, Mat, [u8; 32])) {
+        if const T.is_struct {
+            for field in fields_of<T>() { field.get(self).visit_factors(f) }
+        }
+    }
+}
+impl<T> FactorTree for List<T> {
+    fn visit_factors(self, f: fn(FactorRef, Mat, Mat, [u8; 32])) { for i in 0..self.len() { self[i].visit_factors(f) } }
+}
+impl<T> FactorTree for T? {
+    fn visit_factors(self, f: fn(FactorRef, Mat, Mat, [u8; 32])) { if let Some(x) = self { x.visit_factors(f) } }
+}
+impl<T, n> FactorTree for [T; n] {
+    fn visit_factors(self, f: fn(FactorRef, Mat, Mat, [u8; 32])) { for i in 0..n { self[i].visit_factors(f) } }
+}
+impl<s> FactorTree for Tensor<f32, s> {
+    fn visit_factors(self, f: fn(FactorRef, Mat, Mat, [u8; 32])) {}
+}
+impl<i, o> FactorTree for FrozenLinear<i, o> {
+    fn visit_factors(self, f: fn(FactorRef, Mat, Mat, [u8; 32])) {}
+}
+impl<i, o> FactorTree for FrozenLayer<i, o> {
+    fn visit_factors(self, f: fn(FactorRef, Mat, Mat, [u8; 32])) {}
+}
+impl<i, o> FactorTree for dyn Layer<i, o> {
+    fn visit_factors(self, f: fn(FactorRef, Mat, Mat, [u8; 32])) { self.layer_factors(f) }
+}
+impl<i, o> FactorTree for LowRank<i, o> {
+    fn visit_factors(self, f: fn(FactorRef, Mat, Mat, [u8; 32])) { f(self.origin, self.down, self.up, crypto.sha256(parameter_layout(self))) }
+}
+impl<i, o, r> FactorTree for LoRA<i, o, r> {
+    fn visit_factors(self, f: fn(FactorRef, Mat, Mat, [u8; 32])) { f(self.origin, self.down, self.up, crypto.sha256(parameter_layout(self))) }
+}
+fn inspect_factors<T>(model: T, f: fn(FactorRef, Mat, Mat, [u8; 32])) { model.visit_factors(f) }
+
+/// A low-rank update with rank taken from its two factors. The same
+/// update can project hidden states or add selected embedding rows.
+@differentiable pub struct LowRank<input, output> {
+    pub down: Mat<_, input>
+    pub up: Mat<output, _>
+    pub scale: f32
+    origin: FactorRef = FactorRef()
+}
+impl<n, input, output> Layer<[n, input], [n, output]> for LowRank<input, output> {
+    fn call(self, x: Mat<n, input>) -> Mat<n, output> {
+        x.matmul_transposed(self.down).matmul_transposed(self.up) * self.scale
+    }
+}
+impl<input, output> LowRank<input, output> {
+    pub fn lookup(self, ids: [int]) -> Mat<_, input> {
+        embedding(self.up, ids).matmul(self.down) * self.scale
+    }
+}
+
+/// LoRA over a frozen projection. Only down and up are trainable. An NF4
+/// base uses exactly the same interface, including through a dynamic Layer.
+@differentiable pub struct LoRA<input, output, rank> {
+    pub base: FrozenLinear<input, output>
+    pub down: Mat<rank, input>
+    pub up: Mat<output, rank>
+    scale: f32
+    origin: FactorRef = FactorRef()
+}
+
+impl<n, input, output, rank> Layer<[n, input], [n, output]> for LoRA<input, output, rank> {
+    fn call(self, x: Mat<n, input>) -> Mat<n, output> {
+        frozen_project(x, self.base) + x.matmul_transposed(self.down).matmul_transposed(self.up) * self.scale
+    }
+}
+impl<input, output, rank> LoRA<input, output, rank> {
+    /// Separate the learned correction from its base without merging.
+    pub fn update(self) -> LowRank<input, output> { LowRank(self.down, self.up, self.scale, self.origin) }
+    /// Merge into an independent trainable projection for export.
+    pub fn merged(self) -> Linear<input, output> {
+        Linear(self.base.linear().weight + self.up.matmul(self.down).transpose() * self.scale)
+    }
+}
+
+impl<input, output> Linear<input, output> {
+    pub fn freeze(self, nf4: bool = false) -> FrozenLinear<input, output> ! Error {
+        let w = self.weight.transpose()
+        frozen<input, output>(weights.Weight("linear", F32, w.shape, w.bytes()), nf4)
+    }
+    pub fn lora<rank>(self, mut rng: Rng, alpha: f32? = None) -> LoRA<input, output, rank> ! Error {
+        self.freeze()?.adapt<rank>(mut rng, alpha:)
+    }
+    pub fn qlora<rank>(self, mut rng: Rng, alpha: f32? = None) -> LoRA<input, output, rank> ! Error {
+        self.freeze(nf4: true)?.adapt<rank>(mut rng, alpha:)
+    }
+}
+
+/// A separate bias preserves the offset when replacing a projection.
+@differentiable pub struct Bias<width> { pub bias: Vector<width> }
+impl<tokens, width> Layer<[tokens, width], [tokens, width]> for Bias<width> {
+    fn call(self, x: Mat<tokens, width>) -> Mat<tokens, width> { add_bias(x, self.bias) }
+}
+
+/// A projection with an independently trainable bias for each output.
+@differentiable pub struct Affine<input, output> {
+    pub weight: Mat<input, output>
+    pub bias: Vector<output>
+}
+impl<input, output> Affine<input, output> {
+    pub fn init(mut rng: Rng) -> Self {
+        Affine(Linear<input, output>.init(mut rng).weight, Vector<output>.zeros([output]))
+    }
+}
+impl<batch, input, output> Layer<[batch, input], [batch, output]> for Affine<input, output> {
+    fn call(self, x: Mat<batch, input>) -> Mat<batch, output> {
+        add_bias(x.matmul(self.weight), self.bias)
+    }
+}
+
+pub type Chain<input, middle, output> = LayerChain<input, middle, output>
+
+/// Feed the output of the first stage into the input of the next one.
+@differentiable pub struct LayerChain<input, middle, output> {
+    pub first: dyn Layer<input, middle>
+    pub second: dyn Layer<middle, output>
+}
+
+impl<input, middle, output> Layer<input, output> for LayerChain<input, middle, output> {
+    fn call(self, x: Tensor<f32, input>) -> Tensor<f32, output> { self.second(self.first(x)) }
+}
+
+pub fn chain<input, middle, output>(first: dyn Layer<input, middle>, second: dyn Layer<middle, output>) -> LayerChain<input, middle, output> {
+    LayerChain(first:, second:)
+}
+
+/// Evaluate two projections of the same input and add their outputs.
+@differentiable pub struct ParallelSum<input, output> {
+    pub left: dyn Layer<input, output>
+    pub right: dyn Layer<input, output>
+}
+impl<input, output> Layer<input, output> for ParallelSum<input, output> {
+    fn call(self, x: Tensor<f32, input>) -> Tensor<f32, output> { self.left(x) + self.right(x) }
+}
+
+/// Elementwise gate. The activation belongs to the gate layer, so the
+/// same construction handles a sigmoid gate, GEGLU and SwiGLU.
+@differentiable pub struct Gated<input, output> {
+    pub value: dyn Layer<input, output>
+    pub gate: dyn Layer<input, output>
+}
+impl<input, output> Layer<input, output> for Gated<input, output> {
+    fn call(self, x: Tensor<f32, input>) -> Tensor<f32, output> { self.value(x) * self.gate(x) }
+}
+
+impl<T: Layer<input, output>, input, output> T {
+    /// Add a stage whose input is the output of this layer.
+    pub fn then<next>(self, layer: dyn Layer<output, next>) -> LayerChain<input, output, next> { LayerChain(self, layer) }
+    pub fn add_branch(self, other: dyn Layer<input, output>) -> ParallelSum<input, output> { ParallelSum(self, other) }
+    pub fn gated_by(self, gate: dyn Layer<input, output>) -> Gated<input, output> { Gated(self, gate) }
+}
+
+impl<T: Layer<s, s>, s> T {
+    /// Add the input to the output of this shape-preserving layer.
+    pub fn residual(self) -> Residual<s> { Residual(self) }
+}
+
+// The payload is a constant of the recorded function. The virtual call
+// still records the input on the surrounding tape.
+struct FixedBody<input, output> { layer: dyn Layer<input, output> }
+
+/// Freeze an arbitrary stage, including user-defined layers and stacks.
+/// Its weights affect the layout but are absent from the optimizer.
+@differentiable pub struct FrozenLayer<input, output> {
+    payload: FixedBody<input, output>
+    identity: [u8; 32]
+}
+
+impl<input, output> Layer<input, output> for FrozenLayer<input, output> {
+    // thaw returns the unmodified layer. Capture it as a constant
+    // in this call, so its internal activations still link back to x.
+    fn call(self, x: Tensor<f32, input>) -> Tensor<f32, output> { self.thaw()(x) }
+}
+
+impl<input, output> Params for FrozenLayer<input, output> {
+    fn param_layout(self, mut out: List<u8>) { out.extend(self.identity) }
+    fn each_view(self, path: str, f: fn(str, [int], [f32])) {}
+    fn each_named(mut self, path: str, f: fn(str, [int], mut [f32])) {}
+    fn each_run(mut self, f: fn(mut [f32])) {}
+    fn each4(mut self, mut b: Self, mut c: Self, d: Self, f: fn(mut [f32], mut [f32], mut [f32], [f32])) {}
+}
+
+pub fn freeze_layer<input, output>(layer: dyn Layer<input, output>) -> FrozenLayer<input, output> {
+    mut digest = sha2.Sha256()
+    digest.update(crypto.sha256(parameter_layout(layer)))
+    inspect_parameters(layer, |_, _, xs| digest.update(Vector.over(xs, [xs.len()]).bytes()))
+    FrozenLayer(FixedBody(layer), digest.finish())
+}
+
+impl<input, output> FrozenLayer<input, output> {
+    /// Return the ordinary trainable layer with its original values.
+    pub fn thaw(self) -> dyn Layer<input, output> { self.payload.layer }
+}
+
+impl<T: Layer<input, output>, input, output> T {
+    pub fn frozen(self) -> FrozenLayer<input, output> { freeze_layer<input, output>(self) }
+}
+
+/// Run all or part of a stack without constructing a second model.
+pub fn apply_layers<s>(x: Tensor<f32, s>, layers: [dyn Layer<s, s>]) -> Tensor<f32, s> {
+    mut y = x
+    // Invoke a borrowed receiver. Binding the whole value to a loop
+    // variable would clone its parameters under conservative copying.
+    for i in 0..layers.len() { y = layers[i](y) }
+    y
+}
+
+/// An ordered list of interchangeable layers with matching input and output.
+@differentiable pub struct Sequential<s> { pub layers: List<dyn Layer<s, s>> = [] }
+impl<s> Layer<s, s> for Sequential<s> {
+    fn call(self, x: Tensor<f32, s>) -> Tensor<f32, s> { apply_layers(x, self.layers) }
+}
+
+impl<s> Sequential<s> {
+    /// Construct a separate layer for each position, in order.
+    pub fn init(depth: int, make: fn(int) -> dyn Layer<s, s>) -> Self {
+        assert depth >= 0, "negative stack depth"
+        mut layers = List<dyn Layer<s, s>>.with_capacity(depth)
+        for i in 0..depth { layers.push(make(i)) }
+        Sequential(layers)
+    }
+    /// Stop on the first construction error, for example a malformed GGUF block.
+    pub fn try_init(depth: int, make: fn(int) -> dyn Layer<s, s> ! Error) -> Self ! Error {
+        if depth < 0 { return Err(Error("negative stack depth")) }
+        mut layers = List<dyn Layer<s, s>>.with_capacity(depth)
+        for i in 0..depth { layers.push(make(i)?) }
+        Ok(Sequential(layers))
+    }
+    pub fn push(mut self, layer: dyn Layer<s, s>) { self.layers.push(layer) }
+    pub fn insert(mut self, index: int, layer: dyn Layer<s, s>) { self.layers.insert(index, layer) }
+    pub fn remove(mut self, index: int) -> dyn Layer<s, s> { self.layers.remove(index) }
+    pub fn len(self) -> int { self.layers.len() }
+    /// Swap a stage and keep its previous parameters for a possible rollback.
+    pub fn replace(mut self, index: int, layer: dyn Layer<s, s>) -> dyn Layer<s, s> {
+        let old = self.layers[index]
+        self.layers[index] = layer
+        old
+    }
+}
+
+@differentiable pub struct Residual<s> { pub branch: dyn Layer<s, s> }
+impl<s> Layer<s, s> for Residual<s> {
+    fn call(self, x: Tensor<f32, s>) -> Tensor<f32, s> { x + self.branch(x) }
+}
+
+@differentiable pub struct Identity { }
+impl<s> Layer<s, s> for Identity {
+    fn call(self, x: Tensor<f32, s>) -> Tensor<f32, s> { x }
+}
+
+@differentiable pub struct ReLU { }
+impl<s> Layer<s, s> for ReLU {
+    fn call(self, x: Tensor<f32, s>) -> Tensor<f32, s> { x.relu() }
+}
+
+@differentiable pub struct SiLU { }
+impl<s> Layer<s, s> for SiLU {
+    fn call(self, x: Tensor<f32, s>) -> Tensor<f32, s> { x.silu() }
+}
+
+@differentiable pub struct GELU { }
+impl<s> Layer<s, s> for GELU {
+    fn call(self, x: Tensor<f32, s>) -> Tensor<f32, s> { x.gelu() }
+}
+
+@differentiable pub struct Tanh { }
+impl<s> Layer<s, s> for Tanh {
+    fn call(self, x: Tensor<f32, s>) -> Tensor<f32, s> { x.tanh() }
+}
+
+@differentiable pub struct Sigmoid { }
+impl<s> Layer<s, s> for Sigmoid {
+    fn call(self, x: Tensor<f32, s>) -> Tensor<f32, s> { x.sigmoid() }
+}
+
+/// The tanh approximation used by Gemma feed-forward layers.
+@differentiable pub struct GELUTanh { }
+impl<s> Layer<s, s> for GELUTanh {
+    fn call(self, x: Tensor<f32, s>) -> Tensor<f32, s> {
+        (x * 0.5) * (((x + x * x * x * 0.044715) * 0.7978845608028654).tanh() + 1.0)
+    }
+}
+
+@differentiable pub struct RMSNorm { pub eps: f32 = 1e-6 }
+impl<s> Layer<s, s> for RMSNorm {
+    fn call(self, x: Tensor<f32, s>) -> Tensor<f32, s> { rms_norm(x, eps: self.eps) }
+}
+
+/// RMS normalization with a learned gain.
+@differentiable pub struct RMSScale<width> { pub gain: Vector<width>, pub eps: f32 = 1e-6 }
+impl<width> RMSScale<width> {
+    pub fn init(eps: f32 = 1e-6) -> Self { RMSScale(Vector<width>.full([width], 1), eps:) }
+}
+impl<tokens, width> Layer<[tokens, width], [tokens, width]> for RMSScale<width> {
+    fn call(self, x: Mat<tokens, width>) -> Mat<tokens, width> {
+        scale_columns(rms_norm(x, eps: self.eps), self.gain)
+    }
+}
+
+/// Normalize the last dimension and learn both a gain and a shift.
+@differentiable pub struct LayerNorm<width> { pub gain, bias: Vector<width>, pub eps: f32 = 1e-5 }
+impl<width> LayerNorm<width> {
+    pub fn init(eps: f32 = 1e-5) -> Self {
+        LayerNorm(Vector<width>.full([width], 1), Vector<width>.zeros([width]), eps:)
+    }
+}
+impl<tokens, width> Layer<[tokens, width], [tokens, width]> for LayerNorm<width> {
+    fn call(self, x: Mat<tokens, width>) -> Mat<tokens, width> {
+        add_bias(scale_columns(layer_norm(x, eps: self.eps), self.gain), self.bias)
+    }
+}
+
+/// Normalize each head independently, sharing the gain across heads.
+@differentiable pub struct HeadRMSNorm<width> { pub gain: Vector, pub eps: f32 = 1e-6 }
+impl<tokens, width> Layer<[tokens, width], [tokens, width]> for HeadRMSNorm<width> {
+    fn call(self, x: Mat<tokens, width>) -> Mat<tokens, width> {
+        let d = self.gain.shape[0]
+        assert d > 0 && width % d == 0 && self.eps > 0 && self.eps.is_finite()
+        let heads = x.reshape([x.shape[0] * (width / d), d])
+        scale_columns(rms_norm(heads, eps: self.eps), self.gain).reshape(x.shape)
+    }
+}
+
+/// Self-attention. The second width is shared by keys and values.
+/// Equal widths give one key and value per query head.
+@differentiable pub struct SelfAttention<width, kv = width, queries = width> {
+    pub query: Projection<width, queries>
+    pub key, value: Projection<width, kv>
+    pub project: Projection<queries, width>
+    pub heads: int
+    pub causal: bool = true
+    pub rope_base: f32 = 10000
+    pub window: int = 0
+    pub frequencies: List<f64> = []
+    pub neighbours: bool = false
+    pub rotary: bool = true
+    /// One update for fused QKV weights. Its down factor has a single
+    /// gradient even though all three projections use it.
+    pub qkv_update: LowRank<width, _>? = None
+}
+
+fn check_heads(width, kv, heads: int, base: f32, causal: bool, window: int, rotary: bool) {
+    assert width > 0 && heads > 0 && width % heads == 0, "head count must divide the query width"
+    assert !rotary || (width / heads) % 2 == 0, "rotary attention needs an even width per head"
+    assert kv > 0 && kv % (width / heads) == 0 && width % kv == 0, "key/value heads must evenly divide query heads"
+    assert base.is_finite() && base > 0, "invalid rotary frequency base"
+    assert window >= 0 && (window == 0 || causal), "a sliding window needs causal attention"
+}
+
+impl<width, kv, queries> SelfAttention<width, kv, queries> {
+    pub fn init(heads: int, mut rng: Rng, causal: bool = true, rope_base: f32 = 10000, window: int = 0, rotary: bool = true) -> Self {
+        check_heads(queries, kv, heads, rope_base, causal, window, rotary)
+        SelfAttention(
+            query: Linear<width, queries>.init(mut rng),
+            key: Linear<width, kv>.init(mut rng),
+            value: Linear<width, kv>.init(mut rng),
+            project: Linear<queries, width>.init(mut rng),
+            heads:, causal:, rope_base:, window:, rotary:
+        )
+    }
+}
+
+impl<tokens, width, kv, queries> Layer<[tokens, width], [tokens, width]> for SelfAttention<width, kv, queries> {
+    fn call(self, x: Mat<tokens, width>) -> Mat<tokens, width> {
+        let { query, key, value, project, heads, causal, rope_base, window, frequencies, neighbours, rotary, qkv_update } = self
+        check_heads(queries, kv, heads, rope_base, causal, window, rotary)
+        assert rotary || frequencies.is_empty() && !neighbours, "rotary settings need rotary attention"
+        let d = queries / heads
+        let shared = [x.shape[0], kv / d, d]
+        mut a = query(x)
+        mut b = key(x)
+        mut c = value(x)
+        if let Some(delta) = qkv_update {
+            let add = delta(x).transpose()
+            assert add.shape[0] == queries + 2 * kv, "wrong number of QKV rows"
+            a = a + add[..queries].transpose()
+            b = b + add[queries..queries + kv].transpose()
+            c = c + add[queries + kv..].transpose()
+        }
+        let raw_q = a.reshape([x.shape[0], heads, d])
+        let raw_k = b.reshape(shared)
+        let q = if rotary { nn.rope(raw_q, base: rope_base, frequencies:, neighbours:) } else { raw_q }
+        let k = if rotary { nn.rope(raw_k, base: rope_base, frequencies:, neighbours:) } else { raw_k }
+        let v = c.reshape(shared)
+        project(nn.grouped_attention(q:, k:, v:, causal:, window:).reshape([x.shape[0], queries]))
+    }
+}
+
+/// A gated feed-forward layer that preserves the width of a residual stream.
+@differentiable pub struct SwiGLU<width, hidden> {
+    pub gate, up: Projection<width, hidden>
+    pub down: Projection<hidden, width>
+}
+impl<width, hidden> SwiGLU<width, hidden> {
+    pub fn init(mut rng: Rng) -> Self {
+        SwiGLU(
+            gate: Linear<width, hidden>.init(mut rng),
+            up: Linear<width, hidden>.init(mut rng),
+            down: Linear<hidden, width>.init(mut rng)
+        )
+    }
+}
+impl<tokens, width, hidden> Layer<[tokens, width], [tokens, width]> for SwiGLU<width, hidden> {
+    fn call(self, x: Mat<tokens, width>) -> Mat<tokens, width> {
+        self.down(self.gate(x).silu() * self.up(x))
+    }
+}
+
+/// An MLP with interchangeable projections, activation and optional gate.
+/// With a gate the activation applies to that branch alone.
+@differentiable pub struct FeedForward<width, hidden> {
+    pub up: Projection<width, hidden>
+    pub activation: Stage<hidden>
+    pub down: Projection<hidden, width>
+    pub gate: Projection<width, hidden>? = None
+}
+impl<tokens, width, hidden> Layer<[tokens, width], [tokens, width]> for FeedForward<width, hidden> {
+    fn call(self, x: Mat<tokens, width>) -> Mat<tokens, width> {
+        let u = self.up(x)
+        let y = if let Some(g) = self.gate { self.activation(g(x)) * u } else { self.activation(u) }
+        self.down(y)
+    }
+}
+
+/// A replaceable matrix layer. Widths are fixed, the batch length is open.
+pub type Projection<input, output> = dyn Layer<[_, input], [_, output]>
+
+/// A projection that keeps the width of token representations.
+pub type Stage<width> = Projection<width, width>
+
+// One sparse batch per selected expert. Positions are retained in top-k
+// order for the derivative of the probability denominator.
+struct Selection { rows, slots: List<int> = [], gains: List<f32> = [] }
+
+fn selections<n, count>(scores: Mat<n, count>, used: int, normalize: bool) -> List<Selection> {
+    assert 0 < used <= scores.shape[1], "invalid expert count"
+    mut groups = List<Selection>()
+    groups.resize(scores.shape[1], Selection())
+    for i in 0..scores.shape[0] {
+        let p = scores[i].flatten()
+        assert p.all(|v| v.is_finite() && v >= 0), "invalid routing probability"
+        let picked = top_k(p, used)
+        mut total: f32 = 1
+        if normalize {
+            total = 0
+            for j in picked { total += p[j] }
+            assert total > 0 && total.is_finite(), "invalid routing denominator"
+        }
+        for (r, j) in picked.enumerate() {
+            groups[j].rows.push(i)
+            groups[j].slots.push(i * used + r)
+            groups[j].gains.push(p[j] / total)
+        }
+    }
+    groups
+}
+
+fn scatter_expert<n, width>(mut y: Mat<n, width>, batch: Selection, values: Mat<_, width>) {
+    assert values.shape == [batch.rows.len(), y.shape[1]], "an expert must preserve the batch shape"
+    for (r, i) in batch.rows.enumerate() {
+        for j in 0..y.shape[1] { y[i, j] += batch.gains[r] * values[r, j] }
+    }
+}
+
+/// Dispatch a batch using nonnegative probabilities. Equal scores select
+/// the earlier expert. Each selected expert receives only its own rows.
+pub fn route_experts<n, width, count>(x: Mat<n, width>, scores: Mat<n, count>, experts: [Stage<width>],
+                                      used: int, normalize: bool = true) -> Mat<n, width> {
+    assert scores.shape == [x.shape[0], experts.len()], "router and expert list disagree"
+    let groups = selections(scores, used, normalize)
+    mut y = Mat<n, width>.zeros(x.shape)
+    for (j, batch) in groups.enumerate() {
+        if batch.rows.is_empty() { continue }
+        let expert = experts[j]
+        scatter_expert(mut y, batch, expert(embedding(x, batch.rows)))
+    }
+    y
+}
+
+/// Top-k mixture with a trainable router and replaceable row-wise experts.
+/// An optional shared expert sees every row, with an optional sigmoid gate.
+@differentiable pub struct Mixture<width, count> {
+    pub router: Projection<width, count>
+    pub experts: List<Stage<width>>
+    pub used: int
+    pub normalize: bool = true
+    pub shared: Stage<width>? = None
+    pub shared_gate: Projection<width, 1>? = None
+}
+impl<width, count> Mixture<width, count> {
+    pub fn init<hidden>(used: int, mut rng: Rng) -> Self {
+        assert 0 < used <= count, "invalid expert count"
+        let router = Linear<width, count>.init(mut rng)
+        mut experts = List<Stage<width>>()
+        for _ in 0..count { experts.push(SwiGLU<width, hidden>.init(mut rng)) }
+        Mixture(router:, experts:, used:)
+    }
+}
+impl<n, width, count> Layer<[n, width], [n, width]> for Mixture<width, count> {
+    fn call(self, x: Mat<n, width>) -> Mat<n, width> {
+        let scores = softmax(self.router(x))
+        let routed = route_experts(x, scores, self.experts, self.used, normalize: self.normalize)
+        if let Some(common) = self.shared {
+            let h = common(x)
+            if let Some(gate) = self.shared_gate {
+                let gain = gate(x).sigmoid().reshape([x.shape[0]])
+                return routed + scale_columns(h.transpose(), gain).transpose()
+            }
+            return routed + h
+        }
+        assert self.shared_gate.is_none(), "a shared gate requires a shared expert"
+        routed
+    }
+}
+
+/// A pre-normalized residual block. Replace attention, the feed-forward
+/// stage or either normalization independently, keeping the same width.
+@differentiable pub struct TransformerBlock<width> {
+    pub attention, feed_forward: Stage<width>
+    pub before_attention, before_ffn: Stage<width>
+}
+impl<width> TransformerBlock<width> {
+    pub fn init<hidden, kv = width>(heads: int, mut rng: Rng, causal: bool = true) -> Self {
+        TransformerBlock(
+            attention: SelfAttention<width, kv>.init(heads, mut rng, causal:),
+            feed_forward: SwiGLU<width, hidden>.init(mut rng),
+            before_attention: RMSScale<width>.init(),
+            before_ffn: RMSScale<width>.init()
+        )
+    }
+}
+impl<tokens, width> Layer<[tokens, width], [tokens, width]> for TransformerBlock<width> {
+    fn call(self, x: Mat<tokens, width>) -> Mat<tokens, width> {
+        let h = x + self.attention(self.before_attention(x))
+        h + self.feed_forward(self.before_ffn(h))
+    }
+}
+
+/// A variable-depth sequence of stages on rows of a given width.
+pub type Stack<width> = Sequential<[_, width]>
+
+/// Short name for the decoder when imported from nn.
+pub type Decoder<vocab, width> = TransformerDecoder<vocab, width>
+
+/// By default input and output share one token table and one gradient.
+/// A separate output projection supports untied checkpoints.
+@differentiable pub struct TransformerDecoder<vocab, width> {
+    pub table: Mat<vocab, width>
+    pub blocks: Sequential<[_, width]>
+    pub norm: Stage<width>
+    pub output: Projection<width, vocab>? = None
+    pub input_scale: f32 = 1
+}
+impl<vocab, width> TransformerDecoder<vocab, width> {
+    /// Supply all stages directly, initializing only the tied table and final gain.
+    pub fn from_blocks(blocks: Stack<width>, mut rng: Rng) -> Self {
+        assert vocab > 0 && width > 0
+        let table = Mat<vocab, width>.randn([vocab, width], mut rng, scale: 1 / f32(width).sqrt())
+        TransformerDecoder(table:, blocks:, norm: RMSScale<width>.init())
+    }
+    pub fn init<hidden, kv = width>(depth: int, heads: int, mut rng: Rng) -> Self {
+        assert depth >= 0 && vocab > 0 && width > 0 && hidden > 0
+        mut net = Self.from_blocks(Stack<width>(), mut rng)
+        for _ in 0..depth { net.blocks.push(TransformerBlock<width>.init<hidden, kv>(heads, mut rng)) }
+        net
+    }
+    pub fn call(self, ids: [int]) -> Mat<_, vocab> {
+        let x = embedding(self.table, ids)
+        let h = if self.input_scale == 1 { x } else { x * self.input_scale }
+        let y = self.norm(self.blocks(h))
+        if let Some(project) = self.output { project(y) } else { y.matmul_transposed(self.table) }
+    }
+    /// One sequence of next-token predictions, including the last target.
+    pub fn loss(self, ids: [int]) -> f32 {
+        assert ids.len() >= 2, "a next-token loss needs at least two tokens"
+        cross_entropy(self(ids[..^1]), ids[1..])
+    }
+}
+
+/// Look up selected rows of a fixed projection without materializing
+/// a vocabulary-sized floating-point table.
+pub fn frozen_embedding<width, vocab>(table: FrozenLinear<width, vocab>, ids: [int]) -> Mat<_, width> {
+    mut out = Mat<_, width>.zeros([ids.len(), width])
+    for (i, id) in ids.enumerate() {
+        assert 0 <= id < table.source.rows, "token outside the frozen vocabulary"
+        let row = mut out.items[i * width..(i + 1) * width]
+        if table.is_nf4() { table.source.quantized().row(id, mut row) }
+        else { table.source.raw().row(id, mut row) }
+    }
+    out
+}
+
+/// Frozen token table with interchangeable trainable stages. When output
+/// is absent the final projection reuses the same packed table.
+@differentiable pub struct PackedDecoder<vocab, width> {
+    pub table: FrozenLinear<width, vocab>
+    pub blocks: Stack<width>
+    pub norm: Stage<width>
+    pub output: Projection<width, vocab>? = None
+    pub input_scale: f32 = 1
+    pub table_update: LowRank<width, vocab>? = None
+    binding: AdapterBinding = AdapterBinding()
+}
+impl<vocab, width> PackedDecoder<vocab, width> {
+    fn lookup(self, ids: [int]) -> Mat<_, width> {
+        let raw = frozen_embedding(self.table, ids)
+        if let Some(delta) = self.table_update { raw + delta.lookup(ids) } else { raw }
+    }
+    fn project(self, y: Mat<_, width>) -> Mat<_, vocab> {
+        if let Some(head) = self.output { return head(y) }
+        let raw = frozen_project(y, self.table)
+        if let Some(delta) = self.table_update { raw + delta(y) } else { raw }
+    }
+    pub fn call(self, ids: [int]) -> Mat<_, vocab> {
+        let x = self.lookup(ids)
+        let h = if self.input_scale == 1 { x } else { x * self.input_scale }
+        let y = self.norm(self.blocks(h))
+        self.project(y)
+    }
+    pub fn loss(self, ids: [int]) -> f32 {
+        assert ids.len() >= 2, "a next-token loss needs at least two tokens"
+        cross_entropy(self(ids[..^1]), ids[1..])
+    }
+}
+
+/// Post-normalized residual block used by bidirectional encoders.
+@differentiable pub struct EncoderBlock<width> {
+    pub attention, feed_forward: Stage<width>
+    pub after_attention, after_ffn: Stage<width>
+}
+impl<width> EncoderBlock<width> {
+    pub fn init<hidden>(heads: int, mut rng: Rng, rotary: bool = false) -> Self {
+        let attention = SelfAttention<width>.init(heads, mut rng, causal: false, rotary:)
+        let ff = Affine<width, hidden>.init(mut rng).then(GELU()).then(Affine<hidden, width>.init(mut rng))
+        EncoderBlock(attention:, feed_forward: ff, after_attention: LayerNorm<width>.init(), after_ffn: LayerNorm<width>.init())
+    }
+}
+impl<n, width> Layer<[n, width], [n, width]> for EncoderBlock<width> {
+    fn call(self, x: Mat<n, width>) -> Mat<n, width> {
+        let y = self.after_attention(x + self.attention(x))
+        self.after_ffn(y + self.feed_forward(y))
+    }
+}
+
+pub enum Pooling { Mean, First, Last }
+
+/// One vocabulary, either trainable or frozen in its file encoding.
+/// The constructors select the representation once. Both have the same
+/// checked vocabulary and output width.
+@differentiable pub struct TokenEmbedding<vocab, width> {
+    weight: Mat<vocab, width>?
+    base: FrozenLinear<width, vocab>?
+    update: LowRank<width, vocab>? = None
+}
+impl<vocab, width> TokenEmbedding<vocab, width> {
+    pub fn trainable(table: Mat<vocab, width>) -> Self { TokenEmbedding(Some(table), None) }
+    pub fn frozen(table: FrozenLinear<width, vocab>, update: LowRank<width, vocab>? = None) -> Self {
+        TokenEmbedding(None, Some(table), update)
+    }
+    pub fn is_frozen(self) -> bool { self.base.is_some() }
+    pub fn has_adapter(self) -> bool { self.update.is_some() }
+    pub fn call(self, ids: [int]) -> Mat<_, width> {
+        if let Some(w) = self.weight { return embedding(w, ids) }
+        let raw = frozen_embedding(self.base.unwrap(), ids)
+        if let Some(delta) = self.update { raw + delta.lookup(ids) } else { raw }
+    }
+}
+
+pub type Encoder<vocab, width> = TransformerEncoder<vocab, width>
+
+/// Encode one unpadded sequence. Learned positions and token types are
+/// optional. A rotary encoder keeps its frequencies in the attention layers.
+@differentiable pub struct TransformerEncoder<vocab, width> {
+    pub table: TokenEmbedding<vocab, width>
+    pub norm: Stage<width>
+    pub blocks: Stack<width>
+    pub context: int
+    pub positions: TokenEmbedding<_, width>? = None
+    pub segments: TokenEmbedding<_, width>? = None
+    pub pooling: Pooling = Mean
+    binding: AdapterBinding = AdapterBinding()
+}
+impl<vocab, width> TransformerEncoder<vocab, width> {
+    /// Use learned positions unless the supplied stages handle positions themselves.
+    pub fn from_blocks(blocks: Stack<width>, context: int, mut rng: Rng, learned_positions: bool = true, pooling: Pooling = Mean) -> Self {
+        assert vocab > 0 && width > 0 && context > 0
+        let scale = 1 / f32(width).sqrt()
+        let table = Mat<vocab, width>.randn([vocab, width], mut rng, scale:)
+        mut positions: TokenEmbedding<_, width>? = None
+        if learned_positions { positions = Some(TokenEmbedding.trainable(Mat<_, width>.randn([context, width], mut rng, scale:))) }
+        TransformerEncoder(table: TokenEmbedding.trainable(table), norm: LayerNorm<width>.init(), blocks:, context:, positions:, pooling:)
+    }
+    pub fn init<hidden>(depth: int, heads: int, context: int, mut rng: Rng, rotary: bool = false, pooling: Pooling = Mean) -> Self {
+        assert depth >= 0 && hidden > 0
+        mut net = Self.from_blocks(Stack<width>(), context, mut rng, learned_positions: !rotary, pooling:)
+        for _ in 0..depth { net.blocks.push(EncoderBlock<width>.init<hidden>(heads, mut rng, rotary:)) }
+        net
+    }
+
+    /// Token-level features before pooling. Without segment ids every
+    /// token belongs to the first segment.
+    pub fn states(self, ids: [int], types: [int] = []) -> Mat<_, width> {
+        let n = ids.len()
+        assert 0 < n <= self.context, "sequence outside encoder context"
+        assert types.is_empty() || types.len() == n && self.segments.is_some(), "invalid token type sequence"
+        let tokens = self.table(ids)
+        let words = if let Some(s) = self.segments {
+            let index = if types.is_empty() { [0; n] } else { types }
+            tokens + s(index)
+        } else { tokens }
+        let x = if let Some(p) = self.positions { words + p((0..n).collect<List<int>>()) } else { words }
+        self.blocks(self.norm(x))
+    }
+
+    /// Pooled, L2-normalized sentence vector.
+    pub fn call(self, ids: [int]) -> Vector<width> {
+        let x = self.states(ids)
+        let n = ids.len()
+        let row = match self.pooling {
+            First => embedding(x, [0])
+            Last => embedding(x, [n - 1])
+            Mean => Mat<1, _>.full([1, n], 1 / f32(n)).matmul(x)
+        }
+        let y = row.reshape([width])
+        y / ((y * y).sum() + 1e-24).sqrt()
+    }
+
+    pub fn similarity(self, left: [int], right: [int]) -> f32 {
+        (self(left) * self(right)).sum()
+    }
+
+    pub fn pair_loss(self, left: [int], right: [int], score: f32) -> f32 {
+        assert -1 <= score <= 1, "similarity must be in [-1, 1]"
+        let diff = self.similarity(left, right) - score
+        diff * diff
+    }
+}
+
+/// Inspect the trainable tensors of an immutable model. A tied table
+/// appears once and the immutable bases of adapters do not appear.
+pub fn inspect_parameters<X>(x: X, f: fn(str, [int], [f32])) { x.each_view("", f) }
+
+/// Number of trainable scalars, including those inside dynamic layers.
+pub fn parameter_count<X>(x: X) -> int {
+    mut count = 0
+    inspect_parameters(x, |_, _, xs| count += xs.len())
+    count
 }
 
 /// Every f32 tensor inside of a value with its path, in the order of the fields:
@@ -1292,53 +2824,125 @@ fn zeros_like<X>(x: X) -> X {
     z
 }
 
+fn valid_rate(lr: f32, decay: f32) -> bool {
+    lr.is_finite() && lr >= 0 && decay.is_finite() && decay >= 0
+}
+
+fn valid_adam(beta1: f32, beta2: f32, eps: f32) -> bool {
+    0 <= beta1 < 1 && 0 <= beta2 < 1 && eps.is_finite() && eps > 0
+}
+
 /// Adam with weight decay apart from the gradient (Loshchilov and Hutter). For every number w with gradient g, mean m and square v:
 /// `m = beta1 * m + (1 - beta1) * g`, `v = beta2 * v + (1 - beta2) * g * g`, `w = w * (1 - lr * weight_decay) - lr / c1 * m / (v.sqrt() / sqrt(c2) + eps)`
 /// with `c1 = 1 - beta1^steps` and `c2 = 1 - beta2^steps`, both in f64
 pub struct AdamW<X> { pub lr: f32 = 1e-3, pub weight_decay: f32 = 0.01, pub beta1: f32 = 0.9, pub beta2: f32 = 0.999, pub eps: f32 = 1e-8, steps: int = 0, mean: X? = None, square: X? = None }
 
 impl<X> AdamW<X> {
+    pub fn steps_done(self) -> int { self.steps }
+    /// Keep the hyperparameters and start fresh after replacing weights.
+    pub fn reset(mut self) {
+        self.steps = 0
+        self.mean = None
+        self.square = None
+    }
     /// One step: ```mut w = Tensor<f32, [_]>.from([1.0], [1]); mut o = nn.AdamW<Tensor<f32, [_]>>(lr: 0.5, weight_decay: 0); o.step(mut w, w); w[0] == 0.5```
     @alias("update", "apply") pub fn step(mut self, mut x: X, grad: X) {
-        self.steps += 1
-        if self.mean is None {
-            self.mean = Some(zeros_like(grad))
-            self.square = Some(zeros_like(grad))
+        self.try_step(mut x, grad).unwrap()
+    }
+    /// Validate the entire tree before touching the first parameter or
+    /// advancing the bias correction. A failed step is retryable.
+    pub fn try_step(mut self, mut x: X, grad: X) ! Error {
+        if !valid_rate(self.lr, self.weight_decay) || !valid_adam(self.beta1, self.beta2, self.eps) {
+            return Err(Error("invalid AdamW settings"))
         }
-        let (c1, c2) = (1 - f64(self.beta1).pow(f64(self.steps)), 1 - f64(self.beta2).pow(f64(self.steps)))
+        let layout = parameter_layout(x)
+        if layout != parameter_layout(grad) { return Err(Error("the gradient belongs to another model layout")) }
+        if let Some(m) = self.mean {
+            if layout != parameter_layout(m) { return Err(Error("model layout changed, reset AdamW before training the new model")) }
+        }
+        if let Some(v) = self.square {
+            if layout != parameter_layout(v) { return Err(Error("model layout changed, reset AdamW before training the new model")) }
+        }
+        if self.steps == int.MAX { return Err(Error("optimizer step counter is full", TooBig)) }
+        let first = self.mean.is_none()
+        let step = self.steps + 1
+        let (c1, c2) = (1 - f64(self.beta1).pow(f64(step)), 1 - f64(self.beta2).pow(f64(step)))
         let (size, root, decay) = (f32(f64(self.lr) / c1), f32(c2.sqrt()), 1 - self.lr * self.weight_decay)
         let (b1, b2, eps) = (self.beta1, self.beta2, self.eps)
-        if let Some(mean) = mut self.mean { if let Some(square) = mut self.square { x.each4(mut mean, mut square, grad, |mut w, mut m, mut v, g| {
-            for i in 0..w.len() {
-                m[i] = b1 * m[i] + (1 - b1) * g[i]
-                v[i] = b2 * v[i] + (1 - b2) * g[i] * g[i]
-                let kept = w[i] * decay
-                w[i] = kept - size * m[i] / (v[i].sqrt() / root + eps)
+        if !size.is_finite() || !decay.is_finite() { return Err(Error("invalid AdamW step size")) }
+        if first {
+            // Initialize both trees in their final storage. A cloned
+            // dynamic layer otherwise keeps an extra pair of moments.
+            self.mean = Some(grad)
+            self.square = Some(grad)
+            if let Some(m) = mut self.mean { m.each_run(|mut xs| xs.fill(0)) }
+            if let Some(v) = mut self.square { v.each_run(|mut xs| xs.fill(0)) }
+        }
+        // Even a finite gradient can overflow its second moment. Check
+        // the actual update before writing, without a spare model copy.
+        for commit in [false, true] {
+            mut bad = false
+            if let Some(mean) = mut self.mean { if let Some(square) = mut self.square {
+                x.each4(mut mean, mut square, grad, |mut w, mut m, mut v, g| {
+                    for i in 0..w.len() {
+                        let a = b1 * m[i] + (1 - b1) * g[i]
+                        let b = b2 * v[i] + (1 - b2) * g[i] * g[i]
+                        let next = w[i] * decay - size * a / (b.sqrt() / root + eps)
+                        if commit { m[i] = a; v[i] = b; w[i] = next }
+                        else if !a.is_finite() || !b.is_finite() || !next.is_finite() { bad = true }
+                    }
+                })
+            } }
+            if bad {
+                if first { self.mean = None; self.square = None }
+                return Err(Error("nonfinite AdamW update"))
             }
-        }) } }
+        }
+        self.steps = step
     }
 }
 
 /// Plain steps down the gradient: `d = g + weight_decay * w`; with momentum `v = momentum * v + d` (v = d at the first step) and d = v; then `w -= lr * d`
-pub struct SGD<X> { pub lr: f32 = 1e-2, pub momentum: f32 = 0, pub weight_decay: f32 = 0, velocity: X? = None }
+pub struct SGD<X> { pub lr: f32 = 1e-2, pub momentum: f32 = 0, pub weight_decay: f32 = 0, velocity: X? = None, steps: int = 0 }
 
 impl<X> SGD<X> {
+    pub fn steps_done(self) -> int { self.steps }
+    /// Drop the momentum of the previous model.
+    pub fn reset(mut self) { self.velocity = None; self.steps = 0 }
     /// One step: ```mut w = Tensor<f32, [_]>.from([1.0], [1]); mut o = nn.SGD<Tensor<f32, [_]>>(lr: 0.5); o.step(mut w, w); w[0] == 0.5```
     @alias("update", "apply") pub fn step(mut self, mut x: X, grad: X) {
+        self.try_step(mut x, grad).unwrap()
+    }
+    pub fn try_step(mut self, mut x: X, grad: X) ! Error {
+        if !valid_rate(self.lr, self.weight_decay) || !self.momentum.is_finite() || self.momentum < 0 {
+            return Err(Error("invalid SGD settings"))
+        }
+        let layout = parameter_layout(x)
+        if layout != parameter_layout(grad) { return Err(Error("the gradient belongs to another model layout")) }
+        if let Some(v) = self.velocity {
+            if layout != parameter_layout(v) { return Err(Error("model layout changed, reset SGD before training the new model")) }
+        }
+        if self.steps == int.MAX { return Err(Error("optimizer step counter is full", TooBig)) }
         let first = self.velocity.is_none()
         mut velocity = self.velocity ?? zeros_like(grad)
         mut unused = zeros_like(grad)
         let (lr, momentum, decay) = (self.lr, self.momentum, self.weight_decay)
-        x.each4(mut velocity, mut unused, grad, |mut w, mut v, mut _u, g| {
-            for i in 0..w.len() {
-                mut d = g[i] + decay * w[i]
-                if momentum != 0 {
-                    v[i] = if first { d } else { momentum * v[i] + d }
-                    d = v[i]
+        for commit in [false, true] {
+            mut bad = false
+            x.each4(mut velocity, mut unused, grad, |mut w, mut v, mut _u, g| {
+                for i in 0..w.len() {
+                    let d = g[i] + decay * w[i]
+                    let delta = if first || momentum == 0 { d } else { momentum * v[i] + d }
+                    let next = w[i] - lr * delta
+                    if commit {
+                        if momentum != 0 { v[i] = delta }
+                        w[i] = next
+                    } else if !delta.is_finite() || !next.is_finite() { bad = true }
                 }
-                w[i] -= lr * d
-            }
-        })
+            })
+            if bad { return Err(Error("nonfinite SGD update")) }
+        }
         if momentum != 0 { self.velocity = Some(velocity) }
+        self.steps += 1
     }
 }

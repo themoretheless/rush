@@ -1,0 +1,21 @@
+//! spec: 1.3, 2.4 grouped names each have their own field, parameter, default and value
+//! expect:
+//! | (8, 2, 1, 21)
+//! | ([2, 3, 5], [2, 3], [2, 3])
+//! | (3, 5)
+struct Heads<T> { query, key, value: T, gain, bias: int = 1 }
+struct Cache { keys, values: List<int> = [2, 3] }
+fn mix(query, key, value: int, gain, bias: int = 1) -> int { (query * key + value) * gain + bias }
+fn step(mut row, col: int) { row += 2; col += 3 }
+fn main() {
+    let (query, key, value) = (4, 2, 2)
+    let heads = Heads(value:, query:, key:, gain: 2)
+    let Heads(key:, query: q, gain:, bias:, ..) = heads
+    print((q * key, gain, bias, mix(gain:, key:, value:, query:)))
+    mut cache = Cache()
+    cache.keys.push(5)
+    print((cache.keys, cache.values, Cache().keys))
+    mut (row, col) = (1, 2)
+    step(mut row, mut col)
+    print((row, col))
+}

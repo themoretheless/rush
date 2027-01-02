@@ -1,0 +1,31 @@
+//! Load a local instruction model once. Each call starts a separate
+//! conversation and uses the requested result type as the output grammar.
+struct Reader {
+    model: llm.Model
+    max_tokens: int = 96
+}
+
+impl Reader {
+    fn call<T>(self, text: str) -> T ! Error {
+        let limits = llm.Limits(max_tokens: self.max_tokens)
+        let system = "Extract the requested fields exactly as written. Do not invent values."
+        mut chat = self.model.chat(system:, limits:, sampler: Sampler(temperature: 0))
+        chat.ask<T>(text)
+    }
+}
+
+struct Venue { city, country: str }
+struct Session { speaker, room: str, hour: int }
+
+fn main() ! Error {
+    let args = env.args()
+    if args.len() != 1 { return Err(Error("usage: reader.rush model.gguf")) }
+    let model = llm.open(args[0], context: 1024)?
+    let reader = Reader(model:)
+    let text = "The venue is in Paris, France."
+    let { city, country } = reader<Venue>(text:)?
+    let talk: Session = reader("Speaker: Ada. Room: Blue. Hour: 14.")?
+    let { speaker, room, hour } = talk
+    print(f"{city}, {country}")
+    print(f"{speaker} in {room} at {hour}:00")
+}

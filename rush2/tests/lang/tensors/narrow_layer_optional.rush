@@ -1,0 +1,17 @@
+//! spec: 6.4 do not inspect the payload of None, do check Some
+//! expect:
+//! | (0, 23)
+//! trap: slice at 11
+//! stderr: tensor dimensions differ
+//! stderr: expected equal sizes for dimension i (2 == Dense.w.shape[0])
+use nn.Mat
+struct Dense<i, o> { w: Mat<i, o> }
+impl<i, o> Dense<i, o> { fn size(self) -> int { i * 10 + o } }
+fn show(x: Dense<_, _>?) -> int {
+    let Some(a): Dense<2, 3>? = x else { return 0 }
+    a.size()
+}
+fn main() {
+    print((show(None), show(Some(Dense(Mat.zeros([2, 3]))))))
+    print(show(Some(Dense(Mat.zeros([3, 3])))))
+}

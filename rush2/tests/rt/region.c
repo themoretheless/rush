@@ -347,9 +347,9 @@ static void *first_entry(void *unused) {
     rt_region_free(&r);
     return 0;
 }
-static void test_entries_at_once(void) {
+static void test_entries_at_once(int rounds) {
     enum { N = 4 };
-    for (int round = 0; round < 1500; round++) {
+    for (int round = 0; round < rounds; round++) {
         pthread_t th[N];
         atomic_store(&at_once, N);
         for (int i = 0; i < N; i++) pthread_create(&th[i], 0, first_entry, 0);
@@ -1152,6 +1152,8 @@ static void test_shared(void) {
 }
 
 int main(void) {
+    // Race the first initialization before the main thread has a record.
+    test_entries_at_once(1);
     test_more();
     test_sizes();
     test_frame();
@@ -1160,7 +1162,7 @@ int main(void) {
     test_join();
     test_stand_in();
     test_entries();
-    test_entries_at_once();
+    test_entries_at_once(1500);
     test_hand();
     test_give();
     test_give_doubt();
@@ -1180,5 +1182,14 @@ int main(void) {
     rt_memory_keep(0);
     rt_memory_limit(0);
     SAME(rt_memory(0), 0);
+    // With every block released, probe both sides of the low directory
+    // boundary and the final entries in the 47- and 48-bit address spaces.
+    u64 out[3];
+    const int bits[] = {38, 47, 48};
+    for (int i = 0; i < 3; i++) {
+        u64 edge = 1ull << bits[i];
+        CHECK(rt_block_of((void *)(edge - 1), out) == 0);
+        CHECK(rt_block_of((void *)edge, out) == 0);
+    }
     return finish("region");
 }

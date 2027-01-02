@@ -35,6 +35,9 @@ fn main() ! Error {
     mut entries = fs.read_dir(rt_dir)?
     entries.sort_by(|a, b| a.name < b.name)
     mut incs = List<String>()
+    for e in fs.read_dir(path.join(root, "runtime"))? {
+        if !e.is_dir && e.name.ends_with(".inc") { incs.push(e.path) }
+    }
     mut srcs = List<String>()
     for e in entries {
         if e.is_dir { continue }
@@ -42,6 +45,7 @@ fn main() ! Error {
         if e.name.ends_with(".S") { srcs.push(e.name) }
     }
 
+    let full = args.len() >= 2 && args[1] == "rush"
     mut objs = List<String>()
     for name in srcs {
         let stem = name[..name.len() - 2]
@@ -51,7 +55,9 @@ fn main() ! Error {
         mut deps = List<String>()
         deps.push(src)
         for inc in incs { deps.push(inc) }
-        if any_newer(deps, obj)? {
+        // A content change can preserve the mtime. Full runs rebuild all
+        // objects, including ones affected indirectly through an include.
+        if full || any_newer(deps, obj)? {
             run_checked("clang", ["-arch", "arm64", "-DRT_CUDA", "-c", src, "-o", obj])?
         }
     }
@@ -62,7 +68,8 @@ fn main() ! Error {
     for o in objs { ar_args.push(o) }
     run_checked("ar", ar_args)?
 
-    if args.len() < 2 || args[1] != "rush" { return }
+    fs.write_text(path.join(out, "objects"), objs.join("\n"))?
+    if !full { return }
 
     let inside_o = path.join(out, "inside.o")
     run_checked("clang", ["-arch", "arm64", f"-DRUNTIME={archive}", "-c", path.join(root, "tools/inside.S"), "-o", inside_o])?

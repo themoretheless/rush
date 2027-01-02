@@ -1,0 +1,48 @@
+//! Schema validation and checks on the resulting values are separate.
+struct Basket { count: int, unit: int, total: int }
+fn consistent(x: Basket) ! Error {
+    if x.count * x.unit != x.total { return Err("private consistency check failed") }
+}
+
+const WRONG = "{\"count\":2,\"unit\":4,\"total\":4}"
+const RIGHT = "{\"count\":2,\"unit\":4,\"total\":8}"
+
+struct Script { outputs: List<str>, calls: int = 0, stop: llm.StopReason = End }
+impl Speaker for Script {
+    fn turn(mut self, messages: [Message], tools: [Tool], how: Sampler, limits: Limits, on: fn(Event)) -> (Message, Reply) ! Error {
+        assert messages.len() == 2 && messages[0].text == "Extract" && messages[1].role == User
+        assert messages[1].text == if self.calls == 0 { "basket" } else { "basket\nKeep the unit price." }
+        assert tools.is_empty() && how.grammar.is_some()
+        self.calls += 1
+        let answer = self.outputs.remove(0)
+        (Message(role: Assistant, text: answer), Reply("", self.stop, 0, 0))
+    }
+}
+
+fn main() ! Error {
+    let retry = "Keep the unit price."
+    mut c = llm.chat(Script([WRONG, RIGHT]), system: "Extract")
+    let good = c.ask_checked<Basket>("basket", consistent, retry:)?
+    assert good == Basket(2, 4, 8)
+    assert c.speaker.calls == 2 && c.messages.len() == 3
+    assert c.messages[2].text == RIGHT
+
+    mut d = llm.chat(Script([WRONG]), system: "Extract")
+    let bad = d.ask_checked<Basket>("basket", consistent)
+    assert bad.err().unwrap().text == "private consistency check failed"
+    assert d.speaker.calls == 1 && d.messages.len() == 1
+    mut e = llm.chat(Script([WRONG, WRONG]), system: "Extract")
+    assert e.ask_checked<Basket>("basket", consistent, retry:).is_err()
+    assert e.speaker.calls == 2 && e.messages.len() == 1
+    mut f = llm.chat(Script(["no JSON"]), system: "Extract")
+    assert f.ask_checked<Basket>("basket", consistent, retry:).is_err()
+    assert f.speaker.calls == 1 && f.messages.len() == 1
+    // A plain typed request must also leave no invalid exchange behind.
+    for (why, message) in [(llm.StopReason.End, "no JSON"), (End, "{}"), (MaxTokens, RIGHT),
+                           (Timeout, RIGHT), (Refused, RIGHT), (MaxRounds, RIGHT)] {
+        mut g = llm.chat(Script([message], stop: why), system: "Extract")
+        assert g.ask<Basket>("basket").is_err()
+        assert g.speaker.calls == 1 && g.messages.len() == 1 && g.messages[0].text == "Extract"
+    }
+    print("checked answers: reject, retry once, keep only successful turns")
+}

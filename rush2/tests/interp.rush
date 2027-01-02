@@ -44,8 +44,11 @@ fn main() ! Error {
     api_fs.push("tests/interp/api.r")
     mut blk_fs = lib
     blk_fs.push("tests/interp/blank.r")
+    mut logic_fs = lib
+    logic_fs.push("tests/interp/blank_logic.r")
     if !build_custom(root, "build/interp_api", api_fs)? { exit(1) }
     if !build_custom(root, "build/interp_blank", blk_fs)? { exit(1) }
+    if !build_custom(root, "build/interp_logic", logic_fs)? { exit(1) }
 
     mut bad = 0
     let api_out_p = path.join(root, "build/interp_api.out")
@@ -65,9 +68,16 @@ fn main() ! Error {
     }
 
     for b in ["interp_blank", "interp_blank.dbg"] {
-        let r = proc.run(path.join(root, f"build/{b}"), ["tests/interp/blank.rir", "20"], dir: root, check: false)?
+        for rounds in ["20", "256"] {
+            let r = proc.run(path.join(root, f"build/{b}"), ["tests/interp/blank.rir", rounds], dir: root, check: false)?
+            print(f"build/{b} ({rounds} rounds): {r.stdout + r.stderr}", end: "")
+            if r.status != 0 { bad += 1 }
+        }
+    }
+    for b in ["interp_logic", "interp_logic.dbg"] {
+        let r = proc.run(path.join(root, f"build/{b}"), dir: root, check: false)?
         print(f"build/{b}: {r.stdout + r.stderr}", end: "")
-        if r.status != 0 { bad += 1 }
+        if r.status != 0 || r.stdout.trim() != "14336 bit masks checked" { bad += 1 }
     }
 
     let run_rir = path.join(root, "tests/run_rir.rush")

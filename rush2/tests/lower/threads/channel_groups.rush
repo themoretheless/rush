@@ -56,7 +56,299 @@ fn data(cap: int, n: int, from: int, to: int, mixed: bool) {
     assert c.len() == 0
     assert c.try_recv().is_none()
 }
+// Grouped transfers can have a short suffix. The first fold checks
+// the order and the initial accumulator. The other also carries values
+// across iterations, including a narrower wrapping sum.
+fn folds(cap: int, n: int, single: bool) {
+    let c = Channel<int>(cap)
+    let seed = int.MIN +% n
+    spawn {
+        mut x = seed
+        for _ in 0..n {
+            x = x *% 1051 +% 17
+            c.send(x)
+        }
+        c.close()
+    }
+    mut (v, h, a, b) = (seed, seed, 7, -13)
+    mut s: i32 = 0
+    for _ in 0..n {
+        v = v *% 1051 +% 17
+        h = h *% -37 +% v
+        (a, b) = (b, a +% v)
+        s = s +% i32.wrapping(v)
+    }
+    if single {
+        mut hash = seed
+        for x in c { hash = hash *% -37 +% x }
+        assert hash == h
+    } else {
+        mut (p, q) = (7, -13)
+        mut sum: i32 = 0
+        for x in c {
+            (p, q) = (q, p +% x)
+            sum = sum +% i32.wrapping(x)
+        }
+        assert p == a && q == b && sum == s
+    }
+    assert c.len() == 0 && c.try_recv().is_none()
+}
+
+// The first operation chooses the size of the ring. A handle passed
+// to a task can have another capacity, but it uses the same storage.
+fn wider(a: Channel<int>, n: int) {
+    mut other = a
+    other.capacity = 512
+    for i in 0..n { other.send(i) }
+    other.close()
+}
+fn changed() {
+    let c = Channel<int>(128)
+    assert c.try_send(-7)
+    assert c.try_recv() == Some(-7)
+    let n = 19017
+    spawn { wider(c, n) }
+    mut h = 0
+    for x in c { h = h *% 57 +% x }
+    mut expect = 0
+    for i in 0..n { expect = expect *% 57 +% i }
+    assert h == expect
+}
+
+// On a one-way slot, close may arrive before the last take. Try
+// empty and full, then drain both queues, including the final values.
+fn duplex(n: int) {
+    let a = Channel<int>(1)
+    let b = Channel<int>(0)
+    let child = spawn {
+        mut i = 0
+        for v in a {
+            assert v == int.MIN + i
+            b.send(int.MAX - i)
+            i += 1
+        }
+        b.close()
+        i
+    }
+    for i in 0..n {
+        a.send(int.MIN + i)
+        if i + 1 == n { a.close() }
+        assert b.recv() == Some(int.MAX - i)
+    }
+    a.close()
+    assert !a.try_send(7)
+    assert b.recv() == None
+    assert child.join() == n
+}
+
+fn interrupted(ticks: int) {
+    let a = Channel<int>(1)
+    let b = Channel<int>(1)
+    let child = spawn {
+        b.send(77)
+        a.recv().is_none()
+    }
+    assert b.recv() == Some(77)
+    for _ in 0..ticks { task.yield_now() }
+    child.cancel()
+    assert child.join()
+    assert a.try_send(42) && !a.try_send(43)
+    a.close()
+}
+
+fn interrupted_full(ticks: int) {
+    let a = Channel<int>(1)
+    let b = Channel<int>(1)
+    let child = spawn {
+        a.send(431)
+        b.send(77)
+        let r = attempt { a.send(432); 1 }
+        r.is_err()
+    }
+    assert b.recv() == Some(77)
+    for _ in 0..ticks { task.yield_now() }
+    child.cancel()
+    assert child.join()
+    assert a.try_recv() == Some(431) && a.try_recv() == None
+}
+
+// An alias allows a second producer even with only one spawn.
+fn shared_slot(n: int) {
+    let a = Channel<int>(1)
+    let b = Channel<int>(1)
+    let child = spawn {
+        mut ok = 0
+        for _ in 0..n {
+            if a.try_send(77) { ok += 1 }
+            b.send(ok)
+        }
+        b.close()
+        ok
+    }
+    let c = a
+    mut put = 0
+    mut taken = 0
+    for _ in b {
+        if c.try_send(78) { put += 1 }
+        if c.try_recv().is_some() { taken += 1 }
+    }
+    if c.try_recv().is_some() { taken += 1 }
+    assert taken == child.join() + put
+}
+
+// Fill a large channel exactly, cross both physical and logical
+// boundaries, and check a partially consumed page after close.
+fn large(cap: int) {
+    let c = Channel<int>(cap)
+    assert c.try_recv().is_none()
+    for i in 0..cap { assert c.try_send(i) }
+    assert c.len() == cap && !c.try_send(-1)
+    for i in 0..cap + 1 {
+        assert c.try_recv() == Some(i)
+        assert c.try_send(cap + i)
+        assert !c.try_send(-1)
+    }
+    c.close()
+    assert c.len() == cap && !c.try_send(-1)
+    for i in 0..cap { assert c.recv() == Some(cap + 1 + i) }
+    assert c.recv() == None
+    let spare = Channel<int>(1 << 31)
+    assert spare.try_send(7)
+    spare.close()
+    assert spare.recv() == Some(7) && spare.recv() == None
+}
+
+// A blocking request and its reply limit both channels to one live item.
+// The argument and the literal deliberately have different capacities.
+fn exchange(n: int, cap: int) {
+    let a = Channel<int>(cap)
+    // An inner constructor in the capacity expression is independent.
+    let b = Channel<int>(17 + Channel<int>(7).len())
+    let child = spawn {
+        mut count = 0
+        for x in a {
+            assert x == int.MAX - count
+            b.send(int.MIN + count)
+            count += 1
+        }
+        count
+    }
+    for i in 0..n {
+        a.send(int.MAX - i)
+        let y = b.recv().unwrap()
+        assert y == int.MIN + i
+    }
+    a.close()
+    assert child.join() == n
+}
+
+// Two outstanding requests must still fit before the worker starts.
+// A window of one would lose the second try_send.
+fn pipelined(n: int) {
+    let a = Channel<int>(3)
+    let b = Channel<int>(5)
+    let first = a.try_send(11)
+    let second = a.try_send(12)
+    assert first && second
+    let child = spawn {
+        for _ in 0..n {
+            let x = a.recv().unwrap()
+            b.send(x)
+        }
+    }
+    for i in 0..n {
+        a.send(i)
+        let y = b.recv().unwrap()
+        assert y == (if i == 0 { 11 } else if i == 1 { 12 } else { i - 2 })
+    }
+    child.join()
+}
+
+// Replacing or removing a value with owned storage and a channel
+// has to move the channel exactly once.
+struct Inbox {
+    line: List<int>
+    queue: Channel<int>
+}
+fn inbox(i: int) -> Inbox {
+    let q = Channel<int>(2)
+    q.send(i * 5 + 2)
+    Inbox(line: [i, i], queue: q)
+}
+fn move_queues(n: int) {
+    mut table = Map<int, Inbox>.with_capacity(n)
+    for i in 0..n { table[i] = inbox(i) }
+    for i in 0..n {
+        mut old = table.insert(i, inbox(-i)).unwrap()
+        assert old.line == [i, i] && old.queue.try_recv() == Some(i * 5 + 2)
+        old.line.push(-3)
+        old.queue.send(i + 3)
+        assert old.line.len() == 3 && old.queue.try_recv() == Some(i + 3)
+        old.queue.close()
+        assert table[i].line == [-i, -i] && table[i].queue.try_recv() == Some(-i * 5 + 2)
+        let removed = table.remove(i).unwrap()
+        assert removed.line == [-i, -i]
+        removed.queue.send(i - 3)
+        assert !table.contains(i) && removed.queue.try_recv() == Some(i - 3)
+        removed.queue.close()
+    }
+    assert table.is_empty()
+}
+
+// Narrow and full words can come from different loops. Keep bit 31
+// set in the low word. In the next loop bit 32 must survive as well.
+fn mixed_words(cap: int, n: int, by_one: bool) {
+    let line = Channel<int>(cap)
+    spawn {
+        for i in 0..n { line.send((~i) & 4294967295) }
+        for i in 0..n { line.send((~i) & 8589934591) }
+        line.close()
+    }
+    if by_one {
+        for i in 0..n { assert line.recv() == Some((~i) & 4294967295) }
+        for i in 0..n { assert line.recv() == Some((~i) & 8589934591) }
+        assert line.recv() == None
+    } else {
+        mut expected = 0
+        for i in 0..n { expected = expected *% 37 +% ((~i) & 4294967295) }
+        for i in 0..n { expected = expected *% 37 +% ((~i) & 8589934591) }
+        mut got = 0
+        for v in line { got = got *% 37 +% v }
+        assert got == expected
+    }
+    assert line.len() == 0
+}
+
 fn main() {
+    for cap in [2, 7, 17, 33, 63, 64, 65, 126, 129, 193, 255, 257, 513, 1024] {
+        mixed_words(cap, 9 * cap + 1, false)
+        mixed_words(cap, 4 * cap + 3, true)
+    }
+    mixed_words(65537, 196619, false)
+
+    move_queues(33)
+    for n in [0, 1, 17, 1031] {
+        for cap in [1, 2, 17, 255, 257, 65537] { exchange(n, cap) }
+        pipelined(n)
+    }
+    large(65537)
+    folds(131073, 270313, true)
+    data(65537, 32773, 3, 5, true)
+    data(131071, 65539, 5, 3, false)
+    for n in [0, 1, 2, 31, 1027, 8195] { duplex(n) }
+    for k in [0, 32] { interrupted(k); interrupted_full(k) }
+    shared_slot(1011)
+
+    changed()
+    for cap in [2, 3, 4, 5, 6, 7, 31, 63, 126, 127, 128, 129, 255, 257, 511, 1000, 1025] {
+        folds(cap, 11 * cap + 1, true)
+        folds(cap, 13 * cap - 1, false)
+    }
+    for cap in [2, 3, 31, 127, 255, 257, 513] {
+        data(cap, 997, 3, 5, true)
+        data(cap, 1009, 5, 3, false)
+    }
+
     for cap in [256, 1024] {
         for (senders, receivers) in [(1, 1), (1, 7), (8, 1), (4, 5), (11, 3), (3, 11)] {
             data(cap, 4099, senders, receivers, false)

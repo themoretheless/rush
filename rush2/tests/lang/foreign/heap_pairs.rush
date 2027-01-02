@@ -1,0 +1,13 @@
+//! spec: 9.3 Heap<(P, V)>() gives the greatest pair first
+//! expect:
+//! | c
+//! | b
+//! | a
+//! fixed: 8:     mut h = MaxHeap<(int, str)>()
+fn main() {
+    mut h = Heap<(int, str)>()
+    h.push((-2, "a"))
+    h.push((7, "b"))
+    h.push((7, "c"))
+    while let Some((_, name)) = h.pop() { print(name) }
+}

@@ -1,0 +1,21 @@
+//! spec: 2.4 a borrowed fn grows its captured list in the caller's region
+//! expect:
+//! | return OK
+trait VecOps {
+    fn run(self, n: int, map: fn(int) -> List<int>) -> List<int>
+}
+struct Things { }
+impl VecOps for Things { fn run(self, n: int, map: fn(int) -> List<int>) -> List<int> { map(n) } }
+fn get(v: dyn VecOps, a: [int]) -> List<int> {
+    mut h = List.from(a)
+    for j in 1..50 {
+        let r = v.run(j, |x| { h.push(x); h })
+        assert r == h && r.len() == j + a.len()
+    }
+    h
+}
+fn main() {
+    let z = get(Things(), [1, 2, 3])
+    assert z.len() == 52 && z[51] == 49
+    print("return OK")
+}

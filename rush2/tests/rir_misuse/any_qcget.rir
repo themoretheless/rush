@@ -1,0 +1,15 @@
+; Reading the sticky flag also observes unwritten saturated lanes.
+; needs: strict
+; misuse: this depends on bytes that were never written
+func @main() -> (i64) {
+b0:
+  %0 = slot.i64 16 align 16
+  store.i64 0, %0[0]
+  %1 = load.v %0[0] any
+  %2 = vsplat.v.4s 1
+  qcclr
+  %3 = vsqadd.v.4s %1, %2
+  %4 = qcget.i32
+  %5 = sext.i64 %4
+  ret %5
+}

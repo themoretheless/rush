@@ -1,0 +1,19 @@
+//! The parameter derivatives sum over the batch, including repeated rows.
+use nn.{Mat, Vector}
+struct Sample { x: Mat<2, 2>, a: Vector<2>, b: Vector<2> }
+fn score(p: Sample) -> f32 {
+    nn.add_bias(nn.scale_columns(p.x, p.a), p.b).sum()
+}
+fn main() ! Error {
+    let x = Mat<2, 2>.from([1.0, 2.0, 3.0, 4.0], [2, 2])
+    let a = Vector<2>.from([2.0, 3.0], [2])
+    let b = Vector<2>.from([1.0, 2.0], [2])
+    let s = Sample(x, a, b)
+    let (v, g) = nn.value_and_grad_on(score, s, Cpu)?
+    print(f"{v} {g.x} {g.a} {g.b}")
+    assert v == 32 && g.a == Vector<2>.from([4.0, 6.0], [2]) && g.b == Vector<2>.full([2], 2)
+    assert g.x.flatten() == [2.0, 3.0, 2.0, 3.0]
+    let same = nn.grad_on(|p| score(p), s, device: Cpu)?
+    assert same.a == g.a && same.b == g.b && same.x == g.x
+    assert nn.check_grad(score, s, 0.01) < 0.001
+}

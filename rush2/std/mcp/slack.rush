@@ -1,0 +1,11 @@
+//! Portable channel tools for programs.
+
+/// Reads recent messages from a channel.
+pub fn read_channel(channel: str, limit: int? = None, cursor: str? = None) -> Json ! Error {
+    std.mcp.named("slack.read_channel", {"channel": Json.from(channel), "limit": Json.from(limit), "cursor": Json.from(cursor)})
+}
+
+/// Posts text to a channel, optionally as a reply in a thread.
+pub fn post_message(channel: str, text: str, thread_ts: str? = None) -> Json ! Error {
+    std.mcp.named("slack.post_message", {"channel": Json.from(channel), "text": Json.from(text), "thread_ts": Json.from(thread_ts)})
+}

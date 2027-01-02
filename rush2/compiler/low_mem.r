@@ -270,9 +270,9 @@ fn veil(mut g: Low, v: int, rw: int) -> int {
     for i in irange(0, n) {
         let p = part(g, v, i)
         // What still stands in memory says nothing by itself
-        if p == 0 - 1 && g.l.st.d[g.l.r.at.d[rw] + i] != T_NONE() {
+        if p == 0 - 1 && lay_part_type(g, rw, i) != T_NONE() {
             // The part of a variant that the value has not: nobody knows any more which one it is, so somebody may ask
-            part_set(g, r, i, undef(g, g.l.st.d[g.l.r.at.d[rw] + i]))
+            part_set(g, r, i, undef(g, lay_part_type(g, rw, i)))
             continue
         }
         if p < 0 { part_set(g, r, i, p) ; continue }
@@ -602,14 +602,16 @@ fn mem_block(mut f: Front, mut g: Low, x: int, path: int, size: int, align: int,
     if g.dead == 1 { return 0 - 1 }
     // Nobody follows this value (lends_out). A slot has one place for all rounds of a loop, and the value may go from one round to the next
     if x < 0 && g.t.here > 0 { return mem_alloc(f, g, region_task(g), num(g, size)) }
-    if x < 0 { return slot_new(g, max2(size, 8), max2(align, 8)) }
+    // A region may return this block through rt_region_give even if its
+    // storage was promoted to a slot. Reserve its full allocation unit.
+    if x < 0 { return slot_new(g, max2(lay_up(size, 16), 16), max2(align, 16)) }
     mem_at(g)
     let s = mt_new(g.t, x, path, node)
     if g.t.pass == 1 { return slot_new(g, 8, 8) }
     let r = mt_region(g.t, s)
     if g.s.me.safe == 0 && r >= 0 && r == g.t.here && g.s.me.frame + size <= 65536 - 4096 && size <= 32768 {
         g.s.me.frame += lay_up(size, 16)
-        return slot_new(g, max2(size, 8), max2(align, 8))
+        return slot_new(g, max2(lay_up(size, 16), 16), max2(align, 16))
     }
     return mem_alloc(f, g, region_for(g, r, x), num(g, size))
 }
@@ -750,6 +752,17 @@ fn has_raw(mut f: Front, mut g: Low, ty: int) -> bool {
     if f.ty.kind.d[ty] != K_NOM() { return false }
     let d = f.ty.a.d[ty]
     if f.de.kind.d[d] != D_STRUCT() { return false }
+    // The early search for Copy implementations also sees templates.
+    // Pointer fields are known from the signature, but a Shape<s> in
+    // the same structure does not yet have a layout.
+    if (f.ty.flags.d[ty] & TF_PAR()) != 0 {
+        sig(f, d)
+        for i in irange(0, info(f, d, I_NFIELDS())) {
+            let field = field_type(f, ty, d, field_rec(f, d, i))
+            if f.ty.kind.d[ty_head(f.ty, field)] == K_PTR() { return true }
+        }
+        return false
+    }
     let rw = row(f, g, ty)
     for i in irange(0, g.l.r.nf.d[rw]) { if f.ty.kind.d[g.l.f.ty.d[g.l.r.fs.d[rw] + i]] == K_PTR() { return true } }
     return false

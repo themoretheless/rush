@@ -1,0 +1,16 @@
+//! spec: 3.3, 3.4 moving a field through a function keeps a second resource alive
+//! expect:
+//! | 6
+//! | 5
+struct Envelope { value: crypto.Secret<str>, label: String }
+struct Pair { item: Envelope, other: crypto.Secret<str> }
+fn unpack(item: Envelope) -> int ! Error {
+    let entries = [item]
+    if entries[0].label == "" { return Err("no label") }
+    entries[0].value.len()
+}
+fn main() ! Error {
+    let both = Pair(Envelope(crypto.Secret.from_text("sample"), "public"), crypto.Secret.from_text("other"))
+    print(unpack(both.item)?)
+    print(both.other.len())
+}

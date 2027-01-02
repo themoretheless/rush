@@ -597,7 +597,11 @@ fn run_watch(mut sv: Server) -> int {
         let r = tb(sv.run, u, U_RQ()) - 1
         if (state == 1 || state == 2) && r >= 0 {
             let left = tb(sv.rq, r, R_WAIT()) - sv.now
-            if left <= 0 { answer_running(sv, u) } else { next = sooner(next, left) }
+            if left <= 0 {
+                answer_running(sv, u)
+                // Non-cell requests end here, including their worker.
+                if tb(sv.run, u, 0) == 0 { continue }
+            } else { next = sooner(next, left) }
         }
         if state == 2 {
             let w = tb(sv.run, u, U_WK()) - 1

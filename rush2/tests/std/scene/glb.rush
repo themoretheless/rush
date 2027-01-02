@@ -47,11 +47,11 @@ fn make_glb(jtext: str, data_in: [u8] = []) -> List<u8> {
 fn make_png(w: int, h: int, px: [u8]) -> List<u8> {
     let chunk = |k: str, body: [u8]| -> List<u8> {
         mut c: List<u8> = []
-        c.push_le(u32(body.len()))
+        c.push_be(u32(body.len()))
         mut kb: List<u8> = List.from(k.bytes())
         kb.extend(body)
         c.extend(kb)
-        c.push_le(checksum.crc32(kb))
+        c.push_be(checksum.crc32(kb))
         c
     }
     mut ihdr: List<u8> = []

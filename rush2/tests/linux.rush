@@ -32,12 +32,28 @@ fn shell_quote(s: str) -> String {
     "'" + s.replace("'", "'\\''") + "'"
 }
 
+// A missing Docker CLI and a stopped daemon both leave the local checks usable.
+fn image_present(image: str) -> bool {
+    match proc.run("docker", ["image", "inspect", image], check: false) {
+        Ok(r) => r.status == 0
+        Err(_) => false
+    }
+}
+
 fn in_container(root: str, out_dir: str, name: str, image: str, script: str, tar_items: [str]) -> (bool, String) ! Error {
-    mut tar_cmd = "tar -cf -"
+    let exe = f"build/linux/check_{script}"
+    let build = proc.run("build/rush", ["build", "--target", "linux-arm64", f"tests/linux/{script}.rush", "-o", exe], dir: root, check: false)?
+    if build.status != 0 || !fs.is_file(path.join(root, exe)) {
+        return Ok((false, f"FAILED to build {script}: {build.stdout}{build.stderr}"))
+    }
+    mut tar_cmd = "tar -cf - " + shell_quote(exe)
     for it in tar_items { tar_cmd += " " + shell_quote(it) }
-    let inner = f"mkdir /tmp/x && cd /tmp/x && tar -xf - 2>/dev/null; timeout -s KILL 60 sh tests/linux/{script}"
-    let cmd = f"{tar_cmd} | docker run --rm -i --network none --cpus 2 --memory 1g --name rush-test-{name} -e RUSH_MEMORY_MB=700 --entrypoint sh {shell_quote(image)} -c {shell_quote(inner)}"
-    let (st, txt) = match proc.run("sh", ["-c", cmd], dir: root, timeout: Duration.from_secs(90), check: false) {
+    // The runtime group runs 14 binaries serially, including the pool stress matrix.
+    let seconds = if script == "rt" { 240 } else { 60 }
+    let limit = (int.parse(env.get("LIMIT") ?? "") ?? seconds).max(1)
+    let inner = f"mkdir /tmp/x && cd /tmp/x && tar -xf - 2>/dev/null && timeout -s KILL {limit} ./{exe}"
+    let cmd = f"{tar_cmd} | docker run --rm -i --network none --tmpfs /tmp:exec,size=512m --cpus 2 --memory 1g -e RUSH_MEMORY_MB=700 --entrypoint sh {shell_quote(image)} -c {shell_quote(inner)}"
+    let (st, txt) = match proc.run("sh", ["-c", cmd], dir: root, timeout: Duration.from_secs(limit + 30), check: false) {
         Ok(r) => (r.status, r.stdout + r.stderr)
         Err(_) => (142, "timeout\n")
     }
@@ -85,7 +101,13 @@ fn main() ! Error {
         for a in args { groups.push(a) }
     }
     mut gset = Set<String>()
-    for g in groups { gset.insert(g) }
+    for g in groups {
+        if !["rt", "sys", "kernels", "programs"].contains(g) {
+            eprint(f"unknown Linux test group: {g}")
+            exit(2)
+        }
+        gset.insert(g)
+    }
 
     mut ok = 0
     mut bad = 0
@@ -139,34 +161,39 @@ fn main() ! Error {
         if !wants.is_empty() { ok += 1 } else { bad += 1; print("FAILED no program was built: build/rirc and build/rush are missing") }
     }
 
-    let dr = proc.run("docker", ["image", "inspect", linux_image], check: false)?
-    if dr.status != 0 {
-        print(f"linux: {ok} passed, {bad} failed; Docker does not run or has no {linux_image}, so nothing was executed on Linux")
+    if !image_present(linux_image) {
+        print(f"linux: {ok} passed, {bad} failed locally")
+        print(f"SKIP Linux execution: Docker or local image {linux_image} unavailable")
         if bad > 0 { exit(1) }
         return
     }
-    for p in list_ext(path.join(root, "runtime/arm64"), ".S")? {
-        let bn = path.file_name(p)
-        let nm = bn[..bn.len() - 2]
-        _ = proc.run("clang", ["--target=aarch64-linux-gnu", "-DRT_STRESS", "-c", p, "-o", path.join(obj_dir, f"{nm}_stress.o")], dir: root, check: false)?
+    if gset.contains("rt") {
+        for p in list_ext(path.join(root, "runtime/arm64"), ".S")? {
+            let bn = path.file_name(p)
+            let nm = bn[..bn.len() - 2]
+            _ = proc.run("clang", ["--target=aarch64-linux-gnu", "-DRT_STRESS", "-c", p, "-o", path.join(obj_dir, f"{nm}_stress.o")], dir: root)?
+        }
+        for p in ["code", "regs"] {
+            _ = proc.run("clang", ["--target=aarch64-linux-gnu", "-Iruntime/arm64", "-c", f"tests/rt/{p}.S", "-o", path.join(obj_dir, f"test_{p}.o")], dir: root)?
+        }
     }
-    for p in ["code", "regs"] {
-        _ = proc.run("clang", ["--target=aarch64-linux-gnu", "-Iruntime/arm64", "-c", f"tests/rt/{p}.S", "-o", path.join(obj_dir, f"test_{p}.o")], dir: root, check: false)?
+    if gset.contains("sys") {
+        _ = proc.run("clang", ["--target=aarch64-linux-gnu", "-Iruntime/arm64", "-c", "tests/sys/call.S", "-o", path.join(obj_dir, "test_call.o")], dir: root)?
     }
-    _ = proc.run("clang", ["--target=aarch64-linux-gnu", "-Iruntime/arm64", "-c", "tests/sys/call.S", "-o", path.join(obj_dir, "test_call.o")], dir: root, check: false)?
-    _ = proc.run("clang", ["--target=aarch64-linux-gnu", "-c", "tests/kernels/harness_arm64.S", "-o", path.join(obj_dir, "test_kernels.o")], dir: root, check: false)?
+    if gset.contains("kernels") {
+        _ = proc.run("clang", ["--target=aarch64-linux-gnu", "-c", "tests/kernels/harness_arm64.S", "-o", path.join(obj_dir, "test_kernels.o")], dir: root)?
+    }
 
     for g in groups {
         if g == "programs" {
-            let (p_ok, msg) = in_container(root, out_dir, "programs", linux_image, "programs.sh", ["tests/linux", "build/linux/programs"])?
+            let (p_ok, msg) = in_container(root, out_dir, "programs", linux_image, "programs", ["build/linux/programs"])?
             if p_ok { ok += 1 } else { bad += 1; print(msg) }
-            let old_r = proc.run("docker", ["image", "inspect", linux_old], check: false)?
-            if old_r.status == 0 {
-                let (o_ok, omsg) = in_container(root, out_dir, "programs_old", linux_old, "programs.sh", ["tests/linux", "build/linux/programs"])?
+            if image_present(linux_old) {
+                let (o_ok, omsg) = in_container(root, out_dir, "programs_old", linux_old, "programs", ["build/linux/programs"])?
                 if o_ok { ok += 1 } else { bad += 1; print(omsg) }
             }
         } else {
-            let (g_ok, msg) = in_container(root, out_dir, g, linux_image, f"{g}.sh", ["tests/linux", "tests/rt", "tests/sys", "tests/kernels", "build/runtime_linux", "build/linux/objects"])?
+            let (g_ok, msg) = in_container(root, out_dir, g, linux_image, g, [f"tests/{g}", "build/runtime_linux", "build/linux/objects"])?
             if g_ok { ok += 1 } else { bad += 1; print(msg) }
         }
     }

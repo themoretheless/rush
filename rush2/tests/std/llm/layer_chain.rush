@@ -1,0 +1,36 @@
+//! Start a chain at a concrete, user-defined, generic or dynamic layer.
+use nn.{Layer, Mat, Vector}
+
+struct Gain<n> { factors: Vector<n> }
+impl<t, n> Layer<[t, n], [t, n]> for Gain<n> {
+    fn call(self, x: Mat<t, n>) -> Mat<t, n> { nn.scale_columns(x, self.factors) }
+}
+
+fn twice<T: Layer<[_, 2], [_, 2]>>(f: T) -> nn.Stage<2> { f.then(f) }
+
+fn main() ! Error {
+    mut rng = Rng(seed: 13)
+    let a = nn.Affine<2, 4>.init(mut rng)
+    let b = nn.Linear<4, 2>.init(mut rng)
+    let p: nn.Projection<2, 4> = a
+    let x = Mat<_, 2>.randn([3, 2], mut rng)
+    let y = Mat<_, 2>.randn([7, 2], mut rng)
+    let f = a.then(nn.GELU()).then(b).residual()
+    let d = p.then(nn.GELU()).then(b).residual()
+    let reference = nn.Residual<[_, 2]>(nn.chain(a, nn.GELU()).then(b))
+    assert f(x) == d(x) && f(y) == reference(y)
+    assert nn.check_grad(|m| m(x).mean(), f, 0.01) < 0.001
+    assert nn.check_grad(|v| d(v).mean(), y, 0.01) < 0.001
+    let gain = Gain(Vector<2>.from([2.0, 3.0], [2]))
+    let g = gain.then(nn.ReLU()).then(f)
+    let h = twice(gain)
+    assert h(x) == gain(gain(x))
+    assert g(x) == f(gain(x).relu())
+    assert nn.check_grad(|p| p(y).mean(), g, 0.01) < 0.001
+    mut model = nn.Stack<2>().then(g)
+    mut opt = nn.AdamW()
+    let prior = model(x)
+    opt.try_step(mut model, nn.grad(|m| m(x).mean(), model))?
+    assert model(x) != prior
+    print("typed chains and residuals ok")
+}

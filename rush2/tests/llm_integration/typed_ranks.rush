@@ -1,0 +1,129 @@
+//! Run the compiled program with a fresh RUSH_DDP_KEY. Three processes
+//! train interchangeable stages and a dense GGUF on unequal minibatches.
+use nn.{Layer, Vector, Mat}
+type Net = nn.Sequential<[2]>
+struct Scale { w: Vector<2> }
+struct Bias { w: Vector<2> }
+impl Layer<[2], [2]> for Scale { fn call(self, x: Vector<2>) -> Vector<2> { x * self.w } }
+impl Layer<[2], [2]> for Bias { fn call(self, x: Vector<2>) -> Vector<2> { x + self.w } }
+
+fn base() -> Net {
+    Net([Scale(Vector<2>.from([1.0, 2.0], [2])), Bias(Vector<2>.full([2], 0.25)), nn.ReLU()])
+}
+
+fn sample(rank: int, model: Net) -> (f32, Net) {
+    let x = Vector<2>.from([f32(rank + 1), 2.0], [2])
+    nn.value_and_grad(|m| { let y = m(x); (y * y).mean() }, model)
+}
+
+fn typed(mut group: distributed.Group, adam: bool) ! Error {
+    mut model = base()
+    mut reference = base()
+    mut a = nn.AdamW<Net>(lr: 0.01)
+    mut sa = a
+    mut b = nn.SGD<Net>(lr: 0.01, momentum: 0.7)
+    mut sb = b
+    let id = group.rank()
+    for _ in 0..3 {
+        mut batch = distributed.Batch()
+        for i in 0..3 {
+            let (l, mut g) = sample(i, reference)
+            batch.add(mut g, l, i + 1)?
+        }
+        mut expected = reference
+        let stats = batch.mean(mut expected)?
+        let (loss, mut grad) = sample(id, model)
+        let global = if adam {
+            sa.step(mut reference, expected)
+            a.step_distributed(mut group, mut model, mut grad, loss, id + 1, "typed mse")?
+        } else {
+            sb.step(mut reference, expected)
+            b.step_distributed(mut group, mut model, mut grad, loss, id + 1, "typed mse")?
+        }
+        assert global.loss == stats.loss && global.tokens == 6
+        assert safetensors.encode(grad) == safetensors.encode(expected)
+        assert safetensors.encode(model) == safetensors.encode(reference)
+    }
+}
+
+fn rejected(mut group: distributed.Group, mode: str) ! Error {
+    let id = group.rank()
+    mut model = base()
+    mut a = nn.AdamW<Net>(lr: 0.01)
+    if mode == "moments" {
+        let (_, first) = sample(id, model)
+        a.step(mut model, first)
+        model = base()
+    }
+    if mode == "epsilon" { model.layers[2] = nn.RMSNorm(eps: if id == 1 { 1e-5 } else { 1e-6 }) }
+    if id == 1 {
+        if mode == "layout" { model.layers[2] = nn.SiLU() }
+        if mode == "weights" { nn.named_parameters(mut model, |_, mut xs| xs[0] += 1) }
+        if mode == "rate" { a.lr = 0.001 }
+    }
+    let (loss, mut grad) = sample(id, model)
+    let objective = if mode == "objective" && id == 1 { "other" } else { "typed mse" }
+    let count = if mode == "empty" && id == 1 { 0 } else { 1 }
+    let saved = safetensors.encode(model)
+    let before = safetensors.encode(grad)
+    let steps = a.steps_done()
+    assert a.step_distributed(mut group, mut model, mut grad, loss, count, objective).is_err(), mode
+    assert saved == safetensors.encode(model) && a.steps_done() == steps
+    assert before == safetensors.encode(grad) && group.rounds() == 0
+}
+
+fn dense(mut group: distributed.Group, dir: str, method: finetune.Tuning) ! Error {
+    let rank = group.rank()
+    mut w = weights.Weights()
+    w.add("weight", Mat<2, 2>.from([0.5, 0.25, 0.75, 0.125], [2, 2]))
+    w.add("bias", Vector<2>.zeros([2]))
+    let config = finetune.Config(method:, lr: 0.01, rank: 2, alpha: 2)
+    mut job = finetune.dense(w, config)?
+    let n = rank + 1
+    let x = Mat.full([n, 2], f32(n))
+    let y = Mat.full([n, 2], 0.25)
+    let mut_path = f"{dir}/{method}-{rank}"
+    let base_loss = job.loss(x, y)?
+    mut oracle: f64 = 0
+    for count in 1..4 {
+        let u = Mat.full([count, 2], f32(count))
+        let v = Mat.full([count, 2], 0.25)
+        oracle += f64(count) * f64(job.loss(u, v)?)
+    }
+    assert job.train_distributed(mut group, x, y)? == f32(oracle / 6)
+    assert job.loss(x, y)? < base_loss
+    job.checkpoint(mut_path)?
+    mut resumed = finetune.resume_dense(w, mut_path)?
+    let labels = [rank % 2; n]
+    let result = job.train_labels_distributed(mut group, x, labels)?
+    assert resumed.train_labels_distributed(mut group, x, labels)? == result
+    assert gguf.encode(resumed.weights()?) == gguf.encode(job.weights()?)
+    job.checkpoint(mut_path)?
+}
+
+fn worker(mode: str, dir: str) ! Error {
+    mut group = distributed.from_env(timeout: Duration.from_secs(30))?
+    if mode == "train" {
+        typed(mut group, true)?
+        typed(mut group, false)?
+        for method in [finetune.Tuning.LoRA, QLoRA, Full] { dense(mut group, dir, method)? }
+        assert group.rounds() == 15
+    } else { rejected(mut group, mode)? }
+    group.close()
+}
+
+fn main() ! Error {
+    let args = env.args()
+    if !args.is_empty() { return worker(args[0], args[1]) }
+    let dir = fs.temp_dir()?
+    distributed.launch(env.program(), ["train", dir], 3)?
+    for method in [finetune.Tuning.LoRA, QLoRA, Full] {
+        let first = fs.read_bytes(f"{dir}/{method}-0")?
+        for i in 1..3 { assert fs.read_bytes(f"{dir}/{method}-{i}")? == first }
+    }
+    for mode in ["layout", "weights", "moments", "rate", "objective", "empty", "epsilon"] {
+        distributed.launch(env.program(), [mode, dir], 2)?
+    }
+    fs.remove(dir, all: true)?
+    print("typed ranks: 15 weighted updates, 3 identical checkpoints and 7 rejected mismatches")
+}

@@ -107,6 +107,26 @@ fn w_generics(f: Front, mut w: Pen, list: int) {
     w_c(w, 62)
 }
 
+fn w_group(f: Front, d: int) -> int {
+    if !w_has_record(f, d) { return 0 }
+    return f.ast.pool.d[f.ast.xt.d[d] + M_GROUP()]
+}
+
+fn w_group_names(f: Front, mut w: Pen, d: int) {
+    w_name(f, w, f.ast.a.d[d])
+    let group = w_group(f, d)
+    for i in irange(1, list_len(f.ast, group)) {
+        let x = list_at(f.ast, group, i)
+        let at = f.ast.at.d[x]
+        w_comma(f, w, at)
+        if w.next < at && w_com_line(f, w) { w_next(f, w, at, 0) } else {
+            w_c(w, 32)
+            if w.next < at { w_inline(f, w, at) }
+        }
+        w_name(f, w, f.ast.a.d[x])
+    }
+}
+
 // Parameters, fields, variants and everything else that is declared
 fn w_member(f: Front, mut w: Pen, d: int) {
     if w.over == 1 { return }
@@ -118,7 +138,7 @@ fn w_member(f: Front, mut w: Pen, d: int) {
     if w.next < at { w_inline(f, w, at) }
     if k == D_PARAM() {
         if f.ast.d.d[d] == 1 { w_s(w, "mut ") }
-        w_name(f, w, a)
+        w_group_names(f, w, d)
         if b != 0 { w_s(w, ": ") ; w_type(f, w, b, 0) }
         if c != 0 { w_s(w, " = ") ; w_expr(f, w, c, 0) }
         return
@@ -131,7 +151,7 @@ fn w_member(f: Front, mut w: Pen, d: int) {
     }
     if k == D_FIELD() {
         if f.ast.d.d[d] == 1 { w_s(w, "pub ") }
-        if a != 0 { w_name(f, w, a) ; w_s(w, ": ") }
+        if a != 0 { w_group_names(f, w, d) ; w_s(w, ": ") }
         w_type(f, w, b, 0)
         if c != 0 { w_s(w, " =") ; w_behind(f, w, c) }
         return
@@ -415,7 +435,12 @@ fn w_members(f: Front, mut w: Pen, r: int) {
         mut list = f.ast.pool.d[r + R_FIELDS()]
         if part == 1 { list = f.ast.pool.d[r + R_CLAUSES()] }
         if part == 2 { list = f.ast.pool.d[r + R_ITEMS()] }
-        for i in irange(0, list_len(f.ast, list)) { ints_push(w.row, list_at(f.ast, list, i)) }
+        mut i = 0
+        while i < list_len(f.ast, list) {
+            let x = list_at(f.ast, list, i)
+            ints_push(w.row, x)
+            i += max2(1, list_len(f.ast, w_group(f, x)))
+        }
     }
     w_sort(f, w, from)
 }

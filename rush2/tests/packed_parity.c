@@ -112,12 +112,17 @@ static U call(int id, int side, const char **name) {
     }
 }
 
+static clockid_t timer = CLOCK_MONOTONIC_RAW;
 static U now(void) {
     struct timespec t;
-    clock_gettime(CLOCK_MONOTONIC_RAW,&t);
+    if (clock_gettime(timer, &t)) abort();
     return t.tv_sec*1000000000ULL+t.tv_nsec;
 }
 int main(void) {
+    if (getenv("RUSH_BENCH_THREAD_CPU")) {
+        timer = CLOCK_THREAD_CPUTIME_ID;
+        fputs("Timing with CLOCK_THREAD_CPUTIME_ID\n", stderr);
+    }
     for (int i=0;i<4*N;i++) text[i]="ab cdef\n"[i%8];
     memset(spaces,' ',N);
     memset(ident,'a',N);

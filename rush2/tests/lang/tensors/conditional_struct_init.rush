@@ -1,0 +1,13 @@
+//! spec: 6.4 two present optional fields sharing an axis must agree on construction
+//! expect:
+//! trap: slice at 11
+//! stderr: tensor dimensions differ
+//! stderr: expected equal sizes for dimension n (first present size == Layer.up.Some.0.shape[0])
+use nn.Mat
+struct Layer<n> { gate, up: Mat<n, 3>? }
+fn main() {
+    let x: Mat<_, 3> = Mat.zeros([2, 3])
+    let y: Mat<_, 3> = Mat.zeros([4, 3])
+    let layer = Layer(Some(x), Some(y))
+    print(layer.up.is_some())
+}

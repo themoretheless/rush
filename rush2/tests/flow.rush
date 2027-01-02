@@ -20,8 +20,10 @@ fn find_root() -> String {
 }
 
 fn check_rule(root: str, name: str, val: int, txts: [String], tables_p: str, seed: str, n: str) -> (String, bool) ! Error {
+    // Both modes check execution. For cost rules also require the exact
+    // placement of copies, moves and releases in the annotated programs.
     let mode = match name {
-        "SOFT" | "KEEP" | "SAME" | "STILL" | "LEFT" => "check"
+        "SOFT" | "KEEP" | "SAME" | "STILL" | "LEFT" | "TWO" => "check"
         _ => "file"
     }
     let model = path.join(root, "build/flowmodel")
@@ -126,19 +128,25 @@ fn main() ! Error {
     let tls = (tab_r.stdout + tab_r.stderr).trim_end().split('\n')
     for i in (tls.len() - 6).max(0)..tls.len() { print(tls[i]) }
 
-    let re_fx = Regex.new("^fn FX_([A-Z]+)\\(\\) -> int \\{ return ([0-9 <]+) \\}")?
+    let re_fx = Regex.new("^fn (FX|FL)_([A-Z]+)\\(\\) -> int \\{ return ([0-9 <]+) \\}")?
     mut rules = List<(String, int)>()
+    mut bits = Set<int>()
     for l in fs.read_text(path.join(root, "compiler/flowset.r"))?.split('\n') {
         match re_fx.find(l) {
             Some(m) => {
-                match (m.groups[0], m.groups[1]) {
-                    (Some(nm), Some(ex)) => { rules.push((nm, parse_fx_val(ex))) }
-                    _ => {}
+                let bit = parse_fx_val(m.groups[2].unwrap())
+                if bit <= 0 || (bit & (bit - 1)) != 0 || bits.contains(bit) {
+                    return Err(Error(f"each memory rule and driver mode needs its own bit: {l}"))
                 }
+                bits.insert(bit)
+                if m.groups[0] == Some("FX") { rules.push((m.groups[1].unwrap(), bit)) }
             }
-            None => {}
+            None => {
+                if l.starts_with("fn FX_") || l.starts_with("fn FL_") { return Err(Error(f"unrecognized memory switch: {l}")) }
+            }
         }
     }
+    if rules.is_empty() { return Err(Error("no memory rules were tested")) }
 
     mut noticed = 0
     mut missed = List<String>()

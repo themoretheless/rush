@@ -5,8 +5,18 @@
 @simd
 pub struct Color { pub r: f32, pub g: f32, pub b: f32, pub a: f32 = 1 }
 
+/// Linear components in the same units as Color. Alpha defaults to one.
+pub type Rgb = Color
+
 /// A colour of a file or screen: ```Rgba8(217, 72, 43).a == 255```
 pub struct Rgba8 { pub r: u8, pub g: u8, pub b: u8, pub a: u8 = 255 }
+
+/// Channels are red, green, blue and alpha in that order.
+impl Index for Rgba8 {
+    fn index(self, i: int) -> u8 {
+        match i { 0 => self.r, 1 => self.g, 2 => self.b, 3 => self.a, _ => panic("an Rgba8 has channels 0 through 3") }
+    }
+}
 
 impl Color {
     pub const WHITE = Color(1, 1, 1)

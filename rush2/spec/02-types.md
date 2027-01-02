@@ -75,7 +75,7 @@ Text is measured in bytes: `s.len()`, `s[a..b]` (a cut inside a character ends t
 `find("")` is 0, `lines` cuts `\n` and `\r\n`, `trim` removes what `is_whitespace` says. `s[i]` is an error with both repairs (`s.byte_at(i)`, `s.chars().nth(i)`). `==`, `<` compare bytes; runs are compared element by element, whatever holds them (`List<T>`, `[T]`, `[T; N]`). `+` joins;
 `a + b + c` is joined at once, with one allocation, and when the first part is a `String` that is not used again its buffer is extended: `s = s + t` is `s += t`, which appends a text or a `char`.
 
-A `char` is accepted where a `str` is wanted and is the text of this one character: `s.split(',')`, `s.contains('x')`, `s += 'x'`. Its methods: `is_digit` (0 to 9) `is_alphabetic is_alphanumeric is_whitespace is_punctuation is_uppercase is_lowercase`,
+A `char` is accepted where a `str` is wanted and is the text of this one character: `s.split(',')`, `s.contains('x')`, `s += 'x'`. Its methods: `is_digit` (0 to 9) `is_numeric` (Unicode numbers) `is_alphabetic is_alphanumeric is_whitespace is_punctuation is_uppercase is_lowercase`,
 `to_uppercase() to_lowercase()` (one character to one), `to_digit(radix: 10) -> int?`, `len_utf8()`. A `u8` has the same methods; they look at ASCII.
 
 ## 2.3 Structures, enums, tuples
@@ -93,6 +93,10 @@ enum Shape { Circle(r: f32), Box(half: Vec3), Named(str, int), Empty }
 enum Level: u8 { Low = 1, High = 5 }                 // int(level), Level.from_int(5) -> Level?
 ```
 
+- One type can describe a group of fields or parameters. `struct Pair<T> { left, right: T }` has the same layout, field order, visibility checks and reflected fields as two declarations. A default is evaluated separately for each missing value. The names also stay separate in named calls and in patterns (1.3).
+- A visible method named `call` with a receiver lets a value be called with the same arguments as that method. `layers[i](x)` evaluates `layers[i]` once. Method lookup, type arguments, default values, effects, visibility and the need for a mutable place all follow the ordinary method rules. A function-valued field keeps its function type.
+- Where a `fn(A) -> B` or `dyn fn(A) -> B` is expected, a structure with one matching `call(self, …)` can supply the function. The receiver is evaluated once at its position in the argument list. For example, `xs.map(make())` captures one result of `make()`, even when `xs` is empty. The parameter and result types are checked. A `mut` argument of `call` requires a mutable parameter in the function type. Use an explicit closure for `mut self`.
+- The same rule applies when `call` is supplied by a visible trait. A generic receiver needs the corresponding trait bound. A `dyn` receiver dispatches through the trait at run time. [Callback examples](../tests/lang/traits/callback_from_bound.rush) cover both cases.
 - Fields with a default may be left out. Leaving out another field is an error with the text of the missing part.
 - A field that is not `pub` cannot be reached from another package in any way: not by name, by position in `S(…)` or in a pattern, by `S(..old)`, or by `fields_of<T>()`. One exception: the library may ask for the fields of every type
   that is declared neither in the library nor in a native package; that is how `print`, JSON and tool schemas work.
@@ -113,6 +117,12 @@ with a plain value (`map.get(k) == 3`) wraps the plain side. Methods of `T?`: `i
 `?` after a value that cannot fail is removed (safe repair).
 
 ## 2.4 Generics and traits
+
+A `dyn` method may take a function argument such as `fn(str, mut [f32])`. The callback borrows its captures for that method invocation. It can update a captured `mut` variable or pass the callback to another synchronous visitor. Storing or returning a closure that retains a borrowed callback is an error (`E0413`). A callable trait may request a reverse pass through a dynamic receiver with `@differentiable` (11.5).
+
+A trailing generic parameter may have a default. It can refer to an earlier parameter, to a parameter of the enclosing implementation or to a constant of the required kind. Examples include `Block<n = 4, m = n>`, `Pair<T = int, U = List<T>>` and `Channels<s, t = s>` for tensor shapes. A reference to the current parameter or a later one is an error. A default is checked at the declaration and substituted at use. A spelled list with omitted trailing arguments uses the defaults. When a call omits the entire list, inference from the arguments and context takes precedence over defaults.
+
+A dimension parameter of a type alias or a structure may have the default `_`. For `type Mat<r = _, c = _> = Tensor<f32, [r, c]>`, `Mat` names a matrix of runtime sizes, `Mat<2>` has two rows and `Mat<_, 4>` has four columns. Each `_` is independent. A repeated parameter such as `d` in `Mat<d, d>` states an equality (6.4). Array lengths and SIMD lane counts still require compile-time sizes.
 
 ```rush
 trait Area {

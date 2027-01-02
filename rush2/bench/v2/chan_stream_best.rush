@@ -11,10 +11,18 @@ impl Rng {
         self.0 = self.0 *% 6364136223846793005 +% 1442695040888963407
         int(self.0 >> 33)
     }
+    fn pair(mut self) -> int {
+        let x = self.next()
+        x | (self.next() << 32)
+    }
 }
 
 const PLACES = 1024
-const BATCH = 128
+const BATCH_LIMIT = 128
+// Divide a lap into nearly equal batches. Each begins on a pair
+// boundary and only the last one may have an odd count.
+const GROUPS = (PLACES + BATCH_LIMIT - 1) / BATCH_LIMIT
+const BATCH = 2 * ((PLACES + 2 * GROUPS - 1) / (2 * GROUPS))
 
 /// Waits a little inside the core, after many turns lets other threads run.
 fn pause(mut turns: int) {
@@ -25,9 +33,12 @@ fn pause(mut turns: int) {
 struct Ring { places: List<Atomic<int>>, sent: Atomic<int>, received: Atomic<int> }
 
 impl Ring {
-    fn new() -> Ring {
+    fn new(count: int) -> Ring {
+        // A stream shorter than one lap never addresses its unused
+        // suffix. Keep the requested capacity for wrap and backpressure.
+        let slots = min(count.max(0), PLACES)
         let sent = Atomic(0)
-        let places = (0..PLACES / 2).map(|_| Atomic(0)).collect()
+        let places = (0..(slots + 1) / 2).map(|_| Atomic(0)).collect()
         Ring(places: places, sent: sent, received: Atomic(0))
     }
 
@@ -36,22 +47,27 @@ impl Ring {
         mut at = 0
         mut known = 0
         while at < count {
-            let size = min(BATCH, count - at)
+            let pos = at % PLACES
+            let size = min(BATCH, min(count - at, PLACES - pos))
             let end = at + size
             mut turns = 0
             while end - known > PLACES {
                 known = self.received.load()
                 if end - known > PLACES { pause(mut turns) }
             }
-            // Both values are 31-bit. Only the last batch can end
-            // with a single message.
-            let start = (at & (PLACES - 1)) >> 1
+            // Both values fit in 31 bits. A lap can end with an unpaired value.
+            let start = pos >> 1
             let stop = start + (size >> 1)
-            for i in start..stop {
-                let x = rng.next()
-                let y = rng.next()
-                self.places[i].store(x | (y << 32))
+            // Make two pairs per step so the arithmetic can overlap.
+            mut i = start
+            if const PLACES >= 4 {
+                while i + 2 <= stop {
+                    self.places[i].store(rng.pair())
+                    self.places[i + 1].store(rng.pair())
+                    i += 2
+                }
             }
+            if i < stop { self.places[i].store(rng.pair()) }
             if size & 1 != 0 { self.places[stop].store(rng.next()) }
             self.sent.store(end)
             at = end
@@ -63,7 +79,8 @@ impl Ring {
         mut at = 0
         mut known = 0
         while at < count {
-            let size = min(BATCH, count - at)
+            let pos = at % PLACES
+            let size = min(BATCH, min(count - at, PLACES - pos))
             let end = at + size
             mut turns = 0
             if known < end { self.received.store(at) }
@@ -71,7 +88,7 @@ impl Ring {
                 known = self.sent.load()
                 if known < end { pause(mut turns) }
             }
-            let start = (at & (PLACES - 1)) >> 1
+            let start = pos >> 1
             let stop = start + (size >> 1)
             for i in start..stop {
                 let pair = self.places[i].load()
@@ -88,7 +105,22 @@ fn main() ! Error {
     let args = env.args()
     let seed = u64.parse(args[0])?
     let count = int.parse(args[1])?
-    let ring = Ring.new()
-    spawn { ring.send(seed, count) }
-    print(ring.recv(count))
+    // The pair queue needs several batches in flight. A smaller
+    // ring uses the standard channel directly, including its exact
+    // capacity and the compiler's short-block transfers.
+    if const PLACES < 6 * BATCH_LIMIT {
+        let numbers = Channel<int>(PLACES)
+        spawn {
+            mut rng = Rng(seed)
+            for _ in 0..count { numbers.send(rng.next()) }
+            numbers.close()
+        }
+        mut h = 0
+        for x in numbers { h = h *% 31 +% x }
+        print(h)
+    } else {
+        let ring = Ring.new(count)
+        spawn { ring.send(seed, count) }
+        print(ring.recv(count))
+    }
 }

@@ -1,0 +1,15 @@
+//! spec: 11.5 recording needs a concrete method, a dynamic receiver has no fixed body
+//! error: E0350 at 9:13: layer
+use nn.Vector
+trait Objective { fn call(self, x: Vector<2>) -> f32 }
+struct Score { w: Vector<2> }
+impl Objective for Score { fn call(self, x: Vector<2>) -> f32 { (self.w * x).sum() } }
+
+fn grad(layer: dyn Objective, x: Vector<2>) -> Vector<2> {
+    nn.grad(layer, x)
+}
+
+fn main() {
+    let w = Vector<2>.full([2], 3.0)
+    print(grad(Score(w:), w))
+}

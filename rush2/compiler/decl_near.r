@@ -2,19 +2,30 @@
 // and the names other languages have for the same thing.
 
 // ---- types as text ---------------------------------------------------------------------------------------------------
-fn put_type(mut o: Bytes, f: Front, ty: int) { put_type_in(o, f, ty, 0) }
+fn put_type(mut o: Bytes, f: Front, ty: int) { put_type_in(o, f, ty, 0, false) }
+
+// Qualified names use logical module paths, never source directories.
+// Keep the ordinary type spelling for diagnostics and generated source.
+fn put_named_origin(mut o: Bytes, f: Front, d: int, qualified: bool) {
+    if qualified {
+        if pkg_of(f, d) == 1 { put_str(o, "std.") }
+        let node = f.ix.mnode.d[f.de.mod.d[d]]
+        if node > 1 { put_module(o, f, node) ; put(o, 46) }
+    }
+    put_name(o, f.nm, f.de.name.d[d])
+}
 
 // `inner` = 1 where ? or a further part follows, so that a function or a result needs parentheses
-fn put_type_in(mut o: Bytes, f: Front, ty: int, inner: int) {
+fn put_type_in(mut o: Bytes, f: Front, ty: int, inner: int, qualified: bool) {
     let t = ty_head(f.ty, ty)
     let k = f.ty.kind.d[t]
     let a = f.ty.a.d[t]
     let b = f.ty.b.d[t]
     if o.n > 4000 { put_str(o, "...") ; return }
     if k == K_FIXED() { put_fixed(o, a) ; return }
-    if k == K_NOM() { put_nominal(o, f, a, b, inner) ; return }
-    if k == K_ITEM() { put_str(o, "fn ") ; put_name(o, f.nm, f.de.name.d[a]) ; put_args(o, f, b) ; return }
-    if k == K_TRAIT() { put_name(o, f.nm, f.de.name.d[a]) ; put_args(o, f, b) ; return }
+    if k == K_NOM() { put_nominal(o, f, a, b, inner, qualified) ; return }
+    if k == K_ITEM() { put_str(o, "fn ") ; put_named_origin(o, f, a, qualified) ; put_type_args(o, f, b, qualified) ; return }
+    if k == K_TRAIT() { put_named_origin(o, f, a, qualified) ; put_type_args(o, f, b, qualified) ; return }
     if k == K_PAR() { put_name(o, f.nm, f.pa.name.d[a]) ; return }
     if k == K_NUM() { if a < 0 { put(o, 95) } else { put_int(o, a) } ; return }
     if k == K_VAR() {
@@ -23,34 +34,34 @@ fn put_type_in(mut o: Bytes, f: Front, ty: int, inner: int) {
         put(o, 95)
         return
     }
-    if k == K_RANK() || k == K_BLANK() { put_str(o, "[_; ") ; put_type_in(o, f, a, 0) ; put(o, 93) ; return }
-    if k == K_ARR() && f.ty.kind.d[ty_head(f.ty, b)] == K_RANK() { put_str(o, "Shape<") ; put_type_in(o, f, f.ty.a.d[ty_head(f.ty, b)], 0) ; put(o, 62) ; return }
+    if k == K_RANK() || k == K_BLANK() { put_str(o, "[_; ") ; put_type_in(o, f, a, 0, qualified) ; put(o, 93) ; return }
+    if k == K_ARR() && f.ty.kind.d[ty_head(f.ty, b)] == K_RANK() { put_str(o, "Shape<") ; put_type_in(o, f, f.ty.a.d[ty_head(f.ty, b)], 0, qualified) ; put(o, 62) ; return }
     if k == K_RUN() || k == K_MRUN() || k == K_ARR() {
         if k == K_MRUN() { put_str(o, "mut ") }
         put(o, 91)
-        put_type_in(o, f, a, 0)
-        if k == K_ARR() { put_str(o, "; ") ; put_type_in(o, f, b, 0) }
+        put_type_in(o, f, a, 0, qualified)
+        if k == K_ARR() { put_str(o, "; ") ; put_type_in(o, f, b, 0, qualified) }
         put(o, 93)
         return
     }
-    if k == K_TUPLE() { put(o, 40) ; put_types(o, f, a) ; put(o, 41) ; return }
-    if k == K_DIMS() { put(o, 91) ; put_types(o, f, a) ; put(o, 93) ; return }
+    if k == K_TUPLE() { put(o, 40) ; put_types(o, f, a, qualified) ; put(o, 41) ; return }
+    if k == K_DIMS() { put(o, 91) ; put_types(o, f, a, qualified) ; put(o, 93) ; return }
     if k == K_FN() || k == K_DFN() {
         if inner == 1 { put(o, 40) }
         if k == K_DFN() { put_str(o, "dyn ") }
         put_str(o, "fn(")
-        put_types(o, f, a)
+        put_types(o, f, a, qualified)
         put(o, 41)
-        if b != TY_UNIT() { put_str(o, " -> ") ; put_type_in(o, f, b, 0) }
+        if b != TY_UNIT() { put_str(o, " -> ") ; put_type_in(o, f, b, 0, qualified) }
         if inner == 1 { put(o, 41) }
         return
     }
-    if k == K_DYN() { put_str(o, "dyn ") ; put_type_in(o, f, a, 0) ; return }
-    if k == K_MUT() { put_str(o, "mut ") ; put_type_in(o, f, a, inner) ; return }
-    if k == K_META() { put_str(o, "type ") ; put_type_in(o, f, a, inner) ; return }
+    if k == K_DYN() { put_str(o, "dyn ") ; put_type_in(o, f, a, 0, qualified) ; return }
+    if k == K_MUT() { put_str(o, "mut ") ; put_type_in(o, f, a, inner, qualified) ; return }
+    if k == K_META() { put_str(o, "type ") ; put_type_in(o, f, a, inner, qualified) ; return }
     if k == K_PTR() { put_str(o, "Ptr<") } else { put_str(o, "simd<") }
-    put_type_in(o, f, a, 0)
-    if k == K_SIMD() { put_str(o, ", ") ; put_type_in(o, f, b, 0) }
+    put_type_in(o, f, a, 0, qualified)
+    if k == K_SIMD() { put_str(o, ", ") ; put_type_in(o, f, b, 0, qualified) }
     put(o, 62)
 }
 
@@ -68,38 +79,40 @@ fn put_word_of(mut o: Bytes, s: str, n: int) {
     }
 }
 
-fn put_types(mut o: Bytes, f: Front, list: int) {
+fn put_types(mut o: Bytes, f: Front, list: int, qualified: bool) {
     for i in irange(0, tl_len(f.ty, list)) {
         if i > 0 { put_str(o, ", ") }
-        put_type_in(o, f, tl_at(f.ty, list, i), 0)
+        put_type_in(o, f, tl_at(f.ty, list, i), 0, qualified)
     }
 }
 
-fn put_args(mut o: Bytes, f: Front, list: int) {
+fn put_args(mut o: Bytes, f: Front, list: int) { put_type_args(o, f, list, false) }
+
+fn put_type_args(mut o: Bytes, f: Front, list: int, qualified: bool) {
     if list == 0 { return }
     put(o, 60)
-    put_types(o, f, list)
+    put_types(o, f, list, qualified)
     put(o, 62)
 }
 
-fn put_nominal(mut o: Bytes, f: Front, d: int, args: int, inner: int) {
+fn put_nominal(mut o: Bytes, f: Front, d: int, args: int, inner: int, qualified: bool) {
     if d == f.lang.d[LANG_OPTION()] && args != 0 {
-        put_type_in(o, f, tl_at(f.ty, args, 0), 1)
+        put_type_in(o, f, tl_at(f.ty, args, 0), 1, qualified)
         put(o, 63)
         return
     }
     if d == f.lang.d[LANG_RESULT()] && args != 0 {
         if inner == 1 { put(o, 40) }
-        put_type_in(o, f, tl_at(f.ty, args, 0), 1)
+        put_type_in(o, f, tl_at(f.ty, args, 0), 1, qualified)
         put_str(o, " !")
         // T ! means T ! Error
         let e = ty_head(f.ty, tl_at(f.ty, args, 1))
-        if f.ty.kind.d[e] != K_NOM() || f.ty.a.d[e] != f.lang.d[LANG_ERROR()] { put(o, 32) ; put_type_in(o, f, e, 1) }
+        if f.ty.kind.d[e] != K_NOM() || f.ty.a.d[e] != f.lang.d[LANG_ERROR()] { put(o, 32) ; put_type_in(o, f, e, 1, qualified) }
         if inner == 1 { put(o, 41) }
         return
     }
-    put_name(o, f.nm, f.de.name.d[d])
-    put_args(o, f, args)
+    put_named_origin(o, f, d, qualified)
+    put_type_args(o, f, args, qualified)
 }
 
 fn say_ty(mut f: Front, ty: int) {
@@ -453,8 +466,13 @@ fn near_try(mut f: Front, wanted: int, name: int, d: int, extra: int) {
         for i in irange(0, k) { if f.ix.row.d[i] != f.ix.row.d[32 + i] { return } }
         score = 8 + (max2(n, m) - k) / 2 + extra
     }
-    // pop: pop_front is meant sooner than pow
-    if n < 5 && c > 0 && c != 99 { score += 18 }
+    // Prefer pop_front over pow for pop, but keep sum ahead of sum_exact
+    // when the user has just typed one extra letter after sum.
+    if n < 5 && c > 0 && c != 99 {
+        mut trailing = m >= 3 && n == m + 1
+        for i in irange(0, m) { if f.ix.row.d[i] != f.ix.row.d[32 + i] { trailing = false } }
+        if !trailing { score += 18 }
+    }
     if n < 3 && c > 0 && c != 99 { if f.ix.row.d[0] != f.ix.row.d[32] { return } }
     near_put(f, score, name, d)
 }
@@ -736,7 +754,13 @@ fn near_traits(mut f: Front, t: int, name: int, extra: int) {
             let mark = trail_open(f)
             let r = trait_of(f, d, t)
             trail_close(f, mark, false)
-            if r != 0 && r != IMPL_LATER() { near_list(f, info(f, d, I_MEMBERS()), name, extra, from) }
+            if r != 0 && r != IMPL_LATER() {
+                near_list(f, info(f, d, I_MEMBERS()), name, extra, from)
+                // Seq also exposes the methods of Iter, even if a different trait
+                // has a similarly spelled name (for instance sume, sum and same).
+                let it = f.lang.d[LANG_ITER()]
+                if d == f.lang.d[LANG_SEQ()] && it != 0 { near_list(f, info(f, it, I_MEMBERS()), name, extra, from) }
+            }
         }
     }
 }
@@ -827,7 +851,13 @@ fn there_push(mut f: Front, name: int, call: int) {
 fn there_list(mut f: Front, list: int, call: int, from: int) {
     for j in irange(0, pool_len(f, list)) {
         let g = pool_at(f, list, j)
-        if f.de.kind.d[g] == D_FN() && f.de.name.d[g] > 0 && (pkg_of(f, g) == from || is_pub(f, g)) { if has_self(f, g) == (call != 2) { there_push(f, f.de.name.d[g], 1) } }
+        if f.de.kind.d[g] == D_FN() && f.de.name.d[g] > 0 && (pkg_of(f, g) == from || is_pub(f, g)) {
+            // Unused library signatures are lazy. Read the receiver from the
+            // declaration so that a method is visible before its first call.
+            let ps = dec(f.ast, f.de.node.d[g], R_PARAMS())
+            let receiver = list_len(f.ast, ps) > 0 && is_self(f, list_at(f.ast, ps, 0))
+            if receiver == (call != 2) { there_push(f, f.de.name.d[g], 1) }
+        }
     }
 }
 

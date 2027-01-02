@@ -25,6 +25,7 @@ struct Envs {
 }
 fn ENV_LEND() -> int { return 0 }       // the creator waits until the body has ended
 fn ENV_COPY() -> int { return 1 }       // the record owns what it holds
+fn ENV_CALLBACK() -> int { return 2 }   // synchronous fn across a trait table
 fn ENV_OUT() -> int { return 4 }        // added: field 0 is the address for the result, which env_fill leaves to the creator; the function gives nothing back and has
                                         // no other hidden parameters
 
@@ -40,6 +41,7 @@ fn PA_DATA() -> int { return 2 }        // address of data with this name
 fn PA_THING() -> int { return 3 }       // place in pool of kind, a, b, c; a of a closure = its number here
 fn PA_FIELD() -> int { return 4 }       // field * 256 + part of it
 fn PA_DYN() -> int { return 5 }         // a thing CT_DYN, whose value is this field
+fn PA_BORROWED() -> int { return 6 }    // a borrowed callback: pair field and fn type
 
 fn envs_new() -> Envs {
     return Envs { d: ints_new(16), args: ints_new(16), clo: ints_new(16), node: ints_new(16), fty: ints_new(16), rty: ints_new(16), me: ints_new(16), how: ints_new(16),
@@ -75,6 +77,9 @@ fn OV_WORK() -> int { return 2 }
 // The variables used in node n that are declared outside of it, each once, behind what stands in the list `to`
 fn outer_vars(mut f: Front, mut g: Low, n: int, to: int) {
     g.s.fa.stamp += 1
+    // Like closure_caps, a closure sees the locals allocated before its
+    // own number. A bound receiver and its closure share a source span.
+    let closure = if f.ast.k.d[n] == N_CLOSURE() { f.ast.d.d[n] } else { 0 }
     let s = g.s.fa.w.n
     ints_push(g.s.fa.w, n)
     while g.s.fa.w.n > s {
@@ -84,7 +89,8 @@ fn outer_vars(mut f: Front, mut g: Low, n: int, to: int) {
             if rk(f.ast.rf.d[x]) == RK_LOCAL() {
                 let v = rnum(f.ast.rf.d[x])
                 let at = f.ast.at.d[f.lo.node.d[v]]
-                if g.s.fa.seen.d[v] != g.s.fa.stamp && (at < f.ast.at.d[n] || at >= f.ast.to.d[n]) {
+                let outer = if closure != 0 { v < closure } else { at < f.ast.at.d[n] || at >= f.ast.to.d[n] }
+                if g.s.fa.seen.d[v] != g.s.fa.stamp && outer {
                     g.s.fa.seen.d[v] = g.s.fa.stamp
                     if to == OV_ENV() { ints_push(g.s.ext.env.w, v) } else if to == OV_WALK() { ints_push(g.s.wk, v) } else { ints_push(g.w, v) }
                 }
@@ -185,8 +191,11 @@ fn env_var(mut f: Front, mut g: Low, e: int, r: int, v: int, n: int, changed: bo
     let ct = (g.l.r.bits.d[w] & LB_CT()) != 0
     if (changed || g.l.r.mem.d[w] == 1) && !ct {
         let lend = !env_owns(g, e)
+        let written = changed && g.s.ext.env.how.d[e] == ENV_CALLBACK()
+        if written { g.s.ext.env.wr.d[x] = 1 }
         g.s.ext.env.vk.d[x] = if lend { VK_ADDR() } else { VK_PLACE() }
         g.s.ext.env.vp.d[x] = ints_push(g.s.ext.env.fld, if lend { ty_make(f.ty, K_PTR(), ty, 0) } else { ty })
+        if written && traced(f, g, ty) { ints_push(g.s.ext.env.fld, TY_INT()) }
         return x - first
     }
     if changed { later(f, g, "a stored closure that changes a chain or a function it has kept", n) }
@@ -269,6 +278,14 @@ fn env_part(mut f: Front, mut g: Low, e: int, q: int, n: int) {
     mut a = g.th.a.d[t]
     if k == CT_CLOSURE() { a = env_closure(f, g, e, t, n) }
     if k == CT_DYN() { env_code(g, PA_DYN(), ints_push(g.s.ext.env.fld, g.th.b.d[t])) ; return }
+    if k == CT_BORROWED() {
+        if env_owns(g, e) { callback_kept(f, g, n) ; return }
+        let field = ints_push(g.s.ext.env.fld, callback_pair(f))
+        let key = ints_push(g.s.ext.env.pool, field)
+        ints_push(g.s.ext.env.pool, g.th.b.d[t])
+        env_code(g, PA_BORROWED(), key)
+        return
+    }
     if k == CT_ROUND() || k == CT_PLACE() { later(f, g, "a body of its own that uses the loop or place around it", n) }
     let at = ints_push(g.s.ext.env.pool, k)
     ints_push(g.s.ext.env.pool, a)
@@ -295,6 +312,10 @@ fn env_closure(mut f: Front, mut g: Low, e: int, t: int, n: int) -> int {
 // ---- the record ----------------------------------------------------------------------------------------------------------------------------
 // Writes the record of environment e to the address `base`, directly behind env_new. who: variable of the trace that owns it, or -1
 fn env_fill(mut f: Front, mut g: Low, e: int, base: int, who: int, n: int) {
+    env_fill_at(f, g, e, base, who, n, 0, 0 - 1)
+}
+
+fn env_fill_at(mut f: Front, mut g: Low, e: int, base: int, who: int, n: int, saved: int, point: int) {
     let ty = env_type(g, e)
     if ty == TY_UNIT() || g.dead == 1 { return }
     let q = place_at(g, base, 0 - 1, 0, 0, row(f, g, ty), ty)
@@ -304,7 +325,33 @@ fn env_fill(mut f: Front, mut g: Low, e: int, base: int, who: int, n: int) {
         let x = g.s.ext.env.vs.d[e] + i
         let p = g.s.vr.pl.d[g.s.ext.env.src.d[x]]
         let k = g.s.ext.env.vk.d[x]
-        if k == VK_ADDR() { env_address(f, g, part_place(f, g, q, g.s.ext.env.vp.d[x]), p, n) }
+        if k == VK_ADDR() && g.s.ext.env.how.d[e] == ENV_CALLBACK() {
+            let dest = part_place(f, g, q, g.s.ext.env.vp.d[x])
+            // A list grown by the callback must allocate (and recycle)
+            // its buffers in the same region as the caller's list.
+            if g.s.ext.env.wr.d[x] == 1 && traced(f, g, g.s.ext.env.vty.d[x]) {
+                let reg = region_place(g, if mem_answers(g) { mt_region(g.t, point + i) } else { MR_TASK() }, p)
+                place_put(g, part_place(f, g, q, g.s.ext.env.vp.d[x] + 1), val1(g, reg))
+            }
+            if g.s.pl.k.d[p] == PW_MEM() || place_mem(g, p) { env_address(f, g, dest, p, n) }
+            else {
+                // Register-backed captures go through a stack slot and
+                // are read back by the caller just like mut arguments.
+                mut slot = 0 - 1
+                for j in irange(0, (g.s.w2.n - saved) / 2) {
+                    if g.s.w2.d[saved + 2 * j] == p { slot = g.s.w2.d[saved + 2 * j + 1] ; break }
+                }
+                if slot < 0 {
+                    let rowid = g.s.pl.row.d[p]
+                    slot = slot_new(g, max2(g.l.r.size.d[rowid], 8), 16)
+                    place_put(g, place_at(g, slot, 0 - 1, 0, 0, rowid, g.s.pl.ty.d[p]), place_read(g, p))
+                    ints_push(g.s.w2, p)
+                    ints_push(g.s.w2, slot)
+                }
+                place_put(g, dest, val1(g, slot))
+            }
+        }
+        else if k == VK_ADDR() { env_address(f, g, part_place(f, g, q, g.s.ext.env.vp.d[x]), p, n) }
         else if k == VK_PLACE() { place_set(f, g, part_place(f, g, q, g.s.ext.env.vp.d[x]), place_get(f, g, p, n), g.s.ext.env.vty.d[x], n) }
         else { env_store(f, g, g.s.ext.env.vp.d[x], p, q, copy, n) }
     }
@@ -341,6 +388,11 @@ fn env_store(mut f: Front, mut g: Low, at: int, p: int, q: int, copy: bool, n: i
             let to = part_place(f, g, q, g.s.ext.env.pool.d[at + 2 * i + 1])
             let u = g.th.a.d[thing_row(part(g, v, i))]
             if copy { place_set(f, g, to, u, g.s.pl.ty.d[to], n) } else { place_put(g, to, u) }
+        }
+        if g.s.ext.env.pool.d[at + 2 * i] == PA_BORROWED() {
+            let key = g.s.ext.env.pool.d[at + 2 * i + 1]
+            let to = part_place(f, g, q, g.s.ext.env.pool.d[key])
+            place_put(g, to, g.th.a.d[thing_row(part(g, v, i))])
         }
     }
 }
@@ -408,6 +460,11 @@ fn env_bind(mut f: Front, mut g: Low, x: int, at: int, i: int, q: int, look: int
     }
     if k == VK_ADDR() {
         let a = real(g, part(g, place_read(g, part_place(f, g, look, g.s.ext.env.vp.d[x])), 0))
+        if g.s.ext.env.wr.d[x] == 1 && g.s.ext.env.how.d[g.s.ist.args.d[g.s.ist.now]] == ENV_CALLBACK() && traced(f, g, ty) {
+            let reg = place_read(g, part_place(f, g, look, g.s.ext.env.vp.d[x] + 1))
+            upto(g.s.me.rpar, i + 1)
+            g.s.me.rpar.d[i] = real(g, part(g, reg, 0)) + 1
+        }
         let p = place_at(g, a, 0 - 1, 0, 0, r, ty)
         place_hold(g, p, who, 0, 0)
         g.s.vr.pl.d[at] = p
@@ -419,12 +476,16 @@ fn env_bind(mut f: Front, mut g: Low, x: int, at: int, i: int, q: int, look: int
         let code = g.s.ext.env.pool.d[list + 2 * j]
         let y = g.s.ext.env.pool.d[list + 2 * j + 1]
         mut b = 0 - 1
-        if code == PA_CONST() { b = kst(g, g.l.st.d[g.l.r.at.d[r] + j], y) }
+        if code == PA_CONST() { b = kst(g, lay_part_type(g, r, j), y) }
         if code == PA_DATA() { b = addr_of(g, y) }
         if code == PA_THING() { b = env_thing(g, y, things) }
         if code == PA_DYN() {
             let z = part_place(f, g, look, y)
             b = thing_new(g, CT_DYN(), place_read(g, z), g.s.pl.ty.d[z], 0)
+        }
+        if code == PA_BORROWED() {
+            let z = part_place(f, g, look, g.s.ext.env.pool.d[y])
+            b = thing_new(g, CT_BORROWED(), place_read(g, z), g.s.ext.env.pool.d[y + 1], 0)
         }
         if code == PA_FIELD() { b = place_part(g, part_place(f, g, look, y >> 8), y & 255) }
         g.vp.d[v + j] = b
@@ -574,7 +635,12 @@ fn call_body(mut f: Front, mut g: Low, e: int, base: int, c: int, np: int, ret: 
         if lent { cl_place(g, to, 0, p, n) } else { cl_val(f, g, to, 0, place_get(f, g, p, n), t, n) }
     }
     for i in irange(0, np) {
-        if cl_kind(g, c, i) == 2 { cl_place(g, to, me + i, cl_get(g, c, i), n) } else { cl_val(f, g, to, me + i, cl_get(g, c, i), cl_ty(g, c, i), n) }
+        if cl_kind(g, c, i) == 2 { cl_place(g, to, me + i, cl_get(g, c, i), n) }
+        else if me == 1 && ty_kind(f, cl_want(f, g, to, me + i)) == K_FN() {
+            let ty = ty_head(f.ty, cl_want(f, g, to, me + i))
+            let fnv = val1(g, thing_new(g, CT_BORROWED(), cl_get(g, c, i), ty, 0))
+            cl_val(f, g, to, me + i, fnv, ty, n)
+        } else { cl_val(f, g, to, me + i, cl_get(g, c, i), cl_ty(g, c, i), n) }
     }
     let rty = cl_result(f, g, to)
     if d < 0 { leave(f, g, ret, auto_values(f, g, n, d0, g.s.ext.env.args.d[e], d, to), rty, n) }

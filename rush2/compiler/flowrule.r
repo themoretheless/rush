@@ -397,7 +397,15 @@ fn fl_other(mut t: Mt, mut f: FlState, g: int, o: int, x: int, depth: int) -> bo
     // A view of a view, or a second name of a second name: all it can come from
     let n = f.op.bn.d[at]
     if n == 0 { return false }
-    for i in irange(0, n) { if !fl_other(t, f, f.li.d[f.op.bf.d[at] + i], o, x, depth + 1) { return false } }
+    // An origin for just an element or a field says nothing about the
+    // storage of the enclosing container. Only follow a whole definition
+    // of the place we are comparing. A weak update can leave old storage.
+    let path = f.nd.p.d[f.gt.s.d[g]]
+    for i in irange(0, n) {
+        let parent = f.li.d[f.op.bf.d[at] + i]
+        if !fl_strong(t, f, parent) || !path_has(t, path, f.nd.p.d[f.gt.d.d[parent]]) { return false }
+        if !fl_other(t, f, parent, o, x, depth + 1) { return false }
+    }
     return true
 }
 // Does op y take memory out of variable w, or give it another value?

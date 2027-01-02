@@ -1,0 +1,9 @@
+//! spec: 11.5 both outputs of a gate must agree in width
+//! error: E0308 at 7:30: other
+use nn.{Linear, Mat}
+fn main() {
+    let value = Linear(Mat<2, 3>.full([2, 3], 1))
+    let other = Linear(Mat<2, 4>.full([2, 4], 1))
+    let bad = value.gated_by(other)
+    print(bad(Mat<_, 2>.full([1, 2], 1)))
+}

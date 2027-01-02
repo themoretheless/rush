@@ -1,0 +1,58 @@
+//! Opt-in integration. Pass Qwen2.5 0.5B Q5_0 as the first argument.
+use nn.{Layer, Stage, Mat, LoRA}
+const D = 896
+type Adapter = LoRA<D, D, 4>
+type Input = Mat<_, D>
+
+fn compare(a: Input, b: Input) -> f32 {
+    assert a.shape == b.shape
+    let delta = (a - b).flatten().map(|v| v.abs()).max().unwrap()
+    assert delta < 0.00002
+    delta
+}
+
+fn train(adapter: Adapter, x: Input) ! Error {
+    mut model: Stage<D> = adapter
+    let dense = adapter.base.linear()
+    let before = dense(x)
+    let y = compare(model(x), before)
+    let left = nn.grad(|v| model(v).mean(), x)
+    let ref = nn.grad(|v| dense(v).mean(), x)
+    assert left.flatten().any(|v| v.abs() > 1e-5)
+    let dx = compare(left, ref)
+    let (first, g) = nn.value_and_grad(|p| p(x).mean(), model)
+    assert first.is_finite()
+    mut opt = nn.AdamW()
+    opt.try_step(mut model, g)?
+    let mut_state = safetensors.encode(model)
+    let w = safetensors.decode(mut_state)?
+    assert w.tensors().len() == 2
+    assert w.get("down").unwrap().shape == [4, D]
+    assert w.get("up").unwrap().shape == [D, 4]
+    assert mut_state.len() < 30000
+    mut m = adapter
+    safetensors.load_into(w, mut m)?
+    assert m.base.linear().weight == dense.weight
+    assert model(x) == m(x) && m(x) != before
+    let merged = compare(m.merged()(x), model(x))
+    print(f"NF4 {m.base.is_nf4()} base {m.base.bytes()} adapter {mut_state.len()} deltas {y} {dx} {merged}")
+}
+
+fn main() ! Error {
+    let w = gguf.open_parts([env.args()[0]])?
+    let name = "blk.0.attn_q.weight"
+    assert w.get(name).unwrap().kind == Q5_0
+    mut rng = Rng(seed: 77)
+    let x = Input.randn([3, D], mut rng, scale: 0.02)
+    let l = gguf.lora<D, D, 4>(w, name, mut rng, alpha: 8)?
+    let q = gguf.qlora<D, D, 4>(w, name, mut rng, alpha: 8)?
+    assert !l.base.is_nf4() && q.base.is_nf4()
+    assert q.base.bytes() < l.base.bytes()
+    assert l.base.linear().weight == gguf.linear<D, D>(w, name)?.weight
+    assert l(x) != q(x)
+    train(l, x)?
+    train(q, x)?
+    assert gguf.frozen<D, D>(w, "blk.0.attn_v.weight").is_err()
+    let v = gguf.frozen<D, 128>(w, "blk.0.attn_v.weight")?
+    assert v(x).shape == [3, 128]
+}

@@ -68,7 +68,7 @@ fn tool_report(m: Ir, mut g: Cfg) {
             put_str(o, " vectors in a turn")
         }
         put(o, 10)
-        n += 5
+        n += VEC_NOTE()
     }
     mut i = 0
     while i < LD_LAST() {

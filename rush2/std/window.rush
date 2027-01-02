@@ -20,7 +20,26 @@ pub struct Input {
 }
 
 /// An open window. It goes away with the variable that holds it.
-pub struct Window { raw: sys.RawWindow }
+pub struct Window { raw: sys.RawWindow, replay: [Input]? = None, cursor: int = 0, pending: bool = false }
+
+struct Trace { title: str, frames: List<Input> }
+
+// The native window, its permissions and the presentation code stay in
+// use. RUSH_WINDOW=hidden keeps the test off the desktop on macOS.
+fn replay(title: str) -> [Input]? ! Error {
+    let facts = str.from_utf8(sys.rights_text()) ?? ""
+    if !facts.lines().any(|line| line == "window.replay stdin") { return Ok(None) }
+    let trace = json.parse<Trace>(term.read_all()?, strict: true)?
+    if trace.title != title { return Err("window replay title mismatch") }
+    if trace.frames.is_empty() { return Err("window replay needs at least one frame") }
+    for frame in trace.frames {
+        if !(1 <= frame.width <= 16384 && 1 <= frame.height <= 16384 && frame.dt.is_finite() && frame.dt > 0 &&
+             frame.mouse.x.is_finite() && frame.mouse.y.is_finite() && frame.wheel.is_finite()) {
+            return Err("invalid window replay frame")
+        }
+    }
+    Ok(Some(trace.frames))
+}
 
 /// Opens a window with room for width x height inside. Only the task that runs `main` can do it: elsewhere, in a cell and on a computer without
 /// a screen it is an `Err(kind: Denied)`. A picture of another size is scaled and keeps its shape.
@@ -31,8 +50,9 @@ pub fn open(title: str, width: int = 1280, height: int = 720) -> Window ! Error 
     if sys.channel_is() {
         return Err(sys.refuse(Denied, "open the window", title, "a cell has no screen", "give the picture back as the value of the cell"))
     }
+    let frames = replay(title)?
     let handle = sys.window_open(title, width, height)
-    if handle > 0 { return Ok(Window(sys.RawWindow(handle))) }
+    if handle > 0 { return Ok(Window(sys.RawWindow(handle), replay: frames)) }
     Err(match handle {
         -1 => sys.refuse(Denied, "open the window", title, "only the task that runs main may do that")
         -3 => sys.refuse(TooBig, "open the window", title, "eight windows are open")
@@ -64,6 +84,14 @@ impl Window {
     /// Waits until the screen takes the next picture and tells what happened meanwhile. None: the window was closed.
     pub fn next_frame(mut self) -> Input? uses term {
         mut w: [int; 256] = [0; 256]
+        if let Some(frames) = self.replay {
+            assert !self.pending, "window replay expected a picture"
+            if self.cursor == frames.len() { return None }
+            assert sys.window_next(self.raw.handle, mut w), "window closed during replay"
+            self.cursor += 1
+            self.pending = true
+            return Some(frames[self.cursor - 1])
+        }
         if !sys.window_next(self.raw.handle, mut w) { return None }
         let float = |bits: int| f32(f64.from_bits(u64.wrapping(bits)))
         mut down = Set<Key>()
@@ -76,6 +104,12 @@ impl Window {
 
     /// Shows a picture until the next one. Nothing happens when the window is closed. The picture is read where it lies, without a copy.
     pub fn present(mut self, img: Image<Rgba8>) uses term {
+        if self.replay.is_some() {
+            assert self.pending && img.width() > 0 && img.height() > 0, "unexpected or empty replay picture"
+            self.pending = false
+            let digest = crypto.sha256(png.encode(img)).to_hex()
+            print(f"frame {self.cursor} {img.width()} {img.height()} {digest}")
+        }
         if img.width() == 0 || img.height() == 0 { return }
         sys.window_present(self.raw.handle, img.flatten(), img.width(), img.height())
     }

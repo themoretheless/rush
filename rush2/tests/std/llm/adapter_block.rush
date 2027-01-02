@@ -1,0 +1,38 @@
+//! Change individual projections and update just the adapter factors.
+use nn.{Layer, Mat, Linear, SelfAttention, SwiGLU, TransformerBlock, Stage}
+
+fn main() ! Error {
+    mut rng = Rng(seed: 37)
+    mut attention = SelfAttention<8>.init(2, mut rng)
+    attention.query = Linear<8, 8>.init(mut rng).qlora<2>(mut rng)?
+    attention.key = Linear<8, 8>.init(mut rng).freeze()?
+    attention.value = Linear<8, 8>.init(mut rng).lora<2>(mut rng)?
+    attention.project = Linear<8, 8>.init(mut rng).freeze(nf4: true)?
+    mut ff = SwiGLU<8, 12>.init(mut rng)
+    ff.up = Linear<8, 12>.init(mut rng).qlora<2>(mut rng)?
+    ff.gate = Linear<8, 12>.init(mut rng).freeze()?
+    ff.down = Linear<12, 8>.init(mut rng).freeze(nf4: true)?
+    mut block: Stage<8> = TransformerBlock<8>(
+        attention:, feed_forward: ff, before_attention: nn.RMSNorm(), before_ffn: nn.RMSNorm()
+    )
+    let x = Mat<_, 8>.randn([4, 8], mut rng, scale: 0.4)
+    mut paths = List<String>()
+    mut count = 0
+    nn.named_parameters(mut block, |key, xs| { paths.push(key.to_string()); count += xs.len() })
+    assert paths == ["attention.query.down", "attention.query.up", "attention.value.down", "attention.value.up",
+                     "feed_forward.up.down", "feed_forward.up.up"]
+    assert count == 104
+    let delta = nn.check_grad(|v| block(v).mean(), x, 0.001)
+    let db = nn.check_grad(|m| m(x).mean(), block, 0.001)
+    assert delta < 0.002 && db < 0.002
+    let initial = block(x)
+    mut opt = nn.AdamW(lr: 0.01, weight_decay: 0)
+    for _ in 0..3 {
+        let g = nn.grad(|m| m(x).mean(), block)
+        opt.try_step(mut block, g)?
+    }
+    assert block(x) != initial && opt.steps_done() == 3
+    assert nn.check_grad(|m| m(x).mean(), block, 0.001) < 0.002
+    assert nn.check_grad(|v| block(v).mean(), x, 0.001) < 0.002
+    print(f"nested adapter block {count} parameters, gradient errors {delta} {db}")
+}

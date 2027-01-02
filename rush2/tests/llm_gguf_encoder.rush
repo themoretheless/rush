@@ -1,0 +1,56 @@
+//! Opt-in integration for nomic-embed-text-v1.5 F16. Pass base path and lora, qlora or full.
+fn main() ! Error {
+    let a = env.args()
+    if a.len() != 2 { return Err(Error("pass nomic-bert.gguf lora|qlora|full")) }
+    let mode = match a[1] {
+        "lora" => finetune.Tuning.LoRA
+        "qlora" => QLoRA
+        "full" => Full
+        _ => return Err(Error("expected lora, qlora or full"))
+    }
+    let w = gguf.open_parts([a[0]])?
+    let lr = if mode == Full { f32(0.000002) } else { f32(0.0001) }
+    mut job = encoder.load(w, finetune.Config(method: mode, rank: 4, alpha: 8, context: 64, lr: lr))?
+    if mode != Full { assert job.plan().parameters == 147456 }
+    let query = "a model"
+    let positive = "a neural network"
+    let negative = "weather forecast"
+    let batch = [job.pair(query, positive, 1)?, job.pair(query, negative, 0)?]
+    let valid = [job.pair("a machine learning model", "artificial neural networks", 1)?,
+                 job.pair("a machine learning model", "the weather tomorrow", 0)?]
+    assert job.encode("Café naïve") == [101, 7668, 15743, 102]
+    assert job.encode("Привет мир!") == [101, 1194, 16856, 10325, 25529, 15290, 22919, 1191, 10325, 16856, 999, 102]
+    let before = job.evaluate(batch)?
+    let check = job.evaluate(valid)?
+    let margin = job.similarity(query, positive)? - job.similarity(query, negative)?
+    eprint(f"{mode} parameters {job.plan().parameters}, NF4 {job.plan().nf4_bytes}, loss {before} validation {check}")
+    for _ in 0..4 {
+        let v = job.step(batch)?
+        eprint(f"step {job.steps()} MSE {v:.7}")
+    }
+    let after = job.evaluate(batch)?
+    let held = job.evaluate(valid)?
+    let gap = job.similarity(query, positive)? - job.similarity(query, negative)?
+    assert after < before && held < check && gap > margin && job.steps() == 4
+    let pred = job.embed(query)?
+    assert pred.len() == 768 && (pred.dot(pred) - 1).abs() < 1e-5
+    let dir = fs.temp_dir()?
+    let checkpoint = f"{dir}/state"
+    job.checkpoint(checkpoint)?
+    if mode != Full {
+        let adapter = f"{dir}/adapter.gguf"
+        job.save_adapter(adapter)?
+        assert pred == encoder.adapter_on(w, adapter)?.embed(query)?
+    }
+    let model = f"{dir}/model.gguf"
+    job.save(model)?
+    let out = encoder.load(gguf.decode(fs.mmap(model)?)?)?.embed(query)?
+    let delta = (0..out.len()).map(|i| (pred[i] - out[i]).abs()).max().unwrap()
+    assert delta < 1e-5
+    mut twin = encoder.resume(w, checkpoint)?
+    assert pred == twin.embed(query)?
+    assert job.step(batch)? == twin.step(batch)?
+    assert job.embed(query)? == twin.embed(query)?
+    fs.remove(dir, all: true)?
+    print(f"{mode} loss {after} validation {held}, margin {margin} -> {gap}, merged max delta {delta}, exact restart")
+}

@@ -1,7 +1,8 @@
 // Tasks and parallel loops. ROUNDS shortens or lengthens the random part: tests/rt/run.sh runs this file also with
 // a runtime that yields at random at the places where the order of steps matters.
 #include "rt.h"
-#include <errno.h>
+// runtime/system.inc defines a stable error ABI even on Linux.
+enum { RUSH_ECANCELED = 89 };
 #include <pthread.h>
 #include <stdatomic.h>
 
@@ -628,9 +629,21 @@ typedef struct { i64 *ring; i64 n, most; int id; atomic_llong *left, *sum, *coun
 static void ring_signal(u32 *word, int all) { atomic_fetch_add((_Atomic u32 *)word, 1); rt_wake(word, all); }
 static void ring_new(i64 *ring, i64 places, i64 most) {
     memset(ring, 0, (48 + 2 * places) * 8);
+#if defined(__aarch64__)
+    if (most > 1 && most < 256) places = most;
+    const int first = places < 32 ? places : places < 256 ? (places / 2) & -16 : 128;
+    const int last = places == first ? places : places - first;
+    ring[37] = first - 1;
+    if (last > 8 && places < 256) ring[38] = (last < 16 ? 1 - last : (last & 15) <= 8 ? -2 * last : -last) & 15;
+#endif
     ring[32] = places - 1;
     ring[33] = most;
-    for (i64 i = 0; i < places; i++) ring[48 + 2 * i] = i;
+    for (i64 i = 0; i < places; i++) {
+        i64 inside = i & ring[37];
+        if (ring[37] && places < 256) inside = i <= ring[37] ? i : i - ring[37] - 1;
+        i64 pad = (ring[37] == places - 1 || i > ring[37]) ? ring[38] : 0;
+        ring[48 + pad + 2 * i - inside] = i;
+    }
 }
 // The way of send and recv in std/core/task.rush
 static int ring_send(i64 *ring, i64 v, u32 *came, u32 *room) {
@@ -685,9 +698,13 @@ static void ring_takes(void *env) {
 static void *ring_sends_thread(void *env) { ring_sends(env); return 0; }
 static void *ring_takes_thread(void *env) { ring_takes(env); return 0; }
 // threads: threads of our own, all of them there from the beginning, however few cores are free
-static void ring_round(int senders, int takers, i64 places, i64 most, i64 n, int threads) {
+static void ring_round_mode(int senders, int takers, i64 places, i64 most, i64 n, int threads, int one_way) {
     static _Alignas(128) i64 ring[48 + 2048];
     ring_new(ring, places, most);
+    if (one_way) {
+        CHECK(senders == 1 && takers == 1 && most == 1);
+        ring[2] = 1;
+    }
     atomic_llong left = senders, sum = 0, count = 0;
     u32 came = 0, room = 0;
     Side a[128];
@@ -710,6 +727,9 @@ static void ring_round(int senders, int takers, i64 places, i64 most, i64 n, int
     // Nobody waits any more
     SAME(ring[34], 0);
     SAME(ring[35], 0);
+}
+static void ring_round(int senders, int takers, i64 places, i64 most, i64 n, int threads) {
+    ring_round_mode(senders, takers, places, most, n, threads, 0);
 }
 // A task loses its core between the counter and the turn of its place: here nobody runs it before we say so. It holds up nobody but those who
 // need that place, and they sleep
@@ -742,7 +762,7 @@ static void test_ring_held(i64 places) {
     // A wake for the value behind it finds nothing. The sender has claimed before anybody waited, so he wakes nobody: they must look themselves
     ring_signal(&came, 0);
     usleep(2000);
-    ring[49] = 5;
+    ring[49 + ring[37]] = 5;
     atomic_store((_Atomic i64 *)&ring[48], 1);
     for (int i = 0; i < 2; i++) pthread_join(t[i], 0);
     SAME(h.got[0] + h.got[1], 5 + (places > 1 ? 10 : 0));
@@ -756,11 +776,12 @@ static void test_ring_held(i64 places) {
 }
 // All 64 bits belong to the value. Closing while it is present leaves
 // exactly that value to be taken. Check the wait and leave protocol too.
-static void test_ring_word(void) {
+static void test_ring_word_mode(int one_way) {
     _Alignas(128) i64 ring[48 + 4];
     i64 v, values[] = {0, 1, -1, 0x7fffffffffffffffLL, -0x7fffffffffffffffLL - 1, 0x6000000000000000LL};
     for (unsigned i = 0; i < sizeof values / sizeof *values; i++) {
         ring_new(ring, 2, 1);
+        ring[2] = one_way;
         SAME(rt_ring_len(ring), 0);
         SAME(rt_ring_take(ring, &v, 0), 2);
         SAME(rt_ring_put(ring, values[i], 0), 0);
@@ -768,6 +789,7 @@ static void test_ring_word(void) {
         SAME(rt_ring_put(ring, values[i] ^ 3, 0), 2);
         rt_ring_close(ring);
         rt_ring_close(ring);
+        if (one_way) SAME(ring[2], (1LL << 62) | 1);
         SAME(rt_ring_len(ring), 1);
         SAME(rt_ring_put(ring, 47, 0), 3);
         SAME(rt_ring_take(ring, &v, 0), 0);
@@ -777,6 +799,7 @@ static void test_ring_word(void) {
         SAME(rt_ring_put(ring, 0, 0), 3);
     }
     ring_new(ring, 2, 1);
+    ring[2] = one_way;
     SAME(rt_ring_take(ring, &v, 1), 2);
     SAME(rt_ring_take(ring, &v, 2), 2);
     SAME(ring[34], 1);
@@ -805,6 +828,7 @@ static void test_ring_word(void) {
     // must never register a waiter or consume somebody else's count.
     for (i64 capacity = 1; capacity <= 2; capacity++) {
         ring_new(ring, 2, capacity);
+        if (capacity == 1) ring[2] = one_way;
         SAME(rt_ring_take(ring, &v, 3), 2);
         SAME(ring[34], 0);
         SAME(rt_ring_take(ring, &v, 1), 2);
@@ -818,36 +842,583 @@ static void test_ring_word(void) {
         SAME(ring[34], 1);
         SAME(rt_ring_take(ring, &v, 2), 3);
         SAME(ring[34], 0);
+
+        // The first blocking put must not register itself or consume a
+        // previous sender's registration, on full, free or closed rings.
+        ring_new(ring, 2, capacity);
+        if (capacity == 1) ring[2] = one_way;
+        for (i64 i = 0; i < capacity; i++) SAME(rt_ring_put(ring, i, 3), 0);
+        SAME(ring[35], 0);
+        SAME(rt_ring_put(ring, 7, 3), 2);
+        SAME(ring[35], 0);
+        SAME(rt_ring_put(ring, 8, 1), 2);
+        SAME(rt_ring_put(ring, 9, 3), 2);
+        SAME(ring[35], 1);
+        SAME(rt_ring_take(ring, &v, 0), 1);
+        SAME(v, 0);
+        SAME(rt_ring_put(ring, 11, 3), 0);
+        SAME(ring[35], 1);
+        rt_ring_close(ring);
+        SAME(rt_ring_put(ring, 13, 3), 3);
+        SAME(ring[35], 1);
+        rt_ring_leave(ring, 1);
+        SAME(ring[35], 0);
     }
+#endif
+}
+static void test_ring_word(void) {
+    test_ring_word_mode(0);
+#if defined(__aarch64__)
+    test_ring_word_mode(1);
+    // Looking must finish even when the peer is not running. Neither
+    // waiting nor closing a reserved slot may consume the final value.
+    _Alignas(128) i64 slot[48 + 4] = {0};
+    i64 value = -1;
+    ring_new(slot, 2, 1);
+    slot[2] = 1;
+    SAME(rt_ring_look(slot, 0), 0);
+    SAME(rt_ring_put(slot, 72, 0), 0);
+    SAME(rt_ring_look(slot, 1), 0);
+    SAME(rt_ring_look(slot, 0), 1);
+    rt_ring_close(slot);
+    SAME(rt_ring_look(slot, 1), 1);
+    SAME(rt_ring_take(slot, &value, 0), 0);
+    SAME(value, 72);
+    SAME(rt_ring_look(slot, 0), 1);
+    SAME(rt_ring_take(slot, &value, 0), 3);
+    SAME(slot[34], 0);
+    SAME(slot[35], 0);
+    ring_round_mode(1, 1, 2, 1, 5003, 0, 1);
+    ring_round_mode(1, 1, 2, 1, 10007, 1, 1);
 #endif
 }
 
 #if defined(__aarch64__)
+// Old IR uses interleaved turns and words. Its optional group call
+// assumes a 16-byte stride. Falling back must preserve all its places.
+static void test_ring_interleaved(int places, int cap) {
+    _Alignas(128) i64 ring[48 + 2048] = {0};
+    i64 mark = 123, value = 0;
+    ring[32] = places - 1;
+    ring[33] = cap;
+    for (int i = 0; i < places; i++) ring[48 + 2 * i] = i;
+    for (int turns = 0; turns < 3; turns++) {
+        SAME(rt_ring_read128(ring, &mark) == NULL, 1);
+        SAME(rt_ring_write128(ring, &mark) == NULL, 1);
+        SAME(mark, 123);
+        for (int i = 0; i < cap; i++) {
+            if (rt_ring_put(ring, i + 123, 0) != 0) { CHECK(0 && "put into the old layout"); return; }
+            SAME(ring[49 + 2 * ((turns * cap + i) & (places - 1))], i + 123);
+        }
+        SAME(rt_ring_len(ring), cap);
+        SAME(rt_ring_put(ring, 10, 0), 2);
+        SAME(rt_ring_look(ring, 0), 1);
+        for (int i = 0; i < cap; i++) {
+            if (rt_ring_take(ring, &value, 0) != 0) { CHECK(0 && "take from the old layout"); return; }
+            SAME(value, i + 123);
+        }
+        SAME(rt_ring_len(ring), 0);
+        SAME(rt_ring_look(ring, 1), 1);
+    }
+}
 enum { GROUP_WORDS = 128 };
+// An exact request is the interval [n,n]. A failed claim must not
+// change either output word, even for malformed intervals.
+static i64 *claim_exact(i64 *ring, i64 *turn, i64 n, int take) {
+    i64 pair[2] = {23, 71};
+    i64 *p = take ? rt_ring_read_span(ring, pair, n, n) : rt_ring_write_span(ring, pair, n, n);
+    if (!p) {
+        SAME(pair[0], 23);
+        SAME(pair[1], 71);
+    } else {
+        SAME(pair[1], n);
+        *turn = pair[0];
+    }
+    return p;
+}
+static i64 *rt_ring_write_block(i64 *ring, i64 *turn, i64 n) {
+    return claim_exact(ring, turn, n, 0);
+}
+static i64 *rt_ring_read_block(i64 *ring, i64 *turn, i64 n) {
+    return claim_exact(ring, turn, n, 1);
+}
+// Packed and ordinary blocks can alternate around a ring. Read the
+// narrow values by group and one at a time, keeping bit 31 intact.
+static void ring_narrow_after(i64 since) {
+    const i64 narrow = 1LL << 62;
+    _Alignas(128) i64 ring[48 + 2 * 256 + 16];
+    for (int cap = 2; cap <= 256; cap++) {
+        ring_new(ring, 256, cap);
+        ring[36] = 3;
+        // Whole laps at the start, after 32 bits and near the highest
+        // counter bit. No values are pending when the test starts.
+        if (since) {
+            const i64 begin = since / cap * cap;
+            const int first = ring[37] + 1;
+            ring[0] = ring[16] = begin;
+            for (int i = 0; i < cap; i++) {
+                int pad = first == cap || i >= first ? ring[38] : 0;
+                ring[48 + pad + i + (i >= first ? first : 0)] += begin;
+            }
+        }
+        for (int step = 0; step < 8; step++) {
+            const int first = ring[37] + 1;
+            const int n = first == cap || !(step & 1) ? first : cap - first;
+            // Each width occurs on both sides of the physical wrap.
+            const int small = ((step + step / 2) & 1) == 0;
+            i64 pair[2] = {23, 71};
+            CHECK(!rt_ring_write_span(ring, pair, narrow, n - 1));
+            SAME(pair[0], 23); SAME(pair[1], 71);
+            i64 *out = rt_ring_write_span(ring, pair, small ? narrow : 1, n);
+            CHECK(out != NULL);
+            if (!out) return;
+            SAME(pair[1], n);
+            i64 base = (small ? 0xffffffffLL : INT64_MAX) - 256 * step;
+            for (int i = 0; i < n; i++) {
+                if (small) {
+                    u32 value = (u32)(base - i);
+                    memcpy((char *)out + 4 * (n + i), &value, 4);
+                } else out[i] = base - i;
+            }
+            __atomic_store_n(out - 1, pair[0] | (small ? narrow : 0), __ATOMIC_RELEASE);
+            SAME(rt_ring_len(ring), n);
+            if (small) {
+                pair[0] = 23; pair[1] = 71;
+                CHECK(!rt_ring_read_span(ring, pair, 1, n));
+                CHECK(!rt_ring_read_span(ring, pair, narrow, n - 1));
+                SAME(pair[0], 23); SAME(pair[1], 71);
+            }
+            if (step < 4) {
+                i64 *in = rt_ring_read_span(ring, pair, narrow, n);
+                CHECK(in != NULL);
+                if (!in) return;
+                SAME(pair[1], n | (small ? narrow : 0));
+                for (int i = 0; i < n; i++) {
+                    if (small) {
+                        u32 value;
+                        memcpy(&value, (char *)in + 4 * (n + i), 4);
+                        SAME(value, base - i);
+                    } else SAME(in[i], base - i);
+                }
+                __atomic_store_n(in - 1, pair[0], __ATOMIC_RELEASE);
+            } else {
+                for (int i = 0; i < n; i++) {
+                    i64 value = 0;
+                    SAME(rt_ring_take(ring, &value, 0), 0);
+                    SAME(value, base - i);
+                }
+            }
+            SAME(rt_ring_len(ring), 0);
+        }
+        rt_ring_close(ring);
+    }
+}
+
+static void test_ring_narrow(void) {
+    ring_narrow_after(0);
+    ring_narrow_after(1LL << 32);
+    ring_narrow_after((1LL << 61) - 4096);
+}
+
+static void test_ring_span(void) {
+    _Alignas(128) i64 ring[48 + 256] = {0};
+    i64 pair[2] = {31, 47};
+    ring[32] = 64;
+    ring[33] = 65;
+    ring[36] = 3;
+    ring[37] = 31;
+    for (int i = 0; i < 65; i++) ring[48 + i + 32 * (i >= 32)] = i;
+    for (int p = 0; p < 16; p++) {
+        const i64 n = p % 2 == 0 ? 32 : 33;
+        SAME(rt_ring_write_span(ring, pair, 1, n - 1) == NULL, 1);
+        SAME(rt_ring_write_span(ring, pair, n + 1, 128) == NULL, 1);
+        SAME(rt_ring_write_span(ring, pair, 1, -1) == NULL, 1);
+        SAME(pair[0], 31);
+        SAME(pair[1], 47);
+        i64 *out = rt_ring_write_span(ring, pair, 1, 128);
+        SAME(pair[1], n);
+        CHECK(out != NULL);
+        if (!out) return;
+        for (int i = 0; i < n; i++) out[i] = p * 65 + i;
+        __atomic_store_n(out - 1, pair[0], __ATOMIC_RELEASE);
+        SAME(rt_ring_read_span(ring, pair, n + 1, 128) == NULL, 1);
+        i64 *in = rt_ring_read_span(ring, pair, n - 1, n + 1);
+        SAME(pair[1], n);
+        CHECK(in != NULL);
+        if (!in) return;
+        for (int i = 0; i < n; i++) SAME(in[i], p * 65 + i);
+        __atomic_store_n(in - 1, pair[0], __ATOMIC_RELEASE);
+        pair[0] = 31; pair[1] = 47;
+    }
+    rt_ring_close(ring);
+}
+
 // The same accesses the compiler emits between a claim and the
-// release store. The pointer starts at the first value, one word
-// after its turn. No other thread can use those cells until release.
-static int put_batch(i64 *ring, const i64 *values) {
+// release store. The last turn precedes the first value.
+// No other thread can use those cells until release.
+static int put_block(i64 *ring, const i64 *values, int n) {
     i64 turn;
-    i64 *p = rt_ring_write128(ring, &turn);
+    i64 *p = rt_ring_write_block(ring, &turn, n);
     if (!p) return 0;
-    for (int i = 0; i < GROUP_WORDS; i++) p[2 * i] = values[i];
-    if ((((u64)turn / GROUP_WORDS) & 7) == 0) rt_yield();
-    __atomic_store_n(p + 2 * GROUP_WORDS - 3, turn, __ATOMIC_RELEASE);
+    for (int i = 0; i < n; i++) p[i] = values[i];
+    if ((((u64)turn / n) & 7) == 0) rt_yield();
+    __atomic_store_n(p - 1, turn, __ATOMIC_RELEASE);
     return 1;
 }
-static int take_batch(i64 *ring, i64 *values) {
+static int take_block(i64 *ring, i64 *values, int n) {
     i64 turn;
-    i64 *p = rt_ring_read128(ring, &turn);
+    i64 *p = rt_ring_read_block(ring, &turn, n);
     if (!p) return 0;
-    for (int i = 0; i < GROUP_WORDS; i++) values[i] = p[2 * i];
-    if ((((u64)turn / GROUP_WORDS) & 7) == 0) rt_yield();
-    __atomic_store_n(p + 2 * GROUP_WORDS - 3, turn, __ATOMIC_RELEASE);
+    for (int i = 0; i < n; i++) values[i] = p[i];
+    if ((((u64)turn / n) & 7) == 0) rt_yield();
+    __atomic_store_n(p - 1, turn, __ATOMIC_RELEASE);
     return 1;
 }
+
+static int put_batch(i64 *ring, const i64 *values) { return put_block(ring, values, GROUP_WORDS); }
+static int take_batch(i64 *ring, i64 *values) { return take_block(ring, values, GROUP_WORDS); }
+
+// A failed claim on an absent page leaves the queue untouched.
+// A retry registering its own wait must never be counted twice.
+static void test_ring_pages(void) {
+    enum { PAGE_LEN = 8192 };
+    _Alignas(128) static i64 page[2][2 * PAGE_LEN];
+    _Alignas(128) i64 ring[48 + 2] = {0};
+    i64 v = 41;
+    ring[32] = 2 * PAGE_LEN - 1;
+    ring[33] = PAGE_LEN;
+    ring[36] = 3;
+    ring[37] = 256 + GROUP_WORDS - 1;
+    SAME(rt_ring_take(ring, &v, 0), 2);
+    SAME(rt_ring_take(ring, &v, 1), 2);
+    SAME(v, 41);
+    SAME(rt_ring_write_block(ring, &v, GROUP_WORDS) == NULL, 1);
+    SAME(rt_ring_read_block(ring, &v, GROUP_WORDS) == NULL, 1);
+    SAME(v, 41);
+    SAME(rt_ring_put(ring, 7, 0), -1);
+    SAME(rt_ring_put(ring, 7, 1), -1);
+    SAME(rt_ring_len(ring), 0);
+    SAME(ring[35], 0);
+    SAME(ring[34], 1);
+    SAME(rt_ring_look(ring, 0), 0);
+    SAME(rt_ring_look(ring, 1), 0);
+    for (int j = 0; j < 2; j++) {
+        for (int i = 0; i < PAGE_LEN; i++) page[j][i + (i & -GROUP_WORDS)] = PAGE_LEN * j + i;
+    }
+    rt_ring_page(&ring[48], (i64)page[0]);
+    SAME(rt_ring_put(ring, 0, 1), 1);
+    SAME(rt_ring_take(ring, &v, 2), 0);
+    SAME(v, 0);
+    SAME(ring[34], 0);
+    SAME(ring[35], 0);
+    // At the next page, a scan of 64 cannot cover even one
+    // unallocated cell. Stop the logical queue at that boundary.
+    for (int i = 1; i < PAGE_LEN; i++) SAME(rt_ring_put(ring, i, 0), 0);
+    SAME(rt_ring_put(ring, -1, 0), -2);
+    SAME(rt_ring_len(ring), PAGE_LEN - 1);
+    rt_ring_page(&ring[49], (i64)page[1]);
+    SAME(rt_ring_put(ring, PAGE_LEN, 0), 0);
+    SAME(rt_ring_put(ring, -1, 1), 2);
+    SAME(rt_ring_len(ring), PAGE_LEN);
+    SAME(rt_ring_take(ring, &v, 0), 1);
+    SAME(v, 1);
+    SAME(rt_ring_put(ring, PAGE_LEN + 1, 2), 0);
+    for (int i = 2; i < PAGE_LEN + 2; i++) {
+        SAME(rt_ring_take(ring, &v, 0), 0);
+        SAME(v, i);
+    }
+    SAME(ring[35], 0);
+    rt_ring_close(ring);
+    SAME(rt_ring_put(ring, -1, 1), 3);
+    SAME(rt_ring_take(ring, &v, 1), 3);
+    SAME(ring[35], 0);
+    SAME(ring[34], 0);
+}
+
+// Claims do not release memory. Even when the last value has
+// been taken, a caller can still be reading the first group.
+static void test_ring_reuse(void) {
+    enum { PAGE_LEN = 8192 };
+    _Alignas(128) static i64 page[2 * PAGE_LEN];
+    _Alignas(128) i64 ring[48 + 2] = {0};
+    i64 v[GROUP_WORDS], w[GROUP_WORDS], release;
+    ring[32] = 2 * PAGE_LEN - 1;
+    ring[33] = PAGE_LEN + 1;
+    ring[36] = 3;
+    ring[37] = 256 + GROUP_WORDS - 1;
+    for (int j = 0; j < GROUP_WORDS; j++) v[j] = j;
+    for (int p = 0; p < 6; p++) {
+        const int first = PAGE_LEN * p;
+        SAME(rt_ring_put(ring, 4, 1), ~p);
+        SAME(ring[35], 0);
+        SAME(ring[39], first);
+        if (p == 0) {
+            for (int i = 0; i < PAGE_LEN; i++) page[i + (i & -GROUP_WORDS)] = first + i;
+        }
+        rt_ring_page(&ring[48 + p % 2], (i64)page);
+        for (int i = 0; i < PAGE_LEN; i += GROUP_WORDS) SAME(put_batch(ring, v), 1);
+        i64 *got = rt_ring_read_block(ring, &release, GROUP_WORDS);
+        CHECK(got != NULL);
+        if (!got) return;
+        for (int i = GROUP_WORDS; i < PAGE_LEN; i += GROUP_WORDS) {
+            if (i == GROUP_WORDS) {
+                for (int j = 0; j < GROUP_WORDS; j++) {
+                    SAME(rt_ring_take(ring, &w[j], 0), 0);
+                    SAME(w[j], j);
+                }
+            } else {
+                SAME(take_batch(ring, w), 1);
+            }
+        }
+        SAME(rt_ring_len(ring), 0);
+        SAME(rt_ring_reuse(ring, first + PAGE_LEN), 0);
+        SAME(ring[48 + p % 2], (i64)page);
+        for (int j = 0; j < GROUP_WORDS; j++) SAME(got[j], j);
+        __atomic_store_n(got - 1, release, __ATOMIC_RELEASE);
+        SAME(rt_ring_reuse(ring, first + PAGE_LEN), (i64)page);
+        SAME(ring[48 + p % 2], 0);
+    }
+    rt_ring_close(ring);
+    SAME(rt_ring_take(ring, w, 1), 3);
+    SAME(rt_ring_put(ring, 9, 1), 3);
+}
+
+// A delayed reader still owns its claim after the counter moves.
+// Give the allocator a turn too. Only then let a whole group move the page.
+static void test_ring_move(void) {
+    enum { PAGE_LEN = 8192 };
+    _Alignas(128) static i64 page[2 * PAGE_LEN];
+    _Alignas(128) i64 ring[48 + 4] = {0};
+    i64 v[GROUP_WORDS], w[GROUP_WORDS], release;
+    ring[32] = 4 * PAGE_LEN - 1;
+    ring[33] = 2 * PAGE_LEN + 1;
+    ring[36] = 3;
+    ring[37] = 256 + GROUP_WORDS - 1;
+    for (int j = 0; j < GROUP_WORDS; j++) v[j] = j;
+    rt_ring_guard(ring, 1);
+    for (int i = 0; i < PAGE_LEN; i++) page[i + (i & -GROUP_WORDS)] = i;
+    rt_ring_page(&ring[48], (i64)page);
+    rt_ring_guard(ring, 0);
+    for (int p = 0; p < 12; p++) {
+        for (int i = 0; i < PAGE_LEN; i += GROUP_WORDS) {
+            const int sent = put_batch(ring, v);
+            SAME(sent, 1);
+            if (!sent) return;
+        }
+        SAME(ring[48 + p % 4], (i64)page);
+        SAME(ring[39], PAGE_LEN * p);
+        i64 *got = rt_ring_read_block(ring, &release, GROUP_WORDS);
+        CHECK(got != NULL);
+        if (!got) return;
+        for (int i = GROUP_WORDS; i < PAGE_LEN; i += GROUP_WORDS) {
+            if (i == GROUP_WORDS && p % 2 == 0) {
+                for (int j = 0; j < GROUP_WORDS; j++) {
+                    SAME(rt_ring_take(ring, &w[j], 0), 0);
+                    SAME(w[j], j);
+                }
+            } else {
+                SAME(take_batch(ring, w), 1);
+                for (int j = 0; j < GROUP_WORDS; j++) SAME(w[j], j);
+            }
+        }
+        SAME(rt_ring_len(ring), 0);
+        SAME(put_batch(ring, v), 0);
+        for (int j = 0; j < GROUP_WORDS; j++) SAME(got[j], j);
+        __atomic_store_n(got - 1, release, __ATOMIC_RELEASE);
+        rt_ring_guard(ring, 1);
+        SAME(put_batch(ring, v), 0);
+        SAME(ring[48 + p % 4], (i64)page);
+        rt_ring_guard(ring, 0);
+    }
+    rt_ring_close(ring);
+    SAME(put_batch(ring, v), 0);
+    SAME(rt_ring_take(ring, w, 1), 3);
+}
+
+// These optional entry points belonged to IR using a 16-byte
+// stride. An old call must never acquire a block of contiguous words.
+static void test_old_claim(void) {
+    _Alignas(128) i64 ring[48 + 4 * GROUP_WORDS];
+    ring_new(ring, 2 * GROUP_WORDS, 2 * GROUP_WORDS);
+    i64 mark = 1234;
+    SAME(rt_ring_read128(ring, &mark) == NULL, 1);
+    SAME(rt_ring_write128(ring, &mark) == NULL, 1);
+    SAME(mark, 1234);
+    SAME(rt_ring_len(ring), 0);
+    ring_new(ring, 2 * GROUP_WORDS, 2 * GROUP_WORDS);
+    for (int i = 0; i < GROUP_WORDS; i++) SAME(rt_ring_put(ring, -i, 0), 0);
+    mark = 5678;
+    SAME(rt_ring_read_block(ring, &mark, 1) == NULL, 1);
+    SAME(rt_ring_write_block(ring, &mark, GROUP_WORDS - 1) == NULL, 1);
+    SAME(rt_ring_write128(ring, &mark) == NULL, 1);
+    SAME(rt_ring_read128(ring, &mark) == NULL, 1);
+    SAME(mark, 5678);
+    SAME(rt_ring_len(ring), GROUP_WORDS);
+}
+
+// Keep every block claimed before publishing any of them. A claim
+// for the wrong length must leave both the position and output intact.
+static void test_entire_layout(int n, int single) {
+    _Alignas(128) i64 ring[48 + 512];
+    int places = 2;
+    while (places < n) places *= 2;
+    ring_new(ring, places, n);
+    if (single) {
+        ring[37] = n - 1;
+        ring[38] = 0;
+        for (int i = 0; i < n; i++) ring[48 + i] = i;
+    }
+    const int first = ring[37] + 1;
+    const int blocks = first == n ? 1 : 2;
+    const int width[2] = {first, n - first};
+    i64 mark = 123;
+    SAME(rt_ring_read_block(ring, &mark, first) == NULL, 1);
+    SAME(rt_ring_write_block(ring, &mark, first - 1) == NULL, 1);
+    SAME(rt_ring_read_block(ring, &mark, first + 1) == NULL, 1);
+    SAME(rt_ring_write_block(ring, &mark, first + 1) == NULL, 1);
+    if (blocks == 2) SAME(rt_ring_write_block(ring, &mark, n) == NULL, 1);
+    SAME(mark, 123);
+    SAME(rt_ring_len(ring), 0);
+    for (int rep = 0; rep < 11; rep++) {
+        i64 *p[2], release[2], val;
+        for (int k = 0; k < blocks; k++) {
+            p[k] = rt_ring_write_block(ring, &release[k], width[k]);
+            if (!p[k]) { CHECK(0 && "empty ring must fit all blocks"); return; }
+            const int pad = k + 1 == blocks ? ring[38] : 0;
+            SAME(p[k] == ring + 48 + 2 * k * first + pad + width[k], 1);
+            for (int i = 0; i < width[k]; i++) p[k][i] = k * first + i + rep;
+        }
+        SAME(rt_ring_len(ring), n);
+        SAME(rt_ring_put(ring, -1, 0), 2);
+        SAME(rt_ring_take(ring, &val, 0), 2);
+        SAME(rt_ring_read_block(ring, &val, first) == NULL, 1);
+        for (int k = blocks - 1; k >= 0; k--) {
+            SAME(rt_ring_take(ring, &val, 0), 2);
+            __atomic_store_n(p[k] - 1, release[k], __ATOMIC_RELEASE);
+        }
+        if (rep & 1) {
+            for (int i = 0; i < n; i++) {
+                SAME(rt_ring_take(ring, &val, 0), 0);
+                SAME(val, i + rep);
+                SAME(rt_ring_len(ring), n - 1 - i);
+            }
+            for (int i = 0; i < n; i++) SAME(rt_ring_put(ring, i + rep, 0), 0);
+        }
+        for (int k = 0; k < blocks; k++) {
+            p[k] = rt_ring_read_block(ring, &release[k], width[k]);
+            if (!p[k]) { CHECK(0 && "full ring must yield all blocks"); return; }
+            for (int i = 0; i < width[k]; i++) SAME(p[k][i], k * first + i + rep);
+        }
+        SAME(rt_ring_len(ring), 0);
+        SAME(rt_ring_put(ring, -1, 0), 2);
+        SAME(rt_ring_write_block(ring, &val, first) == NULL, 1);
+        for (int k = blocks - 1; k >= 0; k--) {
+            SAME(rt_ring_put(ring, -1, 0), 2);
+            __atomic_store_n(p[k] - 1, release[k], __ATOMIC_RELEASE);
+        }
+        if (rep & 2) {
+            for (int i = 0; i < n; i++) SAME(rt_ring_put(ring, i, 0), 0);
+            for (int i = 0; i < n; i++) {
+                SAME(rt_ring_take(ring, &val, 0), 0);
+                SAME(val, i);
+            }
+        }
+        SAME(rt_ring_len(ring), 0);
+    }
+    rt_ring_close(ring);
+    SAME(rt_ring_write_block(ring, &mark, first) == NULL, 1);
+    SAME(rt_ring_take(ring, &mark, 0), 3);
+}
+static void test_entire_ring(int n) {
+    test_entire_layout(n, 0);
+    test_entire_layout(n, 1);
+}
+// The logical end may fall inside a group. Physical turns on their
+// own cannot prove room in a ring rounded up to a power of two.
+static void test_ring_odd(int cap) {
+    _Alignas(128) i64 ring[48 + 2048];
+    i64 a[GROUP_WORDS], b[GROUP_WORDS];
+    int places = cap <= 512 ? 512 : 1024;
+    int whole = (cap / GROUP_WORDS) * GROUP_WORDS;
+    ring_new(ring, places, cap);
+    SAME(take_batch(ring, b), 0);
+    for (int n = 0; n < whole; n += GROUP_WORDS) {
+        for (int j = 0; j < GROUP_WORDS; j++) a[j] = n + j;
+        if (!put_batch(ring, a)) { CHECK(0 && "an initial whole group must fit"); return; }
+    }
+    SAME(put_batch(ring, a), 0);
+    SAME(rt_ring_len(ring), whole);
+
+    // A receiver has claimed the prefix but has yet to release it.
+    // The writer must observe its turn before using any of that room.
+    i64 mark;
+    i64 *p = rt_ring_read_block(ring, &mark, GROUP_WORDS);
+    if (!p) { CHECK(0 && "a complete group must be available"); return; }
+    SAME(put_batch(ring, a), 0);
+    for (int i = 0; i < GROUP_WORDS; i++) SAME(p[i], i);
+    __atomic_store_n(p - 1, mark, __ATOMIC_RELEASE);
+    for (int j = 0; j < GROUP_WORDS; j++) a[j] = whole + j;
+    SAME(put_batch(ring, a), 1);
+    SAME(put_batch(ring, a), 0);
+
+    // A single consumer (or a group that fell back) may free
+    // all the turns separately. Batched sends can resume after it.
+    for (int j = 0; j < GROUP_WORDS; j++) {
+        i64 one;
+        SAME(rt_ring_take(ring, &one, 0), 0);
+        SAME(one, GROUP_WORDS + j);
+    }
+    for (int j = 0; j < GROUP_WORDS; j++) a[j] += GROUP_WORDS;
+    SAME(put_batch(ring, a), 1);
+    SAME(put_batch(ring, a), 0);
+
+    // Keep wrapping the physical ring, then fill up to the exact
+    // requested limit with single sends after each group read.
+    int first = 2 * GROUP_WORDS, next = whole + 2 * GROUP_WORDS;
+    for (int round = 0; round < 17; round++) {
+        if (!take_batch(ring, b)) { CHECK(0 && "group read"); return; }
+        for (int i = 0; i < GROUP_WORDS; i++) {
+            SAME(b[i], first + i);
+            a[i] = next + i;
+        }
+        first += GROUP_WORDS;
+        if (!put_batch(ring, a)) { CHECK(0 && "group write"); return; }
+        next += GROUP_WORDS;
+        SAME(put_batch(ring, a), 0);
+        SAME(rt_ring_len(ring), whole);
+    }
+    for (int round = 0; round < 11; round++) {
+        while (next - first < cap) {
+            SAME(rt_ring_put(ring, next, 0), 0);
+            next++;
+        }
+        SAME(rt_ring_len(ring), cap);
+        SAME(rt_ring_put(ring, -1, 0), 2);
+        if (!take_batch(ring, b)) { CHECK(0 && "mixed group read"); return; }
+        for (int i = 0; i < GROUP_WORDS; i++) SAME(b[i], first + i);
+        first += GROUP_WORDS;
+    }
+    rt_ring_close(ring);
+    i64 v;
+    while (first < next) {
+        SAME(rt_ring_take(ring, &v, 0), 0);
+        SAME(v, first);
+        first++;
+    }
+    SAME(rt_ring_take(ring, &v, 0), 3);
+    SAME(rt_ring_len(ring), 0);
+}
+
 // A failed attempt leaves the sequence and the destination unchanged.
 // In particular an individual release of the last cell does not
 // prove that earlier turns are ready.
+// The waiter and close tests exercise a full 128-word claim.
+// Keep that configuration as well as the split ring in test_entire_ring.
+static void one_full_block(i64 *ring) {
+    ring_new(ring, GROUP_WORDS, GROUP_WORDS);
+    ring[37] = GROUP_WORDS - 1;
+    for (int i = 0; i < GROUP_WORDS; i++) ring[48 + i] = i;
+}
 static void test_ring_batch(void) {
     _Alignas(128) i64 ring[48 + 4 * GROUP_WORDS];
     i64 a[GROUP_WORDS], b[GROUP_WORDS];
@@ -863,18 +1434,18 @@ static void test_ring_batch(void) {
     }
     ring_new(ring, 2 * GROUP_WORDS, 2 * GROUP_WORDS);
     SAME(take_batch(ring, b), 0);
-    ring[48 + 2 * 17] = 16;
+    ring[48 + 17] = 16;
     SAME(put_batch(ring, a), 0);
     SAME(rt_ring_len(ring), 0);
-    ring[48 + 2 * 17] = 17;
+    ring[48 + 17] = 17;
     SAME(put_batch(ring, a), 1);
     // Standalone completions in arbitrary order, with a claim still in flight.
-    for (int i = 0; i < GROUP_WORDS; i++) ring[48 + 2 * i] = i + 1;
-    ring[48 + 2 * 17] = 17;
+    for (int i = 0; i < GROUP_WORDS; i++) ring[48 + i] = i + 1;
+    ring[48 + 17] = 17;
     SAME(take_batch(ring, b), 0);
     SAME(rt_ring_len(ring), GROUP_WORDS);
     for (int i = 0; i < GROUP_WORDS; i++) SAME(b[i], 77);
-    ring[48 + 2 * 17] = 18;
+    ring[48 + 17] = 18;
     SAME(put_batch(ring, a), 1);
     SAME(put_batch(ring, a), 0);
     SAME(rt_ring_len(ring), 2 * GROUP_WORDS);
@@ -890,7 +1461,7 @@ static void test_ring_batch(void) {
     SAME(rt_ring_len(ring), 0);
 
     // Registration of an opposite waiter forces the single-word path.
-    ring_new(ring, GROUP_WORDS, GROUP_WORDS);
+    one_full_block(ring);
     SAME(take_batch(ring, b), 0);
     i64 v;
     SAME(rt_ring_take(ring, &v, 1), 2);
@@ -916,13 +1487,13 @@ static void test_ring_batch(void) {
 
     // A group claimed just before close still belongs to the queue.
     // The waiter that arrived after the claim must get a bounded retry.
-    ring_new(ring, GROUP_WORDS, GROUP_WORDS);
+    one_full_block(ring);
     ring[0] = GROUP_WORDS;
     rt_ring_close(ring);
     SAME(rt_ring_take(ring, &v, 0), 2);
     SAME(rt_ring_take(ring, &v, 1), 10);
-    for (int i = 0; i < GROUP_WORDS; i++) ring[48 + 2 * i + 1] = a[i];
-    ring[48 + 2 * (GROUP_WORDS - 1)] = INT64_MIN + GROUP_WORDS;
+    for (int i = 0; i < GROUP_WORDS; i++) ring[48 + GROUP_WORDS + i] = a[i];
+    ring[48 + GROUP_WORDS - 1] = INT64_MIN + GROUP_WORDS;
     SAME(rt_ring_take(ring, &v, 2), 0);
     SAME(v, a[0]);
     for (int i = 1; i < GROUP_WORDS; i++) {
@@ -981,16 +1552,24 @@ typedef struct {
 } Traffic;
 typedef struct { Traffic *q; int id; } Stream;
 
+static int block_size(i64 *ring, int take) {
+    const int cap = ring[33];
+    if (cap >= 256) return GROUP_WORDS;
+    const int first = ring[37] + 1;
+    u64 pos = __atomic_load_n(ring + (take ? 16 : 0), __ATOMIC_RELAXED);
+    return pos % cap == first ? cap - first : first;
+}
 static void *ring_group_thread(void *env) {
     Stream *s = env;
     Traffic *q = s->q;
-    i64 batch[GROUP_WORDS];
+    i64 batch[256];
     if (s->id < q->senders) {
         for (int i = 0; i < q->n;) {
+            int width = block_size(q->ring, 0);
             i64 x = (i64)s->id * q->n + i;
-            if (i + GROUP_WORDS <= q->n && (i + s->id) % 7 != 5) {
-                for (int j = 0; j < GROUP_WORDS; j++) batch[j] = x + j;
-                if (put_batch(q->ring, batch)) { i += GROUP_WORDS; continue; }
+            if (i + width <= q->n && (i + s->id) % 7 != 5) {
+                for (int j = 0; j < width; j++) batch[j] = x + j;
+                if (put_block(q->ring, batch, width)) { i += width; continue; }
             }
             if (!ring_send(q->ring, x, &q->came, &q->room)) { atomic_fetch_add(&q->wrong, 1); break; }
             i++;
@@ -1003,8 +1582,9 @@ static void *ring_group_thread(void *env) {
     } else {
         int last[16] = {0};
         for (int i = 0;; i++) {
-            int k = GROUP_WORDS;
-            if ((i + s->id) % 11 == 0 || !take_batch(q->ring, batch)) {
+            int width = block_size(q->ring, 1);
+            int k = width;
+            if ((i + s->id) % 11 == 0 || !take_block(q->ring, batch, width)) {
                 if (!ring_recv(q->ring, batch, &q->came, &q->room)) break;
                 k = 1;
             }
@@ -1020,9 +1600,9 @@ static void *ring_group_thread(void *env) {
     }
     return NULL;
 }
-static void ring_mix(int senders, int takers, int places, int n) {
+static void ring_mix(int senders, int takers, int places, int cap, int n) {
     _Alignas(128) i64 ring[48 + 2048];
-    ring_new(ring, places, places);
+    ring_new(ring, places, cap);
     Traffic q = {.ring = ring, .senders = senders, .n = n, .left = senders, .seen = calloc(senders * n, sizeof(atomic_uchar))};
     pthread_t threads[32];
     Stream s[32];
@@ -1046,9 +1626,33 @@ static void test_ring(void) {
     test_ring_word();
 #if defined(__aarch64__)
     test_ring_batch();
-    ring_mix(1, 1, GROUP_WORDS, 4097);
-    ring_mix(3, 5, 2 * GROUP_WORDS, 8191);
-    ring_mix(7, 3, 1024, 4099);
+    test_old_claim();
+    test_ring_pages();
+    test_ring_reuse();
+    test_ring_move();
+    test_ring_span();
+    test_ring_narrow();
+    test_ring_interleaved(4, 3);
+    test_ring_interleaved(32, 32);
+    test_ring_interleaved(256, 256);
+    test_ring_interleaved(512, 257);
+    for (int n = 2; n < 256; n++) test_entire_ring(n);
+    ring_mix(3, 5, 2, 2, 503);
+    ring_mix(1, 1, 4, 3, 1024);
+    ring_mix(3, 5, 32, 31, 997);
+    ring_mix(1, 1, 64, 63, 2047);
+    ring_mix(5, 3, 128, 127, 997);
+    ring_mix(3, 2, 256, 255, 2047);
+    test_ring_odd(257);
+    test_ring_odd(511);
+    test_ring_odd(513);
+    test_ring_odd(1000);
+    test_ring_odd(1023);
+    ring_mix(1, 1, GROUP_WORDS, GROUP_WORDS, 4097);
+    ring_mix(3, 5, 2 * GROUP_WORDS, 2 * GROUP_WORDS, 8191);
+    ring_mix(7, 3, 1024, 1024, 4099);
+    ring_mix(3, 5, 512, 257, 4099);
+    ring_mix(3, 2, 1024, 1000, 4097);
 #endif
     i64 n = 3000 * scale;
     int sides[][2] = {{1, 1}, {1, 4}, {4, 1}, {3, 3}, {6, 6}};
@@ -1225,7 +1829,7 @@ static void limited(void *env) {
 // The same for a thread that sleeps because of a descriptor
 static void waits_for_byte(void *env) {
     Job *j = env;
-    SAME(rt_fd_ready(j->n, 1, NEVER), -ECANCELED);
+    SAME(rt_fd_ready(j->n, 1, NEVER), -RUSH_ECANCELED);
     atomic_fetch_add(j->sum, 1);
 }
 
@@ -1545,6 +2149,63 @@ static void test_threads(void) {
     }
 }
 
+#if defined(__APPLE__) && defined(__aarch64__)
+enum { SEED_COUNT = 67, SEED_THREADS = 8 };
+typedef struct { unsigned char bytes[16]; } MapSeed;
+static void *collect_seeds(void *data) {
+    MapSeed *out = data;
+    Scope s;
+    rt_scope_begin(&s, NEVER);
+    for (int i = 0; i < SEED_COUNT; ++i) {
+        unsigned char buf[18] = {23, [17] = 45};
+        rt_map_seed(buf + 1);
+        CHECK(buf[0] == 23 && buf[17] == 45);
+        memcpy(out[i].bytes, buf + 1, sizeof(MapSeed));
+    }
+    rt_scope_end(&s);
+    return 0;
+}
+
+// A child cannot use the unconsumed portion of its parent's buffer.
+static void test_map_seeds(void) {
+    MapSeed seeds[SEED_COUNT * SEED_THREADS], child[2], mine[2];
+    pthread_t workers[SEED_THREADS];
+    int made = 0;
+    for (; made < SEED_THREADS; ++made) {
+        if (pthread_create(&workers[made], 0, collect_seeds, seeds + made * SEED_COUNT)) break;
+    }
+    for (int i = 0; i < made; ++i) SAME(pthread_join(workers[i], 0), 0);
+    SAME(made, SEED_THREADS);
+    if (made != SEED_THREADS) return;
+    for (int i = 0; i < SEED_THREADS * SEED_COUNT; ++i) {
+        for (int j = 0; j < i; ++j) CHECK(memcmp(&seeds[i], &seeds[j], sizeof(MapSeed)) != 0);
+    }
+    int fds[2];
+    if (pipe(fds)) { CHECK(0); return; }
+    rt_map_seed(&mine[0]);
+    pid_t pid = fork();
+    if (pid == 0) {
+        close(fds[0]);
+        rt_map_seed(&child[0]);
+        rt_map_seed(&child[1]);
+        _exit(write(fds[1], child, sizeof child) == sizeof child ? 0 : 1);
+    }
+    close(fds[1]);
+    if (pid < 0) { CHECK(0); close(fds[0]); return; }
+    rt_map_seed(&mine[0]);
+    rt_map_seed(&mine[1]);
+    ssize_t n = read(fds[0], child, sizeof child);
+    close(fds[0]);
+    int status = -1;
+    SAME(waitpid(pid, &status, 0), pid);
+    SAME(status, 0);
+    SAME(n, sizeof child);
+    if (n == sizeof child) {
+        for (int i = 0; i < 2; ++i) CHECK(memcmp(&mine[i], &child[i], sizeof(MapSeed)) != 0);
+    }
+}
+#endif
+
 static void in_fork(void) {
     cover_once(1000, 1, 20, -1);
     Fib f = {12, 0};
@@ -1766,6 +2427,9 @@ int main(int argc, char **argv) {
     test_wait();
     test_stalls();
     test_threads();
+#if defined(__APPLE__) && defined(__aarch64__)
+    test_map_seeds();
+#endif
     test_fork_tasks();
     test_fork();
     rt_threads_stop();

@@ -417,34 +417,34 @@ FUNC rk_asm_buf_gather2
     cmp x6, #4
     b.lo .Lbg2_tail
 .Lbg2_loop4:
-    ldp x13, x14, [x5], #16
-    ldp x15, x16, [x5], #16
+    // Independent paired loads. If the first index is out of range,
+    // CCMP supplies C=1 so the same unsigned branch rejects either lane.
+    ldp x13, x14, [x5]
+    ldp x15, x16, [x5, #16]
+    add x5, x5, #32
     cmp x13, x12
-    b.hs .Lbg2_err
-    cmp x14, x12
+    ccmp x14, x12, #2, lo
     b.hs .Lbg2_err
     cmp x15, x12
-    b.hs .Lbg2_err
-    cmp x16, x12
+    ccmp x16, x12, #2, lo
     b.hs .Lbg2_err
     ldr x13, [x11, x13, lsl #3]
     ldr x14, [x11, x14, lsl #3]
     ldr x15, [x11, x15, lsl #3]
     ldr x16, [x11, x16, lsl #3]
     cmp x13, x10
-    b.hs .Lbg2_err
-    cmp x14, x10
+    ccmp x14, x10, #2, lo
     b.hs .Lbg2_err
     cmp x15, x10
-    b.hs .Lbg2_err
-    cmp x16, x10
+    ccmp x16, x10, #2, lo
     b.hs .Lbg2_err
     ldr x13, [x9, x13, lsl #3]
     ldr x14, [x9, x14, lsl #3]
     ldr x15, [x9, x15, lsl #3]
     ldr x16, [x9, x16, lsl #3]
-    stp x13, x14, [x8], #16
-    stp x15, x16, [x8], #16
+    stp x13, x14, [x8]
+    stp x15, x16, [x8, #16]
+    add x8, x8, #32
     sub x6, x6, #4
     cmp x6, #4
     b.hs .Lbg2_loop4

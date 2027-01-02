@@ -938,7 +938,29 @@ fn f64x3_all(mut r: Rng) {
         assert v.reduce_min() == xs.min().unwrap() && v.reduce_max() == xs.max().unwrap()
     }
 }
+// Load a partial register, including the last valid address.
+// A later lane must preserve the preceding bytes.
+fn partial(xs: [u8]) {
+    for offset in 0..xs.len() - 3 {
+        let v = simd<u8, 4>.load(xs, offset)
+        for i in 0..4 { assert v[i] == xs[offset + i] }
+        if offset + 8 <= xs.len() {
+            let w = simd<u8, 8>.load(xs, offset)
+            let bits = simd<u64, 1>.from_bits(w == simd<u8, 8>.splat(xs[offset]))[0]
+            for i in 0..8 {
+                assert w[i] == xs[offset + i]
+                assert (bits >> (i * 8) & 255) == if w[i] == xs[offset] { 255 } else { 0 }
+            }
+        }
+        if offset + 12 <= xs.len() {
+            let w = simd<u8, 12>.load(xs, offset)
+            for i in 0..12 { assert w[i] == xs[offset + i] }
+        }
+    }
+}
 fn main() {
+    let bytes: List<u8> = (0..259).map(|i| u8.wrapping(i * 83 - i % 7)).collect()
+    partial(bytes)
     mut r = Rng(7)
     i8x16_all(mut r)
     i8x32_all(mut r)

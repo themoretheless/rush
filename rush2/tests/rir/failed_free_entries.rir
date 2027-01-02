@@ -1,0 +1,24 @@
+; A handler invoked by region_free fails before the other handler ran.
+; The failed handler must never run a second time during unwinding.
+; out: 22
+; out: 11
+; trap: 18
+func @close_value(i64) -> (i64) {
+b0:
+  %0 = param.i64 0
+  callx @rt_test_print(%0)
+  %1 = icmp.ne.i64 %0, 22
+  chk %1, site 18
+  ret 0
+}
+
+func @main() -> (i64) {
+b0:
+  %0 = slot.i64 48 align 16
+  mfill %0, 0, 48
+  %1 = addr.i64 @close_value
+  %2 = callx.i64 @rt_region_close(%0, %1, 11)
+  %3 = callx.i64 @rt_region_close(%0, %1, 22)
+  callx @rt_region_free(%0)
+  ret 0
+}

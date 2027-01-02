@@ -25,6 +25,7 @@
 
 ZEROS Lsilent, 4, 2  // 1 = the program does not want to be ended
 ZEROS Lreported, 4, 2
+ZEROS Lstagger, 4, 2
 
 TEXTS
 Lt_head:
@@ -97,7 +98,16 @@ INNER rt__sleep_watching
     cmp x0, #1
     b.ne 2f
     bl _rt__stall_look
-    lsl x9, x23, #1
+    // If several threads inspected the process together, each may have
+    // seen the others awake. Keep the first check at one second. Spread
+    // retries over a quarter second, as on x64. A coprime step keeps
+    // consecutive probes far apart even when the clock coalesces timers.
+    ADDRESS x10, Lstagger
+    mov w9, #97
+    ldadd w9, w9, [x10]
+    and x9, x9, #255
+    lsl x9, x9, #20
+    add x9, x9, x23, lsl #1
     lsr x10, x9, #LOOK_LAST_BITS
     cmp x10, #0
     csel x23, x9, x23, eq
@@ -210,7 +220,8 @@ LOCAL Lnumbered
 3:  subs w12, w12, w0                   // so many stand in front of it
     b.lo 5f
     ldr x0, [x9, #THREADS_ALL]
-4:  add x11, x0, #THREAD_ASLEEP
+4:  cbz x0, 5f                         // a sleeper may have woken between the two walks
+    add x11, x0, #THREAD_ASLEEP
     ldr x11, [x11]
     cbz x11, 6f
     cbz w12, 7f

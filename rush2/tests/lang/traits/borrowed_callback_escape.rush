@@ -1,0 +1,11 @@
+//! spec: 2.4 the borrowed environment of a callback cannot leave the call
+//! error: E0413 at 5:78: borrowed callback
+trait Save { fn get(self, f: fn(int) -> int) -> dyn fn(int) -> int }
+struct Hold { }
+impl Save for Hold { fn get(self, f: fn(int) -> int) -> dyn fn(int) -> int { |x| f(x) } }
+fn main() {
+    let obj: dyn Save = Hold()
+    mut n = 0
+    let kept = obj.get(|x| { n += x; n })
+    print(kept(2))
+}

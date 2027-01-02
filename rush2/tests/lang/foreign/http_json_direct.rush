@@ -1,0 +1,14 @@
+//! spec: 9.3 parsing a response body keeps the options and the same result
+//! expect:
+//! | Ok(7)
+//! | true
+//! | true
+//! fixed: 8:     json.parse_bytes<int>(r.body, strict: true, depth: 8)
+fn read(r: http.Response) -> int ! Error {
+    json.parse<int>(r.body, strict: true, depth: 8)
+}
+fn main() {
+    print(read(http.Response(body: "7")))
+    print(read(http.Response(body: [255])).is_err())
+    print(read(http.Response(body: "bad")).is_err())
+}

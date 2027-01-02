@@ -58,6 +58,11 @@ fn list_of(mut t: Ast, mut work: Ints, from: int) -> int {
     work.n = from
     return at
 }
+fn list_one(mut t: Ast, x: int) -> int {
+    let at = ints_push(t.pool, 1)
+    ints_push(t.pool, x)
+    return at
+}
 fn list_len(t: Ast, list: int) -> int { return t.pool.d[list] }
 fn list_at(t: Ast, list: int, i: int) -> int { return t.pool.d[list + 1 + i] }
 
@@ -80,10 +85,10 @@ fn N_UNIT() -> int { return 8 }       // ()
 fn N_FSTR() -> int { return 9 }       // a = list of N_STR and N_FMT
 fn N_FMT() -> int { return 10 }       // a = expression, b = record F_*, 0 = no format
 fn N_NAME() -> int { return 11 }      // a = name
-fn N_FIELD() -> int { return 12 }     // a = object, b = name; a = 0 for .circle, a variant of the enum that is wanted
+fn N_FIELD() -> int { return 12 }     // a = object, b = name; a = 0 for .circle, d = 1 for the implicit .call of a value
 fn N_TUPAT() -> int { return 13 }     // a = object, b = number: t.0
 fn N_CALL() -> int { return 14 }      // a = what is called, b = list of N_ARG, c = 1 when a stands in parentheses: (self.keep)(x) calls a value, not a method
-fn N_ARG() -> int { return 15 }       // a = expression, b = name or 0, c = 1 for the dots of S(..old, x: 1) and f(..args)
+fn N_ARG() -> int { return 15 }       // a = expression, b = name or 0, c = 1 for ..old, d = 1 for name: and 2 for {name} in a pattern
 fn N_INST() -> int { return 16 }      // a = name or path, b = list of types: f<int>
 fn N_INDEX() -> int { return 17 }     // a = object, b = list of indices (N_RANGE for a part, N_FROMEND for ^i)
 fn N_RANGE() -> int { return 18 }     // a = from or 0, b = to or 0, c = 1 for ..=
@@ -97,8 +102,8 @@ fn N_MUT() -> int { return 25 }       // a = place: mut x
 fn N_IF() -> int { return 26 }        // a = condition, b = block, c = block, N_IF or 0
 fn N_LETCOND() -> int { return 27 }   // a = pattern, b = expression, only inside conditions
 fn N_MATCH() -> int { return 28 }     // a = value, b = list of N_ARM
-fn N_ARM() -> int { return 29 }       // a = pattern, b = guard or 0, c = body
-fn N_BLOCK() -> int { return 30 }     // a = list of statements, b = last expression or 0
+fn N_ARM() -> int { return 29 }       // a = pattern, b = guard or 0, c = body. In select: b = channel or delay, d = source call
+fn N_BLOCK() -> int { return 30 }     // a = list of statements, b = last expression or 0, c = select arms for formatting, d = 1 for a callable bound as a closure
 fn N_CLOSURE() -> int { return 31 }   // a = list of N_CPAR, b = result type or 0, c = body, d = local function number; the body may be a statement: |mut v| v += 1
 fn N_CPAR() -> int { return 32 }      // a = pattern, b = type or 0, c = 1 for mut
 fn N_ARRAY() -> int { return 33 }     // a = list
@@ -109,7 +114,7 @@ fn N_SPAWN() -> int { return 37 }     // a = expression
 fn N_SCOPE() -> int { return 38 }     // a = block, b = list of N_ARG
 fn N_ATTEMPT() -> int { return 39 }   // a = block
 fn N_REGION() -> int { return 40 }    // a = block
-fn N_HOLE() -> int { return 41 }      // a = name or 0
+fn N_HOLE() -> int { return 41 }      // a = name or 0; after checking: b, c = lists of visible and fitting locals, d = diagnostic + 1
 fn N_OLD() -> int { return 42 }       // a = expression, only in contracts
 fn N_QUANT() -> int { return 43 }     // a = 0 forall 1 exists, b = name, c = sequence, or a type (forall x: u8), d = body; several names are nested
 fn N_REDUCE() -> int { return 44 }    // a = name of the reduction, b = list of N_ARG (index name, range or 0), c = body: sum[k](...)
@@ -162,7 +167,7 @@ fn P_WILD() -> int { return 80 }      // _
 fn P_LIT() -> int { return 81 }       // a = literal expression (N_UN for a negative number, N_NONE)
 fn P_RANGE() -> int { return 82 }     // a = from or 0, b = to or 0, c = 1 for ..=
 fn P_BIND() -> int { return 83 }      // a = name, b = pattern or 0, c = 1 for mut, d = 1 in the pattern of a loop or of a closure; rf = local, or the variant or constant when the name is one
-fn P_CTOR() -> int { return 84 }      // a = path expression, b = list of N_ARG (a = pattern), c = 1 when .. stands at the end
+fn P_CTOR() -> int { return 84 }      // a = path, 0 to infer the structure in {x, y}, b = N_ARG patterns, c = 1 for ..
 fn P_TUPLE() -> int { return 85 }     // a = list
 fn P_RUN() -> int { return 86 }       // a = list of patterns in front, b = list behind, c = 1 with .., d = name of the middle or 0
 fn P_OR() -> int { return 87 }        // a = list
@@ -206,7 +211,8 @@ fn D_ATYPE() -> int { return 127 }    // a = name, b = type or 0, c = list of bo
 // Record of what stands in front of a parameter, field or variant
 fn M_DOC() -> int { return 0 }        // start of the documentation text, M_DOC + 1 = its end, 0 0 = none
 fn M_ATTRS() -> int { return 2 }      // list of D_ATTR
-fn M_SIZE() -> int { return 3 }
+fn M_GROUP() -> int { return 3 }      // on the first member only, all members sharing a written type
+fn M_SIZE() -> int { return 4 }
 
 // Record of a declaration. Not every kind uses every field. The name of a test or bench is its text.
 // use: R_RESULT = path expression, R_ITEMS = list of N_NAME for use a.{b, c}, the name of the node is the new one (0 for a list)

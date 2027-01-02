@@ -1,0 +1,14 @@
+//! spec: 5.3 break and continue in an arm target the surrounding loop
+//! expect:
+//! | Some(19)
+fn main() {
+    let ch = Channel<int>(2)
+    ch.send(37)
+    ch.send(19)
+    loop {
+        select {
+            v = ch.recv() => if v == Some(37) { continue } else { print(v); break }
+            timeout(Duration.from_millis(0)) => panic("bad")
+        }
+    }
+}

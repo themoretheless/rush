@@ -1,0 +1,25 @@
+//! spec: 5.3 all messages arrive once across ring and heap queues
+//! expect:
+//! | (4005, 270, None, None)
+fn main() {
+    let left = Channel<int>(1)
+    let right = Channel<str>(1)
+    let writer = spawn {
+        for i in 0..90 {
+            left.send(i)
+            right.send("abc")
+        }
+    }
+    mut count = 0
+    mut total = 0
+    for _ in 0..180 {
+        select {
+            y = right.recv() => { count += y.unwrap().len() }
+            x = left.recv() => { total += x.unwrap() }
+            timeout(Duration.from_secs(5)) => panic("timeout")
+        }
+    }
+    writer.join()
+    left.close()
+    print((total, count, left.recv(), right.try_recv()))
+}

@@ -267,6 +267,7 @@ fn w_pattern(f: Front, mut w: Pen, n: int, open: int) {
         return
     }
     if k == P_CTOR() {
+        if a == 0 { w_parts(f, w, b, 0, 0 - 1, c, 123, to - 1) ; return }
         w_expr(f, w, a, 0)
         if b != 0 || c == 1 || f.ast.k.d[a] == N_NAME() { w_parts(f, w, b, 0, 0 - 1, c, 40, to - 1) }
         return
@@ -305,6 +306,7 @@ fn w_choices(f: Front, mut w: Pen, list: int, open: int) {
 fn w_parts(f: Front, mut w: Pen, list: int, behind: int, rest: int, dots: int, open: int, shut: int) {
     w_c(w, open)
     let n = list_len(f.ast, list)
+    if open == 123 && n + dots > 0 { w_c(w, 32) }
     for i in irange(0, n) {
         let x = list_at(f.ast, list, i)
         if i > 0 { w_s(w, ", ") }
@@ -317,6 +319,7 @@ fn w_parts(f: Front, mut w: Pen, list: int, behind: int, rest: int, dots: int, o
         for j in irange(0, list_len(f.ast, behind)) { w_s(w, ", ") ; w_part_pattern(f, w, list_at(f.ast, behind, j)) }
     }
     w_inline_shut(f, w, shut)
+    if open == 123 && n + dots > 0 { w_c(w, 32) }
     w_c(w, w_closer(open))
 }
 
@@ -326,6 +329,8 @@ fn w_part_pattern(f: Front, mut w: Pen, n: int) {
     if f.ast.k.d[n] == N_ARG() {
         x = f.ast.a.d[n]
         if w.next < f.ast.at.d[n] { w_inline(f, w, f.ast.at.d[n]) }
+        if f.ast.d.d[n] == 2 { w_pattern(f, w, x, 1) ; return }
+        if f.ast.d.d[n] == 1 { w_name(f, w, f.ast.b.d[n]) ; w_c(w, 58) ; return }
         if f.ast.b.d[n] != 0 { w_name(f, w, f.ast.b.d[n]) ; w_s(w, ": ") }
     }
     mut first = x

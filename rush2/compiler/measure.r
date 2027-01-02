@@ -594,19 +594,22 @@ fn node_is(s: Service, n: int, name: Bytes) -> bool {
 fn why_loops(s: Service, m: Ir, p: Opt, mut o: Bytes) {
     mut told = 0
     for own in irange(0, 2) {
-        for i in irange(0, p.g.w.x.notes.n / 5) {
-            let at = why_home(s, m, p.g.w.x.notes.d[5 * i + 1])
+        for i in irange(0, p.g.w.x.notes.n / VEC_NOTE()) {
+            let at = why_home(s, m, p.g.w.x.notes.d[VEC_NOTE() * i + 1])
             // A loop is looked at several times: the last word counts
             mut again = false
-            for k in irange(i + 1, p.g.w.x.notes.n / 5) { if why_home(s, m, p.g.w.x.notes.d[5 * k + 1]) == at { again = true } }
+            for k in irange(i + 1, p.g.w.x.notes.n / VEC_NOTE()) { if why_home(s, m, p.g.w.x.notes.d[VEC_NOTE() * k + 1]) == at { again = true } }
             if again || at == 0 || b2i(why_mine(s, m, pos_file(at))) == own { continue }
             told += 1
             if told > 16 { continue }
             put_str(o, "loop at ") ; why_spot(s, m, at, o)
             if own == 1 { put_str(o, " (library)") }
-            let no = p.g.w.x.notes.d[5 * i + 2]
+            let no = p.g.w.x.notes.d[VEC_NOTE() * i + 2]
             if no == 0 {
-                put_str(o, ": vectors, ") ; put_int(o, p.g.w.x.notes.d[5 * i + 3]) ; put_str(o, " rounds in one, ") ; put_int(o, p.g.w.x.notes.d[5 * i + 4]) ; put_str(o, " of them at a time")
+                put_str(o, ": vectors, ") ; put_int(o, p.g.w.x.notes.d[VEC_NOTE() * i + 3]) ; put_str(o, " rounds in one, ") ; put_int(o, p.g.w.x.notes.d[VEC_NOTE() * i + 4]) ; put_str(o, " of them at a time")
+                if p.g.w.x.notes.d[VEC_NOTE() * i + 5] != 0 {
+                    put_str(o, ". A group with an early exit runs again, one round after the other, up to the first exit")
+                }
             } else {
                 put_str(o, ": one round after the other, ") ; put_str(o, vec_reason(no))
                 if own == 0 { hint_put(s, m, no, at, o) }
@@ -770,10 +773,10 @@ fn cost_lines(mut s: Service, rows: Ints, mut o: Bytes) -> bool {
             put_slice(o, names.d, from, i2 - from)
             put(o, 32) ; put_int(o, body_counts(g.m, f, true)) ; put(o, 32) ; put_int(o, body_counts(g.m, f, false))
             mut slow = 0
-            for q in irange(0, p.g.w.x.notes.n / 5) {
-                if p.g.w.x.notes.d[5 * q] != f || p.g.w.x.notes.d[5 * q + 2] == 0 { continue }
+            for q in irange(0, p.g.w.x.notes.n / VEC_NOTE()) {
+                if p.g.w.x.notes.d[VEC_NOTE() * q] != f || p.g.w.x.notes.d[VEC_NOTE() * q + 2] == 0 { continue }
                 mut again = false
-                for q2 in irange(q + 1, p.g.w.x.notes.n / 5) { if p.g.w.x.notes.d[5 * q2] == f && p.g.w.x.notes.d[5 * q2 + 1] == p.g.w.x.notes.d[5 * q + 1] { again = true } }
+                for q2 in irange(q + 1, p.g.w.x.notes.n / VEC_NOTE()) { if p.g.w.x.notes.d[VEC_NOTE() * q2] == f && p.g.w.x.notes.d[VEC_NOTE() * q2 + 1] == p.g.w.x.notes.d[VEC_NOTE() * q + 1] { again = true } }
                 if !again { slow += 1 }
             }
             put(o, 32) ; put_int(o, slow) ; put(o, 10)

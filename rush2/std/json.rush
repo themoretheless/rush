@@ -20,6 +20,16 @@
     attempt { read_text<T>(text, strict, depth)? }
 }
 
+/// Checks UTF-8 and reads JSON, reporting both failures through the same result.
+///
+/// ```
+/// assert parse_bytes<int>("42".bytes())? == 42
+/// assert parse_bytes([255]).is_err()
+/// ```
+pub fn parse_bytes<T = Json>(text: [u8], strict: bool = false, depth: int = 128) -> T ! Error notrap {
+    attempt { read_text<T>(str.from_utf8(text)?, strict, depth)? }
+}
+
 fn read_text<T>(text: str, strict: bool, depth: int) -> T ! Error {
     mut r = JsonReader(text, text.bytes(), left: depth, strict: strict)
     let x = r.read<T>()?
@@ -78,6 +88,13 @@ pub trait JsonForm {
         s.out += "{\"type\":\"array\",\"items\":"
         s.of<Self>()
         s.out += '}'
+    }
+    /// Fixed arrays use the element schema once, with an exact length.
+    /// Types with a non-array encoding may override this like write_list_schema.
+    fn write_fixed_schema(mut s: JsonSchema, count: int) {
+        s.out += "{\"type\":\"array\",\"items\":"
+        s.of<Self>()
+        s.out += f",\"minItems\":{count},\"maxItems\":{count}}}"
     }
 }
 
@@ -754,6 +771,7 @@ impl JsonForm for u8 {
     fn read_list(mut r: JsonReader) -> List<u8> ! Error { let from = r.place(); match base64.decode(r.string()?) { Ok(b) => Ok(b), Err(_) => Err(r.expected_at(from, "bytes in base64")) } }
     fn write_list(xs: [u8], mut w: JsonWriter) { w.text(if w.raw { f"\0{base64.encode(xs)}" } else { base64.encode(xs) }) }
     fn write_list_schema(mut s: JsonSchema) { s.out += "{\"type\":\"string\",\"contentEncoding\":\"base64\"}" }
+    fn write_fixed_schema(mut s: JsonSchema, count: int) { u8.write_list_schema(mut s) }
 }
 impl JsonForm for f64 {
     fn read_json(mut r: JsonReader) -> f64 ! Error { r.float<f64>() }
@@ -890,7 +908,7 @@ impl<T, n> JsonForm for [T; n] {
         Ok(out)
     }
     fn write_json(self, mut w: JsonWriter) { T.write_list(self, mut w) }
-    fn write_schema(mut s: JsonSchema) { T.write_list_schema(mut s) }
+    fn write_schema(mut s: JsonSchema) { T.write_fixed_schema(mut s, n) }
 }
 impl<T> JsonForm for Set<T> {
     fn read_json(mut r: JsonReader) -> Set<T> ! Error { Ok(Set.from(read_elements<T>(mut r)?)) }

@@ -9,6 +9,9 @@
 
 @trusted("docs/runtime.md") extern fn rt_spin() uses shared
 // A ring for values of up to 8 bytes, runtime/arm64/ring.S
+@trusted("docs/runtime.md") extern fn rt_ring_guard(ring: int, enter: int) uses shared
+@trusted("docs/runtime.md") extern fn rt_ring_reuse(ring: int, first: int) -> int uses shared
+@trusted("docs/runtime.md") @writes(at) extern fn rt_ring_page(at: Ptr<int>, page: int) uses shared
 @trusted("docs/runtime.md") extern fn rt_ring_put(ring: int, v: int, wait: int) -> int uses shared
 @trusted("docs/runtime.md") @writes(v) extern fn rt_ring_take(ring: int, v: Ptr<int>, wait: int) -> int uses shared
 @trusted("docs/runtime.md") extern fn rt_ring_look(ring: int, room: int) -> int uses shared
@@ -104,10 +107,20 @@ impl<T> Line<T> {
     }
 }
 /// The ring, in numbers of 8 bytes from its base (runtime/arm64/ring.S): the number of the next value that comes and, at 16, of
-/// the next one that goes, each with a limit up to which nobody has to look; at 32 the number of places - 1, a power of two, then the capacity and who waits for a value and for room; from 48 on
-/// the places, a turn and a value each
+/// the next one that goes. Each has a limit up to which nobody has to look. At 32 the number of places minus one,
+/// then capacity and the counts waiting for a value or room. At 36 the sides trying a block, at 37 the first block size minus one.
+/// At 38 the padding before the last short block. Bit 8 of word 37 selects a page directory after the 48-word header,
+/// with the oldest live page's first number at 39 and the directory lock at 40. Otherwise blocks of turns and values
+/// follow the header.
 const HEAD = 48
-const PLACES_MOST = 1 << 16
+// Keep interleaved cells on x86-64, in the interpreter and with older compilers.
+const BLOCKS = mem.ARCH == "arm64" && mem.ENGINE == "native"
+const GROUP_LEN = 128
+const PLACES_MOST = if BLOCKS { 1 << 31 } else { 1 << 16 }
+// Places on one page of turns and values, also in ring.S and vm_ring.
+const PAGE_SHIFT = 13
+const PAGE_LEN = 1 << PAGE_SHIFT
+const PAGED = 1 << 8
 const PAGE = 16384
 fn number_of(p: Ptr<int>) -> int {
     mut a = p
@@ -118,13 +131,24 @@ enum Offered { Sent, Full, Soon, Shut }
 const WAIT = 0
 const OVER = 1
 const SOON = 2
+// Internal result of finish_take. The payload is valid after waking a waiter.
+const TAKEN = 3
 /// So long a task sleeps when what it needs is on its way
 const SOON_NS = 100_000
 
 impl<T> Channel<T> {
     /// Adds v, waits for room if there is none. A closed channel ends the task: nobody would take the value
     @alias("put") pub fn send(self, v: T) uses shared, waits {
-        if self.is_small() && self.put_in(v, 0) == Sent { return }
+        // A blocking send can briefly poll a full slot. Never poll for try_send.
+        let first = if const BLOCKS { 3 } else { 0 }
+        // Keep the ordinary success edge free of the retry status and wake handling.
+        if self.is_small() {
+            mut word = 0
+            Ptr.of(mut word).cast<T>().store(0, v)
+            let got = rt_ring_put(self.cells(), word, first)
+            if got == 0 { return }
+            if self.finish_put(word, first, got) == Sent { return }
+        }
         self.send_late(v)
     }
     /// There is no room at once, or the values do not go through the ring
@@ -162,8 +186,14 @@ impl<T> Channel<T> {
         if self.is_small() {
             // On arm64 a blocking receive can briefly poll a single slot before returning WAIT.
             let first = if const mem.ARCH == "arm64" { 3 } else { 0 }
-            let (v, state) = self.take_out(first)
-            if state == OVER { return v }
+            mut word = 0
+            let got = rt_ring_take(self.cells(), Ptr.of(mut word), first)
+            if got != 0 {
+                let state = self.finish_take(got)
+                if state == OVER { return None }
+                if state != TAKEN { return self.recv_late() }
+            }
+            return Some(Ptr.of(mut word).cast<T>().load(0))
         }
         self.recv_late()
     }
@@ -192,7 +222,7 @@ impl<T> Channel<T> {
     /// Nothing more can be sent. What is in it can still be taken: ```let c = Channel<int>(1); c.close(); !c.try_send(1)```
     pub fn close(self) uses shared {
         if self.is_small() { rt_ring_close(self.cells()) } else { hold(self.line, |mut q| q.closed = true) }
-        signal(self.came, true)
+        arrival(self.came, true)
         signal(self.left, true)
     }
 
@@ -211,7 +241,7 @@ impl<T> Channel<T> {
             else if q.len() >= most { if wait { q.givers += 1 }; (Full, 0) }
             else { q.back.push(v); (Sent, q.takers) }
         })
-        if takers > 0 { signal(self.came, false) }
+        if takers > 0 { arrival(self.came, false) }
         r
     }
 
@@ -237,7 +267,10 @@ impl<T> Channel<T> {
     }
     @cold fn make_ring(self) -> int uses shared {
         let most = self.capacity.max(1)
-        let places = 1 << 64 - (most.max(2) - 1).leading_zeros()
+        let rounded = 1 << 64 - (most.max(2) - 1).leading_zeros()
+        // A short ring has one or two blocks. Larger rings use a mask
+        // and start every block on a multiple of GROUP_LEN.
+        let places = if BLOCKS && most < 2 * GROUP_LEN { most.max(2) } else { rounded }
         hold(self.ring, |mut r| {
             // The first user chooses the capacity under the lock. A
             // reserved slot may be used only for that exact capacity.
@@ -248,23 +281,86 @@ impl<T> Channel<T> {
                 // exchange of a line takes four times as long (32 of 32 runs, 0 of 160 at five other places). So a large ring has a fixed one
                 let page = if places >= 64 { PAGE } else { 128 }
                 let at = if places >= 64 { PAGE * 3 / 4 } else { 0 }
-                r = [0; HEAD + 2 * places + page / 8]
+                // Keep the blocks on separate cache lines. On a
+                // short block, the release and values can share a line.
+                let first = if places >= 32 { (places >> 1) & ~15 } else { places }
+                let last = if first == places { places } else { places - first }
+                let pad = if BLOCKS && places < 2 * GROUP_LEN && last > 8 {
+                    if last < 16 { (1 - last) & 15 } else { if (last & 15) <= 8 { -(2 * last) & 15 } else { -last & 15 } }
+                } else { 0 }
+                // Each page contains whole groups. Reserve just a directory
+                // until a producer first needs a place on one of them.
+                let paged = BLOCKS && places > 1 << 16
+                let words = if paged { places >> PAGE_SHIFT } else { 2 * places + pad }
+                r = [0; HEAD + words + page / 8]
                 let p = mem.ptr(r)
                 let base = p.add((at -% number_of(p) & page - 1) / 8)
                 base.store(32, places - 1)
                 base.store(33, most)
-                for i in 0..places { base.store(HEAD + 2 * i, i) }
+                if const BLOCKS {
+                    if paged {
+                        base.store(37, PAGED + GROUP_LEN - 1)
+                    } else if places < 2 * GROUP_LEN {
+                        base.store(37, first - 1)
+                        base.store(38, pad)
+                        let start = if first == places { HEAD + pad } else { HEAD }
+                        for i in 0..first { base.store(start + i, i) }
+                        for i in first..places { base.store(HEAD + first + pad + i, i) }
+                    } else {
+                        base.store(37, GROUP_LEN - 1)
+                        for i in 0..places { base.store(HEAD + i + (i & ~(GROUP_LEN - 1)), i) }
+                    }
+                } else { for i in 0..places { base.store(HEAD + 2 * i, i) } }
                 self.place.store(number_of(base))
             }
             self.place.load()
         })
     }
-    /// wait: 0 = no, 1 = this task will sleep when there is no room, 2 = it has slept and tries again
+    /// wait: 0 = no, 1 = this task will sleep when there is no room, 2 = it has slept and tries again, 3 initial blocking poll
     @inline fn put_in(self, v: T, wait: int) -> Offered uses shared {
         mut word = 0
         Ptr.of(mut word).cast<T>().store(0, v)
         let got = rt_ring_put(self.cells(), word, wait)
         if got == 0 { return Sent }
+        self.finish_put(word, wait, got)
+    }
+    @cold fn finish_put(self, word: int, wait: int, got: int) -> Offered uses shared {
+        if const BLOCKS { if got < 0 { return self.add_page(word, wait, got) } }
+        self.offered(got)
+    }
+    // A negative result names a missing page. Nobody has claimed a
+    // place on it yet. Another producer may already have helped us.
+    @cold fn add_page(self, word: int, wait: int, missing: int) -> Offered uses shared {
+        mut got = missing
+        while got < 0 {
+            let first = ~got << PAGE_SHIFT
+            hold(self.ring, |mut r| {
+                let p = mem.ptr(r)
+                let base = p.add((PAGE * 3 / 4 -% number_of(p) & PAGE - 1) / 8)
+                // Exclude a group moving a page between directory slots.
+                rt_ring_guard(number_of(base), 1)
+                let entry = base.add(HEAD + ((first & base.load(32)) >> PAGE_SHIFT))
+                if entry.load(0) == 0 && first >= base.load(39) {
+                    // A page is borrowed only after every reader returned
+                    // every place on it, including any unfinished group.
+                    mut old = rt_ring_reuse(number_of(base), first)
+                    let start = if old != 0 { Ptr.of(mut old).cast<Ptr<int>>().load(0) }
+                    else {
+                        let cells = mem.alloc<int>(mem.region_of(mut r).0, 2 * PAGE_LEN + 16)
+                        let page = cells.add((-number_of(cells) & 127) / 8)
+                        for i in 0..PAGE_LEN { page.store(i + (i & ~(GROUP_LEN - 1)), first + i) }
+                        page
+                    }
+                    rt_ring_page(entry, number_of(start))
+                }
+                rt_ring_guard(number_of(base), 0)
+            })
+            got = rt_ring_put(self.cells(), word, wait)
+        }
+        if got == 0 { return Sent }
+        self.offered(got)
+    }
+    @inline fn offered(self, got: int) -> Offered uses shared {
         if got & 2 != 0 { return if got == 2 { Full } else if got == 10 { Soon } else { Shut } }
         self.pass_on(got, false)
         Sent
@@ -272,14 +368,24 @@ impl<T> Channel<T> {
     @inline fn take_out(self, wait: int) -> (T?, int) uses shared {
         mut word = 0
         let got = rt_ring_take(self.cells(), Ptr.of(mut word), wait)
-        if got & 2 != 0 { if got == 7 { signal(self.came, true) }; return (None, if got == 2 { WAIT } else if got == 10 { SOON } else { OVER }) }
-        if got != 0 { self.pass_on(got, true) }
+        if got != 0 {
+            let state = self.finish_take(got)
+            if state != TAKEN { return (None, state) }
+        }
         (Some(Ptr.of(mut word).cast<T>().load(0)), OVER)
+    }
+    @cold fn finish_take(self, got: int) -> int uses shared {
+        if got & 2 == 0 {
+            self.pass_on(got, true)
+            return TAKEN
+        }
+        if got == 7 { arrival(self.came, true) }
+        if got == 2 { WAIT } else if got == 10 { SOON } else { OVER }
     }
     /// What the ring says: 1 = one of the other side has to be woken, 4 = one of this side, for whom there is something as well
     @cold fn pass_on(self, got: int, taker: bool) uses shared {
-        if got & 1 != 0 { signal(if taker { self.left } else { self.came }, false) }
-        if got & 4 != 0 { signal(if taker { self.came } else { self.left }, false) }
+        if got & 1 != 0 { if taker { signal(self.left, false) } else { arrival(self.came, false) } }
+        if got & 4 != 0 { if taker { arrival(self.came, false) } else { signal(self.left, false) } }
     }
 
     /// A task that was asked to end waits no more. The signal it may have taken belongs to another one
@@ -287,13 +393,88 @@ impl<T> Channel<T> {
         if self.is_small() {
             // The wake that it may have got belongs to another one
             rt_ring_leave(self.cells(), if taker { 0 } else { 1 })
-            signal(if taker { self.came } else { self.left }, true)
+            if taker { arrival(self.came, true) } else { signal(self.left, true) }
             return
         }
         let more = hold(self.line, |mut q| {
             if taker { q.takers -= 1; q.takers > 0 && q.len() > 0 } else { q.givers -= 1; q.givers > 0 && q.len() < self.capacity.max(1) }
         })
-        if more { signal(if taker { self.came } else { self.left }, false) }
+        if more { if taker { arrival(self.came, false) } else { signal(self.left, false) } }
+    }
+}
+
+// A receiver registers with the normal channel queue. Only a send or
+// close that already has to wake a receiver also notifies the selectors.
+// Sample the counter before scanning, so a send between scan and sleep
+// makes rt_wait return at once. Never take a value from a losing arm.
+static SELECT_ACTIVE = Atomic(0)
+static SELECT_EPOCH = Atomic(u32(0))
+@trusted("docs/runtime.md") extern fn rt_now() -> int uses time
+
+fn arrival(count: Atomic<u32>, all: bool) uses shared {
+    signal(count, all)
+    if SELECT_ACTIVE.load() > 0 { signal(SELECT_EPOCH, true) }
+}
+
+/// State of a single receive arm of a select expression.
+pub struct SelectRecv<T> {
+    key: int
+    active: Atomic<bool>
+    waiting: bool = false
+    chosen: bool = false
+    value: T? = None
+}
+
+/// A selection's clock and wakeup state. A timed wait uses one absolute
+/// deadline, including retries after unrelated or spurious wakeups.
+pub struct SelectWait {
+    seen: u32, active: Atomic<bool>, retry: bool = false, deadline: int = 0
+}
+
+impl<T> Channel<T> {
+    fn select_key(self) -> int { number_of(a_ptr(self.came).cast<int>()) }
+    pub fn select_recv(self) -> SelectRecv<T> { SelectRecv(self.select_key(), Atomic(true)) }
+}
+
+impl<T> SelectRecv<T> {
+    pub fn begin_select(mut self) -> SelectWait uses shared {
+        SELECT_ACTIVE.fetch_add(1)
+        SelectWait(SELECT_EPOCH.load(), Atomic(true))
+    }
+
+    pub fn pending(mut self, ch: Channel<T>, mut watch: SelectWait) -> bool uses shared {
+        assert ch.select_key() == self.key && self.active.load() && !self.chosen
+        let (v, state) = ch.take(self.waiting, true)
+        self.waiting = state != OVER
+        if state == SOON { watch.retry = true }
+        self.chosen = state == OVER
+        self.value = v
+        !self.chosen
+    }
+    pub fn withdraw(mut self, ch: Channel<T>) uses shared {
+        assert ch.select_key() == self.key && self.active.swap(false)
+        if self.waiting { ch.leave(true); self.waiting = false }
+    }
+    pub fn selected(mut self) -> bool { self.chosen }
+    pub fn received(self) -> T? { self.value }
+}
+
+impl SelectWait {
+    pub fn bound(mut self, delay: Duration) uses time { self.deadline = rt_now() +| delay.as_nanos().max(0) }
+    fn pause(mut self, ns: int) -> bool uses shared, waits {
+        let limit = if self.retry && (ns < 0 || ns > SOON_NS) { SOON_NS } else { ns }
+        self.retry = false
+        if rt_wait(a_ptr(SELECT_EPOCH), self.seen, limit) == ASKED_TO_END { return false }
+        self.seen = SELECT_EPOCH.load()
+        true
+    }
+    pub fn wait_next(mut self) -> bool uses shared, waits { self.pause(-1) }
+    pub fn before_timeout(mut self) -> bool uses shared, time, waits {
+        let ns = self.deadline - rt_now()
+        ns > 0 && self.pause(ns)
+    }
+    pub fn finish_select(self) uses shared {
+        if self.active.swap(false) { SELECT_ACTIVE.fetch_sub(1) }
     }
 }
 

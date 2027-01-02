@@ -657,7 +657,7 @@ fn answer_send(mut sv: Server, r: int, tool: int, blob: int) {
     }
     sv.y.n = 0
     sc_copy(sv.sch, sch, sv.a, 0, sv.y)
-    if era == 2 { cli_result(sv) ; return }
+    if era == 2 { cli_result(sv, tool) ; return }
     if era == 3 { mut b = bytes_new(sv.y.n) ; put_slice(b, sv.y.d, 0, sv.y.n) ; help_ok(sv, tb(sv.rq, r, R_SRV()) - 1, b) ; return }
     sv.x.n = 0
     tell_result(sv.a, tool, sv.x)
@@ -835,6 +835,11 @@ fn tell_search(j: Json, mut o: Bytes) {
     while k < js_next(j, v) {
         if !first { put(o, 10) }
         first = false
+        // The signature of a module function by itself omits the path needed to call it.
+        let name = js_get(j, k, "name")
+        for i in irange(js_at(j, name), js_at(j, name) + js_size(j, name)) {
+            if j.d.d[i] == 46 { tell(j, name, o) ; put_str(o, "  ") ; break }
+        }
         tell(j, js_get(j, k, "sig"), o)
         if js_get(j, k, "at") >= 0 { put_str(o, "  // ") ; tell(j, js_get(j, k, "at"), o) }
         tell_field(j, k, "doc", "  ", o)

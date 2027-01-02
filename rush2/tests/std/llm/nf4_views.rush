@@ -1,0 +1,41 @@
+//! Odd row lengths exercise both nibbles. Test partial blocks, quantized
+//! scale group boundaries and nested slices without requantization.
+fn verify(matrix: nf4.Matrix, first: int, count: int) {
+    let direct = matrix.rows_view(first, count)
+    let nested = matrix.rows_view(1, 400).rows_view(2, 398).rows_view(first - 3, count)
+    assert direct.bytes() == nested.bytes() && direct.bytes() < matrix.bytes()
+    mut a = [f32(0); 101]
+    mut b = [f32(0); 101]
+    for i in 0..count {
+        matrix.row(first + i, mut a)
+        direct.row(i, mut b)
+        assert a == b
+        for j in 0..101 { assert u32.from_bits(a[j]) == u32.from_bits(b[j]) }
+        nested.row(i, mut b)
+        assert a == b
+        for j in 0..101 { assert u32.from_bits(a[j]) == u32.from_bits(b[j]) }
+    }
+    let x = [f32(0.5); 101]
+    mut full = [f32(0); 401]
+    mut part = [f32(0); count]
+    matrix.products(x, mut full)
+    nested.products(x, mut part)
+    assert full[first..first + count] == part
+    mut out = [f32(0); 101]
+    mut ref = [f32(0); 101]
+    mut upstream = [f32(0); 401]
+    for i in 0..count { upstream[first + i] = 0.125 * f32(i - 7) }
+    matrix.products(upstream, mut ref, transpose: true)
+    direct.products(upstream[first..first + count], mut out, transpose: true)
+    assert ref == out
+}
+fn main() ! Error {
+    mut rng = Rng(seed: 404)
+    mut w = weights.Weights()
+    w.add("base", nn.Mat.randn([401, 101], mut rng))
+    let m = nf4.pack(w.get("base").unwrap())?
+    for (start, count) in [(3, 1), (4, 8), (5, 396), (153, 50), (161, 9), (163, 177), (325, 49), (400, 1)] {
+        verify(m, start, count)
+    }
+    print("NF4 views exact")
+}

@@ -101,11 +101,22 @@ pub fn write_text(path: str, text: str) ! Error uses fs.write(path) { write_byte
 /// ```
 @alias("write")
 pub fn write_bytes(path: str, data: [u8], executable: bool = false) ! Error uses fs.write(path) {
+    put_bytes(path, data, executable, false)
+}
+
+// Model artifacts are used as restart points. Never fall back to
+// truncating a previous artifact if the temporary file cannot be made.
+fn replace_bytes(path: str, data: [u8]) ! Error uses fs.write(path) {
+    put_bytes(path, data, false, true)
+}
+
+fn put_bytes(path: str, data: [u8], executable: bool, atomic: bool) ! Error uses fs.write(path) {
     mut cloned = false
-    let f = door.fresh(path, "write", mut cloned)?
+    // Setting permissions can still fail after the write. Keep the old file until then.
+    let f = door.fresh(path, "write", mut cloned, atomic: atomic || executable)?
     let r = f.put(data)
     if r.is_err() { f.drop(); return r }
-    if executable { sys.fd_mode(f.file.n, 0o755) }
+    if executable { f.set_mode(0o755)? }
     f.commit()?
 }
 
@@ -349,7 +360,7 @@ pub fn copy(from: str, to: str) ! Error uses fs.read(from), fs.write(to) {
     sys.done(sys.fd_info(fd.n, mut i), "copy", from)?
     if i.kind == door.FOLDER { return Err(sys.refuse(NotAFile, "copy", from, "it is a folder", "copy the files that fs.walk gives")) }
     mut cloned = false
-    let f = door.fresh(to, "copy to", mut cloned, fd.n)?
+    let f = door.fresh(to, "copy to", mut cloned, fd.n, atomic: true)?
     if !cloned {
         mut buf = List<u8>()
         loop {
@@ -359,8 +370,8 @@ pub fn copy(from: str, to: str) ! Error uses fs.read(from), fs.write(to) {
             let r = if n < 0 { Err(sys.fault(n, "copy", from)) } else { f.put(buf) }
             if r.is_err() { f.drop(); return r }
         }
-        sys.fd_mode(f.file.n, i.mode & 0o777)
     }
+    f.set_mode(i.mode & 0o777)?
     f.commit()?
 }
 
@@ -456,6 +467,9 @@ pub fn open_rw(path: str) -> File ! Error uses fs.read(path), fs.write(path) { f
 
 fn file_of(fd: SysFd, room: int, path: str) -> File ! Error {
     let s = sys.stream_new(fd.n, room)
+    // The stream owns its own descriptor. Do not retain the original in
+    // the caller's region after File.close(), which can block replacement.
+    fd.close()
     sys.done(s, "open", path)?
     Ok(File(SysStream(s), path))
 }

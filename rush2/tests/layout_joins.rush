@@ -1,0 +1,39 @@
+//! A join of two arrays produces an address. Exercise it when a new
+//! memory layout follows the last filled slot of the scalar type table.
+//! Run with --allow env --allow fs.write --allow proc from the project root.
+fn source(big: int, small: int) -> String {
+    mut s = String()
+    s += "struct Big<n> { a: int"
+    for k in 1..16 { s += f", b{k}: int = 0" }
+    s += " }\nstruct Slot<n> { a: int }\nfn sum(v: int) -> int {\n    mut n = 0\n"
+    // Approach the boundary in blocks of sixteen, then cross it one
+    // scalar at a time. Each different array length needs a fresh row.
+    for i in 1..=big {
+        s += f"    let p{i} = Big<{i}>(v); n += p{i}.a\n"
+    }
+    for i in 1..=small {
+        s += f"    let q{i} = Slot<{i}>(v); let a{i} = if v > 0 "
+        s += "{ " + f"[q{i}.a; {big + i}]" + " } else { " + f"[v + 1; {big + i}]" + " }"
+        s += f"; n += a{i}[0]\n"
+    }
+    s += "    n\n}\nfn main() { print(sum(1)); print(sum(-1)) }\n"
+    s
+}
+
+fn main() ! Error {
+    let rush = env.get("RUSH") ?? "build/rush"
+    let file = path.join(fs.temp_dir()?, "arrays.rush")
+    for size in [1024, 2048] {
+        let big = size / 16 - 4
+        let small = 96
+        fs.write_text(file, source(big, small))?
+        for mode in [["--interp"], ["--copies", "--paranoid"]] {
+            mut args: List<str> = ["run", "--no-proof-cache"]
+            for flag in mode { args.push(flag) }
+            args.push(file)
+            let r = proc.run(rush, args, check: false)?
+            assert r.status == 0 && r.stdout == f"{big + small}\n{-big}\n", r.stderr + r.stdout
+        }
+        print(f"{size} scalar slots, both branches and modes passed")
+    }
+}

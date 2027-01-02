@@ -1,0 +1,18 @@
+; Seed 53. Updating an earlier piece does not keep it alive after reset.
+; needs: strict
+; misuse: reading 8 bytes at offset 32 of a chunk of a region with 4096 bytes, which were never written
+func @main() -> (i64) {
+b0:
+  %0 = slot.i64 48 align 16
+  mfill %0, 0, 48
+  %1 = callx.i64 @rt_region_more(%0, 16, 16) keeps
+  mfill %1, 235, 16
+  %2 = load.i64 %0[0]
+  %5 = add.i64 %2, 32
+  store.i64 %5, %0[0]
+  mfill %2, 55, 32
+  %3 = aand.i64 %1, 5
+  callx @rt_region_reset(%0)
+  %4 = load.i64 %1[0]
+  ret %4
+}

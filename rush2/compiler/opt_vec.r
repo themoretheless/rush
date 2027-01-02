@@ -2298,6 +2298,7 @@ fn vec_note(mut g: Cfg, f: int, at: int, done: bool) {
     ints_push(g.w.x.notes, g.w.x.now.why)
     ints_push(g.w.x.notes, if done { g.w.x.now.rounds } else { 0 })
     ints_push(g.w.x.notes, if done { g.w.x.now.wide } else { 0 })
+    ints_push(g.w.x.notes, b2i(done && ve_leaves(g)))
 }
 
 // Nobody asks for the statements about memory any more, and the back ends do not know them
@@ -2334,6 +2335,7 @@ fn vec_opt(mut m: Ir, mut g: Cfg, f: int) -> bool {
     cfg_build(g, m, f)
     if !lp_any(g) { return vec_forget(m, g) }
     lp_doubt(m, g)
+    lp_table(g, m)
     lp_canon(m, g, f)
     g.w.grown = 0
     mut any = hc_loops(m, g, f)

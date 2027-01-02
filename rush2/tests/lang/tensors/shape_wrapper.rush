@@ -1,0 +1,14 @@
+//! spec: 6.4 a user structure holding a complete shape checks narrowing
+//! expect:
+//! | [3, 2]
+//! trap: slice at 8
+//! stderr: tensor dimensions differ
+struct Batch<s> { pub shape: Shape<s> }
+fn up<n>(a: Batch<[n, 2]>) -> Batch<[_, 2]> { a }
+fn down<n>(a: Batch<[_, 2]>, v: nn.Mat<n, 2>) -> Batch<[n, 2]> { a }
+fn main() {
+    let b = Batch<[3, 2]>([3, 2])
+    let v = nn.Mat<2, 2>.zeros([2, 2])
+    print(up(b).shape)
+    print(down(up(b), v).shape)
+}

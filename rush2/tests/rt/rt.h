@@ -110,6 +110,11 @@ void rt_task_hand(Task *t);
 u64 rt_ring_put(i64 *ring, i64 v, u64 wait);
 u64 rt_ring_take(i64 *ring, i64 *v, u64 wait);
 #if defined(__aarch64__)
+void rt_ring_page(i64 *entry, i64 page);
+i64 rt_ring_reuse(i64 *ring, i64 first);
+void rt_ring_guard(i64 *ring, i64 enter);
+i64 *rt_ring_write_span(i64 *ring, i64 *out, i64 least, i64 most);
+i64 *rt_ring_read_span(i64 *ring, i64 *out, i64 least, i64 most);
 i64 *rt_ring_write128(i64 *ring, i64 *turn);
 i64 *rt_ring_read128(i64 *ring, i64 *turn);
 #endif
@@ -151,6 +156,9 @@ i64 rt_now(void);
 i64 rt_wall(void);
 i64 rt_cycles(void);
 void rt_random(void *address, i64 n);
+#if defined(__APPLE__) && defined(__aarch64__)
+void rt_map_seed(void *to);
+#endif
 void rt_test_print(i64 x);
 void rt_test_print_f64(double x);
 void *rt_test_alloc(i64 bytes);

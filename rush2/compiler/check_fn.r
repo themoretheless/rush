@@ -13,6 +13,90 @@ fn ck_closure(mut f: Front, mut c: Check, n: int, want: int) -> int {
     return closure_read(f, c, n, q, known)
 }
 
+// Use the checked value once, at its position in the argument list:
+// { let $receiver = make_layer(); |x| $receiver(x) }. In particular an
+// index or a constructor need not be pure, even for an empty iterator.
+// The real closure checker owns the signature, rights and captures.
+fn call_as_fn(mut f: Front, mut c: Check, n: int, t: int, w: int, wk: int, wa: int) -> int {
+    if n == 0 || f.ast.cv.d[n] != 0 { return 0 }
+    let at = f.ast.at.d[n]
+    let to = f.ast.to.d[n]
+    f.ix.at = at
+    let mark = trail_open(f)
+    let count = method_find(f, t, name_of_str(f.nm, "call"), c.us.got)
+    trail_close(f, mark, false)
+    if count != 1 { return 0 }
+    let d = c.us.got.d[0]
+    if f.de.kind.d[d] != D_FN() { return 0 }
+    sig(f, d)
+    if !has_self(f, d) || param_mut(f, d, 0) { return 0 }
+    // Only the function type at the call site can grant a mutable
+    // argument. Never invent a loan of an ordinary value or of self.
+    let ps = f.ty.a.d[w]
+    for i in irange(0, min2(tl_len(f.ty, ps), info(f, d, I_NPAR()) - 1)) {
+        if param_mut(f, d, i + 1) {
+            let k = kind_of(f, tl_at(f.ty, ps, i))
+            if k != K_MUT() && k != K_MRUN() { return 0 }
+        }
+    }
+
+    let value = node4(f.ast, f.ast.k.d[n], at, to, f.ast.a.d[n], f.ast.b.d[n], f.ast.c.d[n], f.ast.d.d[n])
+    refer(f, c, value, f.ast.rf.d[n], t)
+    // Late resolution must still visit the original method's type arguments.
+    if f.ast.xt.d[n] != 0 {
+        f.ast.xt.d[value] = f.ast.xt.d[n]
+        ints_push(c.us.insts, value)
+    }
+    let name = name_of_str(f.nm, "$receiver")
+    let pat = node4(f.ast, P_BIND(), at, to, name, 0, 0, 1)
+    let decl = node3(f.ast, N_LET(), at, to, pat, 0, value)
+    let receiver = node3(f.ast, N_NAME(), at, to, name, 0, 0)
+    let fun = node(f.ast, N_CLOSURE(), at, to)
+    f.ast.k.d[n] = N_BLOCK()
+    f.ast.a.d[n] = list_one(f.ast, decl)
+    f.ast.b.d[n] = fun
+    f.ast.c.d[n] = 0
+    f.ast.d.d[n] = 1
+    f.ast.rf.d[n] = 0
+    f.ast.xt.d[n] = 0
+    let open = scope_in(c)
+    let v = local_new(f, c, name, pat, t, 0, LK_VAR())
+    local_show(f, c, v)
+    refer(f, c, pat, ref_make(RK_LOCAL(), v), t)
+    locals_from(f, c, v, decl)
+    // A dyn fn must copy its environment before the temporary leaves scope.
+    let raw = call_closure(f, c, fun, w, receiver, d)
+    let result = convert(f, c, fun, raw, w, wk, wa)
+    scope_out(f, c, open)
+    return typed(f, c, n, result)
+}
+
+fn call_closure(mut f: Front, mut c: Check, n: int, w: int, receiver: int, d: int) -> int {
+    let at = f.ast.at.d[n]
+    let to = f.ast.to.d[n]
+    let arity = tl_len(f.ty, f.ty.a.d[w])
+    mut ps = ints_new(arity + 1)
+    mut args = ints_new(arity + 1)
+    for i in irange(0, arity) {
+        mut b = bytes_new(16)
+        put_str(b, "$call")
+        put_int(b, i)
+        let name = name_of(f.nm, b.d, 0, b.n)
+        let pat = node4(f.ast, P_BIND(), at, to, name, 0, 0, 1)
+        let change = i + 1 < info(f, d, I_NPAR()) && param_mut(f, d, i + 1)
+        ints_push(ps, node3(f.ast, N_CPAR(), at, to, pat, 0, b2i(change)))
+        mut x = node3(f.ast, N_NAME(), at, to, name, 0, 0)
+        if change { x = node3(f.ast, N_MUT(), at, to, x, 0, 0) }
+        ints_push(args, node3(f.ast, N_ARG(), at, to, x, 0, 0))
+    }
+    // Adding the call can reallocate the node tables.
+    let body = node3(f.ast, N_CALL(), at, to, receiver, list_of(f.ast, args, 0), 1)
+    f.ast.a.d[n] = list_of(f.ast, ps, 0)
+    f.ast.b.d[n] = 0
+    f.ast.c.d[n] = body
+    return ck_closure(f, c, n, w)
+}
+
 // The types of the parameters: written, wanted, or unknown. The type of the closure with the result `r`
 fn closure_head(mut f: Front, mut c: Check, n: int, known: int, r: int) -> int {
     let ps = f.ast.a.d[n]
@@ -489,6 +573,7 @@ fn try_error(mut f: Front, mut c: Check, n: int, e: int, to: int) {
     let en = f.ty.a.d[to]
     if pkg_of(f, en) == 1 { return }
     sig(f, en)
+    if sql_storage(f, c, d, n, e, to, en) { return }
     // One finished impl for each variant that can hold the error
     if f.de.kind.d[en] == D_ENUM() {
         mut said = 0

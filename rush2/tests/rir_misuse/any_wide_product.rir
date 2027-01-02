@@ -1,0 +1,13 @@
+; The upper half of the source contributes to the first widened lane.
+; needs: strict
+; misuse: this depends on bytes that were never written
+func @main() -> (i64) {
+b0:
+  %0 = slot.i64 16 align 16
+  store.i64 0, %0[0]
+  %1 = load.v %0[0] any
+  %2 = vsplat.v.4s 2
+  %3 = vsmull.v.4s %1, %2, 1
+  %4 = vext.i64.2d %3, 0
+  ret %4
+}

@@ -1,0 +1,12 @@
+//! spec: 6.4 the same dimension must agree even if the body never reads it
+//! expect:
+//! | 7
+//! trap: slice at 6
+use nn.Mat
+fn accept<n>(a, b: Mat<n, _>) -> int { 7 }
+fn main() {
+    let n = int.parse("3") ?? 0
+    let a = Mat.zeros([2, 4])
+    print(accept(a, a))
+    print(accept(a, Mat.zeros([n, 5])))
+}

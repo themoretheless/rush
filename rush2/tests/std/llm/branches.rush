@@ -1,0 +1,41 @@
+//! Both branches and their shared input participate in differentiation.
+use nn.{Layer, Mat}
+
+fn combine<T: Layer<[_, 2], [_, 3]>>(a: T, b: nn.Projection<2, 3>) -> nn.Projection<2, 3> {
+    a.add_branch(b)
+}
+
+fn main() ! Error {
+    mut rng = Rng(seed: 37)
+    let up = nn.Linear<2, 3>.init(mut rng)
+    let gate = nn.Affine<2, 3>.init(mut rng)
+    let down = nn.Linear<3, 2>.init(mut rng)
+    let x = Mat<_, 2>.randn([5, 2], mut rng, scale: 0.3)
+    let u: nn.Projection<2, 3> = up
+    let g: nn.Projection<2, 3> = gate.then(nn.SiLU())
+    mut product = u.gated_by(g)
+    let sum = u.add_branch(g)
+    assert nn.parameter_count(product) == 15 && nn.parameter_count(sum) == 15
+    assert nn.parameter_layout(product) != nn.parameter_layout(sum)
+    assert combine(up, g)(x) == sum(x)
+    assert sum(x) == up(x) + gate(x).silu()
+    assert product(x) == up(x) * gate(x).silu()
+    let block = product.then(down).residual()
+    assert block(x) == x + down(product(x))
+    let a = nn.check_grad(|m| m(x).mean(), sum, 0.005)
+    let b = nn.check_grad(|m| m(x).mean(), block, 0.005)
+    let c = nn.check_grad(|data| block(data).mean(), x, 0.005)
+    assert a < 0.001 && b < 0.001 && c < 0.001
+    let old = nn.grad(|m| m(x).mean(), product)
+    mut opt = nn.AdamW(lr: 0.005)
+    product.gate = gate.then(nn.GELU())
+    assert product(x) == up(x) * gate(x).gelu()
+    assert opt.try_step(mut product, old).is_err() && opt.steps_done() == 0
+    let first = product(x).mean()
+    opt.try_step(mut product, nn.grad(|m| m(x).mean(), product))?
+    assert product(x).mean() < first
+    let frozen = u.gated_by(g.frozen())
+    assert nn.parameter_count(frozen) == 6
+    assert nn.check_grad(|data| frozen(data).mean(), x, 0.005) < 0.001
+    print(f"typed branches: sum {a}, gated residual {b}, input {c}")
+}

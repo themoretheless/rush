@@ -1,0 +1,14 @@
+//! spec: 5.3 a task inherits the earlier deadline of an outer scope
+//! expect:
+//! | 2
+//! | 1
+fn main() {
+    let a = Atomic(u32(0))
+    scope(timeout: Duration.from_millis(6)) {
+        scope(timeout: Duration.from_secs(1)) {
+            let slow = spawn sync.atomic_wait(a, u32(0), 200_000_000)
+            print(slow.join())
+        }
+    }
+    print(sync.atomic_wait(a, u32(0), 0))
+}

@@ -80,14 +80,19 @@
 // struct addrinfo
 #define AI_FAMILY 4
 #define AI_SOCKTYPE 8
+#ifdef __ELF__
+// glibc places ai_addr before ai_canonname. Darwin reverses them.
+#define AI_ADDR 24
+#else
 #define AI_ADDR 32
+#endif
 #define AI_NEXT 40
 #define AI_BYTES 48
 
 // ---- waiting ------------------------------------------------------------------------------------------
 
 // A thread that sleeps for a descriptor also watches a waker of its own, so that rt_cancel can wake it: a descriptor
-// that can be read from after rt__waker_ring until rt__waker_calm. The wakers are kept for the next one that sleeps
+// that can be read from after rt__waker_ring until rt__waker_calm. Reuse wakers while the wait set is active.
 #define WAITERS_LOCK 0
 #define WAITERS_KEPT 4                  // 32 bits: number of the wakers below
 #define WAITERS_FIRST 8                 // those who sleep
@@ -288,6 +293,8 @@ LOCAL Lwaiter_leave
     cbz x9, 1f
     str x10, [x9, #WAITER_PREV]
 1:  ldr x21, [x19, #WAITER_WAKER]
+    ldr x10, [x20, #WAITERS_FIRST]
+    cbz x10, 4f
     ldr w9, [x20, #WAITERS_KEPT]
     cmp w9, #WAKERS_KEPT
     b.eq 2f
@@ -302,6 +309,29 @@ LOCAL Lwaiter_leave
     mov x0, x21
     bl _close
 3:  LEAVE_6
+    ret
+
+4:  // Last sleeper. Detach the idle descriptors before dropping the lock.
+    sub sp, sp, #64
+    ldr w22, [x20, #WAITERS_KEPT]
+    str wzr, [x20, #WAITERS_KEPT]
+    cbz w22, 6f
+    add x10, x20, #WAITERS_WAKERS
+    mov w9, w22
+5:  sub w9, w9, #1
+    ldr w11, [x10, w9, uxtw #2]
+    str w11, [sp, w9, uxtw #2]
+    cbnz w9, 5b
+6:  mov x0, x20
+    bl _os_unfair_lock_unlock
+    mov w0, w21
+7:  bl _close
+    cbz w22, 8f
+    sub w22, w22, #1
+    ldr w0, [sp, w22, uxtw #2]
+    b 7b
+8:  add sp, sp, #64
+    LEAVE_6
     ret
 
 // Some tasks have been asked to end: everybody who sleeps for a descriptor looks whether he is meant. Part of rt_cancel
@@ -715,6 +745,10 @@ INNER rt__connect
     cbnz x0, 3f
     ldrsw x0, [sp]
     neg x0, x0
+#ifdef __ELF__
+    // SO_ERROR carries a native errno even when getsockopt itself succeeded.
+    bl _rt__error_own
+#endif
     b 3f
 2:  mov x0, #0
 3:  FRAME_END
@@ -1004,16 +1038,44 @@ FUNC rt_net_option
 2:  mov x0, #-EINVAL
     b 1b
 
-// rt_net_blocking(socket, timeout_ms) -> 0 or minus errno
-// Clears O_NONBLOCK and configures SO_RCVTIMEO / SO_SNDTIMEO (timeout_ms <= 0 disables timeout).
+// x19 = socket. The frame holds the requested timeval, both old values and a socklen_t.
+.macro GET_TIMEOUT option, offset
+    mov x0, x19
+    mov w1, #SOL_SOCKET
+    mov w2, #\option
+    add x3, sp, #\offset
+    add x4, sp, #48
+    mov w9, #16
+    str w9, [x4]
+    bl _getsockopt
+    CHECKED_ONCE
+.endm
+
+.macro SET_TIMEOUT option, offset
+    mov x0, x19
+    mov w1, #SOL_SOCKET
+    mov w2, #\option
+    add x3, sp, #\offset
+    mov w4, #16
+    bl _setsockopt
+    CHECKED_ONCE
+.endm
+
+// rt_net_blocking(socket, timeout_ms) -> 0 or minus errno. A nonpositive timeout disables it.
+// Clear O_NONBLOCK last so a failed setsockopt cannot change how the descriptor waits.
 FUNC rt_net_blocking
-    FRAME 16
+    FRAME 64
     mov x19, x0
     mov x20, x1
-    mov w1, #F_SETFL
-    mov x2, #O_RDWR
+    mov w1, #F_GETFL
+    mov x2, #0
     bl _rt__fcntl
     tbnz x0, #63, 2f
+    bic x21, x0, #O_NONBLOCK
+    GET_TIMEOUT SO_RCVTIMEO, 16
+    cbnz x0, 2f
+    GET_TIMEOUT SO_SNDTIMEO, 32
+    cbnz x0, 2f
     mov x9, #0
     mov x10, #0
     cmp x20, #0
@@ -1023,21 +1085,22 @@ FUNC rt_net_blocking
     msub x10, x9, x11, x20
     mul x10, x10, x11
 1:  stp x9, x10, [sp]
-    mov x0, x19
-    mov w1, #SOL_SOCKET
-    mov w2, #SO_RCVTIMEO
-    mov x3, sp
-    mov w4, #16
-    bl _setsockopt
-    CHECKED_ONCE
+    SET_TIMEOUT SO_RCVTIMEO, 0
     cbnz x0, 2f
+    SET_TIMEOUT SO_SNDTIMEO, 0
+    cbnz x0, 3f
     mov x0, x19
-    mov w1, #SOL_SOCKET
-    mov w2, #SO_SNDTIMEO
-    mov x3, sp
-    mov w4, #16
-    bl _setsockopt
-    CHECKED_ONCE
+    mov w1, #F_SETFL
+    mov x2, x21
+    bl _rt__fcntl
+    cbz x0, 2f
+    // Best effort rollback of the options, preserving the first error.
+    mov x22, x0
+    SET_TIMEOUT SO_SNDTIMEO, 32
+    b 4f
+3:  mov x22, x0
+4:  SET_TIMEOUT SO_RCVTIMEO, 16
+    mov x0, x22
 2:  FRAME_END
     ret
 

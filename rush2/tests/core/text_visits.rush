@@ -1,0 +1,47 @@
+// Compare the block scan with the single-line path. A stopped visit must
+// consume exactly one line, even when several delimiters share a block.
+fn check(text: str) {
+    mut expected = List<str>()
+    mut it = text.lines()
+    while let Some(s) = it.next() { expected.push(s) }
+    mut got = List<str>()
+    for s in text.lines() { got.push(s) }
+    assert got == expected
+    mut lines = text.lines()
+    mut i = 0
+    while !lines.visit(|s| { assert s == expected[i]; i += 1; false }) {}
+    assert i == expected.len()
+}
+
+// Exercise both overlapping loads at every short key length, including
+// non-aligned starts. A change to any of the bytes must be detected.
+fn keys() {
+    let source = "!abcdefghijklmnopqrst?"
+    mut table = Map<str, int>()
+    for n in 0..21 {
+        let key = source[1..n + 1]
+        table.entry(key, 0) += 1
+        let copy = key.to_string()
+        table.entry(copy, 0) += 2
+        assert table[key] == 3
+        assert key.same(copy)
+        for i in 0..n {
+            let other = key[..i] + "!" + key[i + 1..]
+            assert !key.same(other)
+        }
+    }
+    assert table.len() == 21
+}
+
+fn main() {
+    mut pad = ""
+    for _ in 0..66 {
+        for s in ["", "\r", "\n", "\r\n", "\n\n", "\n\u{b}", "日\tword", "0\r\nx\n", "a\n\n\n\n\n\n\n\n\n"] {
+            check(pad + s)
+            check(pad + s + "abc d\t\n\r\n\n\r")
+        }
+        pad += "x"
+    }
+    keys()
+    print("ok")
+}

@@ -1,0 +1,39 @@
+//! Local replicas must agree on every layer, even one with no parameters.
+use nn.{Stack, Mat, Linear}
+
+fn layer(a: f32, b: f32) -> Stack<2> {
+    Stack<2>([
+        Linear<2, 2>(Mat<2, 2>.full([2, 2], a)),
+        nn.ReLU(),
+        Linear<2, 2>(Mat<2, 2>.full([2, 2], b)),
+    ])
+}
+
+fn unchanged(a: Stack<2>, b: Stack<2>) {
+    mut grads = [a, b]
+    let before = safetensors.encode(grads)
+    assert nn.try_all_reduce_grads(mut grads).is_err()
+    assert safetensors.encode(grads) == before
+}
+
+fn main() ! Error {
+    let a = layer(1, 8)
+    let b = layer(5, -4)
+    mut grads = [a, b]
+    nn.try_all_reduce_grads(mut grads)?
+    for g in grads { assert safetensors.encode(g) == safetensors.encode(layer(3, 2)) }
+    nn.all_reduce_grads(mut grads, avg: false)
+    for g in grads { assert safetensors.encode(g) == safetensors.encode(layer(6, 4)) }
+    mut different = b
+    different.replace(1, nn.SiLU())
+    unchanged(a, different)
+    unchanged(a, layer(1, f32.INFINITY))
+    unchanged(layer(0, f32.MAX), layer(1, f32.MAX))
+    mut shapes = [Mat.zeros([2, 3]), Mat.zeros([3, 2])]
+    assert nn.try_all_reduce_grads(mut shapes).is_err()
+    mut single = [layer(2, f32.NAN)]
+    assert nn.try_all_reduce_grads(mut single).is_err()
+    mut empty = List<Stack<2>>()
+    nn.try_all_reduce_grads(mut empty)?
+    print("local gradients, dynamic layouts and atomic failures ok")
+}

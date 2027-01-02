@@ -1,0 +1,54 @@
+//! Assemble a decoder with two different feed-forward branches and a tied head.
+use nn.{Decoder, TransformerBlock, Layer, Mat, Affine, Linear}
+fn main() ! Error {
+    mut rng = Rng(seed: 42)
+    mut model = Decoder<4, 8>.init<16>(1, 2, mut rng)
+    let ids = [0, 1, 2, 3, 0, 1, 2, 3, 0]
+    let x = model([0, 1])
+    assert x.shape == [2, 4]
+    mut top = TransformerBlock<8>.init<16>(2, mut rng)
+    top.feed_forward = nn.chain(Affine<8, 12>.init(mut rng), nn.GELU()).then(Linear<12, 8>.init(mut rng))
+    top.before_ffn = nn.LayerNorm<8>.init()
+    let bottom = model.blocks.replace(0, top)
+    assert model([0, 1]) != x
+    let _old = model.blocks.replace(0, bottom)
+    assert model([0, 1]) == x
+    model.blocks.push(top)
+    assert model.blocks.len() == 2
+    mut opt = nn.AdamW<Decoder<4, 8>>(lr: 0.02)
+    let a = model.loss(ids)
+    let (initial, dcpu) = nn.value_and_grad_on(|m| m.loss(ids), model, Cpu)?
+    assert initial == a
+    let (auto, _) = nn.value_and_grad_on(|m| m.loss(ids), model, device: Auto)?
+    if gpu.is_available() {
+        let n = gpu.stats().launches
+        let (l, dgpu) = nn.value_and_grad_on(|m| m.loss(ids), model, Gpu)?
+        let delta = gpu.stats().launches - n
+        assert delta >= 36 && (initial - l).abs() < 1e-5 && l == auto
+        mut lhs = dcpu
+        mut rhs = dgpu
+        mut xs = List<f32>()
+        mut ys = List<f32>()
+        nn.named_parameters(mut lhs, |_, v| xs.extend(v))
+        nn.named_parameters(mut rhs, |_, v| ys.extend(v))
+        assert xs.len() == ys.len() && xs.len() > 1000
+        for i in 0..xs.len() { assert (xs[i]-ys[i]).abs() < 0.00002 }
+        print(f"typed decoder {delta} GPU submissions, {xs.len()} gradients checked")
+    } else {
+        assert env.args().is_empty() && auto == a
+        assert nn.grad_on(|m| m.loss(ids), model, Gpu).is_err()
+    }
+    for _ in 0..24 {
+        let (_, grad) = nn.value_and_grad_on(|m| m.loss(ids), model, Cpu)?
+        opt.step(mut model, grad)
+    }
+    let b = model.loss(ids)
+    print(f"{a} -> {b}")
+    assert b < 0.1 * a
+    assert model([0, 1, 2])[2].argmax() == 3
+    let trained = model(ids)
+    let saved = safetensors.encode(model)
+    nn.named_parameters(mut model, |_, mut xs| xs.fill(0))
+    safetensors.load_into(safetensors.decode(saved)?, mut model)?
+    assert model(ids) == trained
+}

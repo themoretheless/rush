@@ -1,0 +1,26 @@
+//! The grammar and JSON reader must enforce the same array lengths.
+struct Entry { name: str, count: int }
+struct Record { rows: [Entry; 1] }
+
+fn main() ! Error {
+    let schema = json.schema<Record>()["properties"]["rows"]
+    assert schema["minItems"].as_int() == Some(1)
+    assert schema["maxItems"].as_int() == Some(1)
+    let g = llm.Grammar.of<Record>()
+    let valid = "{\"rows\":[{\"name\":\"apple\",\"count\":2}]}"
+    assert g.accepts(valid) && json.parse<Record>(valid)?.rows[0] == Entry("apple", 2)
+    for invalid in ["{\"rows\":[]}", "{\"rows\":[{\"name\":\"A\",\"count\":1},{\"name\":\"A\",\"count\":1}]}"] {
+        assert !g.accepts(invalid) && json.parse<Record>(invalid).is_err()
+    }
+    let two = llm.Grammar.of<[[int; 2]; 2]>()
+    assert two.accepts("[[3,3],[3,3]]")
+    assert !two.accepts("[[3,3]]") && !two.accepts("[[3],[3]]")
+    assert !two.accepts("[[3,3],[3,3,4]]")
+    let dynamic = llm.Grammar.of<List<[int; 2]>>()
+    assert dynamic.accepts("[]") && dynamic.accepts("[[1,1],[1,1],[1,1]]") && !dynamic.accepts("[[1]]")
+    let raw = json.schema<[u8; 3]>()
+    assert raw == json.schema<List<u8>>() && raw["contentEncoding"].as_str() == Some("base64")
+    assert json.parse<[u8; 3]>("\"AQID\"")? == [1, 2, 3]
+    assert json.parse<[u8; 3]>("\"AQI=\"").is_err()
+    print("typed arrays: cardinality, nesting, repeated values, dynamic lists and byte strings ok")
+}

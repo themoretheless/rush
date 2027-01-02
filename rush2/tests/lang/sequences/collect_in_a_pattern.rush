@@ -1,0 +1,22 @@
+//! spec: 1.2, 2.5 a run pattern views the List that collect makes by default
+//! expect:
+//! | key=value
+//! | 3 5
+//! | a:b
+//! | 0
+fn main() {
+    let (key, value) = match " key =value".split("=").collect() {
+        [k, v] => (k.trim(), v)
+        _ => ("?", "?")
+    }
+    print(f"{key}={value}")
+    if let [first, ..rest] = (1..4).map(|x| x + 2).collect() {
+        print(f"{first} {rest[1]}")
+    }
+    let pair = (":", ["a", "b"].collect())
+    match pair {
+        (sep, [a, b]) => print(f"{a}{sep}{b}")
+        _ => print("wrong")
+    }
+    print(match (0..0).collect() { [] => 0, _ => 1 })
+}

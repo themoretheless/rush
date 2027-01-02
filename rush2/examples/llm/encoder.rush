@@ -1,0 +1,31 @@
+//! Sentence similarity without a model file. Each UTF-8 byte is a token.
+//! Replace the second feed-forward stage before starting the optimizer.
+use nn.{Encoder, EncoderBlock, Linear, GELU, Stack, AdamW}
+
+fn tokens(s: str) -> List<int> { s.bytes().map(|b| int(b)).collect() }
+
+fn main() ! Error {
+    mut rng = Rng(seed: 271)
+    let blocks = Stack<12>.init(2, |i| {
+        mut block = EncoderBlock<12>.init<24>(3, mut rng)
+        if i == 1 {
+            let up = Linear<12, 16>.init(mut rng)
+            block.feed_forward = up.then(GELU()).then(Linear<16, 12>.init(mut rng))
+        }
+        block
+    })
+    mut model = Encoder<256, 12>.from_blocks(blocks, 24, mut rng)
+    let ice = tokens("ice")
+    let snow = tokens("snow")
+    let sun = tokens("sun")
+    mut opt = AdamW(lr: 0.003)
+    let before = model.similarity(ice, snow) - model.similarity(ice, sun)
+    for _ in 0..20 {
+        let g = nn.grad(|m| m.pair_loss(ice, snow, 1) + m.pair_loss(ice, sun, 0), model)
+        opt.try_step(mut model, g)?
+    }
+    let related = model.similarity(ice, snow)
+    let unrelated = model.similarity(ice, sun)
+    print((before, related, unrelated, related - unrelated))
+    assert related > 0.9 && unrelated.abs() < 0.1 && related - unrelated > before
+}

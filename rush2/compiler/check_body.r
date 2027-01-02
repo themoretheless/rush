@@ -117,6 +117,9 @@ fn body_fn(mut f: Front, mut c: Check, d: int) {
     for i in irange(0, count) {
         let p = list_at(f.ast, ps, i)
         let x = f.ast.c.d[p]
+        // A shared declaration has one expression and one type annotation.
+        // A second pass over that AST would insert its conversions twice.
+        if x != 0 && i > 0 && x == f.ast.c.d[list_at(f.ast, ps, i - 1)] { continue }
         if x != 0 { check_to(f, c, x, tl_at(f.ty, types, i), WHY_DEFAULT(), p) }
     }
     let mark = scope_in(c)
@@ -315,6 +318,7 @@ fn body_defaults(mut f: Front, mut c: Check, first: int, count: int) {
     for i in irange(0, count) {
         let r = first + i * FI_SIZE()
         let x = f.de.pool.d[r + FI_DEFAULT()]
+        if x != 0 && i > 0 && x == f.de.pool.d[r - FI_SIZE() + FI_DEFAULT()] { continue }
         if x != 0 { check_to(f, c, x, f.de.pool.d[r + FI_TYPE()], WHY_DEFAULT(), f.de.pool.d[r + FI_NODE()]) }
     }
 }
@@ -349,10 +353,10 @@ fn target_set(mut f: Front) {
             let node = f.ix.mnode.d[f.de.mod.d[d]]
             let up = f.ix.nup.d[node]
             let target = f.ix.nup.d[up] <= 1 && name_is(f.nm, f.ix.nname.d[node], "target")
-            // Tools also compile std/core on its own. Its low-level memory
-            // module gets the same architecture without importing std.target.
+            // Tools compile std/core on its own. The memory module
+            // needs the same constants without importing std.target.
             let core_mem = up > 1 && f.ix.nname.d[up] == word(f, WR_CORE()) && name_is(f.nm, f.ix.nname.d[node], "mem")
-            if target || (core_mem && name_is(f.nm, f.de.name.d[d], "ARCH")) {
+            if target || core_mem {
                 let x = dec(f.ast, f.de.node.d[d], R_BODY())
                 if name_is(f.nm, f.de.name.d[d], "ENGINE") { target_text(f, x, if (f.va.target & 8) != 0 { "interp" } else { "native" }) }
                 if name_is(f.nm, f.de.name.d[d], "ARCH") { target_text(f, x, if (f.va.target & 1) == 1 { "x86_64" } else { "arm64" }) }
@@ -377,6 +381,7 @@ fn check_run(mut f: Front, mut c: Check, all: bool) {
     }
     for e in irange(1, count) { if all || is_mine(f, e) { check_body(f, c, e) } }
     check_used(f, c)
+    http_body_repairs(f, c)
     instances(f, c)
     check_effects(f, c)
 }

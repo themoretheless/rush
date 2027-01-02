@@ -1,0 +1,38 @@
+//! Aliases change the argument list of the underlying differentiable type.
+use nn.{Stack, Mat, Layer, Linear, SelfAttention}
+type Exchange<i, o> = Linear<o, i>
+type Join<w> = nn.Sequential<[_, w]>
+type Both<w> = List<Linear<w, w>>
+struct Net {
+    input: Exchange<4, 2>
+    stages: Stack<4>
+    more: Join<4>
+    tail: Both<4>
+    attention: SelfAttention<4>
+}
+impl Net {
+    fn call(self, x: Mat<_, 2>) -> Mat<_, 4> {
+        let y = self.more(self.stages(self.input(x)))
+        self.attention(self.tail[0](y))
+    }
+}
+fn main() {
+    mut rng = Rng(seed: 42)
+    let m = Net(
+        input: Linear<2, 4>.init(mut rng),
+        stages: Stack<4>([Linear<4, 4>.init(mut rng)]),
+        more: Join<4>([nn.SiLU()]),
+        tail: [Linear<4, 4>.init(mut rng)],
+        attention: SelfAttention<4>.init(2, mut rng)
+    )
+    let x = Mat<_,2>.randn([3,2],mut rng)
+    let (v, mut g) = nn.value_and_grad(|t| t(x).mean(), m)
+    assert m(x).mean() == v
+    mut count = 0
+    nn.named_parameters(mut g, |_, data| {
+        assert data.any(|v| v != 0) && data.all(|v| v.is_finite())
+        count += data.len()
+    })
+    assert count == 104
+    print("recorded aliases preserve argument order, shapes and defaults")
+}

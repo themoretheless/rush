@@ -1,0 +1,27 @@
+//! spec: 1.3, 2.4 a call method receives its value once, including a field, computed value and list element
+//! expect:
+//! | (64, 11, 14, 64)
+//! | (10, 1)
+//! | (4, 5, 5)
+struct Dense { gain, bias: int }
+impl Dense {
+    fn call(self, x: int, step: int = 1) -> int { (x * self.gain + self.bias) * step }
+}
+struct Block { up, down: Dense }
+impl Block {
+    fn call(self, x: int) -> int { self.down(self.up(x), step: 2) }
+}
+struct Counter { at: int }
+impl Counter { fn call(mut self) -> int { self.at += 1; self.at } }
+struct Model { counter: Counter }
+fn make(mut count: int) -> Dense { count += 1; Dense(2, 0) }
+fn main() {
+    let block = Block(Dense(2, 1), Dense(3, -1))
+    let x = 5
+    print((block(x:), block.up(x), (block.down)(x), [block][0](x)))
+    mut count = 0
+    let y = make(mut count)(x)
+    print((y, count))
+    mut m = Model(Counter(3))
+    print((m.counter(), m.counter(), m.counter.at))
+}

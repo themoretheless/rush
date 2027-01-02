@@ -1,0 +1,55 @@
+//! Train a decoder, change its feed-forward branch, then restore its weights.
+use nn.{Layer, Mat, Sequential, Linear, SelfAttention, SwiGLU}
+
+const WIDTH = 16
+const VOCAB = 4
+type Stage = dyn Layer<[_, WIDTH], [_, WIDTH]>
+
+struct Decoder {
+    table: Mat<VOCAB, WIDTH>
+    blocks: Sequential<[_, WIDTH]>
+}
+
+impl Decoder {
+    fn call(self, ids: [int]) -> Mat<_, VOCAB> {
+        let h = self.blocks(nn.embedding(self.table, ids))
+        nn.rms_norm(h).matmul(self.table.transpose())
+    }
+}
+
+fn pre_norm(stage: Stage) -> Stage {
+    nn.Residual(nn.chain(nn.RMSNorm(), stage))
+}
+
+fn main() {
+    mut rng = Rng(seed: 7)
+    let table = Mat<VOCAB, WIDTH>.randn([VOCAB, WIDTH], mut rng, scale: 0.1)
+    let attention = SelfAttention<WIDTH>.init(2, mut rng)
+    let mlp = SwiGLU<WIDTH, 32>.init(mut rng)
+    let blocks = Sequential<[_, WIDTH]>([pre_norm(attention), pre_norm(mlp)])
+    mut model = Decoder(table:, blocks:)
+    mut opt = nn.AdamW<Decoder>(lr: 0.01)
+    let ids = [0, 1, 2, 3, 0, 1, 2, 3, 0]
+    let (x, y) = (ids[..^1], ids[1..])
+    let before = nn.cross_entropy(model(x), y)
+    for _ in 0..40 {
+        let (_, mut g) = nn.value_and_grad(|m| nn.cross_entropy(m(x), y), model)
+        nn.clip_grad_norm(mut g, 1)
+        opt.step(mut model, g)
+    }
+    let after = nn.cross_entropy(model(x), y)
+    let next = model([0, 1, 2])[2].argmax()
+    print(f"loss {before:.5} -> {after:.5}, next token {next}")
+    assert after < before * 0.1 && next == 3
+
+    let trained = model([0, 1, 2])
+    let state = safetensors.encode(model)
+    let original = model.blocks.layers[1]
+    model.blocks.layers[1] = pre_norm(nn.chain(Linear<WIDTH, 32>.init(mut rng), nn.GELU()).then(Linear<32, WIDTH>.init(mut rng)))
+    assert model([0, 1, 2]) != trained
+    model.blocks.layers[1] = original
+    nn.named_parameters(mut model, |_path, mut xs| xs.fill(0))
+    safetensors.load_into(safetensors.decode(state).unwrap(), mut model).unwrap()
+    assert model([0, 1, 2]) == trained
+    print("layer swap and checkpoint round trip ok")
+}

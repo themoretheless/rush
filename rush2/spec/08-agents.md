@@ -31,11 +31,15 @@ an answer is read, with a limit on size and depth, into the fields of the tool a
 | --- | --- | --- |
 | `search` | `query`, `scope?`, `detail?` (`sig doc body refs`), `limit?` | hits with signature, effects and a line of documentation, chapters about words of the language with an example; source as an embedded resource |
 | `run` | `code`, or `cell` and `fix`; `session?`, `allow?`, `input?`, `wait_ms?`, `stop?` | `status` (`ok rejected failed trap denied timeout running`; `failed`: it ran, a test that it declares failed), `value`, `type`, `out`, `diags`, `fixed`, `cost`, `session`, `cell`, pictures |
-| `check` | `code?` or `target?`, `tries?`, `open?` | diagnostics, holes with the type that is wanted, notes; candidates for holes are `[2]` |
+| `check` | `code?`, `target?`, `tries?`, `open?` | diagnostics, typed holes, matching locals and results of candidate checks |
 | `edit` | `edits` (`replace NAME`, `insert after NAME`, `delete NAME`, `within NAME` with `old` and `text`, `keep NAME` = a definition of the session moves into the project), `rev?`, `test?` | new revision, changed contracts, what became more expensive (`costs`: kept checks, places that take memory, loops without vectors, for functions without type parameters), diagnostics, affected tests. Changes only `*.rush` files inside the project; packages change through `dev.deps` |
 | `test` | `only?`, `cases?`, `seed?` | passed, failed with both sides, counterexamples as code |
 
-`prove` is the sixth, loaded on demand. `rush NAME --json` on the command line is the same function with the same types.
+`prove` is the sixth, loaded on demand. `rush mcp NAME --json` calls a tool with the same types from the command line.
+
+**Drafts.** A checked expression such as `?total` produces E0350. In `holes` the `id` includes the question mark, `at` is the source location, and `want` is the expected type. `scope` lists up to twelve visible locals with types. `fits` lists up to four initialized locals compatible with the expected type. A matching name comes first. The author still chooses the expression.
+
+For `tries`, each of up to sixteen replacements is checked independently. A single hole in `code` is the implicit target. With several holes, give them distinct names and set `target` to one exact name such as `?total`. Other holes still count as errors. Text in strings and comments is left untouched. With no hole or target, each candidate is a complete draft. Inspect `tries[i].ok` and `tries[i].first`. The overall `ok` means at least one candidate passed and `errors` counts unsuccessful candidates.
 
 `run` compiles a cell as a function over the session: top-level `let`, `fn`, `struct` stay for the next cell; the value of the last expression is the answer. Order: parse with repairs, check, compute effects, compare with the rights (ask once),
 compile in memory, run in a locked child process with limits on time, memory and output, answer.

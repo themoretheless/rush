@@ -1,0 +1,15 @@
+//! spec: 6.4 dynamic input width must agree with the weight even if the method ignores it
+//! expect:
+//! | 42
+//! trap: slice at 8
+use nn.Mat
+struct Layer<i, o> { w: Mat<i, o> }
+impl<i, o> Layer<i, o> {
+    fn call<r>(self, x: Mat<r, i>) -> int { 42 }
+}
+fn main() {
+    let n = int.parse("3") ?? 0
+    let layer = Layer(Mat.zeros([n, 4]))
+    print(layer(Mat.zeros([2, n])))
+    print(layer(Mat.zeros([2, 5])))
+}

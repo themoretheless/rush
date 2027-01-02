@@ -247,7 +247,7 @@ fn DF_NO_WAIT() -> int { return 4398046511104 }   // its closures may not wait f
 
 fn DF_VARTIME() -> int { return 8796093022208 }   // @variable_time (bit 43)
 
-fn attr_words() -> str { return "inline cold trusted appends layout tool prelude resource steps lang builtin alias symbol reads writes keeps simd comptime no_wait twin variable_time" }
+fn attr_words() -> str { return "inline cold trusted appends layout tool prelude resource steps lang builtin alias symbol reads writes keeps simd comptime no_wait twin variable_time differentiable" }
 fn AT_TRUSTED() -> int { return 2 }       // number of the word
 fn AT_APPENDS() -> int { return 3 }
 fn AT_LAYOUT() -> int { return 4 }
@@ -266,6 +266,7 @@ fn AT_COMPTIME() -> int { return 17 }
 fn AT_NO_WAIT() -> int { return 18 }
 fn AT_TWIN() -> int { return 19 }         // @twin("KEY"): the recorded form of a kernel, for derivatives (docs/grad.md)
 fn AT_VARTIME() -> int { return 20 }      // @variable_time("why"): its time depends on a secret and has to (secret.r)
+fn AT_DIFF() -> int { return 21 }         // a typed layer interface, or a library structure whose tensors are parameters
 fn AT_SIZE() -> int { return 32 }
 
 // ---- keys of the table f.ix.tab ---------------------------------------------------------------------------------
@@ -781,6 +782,10 @@ fn attr_apply(mut f: Front, d: int, k: int, a: int, w: int) {
         flag_set(f, d, DF_COMPTIME())
     }
     if w == AT_NO_WAIT() { flag_set(f, d, DF_NO_WAIT()) }
+    if w == AT_DIFF() && ((k != D_TRAIT() && k != D_STRUCT()) || list_len(f.ast, f.ast.b.d[a]) != 0) {
+        attr_argument(f, a, "write @differentiable before a layer trait or structure, without arguments")
+        return
+    }
     if w == AT_VARTIME() {
         if k != D_FN() || !attr_mark(f, a) { attr_argument(f, a, "write the reason: @variable_time(^RFC 9106 takes places from the password^)") ; return }
         flag_set(f, d, DF_VARTIME())

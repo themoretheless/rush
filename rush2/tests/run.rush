@@ -19,13 +19,6 @@ fn find_root() -> String {
     cur
 }
 
-fn cksum_files(root: str, paths: [str]) -> String ! Error {
-    mut args = List<str>()
-    for p in paths { args.push(path.join(root, p)) }
-    let r = proc.run("cksum", args, dir: root, check: false)?
-    Ok(r.stdout.trim())
-}
-
 fn summary_line(text: str) -> String {
     mut last = ""
     for l in text.split('\n') {
@@ -36,17 +29,16 @@ fn summary_line(text: str) -> String {
     if last.len() > 120 { last[..120].to_string() } else { last.to_string() }
 }
 
-fn run_one(root: str, out_dir: str, name: str, script: str, cuda_full: bool, limit_default: int) -> (bool, String) ! Error {
+fn run_one(root: str, out_dir: str, name: str, script: str, limit_default: int) -> (bool, String) ! Error {
     let from = time.now()
-    let is_cuda_full = name == "cuda" && cuda_full
-    let most = if is_cuda_full {
+    let most = if name == "cuda" {
         int.parse(env.get("LIMIT") ?? "") ?? 600
     } else {
         limit_default
     }
     let rush = path.join(root, "build/rush")
     mut cmd = List<str>()
-    if is_cuda_full { cmd.push("FULL=1") }
+    if name == "cuda" && (env.get("FULL") ?? "").is_empty() { cmd.push("FULL=auto") }
     cmd.push("nice")
     cmd.push("-n")
     cmd.push("10")
@@ -79,6 +71,44 @@ fn is_skipped(name: str) -> bool {
 
 fn main() ! Error {
     let root = find_root()
+    // Consume only names that resolve to runnable suites. Validate the
+    // entire selection before deleting a log or starting any build.
+    mut filter = Set<str>.from(env.args())
+    let selective = !filter.is_empty()
+
+    mut entries = fs.read_dir(path.join(root, "tests"))?
+    entries.sort_by(|a, b| a.name < b.name)
+    mut list = List<(String, String)>()
+    mut skipped = List<String>()
+    for e in entries {
+        if e.is_dir || !e.name.ends_with(".rush") { continue }
+        let name = e.name[..e.name.len() - 5]
+        if is_skipped(name) {
+            if name == "run_rir" { skipped.push("skipped run_rir: an older form of rir") }
+            continue
+        }
+        if selective && !filter.remove(name) { continue }
+        list.push((name, f"tests/{e.name}"))
+    }
+    for sub in ["rt", "image"] {
+        let sp = f"tests/{sub}/run.rush"
+        if fs.is_file(path.join(root, sp)) && (!selective || filter.remove(sub)) {
+            list.push((sub, sp))
+        }
+    }
+
+    if !filter.is_empty() {
+        for name in filter {
+            let problem = if is_skipped(name) { "skipped" } else { "unknown" }
+            eprint(f"{problem} test suite: {name}")
+        }
+        exit(2)
+    }
+    if list.is_empty() {
+        eprint("no runnable test suites")
+        exit(2)
+    }
+
     let out_dir = path.join(root, "build/tests")
     fs.create_dir(out_dir)?
     for e in fs.read_dir(out_dir)? {
@@ -97,37 +127,6 @@ fn main() ! Error {
         }
     }
 
-    let cur_ck = cksum_files(root, ["runtime/arm64/cuda.S", "runtime/arm64/gpu_shared.inc", "runtime/arm64/gpu_launch.inc"])?
-    let ok_path = path.join(root, "build/cudart/full.ok")
-    let prev_ck = if fs.is_file(ok_path) { fs.read_text(ok_path)?.trim() } else { "" }
-    let cuda_full = cur_ck != prev_ck
-
-    let filter_args = env.args()
-    mut filter = Set<String>()
-    for a in filter_args { filter.insert(a) }
-
-    mut entries = fs.read_dir(path.join(root, "tests"))?
-    entries.sort_by(|a, b| a.name < b.name)
-    mut list = List<(String, String)>()
-    mut skipped = List<String>()
-    for e in entries {
-        if e.is_dir || !e.name.ends_with(".rush") { continue }
-        let name = e.name[..e.name.len() - 5]
-        if is_skipped(name) {
-            if name == "run_rir" { skipped.push("skipped run_rir: an older form of rir") }
-            continue
-        }
-        if !filter.is_empty() && !filter.contains(name) { continue }
-        list.push((name, f"tests/{e.name}"))
-    }
-    for sub in ["rt", "image"] {
-        if !filter.is_empty() && !filter.contains(sub) { continue }
-        let sp = f"tests/{sub}/run.rush"
-        if fs.is_file(path.join(root, sp)) {
-            list.push((sub, sp))
-        }
-    }
-
     let limit_default = int.parse(env.get("LIMIT") ?? "") ?? 280
     mut good = 0
     mut bad = 0
@@ -139,9 +138,8 @@ fn main() ! Error {
             let (n, s) = list[i]
             let r = root
             let o = out_dir
-            let cf = cuda_full
             let ld = limit_default
-            tasks.push(spawn run_one(r, o, n, s, cf, ld))
+            tasks.push(spawn run_one(r, o, n, s, ld))
         }
         for t in tasks {
             let (ok, line) = t.join()?
@@ -150,7 +148,7 @@ fn main() ! Error {
         }
         pos = end
     }
-    if filter.is_empty() {
+    if !selective {
         for s in skipped { print(s) }
     }
     let elapsed = int((time.now() - began).as_secs())

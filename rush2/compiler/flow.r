@@ -158,10 +158,18 @@ fn fl_leavers(t: Mt, mut f: FlState) -> int {
         let s = f.gt.s.d[g]
         if f.nd.p.d[s] == 0 && (f.gt.f.d[g] & (FG_OUT() + FG_EACH())) == 0 { if fl_left(t, f, g) { f.vr.q.d[f.nd.v.d[s]] = 1 } }
     }
-    for o in irange(0, f.op.k.n) { if f.op.k.d[o] == FO_DROP() || f.op.k.d[o] == FO_SET() { f.vr.q.d[f.nd.v.d[f.op.n.d[o]]] *= 0 - 1 } }
+    // A variable can end at several exits and can be assigned repeatedly.
+    // Mark it once. Toggling the mark loses the move after every even
+    // number of drops and may release a transferred resource twice.
+    for o in irange(0, f.op.k.n) {
+        if f.op.k.d[o] == FO_DROP() || f.op.k.d[o] == FO_SET() {
+            let v = f.nd.v.d[f.op.n.d[o]]
+            if f.vr.q.d[v] == 1 { f.vr.q.d[v] = 2 }
+        }
+    }
     mut count = 0
     for v in irange(0, n) {
-        if f.vr.q.d[v] == 0 - 1 {
+        if f.vr.q.d[v] == 2 {
             count += 1
             f.vr.q.d[v] = count
         } else { f.vr.q.d[v] = 0 }
@@ -233,7 +241,10 @@ fn fl_gives(mut t: Mt, mut f: FlState, o: int, there: int) -> bool {
     let v = f.nd.v.d[f.op.n.d[o]]
     let r = f.nd.p.d[f.op.n.d[o]]
     let home = f.vr.o.d[v]
-    if (there == 0 && !fl_off(f, FX_STILL())) || fl_off(f, FX_KEEP()) || (f.op.f.d[o] & FF_VIEW()) != 0 { return false }
+    // No previous allocation to release or grow after every path moved it.
+    // An overwrite starts a new lifetime. Keep its give/clear pair so
+    // that the old owner is empty before the storage is reused in a loop.
+    if (k != FO_SET() && there == 0 && !fl_off(f, FX_STILL())) || fl_off(f, FX_KEEP()) || (f.op.f.d[o] & FF_VIEW()) != 0 { return false }
     mut res = 0
     if v < t.iv.vn.d[f.inst] { res = b2i(t.va.class.d[t.iv.vfirst.d[f.inst] + v] == MC_RESOURCE()) }
     if home == MR_STATIC() || f.vr.k.d[v] == MK_STATIC() { return false }

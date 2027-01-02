@@ -1,0 +1,19 @@
+//! spec: 6.4 local shape in closure
+//! expect:
+//! | 2
+//! trap: slice at 10
+//! stderr: tensor dimensions differ
+//! stderr: expected equal sizes for dimension n (x.shape[0] ==
+use nn.Mat
+fn rows<n>(x: Mat<n, 2>, extra: int) -> int {
+    let f = || {
+        let y: Mat<n, 2> = Mat.zeros([n + extra, 2])
+        y.shape[0]
+    }
+    f()
+}
+fn main() {
+    let x = Mat.zeros([2, 2])
+    print(rows(x, 0))
+    print(rows(x, 1))
+}

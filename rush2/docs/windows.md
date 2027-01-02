@@ -23,6 +23,12 @@ the program; this way round has not been tried.
 - Files: `windows_files.S`, `windows_door.S` (paths that are compared with the rights). Processes: `windows_proc.S`. Waiting for several of them: `windows_wait.S`. Threads: `windows_threads.S`; the scheduler above it is `pool.S`, `scope.S`,
   `task.S`, `lock.S`, `ring.S`, `par.S`, `stall.S`.
 
+### TCP for training workers
+
+`runtime/x64/windows_net.S` implements nonblocking TCP streams for numeric IPv4 and IPv6 endpoints and `localhost`. The usual `net` and `listen` rights apply. Winsock handles carry bit 61 and go through [closesocket](https://learn.microsoft.com/en-us/windows/win32/api/winsock2/nf-winsock2-closesocket). Each listener or stream keeps one [Winsock reference](https://learn.microsoft.com/en-us/windows/win32/api/winsock2/nf-winsock2-wsastartup). The wait loop in `windows_wait.S` uses [select](https://learn.microsoft.com/en-us/windows/win32/api/winsock2/nf-winsock2-select) and checks `SO_ERROR` after a pending connection. A listener requests [exclusive use of its address](https://learn.microsoft.com/en-us/windows/win32/winsock/using-so-reuseaddr-and-so-exclusiveaddruse).
+
+[The TCP test](../tests/windows/tcp.rush) covers the listener, data in both directions, EOF, timeouts, a refused connection and permission checks. [The training launcher test](../tests/llm_ranks.rush) requires a fresh `RUSH_DDP_KEY` in the environment. The new TCP and training paths were tested with x86-64 executables under Wine. Native Windows hardware remains unverified for these paths.
+
 ### The compiler on Windows
 
 `build/rush.exe tools/make.rush`, with `--allow fs.read --allow fs.write --allow proc --allow env`, makes a new `build/rush.exe` from the sources in about 50 s. It needs clang and llvm-ar (`CLANG`, `AR`, or LLVM in its usual folder) for the runtime, 7 GB of memory, and a
@@ -49,9 +55,9 @@ What differs from the other systems:
 
 ## 3. What is missing
 
-A program that reaches one of these is not linked; the message names the missing routines.
+Calls with no runtime implementation are rejected at link time. A TCP connection to a host requiring DNS and a request for TLS via `net.connect` return `Unsupported` on Windows.
 
-- network: `net`, `http` (also reading its messages, `rt_head_fields`), TLS
+- DNS, UDP, Unix domain sockets, `http` (including `rt_head_fields`) and TLS
 - `sql`, `window`, the graphics card
 - calls of C functions from IR written by hand (`sin`, `exp` ...); only `memmove`, `memset`, `fmod`, `fmodf` are there
 

@@ -22,7 +22,21 @@ fn lends(mut f: Front, mut g: Low, t0: int) -> bool { return lent_kind(f, g, t0)
 // Can the result of a call be a place, or a sequence that keeps the address of one, like Places<T>?
 fn lends_out(mut f: Front, mut g: Low, t0: int) -> bool {
     let k = lent_kind(f, g, t0)
-    return k == 2 || (k == 3 && ty_kind(f, t0) == K_NOM())
+    if k != 3 { return k == 2 }
+    // A bare handle (an address and plain indices) borrows its origin.
+    // A value which also packages views, buffers or closures needs a
+    // result variable of its own. Otherwise a stored closure can keep
+    // the address of data in the callee's local region after its return.
+    let ty = ty_head(f.ty, t0)
+    if !lends_raw(f, g, ty) || (mem_bits(f, g, ty) & (MV_OWN() + MV_RES())) != 0 { return false }
+    let base = g.s.me.w.n
+    push_inner(f, g.s.me.w, ty)
+    mut handle = true
+    for i in irange(base, g.s.me.w.n) {
+        if mem_bits(f, g, g.s.me.w.d[i]) != 0 { handle = false ; break }
+    }
+    g.s.me.w.n = base
+    return handle
 }
 
 // `@trusted("..") struct`: what its addresses lead to stays until the program ends, like the buffers of the compiler. So nobody has to follow them

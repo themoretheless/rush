@@ -1,0 +1,89 @@
+//! Typed adapters work as concrete layers, inside a chain, and through
+//! dyn Layer. Numeric differences cover both sides of the frozen projection.
+use nn.{Layer, Linear, LoRA, Mat}
+type Projection = dyn Layer<[_, 3], [_, 2]>
+
+fn distance<s>(a: Tensor<f32, s>, b: Tensor<f32, s>) -> f32 {
+    (a - b).flatten().map(|x| x.abs()).max().unwrap()
+}
+
+fn verify(layer: LoRA<3, 2, 2>, x: Mat<_, 3>) ! Error {
+    let start = layer.base.linear()
+    assert layer(x) == layer.base(x) && distance(layer(x), start(x)) < 1e-6
+    let f: Projection = layer
+    let first = nn.grad(|m| m(x).sum(), layer)
+    assert first.down.flatten().all(|v| v == 0)
+    assert first.up.flatten().any(|v| v != 0)
+    assert nn.parameter_layout(first) == nn.parameter_layout(layer)
+    assert nn.check_grad(|v| f(v).sum(), x, 0.01) < 0.0005
+    let reverse = nn.grad(|v| f(v).sum(), x)
+    assert distance(reverse, nn.grad(|v| start(v).sum(), x)) < 1e-6
+
+    mut m = layer
+    m.up = Mat<2, 2>.from([0.1, -0.15, 0.25, 0.5], [2, 2])
+    let both: Projection = m
+    let scalar = nn.check_grad(|v| both(v).sum(), x, 0.01)
+    let factors = nn.check_grad(|a| a(x).sum(), both, 0.01)
+    assert scalar < 0.0005 && factors < 0.0005
+    let manual = m.base(x) + x.matmul_transposed(m.down).matmul_transposed(m.up) * 1.5
+    assert distance(m(x), manual) < 1e-6
+    assert distance(m(x), m.merged()(x)) < 1e-6
+    mut paths = List<String>()
+    mut count = 0
+    mut model = both
+    nn.named_parameters(mut model, |p, v| { paths.push(p.to_string()); count += v.len() })
+    assert paths == ["down", "up"] && count == 10
+    let saved = safetensors.encode(m)
+    mut opt = nn.AdamW<LoRA<3, 2, 2>>(lr: 0.05, weight_decay: 0)
+    let a = (m(x) * m(x)).mean()
+    for _ in 0..40 {
+        let g = nn.grad(|l| { let y = l(x); (y * y).mean() }, m)
+        opt.try_step(mut m, g)?
+    }
+    let b = (m(x) * m(x)).mean()
+    assert b < a * 0.1 && m.up != layer.up && m.down != layer.down
+    assert m.base.linear().weight == start.weight
+    assert distance(m(x), m.merged()(x)) < 1e-5
+    safetensors.load_into(safetensors.decode(saved)?, mut model)?
+    assert model(x) == manual
+    print(f"nf4 {layer.base.is_nf4()} loss {a} -> {b}, numeric errors {scalar} {factors}")
+}
+
+fn main() ! Error {
+    mut rng = Rng(seed: 91)
+    let x = Mat<_, 3>.from([0.75, -0.125, 0.0, 0.5, 0.125, 0.25, -1.0, 0.5, -0.25], [3, 3])
+    let w = Mat<2, 3>.from([0.1, 0.5, -0.75, 0.9, -1.0, 0.125], [2, 3])
+    let initial = Linear(w.transpose())
+    let a = initial.lora<2>(mut rng, alpha: 3)?
+    let q = initial.qlora<2>(mut rng, alpha: 3)?
+    assert !a.base.is_nf4() && q.base.is_nf4()
+    assert a.base.bytes() == 24 && q.base.bytes() == 12
+    assert a(x) == initial(x) && q(x) != a(x)
+    verify(a, x)?
+    verify(q, x)?
+
+    mut weights = weights.Weights()
+    weights.add("experts", Mat<4, 3>.concat([w * 2, w]).reshape([2, 2, 3]))
+    let from = gguf.lora<3, 2, 2>(weights, "experts", mut rng, alpha: 3, part: 1)?
+    let packed = gguf.qlora<3, 2, 2>(weights, "experts", mut rng, alpha: 3, part: 1)?
+    assert from(x) == a(x) && packed(x) == q(x)
+    assert nn.parameter_layout(from) == nn.parameter_layout(a)
+    assert nn.parameter_layout(from) != nn.parameter_layout(packed)
+    let first = gguf.lora<3, 2, 2>(weights, "experts", mut rng, alpha: 3)?
+    assert nn.parameter_layout(first) != nn.parameter_layout(from)
+    assert gguf.frozen<3, 2>(weights, "experts", part: 2).is_err()
+    assert gguf.frozen<2, 3>(weights, "experts").is_err()
+    assert gguf.lora<3, 2, 2>(weights, "missing", mut rng).is_err()
+    assert initial.qlora<2>(mut rng, alpha: 0).is_err()
+    assert initial.lora<2>(mut rng, alpha: f32.INFINITY).is_err()
+    weights.add("bad", Mat<2, 3>.full([2, 3], f32.NAN))
+    assert gguf.qlora<3, 2, 2>(weights, "bad", mut rng).is_err()
+    assert gguf.lora<3, 2, 2>(weights, "bad", mut rng).is_err()
+    mut net = nn.chain(Linear<3, 3>.init(mut rng), packed).then(nn.SiLU())
+    let grad = nn.grad(|l| l(x).sum(), net)
+    assert nn.check_grad(|l| l(x).sum(), net, 0.01) < 0.001
+    let before = net(x)
+    mut adam = nn.AdamW()
+    adam.try_step(mut net, grad)?
+    assert before != net(x)
+}

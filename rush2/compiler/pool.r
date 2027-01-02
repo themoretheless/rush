@@ -49,10 +49,10 @@ fn CELL_TIME() -> int { return 600000000000 }
 // ever: numbers of all our processes in order (a number is never used again), from: the number of the parent of each, kq: tells of forks, forked: when the last one was seen that
 // was not looked at yet, looked: when we looked for processes that nobody asked for, failed: forks in a row that did not work,
 // left: numbers of processes that were asked for a fork which was not wanted any more before it spoke
-struct Zygote { sock: int, pid: int, uid: int, state: int, iso: int, class: Bytes, b: Bytes, t0: int, starts: int, base: int, serial: int, deltas: int, ever: Ints, from: Ints, kq: int, forked: int, looked: int, failed: int, left: Ints, none: bool, warm: int }
+struct Zygote { sock: int, pid: int, uid: int, state: int, iso: int, class: Bytes, b: Bytes, t0: int, starts: int, base: int, serial: int, deltas: int, ever: Ints, from: Ints, kq: int, forked: int, looked: int, failed: int, retry: int, left: Ints, none: bool, warm: int }
 
 fn zygote_new() -> Zygote {
-    return Zygote { sock: 0 - 1, pid: 0, uid: 0, state: 0, iso: 0, class: bytes_new(64), b: bytes_new(4096), t0: 0, starts: 0, base: 0, serial: 0, deltas: 0, ever: ints_new(64), from: ints_new(64), kq: 0 - 1, forked: 0, looked: 0, failed: 0, left: ints_new(8), none: false, warm: 0 }
+    return Zygote { sock: 0 - 1, pid: 0, uid: 0, state: 0, iso: 0, class: bytes_new(64), b: bytes_new(4096), t0: 0, starts: 0, base: 0, serial: 0, deltas: 0, ever: ints_new(64), from: ints_new(64), kq: 0 - 1, forked: 0, looked: 0, failed: 0, retry: 0, left: ints_new(8), none: false, warm: 0 }
 }
 
 // Starts the zygote: the same program with a clean environment, its own session, nothing but its socket
@@ -168,7 +168,7 @@ fn zy_message(mut sv: Server) {
 
 // Why this work cannot be done here, empty = it can. Without a lock no code of a project runs; check, search, edit and prove go on
 fn pool_refuses(sv: Server, tool: int) -> str {
-    if sv.zy.failed >= 20 { return "The system gives no new process, so nothing can run: the user has too many processes or too little memory is left. Try again later." }
+    if sv.zy.failed >= 20 { return "The system gives no new process, so nothing can run: check the limits on open files, processes and memory. Try again later." }
     if sv.zy.state == 0 && sv.zy.none { return "The system refuses to start the process that compiles and runs code: this happens inside of some sandboxes, and when the user has too many processes. Try again later, or start the server elsewhere." }
     if sv.zy.state == 0 && sv.zy.starts >= 8 { return "The process that compiles and runs code does not start. Look at the log of the server (start it with --debug)." }
     if sv.zy.state != 2 || (tool != T_RUN() && tool != T_TEST()) { return "" }
@@ -252,16 +252,29 @@ fn wk_load(mut sv: Server, w: int) {
     tb_set(sv.wk, w, W_SEEN(), sv.pj.stamp)
 }
 
+// Without a socket or a pipe no child will be started and no reply will
+// wake us. Count a failed attempt only when somebody is waiting for work.
+fn wk_no_channel(mut sv: Server) -> int {
+    if runs_in(sv, 1) > 0 {
+        sv.zy.failed += 1
+        // A thousand queued calls still count as a single attempt.
+        sv.zy.retry = sv.now + 50000000
+    }
+    return 0 - 1
+}
+
 // Asks for a new process: a fork of a worker, or of the zygote (parent -1). -1: not possible now
 fn wk_new(mut sv: Server, parent: int) -> int {
     if sv.zy.state != 2 || sv.wk.live >= MAX_WORKERS() + 4 { return 0 - 1 }
     if parent >= 0 {
         if st_size(sv.st, tb(sv.wk, parent, W_OB())) > 0 { return 0 - 1 }
     }
-    if !fd_pair(sv.s) { return 0 - 1 }
+    if sv.now < sv.zy.retry { return 0 - 1 }
+    if !fd_pair(sv.s) { return wk_no_channel(sv) }
     let mine = sv.s.got.d[0]
     let his = sv.s.got.d[1]
-    if !fd_pipe(sv.s) { fd_close(sv.s, mine) ; fd_close(sv.s, his) ; return 0 - 1 }
+    if !fd_pipe(sv.s) { fd_close(sv.s, mine) ; fd_close(sv.s, his) ; return wk_no_channel(sv) }
+    sv.zy.retry = 0
     let rd = sv.s.got.d[0]
     let wr = sv.s.got.d[1]
     fd_flags(sv.s, mine, true)
@@ -324,6 +337,10 @@ fn wk_none(mut sv: Server, w: int) {
 // Who was asked for a fork and says nothing for 30 seconds is not worth waiting for. Returns the time to the next look
 fn wk_watch(mut sv: Server) -> int {
     mut next = 0 - 1
+    if sv.zy.retry > 0 {
+        if sv.zy.retry <= sv.now { sv.zy.retry = 0 }
+        else if runs_in(sv, 1) > 0 { next = sv.zy.retry - sv.now }
+    }
     for w in irange(0, sv.wk.n) {
         if tb(sv.wk, w, 0) == 1 {
             let left = tb(sv.wk, w, W_T0()) + 30000000000 - sv.now

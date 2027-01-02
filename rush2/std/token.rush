@@ -57,6 +57,9 @@ fn char_of(b: u8) -> char {
 }
 
 impl Tokenizer {
+    /// Only byte-pair tokenizers can currently be exported with to_gguf.
+    fn can_export(self) -> bool { !self.pieces }
+
     /// The tokenizer inside of a GGUF file. Err when its kind or the pattern of its words is not known; the text names it
     pub fn from_gguf(w: weights.Weights) -> Tokenizer ! Error {
         let kind = text_at(w, "tokenizer.ggml.model")?

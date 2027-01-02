@@ -1,0 +1,20 @@
+//! spec: 9.3 start listening before continuing when a binding only keeps a server alive
+//! expect:
+//! | 17
+//! fixed: 8:     let server = http.start(addr, |_| http.text("ok"))?
+//! fixed: 11:     let t = spawn http.start(addr, |_| http.text("ok"))
+//! fixed: 17:     let task = spawn http.serve()
+fn keep(addr: str) ! Error {
+    let server = spawn http.serve(addr, |_| http.text("ok"))
+}
+fn use_task(addr: str) ! Error {
+    let t = spawn http.serve(addr, |_| http.text("ok"))
+    print(t.join())
+}
+struct Local {}
+impl Local { fn serve(self) -> int { 17 } }
+fn local(http: Local) {
+    let task = spawn http.serve()
+    print(task.join())
+}
+fn main() { local(Local()) }

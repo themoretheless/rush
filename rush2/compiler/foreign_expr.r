@@ -710,6 +710,12 @@ fn foreign_namespace_drop(mut f: Front, mut p: Parser) {
     foreign_tell(f, p, base, 1506, f.src.ts.d[i], f.src.te.d[p.pos - 1], "names of the library and of other files need no `std::` or `crate::` in front")
 }
 
+fn foreign_console_name(word: int) -> int {
+    if word == FW_ERROR() || word == FW_WARN() { return NM_EPRINT() }
+    if word == FW_LOG() || word == FW_INFO() || word == FW_DEBUG() { return NM_PRINT() }
+    return 0
+}
+
 // console.log(x), fmt.Println(x), System.out.println(x), Console.WriteLine(x)
 fn foreign_console(mut f: Front, mut p: Parser, id: int, at: int) -> int {
     mut last = p.pos + 2
@@ -723,8 +729,11 @@ fn foreign_console(mut f: Front, mut p: Parser, id: int, at: int) -> int {
         word = f.src.tv.d[last]
         if word != FW_PRINTLN() { return 0 }
     } else {
-        if id == FW_CONSOLE() && (word == FW_ERROR() || word == FW_WARN()) { name = NM_EPRINT() } else {
-            if !(id == FW_CONSOLE() && (word == FW_LOG() || word == FW_INFO() || word == FW_DEBUG())) && !(id == FW_FMT() && word == FW_GO_PRINTLN()) && !(id == FW_BIG_CONSOLE() && word == FW_WRITELINE()) { return 0 }
+        if id == FW_CONSOLE() {
+            name = foreign_console_name(word)
+            if name == 0 || p.fo.console != 0 || foreign_mine(p, name) { return 0 }
+        } else {
+            if !(id == FW_FMT() && word == FW_GO_PRINTLN()) && !(id == FW_BIG_CONSOLE() && word == FW_WRITELINE()) { return 0 }
         }
     }
     if f.src.tk.d[last + 1] != PU_LPAR() { return 0 }
@@ -782,8 +791,46 @@ fn foreign_closure(mut f: Front, mut p: Parser, at: int, first: int, end: int, a
 // (a, b) => e with the parenthesis in hand
 fn foreign_paren(mut f: Front, mut p: Parser) -> int {
     let end = p_mate(p)
-    if f.src.tk.d[end + 1] != PU_FAT() || (p.mode & 16) != 0 || end + 1 >= p.stop { return 0 }
+    if (p.mode & PM_GUARD()) != 0 || end + 1 >= p.stop { return 0 }
+    // (key): x => e can be a map entry. Require a type on the first parameter.
+    if f.src.tk.d[end + 1] == PU_COLON() && end > p.pos + 3 && p_peek(f, p, 1) == TK_NAME() && p_peek(f, p, 2) == PU_COLON() {
+        return foreign_typed_arrow(f, p, end)
+    }
+    if f.src.tk.d[end + 1] != PU_FAT() { return 0 }
     return foreign_closure(f, p, p_at(f, p), p.pos + 1, end, end + 1)
+}
+
+// (x: T): U => e. Keep the result annotation and put braces around an expression:
+// in `-> bool !x` the exclamation mark would be part of the type.
+fn foreign_typed_arrow(mut f: Front, mut p: Parser, end: int) -> int {
+    let at = p_at(f, p)
+    let base = p.fo.ed.n
+    let from = p.work.n
+    ed(p, at, f.src.te.d[p.pos], "|")
+    p_next(f, p)
+    foreign_params(f, p, end)
+    ed(p, f.src.ts.d[end], f.src.te.d[end], "|")
+    ed_open(f, p, end + 1, " -> ")
+    p_go(f, p, end + 2)
+    let ty = p_type(f, p)
+    let arrow = p.pos
+    let list = p_list(f, p, from)
+    if !p_want(f, p, PU_FAT()) {
+        ed_drop(p, base)
+        return node(f.ast, N_ERROR(), at, p_to(f, p))
+    }
+    let block = p.k == PU_LBRC() && !p_map_here(f, p)
+    let body = p_small(f, p)
+    let to = p_to(f, p)
+    if block { ed_open(f, p, arrow, " ") } else {
+        ed_open(f, p, arrow, " { ")
+        ed(p, to, to, " }")
+    }
+    if f.dg.errors.n > 0 && w_has_errors(f, at, to) { ed_drop(p, base) } else {
+        foreign_tell(f, p, base, 1517, at, f.src.te.d[arrow], "a closure with a result type is written `|x: int| -> int { x + 1 }`")
+    }
+    p.high += 3
+    return node3(f.ast, N_CLOSURE(), at, to, list, ty, body)
 }
 
 // lambda x, y: e

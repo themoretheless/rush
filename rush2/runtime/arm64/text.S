@@ -61,6 +61,7 @@ Lpatterns:
     PATTERNS "there is no value", "there is no value", "there is no value"
     PATTERNS "check failed", "check failed", "check failed"
     PATTERNS "memory fault at address \1", "memory fault at address \1", "illegal instruction"
+    PATTERNS "tensor dimensions differ (\1 and \2)", "tensor dimensions differ", "tensor dimensions differ"
 
 // ---- writing ------------------------------------------------------------------------------------
 
@@ -291,9 +292,8 @@ LOCAL Lline_row
 1:  ldp x29, x30, [sp], #16
     ret
 
-// x23 = offset in the code of x22, that of a return address: writes the name of the function before it
-// -> x0 = 0: it is in none
-LOCAL Lput_function
+// x23 = return address offset in x22 -> x0 = row of the function before it or 0
+LOCAL Lfunction_row
     stp x29, x30, [sp, #-16]!
     mov x29, sp
     ldp w1, w9, [x22, #INFO_FUNCTIONS]
@@ -305,8 +305,14 @@ LOCAL Lput_function
     ldp w9, w10, [x0]                   // start, size
     add w9, w9, w10
     cmp w23, w9
-    csel x9, x0, xzr, ls
-    mov x0, x9
+    csel x0, x0, xzr, ls
+1:  ldp x29, x30, [sp], #16
+    ret
+
+LOCAL Lput_function
+    stp x29, x30, [sp, #-16]!
+    mov x29, sp
+    bl Lfunction_row
     cbz x0, 1f
     ldr w0, [x0, #8]
     bl Lput_string
@@ -335,6 +341,18 @@ LOCAL Lput_head
     ldr w1, [x21, #TRAP_TEXT_BYTES]
     cbnz w1, 7f
     sub w9, w24, #1
+    // The trap kind remains KIND_SLICE. Select the extra row of texts
+    // only for a named dimension. Bit zero tags a detached site.
+    cmp w24, #KIND_SLICE
+    b.ne 11f
+    ldr x10, [x21, #TRAP_SITE]
+    cbz x10, 1f
+    and x10, x10, #-2
+    ldrh w10, [x10, #SITE_SHAPE]
+    cbz w10, 1f
+    mov w9, #KIND_FAULT
+    b 1f
+11:
     cmp w9, #KIND_FAULT
     b.lo 1f
     mov w9, #KIND_OTHER - 1
@@ -687,6 +705,51 @@ LOCAL Lput_operand
     ldp x29, x30, [sp], #48
     ret
 
+// The outermost call in a run of recursive calls can be an inline
+// expansion: a different PC, but the same owner in the same image and
+// the same file, line and column. Keep that PC for its enclosing context.
+// x26 = inner PC, x0 = outer PC -> outer PC if they match, 0 otherwise.
+LOCAL Linline_repeat
+    stp x29, x30, [sp, #-48]!
+    mov x29, sp
+    str x0, [sp, #16]
+    bl Lfind
+    cbz x22, 1f
+    bl Lline_row
+    cbz x0, 1f
+    ldur x9, [x0, #4]
+    cbz w9, 1f
+    stp x22, x9, [sp, #24]
+    ldr w0, [x0, #LINE_CONTEXT]
+    bl Lcontext
+    cbz x0, 1f
+    ldr w9, [x0, #CONTEXT_NAME]
+    str w9, [sp, #40]
+    mov x0, x26
+    bl Lfind
+    ldr x9, [sp, #24]
+    cmp x22, x9
+    b.ne 1f
+    bl Lline_row
+    cbz x0, 1f
+    ldr w9, [x0, #LINE_CONTEXT]
+    cbnz w9, 1f                         // never skip an intervening inline caller
+    ldur x9, [x0, #4]
+    ldr x10, [sp, #32]
+    cmp x9, x10
+    b.ne 1f
+    bl Lfunction_row
+    cbz x0, 1f
+    ldr w9, [x0, #8]
+    ldr w10, [sp, #40]
+    cmp w9, w10
+    b.ne 1f
+    ldr x0, [sp, #16]
+    b 2f
+1:  mov x0, #0
+2:  ldp x29, x30, [sp], #48
+    ret
+
 // x21 = record: the callers. Equal ones that follow each other are one line with their number
 LOCAL Lput_callers
     stp x29, x30, [sp, #-16]!
@@ -730,8 +793,13 @@ LOCAL Lput_callers
     b.hi 4f                             // the gap begins here
 5:  bl Lcaller
     cmp x0, x26
-    b.ne 4f
+    b.eq 12f
+    bl Linline_repeat
+    cbz x0, 4f
+    mov x26, x0
     add w27, w27, #1
+    b 4f
+12: add w27, w27, #1
     b 3b
 4:  add w25, w25, w27
     PUTZ Lt_caller

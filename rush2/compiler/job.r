@@ -10,6 +10,16 @@
 //
 // The texts lie in the job, so that every round reads them into new tables. The files in front of j.lib are the library.
 
+struct JobSteps { name: Bytes, from: Ints, cpu: Ints, ins: Ints }
+
+// Local packages are separate, untrusted compilation units. Each row
+// points into names: alias start, path start, end, device, file id, busy.
+struct JobDeps { names: Bytes, rows: Ints, problem: Bytes, own: int, project: Bytes }
+
+fn job_deps_new() -> JobDeps {
+    return JobDeps { names: bytes_new(64), rows: ints_new(16), problem: bytes_new(64), own: 0 - 1, project: bytes_new(32) }
+}
+
 struct Job {
     h: Host,
     name: Bytes, nfrom: Ints, nsize: Ints,      // files: name
@@ -23,7 +33,7 @@ struct Job {
     rows: Ints, edits: Ints,                    // changes in their order: rows (file, first, number of triples); triples of fixes_apply
     path: Bytes, info: i64_buf,                 // scratch
     msg: Bytes,                                 // why something failed
-    sname: Bytes, sfrom: Ints, scpu: Ints, sins: Ints, // steps: name, nanoseconds of work, instructions
+    steps: JobSteps, deps: JobDeps,
     cpu: int, ins: int,                         // at the last call of job_step
     tab: Bytes,                                 // decompressed rush_tables when valid, n == 0 when none
     dotr: bool,                                 // files that end with .r are read too (job_dotr)
@@ -37,7 +47,8 @@ fn job_new() -> Job {
     return Job { h: host_new(), name: bytes_new(4096), nfrom: ints_new(64), nsize: ints_new(64), text: bytes_new(65536), tfrom: ints_new(64), tsize: ints_new(64),
                  afrom: ints_new(64), asize: ints_new(64), lib: 0, main: 0 - 1, home: bytes_new(16), root: bytes_new(16), rounds: 0, rec: 0, rows: ints_new(16), edits: ints_new(64),
                  path: bytes_new(1024), info: i64_buf(64), msg: bytes_new(200),
-                 sname: bytes_new(200), sfrom: ints_new(32), scpu: ints_new(32), sins: ints_new(32), cpu: 0, ins: 0, tab: bytes_new(8), dotr: false, target: 0, cases: 256, seed: 20250101, kept: bytes_new(8) }
+                 steps: JobSteps { name: bytes_new(200), from: ints_new(32), cpu: ints_new(32), ins: ints_new(32) }, deps: job_deps_new(),
+                 cpu: 0, ins: 0, tab: bytes_new(8), dotr: false, target: 0, cases: 256, seed: 20250101, kept: bytes_new(8) }
 }
 
 // Does the path begin at a root, so that the working directory does not matter? On Windows: C:/, C: or //machine/share
@@ -497,6 +508,68 @@ fn job_collect_library(mut j: Job, mut f: Front, deep: int) {
     job_step(j, "collect")
 }
 
+fn job_own_end(j: Job) -> int { return if j.deps.own < 0 { j.nfrom.n } else { j.deps.own } }
+
+fn job_package_roots(mut f: Front, d: JobDeps) {
+    mut k = 0
+    while k < d.rows.n {
+        let p = 2 + k / 6
+        let a = d.rows.d[k]
+        let b = d.rows.d[k + 1]
+        let c = d.rows.d[k + 2]
+        let name = name_of(f.nm, d.names.d, a, b - a)
+        let prefix = name_of(f.nm, d.names.d, b, c - b)
+        let node = node_new(f, name, 0, p)
+        ints_push(f.ix.roots, prefix)
+        ints_push(f.ix.roots, p)
+        ints_push(f.ix.roots, node)
+        k += 6
+    }
+}
+
+fn job_reserved_name(mut f: Front, name: int, at: int, package: bool) {
+    if name != f.ix.nname.d[1] && tab_first(f.ix.tab, KT_CHILD(1), name) < 0 { return }
+    // Loose files may have neighbours with the same name as an optional
+    // library module. Reserve the language and compiler integrations
+    // (check_lib.r) even there. A manifest opts into the full module set.
+    if !package && name != f.ix.nname.d[1] && !name_is(f.nm, name, "core") &&
+       !name_is(f.nm, name, "json") && !name_is(f.nm, name, "sql") && !name_is(f.nm, name, "http") { return }
+    err(f, 802, at, at + 1)
+    tell_name(f, name)
+    say(f, " is a library module. Choose another file or package name")
+}
+
+fn job_package_check(j: Job, mut f: Front) {
+    if j.lib >= j.nfrom.n { return }
+    let main = if j.main >= j.lib { j.main } else { j.lib }
+    let list = f.mods.d[main]
+    let at = if list_len(f.ast, list) > 0 { f.ast.at.d[list_at(f.ast, list, 0)] } else { f.src.starts.d[main] }
+    if j.deps.problem.n != 0 {
+        err(f, 803, at, at + 1)
+        put_slice(f.dg.text, j.deps.problem.d, 0, j.deps.problem.n)
+    }
+    if j.deps.project.n > 0 {
+        let name = name_of(f.nm, j.deps.project.d, 0, j.deps.project.n)
+        job_reserved_name(f, name, at, true)
+    }
+    for i in irange(0, j.deps.rows.n / 6) {
+        let name = f.ix.nname.d[root_of(f, i + 2)]
+        job_reserved_name(f, name, at, true)
+    }
+    for m in irange(j.lib, j.nfrom.n) {
+        if m == j.main { continue }
+        let node = f.ix.mnode.d[m]
+        if f.ix.nup.d[node] != root_of(f, f.ix.mpkg.d[m]) { continue }
+        let name = f.ix.nname.d[node]
+        job_reserved_name(f, name, at, j.deps.own >= 0)
+        if f.ix.mpkg.d[m] == 0 && f.ix.npkg.d[node] > 1 {
+            err(f, 802, at, at + 1)
+            tell_name(f, name)
+            say(f, " is also a dependency. Choose another module name")
+        }
+    }
+}
+
 fn job_collect(mut j: Job, mut f: Front, deep: int) {
     if j.main >= 0 && j.main < j.lib { f.src.mine = j.main }
     if deep == 0 && j.tab.n != 0 { snap_read(f, host_addr(j.tab.d)) ; job_step(j, "tables") } else { job_collect_library(j, f, deep) }
@@ -512,8 +585,10 @@ fn job_collect(mut j: Job, mut f: Front, deep: int) {
         ints_push(f.ix.roots, 0)
         ints_push(f.ix.roots, 0)
     }
+    job_package_roots(f, j.deps)
     job_read(j, f, lx, p, j.lib, j.nfrom.n)
     collect(f)
+    job_package_check(j, f)
     job_step(j, "collect")
 }
 
@@ -540,6 +615,7 @@ fn job_front(mut j: Job, deep: int) -> Front {
             }
         }
         if deep > 0 { sig_all(f, 1) }
+        for i in irange(0, j.deps.rows.n / 6) { sig_all(f, i + 2) }
         sig_all(f, 0)
         job_step(j, "signatures")
         check_program(f, deep > 1)
@@ -560,42 +636,325 @@ fn job_front(mut j: Job, deep: int) -> Front {
     }
     if f.dg.errors.n == 0 { sums_check(f) }
     if f.dg.errors.n == 0 { secret_check(f) ; job_step(j, "secrets") }
+    if j.rec == 2 && f.dg.errors.n == 0 { fix_struct_names(f, j.lib) ; job_fix_spellings(f) }
     if j.rounds > 0 { job_told(j, f) }
     return f
 }
 
+// A lower-case structure name is accepted while editing. For `fix`
+// recognise its type annotations, constructor calls and patterns after
+// resolution. A blind rename would also change fields, values and imports.
+fn struct_spelling(f: Front, n: int, mut roles: Table) {
+    let k = f.ast.k.d[n]
+    let rf = rk(f.ast.rf.d[n])
+    mut p = 0
+    if k == Y_NAME() || k == P_CTOR() { p = f.ast.a.d[n] }
+    if k == N_CALL() && rf == RK_NEW() { p = callee(f, n) }
+    if (k == N_NAME() || k == N_FIELD() || k == N_INST()) && rf == RK_TYPE() { p = n }
+    if p == 0 { return }
+    if f.ast.k.d[p] == N_INST() { p = f.ast.a.d[p] }
+    if f.ast.k.d[p] != N_NAME() && f.ast.k.d[p] != N_FIELD() { return }
+    mut t = ty_head(f.ty, f.ast.ty.d[n])
+    if f.ty.kind.d[t] == K_META() { t = ty_head(f.ty, f.ty.a.d[t]) }
+    if f.ty.kind.d[t] != K_NOM() { return }
+    let d = f.ty.a.d[t]
+    let name = last_name(f, p)
+    if f.de.name.d[d] != name || tab_get(roles, 0, name) != d { return }
+    let at = if f.ast.k.d[p] == N_FIELD() { name_at(f, p) } else { f.ast.at.d[p] }
+    tab_add(roles, 1, at, d)
+}
+
+fn fix_struct_names(mut f: Front, first: int) {
+    if first >= f.src.starts.n || f.dg.errors.n != 0 { return }
+    let start = f.src.starts.d[first]
+    mut roles = table_new()
+    mut names = ints_new(4)
+    for d in irange(1, f.de.kind.n) {
+        if f.de.kind.d[d] != D_STRUCT() || decl_at(f, d) < start { continue }
+        let name = f.de.name.d[d]
+        let c = name_first(f, name)
+        if c < 97 || c > 122 { continue }
+        if tab_get(roles, 0, name) != 0 { tab_add(roles, 2, name, 1) ; continue }
+        mut b = bytes_new(32)
+        put_name(b, f.nm, name)
+        b.d[0] = c - 32
+        let upper = name_of(f.nm, b.d, 0, b.n)
+        if tab_get(f.ix.tab, KT_PRELUDE(), upper) != 0 { continue }
+        ints_push(names, name)
+        tab_add(roles, 0, name, d)
+        tab_add(roles, 1, decl_at(f, d), d)
+        tab_add(roles, 3, upper, name)
+    }
+    if names.n == 0 { return }
+    for n in irange(f.src.own, f.ast.k.n) { struct_spelling(f, n, roles) }
+    // Keep a spelling if the proposed name occurs in the project or if
+    // any occurrence could have a meaning that the pass does not know.
+    for i in irange(f.src.ft.d[first], f.src.tk.n) {
+        if f.src.tk.d[i] != TK_NAME() { continue }
+        let id = f.src.tv.d[i]
+        let other = tab_get(roles, 3, id)
+        if other != 0 { tab_add(roles, 2, other, 1) }
+        let d = tab_get(roles, 0, id)
+        if d == 0 { continue }
+        if tab_get(roles, 1, f.src.ts.d[i]) != d { tab_add(roles, 2, id, 1) }
+        else { tab_add(roles, 4, id, f.src.ts.d[i]) }
+    }
+    for j in irange(0, names.n) {
+        let id = names.d[j]
+        if tab_get(roles, 2, id) != 0 { continue }
+        mut e = tab_first(roles, 4, id)
+        mut file = 0 - 1
+        while e >= 0 {
+            let at = roles.val.d[e]
+            let i = file_of(f, at)
+            if i != file {
+                if f.dg.code.n >= 900 { return }
+                let x = err(f, 1401, at, at + f.nm.size.d[id])
+                say(f, "structure names begin with a capital letter")
+                fix(f, x, at, at + 1, 1)
+                file = i
+            } else { fix_also(f, at, at + 1) }
+            put(f.dg.text, name_first(f, id) - 32)
+            e = roles.next.d[e]
+        }
+    }
+}
+
+// Only `rush fix` canonicalises spellings that already have a meaning. Use the
+// checked tree so names declared by a program keep their meaning.
+fn job_fix_spellings(mut f: Front) {
+    for n in irange(f.src.own, f.ast.k.n) {
+        if f.dg.code.n >= 900 { break }
+        let k = f.ast.k.d[n]
+        if k == Y_NAME() && f.ast.ty.d[n] == TY_INT() {
+            let x = f.ast.a.d[n]
+            if f.ast.k.d[x] == N_NAME() && f.ast.a.d[x] == FW_I64() {
+                let d = err_at(f, 1401, x)
+                say(f, "the usual name for `i64` is `int`")
+                fix_node(f, d, x, 1)
+                say(f, "int")
+            }
+        }
+        if k == N_CALL() && rk(f.ast.rf.d[n]) == RK_DECL() { job_fix_call(f, n, rnum(f.ast.rf.d[n])) }
+        if k == N_CALL() && rk(f.ast.rf.d[n]) == RK_METHOD() && name_is(f.nm, f.de.name.d[rnum(f.ast.rf.d[n])], "is_numeric") {
+            // A char can be a Unicode number outside 0..9. Only shorten a known
+            // ASCII literal, including one introduced by an immutable binding.
+            let g = f.ast.a.d[n]
+            mut x = f.ast.a.d[g]
+            if f.ast.k.d[g] != N_FIELD() || pkg_of(f, rnum(f.ast.rf.d[n])) != 1 || ty_head(f.ty, f.ast.ty.d[x]) != TY_CHAR() { continue }
+            if f.ast.k.d[x] == N_NAME() && rk(f.ast.rf.d[x]) == RK_LOCAL() { x = let_value(f, rnum(f.ast.rf.d[x])) }
+            if f.ast.k.d[x] == N_CHAR() && f.ast.a.d[x] < 128 {
+                let digit = err_at(f, 1401, g)
+                say(f, "for ASCII this is a digit test")
+                fix(f, digit, name_at(f, g), f.ast.to.d[g], 1)
+                say(f, "is_digit")
+            }
+        }
+        if k == N_ARM() && f.ast.k.d[f.ast.c.d[n]] == N_BLOCK() {
+            let stmt = w_bare(f, f.ast.c.d[n])
+            if f.ast.k.d[stmt] == N_FOR() || f.ast.k.d[stmt] == N_WHILE() {
+                let d1 = err_at(f, 1401, stmt)
+                say(f, "a loop in a match arm stands in braces")
+                fix_before(f, d1, stmt, 1)
+                say(f, "{ ")
+                fix_also(f, f.ast.to.d[stmt], f.ast.to.d[stmt])
+                say(f, " }")
+            }
+        }
+        if k == N_FOR() { job_fix_iter(f, f.ast.b.d[n]) }
+    }
+}
+
+fn job_fix_call(mut f: Front, n: int, h: int) {
+    if h <= 0 || f.de.kind.d[h] != D_FN() { return }
+    let g = f.ast.a.d[n]
+    let list = f.ast.b.d[n]
+    if f.ast.k.d[g] != N_NAME() && f.ast.k.d[g] != N_FIELD() { return }
+    if list != 0 {
+        // args_types has established that these are all type arguments.
+        if info(f, h, I_NPAR()) != 0 { return }
+        for i in irange(0, list_len(f.ast, list)) {
+            let a = list_at(f.ast, list, i)
+            if f.ast.rf.d[a] != RK_TYPE() || f.ast.b.d[a] != 0 || f.ast.c.d[a] != 0 { return }
+        }
+        let start = f.ast.to.d[g]
+        let end = f.ast.to.d[n] - 1
+        if start >= end || f.src.text.d[start] != 40 || f.src.text.d[end] != 41 { return }
+        let d = err_at(f, 1401, n)
+        say(f, "type arguments stand in angle brackets")
+        fix(f, d, start, start + 1, 1)
+        say(f, "<")
+        fix_also(f, end, end + 1)
+        say(f, ">()")
+        return
+    }
+    // Drop .new only for library constructors that simply return T().
+    if f.ast.k.d[g] != N_FIELD() || f.ast.b.d[g] != FW_NEW() || pkg_of(f, h) != 1 { return }
+    let body = dec(f.ast, f.de.node.d[h], R_BODY())
+    if f.ast.k.d[body] != N_BLOCK() || f.ast.a.d[body] != 0 { return }
+    let call = f.ast.b.d[body]
+    if f.ast.k.d[call] != N_CALL() || f.ast.b.d[call] != 0 { return }
+    let obj = f.ast.a.d[g]
+    mut head = obj
+    if f.ast.k.d[obj] == N_INST() { head = f.ast.a.d[obj] }
+    if f.ast.k.d[head] != N_NAME() || f.ast.k.d[f.ast.a.d[call]] != N_NAME() || f.ast.a.d[head] != f.ast.a.d[f.ast.a.d[call]] { return }
+    if f.ast.to.d[g] != f.ast.to.d[obj] + 4 { return }
+    let msg = err_at(f, 1401, g)
+    say(f, "the type itself constructs an empty value")
+    fix(f, msg, f.ast.to.d[obj], f.ast.to.d[g], 1)
+}
+
+fn job_fix_iter(mut f: Front, n: int) {
+    if f.ast.k.d[n] != N_CALL() || f.ast.b.d[n] != 0 || rk(f.ast.rf.d[n]) != RK_METHOD() { return }
+    let g = f.ast.a.d[n]
+    if f.ast.k.d[g] != N_FIELD() || f.ast.b.d[g] != word(f, WR_ITER_MUT()) || pkg_of(f, rnum(f.ast.rf.d[n])) != 1 { return }
+    let x = f.ast.a.d[g]
+    if f.ast.k.d[x] != N_NAME() || f.ast.to.d[n] != f.ast.to.d[x] + 11 || !is_list(f, ty_head(f.ty, f.ast.ty.d[x])) { return }
+    let d = err_at(f, 1401, n)
+    say(f, "a loop visits the places of a list with `in mut xs`")
+    fix_node(f, d, n, 1)
+    say(f, "mut ")
+    say_node(f, x)
+}
+
 // The texts with recorded copies; false: something cannot be recorded, the message is made
 fn job_record(mut j: Job, mut f: Front) -> bool {
-    mut r = recs_new()
+    mut r = recs_new(f)
+    return job_record_with(j, f, r)
+}
+
+fn job_record_with(mut j: Job, mut f: Front, mut r: Recs) -> bool {
     mut texts = ints_new(8)
     mut o = bytes_new(65536)
     mut edits = ints_new(16)
-    let rows = j.rows.n
     // every file first, because calls in one file ask for functions of another
     for i in irange(j.lib, j.nfrom.n) {
         let from = o.n
-        let some = record_file(f, r, i, o, edits)
+        record_file(f, r, i, o, edits)
         if r.bad == 1 { return false }
         ints_push(texts, from)
         ints_push(texts, o.n - from)
-        ints_push(texts, b2i(some))
-        ints_push(j.rows, i)
-        ints_push(j.rows, j.edits.n)
-        ints_push(j.rows, edits.n / 3)
+        ints_push(texts, j.edits.n)
+        ints_push(texts, edits.n / 3)
         for k in irange(0, edits.n) { ints_push(j.edits, edits.d[k]) }
     }
     record_more(f, r)
     j.rec = 1
-    if r.bad == 1 { j.rows.n = rows ; return false }
-    for i in irange(j.lib, j.nfrom.n) {
-        let t = 3 * (i - j.lib)
-        j.tfrom.d[i] = j.text.n
-        put_slice(j.text, o.d, texts.d[t], texts.d[t + 1])
+    if r.bad == 1 { return false }
+    if j.tab.n != 0 {
+        // A snapshot normally leaves only file names in the job. Once a
+        // library declaration is extended, the next front reads all texts.
+        for k in irange(0, r.file.n) {
+            let x = r.file.d[k]
+            let file = if x < 0 { file_of(f, 0 - 1 - x) } else { x }
+            if file >= j.lib { continue }
+            j.tab.n = 0
+            for i in irange(0, j.lib) {
+                j.tfrom.d[i] = j.text.n
+                j.tsize.d[i] = file_end(f, i) - f.src.starts.d[i]
+                j.afrom.d[i] = j.text.n
+                j.asize.d[i] = j.tsize.d[i]
+                put_slice(j.text, f.src.text.d, f.src.starts.d[i], j.tsize.d[i])
+            }
+            break
+        }
+    }
+    for i in irange(0, j.nfrom.n) {
+        let t = 4 * (i - j.lib)
+        let start = j.text.n
+        if i < j.lib {
+            mut changed = false
+            for k in irange(0, r.file.n) {
+                let x = r.file.d[k]
+                if x == i || (x < 0 && file_of(f, 0 - 1 - x) == i) { changed = true ; break }
+            }
+            if !changed { continue }
+            put_slice(j.text, f.src.text.d, f.src.starts.d[i], file_end(f, i) - f.src.starts.d[i])
+        } else { put_slice(j.text, o.d, texts.d[t], texts.d[t + 1]) }
+        j.tfrom.d[i] = start
         put(j.text, 10)
-        for k in irange(0, r.file.n) { if r.file.d[k] == i { put_slice(j.text, r.all.d, r.start.d[k], r.len.d[k]) } }
+        job_record_copies(j, f, r, i)
+        let row = j.rows.n
+        if i >= j.lib {
+            ints_push(j.rows, i)
+            ints_push(j.rows, texts.d[t + 2])
+            ints_push(j.rows, texts.d[t + 3])
+        }
         j.tsize.d[i] = j.text.n - j.tfrom.d[i]
+        if r.virtuals.n > 0 { job_record_slots(j, f, r, i, row) }
     }
     return true
+}
+
+// Addresses in copies are relative to the end of the unmodified file:
+// the ordinary edits will have been undone first by place_told. A negative
+// count denotes a list of ranges (copy start, end, source start, end).
+fn job_record_copies(mut j: Job, f: Front, r: Recs, i: int) {
+    let from = f.src.starts.d[i]
+    let first = j.edits.n
+    let base = j.text.n
+    for k in irange(0, r.file.n) {
+        if r.file.d[k] != i { continue }
+        let offset = file_end(f, i) - from + 1 + j.text.n - base
+        mut a = if k > 0 { r.originEnd.d[k - 1] } else { 0 }
+        while a < r.originEnd.d[k] {
+            ints_push(j.edits, offset + r.origins.d[a])
+            ints_push(j.edits, offset + r.origins.d[a + 1])
+            ints_push(j.edits, r.origins.d[a + 2] - from)
+            ints_push(j.edits, r.origins.d[a + 3] - from)
+            a += 4
+        }
+        put_slice(j.text, r.all.d, r.start.d[k], r.len.d[k])
+    }
+    if j.edits.n == first { return }
+    ints_push(j.rows, i)
+    ints_push(j.rows, first)
+    ints_push(j.rows, (first - j.edits.n) / 4)
+}
+
+// Slot positions refer to the original text. Translate through the
+// replacements of gradient calls, then keep a second source map for the
+// insertions. Neither the library nor a file of the program is edited.
+fn job_record_slots(mut j: Job, f: Front, r: Recs, i: int, row: int) {
+    let from = f.src.starts.d[i]
+    let to = file_end(f, i)
+    let base = j.tfrom.d[i]
+    let size = j.tsize.d[i]
+    let edits = j.edits.n
+    mut pos = 0
+    mut last = from - 1
+    mut expanded = bytes_new(64)
+    while true {
+        mut best = 0 - 1
+        mut next = to
+        for k in irange(0, r.file.n) {
+            let x = 0 - 1 - r.file.d[k]
+            if x > last && x < next { best = k ; next = x }
+        }
+        if best < 0 { break }
+        last = next
+        mut at = next - from
+        if i >= j.lib {
+            for a in irange(0, j.rows.d[row + 2]) {
+                let e = j.rows.d[row + 1] + a * 3
+                if j.edits.d[e + 1] <= next - from { at += j.edits.d[e + 2] - (j.edits.d[e + 1] - j.edits.d[e]) }
+            }
+        }
+        put_slice(expanded, j.text.d, base + pos, at - pos)
+        pos = at
+        put_slice(expanded, r.all.d, r.start.d[best], r.len.d[best])
+        ints_push(j.edits, at)
+        ints_push(j.edits, at)
+        ints_push(j.edits, r.len.d[best])
+    }
+    if edits == j.edits.n { return }
+    put_slice(expanded, j.text.d, base + pos, size - pos)
+    ints_push(j.rows, i)
+    ints_push(j.rows, edits)
+    ints_push(j.rows, (j.edits.n - edits) / 3)
+    j.tfrom.d[i] = j.text.n
+    j.tsize.d[i] = expanded.n
+    put_slice(j.text, expanded.d, 0, expanded.n)
 }
 
 // Did the parser rewrite something? Notes 1500 to 1599
@@ -670,10 +1029,10 @@ fn work_done(mut h: Host, mut v: i64_buf) -> int {
 fn job_step(mut j: Job, name: str) {
     let cpu = host_c(j.h, "rt_clock_cpu", 0, 0, 0, 0)
     let ins = work_done(j.h, j.info)
-    let k = ints_push(j.sfrom, j.sname.n)
-    put_str(j.sname, name)
-    ints_push(j.scpu, cpu - j.cpu)
-    ints_push(j.sins, ins - j.ins)
+    let k = ints_push(j.steps.from, j.steps.name.n)
+    put_str(j.steps.name, name)
+    ints_push(j.steps.cpu, cpu - j.cpu)
+    ints_push(j.steps.ins, ins - j.ins)
     j.cpu = cpu
     j.ins = ins
 }
@@ -682,13 +1041,13 @@ fn job_step(mut j: Job, name: str) {
 fn job_times(mut j: Job, mut b: Bytes) {
     mut cpu = 0
     mut ins = 0
-    for i in irange(0, j.sfrom.n) {
+    for i in irange(0, j.steps.from.n) {
         mut first = true
         for k in irange(0, i) { if step_same(j, i, k) { first = false } }
         if !first { continue }
         mut c = 0
         mut n = 0
-        for m in irange(i, j.sfrom.n) { if step_same(j, i, m) { c += j.scpu.d[m] ; n += j.sins.d[m] } }
+        for m in irange(i, j.steps.from.n) { if step_same(j, i, m) { c += j.steps.cpu.d[m] ; n += j.steps.ins.d[m] } }
         cpu += c
         ins += n
         job_time(j, b, i, c, n)
@@ -696,17 +1055,17 @@ fn job_times(mut j: Job, mut b: Bytes) {
     job_time(j, b, 0 - 1, cpu, ins)
 }
 
-fn step_end(j: Job, i: int) -> int { return if i + 1 < j.sfrom.n { j.sfrom.d[i + 1] } else { j.sname.n } }
+fn step_end(j: Job, i: int) -> int { return if i + 1 < j.steps.from.n { j.steps.from.d[i + 1] } else { j.steps.name.n } }
 fn step_same(j: Job, a: int, b: int) -> bool {
-    let n = step_end(j, a) - j.sfrom.d[a]
-    if step_end(j, b) - j.sfrom.d[b] != n { return false }
-    for i in irange(0, n) { if j.sname.d[j.sfrom.d[a] + i] != j.sname.d[j.sfrom.d[b] + i] { return false } }
+    let n = step_end(j, a) - j.steps.from.d[a]
+    if step_end(j, b) - j.steps.from.d[b] != n { return false }
+    for i in irange(0, n) { if j.steps.name.d[j.steps.from.d[a] + i] != j.steps.name.d[j.steps.from.d[b] + i] { return false } }
     return true
 }
 
 fn job_time(j: Job, mut b: Bytes, i: int, cpu: int, ins: int) {
     let from = b.n
-    if i < 0 { put_str(b, "all") } else { put_slice(b, j.sname.d, j.sfrom.d[i], step_end(j, i) - j.sfrom.d[i]) }
+    if i < 0 { put_str(b, "all") } else { put_slice(b, j.steps.name.d, j.steps.from.d[i], step_end(j, i) - j.steps.from.d[i]) }
     while b.n < from + 14 { put(b, 32) }
     put_wide(b, cpu / 1000000, 6)
     put(b, 46)

@@ -1,0 +1,14 @@
+//! spec: 2.4 user calls take precedence over a foreign declaration
+//! expect:
+//! | 4
+//! | 8
+fn val(x: int) -> int { x * 2 }
+fn auto(x: int) -> int {
+    val(x)
+}
+fn main() {
+    mut var = [1, 2]
+    var[1] = 4
+    print(var[1])
+    print(auto(var[1]))
+}

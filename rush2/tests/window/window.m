@@ -187,7 +187,20 @@ int main(int argc, char **argv) {
         pthread_create(&t, 0, elsewhere, 0);
         pthread_join(t, 0);
         if (show) test_show();
-        else { test_events(); test_paint(); }
+        else {
+            // AppKit recomputes unmodified characters using the active keyboard layout.
+            // Use the unmodified characters provided by the synthetic events instead.
+            SEL plain = @selector(charactersByApplyingModifiers:);
+            IMP synthetic = imp_implementationWithBlock(^NSString *(NSEvent *event, NSEventModifierFlags flags) {
+                CHECK(flags == 0, "expected unmodified key");
+                return event.charactersIgnoringModifiers;
+            });
+            IMP original = method_setImplementation(class_getInstanceMethod([NSEvent class], plain), synthetic);
+            test_events();
+            answer_back(plain, original);
+            imp_removeBlock(synthetic);
+            test_paint();
+        }
         printf("window: %d wrong\n", bad);
         return bad != 0;
     }

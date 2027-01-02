@@ -779,9 +779,26 @@ fn un_run_on(mut m: Ir, mut g: Cfg, row: int, first: bool) {
     let v = lp_got(g, g.w.x.red.d[row + UR_ADDS()])
     let so_far = ins_free(m, m.ins.op[v], m.ins.ty[v], g.w.x.red.d[row + UR_LIST() + 1], x, 0 - 1, 0, 0)
     ins_link_before(m, so_far, v)
+    // un_keep_ahead recorded the dependencies of a whole-turn check
+    // before this partial result existed. If v moves in front of the
+    // body, so_far must follow its inputs there and still precede v.
+    un_before_use(g.w.x.late, so_far, v)
     m.ins.a[v] = g.w.b.d[un_place(g, row)]
     m.ins.b[v] = so_far
     g.w.x.red.d[row + UR_LIST() + 1] = so_far
+}
+
+fn un_before_use(mut order: Ints, operand: int, consumer: int) {
+    mut i = order.n
+    while i > 0 {
+        i -= 1
+        if order.d[i] == consumer {
+            mut j = ints_push(order, consumer)
+            while j > i { order.d[j] = order.d[j - 1] ; j -= 1 }
+            order.d[i] = operand
+            return
+        }
+    }
 }
 
 // The checks of the copy just made that are done for the whole turn leave it, with what they need

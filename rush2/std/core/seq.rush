@@ -76,6 +76,12 @@
     /// The total, 0 without elements. Small integers are added as `int`: ```[1, 2, 3].sum() == 6```
     fn sum<S: Add + Default>(self) -> S where T: Total<S> {
         mut s = S.default()
+        // For dense integer totals, visit consumes the sequence once. Calling
+        // pick(self, i) at every position can copy a whole input per element.
+        // Floating-point totals need the indexed loop for the lanes of 6.1.
+        if const S.name == "int" || S.name == "u64" {
+            if Self.places() == 2 { for x in self { s += x.widen() }; return s }
+        }
         if Self.places() > 0 { for i in 0..self.room() { if let Some(x) = self.pick(i) { s += x.widen() } } } else { for x in self { s += x.widen() } }
         s
     }

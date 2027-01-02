@@ -1,0 +1,25 @@
+//! Generated recorder names must leave user bindings alone.
+use nn.Vector
+
+struct Dot { w: Vector<3> }
+impl Dot {
+    fn call(self, x: Vector<3>) -> f32 {
+        let self_r = x
+        (self.w * self_r).sum()
+    }
+}
+
+fn main() {
+    let x = Vector<3>.full([3], 2.0)
+    let w = Vector<3>.full([3], 3.0)
+    let rec_t = Dot(w:)
+    let rec_v = Dot(x)
+    let _ad1_rec_t = rec_v.w
+    let _ad2_rec_v = rec_t.w
+    assert nn.grad(rec_t, _ad1_rec_t) == w
+    assert nn.grad(rec_v, _ad2_rec_v) == x
+    assert nn.grad(|rec_t| rec_t(x), rec_t).w == x
+    assert nn.grad(|z| rec_t(z), x) == w
+    assert nn.grad(|b| b(rec_v.w), rec_t).w == x
+    print("recorded bindings ok")
+}

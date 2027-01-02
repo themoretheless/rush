@@ -1,0 +1,12 @@
+//! spec: 2.4 a call method resolves through a bound and a dynamic receiver
+//! expect:
+//! | (12, 13, 14)
+trait Shift { fn call(self, x: int) -> int }
+struct Bias { offset: int }
+impl Shift for Bias { fn call(self, x: int) -> int { self.offset + x } }
+fn apply<T: Shift>(layer: T) -> int { layer(3) }
+fn apply_any(layer: dyn Shift) -> int { layer(4) }
+fn main() {
+    let layer = Bias(10)
+    print((layer(2), apply(layer), apply_any(layer)))
+}

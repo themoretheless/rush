@@ -95,21 +95,29 @@ fn content_at(mut f: Front, mut g: Low, cell: int, ty: int, x: int) -> int {
     place_hold(g, q, x, 0, 0)
     return q
 }
-// A copy of v becomes the content of the cell
+// Ordinary data is copied. As for a spawn, a resource moves to the
+// cell: record the take for rule M and retire just the old place after
+// the entries have been handed over. Otherwise its scope closes them.
 fn content_put(mut f: Front, mut g: Low, cell: int, v: int, ty: int, n: int) {
     if g.dead == 1 || v == no_val() { return }
     mem_use(g, v, n)
+    let take = has_entry(f, g, ty, 0)
+    if take && holder(g, v) >= 0 {
+        mem_at(g)
+        let to = mt_temp(g.t, MC_RESOURCE(), n)
+        mt_get(g.t, to, 0, holder(g, v), hold_path(g, v), bor(mem_flags(f, g, ty, hold_way(g, v)), MF_KEEP()), n)
+    }
     let reg = iop(g, O_ADD(), T_I64(), cell, num(g, SHARED_REGION()))
     let q = content_at(f, g, cell, ty, 0 - 1)
     if place_mem(g, q) {
         copy_call(f, g, ty, MH_DEEP(), place_addr(g, q), part(g, v, 0), reg)
-        if has_entry(f, g, ty, 0) { res_call(f, g, place_addr(g, q), ty, RD_HAND(), reg) }
-        return
+        if take { res_call(f, g, place_addr(g, q), ty, RD_HAND(), reg) }
+    } else {
+        let w = copy_value(f, g, v, ty, MH_DEEP(), reg, n)
+        if take { res_all(f, g, w, ty, RD_HAND(), reg) }
+        place_put(g, q, w)
     }
-    // Resources move into it
-    let w = copy_value(f, g, v, ty, MH_DEEP(), reg, n)
-    if (mem_bits(f, g, ty) & MV_RES()) != 0 { res_all(f, g, w, ty, RD_HAND(), reg) }
-    place_put(g, q, w)
+    if take { src_clear(f, g, src_of(g, v)) }
 }
 
 // Does region `to` live longer than region `from`? Numbers of scopes, or one of the regions that belong to somebody else (MR_*)
@@ -243,7 +251,9 @@ fn prim_shared(mut f: Front, mut g: Low, n: int, b: int, c: int, rty: int) -> in
     }
     if b == B_LOCK_RESET() {
         // The new value first: it may be made of the old one
-        let w = if place_mem(g, content_at(f, g, cell, ct, 0 - 1)) { cl_get(g, c, 1) } else { place_fast(g, cl_get(g, c, 1), lay_parts(g, row(f, g, ct))) }
+        let value = cl_get(g, c, 1)
+        let w = if place_mem(g, content_at(f, g, cell, ct, 0 - 1)) { value } else { place_fast(g, value, lay_parts(g, row(f, g, ct))) }
+        if w != value { src_set(g, w, src_of(g, value)) }
         rt_call1(g, "rt_lock_reset", cell)
         content_put(f, g, cell, w, ct, n)
         rt_call1(g, "rt_unlock", cell)

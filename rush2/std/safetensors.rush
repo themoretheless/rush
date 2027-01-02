@@ -3,7 +3,7 @@
 
 const LARGEST_HEADER: int = 100_000_000                                           // the limit of the format
 
-/// The tensors of a file; `__metadata__` becomes metadata. Kinds that 6.4 does not know (F64, I64, U8, …) stay in the list as Other:
+/// The tensors of a file; `__metadata__` becomes metadata. Unknown kinds (U8, BOOL, …) stay in the list as Other:
 /// ```safetensors.decode(safetensors.encode([Tensor<f32, [_]>.from([1.5, 2.0], [2])]))?.get("0").unwrap().to_tensor<[_]>()?[1] == 2.0```
 @alias("parse", "read", "load") pub fn decode(data: [u8]) -> weights.Weights ! Error { read(data).context("safetensors") }
 
@@ -53,9 +53,9 @@ fn kind_of(dtype: str) -> (weights.Kind, int) ! Error {
         "BF16" => Ok((BF16, 2))
         "I32" => Ok((I32, 4))
         "I8" => Ok((I8, 1))
-        "I16" => Ok((Other(25), 2))
-        "I64" => Ok((Other(27), 8))
-        "F64" => Ok((Other(28), 8))
+        "I16" => Ok((I16, 2))
+        "I64" => Ok((I64, 8))
+        "F64" => Ok((F64, 8))
         "U8" | "BOOL" | "F8_E4M3" | "F8_E5M2" => Ok((Other(-1), 1))
         "U16" => Ok((Other(-1), 2))
         "U32" => Ok((Other(-1), 4))
@@ -80,11 +80,10 @@ fn sizes(j: Json) -> List<int> ! Error {
 /// Every f32 tensor inside of a value under its path, as nn.named_parameters finds them (`blocks.3.q`):
 /// ```let file = safetensors.encode([Tensor<f32, [_]>.zeros([2])]); file.len() % 8 == 0```
 @alias("write", "save", "dump") pub fn encode<X>(x: X) -> List<u8> {
-    mut y = x
     mut head = json.JsonWriter(out: String())
     mut body: List<u8> = []
     head.open('{')
-    nn.named_tensors(mut y, |path, shape, xs| {
+    nn.inspect_parameters(x, |path, shape, xs| {
         head.name(path)
         head.out += f"{{\"dtype\":\"F32\",\"shape\":{json.stringify(shape)},\"data_offsets\":[{body.len()},{body.len() + 4 * xs.len()}]}}"
         for v in xs { body.push_le(v) }
@@ -103,7 +102,7 @@ fn sizes(j: Json) -> List<int> ! Error {
 /// ```mut x = [Tensor<f32, [_]>.zeros([2])]; safetensors.load_into(safetensors.decode(safetensors.encode([Tensor<f32, [_]>.full([2], 3.0)]))?, mut x)?; x[0][1] == 3.0```
 @alias("load_state_dict", "restore") pub fn load_into<X>(w: weights.Weights, mut x: X) -> () ! Error {
     mut wrong: Error? = None
-    nn.named_tensors(mut x, |path, shape, xs| {
+    nn.inspect_parameters(x, |path, shape, xs| {
         if wrong is None {
             wrong = match w.get(path) {
                 None => Some(Error(f"there is no tensor `{path}`", NotFound))
@@ -120,6 +119,144 @@ fn sizes(j: Json) -> List<int> ! Error {
         if cols > 0 { for r in 0..xs.len() / cols { t.row(r, mut xs[r * cols..r * cols + cols]) } }
     })
     Ok(())
+}
+
+// A typed training checkpoint is a regular SafeTensors file. Extra
+// metadata describes the optimizer, the expected model and the objective.
+// Restoring into an existing model keeps its code and its frozen weights.
+struct Training<X> { model: X, first: X?, second: X? }
+struct History {
+    kind: String, layout: String, tag: String, steps: int
+    lr, decay: f32
+    beta1, beta2, eps: f32 = 0
+    momentum: f32 = 0, velocity: bool = false
+}
+
+impl History {
+    fn valid(self) -> bool {
+        if self.steps < 0 || !nn.valid_rate(self.lr, self.decay) { return false }
+        if self.kind == "AdamW" {
+            return nn.valid_adam(self.beta1, self.beta2, self.eps) &&
+                   self.momentum == 0 && !self.velocity
+        }
+        self.kind == "SGD" && self.momentum >= 0 && self.momentum.is_finite() && self.beta1 == 0 &&
+            self.beta2 == 0 && self.eps == 0 && (!self.velocity || self.steps > 0)
+    }
+}
+
+fn layout_id<X>(model: X) -> String { crypto.sha256(nn.parameter_layout(model)).to_hex() }
+
+fn training_header<X>(state: Training<X>, info: str) -> (String, String, int) ! Error {
+    mut header = json.JsonWriter(out: String())
+    mut digest = sha2.Sha256()
+    digest.update(info.bytes())
+    mut offset = 0
+    mut names = Set<String>()
+    mut invalid = false
+    header.open('{')
+    nn.inspect_parameters(state, |path, shape, xs| {
+        let square = path == "second" || path.starts_with("second.")
+        if !xs.all(|v| v.is_finite()) || square && xs.any(|v| v < 0) { invalid = true }
+        if names.contains(path) { invalid = true }
+        names.insert(path.to_string())
+        let data = nn.Vector.over(xs, [xs.len()]).bytes()
+        let end = offset + data.len()
+        let spec = f"{{\"dtype\":\"F32\",\"shape\":{json.stringify(shape)},\"data_offsets\":[{offset},{end}]}}"
+        header.name(path)
+        header.out += spec
+        digest.update(json.stringify(path).bytes())
+        digest.update(spec.bytes())
+        digest.update(data)
+        offset = end
+    })
+    if invalid { return Err(Error("invalid parameters, second moments or repeated tensor names in checkpoint", Format)) }
+    let sum = digest.finish().to_hex()
+    header.name("__metadata__")
+    header.open('{')
+    header.name("rush.training.v1")
+    header.text(info)
+    header.name("rush.digest")
+    header.text(sum)
+    header.close('}')
+    header.close('}')
+    while header.out.len() % 8 != 0 { header.out += ' ' }
+    if header.out.len() > LARGEST_HEADER { return Err(Error("training checkpoint header is too large", TooBig)) }
+    Ok((header.out, sum, names.len()))
+}
+
+fn write_training<X>(state: Training<X>, info: History, path: str) ! Error uses fs.write(path) {
+    if !info.valid() { return Err(Error("invalid optimizer settings")) }
+    if let Some(m) = state.first {
+        if layout_id(m) != info.layout { return Err(Error("the optimizer belongs to a different model")) }
+    }
+    if let Some(v) = state.second {
+        if layout_id(v) != info.layout { return Err(Error("the optimizer belongs to a different model")) }
+    }
+    let (header, _, _) = training_header(state, json.stringify(info))?
+    mut prefix = List<u8>()
+    prefix.push_le(u64(header.len()))
+    prefix.extend(header.bytes())
+    // Stream one tensor at a time. No extra file-sized allocation is needed.
+    mut cloned = false
+    let f = door.fresh(path, "write training checkpoint", mut cloned, atomic: true)?
+    mut failed: Error? = None
+    if let Err(e) = f.put(prefix) { f.drop(); return Err(e) }
+    nn.inspect_parameters(state, |_, _, xs| {
+        if failed is None {
+            if let Err(e) = f.put(nn.Vector.over(xs, [xs.len()]).bytes()) { failed = Some(e) }
+        }
+    })
+    if let Some(e) = failed { f.drop(); return Err(e) }
+    f.commit()?
+}
+
+fn read_training<X>(model: X, path: str, tag: str, kind: str) -> (Training<X>, History) ! Error uses fs.read(path) {
+    let w = decode(fs.mmap(path)?)?
+    let raw = w.metadata("rush.training.v1").and_then(|j| j.as_str()).ok_or(Error("missing training settings", Format))?
+    let sum = w.metadata("rush.digest").and_then(|j| j.as_str()).ok_or(Error("missing checkpoint digest", Format))?
+    let info = json.parse<History>(raw, strict: true)?
+    if w.meta.len() != 2 || !info.valid() || info.kind != kind || info.tag != tag || info.layout != layout_id(model) {
+        return Err(Error("checkpoint needs the same model, frozen weights, optimizer kind and tag", Format))
+    }
+    if w.entries.any(|e| e.kind != F32) { return Err(Error("expected f32 training tensors", Format)) }
+    let adam = kind == "AdamW" && info.steps > 0
+    mut state = Training(model, if adam || info.velocity { Some(model) } else { None }, if adam { Some(model) } else { None })
+    load_into(w, mut state)?
+    let (_, actual, n) = training_header(state, raw)?
+    if n != w.entries.len() || actual != sum { return Err(Error("damaged training checkpoint", Format)) }
+    Ok((state, info))
+}
+
+impl<X> nn.AdamW<X> {
+    /// Save a typed model, both moments and the exact step. The tag can
+    /// identify the training objective or other application settings.
+    pub fn checkpoint(self, model: X, path: str, tag: str = "") ! Error uses fs.write(path) {
+        let info = History("AdamW", layout_id(model), tag.to_string(), self.steps, self.lr, self.weight_decay,
+                           beta1: self.beta1, beta2: self.beta2, eps: self.eps)
+        write_training(Training(model, self.mean, self.square), info, path)
+    }
+    /// Validate the entire file before changing the model or optimizer.
+    pub fn resume(mut self, mut model: X, path: str, tag: str = "") ! Error uses fs.read(path) {
+        let (s, c) = read_training(model, path, tag, "AdamW")?
+        model = s.model
+        self = nn.AdamW(lr: c.lr, weight_decay: c.decay, beta1: c.beta1, beta2: c.beta2, eps: c.eps,
+                        steps: c.steps, mean: s.first, square: s.second)
+    }
+}
+
+impl<X> nn.SGD<X> {
+    /// Save a typed model together with SGD settings and momentum.
+    pub fn checkpoint(self, model: X, path: str, tag: str = "") ! Error uses fs.write(path) {
+        let info = History("SGD", layout_id(model), tag.to_string(), self.steps, self.lr, self.weight_decay,
+                           momentum: self.momentum, velocity: self.velocity.is_some())
+        write_training(Training(model, self.velocity, None), info, path)
+    }
+    /// Restore model and momentum together on a compatible architecture.
+    pub fn resume(mut self, mut model: X, path: str, tag: str = "") ! Error uses fs.read(path) {
+        let (s, c) = read_training(model, path, tag, "SGD")?
+        model = s.model
+        self = nn.SGD(lr: c.lr, weight_decay: c.decay, momentum: c.momentum, velocity: s.first, steps: c.steps)
+    }
 }
 
 struct TestNet { layers: List<Tensor<f32, [_, _]>>, bias: Tensor<f32, [_]>?, size: int }

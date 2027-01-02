@@ -1,0 +1,57 @@
+//! From rush2/ run build/rush --allow env --allow proc --allow listen:0 tests/http_expect.rush.
+//! The parent serves real responses. Each fresh driver receives only a right to this port.
+fn trial(server: str, plan: [str], code: str, want: int, skip_right: bool = false, interp: bool = false) -> proc.Output ! Error {
+    let rush = env.get("RUSH") ?? "build/rush"
+    mut args: List<str> = ["run"]
+    if interp { args.push("--interp") }
+    if !skip_right { args.push("--allow"); args.push(f"net:{server[7..]}") }
+    for line in plan { args.push("--expect-http"); args.push(line) }
+    args.push("-e")
+    args.push(code)
+    let r = proc.run(rush, args, timeout: Duration.from_secs(30), check: false)?
+    assert r.status == want, f"{args}: expected {want}, got {r.status} {r.stdout} {r.stderr}"
+    Ok(r)
+}
+
+fn main() ! Error {
+    let server = http.start("127.0.0.1:0", |req| {
+        if req.path() == "/next" { return Ok(http.Response(status: 303, headers: {"location": "/missing"})) }
+        if req.path() == "/ok" { return Ok(http.text("here")) }
+        Ok(http.text("not here", status: 404))
+    })?
+    let url = server.url()
+    let ok = f"GET {url}/ok 200"
+    let missing = f"GET {url}/missing 404"
+    let one = f"print(http.get(\"{url}/missing\")?.status)"
+    let caught = f"_ = http.get(\"{url}/missing\")"
+    let unchecked = f"print(http.get(\"{url}/missing\", check: false)?.status)"
+    let two = f"print(http.get(\"{url}/ok\")?.status); {one}"
+    assert trial(url, [], one, 1)?.stderr.contains("404 Not Found")
+    assert trial(url, [], unchecked, 0)?.stdout == "404\n"
+    _ = trial(url, [ok], unchecked, 1)?
+    assert trial(url, [missing, missing], f"{one}; {one}", 0)?.stdout == "404\n404\n"
+    let success = trial(url, [ok, missing], two, 0)?
+    assert success.stdout == "200\n404\n" && success.stderr.ends_with("HTTP responses: 2/2 matched in order\n")
+    for wrong in [f"POST {url}/missing 404", f"GET {url}/missing?q=1 404", f"GET {url}/missing 400"] {
+        assert trial(url, [wrong], caught, 1)?.stderr.contains("unexpected HTTP transcript")
+    }
+    _ = trial(url, [missing, ok], two, 1)?
+    _ = trial(url, [missing, ok], one, 1)?
+    _ = trial(url, [missing], f"{one}; {caught}", 1)?
+    _ = trial(url, [missing], f"{caught}; exit(0)", 0)?
+    _ = trial(url, [ok], f"{caught}; exit(0)", 1)?
+    _ = trial(url, [ok], "exit(0)", 1)?
+    _ = trial(url, [ok], "exit(23)", 23)?
+    _ = trial(url, [ok], "assert false", 101)?
+    _ = trial(url, [missing], one, 1, skip_right: true)?
+    let follow = f"print(http.get(\"{url}/next\")?.status)"
+    assert trial(url, [f"GET {url}/next 303", missing], follow, 0)?.stdout == "404\n"
+    _ = trial(url, [missing], follow, 1)?
+    _ = trial(url, [ok], "print(1)", 2, interp: true)?
+    for bad in ["GET http://example.com:80/ 200", "GET http://127.0.0.1:0/ 200", "GET http://127.0.0.1:65536/ 200",
+                "GET http://127.0.0.1:80@other/ 200", f"GET {url}/#fragment 200", f"GET {url}/ 600", ""] {
+        _ = trial(url, [bad], "print(1)", 2)?
+    }
+    server.stop()
+    print("ordered HTTP transcript, failures, permissions and redirects passed")
+}

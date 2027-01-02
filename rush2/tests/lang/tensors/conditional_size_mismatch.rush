@@ -1,0 +1,12 @@
+//! spec: 6.4 all live elements of all arguments must agree before the body runs
+//! expect:
+//! trap: slice at 7
+//! stderr: tensor dimensions differ
+//! stderr: expected equal sizes for dimension n (first present size == b[].Some.0.shape[0])
+use nn.Mat
+fn count<n>(a, b: List<Mat<n, 3>?>) -> int { a.len() + b.len() }
+fn main() {
+    let x: Mat<_, 3> = Mat.zeros([0, 3])
+    let y: Mat<_, 3> = Mat.zeros([2, 3])
+    print(count([None, Some(x)], [Some(x), None, Some(y)]))
+}

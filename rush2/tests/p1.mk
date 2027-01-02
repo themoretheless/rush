@@ -53,9 +53,20 @@ tc-assemble: tc-emit
 tc-model: tc-emit
 	python3 tests/gpu/card/tc_check.py
 
+# Trace the runtime return and compare the saved forward pass and gradients.
+# Both targets also check the fallback after an injected device error.
+.PHONY: flash-cpu flash-metal
+flash-cpu:
+	python3 tests/p1/flash.py build/rush
+
+flash-metal:
+	python3 tests/p1/flash.py build/rush --require-metal
+
 # macOS arm64. Run from a fresh build so both embedded std and MCP are current.
 .PHONY: regressions metal-check
-regressions: metal-check pipe-drop
+regressions: metal-check pipe-drop flash-metal
+	python3 tests/p1/run_filter.py build/rush
+	python3 tests/p1/cuda_cache.py build/rush
 	./build/rush build tests/p1/numbers.rush -o build/p1-numbers
 	./build/p1-numbers
 	./build/rush --interp tests/p1/numbers.rush
@@ -67,8 +78,13 @@ regressions: metal-check pipe-drop
 		if [ "$$rc" != 101 ] || ! grep -q "^error: $$msg" build/p1-$$t.log; then cat build/p1-$$t.log; exit 1; fi; \
 		echo "ok expected failure $$t"; \
 	done
+	python3 tests/p1/digest_blocks.py build/rush
+	./build/rush build --verify -m bench/run.rush -o build/p1-bench
+	python3 bench/test_reports.py build/p1-bench
+	python3 tests/p1/shift_fix.py build/rush
 	python3 tests/p1/undo.py build/rush
 	python3 tests/p1/io.py build/rush
+	python3 tests/p1/blocking.py build/rush
 
 metal-check:
 	@mkdir -p build

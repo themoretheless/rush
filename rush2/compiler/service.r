@@ -329,8 +329,9 @@ fn text_hash(d: u8_buf, at: int, to: int, mut o: Bytes) {
 // ---- search ----------------------------------------------------------------------------------------------------------
 fn svc_search(mut v: Worker, args: int) {
     svc_ready(v)
-    mut query = bytes_new(128)
-    js_text(v.j, js_get(v.j, args, "query"), query)
+    mut raw = bytes_new(128)
+    js_text(v.j, js_get(v.j, args, "query"), raw)
+    let query = search_names(raw)
     let limit = min2(max2(js_int(v.j, js_get(v.j, args, "limit"), 8), 1), 50)
     let where_ = js_get(v.j, args, "scope")
     let detail = js_get(v.j, args, "detail")
@@ -341,20 +342,21 @@ fn svc_search(mut v: Worker, args: int) {
     let docs = js_is(v.j, where_, "docs")
     // Hits as rows of score, row, around, definition; the best first
     mut hits = ints_new(256)
-    if !docs { search_defs(v.svc, query, state, hits) }
     let dev = js_is(v.j, where_, "dev")
-    if dev || state == 2 || (state == 0 && !docs) { known_search(v.svc.kn, query, dev, hits) ; hits_once(v.svc.kn, hits) }
+    if !docs && !dev { search_defs(v.svc, query, state, hits) }
+    if !docs && (state == 0 || state == 2) { known_search(v.svc.kn, query, dev, state == 2, hits) ; hits_once(v.svc.kn, hits) }
     mut chapters = ints_new(16)
-    if docs || state == 0 { search_book(v.svc, query, chapters) }
+    if state == 0 && !dev { search_book(v.svc, query, chapters) }
     hits_cut(hits)
     let n = hits.n / 4
-    let shown = min2(n, limit)
+    let pages = min2(chapters.n / 2, limit)
+    let shown = min2(n, limit - pages)
     j_obj(v.o)
     j_key(v.o, "hits")
     j_arr(v.o)
     mut texts = bytes_new(256)
     j_arr(texts)
-    for k in irange(0, min2(chapters.n / 2, 4)) { hit_book(v.svc, chapters.d[k * 2], chapters.d[k * 2 + 1], v.o) }
+    for k in irange(0, pages) { hit_book(v.svc, chapters.d[k * 2], chapters.d[k * 2 + 1], v.o) }
     for i in irange(0, shown) {
         mut best = i
         for k in irange(i + 1, n) { if hits.d[k * 4] > hits.d[best * 4] { best = k } }
@@ -363,7 +365,7 @@ fn svc_search(mut v: Worker, args: int) {
     }
     j_shut(v.o)
     j_shut(texts)
-    j_kint(v.o, "more", n - shown)
+    j_kint(v.o, "more", n - shown + chapters.n / 2 - pages)
     j_key(v.o, "texts")
     put_slice(v.o, texts.d, 0, texts.n)
     if n == 0 && chapters.n == 0 { j_kstr(v.o, "note", "Nothing has this name. Try a part of it, a type like `([f32]) -> f32`, or words for what it should do.") }
@@ -439,7 +441,7 @@ fn hits_once(k: Known, mut hits: Ints) {
         mut twice = false
         let a = hits.d[i * 4 + 3]
         if hits.d[i * 4 + 1] < 0 {
-            if text_is(k, a, "List") { for j in irange(0, hits.n / 4) { if hits.d[j * 4 + 1] < 0 && !twice { twice = text_is(k, hits.d[j * 4 + 3], "[T]") && same_words(k, a, hits.d[j * 4 + 3]) } } }
+            if text_is(k, a, "List") { for j in irange(0, hits.n / 4) { if hits.d[j * 4 + 1] < 0 && hits.d[j * 4] >= hits.d[i * 4] && !twice { twice = text_is(k, hits.d[j * 4 + 3], "[T]") && same_words(k, a, hits.d[j * 4 + 3]) } } }
         }
         if twice { hits.d[i * 4] = 0 - 1 }
     }
@@ -513,22 +515,19 @@ fn lib_find(s: Service, k: Known, i: int) -> int {
     let owns = kn(k, i, KN_OWN() + 1) - own
     let m = kn(k, i, KN_MOD()) * KN_WIDE()
     if s.w.job.lib < 1 { return 0 }
-    let end = s.f.src.starts.d[min2(s.w.job.lib, s.f.src.starts.n - 1)]
     mut best = 0
-    for n in irange(1, s.f.ast.k.n) {
-        let q = s.f.ast.k.d[n]
-        if q < D_FN() || q > D_BENCH() || s.f.ast.at.d[n] >= end { continue }
+    // collect already recorded every declaration and its owner. A common name such as len can have dozens of owners.
+    for d in irange(1, s.f.de.kind.n) {
+        if pkg_of(s.f, d) != 1 { continue }
+        let n = s.f.de.node.d[d]
+        let q = s.f.de.kind.d[d]
         if kind == 1 && q != D_FN() || kind == 2 && q != D_STRUCT() && q != D_ENUM() && q != D_TRAIT() && q != D_ALIAS() || kind == 3 && q != D_CONST() { continue }
         let id = s.f.ast.b.d[n]
         if id <= 0 { continue }
         if s.f.nm.size.d[id] != size { continue }
         if !same_run(s.f.nm.text.d, s.f.nm.start.d[id], k.text.d, name, size) { continue }
         // The place: the innermost impl or trait around it, and the name of the file
-        mut around = 0
-        for a in irange(1, s.f.ast.k.n) {
-            let w = s.f.ast.k.d[a]
-            if (w == D_IMPL() || w == D_TRAIT() || w == D_STRUCT() || w == D_ENUM()) && a != n && s.f.ast.at.d[a] < s.f.ast.at.d[n] && s.f.ast.to.d[a] >= s.f.ast.to.d[n] { around = a }
-        }
+        let around = s.f.de.node.d[s.f.de.own.d[d]]
         mut score = 1
         if owns == 0 && around != 0 || owns > 0 && around == 0 { continue }
         if owns > 0 {
@@ -699,7 +698,7 @@ fn search_book(s: Service, query: Bytes, mut out: Ints) {
         mut head = i == s.book.n
         if !head && (i == 0 || s.book.d[max2(i - 1, 0)] == 10) { head = run_is(s.book.d, i, s.book.n, "## ") }
         if head {
-            if from >= 0 && out.n < 16 {
+            if from >= 0 {
                 t.n = 0
                 name.n = 0
                 put_slice(t, s.book.d, from, i - from)

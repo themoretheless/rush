@@ -1,0 +1,78 @@
+use nn.{Layer, Vector}
+struct Gain { weight: Vector<2> }
+impl Layer<[2], [2]> for Gain {
+    fn call(self, x: Vector<2>) -> Vector<2> { x * self.weight }
+}
+
+fn gains() ! Error {
+    let x = Vector<2>.from([2.0, -3.0], [2])
+    let first = Gain(Vector<2>.from([0.5, 2.0], [2]))
+    let second = Gain(Vector<2>.from([3.0, -1.0], [2]))
+    let last = Gain(Vector<2>.from([-0.75, 1.5], [2]))
+    let held = second.frozen()
+    assert held(x) == second(x)
+    assert nn.parameter_count(held) == 0
+    assert nn.parameter_count(held.thaw()) == 2
+    let flat = nn.freeze_layer<[2], [2]>(second)
+    assert nn.parameter_layout(flat) == nn.parameter_layout(held)
+    assert nn.parameter_layout(first.frozen()) != nn.parameter_layout(held)
+    let dx = nn.grad(|v| held(v).sum(), x)
+    assert dx == second.weight
+    mut net = nn.Sequential<[2]>([first, held, last])
+    assert nn.parameter_count(net) == 4
+    let total = nn.check_grad(|m| m(x).sum(), net, step: 0.01)
+    assert total < 0.001
+    let (value, g) = nn.value_and_grad(|m| m(x).sum(), net)
+    assert value == net(x).sum()
+    assert nn.parameter_count(g) == 4
+    nn.inspect_parameters(g, |path, shape, xs| {
+        assert shape == [2] && xs.all(|v| v.is_finite())
+        let want = if path == "layers.0.weight" { last.weight } else { first.weight }
+        assert xs == (x * second.weight * want).flatten()
+    })
+    mut opt = nn.AdamW(lr: 0.01)
+    opt.try_step(mut net, g)?
+    assert net.layers[1](x) == second(x)
+    assert net(x).sum() < value
+    let directory = fs.temp_dir()?
+    let file = f"{directory}/state.safetensors"
+    opt.checkpoint(net, file)?
+    mut twin = nn.Sequential<[2]>([first, second.frozen(), last])
+    mut resumed = nn.AdamW<nn.Sequential<[2]>>()
+    resumed.resume(mut twin, file)?
+    assert twin(x) == net(x) && resumed.steps_done() == 1
+    twin.layers[1] = first.frozen()
+    let saved = safetensors.encode(twin)
+    assert resumed.resume(mut twin, file).is_err()
+    assert safetensors.encode(twin) == saved && resumed.steps_done() == 1
+    fs.remove(directory, all: true)?
+    net.layers[1] = first.frozen()
+    let grad = nn.grad(|m| m(x).sum(), net)
+    assert opt.try_step(mut net, grad).is_err()
+    assert opt.steps_done() == 1
+}
+
+// Use a frozen nonlinear stack in a residual branch.
+fn whole() ! Error {
+    mut rng = Rng(seed: 43)
+    let inner = nn.Stack<4>([nn.Affine<4, 4>.init(mut rng), nn.GELU(), nn.RMSScale<4>.init()])
+    let fixed = inner.frozen()
+    assert nn.parameter_count(fixed) == 0 && nn.parameter_count(inner) == 24
+    let model = nn.Stack<4>([nn.Linear<4, 4>.init(mut rng), fixed.residual()])
+    let x = nn.Mat<_, 4>.randn([3, 4], mut rng, scale: 0.4)
+    assert nn.parameter_count(model) == 16 && fixed(x) == inner(x)
+    let dx = nn.grad(|a| fixed(a).sum(), x)
+    assert dx == nn.grad(|a| inner(a).sum(), x)
+    assert dx.flatten().any(|v| v != 0)
+    let a = nn.check_grad(|m| m(x).mean(), model, step: 0.001)
+    print(a)
+    assert a < 0.025
+    let live = fixed.thaw()
+    assert nn.parameter_count(live) == 24
+}
+
+fn main() ! Error {
+    gains()?
+    whole()?
+    print("frozen layers and input gradients ok")
+}

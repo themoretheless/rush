@@ -171,18 +171,39 @@ fn temp_place(mut f: Front, mut g: Low, v: int, ty: int, n: int) -> int {
 
 // What parameter i becomes: x an expression of the program
 fn cl_expr(mut f: Front, mut g: Low, c: int, i: int, x: int) {
+    cl_argument(f, g, c, i, x, false)
+}
+
+fn cl_argument(mut f: Front, mut g: Low, c: int, i: int, x: int, written: bool) {
     if cl_lent(f, g, c, i) {
-        cl_place(g, c, i, cl_changed(f, g, if f.ast.k.d[x] == N_MUT() { f.ast.a.d[x] } else { x }), x)
+        let param = if written { cl_want(f, g, c, i) } else { 0 }
+        cl_place(g, c, i, cl_changed(f, g, if f.ast.k.d[x] == N_MUT() { f.ast.a.d[x] } else { x }, param), x)
         return
     }
-    cl_val(f, g, c, i, ex(f, g, x), ty_after(f, g, x), x)
+    let input = if i == 1 && g.s.lp.keys.n != 0 { private_key(g, x) } else { x }
+    cl_val(f, g, c, i, ex(f, g, input), ty_after(f, g, x), x)
 }
 // Does the function get the place itself? A run whose elements may change is a value
 fn cl_lent(mut f: Front, mut g: Low, c: int, i: int) -> bool { return lent_param(f, cl_d(g, c), i) }
 
 // A place that a call changes; a value without a place gets a variable
-fn cl_changed(mut f: Front, mut g: Low, x: int) -> int {
-    let p = pl_through(f, g, pl(f, g, x))
+fn cl_changed(mut f: Front, mut g: Low, x: int, param: int) -> int {
+    let k = ty_kind(f, ty_after(f, g, x))
+    let watch = param != 0 && (k == K_NOM() || k == K_TUPLE() || k == K_ARR())
+    let p = if watch { field_target(f, g, x) } else { target(f, g, x) }
+    if watch && g.dead == 0 && param != g.s.pl.ty.d[p] {
+        // The callee can require more precise dimensions on entry or
+        // return a less precise type to the caller's original place.
+        dim_narrow(f, g, p, param, x, 0)
+        if shape_conversion(f, param, g.s.pl.ty.d[p]) != 0 {
+            ints_push(g.s.ext.written, p)
+            ints_push(g.s.ext.written, 0 - param)
+        }
+    }
+    if watch && g.dead == 0 && g.s.ext.sizes.n > 0 && (f.ty.flags.d[f.ast.ty.d[x]] & TF_PAR()) != 0 {
+        ints_push(g.s.ext.written, p)
+        ints_push(g.s.ext.written, x)
+    }
     if g.s.pl.k.d[p] != PW_VAL() || place_mem(g, p) { return p }
     return temp_place(f, g, place_read(g, p), g.s.pl.ty.d[p], x)
 }
@@ -207,7 +228,7 @@ fn cl_list(mut f: Front, mut g: Low, c: int, me: int, list: int) {
     mut last = 0 - 1                    // the last argument that changes something
     for j in irange(0, count) { if arg_changes(f, g, f.ast.a.d[list_at(f.ast, list, j)]) { last = j } }
     if me != 0 && np > 0 {
-        if last >= 0 && cl_lent(f, g, c, 0) { cl_late(f, g, c, 0, me) } else { cl_expr(f, g, c, 0, me) }
+        if last >= 0 && cl_lent(f, g, c, 0) { cl_late(f, g, c, 0, me) } else { cl_argument(f, g, c, 0, me, true) }
     }
     for k in irange(0, count) {
         let a = list_at(f.ast, list, k)
@@ -215,7 +236,7 @@ fn cl_list(mut f: Front, mut g: Low, c: int, me: int, list: int) {
         let x = f.ast.a.d[a]
         if rk(f.ast.rf.d[a]) == RK_FIELD() && i < np {
             if arg_changes(f, g, x) { cl_keep(f, g, c, np) }
-            if k < last && cl_lent(f, g, c, i) { cl_late(f, g, c, i, x) } else { cl_expr(f, g, c, i, x) }
+            if k < last && cl_lent(f, g, c, i) { cl_late(f, g, c, i, x) } else { cl_argument(f, g, c, i, x, true) }
         }
     }
     let d = cl_d(g, c)
@@ -231,7 +252,7 @@ fn cl_list(mut f: Front, mut g: Low, c: int, me: int, list: int) {
     }
     if last < 0 { return }
     keep_use(g, own)
-    for i in irange(0, np) { if cl_kind(g, c, i) == 3 { cl_expr(f, g, c, i, cl_get(g, c, i)) } }
+    for i in irange(0, np) { if cl_kind(g, c, i) == 3 { cl_argument(f, g, c, i, cl_get(g, c, i), true) } }
     g.s.kept.n = base
 }
 // Lending a place changes nothing by itself
@@ -283,15 +304,13 @@ fn go_call(mut f: Front, mut g: Low, n: int, d: int) -> int {
     let to = fn_real(f, g, d0, xt)
     if to < 0 { return gone(f, g, n, d, auto_call(f, g, n, d0, xt, to)) }
     let c = cl_open(f, g, to, g.s.real, n)
+    let writes = g.s.ext.written.n
     cl_list(f, g, c, if r == RK_METHOD() { f.ast.a.d[callee(f, n)] } else { 0 }, f.ast.b.d[n])
-    return cl_go(f, g, c, d)
+    if g.s.ext.written.n == writes { return cl_go(f, g, c, d) }
+    let v = cl_go(f, g, c, 0 - 1)
+    dim_written(f, g, writes, n)
+    return gone(f, g, n, d, v)
 }
-// What call n names, without the types that are written behind it: x.f<T>(…)
-fn callee(f: Front, n: int) -> int {
-    let c = f.ast.a.d[n]
-    return if f.ast.k.d[c] == N_INST() { f.ast.a.d[c] } else { c }
-}
-
 // A value that is there already goes to d, or back to the caller
 fn gone(mut f: Front, mut g: Low, n: int, d: int, v: int) -> int {
     if d < 0 { return v }
@@ -357,6 +376,7 @@ fn value_call(mut f: Front, mut g: Low, n: int, d: int) -> int {
     let count = list_len(f.ast, list)
     if g.dead == 1 { return if d < 0 { none_of(f, g, ty_made(f, g, n)) } else { no_val() } }
     // Arguments in a record like that of a function
+    let writes = g.s.ext.written.n
     let c = ints_push(g.s.ar, 0)
     ints_push(g.s.ar, 0)
     ints_push(g.s.ar, count)
@@ -368,16 +388,23 @@ fn value_call(mut f: Front, mut g: Low, n: int, d: int) -> int {
         let want = ty_head(f.ty, tl_at(f.ty, f.ty.a.d[fty], i))
         if ty_kind(f, want) == K_MUT() {
             let own = f.ast.k.d[y] != N_MUT() && ty_kind(f, ty_after(f, g, y)) == K_MUT()
-            cl_place(g, c, i, if own { place_given(f, g, ex(f, g, y), ty_after(f, g, y)) } else { cl_changed(f, g, if f.ast.k.d[y] == N_MUT() { f.ast.a.d[y] } else { y }) }, y)
+            cl_place(g, c, i, if own { place_given(f, g, ex(f, g, y), ty_after(f, g, y)) } else { cl_changed(f, g, if f.ast.k.d[y] == N_MUT() { f.ast.a.d[y] } else { y }, f.ty.a.d[want]) }, y)
         }
         else { cl_val(f, g, c, i, ex(f, g, y), ty_after(f, g, y), y) }
     }
-    if ty_kind(f, fty) == K_DFN() { return gone(f, g, n, d, dyn_call(f, g, n, v, fty, c)) }
+    if ty_kind(f, fty) == K_DFN() {
+        let out = dyn_call(f, g, n, v, fty, c)
+        dim_written(f, g, writes, n)
+        return gone(f, g, n, d, out)
+    }
     let x = part(g, v, 0)
     if g.dead == 0 && !is_thing(x) { ice(f, g, "a function that is not known", n) ; g.dead = 1 }
-    if g.dead == 1 { g.s.ar.n = c ; return if d < 0 { none_of(f, g, ty_made(f, g, n)) } else { no_val() } }
+    if g.dead == 1 { g.s.ext.written.n = writes ; g.s.ar.n = c ; return if d < 0 { none_of(f, g, ty_made(f, g, n)) } else { no_val() } }
     let t = thing_row(x)
-    return thing_call(f, g, n, t, g.th.k.d[t], c, d)
+    if g.s.ext.written.n == writes { return thing_call(f, g, n, t, g.th.k.d[t], c, d) }
+    let out = thing_call(f, g, n, t, g.th.k.d[t], c, 0 - 1)
+    dim_written(f, g, writes, n)
+    return gone(f, g, n, d, out)
 }
 
 // Calls thing t with the arguments of record c, which is taken off
@@ -385,6 +412,10 @@ fn thing_call(mut f: Front, mut g: Low, n: int, t: int, k: int, c: int, d: int) 
     let a = g.th.a.d[t]
     if k == CT_CLOSURE() { return closure_call(f, g, n, t, c, d) }
     if k == CT_DYN() { return gone(f, g, n, d, dyn_call(f, g, n, a, g.th.b.d[t], c)) }
+    if k == CT_BORROWED() {
+        let result = cl_address(f, g, c, g.th.b.d[t], part(g, a, 0), part(g, a, 1), CM_NONE(), 0 - 1)
+        return gone(f, g, n, d, result)
+    }
     if k == CT_ROUND() {
         let vt = cl_ty(g, c, 0)
         let v = if cl_kind(g, c, 0) == 2 { cl_get(g, c, 0) } else { place_val(g, cl_get(g, c, 0), row(f, g, vt), vt) }
@@ -459,6 +490,10 @@ fn go_made(mut f: Front, mut g: Low, n: int, d: int, r: int, i: int) -> int {
     for k in irange(0, nf) { ints_push(g.s.w2, 0) }
     mut rest = 0 - 1
     mut over = no_val()
+    // The slot belongs to a default field of this channel. A channel
+    // created while evaluating its capacity must not take that slot.
+    let bind = g.s.me.rings.bind
+    if bind != 0 && decl == f.lang.d[LANG_CHANNEL()] { g.s.me.rings.bind = 0 }
     for j in irange(0, list_len(f.ast, list)) {
         let a = list_at(f.ast, list, j)
         if f.ast.c.d[a] == 1 {
@@ -481,6 +516,7 @@ fn go_made(mut f: Front, mut g: Low, n: int, d: int, r: int, i: int) -> int {
         }
     }
     make_late(f, g, p, w + nf)
+    g.s.me.rings.bind = bind
     for k in irange(0, nf) {
         if g.s.w2.d[w + k] == 0 && g.dead == 0 {
             let fty = g.l.f.ty.d[g.l.r.fs.d[g.s.pl.row.d[p]] + k]
@@ -499,6 +535,7 @@ fn go_made(mut f: Front, mut g: Low, n: int, d: int, r: int, i: int) -> int {
     if one {
         // The sizes that the type names are compared where every tensor is made: a shape may come from outside
         if decl == f.lang.d[LANG_TENSOR()] { conv_shape(f, g, whole, ty, ty, n) }
+        else if f.ty.b.d[ty] != 0 { dim_struct(f, g, ty, p, n) }
         if g.dead == 1 { return if d < 0 { none_of(f, g, ty) } else { no_val() } }
         if struct_says(f, g, ty, 3) { struct_test(f, g, place_val(g, whole, rw, ty), n, 3) }
         if g.dead == 1 { return if d < 0 { none_of(f, g, ty) } else { no_val() } }
@@ -617,16 +654,40 @@ fn args_shrink(g: Low, d: int) -> bool {
     return true
 }
 
-// Rule X for the `mut` arguments of a function of the program that is expanded; for calls the memory analysis finds it (flowexcl.r)
-fn args_twice(mut f: Front, mut g: Low, c: int, n: int) {
+// Scalars and small records need no memory trace. Compare their slots,
+// not the values in them: equal numbers can stand in different fields.
+fn same_storage(g: Low, p: int, q: int) -> bool {
+    let kind = g.s.pl.k.d[p]
+    if kind != g.s.pl.k.d[q] { return false }
+    let r = g.s.pl.row.d[p]
+    let s = g.s.pl.row.d[q]
+    if kind == PW_CUR() {
+        for i in irange(0, lay_parts(g, r)) {
+            for j in irange(0, lay_parts(g, s)) {
+                if part_index(g, p, i) == part_index(g, q, j) { return true }
+            }
+        }
+    }
+    if kind != PW_MEM() || g.s.pl.a.d[p] != g.s.pl.a.d[q] || g.s.pl.b.d[p] != g.s.pl.b.d[q] { return false }
+    if g.s.pl.m.d[p] >= 0 || g.s.pl.m.d[q] >= 0 || ((g.s.pl.fl.d[p] ^ g.s.pl.fl.d[q]) & 240) != 0 { return false }
+    let a = g.s.pl.c.d[p]
+    let b = g.s.pl.c.d[q]
+    return g.l.r.size.d[r] > 0 && g.l.r.size.d[s] > 0 && a < b + g.l.r.size.d[s] && b < a + g.l.r.size.d[r]
+}
+
+// For non-expanded calls flowexcl.r already checks traced arguments.
+fn args_twice(mut f: Front, mut g: Low, c: int, n: int, expanded: bool) {
     if g.t.pass != 1 || pkg_of(f, cl_d(g, c)) != 0 { return }
     for i in irange(1, cl_np(g, c)) {
         if cl_kind(g, c, i) != 2 { continue }
         let p = cl_get(g, c, i)
         for j in irange(0, i) {
-            if cl_kind(g, c, j) != 2 || g.s.pl.who.d[p] < 0 { continue }
+            if cl_kind(g, c, j) != 2 { continue }
             let q = cl_get(g, c, j)
-            if g.s.pl.who.d[q] < 0 { continue }
+            if g.s.pl.who.d[p] < 0 || g.s.pl.who.d[q] < 0 || !expanded {
+                if same_storage(g, p, q) { twice_say(f, n) ; return }
+                continue
+            }
             let a = lent_base(g, g.s.pl.who.d[p], g.s.pl.path.d[p])
             let b = lent_base(g, g.s.pl.who.d[q], g.s.pl.path.d[q])
             if !ax_overlap(g.t, a, b) { continue }
@@ -662,7 +723,8 @@ fn cl_go(mut f: Front, mut g: Low, c: int, d: int) -> int {
         leave(f, g, d, no_val(), ty, n)
         return no_val()
     }
-    if expand { args_twice(f, g, c, n) ; return cl_expand(f, g, c, d, ty) }
+    if cl_np(g, c) > 1 && g.dead == 0 { args_twice(f, g, c, n, expand) }
+    if expand { return cl_expand(f, g, c, d, ty) }
     let raw = builtin_no(f, cl_d(g, c))
     let v = if raw != 0 { prim_go(f, g, n, raw, c) } else { cl_emit(f, g, c) }
     g.s.ar.n = c
@@ -728,7 +790,16 @@ fn par_bind(mut f: Front, mut g: Low, a: int, i: int, c: int, keep: bool) {
     g.s.me.reads = 1
     let v = if keep && !has_entry(f, g, ty, 0) { mem_let(f, g, x, ty, MK_TEMP(), n, 0) } else { x }
     g.s.me.reads = 0
-    g.s.vr.pl.d[r] = place_val(g, v, row(f, g, ty), ty)
+    let p = place_val(g, v, row(f, g, ty), ty)
+    // A read sees the value at the time of the call. If the callee ends
+    // up taking a resource, the move must clear the caller's place.
+    if v != no_val() && src_of(g, v) > 0 && has_entry(f, g, ty, 0) {
+        let from = src_of(g, v)
+        if g.s.pl.ty.d[from] == ty && g.s.pl.who.d[from] == holder(g, v) && g.s.pl.path.d[from] == hold_path(g, v) {
+            g.s.pl.b.d[p] = from
+        }
+    }
+    g.s.vr.pl.d[r] = p
 }
 
 fn closure_call(mut f: Front, mut g: Low, n: int, t: int, c: int, d: int) -> int {

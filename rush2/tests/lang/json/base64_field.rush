@@ -1,0 +1,16 @@
+//! spec: 9.3 a fixed byte array is a Base64 string, including in the interpreter
+//! expect:
+//! | "//4="
+fn main() ! Error {
+    let pair: [u8; 2] = [255, 254]
+    let text = json.stringify(pair)
+    assert json.parse<[u8; 2]>(text)? == pair
+    assert json.parse<[u8; 3]>(text).is_err()
+    assert base64.encode(pair, url: true) == "__4"
+    mut out: [u8; 4] = [42; 4]
+    assert base64.decode_into("__4", mut out[1..3])? == 2
+    assert out == [42, 255, 254, 42]
+    assert base64.decode_into("//4=", mut out[1..2]).is_err()
+    assert base64.decode("//5=").is_err() && base64.decode("TW Fu").is_err()
+    print(text)
+}

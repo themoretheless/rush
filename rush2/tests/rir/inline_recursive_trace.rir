@@ -1,0 +1,21 @@
+; The first expansion of a recursive call has a different machine
+; return address. It still belongs to this same four-call sequence.
+; trap: 31
+func @down(i64) -> (i64) inline {
+b0:
+  %0 = param.i64 0
+  %1 = icmp.eq.i64 %0, 0
+  br %1, b1, b2
+b1:
+  trap site 31
+b2:
+  %2 = sub.i64 %0, 1
+  %3 = call.i64 @down(%2)
+  %4 = add.i64 %3, 1
+  ret %4
+}
+func @main() -> (i64) noinline {
+b0:
+  %0 = call.i64 @down(4)
+  ret %0
+}

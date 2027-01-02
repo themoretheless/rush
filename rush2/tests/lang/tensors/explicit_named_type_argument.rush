@@ -1,0 +1,16 @@
+//! spec: 6.4 explicit named type argument
+//! expect:
+//! | 2
+//! trap: slice at 10
+//! stderr: tensor dimensions differ
+//! stderr: expected equal sizes for dimension n (x.shape[0] ==
+use nn.Mat
+fn take<n>(x: Mat<n, 2>) -> int { n }
+fn apply<n>(x: Mat<n, 2>, extra: int) -> int {
+    take<n>(Mat.zeros([n + extra, 2]))
+}
+fn main() {
+    let x = Mat.zeros([2, 2])
+    print(apply(x, 0))
+    print(apply(x, 1))
+}

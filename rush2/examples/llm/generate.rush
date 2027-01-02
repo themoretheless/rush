@@ -1,0 +1,16 @@
+//! Pass a GGUF path, a prompt and optionally --chat to use the model's chat template.
+fn main() ! Error {
+    let args = env.args()
+    if args.len() < 2 || args.len() > 3 || (args.len() == 3 && args[2] != "--chat") {
+        return Err(Error("usage: generate.rush model.gguf prompt [--chat]"))
+    }
+    let model = llm.open(args[0], context: 2048)?
+    let greedy = Sampler(temperature: 0)
+    if args.len() == 3 {
+        mut chat = model.chat(sampler: greedy, limits: llm.Limits(max_tokens: 64))
+        print(chat.send(args[1])?.text)
+    } else {
+        model.complete(args[1], max_tokens: 32, sampler: greedy, on: |s| print(s, end: ""))?
+        print("")
+    }
+}

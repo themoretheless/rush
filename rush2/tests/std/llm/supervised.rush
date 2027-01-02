@@ -1,0 +1,60 @@
+//! Prompt masks, token-weighted accumulation, validation and exact resume.
+fn score(m: llm.Model, samples: [finetune.Example]) -> f64 ! Error {
+    mut (v, n) = (0.0, 0)
+    for s in samples {
+        mut session = m.session()
+        for i in 1..s.ids.len() {
+            let logits = session.feed([s.ids[i - 1]])?
+            if i >= s.start {
+                v += f64(nn.logsumexp(logits) - logits[s.ids[i]])
+                n += 1
+            }
+        }
+    }
+    Ok(v / f64(n))
+}
+
+fn main() ! Error {
+    let dir = fs.temp_dir()?
+    let file = f"{dir}/base"
+    let path = f"{dir}/ckpt"
+    let tok = token.Tokenizer.train("abcabcabcabc", vocabulary: 261, special: ["<end>"])
+    transformer.new(tok, dim: 32, heads: 4, layers: 2, context: 16, seed: 3)?.save(file)?
+    for method in [finetune.Tuning.LoRA, QLoRA, Full] {
+        let c = finetune.Config(method: method, rank: 4, alpha: 4, context: 16, lr: 0.02)
+        mut job = finetune.open(file, c)?
+        let a = job.example("ab", "c")?
+        let b = job.example("Yes:", " correct", eos: true)?
+        let d = job.example("No:", " no")?
+        let samples = [a, b, d]
+        assert a.start == job.encode("ab").len() && a.ids[a.start..] == job.encode("c")
+        assert a.ids.len() > job.encode("abc").len()
+        assert b.ids[^1] == tok.len() - 1 && b.ids.len() - b.start == job.encode(" correct").len() + 1
+        let reference = score(job.model()?, samples)?
+        let stats = job.evaluate_examples(samples)?
+        assert stats.tokens == 1 + job.encode(" correct").len() + 1 + job.encode(" no").len()
+        assert (stats.loss - reference).abs() < 0.002
+        assert job.example("", "x").is_err() && job.example("x", "").is_err()
+        assert job.example("x", "01234567890123456").is_err()
+        let bad = finetune.Example(ids: [1, 2, 3], start: 3)
+        job.checkpoint(path)?
+        let original = fs.read_bytes(path)?
+        assert job.evaluate_examples([]).is_err() && job.evaluate_examples([bad]).is_err()
+        assert job.step_examples([]).is_err() && job.step_examples([a, b, bad]).is_err()
+        assert job.fit_examples([a, b, bad], 2).is_err()
+        assert job.fit_examples(samples, 0).is_err() && job.fit_examples(samples, 2, batch: 4).is_err()
+        job.checkpoint(path)?
+        assert fs.read_bytes(path)? == original && job.steps() == 0
+        let v = job.step_examples(samples)?
+        assert v == f32(stats.loss) && job.steps() == 1
+        _ = job.fit_examples(samples, 3, batch: 2)?
+        job.checkpoint(path)?
+        mut back = finetune.resume(file, path)?
+        for _ in 0..5 { assert back.fit_examples(samples, 1, batch: 2)? == job.fit_examples(samples, 1, batch: 2)? }
+        assert back.steps() == 9 && gguf.encode(back.weights()?) == gguf.encode(job.weights()?)
+        let after = job.evaluate_examples(samples)?
+        assert after.loss < stats.loss && after.tokens == stats.tokens
+        print(f"{method} completion loss {stats.loss:.5} -> {after.loss:.5}, {stats.tokens} targets")
+    }
+    fs.remove(dir, all: true)?
+}

@@ -426,6 +426,7 @@ fn w_one_line(f: Front, at: int, to: int) -> bool {
 }
 
 fn w_block(f: Front, mut w: Pen, n: int) {
+    if f.ast.c.d[n] != 0 { w_match(f, w, n) ; return }
     let head = w.head
     let free = w.free
     w.head = 0

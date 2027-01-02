@@ -63,7 +63,7 @@ fn XW_CMPB() -> int { return 0x18003A }         // cmp with a byte: reg = n, rm 
 fn XW_CMPW() -> int { return 0x43B }
 fn XW_MOV() -> int { return 0x8B }              // loads; from register to register the other direction is used
 fn XW_MOVS() -> int { return 0x89 }             // stores
-fn XW_MOVSB() -> int { return 0x80088 }
+fn XW_MOVSB() -> int { return 0x180088 }
 fn XW_MOVSW() -> int { return 0x489 }
 fn XW_ZX8() -> int { return 0x1001B6 }
 fn XW_ZX16() -> int { return 0x1B7 }

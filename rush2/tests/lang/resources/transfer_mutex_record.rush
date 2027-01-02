@@ -1,0 +1,28 @@
+//! spec: 3.3, 3.4 resources nested inside a record are handed to the region of a shared cell
+//! expect:
+//! | new
+//! | next
+struct Link { files: List<File>, tag: str }
+struct Wire { link: Link?, revision: int, received: List<u8>, label: str }
+fn open(file: str, label: str) -> Mutex<Wire> ! Error {
+    let link = Link([fs.create(file)?], "test")
+    mut w = Wire(link, 1, [], label)
+    w.received.push(1)
+    if w.revision != 1 { return Err("bad revision") }
+    Ok(Mutex(w))
+}
+fn main() ! Error {
+    for s in ["new", "next"] {
+        let p = path.join(fs.temp_dir()?, "label.txt")
+        let m = open(p, s)?
+        m.lock(|mut w| {
+            assert w.received == [u8(1)]
+            if let Some(link) = mut w.link {
+                link.files[0].write(w.label)
+                link.files[0].close()?
+            }
+            Ok(())
+        })?
+        print(fs.read_text(p)?)
+    }
+}

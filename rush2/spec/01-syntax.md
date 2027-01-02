@@ -75,7 +75,7 @@ bench     = 'bench' ~STRING block
 extern    = 'extern' ~fnhead !clauseword                                     // in trusted code, 7.4
 fn        = fnhead block | ( 'prove' | 'lemma' ) ~fnhead block
 fnhead    = 'fn' WORD generics? ^'(' param,* ')' ( '->' type | ~'!' ~error? )? clause*
-param     = attr* 'mut'? NAME ':' type ( '=' expr )? | 'mut'? 'self'
+param     = attr* 'mut'? NAME,+ ':' type ( '=' expr )? | 'mut'? 'self'
 generics  = ^'<' ( NAME ( ':' bounds )? ( '=' type )? ),* '>'                // a default counts when nothing else says what the type is
 bounds    = bound ( '+' bound )*
 bound     = path targs?
@@ -86,7 +86,7 @@ clauseword = 'where' | 'uses' | 'noalloc' | 'notrap' | 'total' | 'decreases' | '
 
 struct    = 'struct' NAME generics? '{' ( ( field | rule ) sep | fn sep? )* '}'
 newtype   = 'struct' NAME generics? ^'(' ( 'pub'? type ),* ')'
-field     = attr* 'pub'? WORD ':' type ( '=' expr )?
+field     = attr* 'pub'? ( NAME ',' NAME,+ | WORD ) ':' type ( '=' expr )?
 rule      = 'invariant' ( NAME ':' )? fact
 enum      = 'enum' NAME generics? ( ':' type )? '{' ( attr* variant sep )* '}'
 variant   = NAME ( ^'(' ( ( WORD ':' )? type ),* ')' )? ( '=' expr )?
@@ -151,15 +151,17 @@ key       = STRING | FSTRING | num | 'true' | 'false'
 hole      = '?' ^NAME | '?' !( ^NAME )
 index     = expr | NAME 'in' expr | els ( '..' | '..=' ) '^' els             // ^1 is the last position
           | '^' els ( '..' &( ',' | ']' ) | ( '..' | '..=' ) '^'? els )? | ( '..' | '..=' ) '^'? els | '..' &( ',' | ']' )
-arg       = ( WORD ':' )? expr | '..' expr
+arg       = ( WORD ':' )? expr | NAME ':' | '..' expr
 if        = 'if' 'const'? cond block ( 'else' ( if | block ) | !'else' )
 loop      = 'loop' loopclause* block
 match     = 'match' h( expr ) '{' free( arm* ) '}'
 arm       = pattern ( 'if' or )? '=>' ( block ','? | !block simple sep )
 
 pattern   = pat ( '|' pat )*
-pat       = '_' | lit | num ( '..' | '..=' ) num | num '..' !num | ( '..' | '..=' ) num | path ( ^'(' ( ( WORD ':' )? pattern | '..' ),* ')' )?
+pat       = '_' | lit | num ( '..' | '..=' ) num | num '..' !num | ( '..' | '..=' ) num | path ( ^'(' patpart,* ')' )?
+          | '{' ( WORD ':' pattern | NAME ':'? | '..' ),* '}'
           | NAME '@' pat | 'mut' NAME | '(' pattern,* ')' | '[' ( pattern | '..' NAME? ),* ']'
+patpart   = ( WORD ':' )? pattern | NAME ':' | '..'
 num       = '-'? ( INT | FLOAT ) | CHAR
 lit       = num !( '..' | '..=' ) | STRING | 'true' | 'false'
 ```
@@ -191,6 +193,11 @@ Precedence, tight to loose; operators of one row are left associative:
 Evaluation is left to right; section 1.5 says what happens in each form.
 
 ## 1.3 Meaning of the less common forms
+
+- `struct Point { x, y: int = 0 }` declares two fields in order. A group needs an explicit type. A leading `pub`, documentation and descriptive annotations apply to each field. An external name (`@name`) or an argument alias (`@alias`) belongs on an individual declaration. Each omitted value gets its own evaluation of the default. The same grouping works in a parameter list, where `mut` applies to every name in the group. A receiver `self` stands separately.
+- In a call or constructor `Point(y:, x:)` means `Point(y: y, x: x)`. Names are resolved in scope. Position, evaluation order, access and duplicate argument checks are unchanged. The short form ends at a comma or closing parenthesis.
+- `let { x, y: height } = point` infers the structure from the value. `let Point(y:, x: width) = point` gives its name. Fields can be nested and reordered. Each named part must be visible and occur once. Write `..` once to omit the remaining fields. These patterns also work in closures, loops, matches and inside other patterns.
+- A value with a visible method `fn call(self, …)` can be called as `layer(x)`. This evaluates the receiver once and resolves `layer.call(x)`, including type arguments, default parameters, trait dispatch and the rules for `mut self`. This applies to fields and indexed values too. A static function without `self` does not make a type callable.
 
 - `f(x, mut y)`: `y` may be changed by the call; the argument is a place. A call without the `mut` gets it by itself when the type owns memory (`List`, `String`, `Map`). A parameter `mut n: int` changes the number of the caller; that is not what `mut n` means in most languages, so the call is an error there with two repairs:
   `n: int` in the head and `mut n = n` as the first line of the function, or `digits(mut x)`. `let p = mut ps[i]`: `p` is a second name for the place `ps[i]` until its last use; meanwhile `ps` cannot be used in another way. `mut p = ps[i]` is a changeable copy.
@@ -234,6 +241,7 @@ In the head of `if`, `while`, `for` and `match` a `{` always opens the body; `S 
 | `size_of(T)`, `json.schema(Point)`, `json.parse(text, Point)`: a type where no parameter takes one | `size_of<T>()`, `json.schema<Point>()`, `json.parse<Point>(text)` | | `Duration::from_secs(5)`, `Duration(seconds: 5)` | `Duration.from_secs(5)` |
 | `f(a=1)`, `f(a = 1)` | `f(a: 1)` | | `5.seconds`, `5.s`, `5s`, `100ms` | `Duration.from_secs(5)`, `Duration.from_millis(100)` |
 | `x => x + 1`, `(a, b) => a + b`, `lambda x: x + 1`, `move |x|` | `|x| x + 1` | | `and`, `or`, `not`, `===`, `!==` | `&&`, `||`, `!`, `==`, `!=` |
+| `(x: int): int => x + 1` with a type on the first parameter | `\|x: int\| -> int { x + 1 }` | | `console.log(x)` when a local `console` is visible | unchanged |
 | `elif`, `elsif`, `else if` | `else if` | | `null`, `nil`, `none`, `undefined`, `nullptr` | `None` |
 | `while (c) {`, `if (c) {`, `for (x of xs) {` | without parentheses | | `for (let i = 0; i < n; i++) {` | `for i in 0..n {` |
 | `for i, x in enumerate(xs)`, `for i, x in xs`, `for k, v in d.items()` | `for (i, x) in xs.enumerate()`, `for (k, v) in d`; see below | | `for i in range(n)`, `range(a, b)` | `for i in 0..n`, `a..b` |
@@ -256,7 +264,7 @@ In the head of `if`, `while`, `for` and `match` a `{` always opens the body; `S 
 | `bisect_left(xs, k)`, `bisect_right(xs, k)` | `xs.lower_bound(k)`, `xs.upper_bound(k)` | | `chunks_exact(n)`, `as_chunks::<3>()` | `array_chunks<3>()` with `remainder(3)` |
 | `m.entry(k, d) = v`, `m.set(k, v)`, `m.put(k, v)` | `m[k] = v` | | `-> () ! E`, `-> ()`, `-> void`, a last `Ok(())` | `! E`, nothing, nothing, dropped |
 | `x.lower()`, `x.to_lower()`, `x.toLowerCase()`; the same for upper | `x.to_lowercase()`, `x.to_uppercase()` | | `int.max`, `int.min`, `INT64_MAX`, `INT64_MIN`, `i64::MAX`, `math.inf`, `float("inf")` | `int.MAX`, `int.MIN`, `f64.INFINITY` |
-| `isalpha is_alpha isLetter`, `isdigit isDigit is_numeric is_ascii_digit`, `isalnum`, `isspace` | `is_alphabetic`, `is_digit`, `is_alphanumeric`, `is_whitespace` | | `(0, 1, 0)`, `[0, 1, 0]` where a `Vec3` is wanted | `Vec3(0, 1, 0)` |
+| `isalpha is_alpha isLetter`, `isdigit isDigit is_ascii_digit`, `isalnum`, `isspace` | `is_alphabetic`, `is_digit`, `is_alphanumeric`, `is_whitespace`. `is_numeric` covers Unicode numbers on `char` and reduces to `is_digit` for ASCII literals and bytes. | | `(0, 1, 0)`, `[0, 1, 0]` where a `Vec3` is wanted | `Vec3(0, 1, 0)` |
 | `img.save("a.png")`, `mesh.export("a.stl")` | `fs.write_bytes("a.png", png.encode(img))?`, `…("a.stl", stl.encode(mesh))?` | | `s.chars().peekable()`, `iter(xs)` | `s.chars()`, `xs` |
 | `List<Shape>` with a trait `Shape`, `&dyn Shape`, `Box<dyn Shape>`, `impl Shape` | `List<dyn Shape>`, `dyn Shape` | | `fs.read_to_string(p)`, `fs.write(p, x)`, `open(p).read()` | `fs.read_text(p)`, `fs.write_text(p, x)` or `write_bytes`, `fs.read_text(p)` |
 | `xs.sort(key=f)`, `sorted(xs, key=f)`, `xs.max(key=f)` | `xs.sort_by_key(f)`, `xs.sorted_by_key(f)`, `xs.max_by_key(f)` | | `x.append(y)` / `popleft()` / `shift()` on a `Deque` | `push_back(y)`, `pop_front()` |

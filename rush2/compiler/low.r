@@ -349,6 +349,13 @@ fn cur_back(mut g: Low, mark: int) {
 // ---- joins --------------------------------------------------------------------------------------------------------------
 fn lay_parts(g: Low, row: int) -> int { return g.l.r.n.d[row] }
 
+// A value that lives in memory contributes a single address. Its row
+// has no scalar descriptors: at may already point past the end of st.
+fn lay_part_type(g: Low, row: int, i: int) -> int {
+    if g.l.r.mem.d[row] == 1 { return T_I64() }
+    return g.l.st.d[g.l.r.at.d[row] + i]
+}
+
 fn join_open(mut g: Low, row: int) -> int {
     ints_push(g.j.row, row)
     ints_push(g.j.mark, g.jr.n / 3)
@@ -527,7 +534,7 @@ fn join_merge(mut g: Low, j: int, row: int, np: int, n: int) -> int {
             ints_push(g.w, g.j.p.d[g.j.eval.d[e] + i])
             e = g.j.enext.d[e]
         }
-        g.vp.d[v + i] = merge(g, w, table, n, g.l.st.d[g.l.r.at.d[row] + i])
+        g.vp.d[v + i] = merge(g, w, table, n, lay_part_type(g, row, i))
     }
     g.w.n = w
     return v

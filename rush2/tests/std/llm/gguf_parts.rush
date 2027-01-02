@@ -1,0 +1,113 @@
+//! Split GGUFs retain every mapped shard and bind it to training state.
+fn split(w: weights.Weights) -> (weights.Weights, weights.Weights) ! Error {
+    mut first = weights.Weights()
+    mut second = weights.Weights()
+    for k in w.keys() { first.set_metadata(k, w.metadata(k).unwrap()) }
+    let entries = w.tensors()
+    for (i, t) in entries.enumerate() {
+        if t.shape.len() == 1 { first.add(t.name, t.to_tensor<[_]>()?) }
+        else if i % 2 == 0 { first.add(t.name, t.to_tensor<[_, _]>()?) }
+        else { second.add(t.name, t.to_tensor<[_, _]>()?) }
+    }
+    for key in ["split.count", "split.tensors.count"] {
+        let n = if key == "split.count" { 2 } else { entries.len() }
+        first.set_metadata(key, n)
+        second.set_metadata(key, n)
+    }
+    first.set_metadata("split.no", 0)
+    second.set_metadata("split.no", 1)
+    Ok((first, second))
+}
+
+fn train(dir: str, a: str, b: str, base: weights.Weights, other: weights.Weights) ! Error {
+    let ck = f"{dir}/checkpoint"
+    let ad = f"{dir}/adapter"
+    let output = f"{dir}/model"
+    let ids = [65, 66, 67, 65, 66]
+    let w = gguf.open_parts([b, a])?
+    let sorted = gguf.open_parts([a, b])?
+    assert gguf.encode(w) == gguf.encode(sorted)
+    let all = gguf.decode(gguf.encode(w))?
+    for t in base.tensors() {
+        assert w.get(t.name).unwrap().data == t.data && all.get(t.name).unwrap().data == t.data
+    }
+    for k in ["split.count", "split.no", "split.tensors.count"] { assert w.metadata(k) == None }
+    let p = eval.perplexity(llm.load(base)?, ids)?
+    assert eval.perplexity(llm.load(w)?, ids)? == p && eval.perplexity(llm.load(all)?, ids)? == p
+    for m in [finetune.Tuning.Full, LoRA, QLoRA] {
+        let c = finetune.Config(method: m, rank: 2, context: 16)
+        mut job = finetune.load(w, c)?
+        _ = job.step(ids)?
+        job.checkpoint(ck)?
+        assert finetune.resume_on(other, ck).is_err()
+        mut next = finetune.resume_on(sorted, ck)?
+        assert next.step(ids)? == job.step(ids)?
+        job.save(output)?
+        let expected = gguf.encode(job.weights()?)
+        assert fs.read_bytes(output)? == expected && gguf.encode(next.weights()?) == expected
+        if m != Full {
+            job.save_adapter(ad)?
+            assert finetune.adapter_on(other, ad).is_err()
+            let restored = finetune.adapter_on(sorted, ad)?
+            assert gguf.encode(restored.weights()?) == expected
+        }
+    }
+}
+
+// The standalone gguf-split utility (ggml 1.3.0) writes all four GGML
+// dimensions, even for one-dimensional normalization and bias vectors.
+fn padded(w: weights.Weights) ! Error {
+    mut four = weights.Weights()
+    for k in w.keys() { four.set_metadata(k, w.metadata(k).unwrap()) }
+    for t in w.tensors() {
+        if t.shape.len() == 1 { four.add(t.name, t.to_tensor<[_]>()?.reshape([1, 1, 1, t.shape[0]])) }
+        else { four.add(t.name, t.to_tensor<[_, _]>()?.reshape([1, 1, t.shape[0], t.shape[1]])) }
+    }
+    let raw = gguf.decode(gguf.encode(four))?
+    let ids = [65, 66, 67, 65, 66]
+    let c = finetune.Config(rank: 2, context: 16)
+    mut a = finetune.load(w, c)?
+    mut b = finetune.load(raw, c)?
+    assert a.plan() == b.plan()
+    assert a.step(ids)? == b.step(ids)?
+    assert a.evaluate(ids)? == b.evaluate(ids)?
+    assert raw.tensors().all(|t| t.shape.len() == 4)
+    // Same scalar count as [1,1,32,32] but the axes differ.
+    four.add("blk.0.attn_q.weight", Tensor<f32, [_, _, _, _]>.zeros([1, 2, 16, 32]))
+    assert llm.load(four).is_err() && finetune.load(four).is_err()
+}
+
+fn main() ! Error {
+    let tok = token.Tokenizer.train("abc", vocabulary: 256)
+    let base = transformer.new(tok, dim: 32, heads: 4, layers: 2, context: 16, seed: 3)?.weights()
+    padded(base)?
+    let (one, two) = split(base)?
+    let (x, y) = (gguf.encode(one), gguf.encode(two))
+    assert !two.tensors().is_empty() && !one.tensors().is_empty()
+    assert gguf.join([]).is_err() && gguf.join([x]).is_err() && gguf.join([y]).is_err()
+    assert gguf.join([x, x]).is_err() && gguf.join([y, y]).is_err() && gguf.join([x, y, x]).is_err()
+    let partial = gguf.decode(x)?
+    assert llm.load(partial).is_err() && finetune.load(partial).is_err() && finetune.custom(partial).is_err()
+    mut bad = two
+    bad.set_metadata("split.tensors.count", 123)
+    assert gguf.join([x, gguf.encode(bad)]).is_err()
+    bad = two
+    bad.set_metadata("general.architecture", "llama")
+    assert gguf.join([x, gguf.encode(bad)]).is_err()
+    bad = two
+    bad.add(one.tensors()[0].name, Tensor<f32, [_]>.zeros([1]))
+    assert gguf.join([x, gguf.encode(bad)]).is_err()
+    bad = two
+    bad.set_metadata("split.no", "1")
+    assert gguf.join([x, gguf.encode(bad)]).is_err()
+    bad = two
+    bad.set_metadata("split.tensors.count", json.parse<Json>("null")?)
+    let other = gguf.join([x, gguf.encode(bad)])?
+    let dir = fs.temp_dir()?
+    let (a, b) = (f"{dir}/one", f"{dir}/two")
+    fs.write_bytes(a, x)?
+    fs.write_bytes(b, y)?
+    train(dir, a, b, base, other)?
+    fs.remove(dir, all: true)?
+    print("mapped GGUF shards, unordered inputs, exact restart and full-file identity")
+}

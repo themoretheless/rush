@@ -33,15 +33,12 @@ fn raw(port: int, data: [u8]) -> String ! Error {
     Ok(f"{t.split_once("\r\n").map(|x| x.0) ?? "(closed)"} [{t.split("HTTP/1.1 ").count() - 1}]")
 }
 
-fn free_port() -> int ! Error { let l = net.listen("127.0.0.1:0")?; let port = l.port(); l.close(); port }
 
 fn main() ! Error {
-    let port = free_port()?
-    spawn http.serve(f"127.0.0.1:{port}", handle, max: 2000, timeout: Duration.from_secs(20))
-    let at = f"http://127.0.0.1:{port}"
+    let server = http.start("127.0.0.1:0", handle, max: 2000, timeout: Duration.from_secs(20))?
+    let at = server.url()
+    let port = int.parse(at["http://127.0.0.1:".len()..]).unwrap()
     let slow = Duration.from_secs(60)
-    for _ in 0..100 { if net.connect("127.0.0.1", port).is_ok() { break }; time.sleep(Duration.from_millis(50)) }
-
     print(http.get(f"{at}/hello/A%20b?x=1%262", timeout: slow)?.text()?)
     let e = http.post(f"{at}/echo", "{}", timeout: slow)?
     print(f"{e.status} {e.headers["content-type"]} {e.text()?} {e.headers["content-length"]}")
@@ -94,5 +91,5 @@ fn main() ! Error {
         print(f"cut at {cut}: {str.from_utf8_lossy(answer[..n]).split_once("\r\n").map(|x| x.0) ?? ""}")
     }
     print("TLS: " + raw(port, b"\x16\x03\x01\x02\x00\x01\x00\x01\xfc\x03\x03")?)
-    exit(0)
+    server.stop()
 }

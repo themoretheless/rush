@@ -47,6 +47,10 @@ fn convert(mut f: Front, mut c: Check, n: int, have: int, want: int, wk: int, wa
     let w = ty_head(f.ty, want)
     if h == w || w == TY_ERR() { return h }
     if h == TY_ERR() { vars_error(f, w) ; return w }
+    if (f.ty.kind.d[w] == K_FN() || f.ty.kind.d[w] == K_DFN()) && call_receiver(f.ty.kind.d[h]) {
+        let callback = call_as_fn(f, c, n, h, w, wk, wa)
+        if callback != 0 { return callback }
+    }
     let r = fit(f, c, n, h, w)
     if r == 0 { return w }
     if r > 0 {
@@ -55,6 +59,10 @@ fn convert(mut f: Front, mut c: Check, n: int, have: int, want: int, wk: int, wa
         return w
     }
     if r == FIT_DIV() { msg_quotient(f, c, n, w, wk, wa) } else { msg_mismatch(f, c, n, h, w, wk, wa) }
+    // A failed conversion to a trait object cannot infer its remaining
+    // type arguments. Keep the mismatch at the offending argument as
+    // the diagnostic, just as when the argument itself had an error.
+    if wk == WHY_PARAM() && f.ty.kind.d[w] == K_DYN() { vars_error(f, w) }
     return TY_ERR()
 }
 
@@ -105,7 +113,8 @@ fn fit(mut f: Front, mut c: Check, n: int, h: int, w: int) -> int {
                 return cv_then(CV_FREEZE(), CV_TENSOR())
             }
         }
-        if unify(f, h, w) { return 0 }
+        if unify(f, h, w) { return shape_conversion(f, h, w) }
+        if is_nom(f, h, wd) && f.de.kind.d[wd] == D_STRUCT() { return fit_layer(f, h, w) }
         return fit_error(f, h, w)
     }
     if w == TY_STR() {
@@ -136,8 +145,10 @@ fn fit(mut f: Front, mut c: Check, n: int, h: int, w: int) -> int {
 // Two tensors: `_` takes every size; a size that only the run time knows is compared where the type names one
 fn fit_tensor(mut f: Front, h: int, w: int) -> int {
     if !unify(f, nom_arg(f, h, 0), nom_arg(f, w, 0)) { return FIT_NO() }
-    let a = nom_arg(f, h, 1)
-    let b = nom_arg(f, w, 1)
+    return fit_dimensions(f, nom_arg(f, h, 1), nom_arg(f, w, 1))
+}
+
+fn fit_dimensions(mut f: Front, a: int, b: int) -> int {
     if a == b { return 0 }
     if f.ty.kind.d[a] == K_BLANK() && f.ty.kind.d[b] == K_PAR() { if ty_head(f.ty, f.ty.a.d[a]) == b { return CV_SHAPE() } }
     if f.ty.kind.d[a] != K_DIMS() || f.ty.kind.d[b] != K_DIMS() { return fit_same(f, a, b) }
@@ -158,8 +169,63 @@ fn fit_tensor(mut f: Front, h: int, w: int) -> int {
 }
 fn size_open(f: Front, x: int) -> bool { return f.ty.kind.d[x] == K_NUM() && f.ty.a.d[x] < 0 }
 
+// A layer can hide an axis behind a numeric parameter, as in
+// Linear<in, out>. Give it the same wildcard rules as Mat<in, out>,
+// but only for dimensions. Array lengths and ordinary types must unify.
+fn fit_layer(mut f: Front, h: int, w: int) -> int {
+    let pars = info(f, f.ty.a.d[w], I_GENS())
+    let count = tl_len(f.ty, pars)
+    if count == 0 || count != tl_len(f.ty, f.ty.b.d[h]) || count != tl_len(f.ty, f.ty.b.d[w]) { return FIT_NO() }
+    let mark = trail_open(f)
+    mut cv = 0
+    for i in irange(0, count) {
+        let x = ty_head(f.ty, nom_arg(f, h, i))
+        let y = ty_head(f.ty, nom_arg(f, w, i))
+        if x == y { continue }
+        let p = tl_at(f.ty, pars, i)
+        // The entire shape can also be one parameter. Shape<s> in the
+        // value supplies the same runtime comparisons as in a Tensor.
+        if f.ty.kind.d[p] == K_PAR() && f.ty.b.d[p] == PK_NUM() && par_uses(f, p) == PU_SHAPE() && f.ty.kind.d[x] == K_DIMS() && f.ty.kind.d[y] == K_DIMS() {
+            let how = fit_dimensions(f, x, y)
+            if how < 0 { trail_close(f, mark, false) ; return FIT_NO() }
+            if how == CV_SHAPE() { cv = how }
+            continue
+        }
+        if f.ty.kind.d[p] == K_PAR() && f.ty.b.d[p] == PK_NUM() && par_uses(f, p) == PU_DIM() {
+            if size_open(f, x) && f.ty.kind.d[y] == K_PAR() { cv = CV_SHAPE() ; continue }
+            if size_open(f, y) && f.ty.kind.d[x] == K_PAR() { continue }
+        }
+        if !same_all(f, x, y) { trail_close(f, mark, false) ; return FIT_NO() }
+        if shape_conversion(f, x, y) != 0 { cv = CV_SHAPE() }
+    }
+    trail_close(f, mark, true)
+    return cv
+}
+
+// Unification accepts a runtime dimension in place of a number. Keep
+// the obligation even when a layer or a collection wraps the tensor.
+fn shape_conversion(mut f: Front, have: int, want: int) -> int {
+    let h = ty_head(f.ty, have)
+    let w = ty_head(f.ty, want)
+    if h == w { return 0 }
+    let k = f.ty.kind.d[h]
+    if k == K_BLANK() && (f.ty.kind.d[w] == K_DIMS() || f.ty.kind.d[w] == K_PAR()) { return CV_SHAPE() }
+    if k != f.ty.kind.d[w] { return 0 }
+    if k == K_NUM() && size_open(f, h) && !size_open(f, w) { return CV_SHAPE() }
+    if k == K_ARR() || k == K_RUN() || k == K_MRUN() { return shape_conversion(f, f.ty.a.d[h], f.ty.a.d[w]) }
+    if k != K_DIMS() && k != K_TUPLE() && k != K_NOM() { return 0 }
+    if k == K_NOM() && f.ty.a.d[h] != f.ty.a.d[w] { return 0 }
+    let a = if k == K_NOM() { f.ty.b.d[h] } else { f.ty.a.d[h] }
+    let b = if k == K_NOM() { f.ty.b.d[w] } else { f.ty.a.d[w] }
+    if a == b || tl_len(f.ty, a) != tl_len(f.ty, b) { return 0 }
+    for i in irange(0, tl_len(f.ty, a)) {
+        if shape_conversion(f, tl_at(f.ty, a, i), tl_at(f.ty, b, i)) != 0 { return CV_SHAPE() }
+    }
+    return 0
+}
+
 fn fit_same(mut f: Front, h: int, w: int) -> int {
-    if unify(f, h, w) { return 0 }
+    if unify(f, h, w) { return shape_conversion(f, h, w) }
     return FIT_NO()
 }
 
@@ -198,7 +264,7 @@ fn fit_run(mut f: Front, h: int, w: int, hk: int, wk: int) -> int {
         if wk == K_RUN() && elem_of(f, h) != 0 { if rows_fit(f, elem, f.ty.a.d[w]) { return CV_ROWS() } }
         return FIT_NO()
     }
-    if hk == wk { return 0 }
+    if hk == wk { return shape_conversion(f, h, w) }
     return CV_FREEZE()
 }
 
@@ -206,7 +272,7 @@ fn fit_option(mut f: Front, mut c: Check, n: int, h: int, w: int) -> int {
     let inner = nom_arg(f, w, 0)
     if is_opt(f, h) {
         let from = nom_arg(f, h, 0)
-        if unify(f, from, inner) { return 0 }
+        if unify(f, from, inner) { return shape_conversion(f, h, w) }
         // String? as str?, List<T>? as [T]?: the same words without the capacity
         if fit(f, c, n, from, inner) == CV_FREEZE() { return CV_FREEZE() }
         return FIT_NO()
@@ -220,7 +286,7 @@ fn fit_result(mut f: Front, mut c: Check, n: int, h: int, w: int) -> int {
         if !unify(f, nom_arg(f, h, 0), inner) { return FIT_NO() }
         let e1 = nom_arg(f, h, 1)
         let e2 = nom_arg(f, w, 1)
-        if unify(f, e1, e2) { return 0 }
+        if unify(f, e1, e2) { return shape_conversion(f, h, w) }
         if error_way(f, c, e1, e2) != 0 { return CV_ERROR() }
         return FIT_NO()
     }

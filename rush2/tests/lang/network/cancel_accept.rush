@@ -1,0 +1,27 @@
+//! spec: 5.3 a scope deadline and explicit cancellation both interrupt an idle listener
+//! expect:
+//! | true
+//! | true
+//! allow: listen:0
+fn accept_one(l: Listener) -> bool {
+    match l.accept() {
+        Err(e) => e.kind == Cancelled
+        Ok(s) => { s.close(); false }
+    }
+}
+fn main() ! Error {
+    let l = net.listen("127.0.0.1:0")?
+    scope(timeout: Duration.from_millis(7)) {
+        let t = spawn accept_one(l)
+        print(t.join())
+    }
+    let other = net.listen("127.0.0.1:0")?
+    let ready = Channel<bool>(1)
+    let t = spawn {
+        ready.send(true)
+        accept_one(other)
+    }
+    assert ready.recv() == Some(true)
+    t.cancel()
+    print(t.join())
+}

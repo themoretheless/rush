@@ -1,0 +1,15 @@
+//! spec: 2.4 omitted arguments may refer to earlier generic parameters
+//! expect:
+//! | (4, 2, 3, 5, "ok")
+type Square<n, m = n> = nn.Mat<n, m>
+struct Block<n, m = n> { w: Square<n, m> }
+struct Pair<T = int, U = List<T>> { first: T, next: U }
+fn width<n>(b: Block<n>) -> int { b.w.shape[1] }
+fn main() {
+    let a = Block<4>(nn.Mat.zeros([4, 4]))
+    let b = Block<4, 2>(nn.Mat.zeros([4, 2]))
+    let c = Block(nn.Mat<2, 3>.zeros([2, 3]))
+    let p: Pair = Pair(3, [5])
+    let q: Pair<str> = Pair("a", ["ok"])
+    print((width(a), b.w.shape[1], c.w.shape[1], p.next[0], q.next[0]))
+}

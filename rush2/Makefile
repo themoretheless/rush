@@ -23,7 +23,7 @@ RUSH0_FILES := \
 	compiler/x64live.r compiler/x64ra.r compiler/x64mov.r compiler/x64frm.r compiler/x64lay.r compiler/x64out.r compiler/x64emit.r compiler/x64.r \
 	compiler/image.r compiler/macho.r compiler/elf.r compiler/elf_names.r compiler/pe.r compiler/pe_names.r compiler/interp.r compiler/back.r \
 	compiler/snap.r compiler/job.r \
-	compiler/schema.r compiler/rights.r compiler/rush0_stub.r \
+	compiler/store.r compiler/toml.r compiler/schema.r compiler/rights.r compiler/rush0_stub.r \
 	compiler/gpu_common.r compiler/gpu_range.r compiler/gpu_narrow.r compiler/gpu_bound.r compiler/gpu_shape.r \
 	compiler/gpu_blob.r compiler/gpu_out.r compiler/gpu_start.r compiler/gpu_wait.r \
 	compiler/msl.r compiler/msl_expr.r compiler/msl_unit.r \
@@ -33,7 +33,7 @@ RUSH0_FILES := \
 RT_SRCS := $(sort $(wildcard runtime/arm64/*.S))
 RT_OBJS := $(patsubst runtime/arm64/%.S,build/runtime/%.o,$(RT_SRCS))
 
-.PHONY: all seed bootstrap rush rirc opt interp prove a64 x64 pe mcp bench clean
+.PHONY: all seed bootstrap rush rush-fast rirc opt interp prove a64 x64 pe mcp bench test-wait clean
 
 rush:
 	@if [ -x build/rush ]; then \
@@ -43,7 +43,7 @@ rush:
 		RUSH1="$(RUSH1)" NODBG="$(NODBG)" RUSH_BIN=./build/rush0 RUSH_STD=std ./build/rush0 --std std $(RUSH_ALLOW) tools/make.rush rush; \
 	fi
 
-rirc opt interp prove a64 x64 pe mcp all:
+rush-fast rirc opt interp prove a64 x64 pe mcp all:
 	@if [ -x build/rush ]; then \
 		RUSH1="$(RUSH1)" NODBG="$(NODBG)" RUSH_STD=std ./build/rush --std std $(RUSH_ALLOW) tools/make.rush $@; \
 	else \
@@ -84,6 +84,12 @@ build/rush0: $(RUSH0_FILES) $(RT_OBJS) tools/host_arm64.S tools/sha256_arm64.S
 
 bench: rush
 	@./build/rush $(RUSH_ALLOW) bench/run.rush --impl rust,v2m --variants main,best --budget 0.08
+
+test-wait: $(filter-out build/runtime/macos.o,$(RT_OBJS))
+	@mkdir -p build/rt
+	clang -arch arm64 -D_os_sync_wait_on_address=_test_wait -D_os_sync_wait_on_address_with_timeout=_test_wait_t -c runtime/arm64/macos.S -o build/rt/wait_macos.o
+	clang -arch arm64 -O1 -g -Wall -Wno-unused-function -I runtime/arm64 tests/rt/wait_retries.c tests/rt/code.S tests/rt/regs.S build/rt/wait_macos.o $^ -o build/rt/wait_retries
+	RUSH_THREADS=1 ./build/rt/wait_retries
 
 clean:
 	rm -rf build/rush0 build/tmp_rush0

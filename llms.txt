@@ -1,0 +1,40 @@
+# Rush 2
+
+> Write Rush 2 programs with the compiler in `rush2/`. The top-level build and examples use the older, incompatible Rush 1 language.
+
+## Start here
+
+- [Language card](rush2/spec/card.md) contains a runnable program with a test, common types, loops, error handling and frequent mistakes.
+- [Library card](rush2/spec/card-library.md) covers tensors, HTTP, SQL, 3D, language models and command-line programs.
+- [Callable structures and tensor shapes](rush2/ru/14-structures.md) shows how to write layers in Rush. See [a complete decoder](rush2/examples/llm/blocks.rush) for `fn call`, `Mat<rows, cols>`, field patterns and gradients through a list of blocks.
+- [Interchangeable layers](rush2/ru/14-layers.md) covers `nn.Layer<input, output>`, `a.then(b)`, `residual()` and `nn.Stack<width>`. The [modular decoder](rush2/examples/llm/modular.rush) mixes different blocks, trains through dynamic calls and resumes AdamW. The [encoder](rush2/examples/llm/encoder.rush) learns from text pairs. Run either example without downloading weights.
+- [Typed answers from one GGUF](rush2/examples/llm/reader.rush) uses `reader<Venue>(text:)?` and infers the type in `let talk: Session = reader(text:)?`. [Train a custom classifier](rush2/examples/llm/gguf_layers.rush) shows how to pass a callable batch to `job.train` and reload weights by field path.
+- [Training and inference](rush2/ru/14-llm.md) walks through [training a decoder](rush2/examples/llm/train.rush) and [generating from GGUF](rush2/examples/llm/generate.rush). Use `transformer.new` for training, `llm.open` for loading, `model.complete` for raw text and `model.chat` for chat templates.
+- [Fine-tuning GGUF](rush2/ru/14-finetune.md) covers LoRA, QLoRA, full updates, checkpoints and [distributed training](rush2/tools/ranks.rush). Use `gguf.detect` and `finetune.auto_plan` to identify a supported graph and estimate memory. Start with `finetune.open` for decoders or `encoder.load` for embedding models. [Two typed projections](rush2/examples/llm/typed_gguf.rush) show how to train and export adapters. For a new graph, inspect the tensors with `gguf.directory` and supply your forward pass and loss to `finetune.custom`.
+- [Build and run](rush2/ru/README.md) describes the local build on Apple Silicon. From the repository root use `make -C rush2 rush NODBG=1`. In the commands below `rush` means the absolute path to `rush2/build/rush`. Run it from the project you are working on.
+
+## Write and verify
+
+1. Read `rush card`. For migration advice try `rush card from python` or `rush card from typescript`.
+2. Look up unfamiliar names with `rush search 'Map::get'` or `rush docs fs.read_text --json`. Copy the qualified name and check the signature. A search term may be a word from another language.
+3. Check a draft with `rush check --json -e 'fn twice(n: int) -> int { ?body }'`. A placeholder produces E0350. Use `rush explain E0350` for a worked example.
+4. Compare expressions without running them. Use `--no-project` for a standalone snippet. Omit it when the draft uses project definitions. The first candidate below fits, the second returns the wrong type.
+
+```sh
+rush mcp --no-project check --json '{"code":"fn twice(n: int) -> int { ?body }","tries":["n * 2","true"]}'
+```
+
+5. Check the finished file, run its tests, then run it. A correct type alone cannot distinguish `n` from `n * 2`.
+
+```sh
+rush check --json example.rush
+rush test example.rush
+rush run example.rush
+```
+
+## Reference
+
+- [Command line](rush2/docs/driver.md) describes text and JSON responses.
+- [Diagnostics and MCP](rush2/spec/08-agents.md) explains `holes`, `tries` and numbered repairs. Start the stdio server with `rush mcp`.
+- [Syntax](rush2/spec/01-syntax.md) and [types](rush2/spec/02-types.md) define the language.
+- [Tool schemas](rush2/agent/tools.json) give the input and output fields for each tool.

@@ -1,0 +1,9 @@
+//! spec: 1.1 canonicalisation cannot merge two types
+//! expect:
+//! | 3
+//! fixed: 7: struct point { x: int }
+//! fixed: 8: struct Point { x: int }
+//! fixed: 9: fn main() { print(point(1).x + Point(2).x) }
+struct point { x: int }
+struct Point { x: int }
+fn main() { print(point(1).x + Point(2).x) }

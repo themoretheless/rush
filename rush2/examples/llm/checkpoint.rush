@@ -1,0 +1,33 @@
+//! Run twice with the same files. Add --resume on the second run.
+//! checkpoint.rush train.txt valid.txt run.ckpt output.gguf [--resume]
+fn main() ! Error {
+    let args = env.args()
+    if args.len() < 4 || args.len() > 5 || args.len() == 5 && args[4] != "--resume" {
+        return Err(Error("usage: checkpoint.rush train.txt valid.txt run.ckpt output.gguf [--resume]"))
+    }
+    let (train, valid, state, export) = (args[0], args[1], args[2], args[3])
+    if train == valid || state == train || state == valid || export == train || export == valid || state == export {
+        return Err(Error("use separate paths for training, validation, checkpoint and export"))
+    }
+    let text = fs.read_text(train)?
+    let held = fs.read_text(valid)?
+    mut net = if args.len() == 5 {
+        transformer.resume(state)?
+    } else {
+        if fs.exists(state) { return Err(Error("checkpoint exists, use --resume or a new path")) }
+        let tok = token.Tokenizer.train(text, vocabulary: 300)
+        transformer.new(tok, dim: 32, heads: 2, layers: 1, context: 64, seed: 7)?
+    }
+    let ids = net.encode(text)
+    let check = net.encode(held)
+    let before = net.evaluate(check)?
+    print(f"step {net.steps()} validation loss {before.loss:.5} perplexity {before.perplexity:.5}")
+    let start = net.steps()
+    net.fit(ids, steps: 40, on: |i, value| {
+        if i % 10 == 0 { print(f"step {start + i} train loss {value:.5}") }
+    })?
+    let after = net.evaluate(check)?
+    print(f"step {net.steps()} validation loss {after.loss:.5} perplexity {after.perplexity:.5}")
+    net.checkpoint(state)?
+    net.save(export)?
+}

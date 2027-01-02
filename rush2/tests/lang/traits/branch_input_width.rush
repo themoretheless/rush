@@ -1,0 +1,9 @@
+//! spec: 11.5 both branches consume the same input
+//! error: E0308 at 7:32: other
+use nn.{Linear, Mat}
+fn main() {
+    let value = Linear(Mat<2, 3>.full([2, 3], 1))
+    let other = Linear(Mat<4, 3>.full([4, 3], 1))
+    let bad = value.add_branch(other)
+    print(bad(Mat<_, 2>.full([1, 2], 1)))
+}

@@ -1,0 +1,24 @@
+//! spec: 1.3, 6.4 a fused expression observes its operands from left to right and preserves an input still in use
+//! expect:
+//! | ([4.0, 7.0], [2.0, 4.0])
+//! | ([5.0, 9.0], [4.0, 7.0])
+//! | ([14.0, 25.0], [4.0, 7.0])
+//! | ([18.0, 53.0], [4.0, 7.0])
+type Row = Tensor<f32, [2]>
+fn change(mut t: Row) -> Row {
+    t[0] = 4
+    t[1] = 7
+    t
+}
+fn updated(t: Row) -> Row { mut out = t; change(mut out) }
+fn main() {
+    let source = Row.from([1, 2], [2])
+    let output = updated(source)
+    print((output, source * 2))
+    mut x = Row.from([1, 2], [2])
+    print((x + change(mut x), x))
+    mut y = Row.from([1, 2], [2])
+    print((2 * y + 3 * change(mut y), y))
+    mut z = Row.from([1, 2], [2])
+    print((z * 2.0 + change(mut z) * z, z))
+}

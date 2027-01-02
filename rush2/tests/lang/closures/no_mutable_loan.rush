@@ -1,0 +1,6 @@
+//! spec: 2.4 a by-value argument cannot become a mutable loan
+//! error: E0308 at 6:18
+struct Add { by: int }
+impl Add { fn call(self, mut x: int) { x += self.by } }
+fn read(f: fn(int)) { f(5) }
+fn main() { read(Add(3)) }

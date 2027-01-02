@@ -182,7 +182,10 @@ fn mt_room(mut t: Mt, inst: int) {
 
 // ---- paths ------------------------------------------------------------------------------------------------------------------
 // Steps: >= 0 a field (fields of all variants of an enum numbered through), -1 every element of a container or run, the content
-// of a box, -2 something further down: paths have at most 10 steps
+// of a box, -2 something further down. Local paths keep up to 32 steps:
+// a visitor through nested options and layers still has to distinguish a
+// tensor's shape from its mutable buffer. Call summaries stay bounded
+// independently in fl_fact. Longer paths still conservatively overlap.
 fn PS_ELEM() -> int { return 0 - 1 }
 fn PS_BELOW() -> int { return 0 - 2 }
 
@@ -203,7 +206,7 @@ fn path_step(mut t: MtPaths, p: int, want: int) -> int {
     mut s = want
     // Below "anywhere below" there is nothing more exact
     if t.step.d[p] == PS_BELOW() { return p }
-    if t.depth.d[p] >= 10 { s = PS_BELOW() }
+    if t.depth.d[p] >= 32 { s = PS_BELOW() }
     if t.up.n * 2 >= len(t.slots) { paths_grow(t) }
     let mask = len(t.slots) - 1
     mut at = ((p * 40503) ^ (s * 9973 + 77)) & mask

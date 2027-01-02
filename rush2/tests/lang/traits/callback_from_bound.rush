@@ -1,0 +1,25 @@
+//! spec: 2.4 a bound and a dynamic receiver can be passed as callbacks
+//! expect:
+//! | [11, 12]
+//! | 13
+//! | [14, 15]
+trait Shift { fn call(self, x: int) -> int }
+struct Bias { offset: int }
+impl Shift for Bias { fn call(self, x: int) -> int { self.offset + x } }
+
+fn shifted<T: Shift>(layer: T) -> List<int> { [1, 2].map(layer).collect() }
+
+fn any(layer: dyn Shift) -> int {
+    let saved: dyn fn(int) -> int = layer
+    saved(3)
+}
+
+fn dynamic(layer: dyn Shift) -> List<int> { [4, 5].map(layer).collect() }
+
+fn main() {
+    let offset = 10
+    let layer = Bias(offset:)
+    print(shifted(layer))
+    print(any(layer))
+    print(dynamic(layer))
+}

@@ -9,39 +9,12 @@ fn tensor_elem(f: Front, ty: int) -> int { return ty_head(f.ty, ty_arg(f, ty, 0)
 // Dimension i of the tensor in place q
 fn tensor_dim(mut f: Front, mut g: Low, q: int, i: int) -> int {
     if g.dead == 1 { return num(g, 0) }
-    let s = part_place(f, g, q, 1)
-    let p = place_elem(g, place_addr(g, place_open(g, s)), num(g, i), row(f, g, TY_INT()), TY_INT(), g.s.pl.way.d[s])
-    return real(g, part(g, place_read(g, p), 0))
+    return shape_at(f, g, part_place(f, g, q, 1), i)
 }
 
-// The dimension that type parameter t stands for: a parameter of the function (or of the one around a closure) has it in its type
-fn dim_of_arg(mut f: Front, mut g: Low, t: int, n: int) -> int {
-    mut a = g.s.act
-    while a >= 0 {
-        let d = g.s.ac.d.d[a]
-        if g.s.ac.clo.d[a] == 0 && f.de.kind.d[d] == D_FN() {
-            let ps = dec(f.ast, f.de.node.d[d], R_PARAMS())
-            for i in irange(0, list_len(f.ast, ps)) {
-                let at = dim_in_type(f, tl_at(f.ty, info(f, d, I_PARAMS()), i), t)
-                let rf = f.ast.rf.d[list_at(f.ast, ps, i)]
-                let v = rnum(rf)
-                if at >= 0 && rk(rf) == RK_LOCAL() { return tensor_dim(f, g, pl_through(f, g, g.s.vr.pl.d[var_row(f, g, v)]), at) }
-            }
-        }
-        a = g.s.ac.up.d[a]
-    }
-    low_err(f, g, 901, n)
-    say(f, "the size this name stands for is only known when the program runs, and no parameter of the function has it in its shape")
-    return num(g, 0)
-}
-// Position of parameter t among the dimensions of a tensor type, -1 = it is not there
-fn dim_in_type(f: Front, ty: int, t: int) -> int {
-    let h = if f.ty.kind.d[ty] == K_MUT() { f.ty.a.d[ty] } else { ty }
-    if !is_tensor(f, h) { return 0 - 1 }
-    let dims = ty_arg(f, h, 1)
-    if f.ty.kind.d[dims] != K_DIMS() { return 0 - 1 }
-    for i in irange(0, tl_len(f.ty, f.ty.a.d[dims])) { if tl_at(f.ty, f.ty.a.d[dims], i) == t { return i } }
-    return 0 - 1
+fn shape_at(mut f: Front, mut g: Low, s: int, i: int) -> int {
+    let p = place_elem(g, place_addr(g, place_open(g, s)), num(g, i), row(f, g, TY_INT()), TY_INT(), g.s.pl.way.d[s])
+    return real(g, part(g, place_read(g, p), 0))
 }
 
 // The place of a[i, k]
@@ -841,7 +814,7 @@ fn conv_items(mut f: Front, mut g: Low, v: int, ty: int) -> int {
 fn tensor_bin(mut f: Front, mut g: Low, n: int) -> int {
     let ty = ty_of(f, g, n)
     let w = g.s.w2.n
-    tensor_leaves(f, g, n)
+    tensor_leaves(f, g, n, false)
     let end = g.s.w2.n
     if g.dead == 1 { g.s.w2.n = w ; return none_of(f, g, ty) }
     g.m.pos = n
@@ -860,8 +833,16 @@ fn tensor_bin(mut f: Front, mut g: Low, n: int) -> int {
     }
     if g.dead == 1 { g.s.w2.n = w ; return none_of(f, g, ty) }
     let count = real(g, part(g, run_seen(f, g, part_place(f, g, first, 0)), 1))
-    // The elements of every operand
-    for j in irange(0, (end - w) / 2) { if g.s.w2.d[w + 2 * j + 1] == 1 { g.s.w2.d[w + 2 * j] = run_seen(f, g, part_place(f, g, g.s.w2.d[w + 2 * j], 0)) } }
+    // The fused loop below reads elements through their addresses. Mark
+    // the underlying memory as read so an earlier call cannot take it.
+    for j in irange(0, (end - w) / 2) {
+        let at = w + 2 * j
+        if g.s.w2.d[at + 1] == 1 {
+            let values = run_seen(f, g, part_place(f, g, g.s.w2.d[at], 0))
+            mem_use(g, values, n)
+            g.s.w2.d[at] = values
+        }
+    }
     let items = tensor_room(f, g, ty, count, n)
     let e = tensor_elem(f, ty)
     let c = count_open(g, num(g, 0), count, g.w.n)
@@ -881,13 +862,25 @@ fn tensor_op(mut f: Front, mut g: Low, n: int) -> bool {
 }
 // The same as an operand: what is converted behind it is computed on its own
 fn tensor_part(mut f: Front, mut g: Low, n: int) -> bool { return f.ast.cv.d[n] == 0 && tensor_op(f, g, n) }
-fn tensor_leaves(mut f: Front, mut g: Low, n: int) {
+fn tensor_leaves(mut f: Front, mut g: Low, n: int, later: bool) {
     for i in irange(0, 2) {
         let x = if i == 0 { f.ast.b.d[n] } else { f.ast.c.d[n] }
         if g.dead == 1 { return }
-        if tensor_part(f, g, x) { tensor_leaves(f, g, x) } else {
+        // The loop is delayed until all operands have been evaluated. As
+        // for an ordinary binary operator, a later write must not change
+        // the value already taken on the left of the expression.
+        let save = later || (i == 0 && changes_runs(g, f.ast.c.d[n]))
+        if tensor_part(f, g, x) { tensor_leaves(f, g, x, save) } else {
             let ty = ty_under(f, g, x)
-            if is_tensor(f, ty) { ints_push(g.s.w2, pl_through(f, g, pl(f, g, x))) ; ints_push(g.s.w2, 1) }
+            if is_tensor(f, ty) {
+                mut q = pl_through(f, g, pl(f, g, x))
+                if save && g.dead == 0 {
+                    let v = mem_snap(f, g, place_get(f, g, q, x), ty, x)
+                    q = place_val(g, v, row(f, g, ty), ty)
+                }
+                ints_push(g.s.w2, q)
+                ints_push(g.s.w2, 1)
+            }
             else { ints_push(g.s.w2, real(g, part(g, ex(f, g, x), 0))) ; ints_push(g.s.w2, 0) }
         }
     }

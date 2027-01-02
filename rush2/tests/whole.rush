@@ -1,5 +1,8 @@
-//! whole.rush [NAME...]: the nine programs of tests/programs and the sixty of tests/models as machine code,
-//! with and without --copies, and their test blocks.
+//! whole.rush [--models | NAME...]. --models requires the entire 60-program
+//! corpus as machine code, with and without --copies, and their test blocks.
+//! No skipped models. Set RUSH_TEST_GGUF to a local instruction model with tools.
+//! RUSH_TEST_PROGRESS=1 prints each run's elapsed time to standard error.
+//! RUSH_TEST_PARANOID=1 retains proved checks in every child, including test blocks.
 
 fn find_root() -> String {
     mut d = String()
@@ -22,7 +25,18 @@ fn allow_for(name: str) -> List<str> {
     match name {
         "a7" | "b7" => ["fs.write:averages.json"]
         "a9" | "b9" => ["fs.write:triangle.ppm"]
+        "c13" => ["fs.write:out/stand.stl", "fs.write:out/stand.glb", "fs.write:out/stand.png"]
+        "c14" => ["fs.write:out/scene.png", "fs.write:out/contact.png"]
+        "d14" => ["fs.write:spheres.png", "fs.write:spheres_sheet.png"]
+        "c15" => ["fs.read:models/small.gguf"]
+        "d15" => ["fs.read:models/assistant.gguf"]
         "c16" => ["fs.write:weights.json"]
+        "d16" => ["fs.write:spiral_weights.json"]
+        "c17" | "d17" => {
+            let port = if name == "c17" { 8088 } else { 8087 }
+            ["fs.read:notes.db", "fs.write:notes.db", "fs.read:notes.db-journal", "fs.write:notes.db-journal",
+             f"listen:{port}", f"net:127.0.0.1:{port}"]
+        }
         "d18" => ["fs.write:dups_sample/", "fs.write:dups.json"]
         "c18" => ["fs.write:duplicates.json"]
         "d13" => ["fs.write:phone_stand.stl", "fs.write:phone_stand.png", "fs.write:phone_stand.glb"]
@@ -36,24 +50,27 @@ fn status_for(name: str) -> int {
     0
 }
 
-fn refused_for(name: str) -> str? {
-    match name {
-        "a6" => Some("MinHeap")
-        "b6" => Some("MinHeap")
-        "a12" => Some("softmax")
-        "b12" => Some("softmax")
-        "c14" => Some("`Camera` has no part `from`")
-        "c17" => Some("does not become an `ApiError`")
-        "d14" => Some("add_light")
-        "d16" => Some("`Rng` has no method `float`")
-        "d17" => Some("found `Method`")
-        _ => None
+fn transcript(name: str) -> List<str> {
+    if name == "c17" {
+        return ["POST http://127.0.0.1:8088/notes 200", "GET http://127.0.0.1:8088/notes/1 200",
+            "GET http://127.0.0.1:8088/notes/9999 404", "POST http://127.0.0.1:8088/notes 400",
+            "DELETE http://127.0.0.1:8088/notes/1 200", "GET http://127.0.0.1:8088/notes/1 404",
+            "GET http://127.0.0.1:8088/notes 200"]
     }
+    if name == "d17" {
+        return ["POST http://127.0.0.1:8087/notes 201", "POST http://127.0.0.1:8087/notes 422",
+            "POST http://127.0.0.1:8087/notes 400", "GET http://127.0.0.1:8087/notes 200",
+            "GET http://127.0.0.1:8087/notes/1 200", "DELETE http://127.0.0.1:8087/notes/1 200",
+            "GET http://127.0.0.1:8087/notes/1 404", "GET http://127.0.0.1:8087/notes/abc 400"]
+    }
+    []
 }
+
+fn inference(name: str) -> bool { name == "c15" || name == "d15" }
 
 fn is_only(name: str) -> bool {
     match name {
-        "2-game" | "3a-chat" | "3b-train" | "5-api" | "4-images" | "6-search" | "7-compiler" | "8-agent" | "c15" | "d15" => true
+        "2-game" | "3a-chat" | "3b-train" | "5-api" | "4-images" | "6-search" | "7-compiler" | "8-agent" => true
         _ => false
     }
 }
@@ -68,10 +85,11 @@ struct RunOut {
 fn run_rush(rush: str, args: [str], cwd: str, limit_secs: int = 60) -> RunOut {
     let mem = env.get("RUSH_MEMORY_MB") ?? "1024"
     mut cmd: List<str> = ["NO_COLOR=1", "LC_ALL=C.UTF-8", f"RUSH_MEMORY_MB={mem}", rush]
+    if env.get("RUSH_TEST_PARANOID") == Some("1") { cmd.push("--paranoid") }
     for a in args { cmd.push(a) }
     match proc.run("env", cmd, dir: cwd, timeout: Duration.from_secs(limit_secs), check: false) {
         Ok(r) => RunOut(timed_out: false, status: r.status, stdout: r.stdout, stderr: r.stderr)
-        Err(_) => RunOut(timed_out: true, status: -1, stdout: "", stderr: "")
+        Err(e) => RunOut(timed_out: e.kind == Timeout, status: -1, stdout: "", stderr: f"{e}")
     }
 }
 
@@ -129,6 +147,181 @@ fn prepare_folder(work: str, name: str, src_path: str) -> String ! Error {
     Ok(d)
 }
 
+// Record both inventories before and after the suite. Never write into tests/models.
+fn originals(root: str) ! Error {
+    let rows = fs.read_text(path.join(root, "tests/model_runtime/original.sha256"))?
+    mut seen = Set<str>()
+    for row in rows.lines() {
+        let file = row[66..]
+        assert file.starts_with("tests/models/") && !seen.contains(file), file
+        assert crypto.sha256(fs.read_bytes(path.join(root, file))?).to_hex() == row[..64], f"original changed: {file}"
+        seen.insert(file)
+    }
+    mut (sources, outputs) = (0, 0)
+    for e in fs.read_dir(path.join(root, "tests/models"))? {
+        if e.name.ends_with(".rush") { sources += 1 }
+        else if e.name.ends_with(".out") { outputs += 1 }
+        else { continue }
+        assert seen.contains(f"tests/models/{e.name}"), e.name
+    }
+    assert sources == 60 && outputs == 44 && seen.len() == 104, "wrong model corpus"
+}
+
+fn model_path(root: str, relative: str) -> String ! Error {
+    if let Some(file) = env.get("RUSH_TEST_GGUF") { return Ok(file.to_string()) }
+    let file = path.join(root, relative)
+    if fs.is_file(file) { return Ok(file) }
+    // Reuse a local installation. No download and no connection to a daemon.
+    let home = env.get("HOME") ?? ""
+    let dir = env.get("OLLAMA_MODELS") ?? f"{home}/.ollama/models"
+    let manifest = path.join(dir, "manifests/registry.ollama.ai/library/qwen2.5/0.5b")
+    if fs.is_file(manifest) {
+        let j = json.parse<Json>(fs.read_text(manifest)?)?
+        for layer in j["layers"].as_array() ?? [] {
+            if layer["mediaType"].as_str() != Some("application/vnd.ollama.image.model") { continue }
+            let digest = layer["digest"].as_str().and_then(|v| v.strip_prefix("sha256:")) ?? ""
+            if digest.len() != 64 || !digest.bytes().all(|c| b"0123456789abcdef".contains(c)) { break }
+            let blob = path.join(dir, f"blobs/sha256-{digest}")
+            if layer["size"].as_int() == Some(fs.size(blob)?) { return Ok(blob) }
+        }
+    }
+    Err(Error(f"missing {relative}. Set RUSH_TEST_GGUF to a local instruction model with tool support"))
+}
+
+fn inputs(root: str, name: str, dir: str) ! Error {
+    if name == "c13" || name == "c14" { fs.create_dir(path.join(dir, "out"))? }
+    if inference(name) {
+        let dest = if name == "c15" { "models/small.gguf" } else { "models/assistant.gguf" }
+        fs.create_dir(path.join(dir, "models"))?
+        fs.copy(model_path(root, dest)?, path.join(dir, dest))?
+    }
+    if name == "c18" {
+        fs.create_dir(path.join(dir, "inner"))?
+        for p in ["a.txt", "inner/b.txt"] { fs.write_text(path.join(dir, p), "copy me\n")? }
+        fs.write_text(path.join(dir, "c.txt"), "no copy\n")?  // same length, different contents
+    }
+}
+
+fn verify_answers(name: str, text: str) {
+    let lines = text.trim_end().split('\n')
+    if name == "c15" {
+        assert lines.len() == 5 && lines[0] == "Q: What is the capital of France?"
+        assert lines[1].starts_with("A: ") && lines[1].contains("Paris")
+        assert lines[2] == "Q: How is the weather in Paris?"
+        assert lines[3].starts_with("A: ") && (lines[3].contains(" 9°C") || lines[3].contains(" 9 C"))
+        assert lines[4] == "Acme Ltd: 120.50 paid=false", "wrong invoice"
+    } else {
+        assert lines.len() >= 8 && lines[0] == "> Why is the sky blue?"
+        assert lines[1].to_lowercase().contains("scatter")
+        assert lines[2].starts_with("Paris, France: ") && lines[2].ends_with(" people")
+        let population = int.parse(lines[2][15..lines[2].len() - 7]) ?? 0
+        assert population > 0
+        let end = lines.len() - 4
+        mut places = Set<str>()
+        for i in 3..end {
+            let place = lines[i].strip_prefix(f"  {i - 2}. ") ?? ""
+            assert !place.trim().is_empty() && !places.contains(place), "missing or repeated landmark"
+            places.insert(place)
+        }
+        assert lines[end] == "> Where is order 1001?"
+        assert lines[end + 1].contains("shipped") && lines[end + 1].contains("tomorrow")
+        assert lines[end + 2] == "> And what about order 7?"
+        assert lines[end + 3].contains("no order 7")
+    }
+}
+
+struct SpiralWeights { hidden: List<List<f32>>, output: List<List<f32>> }
+struct StoredNote { id: int, title: str, body: str }
+
+fn check_notes(name: str, dir: str, deleted: bool) ! Error {
+    let file = path.join(dir, "notes.db")
+    assert fs.size(file)? > 0
+    let db = sql.open(file)?
+    assert db.query<str>("pragma integrity_check")? == ["ok"]
+    let rows = db.query<StoredNote>("select id, title, body from notes")?
+    if deleted {
+        assert rows.is_empty()
+    } else {
+        let expected = if name == "c17" { StoredNote(1, "milk", "two litres") } else { StoredNote(1, "tea", "buy green tea") }
+        assert rows == [expected]
+    }
+}
+
+// Re-open the generated files, then compare their complete contents between
+// the two executions. SQLite is compared by integrity and logical contents.
+fn artifacts(name: str, dir: str, want: str) -> List<String> ! Error {
+    mut out: List<String> = []
+    for grant in allow_for(name) {
+        let Some(p) = grant.strip_prefix("fs.write:") else { continue }
+        if p.ends_with("/") || p.starts_with("notes.db") { continue }
+        let data = fs.read_bytes(path.join(dir, p))?
+        assert !data.is_empty(), p
+        out.push(crypto.sha256(data).to_hex())
+        if p.ends_with(".png") {
+            let img = png.decode(data)?
+            let size = match p {
+                "phone_stand.png" => (1536, 1058)
+                "spheres_sheet.png" => (1536, 1160)
+                _ => (1280, 720)
+            }
+            assert (img.width(), img.height()) == size && img.flatten().any(|a| a != img[0, 0]), p
+        }
+        if p.ends_with(".ppm") {
+            let (w, h) = if name == "a9" { (256, 256) } else { (320, 240) }
+            let header = f"P6\n{w} {h}\n255\n"
+            assert data.starts_with(header.bytes()) && data.len() == header.len() + w * h * 3, p
+            assert data[header.len()..].any(|c| c != data[header.len()]), p
+        }
+        if p.ends_with(".stl") || p.ends_with(".glb") {
+            let mesh = if p.ends_with(".stl") { stl.decode(data)? } else { glb.decode(data)?.flatten().mesh }
+            let (volume, parts) = if name == "c13" { (81.7, 2) } else { (92.3, 1) }
+            assert mesh.is_watertight() && mesh.components().len() == parts && !mesh.triangles.is_empty(), p
+            assert (mesh.volume() * 1_000_000.0 - volume).abs() < 0.05, p
+        }
+        if p == "weights.json" {
+            let w = json.parse_bytes<List<f64>>(data)?
+            assert w.len() == 65 && w.all(|x| x.is_finite()) && w.any(|x| x != 0), p
+        }
+        if p == "spiral_weights.json" {
+            let w = json.parse_bytes<SpiralWeights>(data, strict: true)?
+            assert w.hidden.len() == 48 && w.hidden.all(|r| r.len() == 3 && r.all(|v| v.is_finite()))
+            // 48 hidden activations and the bias term.
+            assert w.output.len() == 1 && w.output[0].len() == 49 && w.output[0].all(|v| v.is_finite())
+        }
+        if p == "averages.json" {
+            let expected = if name == "a7" {
+                "[{\"category\":\"dessert\",\"avg_price\":4.75,\"count\":2},{\"category\":\"drink\",\"avg_price\":2.75,\"count\":2}]"
+            } else { want }
+            assert json.parse_bytes<List<Json>>(data)? == json.parse<List<Json>>(expected)?
+        }
+        if p == "duplicates.json" {
+            let groups = json.parse_bytes<List<Json>>(data)?
+            assert groups.len() == 1 && groups[0]["size"].as_int() == Some(8)
+            assert groups[0]["digest"].as_str() == Some(crypto.sha256(b"copy me\n").to_hex())
+            assert groups[0]["paths"] == Json.from(["./a.txt", "./inner/b.txt"])
+        }
+        if p == "dups.json" {
+            let report = json.parse_bytes<Json>(data)?
+            let groups = report["groups"].as_array() ?? []
+            assert report["root"].as_str() == Some("dups_sample")
+            assert groups.len() == 2 && report["wasted"].as_int() == Some(115)
+            for (g, n) in groups.zip([100, 15]) {
+                let files = g["files"].as_array() ?? []
+                let expected = if n == 100 { ["dups_sample/d.md", "dups_sample/sub/e.md"] }
+                               else { ["dups_sample/a.txt", "dups_sample/sub/b.txt"] }
+                assert Json.from(files) == Json.from(expected) && g["size"].as_int() == Some(n)
+                let content = if n == 100 { "-".repeat(100) } else { "the same words\n" }
+                for file in expected {
+                    let bytes = fs.read_bytes(path.join(dir, file))?
+                    assert bytes == content.bytes() && g["sha256"].as_str() == Some(crypto.sha256(bytes).to_hex())
+                }
+            }
+        }
+    }
+    if name == "c17" || name == "d17" { check_notes(name, dir, true)? }
+    Ok(out)
+}
+
 fn has_test_block(text: str) -> bool {
     for l in text.split('\n') {
         if l.trim_start().starts_with("test \"") { return true }
@@ -136,55 +329,80 @@ fn has_test_block(text: str) -> bool {
     false
 }
 
-fn judge(rush: str, work: str, name: str, src_path: str) -> String? ! Error {
+fn judge(root: str, rush: str, work: str, name: str, src_path: str, model: bool) -> String? ! Error {
     let f = path.file_name(src_path)
     let text = fs.read_text(src_path)?
     if has_test_block(text) {
         let d = prepare_folder(work, name, src_path)?
-        let r = run_rush(rush, ["test", f], d, 120)
+        let r = run_rush(rush, ["test", "--no-proof-cache", f], d, 120)
         if r.timed_out || r.status != 0 {
             let st_s = if r.timed_out { "no end" } else { f"{r.status}" }
             return Ok(Some(f"its tests: status {st_s}, {first_err(r.stderr + r.stdout)}"))
         }
     }
-    if is_only(name) {
+    if model || is_only(name) {
         let d = prepare_folder(work, name, src_path)?
-        let r = run_rush(rush, ["check", f], d, 60)
-        if !r.timed_out && r.status == 0 { return Ok(None) }
-        let st_s = if r.timed_out { "no end" } else { f"{r.status}" }
-        return Ok(Some(f"check: status {st_s}, {first_err(r.stderr + r.stdout)}"))
+        let r = run_rush(rush, ["check", "--no-proof-cache", f], d, 60)
+        if r.timed_out || r.status != 0 {
+            let st_s = if r.timed_out { "no end" } else { f"{r.status}" }
+            return Ok(Some(f"check: status {st_s}, {first_err(r.stderr + r.stdout)}"))
+        }
+        if !model { return Ok(None) }
     }
-    let want_path = src_path[..src_path.len() - 5] + ".out"
+    mut want_path = src_path[..src_path.len() - 5] + ".out"
+    if model && !fs.exists(want_path) { want_path = path.join(root, f"tests/model_runtime/{name}.out") }
     let has_want = fs.exists(want_path)
+    if model && !has_want && !inference(name) { return Ok(Some("missing expected output")) }
     let want = if has_want { fs.read_text(want_path)? } else { "" }
-    let ref_msg = refused_for(name)
+    let responses = transcript(name)
     let allow = allow_for(name)
     let want_status = status_for(name)
     mut seen = List<String>()
+    mut saved: List<String> = []
     for use_copies in [false, true] {
         let d = prepare_folder(work, name, src_path)?
+        inputs(root, name, d)?
         mut args = List<str>()
         args.push("run")
+        args.push("--no-proof-cache")
         if use_copies { args.push("--copies") }
         for a in allow {
             args.push("--allow")
             args.push(a)
         }
-        args.push(f)
         let how = if use_copies { "run --copies" } else { "run" }
-        let r = run_rush(rush, args, d, 60)
-        let st_s = if r.timed_out { "no end" } else { f"{r.status}" }
-        match ref_msg {
-            Some(msg) => {
-                if r.timed_out || r.status != 1 || !r.stderr.contains(msg) {
-                    return Ok(Some(f"{how}: it has to be refused with '{msg}' in the message; status {st_s}, {first_err(r.stderr)}"))
-                }
-                continue
+        if !responses.is_empty() {
+            // First confirm the unmodified client still returns the first
+            // error status. The complete transcript starts with a fresh DB.
+            mut normal = args
+            normal.push(f)
+            let stopped = run_rush(rush, normal, d, 60)
+            let (n, why) = if name == "c17" {
+                (2, "cannot GET `http://127.0.0.1:8088/notes/9999`: the answer is 404 Not Found: NotFound")
+            } else {
+                (1, "cannot POST `http://127.0.0.1:8087/notes`: the answer is 422 Unprocessable Content: {\"error\":\"title must not be empty\"}")
             }
-            None => {}
+            let prefix = want.lines().take(n).join("\n") + "\n"
+            if stopped.timed_out || stopped.status != 1 || !stopped.stderr.contains(why) || stopped.stdout != prefix {
+                return Ok(Some(f"{how}: default status handling: {first_err(stopped.stderr)}"))
+            }
+            check_notes(name, d, false)?
+            prepare_folder(work, name, src_path)?
+            for line in responses { args.push("--expect-http"); args.push(line) }
         }
+        args.push(f)
+        let start = time.now()
+        let r = run_rush(rush, args, d, 60)
+        if env.get("RUSH_TEST_PROGRESS") == Some("1") { eprint(f"{name} {how}: {start.elapsed().as_millis():.0} ms, status {r.status}") }
+        let st_s = if r.timed_out { "no end" } else { f"{r.status}" }
         if r.timed_out || r.status != want_status {
             return Ok(Some(f"{how}: status {st_s}, {first_err(r.stderr)}"))
+        }
+        if name == "d2" && !r.stderr.ends_with("error: assertion failed\n  --> d2.rush:71:5 in d2.main$1\n   |  total length\n  called from main at d2.rush:57:1\n") {
+            return Ok(Some(f"{how}: wrong assertion: {r.stderr}"))
+        }
+        if !responses.is_empty() && !r.stderr.ends_with(f"HTTP responses: {responses.len()}/{responses.len()} matched in order\n") {
+            return Ok(Some(f"{how}: incomplete HTTP transcript"))
         }
         if has_want && r.stdout != want {
             let a = r.stdout.split('\n')
@@ -200,9 +418,16 @@ fn judge(rush: str, work: str, name: str, src_path: str) -> String? ! Error {
             let bv = if diff_i < b.len() { b[diff_i] } else { "" }
             return Ok(Some(f"{how}: line {diff_i + 1} is '{av}', expected '{bv}'"))
         }
+        if model {
+            if inference(name) { verify_answers(name, r.stdout) }
+            if fs.read_text(path.join(d, f))? != text || fs.read_text(src_path)? != text { return Ok(Some(f"{how}: source changed")) }
+            let files = artifacts(name, d, want)?
+            if use_copies && saved != files { return Ok(Some("different output files with --copies")) }
+            saved = files
+        }
         seen.push(r.stdout)
     }
-    if seen.len() == 2 && seen[0] != seen[1] {
+    if seen.len() != 2 || seen[0] != seen[1] {
         return Ok(Some("with and without --copies it prints different lines"))
     }
     Ok(None)
@@ -216,10 +441,12 @@ fn main() ! Error {
         print(f"whole: no compiler at {raw_rush}")
         exit(1)
     }
-    let work = fs.temp_dir()?
     let args = env.args()
+    let corpus = args.contains("--models")
+    if corpus && args.len() != 1 { return Err(Error("--models always runs all 60 programs")) }
     mut want_names = Set<String>()
-    for a in args { want_names.insert(a) }
+    for a in args { if a != "--models" { want_names.insert(a) } }
+    if want_names.is_empty() { originals(root)? }
 
     mut waits = Map<String, String>()
     let waits_text = fs.read_text(path.join(root, "tests/whole.waits"))?
@@ -234,7 +461,9 @@ fn main() ! Error {
     }
 
     mut ps = List<(String, String)>()
+    mut models = Set<String>()
     for d in ["programs", "models"] {
+        if corpus && d != "models" { continue }
         let dir = path.join(root, f"tests/{d}")
         mut files = List<String>()
         for e in fs.read_dir(dir)? {
@@ -245,25 +474,40 @@ fn main() ! Error {
         files.sort_by(|a, b| natural_cmp(a, b) < 0)
         for fn_name in files {
             let nm = fn_name[..fn_name.len() - 5]
+            if d == "models" { models.insert(nm) }
             ps.push((nm, path.join(dir, fn_name)))
         }
     }
 
+    for wanted in want_names {
+        if !ps.any(|p| p.0 == wanted) { return Err(Error(f"unknown program {wanted}")) }
+    }
+    let work = fs.temp_dir()?
+    if env.get("RUSH_TEST_PARANOID") == Some("1") { eprint("whole: --paranoid for all checks, runs and tests") }
     mut right = 0
     mut wait = 0
     mut bad = 0
+    mut (passed, zero) = (0, 0)
     for (name, p) in ps {
         if !want_names.is_empty() && !want_names.contains(name) { continue }
-        match judge(rush, work, name, p)? {
+        let model = models.contains(name)
+        let result = attempt { judge(root, rush, work, name, p, model)? }
+        let failure = match result { Ok(reason) => reason, Err(e) => Some(f"{e}") }
+        match failure {
             None => {
                 right += 1
+                if model {
+                    passed += 1
+                    if status_for(name) == 0 { zero += 1 }
+                    print(f"passed {name:<10} run + --copies, status {status_for(name)}")
+                }
                 if waits.contains(name) {
                     print(f"{name} is right now: take it out of tests/whole.waits")
                 }
             }
             Some(why) => {
                 match waits.get(name) {
-                    Some(reason) if why.contains(reason) => {
+                    Some(reason) if !model && why.contains(reason) => {
                         wait += 1
                         print(f"waits  {name:<10} {why}")
                     }
@@ -276,6 +520,11 @@ fn main() ! Error {
         }
     }
     _ = fs.remove(work, all: true)
+    if want_names.is_empty() {
+        originals(root)?
+        print(f"models: {passed}/{models.len()} executed twice, {zero} exit 0, {passed - zero} expected assertion, sources and original outputs unchanged")
+        if models.len() != 60 || passed != 60 || zero != 59 { exit(1) }
+    }
     print(f"whole: {right + wait + bad} programs, {right} passed, {wait} wait for the compiler, {bad} FAILED")
     if bad > 0 { exit(1) }
 }

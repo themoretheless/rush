@@ -1,0 +1,17 @@
+//! spec: 6.4 absent entries can precede the binding of n, including an extent of zero
+//! expect:
+//! | (0, 3, 3, 2, 0)
+use nn.Mat
+struct Layer<n> { w: Mat<n, 3> }
+fn width<n>(a, b: List<Layer<n>?>) -> int {
+    if a.is_empty() && b.is_empty() { return 0 }
+    n
+}
+fn nested<n>(xs: List<List<Layer<n>>>) -> int { n }
+fn main() {
+    let a: Layer<_> = Layer(Mat.zeros([3, 3]))
+    let b: Layer<_> = Layer(Mat.zeros([2, 3]))
+    let z: Layer<_> = Layer(Mat.zeros([0, 3]))
+    let empty: List<Layer<_>?> = []
+    print((width(empty, []), width([None], [Some(a)]), width([None, Some(a), None, Some(a)], []), nested([[], [b], []]), width([Some(z)], [])))
+}

@@ -915,9 +915,9 @@ fn xy_join(mut c: X64, lo: int) {
         xy_join_split(c, lo, hi, at)
         return
     }
-    if (f & XR_N()) != 0 { c.s.n[at] = xy_both(c, c.p.n[lo], c.p.n[hi], at) }
-    if (f & XR_MEM()) != 0 { c.s.x[at] = c.p.x[lo] } else if (f & XR_M()) != 0 { c.s.m[at] = xy_both(c, c.p.m[lo], c.p.m[hi], at) }
-    if (f & XR_A()) != 0 { c.s.a[at] = xy_both(c, c.p.a[lo], c.p.a[hi], at) }
+    if (f & XR_N()) != 0 { let operand = xy_both(c, c.p.n[lo], c.p.n[hi], at) ; c.s.n[at] = operand }
+    if (f & XR_MEM()) != 0 { c.s.x[at] = c.p.x[lo] } else if (f & XR_M()) != 0 { let operand = xy_both(c, c.p.m[lo], c.p.m[hi], at) ; c.s.m[at] = operand }
+    if (f & XR_A()) != 0 { let operand = xy_both(c, c.p.a[lo], c.p.a[hi], at) ; c.s.a[at] = operand }
     if (f & XR_D()) != 0 { c.s.d[at] = c.sel.y.whole.d[c.p.d[lo] - VIRT()] }
     let kind = xi_kind(f)
     if kind == XK_FMA() { c.s.q[at] = c.p.q[lo] + 16 }
@@ -984,9 +984,9 @@ fn xy_single(mut c: X64, i: int) {
         }
         return
     }
-    if (f & XR_N()) != 0 { c.s.n[i] = xy_half(c, c.p.n[i], i) }
-    if (f & (XR_M() + XR_MEM())) == XR_M() { c.s.m[i] = if (f & XR_N()) != 0 && c.p.m[i] == c.p.n[i] { c.s.n[i] } else { xy_half(c, c.p.m[i], i) } }
-    if (f & XR_A()) != 0 && (f & XR_AW()) == 0 { c.s.a[i] = xy_half(c, c.p.a[i], i) }
+    if (f & XR_N()) != 0 { let operand = xy_half(c, c.p.n[i], i) ; c.s.n[i] = operand }
+    if (f & (XR_M() + XR_MEM())) == XR_M() { let operand = if (f & XR_N()) != 0 && c.p.m[i] == c.p.n[i] { c.s.n[i] } else { xy_half(c, c.p.m[i], i) } ; c.s.m[i] = operand }
+    if (f & XR_A()) != 0 && (f & XR_AW()) == 0 { let operand = xy_half(c, c.p.a[i], i) ; c.s.a[i] = operand }
 }
 
 fn xy_phis(mut c: X64, b: int) {

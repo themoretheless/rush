@@ -1,0 +1,22 @@
+//! spec: 3.3 replacing the contents of a cell transfers the new resource and releases the old one
+//! expect:
+//! | first
+//! | second
+fn install(m: Mutex<File>, path: str) ! Error {
+    let file = fs.create(path)?
+    m.reset(file)
+}
+fn main() ! Error {
+    let p = fs.temp_dir()?
+    let a = path.join(p, "a.txt")
+    let b = path.join(p, "b.txt")
+    let m = Mutex(fs.create(a)?)
+    m.lock(|mut f| f.write("first"))
+    install(m, b)?
+    print(fs.read_text(a)?)
+    m.lock(|mut f| {
+        f.write("second")
+        f.close()
+    })?
+    print(fs.read_text(b)?)
+}

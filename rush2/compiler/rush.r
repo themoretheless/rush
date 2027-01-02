@@ -41,6 +41,8 @@ fn SF_NO_CACHE() -> int { return 2 }
 fn SF_SANDBOX() -> int { return 4 }
 fn SF_RIGHTS_FILE() -> int { return 8 }
 
+struct RunOptions { allow: Ints, bare: bool, http: Ints, entry: int, loopback: int, replay_window: bool }
+
 struct Rush {
     cmd: int,
     interp: bool, nogpu: bool, json: bool, time: bool, all: bool, debug: bool, show: bool, only: bool, copies: bool, trace: bool, unproved: bool, // only: `fmt --check`
@@ -52,8 +54,7 @@ struct Rush {
     input: bool,                                // the program comes from standard input
     files: Ints,                                // numbers of the arguments that are neither options nor the command
     rest: int,                                  // first argument of the program that runs
-    allow: Ints,
-    bare: bool,                         // --only-allow: not even the rights of a cell
+    run: RunOptions,                            // --allow, --only-allow, ordered --expect-http responses
     target: int,                                // KT_* for `rush kernel`, TARGET_LINUX, TARGET_WINDOWS for `rush build`
     bad: int                                    // argument that nobody understands, -1 = none
 }
@@ -108,8 +109,13 @@ fn main() -> int {
     let served = mcp_started()
     if served >= 0 { return served }
     if io_argc() > 0 && same_str(io_arg(0), "pack") { return rush_pack() }
-    if io_argc() >= 3 && same_str(io_arg(0), "kernel") && same_str(io_arg(1), "--tc") {
+    if io_argc() >= 2 && same_str(io_arg(0), "kernel") && same_str(io_arg(1), "--tc") {
         mut o = bytes_new(4096)
+        if io_argc() != 3 {
+            ptc_line(o, "error: expected exactly one kernel name after kernel --tc")
+            write_out(2, o)
+            return 1
+        }
         if !ptx_tc_emit(o, io_arg(2)) {
             ptc_line(o, "error: unknown --tc kernel (expected: mma_f16, mma_bf16, mma_tf32, mma_fp8, wmma_f16, flash_attn_f16)")
             write_out(2, o)
@@ -120,8 +126,18 @@ fn main() -> int {
     }
     mut r = Rush { cmd: GO_NONE(), interp: false, nogpu: false, json: false, time: false, all: false, debug: false, show: false, only: false, copies: false, trace: false, unproved: false, safety: 0, inner: 0, proofs: 0, level: 1, verify: false,
                    steps: 1 << 62, jobs: 4, threads: 0, cases: 256, seed: 0 - 1, std: 0 - 1, out: 0 - 1, code: 0 - 1, input: false, files: ints_new(16), rest: io_argc(),
-                   allow: ints_new(8), bare: false, target: KT_METAL(), bad: 0 - 1 }
-    if !rush_options(r) { return rush_usage(r) }
+                   run: RunOptions { allow: ints_new(8), bare: false, http: ints_new(8), entry: 0 - 1, loopback: 0 - 1, replay_window: false }, target: KT_METAL(), bad: 0 - 1 }
+    if io_argc() == 1 && (same_str(io_arg(0), "--help") || same_str(io_arg(0), "-h")) { return rush_usage(r, true) }
+    if !rush_options(r) { return rush_usage(r, false) }
+    if r.run.entry >= 0 && r.cmd != GO_RUN() && r.cmd != GO_BUILD() { return rush_usage(r, false) }
+    if r.run.loopback >= 0 && (r.cmd != GO_RUN() || !loopback_port(io_arg(r.run.loopback))) { return rush_usage(r, false) }
+    if r.run.replay_window && (r.cmd != GO_RUN() || r.interp || r.inner != 0) { return rush_usage(r, false) }
+    if r.run.http.n != 0 {
+        if r.cmd != GO_RUN() || r.interp || host_windows() || r.inner != 0 { return http_usage() }
+        for i in irange(0, r.run.http.n) {
+            if !http_expectation(arg_bytes(r.run.http.d[i])) { return http_usage() }
+        }
+    }
     mut j = job_new()
     j.cases = r.cases
     // The system it is built for is this one unless --target names another
@@ -163,6 +179,11 @@ fn main() -> int {
         r.files = cfiles
     }
     if !rush_program(r, j) { return job_refused(j) }
+    if !r.input && r.code < 0 && job_has(j, copy_of(j.root), "rush.toml") {
+        j.deps.own = j.nfrom.n
+        rush_manifest(j, copy_of(j.root), 0)
+        if j.deps.problem.n != 0 && j.lib == j.nfrom.n { j.msg = j.deps.problem ; return job_refused(j) }
+    }
     job_step(j, "read")
     if r.cmd == GO_RUN() { return rush_run(r, j) }
     if r.cmd == GO_CHECK() { return rush_check(r, j) }
@@ -249,6 +270,7 @@ fn rush_options(mut r: Rush) -> bool {
         else if same_str(s, "-m") { r.copies = false }
         else if same_str(s, "-M") { r.trace = true }
         else if same_str(s, "--verify") { r.verify = true }
+        else if same_str(s, "--replay-window") && !r.run.replay_window { r.run.replay_window = true }
         else if same_str(s, "--raw") { r.level = 0 - 1 }
         else if same_str(s, "--O0") { r.level = 0 }
         else if same_str(s, "--O1") { r.level = 1 }
@@ -268,7 +290,10 @@ fn rush_options(mut r: Rush) -> bool {
                 if r.cmd == GO_NONE() { r.cmd = GO_RUN() }
                 if r.cmd == GO_RUN() { r.rest = next + 1 ; return true }
             }
-            else if same_str(s, "--allow") || same_str(s, "--only-allow") { ints_push(r.allow, next) ; if same_str(s, "--only-allow") { r.bare = true } }
+            else if same_str(s, "--allow") || same_str(s, "--only-allow") { ints_push(r.run.allow, next) ; if same_str(s, "--only-allow") { r.run.bare = true } }
+            else if same_str(s, "--expect-http") { ints_push(r.run.http, next) }
+            else if same_str(s, "--entry") && r.run.entry < 0 { r.run.entry = next }
+            else if same_str(s, "--llm-loopback") && r.run.loopback < 0 { r.run.loopback = next }
             else if same_str(s, "--steps") { r.steps = str_number(io_arg(next)) }
             else if same_str(s, "--cases") { r.cases = max2(1, str_number(io_arg(next))) }
             else if same_str(s, "--seed") { r.seed = next }
@@ -301,17 +326,30 @@ fn str_number(s: str) -> int {
     return x
 }
 
-fn rush_usage(r: Rush) -> int {
+// Only a canonical decimal port may enter the launch record. This option
+// names an endpoint. It grants no network rights.
+fn loopback_port(s: str) -> bool {
+    if len(s) < 1 || len(s) > 5 || s[0] == 48 { return false }
+    for i in irange(0, len(s)) { if !is_num(s[i]) { return false } }
+    return str_number(s) <= 65535
+}
+
+fn rush_usage(r: Rush, help: bool) -> int {
     mut b = bytes_new(1024)
     if r.bad >= 0 { put_str(b, "error: rush does not know ") ; put_str(b, io_arg(r.bad)) ; put(b, 10) }
     put_str(b, "usage: rush FILE [ARGS]                run a program")                ; put(b, 10)
     put_str(b, "       rush run -e CODE | rush -       a program from the command line, from standard input") ; put(b, 10)
     put_str(b, "       rush check | test | build | fmt | fix | asm | kernel | prove | rights | audit | contracts lock [FILE]") ; put(b, 10)
-    put_str(b, "       rush mcp [install]              the server for agents; install says how it is connected") ; put(b, 10)
+    mcp_help(b)
+    put_str(b, "       rush check --json -e CODE       check a draft with ?name holes without running it") ; put(b, 10)
     put_str(b, "options: --std DIR --interp --time --json --allow RIGHT --only-allow RIGHT --rights-file --sandbox") ; put(b, 10)
     put_str(b, "         --contracts --no-proof-cache -p --paranoid --threads N -o OUT") ; put(b, 10)
-    write_out(2, b)
-    return 2
+    put_str(b, "         run/build --entry NAME       start at a parameterless function instead of main") ; put(b, 10)
+    put_str(b, "         run --llm-loopback PORT      local LLM APIs without provider keys, needs net:127.0.0.1:PORT") ; put(b, 10)
+    put_str(b, "         run --replay-window          read one window trace from stdin and print frame hashes") ; put(b, 10)
+    put_str(b, "         run --expect-http 'GET http://127.0.0.1:8080/path 404'  (repeat in order)") ; put(b, 10)
+    write_out(if help { 1 } else { 2 }, b)
+    return if help { 0 } else { 2 }
 }
 
 fn job_refused(mut j: Job) -> int {
@@ -341,10 +379,105 @@ fn rush_program(r: Rush, mut j: Job) -> bool {
         return true
     }
     if r.files.n > 0 { return job_open(j, arg_path(r.files.d[0])) }
-    if job_package(j, name) { j.dotr = job_dotr(j, copy_of(j.root)) ; return job_folder(j, copy_of(j.root), copy_of(j.root), 0) }
+    if job_package(j, name) {
+        j.home = copy_of(j.root)
+        j.dotr = job_dotr(j, copy_of(j.root))
+        return job_folder(j, copy_of(j.root), copy_of(j.root), 0)
+    }
     j.msg.n = 0
     put_str(j.msg, "error: there is no rush.toml in this folder or above it; name a file")
     return false
+}
+
+// Read local dependencies as ordinary, untrusted packages. This path
+// neither fetches anything nor grants rights from project configuration.
+fn rush_dep_error(mut j: Job, what: str, name: Bytes) -> bool {
+    put_str(j.deps.problem, what)
+    put_slice(j.deps.problem, name.d, 0, name.n)
+    return false
+}
+
+fn rush_dep_name(alias: Bytes) -> bool {
+    if alias.n == 0 { return false }
+    for i in irange(0, alias.n) {
+        let c = alias.d[i]
+        if c == 95 || (c >= 65 && c <= 90) || (c >= 97 && c <= 122) { continue }
+        if i == 0 || c < 48 || c > 57 { return false }
+    }
+    return true
+}
+
+fn rush_local_dep(mut j: Job, alias: Bytes, dir: Bytes, depth: int) -> bool {
+    if depth > 32 || j.deps.rows.n >= 6 * 512 { return rush_dep_error(j, "dependency tree too large at ", alias) }
+    if !job_has(j, dir, "rush.toml") || file_kind(j.h, dir, j.info) != 2 {
+        return rush_dep_error(j, "no local package with rush.toml in ", dir)
+    }
+    let device = j.info[7]
+    let id = j.info[6]
+    mut k = 0
+    while k < j.deps.rows.n {
+        let start = j.deps.rows.d[k]
+        let same = j.deps.rows.d[k + 1] - start == alias.n && same_part(j.deps.names, start, alias)
+        if device == j.deps.rows.d[k + 3] && id == j.deps.rows.d[k + 4] {
+            if j.deps.rows.d[k + 5] != 0 { return rush_dep_error(j, "dependency cycle through ", alias) }
+            if same { return true }
+            return rush_dep_error(j, "two aliases for local dependency ", dir)
+        }
+        if same { return rush_dep_error(j, "two packages named ", alias) }
+        k += 6
+    }
+    ints_push(j.deps.rows, j.deps.names.n)
+    put_slice(j.deps.names, alias.d, 0, alias.n)
+    ints_push(j.deps.rows, j.deps.names.n)
+    put_slice(j.deps.names, dir.d, 0, dir.n)
+    ints_push(j.deps.rows, j.deps.names.n)
+    ints_push(j.deps.rows, device)
+    ints_push(j.deps.rows, id)
+    ints_push(j.deps.rows, 1)
+    let dotr = j.dotr
+    j.dotr = job_dotr(j, dir)
+    let first = j.nfrom.n
+    let ok = job_folder(j, dir, dir, 0)
+    j.dotr = dotr
+    if !ok || first == j.nfrom.n { return rush_dep_error(j, "cannot read package sources in ", dir) }
+    if !rush_manifest(j, dir, depth) { return false }
+    j.deps.rows.d[k + 5] = 0
+    return true
+}
+
+fn rush_manifest(mut j: Job, dir: Bytes, depth: int) -> bool {
+    mut path = copy_of(dir)
+    put_str(path, "rush.toml")
+    let text = file_bytes(j.h, path)
+    mut json = bytes_new(512)
+    mut data = json_new()
+    if text.n < 0 || !toml_json(text, json, j.deps.problem) || !json_load(data, json.d, 0, json.n) {
+        return rush_dep_error(j, " cannot read ", path)
+    }
+    if depth == 0 { js_text(data, js_get(data, 0, "name"), j.deps.project) }
+    let deps = js_get(data, 0, "deps")
+    if deps < 0 { return true }
+    if js_kind(data, deps) != 7 { return rush_dep_error(j, "expected a [deps] table in ", path) }
+    mut k = deps + 2
+    while k < js_next(data, deps) {
+        mut alias = bytes_new(32)
+        js_text(data, k, alias)
+        if !rush_dep_name(alias) { return rush_dep_error(j, "invalid dependency name ", alias) }
+        let local = js_get(data, k + 2, "path")
+        if js_get(data, k + 2, "git") >= 0 {
+            return rush_dep_error(j, "no verified local checkout for dependency ", alias)
+        }
+        if js_size(data, local) == 0 { return rush_dep_error(j, "missing path for dependency ", alias) }
+        mut folder = bytes_new(128)
+        js_text(data, local, folder)
+        mut next = bytes_new(128)
+        if !path_whole(folder) { put_slice(next, dir.d, 0, dir.n) }
+        put_slice(next, folder.d, 0, folder.n)
+        if next.d[next.n - 1] != 47 { put(next, 47) }
+        if !rush_local_dep(j, alias, next, depth + 1) { return false }
+        k = js_next(data, k + 2)
+    }
+    return true
 }
 
 // Writes the messages; true when nothing may run
@@ -452,7 +585,9 @@ fn rush_check(r: Rush, mut j: Job) -> int {
     mut f = job_front(j, if r.all { 2 } else { 0 })
     rush_prove(r, j, f)
     if f.dg.errors.n == 0 { memory_check(r, j, f) }
-    let bad = rush_tell(r, j, f, 1, true)
+    // Machine-readable data goes to stdout. Human diagnostics share
+    // the same stream as those of run and build.
+    let bad = rush_tell(r, j, f, if r.json { 1 } else { 2 }, true)
     mut cbad = 0
     if !bad && (r.safety & SF_CONTRACTS()) != 0 { cbad = rush_check_contracts(r, j, f) }
     rush_times(r, j)
@@ -520,7 +655,7 @@ fn rush_fix(r: Rush, mut j: Job) -> int {
     if job_repair(j, f, 0) { j.rounds += 1 }
     mut b = bytes_new(1024)
     mut bad = 0
-    for i in irange(j.lib, j.nfrom.n) {
+    for i in irange(j.lib, job_own_end(j)) {
         if r.show && j.main >= 0 && i != j.main { continue }
         if j.tfrom.d[i] == j.afrom.d[i] && !r.show { continue }
         mut text = bytes_new(j.tsize.d[i])
@@ -568,7 +703,7 @@ fn rush_fmt(r: Rush, mut j: Job) -> int {
     }
     mut said = bytes_new(1024)
     mut status = 0
-    for k in irange(0, j.nfrom.n) { status = max2(status, fmt_one(r, j, k, said)) }
+    for k in irange(0, job_own_end(j)) { status = max2(status, fmt_one(r, j, k, said)) }
     write_out(2, said)
     return status
 }
@@ -600,14 +735,31 @@ fn fmt_one(r: Rush, mut j: Job, i: int, mut said: Bytes) -> int {
 }
 
 // ---- lowering and running --------------------------------------------------------------------------------------------------------------------
-// The function main of the file that was named, 0 = there is none
-fn main_of(mut f: Front, file: int) -> int {
-    let name = name_of_str(f.nm, "main")
+// The selected top-level function of this program, 0 = no main, -1 = invalid --entry.
+fn main_of(mut f: Front, mut j: Job, entry: int) -> int {
+    mut name = name_of_str(f.nm, "main")
+    if entry >= 0 { name = name_of_str(f.nm, io_arg(entry)) }
     mut found = 0
     for d in irange(1, f.de.kind.n) {
-        if f.de.kind.d[d] == D_FN() && f.de.name.d[d] == name && f.de.own.d[d] == 0 && pkg_of(f, d) == 0 && (file < 0 || f.modfile.d[f.de.mod.d[d]] == file) { found = d }
+        if f.de.kind.d[d] != D_FN() || f.de.name.d[d] != name || f.de.own.d[d] != 0 || pkg_of(f, d) != 0 { continue }
+        if j.main >= 0 && f.modfile.d[f.de.mod.d[d]] != j.main { continue }
+        if entry >= 0 && found != 0 { found = 0 ; break }
+        found = d
     }
-    return found
+    if entry < 0 { return found }
+    if found > 0 {
+        let n = f.de.node.d[found]
+        let clauses = dec(f.ast, n, R_CLAUSES())
+        mut needs = false
+        for i in irange(0, list_len(f.ast, clauses)) {
+            if f.ast.a.d[list_at(f.ast, clauses, i)] == CL_REQUIRES() { needs = true }
+        }
+        if !needs && dec(f.ast, n, R_BODY()) != 0 && dec(f.ast, n, R_GENS()) == 0 && info(f, found, I_NPAR()) == 0 { return found }
+    }
+    j.msg.n = 0
+    put_str(j.msg, "error: --entry needs one top-level function with a body, no parameters, type parameters or preconditions: ")
+    put_str(j.msg, io_arg(entry))
+    return 0 - 1
 }
 
 // RIR of everything that main or the tests reach: 0, or the exit status: 1 = a constant of the program has a mistake, 70 = the compiler has one
@@ -710,13 +862,76 @@ fn rush_broken(mut m: Ir) -> bool {
     return true
 }
 
+fn http_usage() -> int {
+    mut b = bytes_new(160)
+    put_str(b, "error: --expect-http needs 'METHOD http://127.0.0.1:PORT/PATH STATUS' and native in-process rush run")
+    put(b, 10)
+    write_out(2, b)
+    return 2
+}
+
+// Exact, literal loopback URLs only. This never grants a right. Do not
+// accept credentials, fragments, ambiguous authorities or pattern matching.
+fn http_expectation(b: Bytes) -> bool {
+    let d = b.d
+    mut a = 0
+    while a < b.n && d[a] != 32 { a += 1 }
+    if !run_is(d, 0, b.n, "GET ") && !run_is(d, 0, b.n, "POST ") && !run_is(d, 0, b.n, "PUT ") && !run_is(d, 0, b.n, "PATCH ") && !run_is(d, 0, b.n, "DELETE ") && !run_is(d, 0, b.n, "HEAD ") && !run_is(d, 0, b.n, "OPTIONS ") { return false }
+    let host = " http://127.0.0.1:"
+    if !run_is(d, a, b.n, host) { return false }
+    a += len(host)
+    let end = b.n - 4
+    if a >= end || d[a] == 48 || d[end] != 32 { return false }
+    mut port = 0
+    while a < end && d[a] >= 48 && d[a] <= 57 {
+        port = port * 10 + d[a] - 48
+        if port > 65535 { return false }
+        a += 1
+    }
+    if port == 0 || a >= end || d[a] != 47 { return false }
+    for i in irange(a, end) { if d[i] < 33 || d[i] > 126 || d[i] == 35 || d[i] == 92 { return false } }
+    return d[end + 1] >= 50 && d[end + 1] <= 53 && byte_is_digit(d[end + 2]) && byte_is_digit(d[end + 3])
+}
+
+// The runtime compares every observed response to the next immutable record.
+// Check the count independently at the end, also when the program catches a
+// client error. Do not replace traps or another failure of the program.
+fn run_with_http(r: Rush, mut j: Job, mut im: Image) -> int {
+    mut plan = i64_buf(4 + 2 * r.run.http.n)
+    plan[1] = r.run.http.n
+    mut lines = bytes_new(1024)
+    for i in irange(0, r.run.http.n) {
+        let line = io_arg(r.run.http.d[i])
+        plan[4 + i * 2] = lines.n
+        plan[5 + i * 2] = len(line)
+        put_str(lines, line)
+    }
+    for i in irange(0, r.run.http.n) { plan[4 + i * 2] += host_addr(lines.d) }
+    host_c(j.h, "rt_http_expect_set", host_addr_i(plan), 0, 0, 0)
+    let status = back_start(j.h, im)
+    host_c(j.h, "rt_http_expect_set", 0, 0, 0, 0)
+    if status != 0 { return status }
+    mut b = bytes_new(120)
+    let ok = plan[0] == r.run.http.n && plan[2] == 0 && plan[3] == r.run.http.n
+    if !ok { put_str(b, "error: incomplete or unexpected HTTP transcript, ") }
+    put_str(b, "HTTP responses: ")
+    put_int(b, plan[3])
+    put(b, 47)
+    put_int(b, r.run.http.n)
+    if ok { put_str(b, " matched in order") }
+    put(b, 10)
+    write_out(2, b)
+    return b2i(!ok)
+}
+
 fn rush_run(r: Rush, mut j: Job) -> int {
     mut f = job_front(j, if r.all { 2 } else { 0 })
     mut obs = ob_new(f)
     let has_obs = r.proofs > 0
     if has_obs { rush_prove_with(r, j, f, obs, true) } else { rush_prove(r, j, f) }
     if rush_tell(r, j, f, 2, false) { return 1 }
-    let start = main_of(f, j.main)
+    let start = main_of(f, j, r.run.entry)
+    if start < 0 { return job_refused(j) }
     if start == 0 {
         j.msg.n = 0
         put_str(j.msg, "error: the program has no main and no statements outside of functions")
@@ -731,6 +946,7 @@ fn rush_run(r: Rush, mut j: Job) -> int {
         vm_strict(vm, g.m, true)
         vm.steps = r.steps
         rush_times(r, j)
+        if !rush_interp_start(r, j, vm) { return rush_no_sandbox() }
         return back_interp(vm, j.h, g.m, fun_find(g.m, entry))
     }
     if host_windows() {
@@ -755,7 +971,17 @@ fn rush_run(r: Rush, mut j: Job) -> int {
         if !rush_os_sandbox(rt) { return rush_no_sandbox() }
     }
     if host_named(j.h, "rt_memory_start") != 0 { host_c(j.h, "rt_memory_start", 0, 0, 0, 0) }
+    if r.run.http.n != 0 { return run_with_http(r, j, im) }
     return back_start(j.h, im)
+}
+
+fn rush_interp_start(r: Rush, mut j: Job, mut vm: Vm) -> bool {
+    mut rt = bytes_new(1024)
+    rush_rights(r, j, rt)
+    rush_begin_with(r, j, rt)
+    if (r.safety & SF_SANDBOX()) != 0 && !rush_os_sandbox(rt) { return false }
+    vm.s.crew.io.on = true
+    return true
 }
 
 fn rush_no_sandbox() -> int {
@@ -862,13 +1088,15 @@ fn rush_rights(r: Rush, mut j: Job, mut t: Bytes) {
     put_fact(t, "home", p.home)
     put_fact(t, "root", p.root)
     put_fact(t, "conf", p.conf)
-    if !r.bare {
+    if r.run.loopback >= 0 { put_fact(t, "llm.loopback", arg_bytes(r.run.loopback)) }
+    if r.run.replay_window { put_str(t, "window.replay stdin") ; put(t, 10) }
+    if !r.run.bare {
         mut one = bytes_new(64)
         put_str(one, "fs.read:./")
         rush_allow(p, one, t)
     }
     if (r.safety & SF_RIGHTS_FILE()) != 0 { rush_load_rights_file(p, j, t) }
-    for i in irange(0, r.allow.n) { rush_allow(p, arg_bytes(r.allow.d[i]), t) }
+    for i in irange(0, r.run.allow.n) { rush_allow(p, arg_bytes(r.run.allow.d[i]), t) }
 }
 
 fn rush_allow(p: RightPlaces, right: Bytes, mut t: Bytes) {
@@ -898,7 +1126,8 @@ fn rush_output(r: Rush, mut j: Job) -> int {
     let has_obs = r.proofs > 0
     if has_obs { rush_prove_with(r, j, f, obs, true) } else { rush_prove(r, j, f) }
     if rush_tell(r, j, f, 2, false) { return 1 }
-    let start = main_of(f, j.main)
+    let start = main_of(f, j, r.run.entry)
+    if start < 0 { return job_refused(j) }
     if start == 0 { j.msg.n = 0 ; put_str(j.msg, "error: the program has no main") ; return job_refused(j) }
     mut g = low_new(f)
     let made = rush_lower_with(r, j, f, g, start, obs, has_obs)
@@ -1067,6 +1296,7 @@ fn test_interp(r: Rush, mut j: Job, mut g: Low, fun: int) -> int {
     mut vm = vm_new(g.m)
     vm_strict(vm, g.m, true)
     vm.steps = r.steps
+    if !rush_interp_start(r, j, vm) { return rush_no_sandbox() }
     return back_interp(vm, j.h, g.m, fun_find(g.m, fun))
 }
 

@@ -62,6 +62,7 @@ Lpatterns:
     PATTERNS "there is no value", "there is no value", "there is no value"
     PATTERNS "check failed", "check failed", "check failed"
     PATTERNS "memory fault at address \1", "memory fault at address \1", "illegal instruction"
+    PATTERNS "tensor dimensions differ (\1 and \2)", "tensor dimensions differ", "tensor dimensions differ"
 
 .macro PUTZ label
     lea rdi, [rip + \label]
@@ -784,9 +785,8 @@ LOCAL Lline_row
 1:  pop rbp
     ret
 
-// rbx = offset in the code of r15, that of a return address: writes the name of the function before it
-// -> eax = 0: it is in none
-LOCAL Lput_function
+// rbx = return address offset in r15 -> rax = row of the function before it or 0
+LOCAL Lfunction_row
     ENTER
     mov eax, [r15 + INFO_FUNCTIONS + 4]
     lea rdi, [r15 + rax]
@@ -799,14 +799,20 @@ LOCAL Lput_function
     mov ecx, [rax]                      // start, size
     add ecx, [rax + 4]
     cmp ebx, ecx
-    ja 2f
+    jbe 1f
+    xor eax, eax
+1:  pop rbp
+    ret
+
+LOCAL Lput_function
+    ENTER
+    call Lfunction_row
+    test rax, rax
+    jz 1f
     mov edi, [rax + 8]
     call Lput_string
     mov eax, 1
 1:  pop rbp
-    ret
-2:  xor eax, eax
-    pop rbp
     ret
 
 // rdi = return address -> r15 = information block, rbx = offset in the code; r15 = 0: not known
@@ -834,6 +840,17 @@ LOCAL Lput_head
     mov ecx, KIND_OTHER - 1
     cmp eax, KIND_FAULT
     cmovae eax, ecx
+    // Bit zero tags a detached site. Use the extra row of texts only
+    // for a named dimension, without changing the reported trap kind.
+    cmp eax, KIND_SLICE - 1
+    jne 1f
+    mov rcx, [r14 + TRAP_SITE]
+    and rcx, -2
+    jz 1f
+    cmp word ptr [rcx + SITE_SHAPE], 0
+    je 1f
+    mov eax, KIND_FAULT
+1:
     lea eax, [rax + 2 * rax]
     mov ecx, [r14 + TRAP_FORMS]
     test ecx, 0xF
@@ -1217,6 +1234,57 @@ LOCAL Lput_operand
     leave
     ret
 
+// The first expansion of a recursive call can have a different PC.
+// rdi = inner PC, rax = outer PC -> outer PC if it is the same inline
+// call (image, owner, file, line and column), 0 otherwise.
+LOCAL Linline_repeat
+    ENTER
+    sub rsp, 48
+    mov [rsp], rdi
+    mov [rsp + 8], rax
+    mov rdi, rax
+    call Lfind
+    test r15, r15
+    jz 1f
+    call Lline_row
+    test rax, rax
+    jz 1f
+    mov rcx, [rax + 4]
+    test ecx, ecx
+    jz 1f
+    mov [rsp + 16], r15
+    mov [rsp + 24], rcx
+    mov edi, [rax + LINE_CONTEXT]
+    call Lcontext
+    test rax, rax
+    jz 1f
+    mov ecx, [rax + CONTEXT_NAME]
+    mov [rsp + 32], ecx
+    mov rdi, [rsp]
+    call Lfind
+    cmp r15, [rsp + 16]
+    jne 1f
+    call Lline_row
+    test rax, rax
+    jz 1f
+    cmp dword ptr [rax + LINE_CONTEXT], 0
+    jne 1f                              // don't skip an intervening inline caller
+    mov rcx, [rax + 4]
+    cmp rcx, [rsp + 24]
+    jne 1f
+    call Lfunction_row
+    test rax, rax
+    jz 1f
+    mov ecx, [rax + 8]
+    cmp ecx, [rsp + 32]
+    jne 1f
+    mov rax, [rsp + 8]
+    leave
+    ret
+1:  xor eax, eax
+    leave
+    ret
+
 // The callers. Equal ones that follow each other are one line with their number
 #define CALLERS_AT 0                    // 32 bits each: number of the caller
 #define CALLERS_ALL 4
@@ -1271,9 +1339,16 @@ LOCAL Lput_callers
     cmp eax, TRAP_INNER + TRAP_OUTER
     ja 4f                               // the gap begins here
 5:  call Lcaller
-    cmp rax, [rsp + CALLERS_ADDRESS]
-    jne 4f
+    mov rdi, [rsp + CALLERS_ADDRESS]
+    cmp rax, rdi
+    je 12f
+    call Linline_repeat
+    test rax, rax
+    jz 4f
+    mov [rsp + CALLERS_ADDRESS], rax
     inc dword ptr [rsp + CALLERS_SAME]
+    jmp 4f
+12: inc dword ptr [rsp + CALLERS_SAME]
     jmp 3b
 4:  mov eax, [rsp + CALLERS_SAME]
     add [rsp + CALLERS_AT], eax

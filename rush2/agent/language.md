@@ -95,6 +95,30 @@ for d in all { print(d.draw()) }
 print(show(Dot(4)))
 ```
 
+## nn, layer, layers, tensor, transformer, model, llm, grad, lora, qlora, gguf: trainable layers
+A `struct` can implement `nn.Layer<[_, 8], [_, 8]>` with `fn call(self, x: nn.Mat<_, 8>) -> nn.Mat<_, 8>`. Store different implementations together in `nn.Stack<8>`. Use `a.then(b).then(c)` when widths differ. Append `.residual()` to add the input when the input and output shapes match. The shapes must agree at each boundary. Custom callable traits need `@differentiable` for a gradient through a generic or dynamic receiver.
+
+```rush
+mut rng = Rng(seed: 7)
+mut net = nn.Decoder<4, 8>.init<16>(1, 2, mut rng)
+mut top = nn.TransformerBlock<8>.init<16>(2, mut rng)
+top.feed_forward = nn.Linear<8, 12>.init(mut rng).then(nn.GELU()).then(nn.Linear<12, 8>.init(mut rng))
+net.blocks.push(top)
+let ids = [0, 1, 2, 3, 0]
+mut opt = nn.AdamW(lr: 0.01)
+let (loss, grad) = nn.value_and_grad(|m| m.loss(ids), net)
+opt.step(mut net, grad)
+print(loss)
+```
+
+Use `a.add_branch(b)` to sum two branches or `up.gated_by(gate.then(nn.SiLU()))` for a SwiGLU gate. Both branches receive the same input and must agree on their output shape. Replace `pair.left` or `pair.right` on a sum, `pair.value` or `pair.gate` on a product.
+
+After replacing trained layers call `opt.reset()`. Use `opt.checkpoint(net, path)?` and `opt.resume(mut net, path)?` with the same architecture. Use `gguf.detect(w)?` to inspect a file, `finetune.auto(w, config)?` for a supported graph, or `gguf.qlora<8, 12, 2>(w, name, mut rng)?` for one projection. For a custom feed-forward graph use `gguf.Network(input: width, nodes: ops).attach(w)?`. Node 0 is the input. Nodes 1 and up may reuse earlier outputs and named weights.
+
+Build by index with `nn.Stack<8>.init(depth, |i| …)` or `try_init` and pass it to `nn.Decoder<4, 8>.from_blocks(blocks, mut rng)`. Use `nn.Encoder<4, 8>.from_blocks(blocks, context, mut rng)` for pooled features. `layer.frozen()` keeps an input gradient. `nn.parameter_count(net)` counts trainable scalars. Export only LoRA or QLoRA factors for training with `job.adapter_decoder<vocab, width, hidden, kv>()?` or `job.adapter_encoder<vocab, width, hidden>()?`.
+
+Use `job.with_adapters(net)?.save_adapter(path)?` to export the updated factors to GGUF. It checks the original graph for decoders and encoders. For a dense GGUF, `job.adapter_layer<i, o>(index)?` includes the activation and frozen bias. For a custom network keep one `job.adapter<i, o, r>(name)?` per target or expert part. The new trainer starts with fresh moments.
+
 ## error, errors, result, try, catch, exception, throw: failures that are expected
 `T ! Error` in the signature, `Err("text")` makes one, `?` hands it on, `match` or `??` handles it. An enum of your own as error type keeps the cases apart.
 
@@ -108,7 +132,7 @@ match pay(3, 5) { Ok(rest) => print(rest), Err(NoMoney(n)) => print(f"{n} missin
 print(pay(3, 5) ?? 0)
 ```
 
-## option, null, none, nil, some: values that may be missing
+## option, null, none, nil, some, unwrap_or: values that may be missing
 `T?` is `Some(x)` or `None`. `x ?? default`, `x ?? return Err("why")`, `if let Some(v) = x { … }`, `let Some(v) = x else { return }`.
 
 ## mut, copy, borrow, reference, ownership, clone, lifetime: values and changes

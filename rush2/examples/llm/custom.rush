@@ -1,0 +1,110 @@
+//! Fit one projection of an arbitrary model to measured activations.
+//! In samples.gguf, inputs is [examples, in], outputs is [examples, out].
+//! Replace the loss with your model's forward pass for a different objective.
+type Matrix = Tensor<f32, [_, _]>
+struct Args {
+    base: str
+    tensor: str
+    samples: str
+    output: str
+    part: List<String> = []
+    method: finetune.Tuning = LoRA
+    rank: int = 4
+    alpha: f32 = 8
+    steps: int = 10
+    /// Also replace OUTPUT.ckpt every N updates. Zero saves at the end.
+    save_every: int = 0
+    lr: f32 = 0.001
+    /// Flattened matrix index within a stack of experts.
+    panel: int = 0
+    max_parameters: int?
+    device: Device = Cpu
+    distributed: bool = false
+    timeout: int = 120
+    resume: bool = false
+    /// Also write the entire model for low-rank runs.
+    merge: bool = false
+}
+
+fn read(data: weights.Weights, key: str) -> Matrix ! Error {
+    let v = data.get(key).ok_or(Error(f"missing {key}"))?.to_tensor<[_, _]>()?
+    if v.shape[0] == 0 || !v.flatten().all(|x| x.is_finite()) { return Err(Error(f"invalid {key}")) }
+    Ok(v)
+}
+
+fn error_of(g: finetune.Layers, name: str, panel: int, x: Matrix, y: Matrix) -> finetune.Loss ! Error {
+    let residual = g.linear(name, g.input(x), part: panel)? - g.input(y)
+    Ok((residual * residual).mean())
+}
+
+fn rows(x: Matrix, rank: int, size: int) -> Matrix {
+    if size == 1 { return x }
+    let (n, d) = (x.shape[0], x.shape[1])
+    let start = n * rank / size
+    let end = n * (rank + 1) / size
+    Matrix.from(x.flatten()[start * d..end * d], [end - start, d])
+}
+
+fn main() ! Error {
+    let a = cli.parse<Args>()
+    let adapter = f"{a.output}.adapter.gguf"
+    let merged = f"{a.output}.gguf"
+    let checkpoint = f"{a.output}.ckpt"
+    if a.steps <= 0 { return Err(Error("choose at least one step")) }
+    if a.save_every < 0 { return Err(Error("save interval cannot be negative")) }
+    if a.distributed && a.timeout <= 0 { return Err(Error("timeout must be positive")) }
+    mut parts: List<str> = [a.base]
+    for path in a.part { parts.push(path) }
+    mut sources = parts
+    sources.push(a.samples)
+    for path in [adapter, merged, checkpoint] {
+        if !fs.exists(path) { continue }
+        if !a.resume { return Err(Error(f"{path} exists, use --resume or a new output prefix")) }
+        for file in sources {
+            if fs.canonicalize(path)? == fs.canonicalize(file)? { return Err(Error("use separate input and output files")) }
+        }
+    }
+    let base = gguf.open_parts(parts)?
+    let raw = fs.mmap(a.samples)?
+    let data = gguf.decode(raw)?
+    let (x, y) = (read(data, "inputs")?, read(data, "outputs")?)
+    let weight = base.get(a.tensor).ok_or(Error(f"missing {a.tensor}"))?
+    if x.shape[0] != y.shape[0] || weight.shape.len() < 2 || weight.shape[^2] != y.shape[1] || weight.shape[^1] != x.shape[1] {
+        return Err(Error(f"input {x.shape}, output {y.shape} must match {weight.shape}"))
+    }
+    let c = finetune.Config(method: a.method, targets: [a.tensor.to_string()], rank: a.rank, alpha: a.alpha,
+                            lr: a.lr, max_parameters: a.max_parameters)
+    mut job = if a.resume { finetune.resume_custom(base, checkpoint)? } else { finetune.custom(base, c)? }
+    if job.plan().targets != c.targets { return Err(Error("checkpoint targets a different projection")) }
+    job.use_device(a.device)?
+    let objective = |g: finetune.Layers| error_of(g, a.tensor, a.panel, x, y)
+    print(f"{job.plan().parameters} trainable parameters on {job.device()}")
+    mut team = if a.distributed { Some(distributed.from_env(timeout: Duration.from_secs(a.timeout))?) } else { None }
+    let tag = if a.distributed { f"projection MSE {a.panel} {a.steps} {a.save_every} {hex.encode(crypto.sha256(raw))}" } else { "" }
+    let (rank, size) = if let Some(group) = mut team {
+        if x.shape[0] < group.size() { group.close(); return Err(Error("need at least one row per rank")) }
+        group.barrier(tag)?
+        (group.rank(), group.size())
+    } else { (0, 1) }
+    let u = rows(x, rank, size)
+    let v = rows(y, rank, size)
+    let local = |g: finetune.Layers| error_of(g, a.tensor, a.panel, u, v)
+    for i in 0..a.steps {
+        let step = job.steps()
+        let value = if let Some(group) = mut team {
+            job.train_distributed(mut group, u.shape[0], tag, local)?
+        } else { job.train(local)? }
+        if rank == 0 { print(f"step {step} loss {value}") }
+        if i + 1 == a.steps || a.save_every > 0 && (i + 1) % a.save_every == 0 {
+            if rank == 0 { job.checkpoint(checkpoint)?; print(f"step {job.steps()}, checkpoint {checkpoint}") }
+            if let Some(group) = mut team { group.barrier(f"checkpoint {job.steps()}")? }
+        }
+    }
+    if rank == 0 {
+        let final_loss = job.loss(objective)?
+        print(f"step {job.steps()} loss {final_loss}")
+        if job.config().method != Full { job.save_adapter(adapter)? }
+        if job.config().method == Full || a.merge { job.save(merged)? }
+    }
+    if let Some(group) = mut team { group.barrier("exported")?; group.close() }
+}

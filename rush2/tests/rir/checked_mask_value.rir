@@ -1,0 +1,16 @@
+; The mask check is equivalent to x <u 2. The operand of the
+; original assertion was x & 1, not the new bound.
+; trap: 13
+func @limit(i64) -> (i64) export noinline {
+b0:
+  %0 = param.i64 0
+  %1 = and.i64 %0, 1
+  %2 = icmp.eq.i64 %1, %0
+  chk %2, site 13
+  ret %0
+}
+func @main() -> (i64) {
+b0:
+  %0 = call.i64 @limit(3)
+  ret %0
+}

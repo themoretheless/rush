@@ -579,6 +579,7 @@ fn w_arg(f: Front, mut w: Pen, a: int) {
     let x = f.ast.a.d[a]
     if w.next < f.ast.at.d[a] { w_inline(f, w, f.ast.at.d[a]) }
     if f.ast.c.d[a] == 1 { w_s(w, "..") ; w_expr(f, w, x, 0) ; return }
+    if f.ast.d.d[a] == 1 { w_name(f, w, f.ast.b.d[a]) ; w_c(w, 58) ; return }
     if f.ast.b.d[a] != 0 { w_name(f, w, f.ast.b.d[a]) ; w_s(w, ": ") }
     let first = w_first(f, x)
     if f.ast.k.d[first] == N_RANGE() && f.ast.a.d[first] == 0 && f.ast.b.d[a] == 0 && f.ast.c.d[first] == 0 { w_paren(f, w, x, f.ast.k.d[x]) ; return }
@@ -603,11 +604,13 @@ fn w_list(f: Front, mut w: Pen, list: int, open: int, shut: int, fill: int) {
 
 fn w_items_flat(f: Front, mut w: Pen, list: int, open: int, shut: int) {
     w_c(w, open)
-    for i in irange(0, list_len(f.ast, list)) {
+    mut i = 0
+    while i < list_len(f.ast, list) {
         if w.over == 1 { return }
         let x = list_at(f.ast, list, i)
         if i > 0 { w_comma(f, w, w_item_at(f, x)) ; w_c(w, 32) }
         w_item(f, w, x)
+        i += if f.ast.k.d[x] == D_PARAM() { max2(1, list_len(f.ast, w_group(f, x))) } else { 1 }
     }
     w_inline_shut(f, w, shut)
     w_c(w, w_closer(open))
@@ -621,7 +624,8 @@ fn w_items_rows(f: Front, mut w: Pen, list: int, open: int, shut: int, fill: int
     w_c(w, open)
     w.ind = base + 4
     w.rest = 1
-    for i in irange(0, n) {
+    mut i = 0
+    while i < n {
         let x = list_at(f.ast, list, i)
         mut done = false
         if fill == 1 && i > 0 && w.next >= f.ast.at.d[x] {
@@ -634,7 +638,8 @@ fn w_items_rows(f: Front, mut w: Pen, list: int, open: int, shut: int, fill: int
             w_next(f, w, w_item_at(f, x), b2i(i == 0))
             w_item(f, w, x)
         }
-        if i + 1 < n { w_comma(f, w, w_item_at(f, list_at(f.ast, list, i + 1))) } else { w_comma(f, w, shut) }
+        i += if f.ast.k.d[x] == D_PARAM() { max2(1, list_len(f.ast, w_group(f, x))) } else { 1 }
+        if i < n { w_comma(f, w, w_item_at(f, list_at(f.ast, list, i))) } else { w_comma(f, w, shut) }
     }
     w.rest = rest
     w_shut(f, w, shut, base)
@@ -798,11 +803,11 @@ fn w_if_lines(f: Front, mut w: Pen, n: int) -> bool {
 }
 
 fn w_match(f: Front, mut w: Pen, n: int) {
-    let v = f.ast.a.d[n]
-    let list = f.ast.b.d[n]
+    let select = f.ast.k.d[n] == N_BLOCK()
+    let v = if select { 0 } else { f.ast.a.d[n] }
+    let list = if select { f.ast.c.d[n] } else { f.ast.b.d[n] }
     let to = f.ast.to.d[n]
-    w_s(w, "match ")
-    w_head(f, w, v)
+    if select { w_s(w, "select") } else { w_s(w, "match ") ; w_head(f, w, v) }
     w_s(w, " {")
     let head = w.head
     let free = w.free
@@ -811,7 +816,7 @@ fn w_match(f: Front, mut w: Pen, n: int) {
     w.free = 1
     w.rest = 0
     if w.flat == 1 {
-        if !w_one_line(f, f.ast.to.d[v], to) { w.over = 1 }
+        if !w_one_line(f, if select { f.ast.at.d[n] } else { f.ast.to.d[v] }, to) { w.over = 1 }
         for i in irange(0, list_len(f.ast, list)) {
             if w.over == 1 { break }
             let x = list_at(f.ast, list, i)
@@ -848,10 +853,15 @@ fn w_arms(f: Front, mut w: Pen, list: int, shut: int) {
 
 // pattern if guard => body
 fn w_arm(f: Front, mut w: Pen, x: int) {
-    let guard = f.ast.b.d[x]
+    let receive = f.ast.d.d[x]
+    let guard = if receive == 0 { f.ast.b.d[x] } else { 0 }
     let body = f.ast.c.d[x]
     let base = w.base
-    w_pattern(f, w, f.ast.a.d[x], 1)
+    if f.ast.a.d[x] != 0 { w_pattern(f, w, f.ast.a.d[x], 1) }
+    if receive != 0 {
+        if f.ast.a.d[x] != 0 { w_s(w, " = ") }
+        w_expr(f, w, receive, 1)
+    }
     if guard != 0 {
         w_s(w, " if ")
         w.free = 0

@@ -1,0 +1,34 @@
+//! Heads, causal masking and normalization epsilons change the function even
+//! when the shape and every byte of the weights agree.
+use nn.{Mat, Stage, SelfAttention, RMSNorm}
+
+fn main() ! Error {
+    mut rng = Rng(seed: 1024)
+    let layer = SelfAttention<8>.init(2, mut rng)
+    mut heads = layer
+    heads.heads = 1
+    mut both = layer
+    both.causal = false
+    let masked: Stage<8> = layer
+    let unmasked: Stage<8> = both
+    let wide: Stage<8> = heads
+    assert safetensors.encode(masked) == safetensors.encode(unmasked)
+    assert nn.parameter_layout(masked) != nn.parameter_layout(unmasked)
+    assert nn.parameter_layout(masked) != nn.parameter_layout(wide)
+    assert nn.parameter_layout(RMSNorm()) != nn.parameter_layout(RMSNorm(eps: 1e-3))
+    let x = Mat<_, 8>.randn([3, 8], mut rng)
+    let g = nn.grad(|m| m(x).sum(), masked)
+    mut opt = nn.AdamW<Stage<8>>()
+    mut model = masked
+    opt.try_step(mut model, g)?
+    let after = safetensors.encode(model)
+    assert opt.try_step(mut model, nn.grad(|m| m(x).sum(), wide)).is_err()
+    assert safetensors.encode(model) == after && opt.steps_done() == 1
+    model = unmasked
+    let other = nn.grad(|m| m(x).sum(), model)
+    assert opt.try_step(mut model, other).is_err()
+    assert opt.steps_done() == 1 && safetensors.encode(model) == safetensors.encode(masked)
+    opt.reset()
+    opt.try_step(mut model, other)?
+    assert opt.steps_done() == 1 && safetensors.encode(model) != safetensors.encode(masked)
+}

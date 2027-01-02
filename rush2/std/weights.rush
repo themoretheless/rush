@@ -1,39 +1,78 @@
 //! The numbers of a model file, seen where they lie: tensors with name, kind and shape, and the metadata of the file. Read by gguf and
 //! safetensors, or made by hand with add and set_metadata
 
-/// The kinds of numbers in model files; the packed ones are the formats of std/tensor.rush. Other holds the number of a GGUF kind
-/// that 6.4 does not know
-pub enum Kind { F32, F16, BF16, I32, I8, Q8_0, Q6_K, Q5_K, Q4_K, Q4_0, MXFP4, Other(int) }
+/// Tensor kinds supported by the model reader. Other keeps the GGUF
+/// code of an opaque tensor, which may be carried through unchanged.
+pub enum Kind {
+    F32, F16, BF16, I32, I8, Q8_0, Q6_K, Q5_K, Q4_K, Q4_0, Q5_0, MXFP4,
+    Q4_1, Q5_1, Q8_1, Q2_K, Q3_K, Q8_K, IQ4_NL, IQ4_XS, F64, TQ1_0, TQ2_0, NVFP4, Q1_0, Q2_0, F8_E4M3, PTQ1_0,
+    IQ2_XXS, IQ2_XS, IQ3_XXS, IQ1_S, IQ3_S, IQ2_S, IQ1_M, I16, I64, Other(int)
+}
 
 impl Kind {
     /// Elements of one block and its bytes; (0, 0) for Other: ```weights.Kind.Q8_0.block() == (32, 34)```
     pub fn block(self) -> (int, int) {
         match self {
-            F32 => (1, 4)
-            F16 => (1, 2)
-            BF16 => (1, 2)
-            I32 => (1, 4)
-            I8 => (1, 1)
-            Q8_0 => (32, 34)
-            Q6_K => (256, 210)
-            Q5_K => (256, 176)
-            Q4_K => (256, 144)
-            Q4_0 => (32, 18)
-            MXFP4 => (32, 17)
+            F32 => (1, 4), F16 => (1, 2), Q4_0 => (32, 18), Q4_1 => (32, 20)
+            Q5_0 => (32, 22), Q5_1 => (32, 24), Q8_0 => (32, 34), Q8_1 => (32, 36)
+            Q2_K => (256, 84), Q3_K => (256, 110), Q4_K => (256, 144), Q5_K => (256, 176)
+            Q6_K => (256, 210), Q8_K => (256, 292), IQ2_XXS => (256, 66), IQ2_XS => (256, 74)
+            IQ3_XXS => (256, 98), IQ1_S => (256, 50), IQ4_NL => (32, 18), IQ3_S => (256, 110)
+            IQ2_S => (256, 82), IQ4_XS => (256, 136), I8 => (1, 1), I16 => (1, 2)
+            I32 => (1, 4), I64 => (1, 8), F64 => (1, 8), IQ1_M => (256, 56)
+            BF16 => (1, 2), TQ1_0 => (256, 54), TQ2_0 => (256, 66), MXFP4 => (32, 17)
+            NVFP4 => (64, 36), Q1_0 => (128, 18), Q2_0 => (64, 18), F8_E4M3 => (1, 1)
+            PTQ1_0 => (128, 28)
             Other(_) => (0, 0)
         }
     }
     /// The number of the kind in GGUF files: ```weights.Kind.Q4_K.gguf() == 12```
     pub fn gguf(self) -> int {
-        match self { F32 => 0, F16 => 1, Q4_0 => 2, Q8_0 => 8, Q4_K => 12, Q5_K => 13, Q6_K => 14, I8 => 24, I32 => 26, BF16 => 30, MXFP4 => 39, Other(n) => n }
+        match self {
+            F32 => 0, F16 => 1, Q4_0 => 2, Q4_1 => 3
+            Q5_0 => 6, Q5_1 => 7, Q8_0 => 8, Q8_1 => 9
+            Q2_K => 10, Q3_K => 11, Q4_K => 12, Q5_K => 13
+            Q6_K => 14, Q8_K => 15, IQ2_XXS => 16, IQ2_XS => 17
+            IQ3_XXS => 18, IQ1_S => 19, IQ4_NL => 20, IQ3_S => 21
+            IQ2_S => 22, IQ4_XS => 23, I8 => 24, I16 => 25
+            I32 => 26, I64 => 27, F64 => 28, IQ1_M => 29
+            BF16 => 30, TQ1_0 => 34, TQ2_0 => 35, MXFP4 => 39
+            NVFP4 => 40, Q1_0 => 41, Q2_0 => 42, F8_E4M3 => 43
+            PTQ1_0 => 143
+            Other(n) => n
+        }
     }
     /// The kind of a number of GGUF: ```weights.Kind.from_gguf(8) == weights.Kind.Q8_0```
     pub fn from_gguf(n: int) -> Kind {
-        match n { 0 => F32, 1 => F16, 2 => Q4_0, 8 => Q8_0, 12 => Q4_K, 13 => Q5_K, 14 => Q6_K, 24 => I8, 26 => I32, 30 => BF16, 39 => MXFP4, _ => Other(n) }
+        match n {
+            0 => F32, 1 => F16, 2 => Q4_0, 3 => Q4_1
+            6 => Q5_0, 7 => Q5_1, 8 => Q8_0, 9 => Q8_1
+            10 => Q2_K, 11 => Q3_K, 12 => Q4_K, 13 => Q5_K
+            14 => Q6_K, 15 => Q8_K, 16 => IQ2_XXS, 17 => IQ2_XS
+            18 => IQ3_XXS, 19 => IQ1_S, 20 => IQ4_NL, 21 => IQ3_S
+            22 => IQ2_S, 23 => IQ4_XS, 24 => I8, 25 => I16
+            26 => I32, 27 => I64, 28 => F64, 29 => IQ1_M
+            30 => BF16, 34 => TQ1_0, 35 => TQ2_0, 39 => MXFP4
+            40 => NVFP4, 41 => Q1_0, 42 => Q2_0, 43 => F8_E4M3
+            143 => PTQ1_0
+            _ => Other(n)
+        }
     }
-    /// The name of the element type in Rush: ```weights.Kind.Q8_0.text() == "q8_0"```
+    /// A short name for the encoding: ```weights.Kind.Q8_0.text() == "q8_0"```
     pub fn text(self) -> str {
-        match self { F32 => "f32", F16 => "f16", BF16 => "bf16", I32 => "i32", I8 => "i8", Q8_0 => "q8_0", Q6_K => "q6_k", Q5_K => "q5_k", Q4_K => "q4_k", Q4_0 => "q4_0", MXFP4 => "mxfp4", Other(_) => "other" }
+        match self {
+            F32 => "f32", F16 => "f16", Q4_0 => "q4_0", Q4_1 => "q4_1"
+            Q5_0 => "q5_0", Q5_1 => "q5_1", Q8_0 => "q8_0", Q8_1 => "q8_1"
+            Q2_K => "q2_k", Q3_K => "q3_k", Q4_K => "q4_k", Q5_K => "q5_k"
+            Q6_K => "q6_k", Q8_K => "q8_k", IQ2_XXS => "iq2_xxs", IQ2_XS => "iq2_xs"
+            IQ3_XXS => "iq3_xxs", IQ1_S => "iq1_s", IQ4_NL => "iq4_nl", IQ3_S => "iq3_s"
+            IQ2_S => "iq2_s", IQ4_XS => "iq4_xs", I8 => "i8", I16 => "i16"
+            I32 => "i32", I64 => "i64", F64 => "f64", IQ1_M => "iq1_m"
+            BF16 => "bf16", TQ1_0 => "tq1_0", TQ2_0 => "tq2_0", MXFP4 => "mxfp4"
+            NVFP4 => "nvfp4", Q1_0 => "q1_0", Q2_0 => "q2_0", F8_E4M3 => "f8_e4m3"
+            PTQ1_0 => "ptq1_0"
+            Other(_) => "other"
+        }
     }
     /// The bytes of `count` elements; None when the kind is not known or count is no multiple of its block: ```weights.Kind.Q4_0.bytes(64) == Some(36)```
     pub fn bytes(self, count: int) -> int? {
@@ -41,11 +80,14 @@ impl Kind {
         if n == 0 || count < 0 || count % n != 0 || count / n > int.MAX / b { return None }
         Some(count / n * b)
     }
+    // Keep integer index tables distinct from weights (i8 is also a
+    // supported packed matrix kind).
+    fn indices(self) -> bool { self == I16 || self == I32 || self == I64 }
 }
 
 /// The kind of a Rush element type
 fn kind_of<K>() -> Kind {
-    for k in [F32, F16, BF16, I32, I8, Q8_0, Q6_K, Q5_K, Q4_K, Q4_0, MXFP4] { if k.text() == K.name { return k } }
+    for k in [F32, F64, F16, BF16, I16, I32, I64, I8, Q8_0, Q6_K, Q5_K, Q4_K, Q4_0, Q5_0, MXFP4] { if k.text() == K.name { return k } }
     Other(-1)
 }
 
@@ -76,8 +118,15 @@ impl Weight {
             Q5_K => row_as<q5_k>(b, mut out)
             Q4_K => row_as<q4_k>(b, mut out)
             Q4_0 => row_as<q4_0>(b, mut out)
-            MXFP4 => row_as<mxfp4>(b, mut out)
+            Q5_0 => row_as<q5_0>(b, mut out)
+            MXFP4 => {
+                row_as<mxfp4>(b, mut out)
+                // GGML's signed integer lookup maps both E2M1 zero codes
+                // to +0. The tensor type itself retains a negative zero.
+                for v in mut out { if v == 0 { v = 0 } }
+            }
             Other(_) => {}
+            _ => ggml.decode(self.kind, b, mut out)
         }
     }
 
@@ -89,19 +138,28 @@ impl Weight {
         self.products(x, mut out)
     }
 
+    /// Products against the decoded weights with f32 inputs, including for
+    /// quantized matrices. Use for gradient checks and custom training graphs.
+    pub fn products_f32(self, x: [f32], mut out: [f32]) noalloc {
+        let (cols, rows) = self.columns()
+        assert cols > 0 && rows > 0 && x.len() % cols == 0 && out.len() == x.len() / cols * rows
+        ggml.forward(Weight(..self, shape: [rows, cols]), x, mut out)
+    }
+
     /// The products with many vectors, which lie one behind the other in x: out[i, j] = sum[k](x[i, k] * w[j, k]). Each is the product of
     /// matrices of 6.4, so a vector gives the same bits alone and among others
     pub fn products(self, x: [f32], mut out: [f32]) noalloc {
         let (cols, rows) = self.columns()
-        assert x.len() * rows == out.len() * cols, f"{self.name}: {rows} x {cols} times {x.len()} into {out.len()}"
+        assert x.len() * rows == out.len() * cols && (cols == 0 || x.len() % cols == 0) && (rows == 0 || out.len() % rows == 0),
+               f"{self.name}: {rows} x {cols} times {x.len()} into {out.len()}"
         if rows == 0 || cols == 0 || out.is_empty() { return }
         let batch = out.len() / rows
         match self.kind {
             F32 => {
                 if let Some(_t) = Tensor<f32, [_, _]>.of_bytes(self.data, [rows, cols]) {
-                    if batch == 1 {
-                        if sys.rk_gemv_f32_bytes(rows, cols, self.data, cols, x, mut out) == 0 { return }
-                    } else if sys.rk_gemm_f32_bytes(batch, rows, cols, x, cols, self.data, cols, mut out, rows, 0, 2) == 0 {
+                    // A projection is a row of the batch product, even for
+                    // one token. GEMV instead uses the 32-lane dot reduction.
+                    if sys.rk_gemm_f32_bytes(batch, rows, cols, x, cols, self.data, cols, mut out, rows, 0, 2) == 0 {
                         return
                     }
                 }
@@ -174,9 +232,11 @@ impl Weight {
                 }
                 products_as<q4_0>(self.data, rows, cols, x, mut out)
             }
+            Q5_0 => products_q5_0(self.data, rows, cols, x, mut out)
             MXFP4 => products_as<mxfp4>(self.data, rows, cols, x, mut out)
-            I32 => panic(f"{self.name}: a product with whole numbers")
+            I16 | I32 | I64 => panic(f"{self.name}: a product with whole numbers")
             Other(n) => panic(f"{self.name}: the kind {n} cannot be read")
+            _ => ggml.native(Weight(..self, shape: [rows, cols]), x, mut out, false)
         }
     }
 
@@ -195,8 +255,16 @@ impl Weight {
     /// A copy as f32; Err when the kind is not known or the shape does not fit s:
     /// ```let w = weights.Weight(name: "w", kind: F32, shape: [1, 2], data: [0, 0, 128, 63, 0, 0, 0, 64]); w.to_tensor<[_, _]>()?[0, 1] == 2.0```
     pub fn to_tensor<s>(self) -> Tensor<f32, s> ! Error {
-        if self.kind.bytes(tensor.count(self.shape)) == None { return Err(Error(f"{self.name}: the kind {self.kind.text()} cannot be read", Unsupported)) }
+        if self.kind.block().0 == 0 { return Err(Error(f"{self.name}: the kind {self.kind.text()} cannot be read", Unsupported)) }
+        mut n = 1
+        for d in self.shape {
+            if d < 0 || d > int.MAX / 4 / n.max(1) { return Err(Error(f"{self.name}: invalid shape", Format)) }
+            n *= d
+        }
         let (cols, rows) = self.columns()
+        if self.kind.bytes(cols) == None || self.kind.bytes(n) != Some(self.data.len()) {
+            return Err(Error(f"{self.name}: {self.data.len()} bytes do not fit {self.shape} of {self.kind.text()}", Format))
+        }
         mut items = List<f32>()
         items.resize(rows * cols, 0)
         for r in 0..rows { self.row(r, mut items[r * cols..r * cols + cols]) }
@@ -222,21 +290,75 @@ fn products_as<K: Packed>(data: [u8], rows: int, cols: int, x: [f32], mut out: [
     for (i, j) in (0..out.len() / rows.max(1), 0..rows) { out[i * rows + j] = sum[k in 0..cols](x[i * cols + k] * w[j, k]) }
 }
 
+// Validate the full tensor before either kernel receives a raw pointer.
+fn products_q5_0(data: [u8], rows: int, cols: int, x: [f32], mut out: [f32]) noalloc {
+    let w = Tensor<q5_0, [_, _]>.of_bytes(data, [rows, cols]).expect("a tensor of q5_0")
+    if out.len() == rows && rows % 4 == 0 && sys.rk_gemv_q5_0(data, x, mut out) == 0 { return }
+    tiles_q5_0(w, data, rows, cols, x, mut out)
+}
+
+// Keep the 128 KiB tile out of the one-vector path. Reuse an input panel
+// across 64 rows. beta=1 continues the same sum in column order.
+fn tiles_q5_0(w: Tensor<q5_0, [_, _]>, data: [u8], rows: int, cols: int, x: [f32], mut out: [f32]) noalloc {
+    let batch = out.len() / rows
+    mut tile = [f32(0); 64 * 512]
+    mut j = 0
+    while j < rows {
+        let n = (rows - j).min(64)
+        mut k = 0
+        while k < cols {
+            let width = (cols - k).min(512)
+            let start = (j * cols + k) / 32 * 22
+            if sys.rk_unpack_q5_0(n, width, cols / 32 * 22, data[start..], mut tile) != 0 {
+                for r in 0..n {
+                    for b in 0..width / 32 {
+                        let block = w.items[((j + r) * cols + k) / 32 + b]
+                        let to = r * width + b * 32
+                        for i in 0..32 { tile[to + i] = block.get(i) }
+                    }
+                }
+            }
+            let beta = if k == 0 { 0 } else { 1 }
+            if sys.rk_gemm_f32(batch, n, width, x[k..], cols, tile, width, mut out[j..], rows, beta, 2) != 0 {
+                products_as<q5_0>(data, rows, cols, x, mut out)
+                return
+            }
+            k += width
+        }
+        j += n
+    }
+}
+
 /// One tensor of a collection: where its bytes are
-struct Entry { name: String, kind: Kind, shape: List<int>, from: int, len: int, own: bool }
+struct Entry { name: String, kind: Kind, shape: List<int>, from: int, len: int, own: bool, part: int = 0 }
 
 /// One value of the metadata: where its bytes are, in the encoding of GGUF, and their type there
 struct Meta { kind: int, from: int, len: int, own: bool }
 
 /// The tensors and metadata of a file, seen where they lie, or made by hand. Both keep the order in which they came. The metadata stay
 /// in the encoding of GGUF until somebody asks, so a file with a large vocabulary opens at once and is written again without a change
-pub struct Weights { file: [u8] = [], own: List<u8> = [], entries: List<Entry> = [], places: Map<String, int> = Map(), meta: Map<String, Meta> = Map() }
+pub struct Weights {
+    file: [u8] = [], parts: List<[u8]> = [], own: List<u8> = []
+    entries: List<Entry> = [], places: Map<String, int> = Map(), meta: Map<String, Meta> = Map()
+    edited: bool = false
+}
 
 impl Weights {
     /// The tensor of this name: ```mut w = weights.Weights(); w.add("a", Tensor<f32, [_]>.zeros([3])); w.get("a").unwrap().shape == [3]```
     pub fn get(self, name: str) -> Weight? { Some(self.weight(self.entries[self.places.get(name)?])) }
-    fn weight(self, e: Entry) -> Weight { Weight(name: e.name, kind: e.kind, shape: e.shape, data: self.bytes(e.from, e.len, e.own)) }
-    fn bytes(self, from: int, len: int, own: bool) -> [u8] { if own { self.own[from..from + len] } else { self.file[from..from + len] } }
+    fn weight(self, e: Entry) -> Weight noalloc {
+        Weight(name: e.name, kind: e.kind, shape: e.shape, data: self.entry_bytes(e))
+    }
+    // Keep a direct view into the selected file. Binding a temporary slice
+    // here can copy an entire embedding table on each row read in --copies.
+    fn entry_bytes(self, e: Entry) -> [u8] noalloc {
+        if e.part == 0 { return self.bytes(e.from, e.len, e.own) }
+        self.parts[e.part - 1][e.from..e.from + e.len]
+    }
+    fn bytes(self, from: int, len: int, own: bool) -> [u8] {
+        if own { return self.own[from..from + len] }
+        self.file[from..from + len]
+    }
     /// All tensors in the order of the file: ```weights.Weights().tensors().is_empty()```
     pub fn tensors(self) -> [Weight] { self.entries.map(|e| self.weight(e)).collect() }
     /// A value of the metadata: ```mut w = weights.Weights(); w.set_metadata("general.name", "x"); w.metadata("general.name").unwrap().as_str() == Some("x")```
@@ -253,6 +375,7 @@ impl Weights {
     /// A tensor made in this program; one of the same name is replaced:
     /// ```mut w = weights.Weights(); w.add("q", Tensor<f32, [_, _]>.zeros([2, 32]).quantize<q8_0>()); w.get("q").unwrap().kind == weights.Kind.Q8_0```
     pub fn add<K, s>(mut self, name: str, x: Tensor<K, s>) {
+        self.edited = true
         let kind = kind_of<K>()
         assert kind != Other(-1), f"{K.name} is no kind of model files"
         let b = x.bytes()
@@ -269,11 +392,20 @@ impl Weights {
     /// keeps its value, otherwise f64; a list has one type for all its elements; an object is written as text; `null` takes the key away:
     /// ```mut w = weights.Weights(); w.set_metadata("n", 3); w.metadata("n").unwrap().as_int() == Some(3)```
     pub fn set_metadata(mut self, key: str, value: Json) {
+        self.edited = true
         self.meta.remove(key)
         if value.is_null() { return }
         let (kind, from) = (type_of(value), self.own.len())
         put_value(mut self.own, value, kind)
         self.meta.insert(key, Meta(kind: kind, from: from, len: self.own.len() - from, own: true))
+    }
+
+    // The GGUF adapter format requires a FLOAT32 even when alpha is integral.
+    fn set_float(mut self, key: str, x: f32) {
+        self.edited = true
+        let from = self.own.len()
+        self.own.push_le(x)
+        self.meta.insert(key, Meta(kind: 6, from: from, len: 4, own: true))
     }
 
     // For the readers and for token and llm: a list of the metadata without a detour through JSON
@@ -310,29 +442,57 @@ const LIST: int = 9
 /// The bytes of a number or bool of this type, 0 for the others
 fn width(kind: int) -> int noalloc { match kind { 0 | 1 | 7 => 1, 2 | 3 => 2, 4 | 5 | 6 => 4, 10 | 11 | 12 => 8, _ => 0 } }
 
+// The same parser validates metadata on mapped bytes and on a paged
+// GGUF directory. Fixed-width numeric arrays need no intermediate buffer.
+trait Header {
+    fn gguf_at(self) -> int
+    fn gguf_left(self) -> int
+    fn gguf_take(mut self, n: int) -> [u8] ! Error
+    fn gguf_skip(mut self, n: int) ! Error
+    fn gguf_u32(mut self) -> u32 ! Error
+    fn gguf_u64(mut self) -> u64 ! Error
+    fn gguf_keep(mut self, mut w: Weights, key: String, kind: int, from: int) -> bool ! Error
+}
+
+impl Header for bytes.Reader {
+    fn gguf_at(self) -> int { self.at }
+    // Asking for the length must not materialize the rest of a mapped
+    // shard, even when a caller forces copies of returned views.
+    fn gguf_left(self) -> int {
+        if 0 <= self.at <= self.data.len() { self.data.len() - self.at } else { 0 }
+    }
+    fn gguf_take(mut self, n: int) -> [u8] ! Error { self.take(n) }
+    fn gguf_skip(mut self, n: int) ! Error { self.take(n)?; Ok(()) }
+    fn gguf_u32(mut self) -> u32 ! Error { self.read_le<u32>() }
+    fn gguf_u64(mut self) -> u64 ! Error { self.read_le<u64>() }
+    fn gguf_keep(mut self, mut w: Weights, key: String, kind: int, from: int) -> bool ! Error {
+        Ok(w.meta.insert(key, Meta(kind: kind, from: from, len: self.at - from, own: false)) == None)
+    }
+}
+
 /// Length and UTF-8; both are checked
-fn text(mut r: bytes.Reader) -> str ! Error {
-    let (at, n) = (r.at, r.read_le<u64>()?)
-    if n > u64(r.remaining().len()) { return Err(Error(f"a text of {n} bytes at {at}, {r.remaining().len()} are there", Format)) }
-    str.from_utf8(r.take(int(n))?).context(f"the text at {at}")
+fn text<R: Header>(mut r: R) -> str ! Error {
+    let (at, n) = (r.gguf_at(), r.gguf_u64()?)
+    if n > u64(r.gguf_left()) { return Err(Error(f"a text of {n} bytes at {at}, {r.gguf_left()} are there", Format)) }
+    str.from_utf8(r.gguf_take(int(n))?).context(f"the text at {at}")
 }
 
 /// Goes behind a value and checks all of it, lists in lists at most four deep. Afterwards no reader of this value can fail
-fn skip_value(mut r: bytes.Reader, kind: int, depth: int = 4) -> () ! Error {
-    let at = r.at
+fn skip_value<R: Header>(mut r: R, kind: int, depth: int = 4) -> () ! Error {
+    let at = r.gguf_at()
     if kind == TEXT { text(mut r)?; return Ok(()) }
     if kind != LIST {
         if width(kind) == 0 { return Err(Error(f"GGUF has no type {kind}, at {at}", Format)) }
-        let b = r.take(width(kind))?
+        let b = r.gguf_take(width(kind))?
         if kind == 7 && b[0] > 1 { return Err(Error(f"a bool is 0 or 1, not {b[0]}, at {at}", Format)) }
         return Ok(())
     }
     if depth == 0 { return Err(Error(f"lists in lists are too deep at {at}", Format)) }
-    let (inner, n) = (int(r.read_le<u32>()?), r.read_le<u64>()?)
+    let (inner, n) = (int(r.gguf_u32()?), r.gguf_u64()?)
     let least = match inner { 8 => 8, 9 => 12, _ => width(inner) }
     if least == 0 { return Err(Error(f"GGUF has no type {inner}, at {at}", Format)) }
-    if n > u64(r.remaining().len() / least) { return Err(Error(f"a list of {n} elements at {at}, {r.remaining().len()} bytes are there", Format)) }
-    if width(inner) > 0 && inner != 7 { r.take(int(n) * least)?; return Ok(()) }
+    if n > u64(r.gguf_left() / least) { return Err(Error(f"a list of {n} elements at {at}, {r.gguf_left()} bytes are there", Format)) }
+    if width(inner) > 0 && inner != 7 { return r.gguf_skip(int(n) * least) }
     for _ in 0..int(n) { skip_value(mut r, inner, depth - 1)? }
     Ok(())
 }

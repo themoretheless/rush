@@ -277,10 +277,26 @@ fn place_told(f: Front, at: int) -> int {
     mut p = at - f.src.starts.d[file]
     mut r = f.src.wrows.n - 3
     while r >= 0 {
-        if f.src.wrows.d[r] == file { p = place_older(f.src.wedits, f.src.wrows.d[r + 1], 3 * f.src.wrows.d[r + 2], p) }
+        if f.src.wrows.d[r] == file {
+            let first = f.src.wrows.d[r + 1]
+            let count = f.src.wrows.d[r + 2]
+            if count >= 0 { p = place_older(f.src.wedits, first, 3 * count, p) } else {
+                for a in irange(0, 0 - count) {
+                    let e = first + 4 * a
+                    let start = f.src.wedits.d[e]
+                    if p < start { break }
+                    if p < f.src.wedits.d[e + 1] {
+                        p = min2(f.src.wedits.d[e + 2] + p - start, f.src.wedits.d[e + 3])
+                        break
+                    }
+                }
+            }
+        }
         r -= 3
     }
-    return f.src.starts.d[f.src.was.d[file]] + p
+    let pos = f.src.starts.d[f.src.was.d[file]] + p
+    if pos > file_end(f, f.src.was.d[file]) { return at }
+    return pos
 }
 
 fn put_place(mut o: Bytes, f: Front, place: int, near: int) {

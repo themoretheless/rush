@@ -1,0 +1,93 @@
+//! A tiny decoder built from ordinary Rush values. The same embedding
+//! matrix is used at the input and as the transposed output projection.
+use nn.Mat
+
+const VOCAB = 4
+const WIDTH = 16
+const INNER = 32
+
+struct Linear<input, output> { weight: Mat<input, output> }
+
+impl<input, output> Linear<input, output> {
+    fn new(mut rng: Rng) -> Self {
+        let weight = Mat<input, output>.randn([input, output], mut rng, scale: 1.0 / f32(input).sqrt())
+        Linear(weight:)
+    }
+
+    fn call<rows>(self, x: Mat<rows, input>) -> Mat<rows, output> {
+        x.matmul(self.weight)
+    }
+}
+
+struct Attention {
+    query, key, value, project: Linear<WIDTH, WIDTH>
+    heads: int = 2
+}
+
+impl Attention {
+    fn call<n>(self, x: Mat<n, WIDTH>) -> Mat<n, WIDTH> {
+        let { query, key, value, project, heads } = self
+        let shape = [n, heads, WIDTH / heads]
+        let q = nn.rope(query(x).reshape(shape))
+        let k = nn.rope(key(x).reshape(shape))
+        let v = value(x).reshape(shape)
+        project(nn.attention(q:, k:, v:).reshape([n, WIDTH]))
+    }
+}
+
+struct Block {
+    attention: Attention
+    gate, up: Linear<WIDTH, INNER>
+    down: Linear<INNER, WIDTH>
+}
+
+impl Block {
+    fn new(mut rng: Rng) -> Self {
+        let attention = Attention(
+            query: Linear<WIDTH, WIDTH>.new(mut rng),
+            key: Linear<WIDTH, WIDTH>.new(mut rng),
+            value: Linear<WIDTH, WIDTH>.new(mut rng),
+            project: Linear<WIDTH, WIDTH>.new(mut rng)
+        )
+        let gate = Linear<WIDTH, INNER>.new(mut rng)
+        let up = Linear<WIDTH, INNER>.new(mut rng)
+        let down = Linear<INNER, WIDTH>.new(mut rng)
+        Block(attention:, gate:, up:, down:)
+    }
+
+    fn call<n>(self, x: Mat<n, WIDTH>) -> Mat<n, WIDTH> {
+        let h = x + self.attention(nn.rms_norm(x))
+        let z = nn.rms_norm(h)
+        h + self.down(self.gate(z).silu() * self.up(z))
+    }
+}
+
+struct Decoder { table: Mat<VOCAB, WIDTH>, blocks: List<Block> }
+
+impl Decoder {
+    fn call(self, ids: [int]) -> Mat<_, VOCAB> {
+        mut h = nn.embedding(self.table, ids)
+        for block in self.blocks { h = block(h) }
+        nn.rms_norm(h).matmul(self.table.transpose())
+    }
+}
+
+fn main() {
+    mut rng = Rng(seed: 7)
+    let table = Mat<VOCAB, WIDTH>.randn([VOCAB, WIDTH], mut rng, scale: 0.1)
+    let blocks = [Block.new(mut rng), Block.new(mut rng)]
+    mut model = Decoder(table:, blocks:)
+    mut optimizer = nn.AdamW<Decoder>(lr: 0.01)
+    let ids = [0, 1, 2, 3, 0, 1, 2, 3, 0]
+    let (x, y) = (ids[..^1], ids[1..])
+    let before = nn.cross_entropy(model(x), y)
+    for _ in 0..40 {
+        let (_, mut g) = nn.value_and_grad(|net| nn.cross_entropy(net(x), y), model)
+        nn.clip_grad_norm(mut g, 1)
+        optimizer.step(mut model, g)
+    }
+    let after = nn.cross_entropy(model(x), y)
+    let next = model([0, 1, 2])[2].argmax()
+    print(f"loss {before:.5} -> {after:.5}, next token {next}")
+    assert after < before * 0.1 && next == 3
+}

@@ -54,7 +54,7 @@ fn rushc_files(root: str) -> List<String> ! Error {
     dci.sort()
     push_all(mut f, dci)
     for x in [
-        "compiler/accum.r", "compiler/rir.r", "compiler/rirtext.r", "compiler/cfg.r",
+        "compiler/accum.r", "compiler/secret.r", "compiler/record.r", "compiler/rir.r", "compiler/rirtext.r", "compiler/cfg.r",
         "compiler/opt_fold.r", "compiler/mt.r", "compiler/mtrir.r", "compiler/flowset.r",
         "compiler/flowrule.r", "compiler/flowhome.r", "compiler/flowexcl.r", "compiler/flow.r",
         "compiler/flowsay.r", "compiler/mttext.r", "compiler/flowshow.r", "compiler/host1.r",
@@ -82,9 +82,9 @@ fn main() ! Error {
 
     mut rushc = env.get("RUSHC") ?? ""
     if rushc.is_empty() {
-        rushc = path.join(root, "build/rushc")
+        rushc = path.join(root, "build/core_rushc")
         let files = rushc_files(root)?
-        mut margs: List<str> = ["--allow", "fs.read", "--allow", "fs.write", "--allow", "proc", "--allow", "env", "tools/make.rush", "custom", "build/rushc", "--nodbg", "--"]
+        mut margs: List<str> = ["--allow", "fs.read", "--allow", "fs.write", "--allow", "proc", "--allow", "env", "tools/make.rush", "custom", "build/core_rushc", "--nodbg", "--"]
         for f in files { margs.push(f) }
         let mr = proc.run(rush, margs, dir: root, check: false)?
         fs.write_text(path.join(root, "build/core.log"), mr.stdout + mr.stderr)?
@@ -107,7 +107,7 @@ fn main() ! Error {
 
     mut lib = List<String>()
     for e in fs.read_dir(path.join(root, "std/core"))? {
-        if !e.is_dir && e.name.ends_with(".rush") { lib.push(e.path) }
+        if !e.is_dir && e.name.ends_with(".rush") { lib.push(path.join("std/core", e.name)) }
     }
     lib.sort()
 
@@ -129,28 +129,58 @@ fn main() ! Error {
         if src.starts_with("// waits:") { waits += 1; continue }
         mut cargs = List<str>()
         for l in lib { cargs.push(l) }
+        if name == "matrix_products" || name == "lane_stores" || name == "loop_borders" {
+            for dep in ["std/math.rush", "std/rand.rush", "std/tensor.rush"] { cargs.push(dep) }
+        }
+        let diagnostics = name == "property_inputs" || name == "carried_fields" || name == "counts_in_memory"
+        let want_p = path.join(root, f"tests/core/{name}.out")
+        let want = if fs.exists(want_p) { fs.read_text(want_p)? } else { "" }
+        // Serialized RIR lacks source diagnostics. Check those natively as well.
+        // The atomic spin loop needs simultaneous progress by two threads.
+        if diagnostics || name == "atomic_order" {
+            // Keep compiler notes separate from the executable's stdout and stderr.
+            let bin = path.join(tmp, f"{name}.exe")
+            let build = proc.run(rush, ["build", f"tests/core/{cn}", "-o", bin], dir: root, check: false)?
+            if build.status != 0 {
+                bad += 1
+                print(f"FAILED {name} (native build) {build.stderr}")
+                continue
+            }
+            let nr = proc.run(bin, [], dir: root, check: false)?
+            let output = nr.stdout + nr.stderr
+            if nr.status != 0 || (output != want && output + "= 0\n" != want) {
+                bad += 1
+                print(f"FAILED {name} (native)")
+                continue
+            }
+            if !diagnostics { ok += 1; continue }
+        }
         cargs.push(p)
         let cr = proc.run(rushc, cargs, dir: root, check: false)?
         mut got = ""
-        if cr.status == 0 {
-            let rir_p = path.join(tmp, "out.rir")
-            fs.write_text(rir_p, cr.stdout)?
-            let ir = proc.run(interp, ["run", rir_p, "--strict"], dir: root, check: false)?
-            mut gl = List<String>()
-            for l in (ir.stdout + ir.stderr).split('\n') {
-                gl.push(if re_trap.find(l) is Some(_) { "trap" } else { l })
-            }
-            got = gl.join("\n")
-        } else {
-            let el = cr.stderr.split('\n')
-            mut head = List<String>()
-            for i in 0..el.len().min(20) { head.push(el[i]) }
-            got = head.join("\n")
+        if cr.status != 0 {
+            bad += 1
+            print(f"FAILED {name} (compile) {cr.stderr}")
+            continue
         }
-        let want_p = path.join(root, f"tests/core/{name}.out")
-        if write_mode { fs.write_text(want_p, got)? }
-        let want = if fs.exists(want_p) { fs.read_text(want_p)? } else { "" }
-        if !got.is_empty() && got == want { ok += 1 } else { bad += 1; print(f"FAILED {name}") }
+        let rir_p = path.join(tmp, "out.rir")
+        fs.write_text(rir_p, cr.stdout)?
+        let ir = proc.run(interp, ["run", rir_p, "--strict"], dir: root, check: false)?
+        if ir.status != 0 {
+            bad += 1
+            print(f"FAILED {name} (strict) {ir.stderr}")
+            continue
+        }
+        mut gl = List<String>()
+        for l in (ir.stdout + ir.stderr).split('\n') {
+            gl.push(if re_trap.find(l) is Some(_) { "trap" } else { l })
+        }
+        got = gl.join("\n")
+        let fixture = if diagnostics { path.join(root, f"tests/core/{name}.strict.out") } else { want_p }
+        if write_mode { fs.write_text(fixture, got)? }
+        let expected = fs.read_text(fixture)?
+        // Output-only fixtures omit the interpreter's successful main result.
+        if !got.is_empty() && (got == expected || got == expected + "= 0\n") { ok += 1 } else { bad += 1; print(f"FAILED {name}") }
     }
     _ = fs.remove(tmp, all: true)
     print(f"core: {ok} passed, {bad} failed, {waits} wait")

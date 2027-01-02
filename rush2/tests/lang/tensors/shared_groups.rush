@@ -1,0 +1,8 @@
+//! spec: 11.5 shared keys and values agree on their head count
+//! error: E0308 at 7:38: 4, 1, 2
+fn main() {
+    let q = Tensor<f32, [4, 4, 2]>.zeros([4, 4, 2])
+    let k = Tensor<f32, [4, 2, 2]>.zeros([4, 2, 2])
+    let v = Tensor<f32, [4, 1, 2]>.zeros([4, 1, 2])
+    print(nn.grouped_attention(q, k, v))
+}

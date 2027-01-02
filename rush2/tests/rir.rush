@@ -49,9 +49,52 @@ fn check_cmd(root: str, name: str, args: [str], lines_shown: int) -> bool ! Erro
     let r = proc.run("nice", cmd, dir: root, check: false)?
     if r.status == 0 { return Ok(true) }
     print(f"FAILED {name}")
-    let ls = (r.stdout + r.stderr).split('\n')
+    let ls = (r.stdout + r.stderr).split('\n').collect()
     for i in 0..ls.len().min(lines_shown) { print(ls[i]) }
     Ok(false)
+}
+
+// The corpus compares values and traps. For a named comparison the
+// operands printed with the failure must also be those in the source.
+fn check_order(root: str, tool: str) -> bool ! Error {
+    for (name, expected) in [
+        ("checked_constant_order", "chk %1, site 13\n   = left = 1, right = 3\n"),
+        ("checked_expression_value", "chk %2, site 13\n   = left = 4, right = 5\n"),
+        ("checked_mask_value", "chk %2, site 13\n   = left = 1, right = 3\n"),
+    ] {
+        if !check_operands(root, tool, name, expected)? { return Ok(false) }
+    }
+    Ok(true)
+}
+
+fn check_operands(root: str, tool: str, name: str, expected: str) -> bool ! Error {
+    for mode in ["--interp", "--raw", "--O0", "--O1"] {
+        let file = f"tests/rir/{name}.rir"
+        let result = proc.run(path.join(root, tool), ["run", file, "--check", "--strict", mode], dir: root, check: false)?
+        if result.status != 101 || !result.stdout.is_empty() ||
+            !result.stderr.contains("error: assertion failed") ||
+            !result.stderr.contains(expected) {
+            print(f"FAILED {tool} {mode} operands in {file}, status {result.status}\n{result.stdout}{result.stderr}")
+            return Ok(false)
+        }
+    }
+    Ok(true)
+}
+
+// The inline copy has a different return address. Count it with the
+// recursive calls, and still report the distinct enclosing caller.
+fn check_trace(root: str, tool: str) -> bool ! Error {
+    let file = "tests/rir/inline_recursive_trace.rir"
+    let expected = f"  called from down at {file}:13:3 (4 times)\n  called from main at {file}:19:3\n"
+    for mode in ["--interp", "--raw", "--O0", "--O1"] {
+        let result = proc.run(path.join(root, tool), ["run", file, "--check", "--strict", mode], dir: root, check: false)?
+        if result.status != 101 || !result.stdout.is_empty() ||
+            !result.stderr.ends_with(expected) || result.stderr.split("  called from ").count() != 3 {
+            print(f"FAILED {tool} {mode} recursive trace, status {result.status}\n{result.stdout}{result.stderr}")
+            return Ok(false)
+        }
+    }
+    Ok(true)
 }
 
 fn main() ! Error {
@@ -85,6 +128,8 @@ fn main() ! Error {
         a2.push("--steps")
         a2.push("100000")
         if check_cmd(root, f"{tool}, programs with a mistake", a2, lines_shown)? { ok += 1 } else { bad += 1 }
+        if check_order(root, tool)? { ok += 1 } else { bad += 1 }
+        if check_trace(root, tool)? { ok += 1 } else { bad += 1 }
     }
     print(f"rir: {ok} passed, {bad} failed")
     if bad > 0 { exit(1) }

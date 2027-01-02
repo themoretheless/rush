@@ -1,0 +1,45 @@
+//! spec: 2.4 borrowed fn arguments of dyn methods may update captured places
+//! expect:
+//! | callbacks ok
+trait Visit { fn run(self, x: int, f: fn(int) -> int) -> int }
+struct Twice { }
+struct Once { }
+impl Visit for Twice {
+    fn run(self, x: int, f: fn(int) -> int) -> int { f(f(x)) }
+}
+impl Visit for Once {
+    fn run(self, x: int, f: fn(int) -> int) -> int { f(x) }
+}
+fn inc(x: int) -> int { x + 1 }
+struct Wrap { target: dyn Visit }
+impl Visit for Wrap {
+    fn run(self, x: int, f: fn(int) -> int) -> int { self.target.run(x, |v| f(v) * 2) }
+}
+
+trait Steps { fn both(self, first: fn(int), second: fn(int)) }
+impl Steps for Once {
+    fn both(self, first: fn(int), second: fn(int)) { first(2); second(3); first(4) }
+}
+
+fn main() {
+    let first: dyn Visit = Twice()
+    let second: dyn Visit = Once()
+    mut counter = 0
+    let a = first.run(3, |x| { counter += x; x * 2 })
+    assert a == 12 && counter == 9
+    let values = [first, second]
+    for op in values { assert op.run(1, inc) == op.run(1, |x| x + 1) }
+    let plus: dyn fn(int) -> int = |x| x + 2
+    assert first.run(3, plus) == 7
+    assert first.run(4, |v| second.run(v * 2, inc)) == 19
+    let op: dyn Visit = Wrap(first)
+    mut log = [0]
+    let old = log
+    assert op.run(2, |x| { log.push(x); x + 1 }) == 14
+    assert log == [0, 2, 6] && old == [0]
+    let steps: dyn Steps = Once()
+    counter = 0
+    steps.both(|v| counter += v, |v| counter *= v)
+    assert counter == 10
+    print("callbacks ok")
+}

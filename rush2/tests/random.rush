@@ -59,7 +59,8 @@ fn main() ! Error {
     for f in files {
         let ir = proc.run(interp, ["run", f, "--strict"], dir: root, timeout: Duration.from_secs(60), check: false)?
         mut head = List<String>()
-        for x in ir.stdout.split('\n') {
+        let output = ir.stdout.strip_suffix("\n") ?? ir.stdout
+        for x in output.split('\n') {
             if x.starts_with("trap site ") { head.push("; trap: " + x[10..]) }
             else if x.starts_with("= ") { head.push("; expect: " + x[2..]) }
             else { head.push("; out: " + x) }

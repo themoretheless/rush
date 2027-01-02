@@ -1,0 +1,17 @@
+//! spec: 5.3 a cancelled selector leaves the channel usable
+//! expect:
+//! | None
+//! | Some(7)
+fn main() {
+    let empty = Channel<int>(1)
+    let ready = Channel<bool>(1)
+    let t = spawn {
+        ready.send(true)
+        select { v = empty.recv() => v }
+    }
+    ready.recv()
+    t.cancel()
+    print(t.join())
+    empty.send(7)
+    print(empty.recv())
+}

@@ -1,0 +1,63 @@
+//! Opt-in integration test for Qwen2.5 0.5B Q5_0. Pass the file and lora or qlora.
+//! Uses a fresh temporary directory. Covers separate adapter, checkpoint, and full GGUF.
+type Measures = (f64, f64)
+fn train(file: str, kind: finetune.Tuning, dir: str, phrase: str, valid: str) -> Measures ! Error {
+    mut job = finetune.open(file, finetune.Config(method: kind, context: 32, rank: 4, alpha: 8, lr: 0.0003))?
+    let train = job.encode(phrase)
+    let held = job.encode(valid)
+    let before = job.evaluate(train)?
+    let check = job.evaluate(held)?
+    eprint(f"{kind} inputs {train} validation {held} before loss {before.loss:.7} validation {check.loss:.7}")
+    eprint(f"{job.plan().parameters} trainable, {job.plan().nf4_bytes} NF4 bytes")
+    for _ in 0..3 {
+        let v = job.step(train)?
+        eprint(f"step {job.steps()} {v:.7}")
+    }
+    let after = job.evaluate(train)?
+    let next = job.evaluate(held)?
+    assert after.loss < before.loss && next.loss < check.loss && job.steps() == 3
+    eprint(f"after loss {after.loss:.7} validation {next.loss:.7}")
+    job.save_adapter(f"{dir}/{kind}.adapter.gguf")?
+    job.checkpoint(f"{dir}/{kind}.ckpt")?
+    let b = job.model()?
+    let ppl = eval.perplexity(b, train)?
+    eprint(f"adapter ppl {ppl:.8}")
+    assert (ppl.ln() - after.loss).abs() < 0.01
+    let exact = eval.perplexity(b.f32_projections(), train)?
+    assert (exact.ln() - after.loss).abs() < 0.01
+    job.save(f"{dir}/{kind}.merged.gguf")?
+    Ok((ppl, exact))
+}
+fn verify(file: str, kind: finetune.Tuning, dir: str, phrase: str) -> Measures ! Error {
+    let path = f"{dir}/{kind}.adapter.gguf"
+    let a = finetune.attach(file, path)?
+    let ids = a.tokenizer.encode(phrase)
+    let ppl = eval.perplexity(a, ids)?
+    let answer = a.complete("The capital of France is", max_tokens: 4, sampler: llm.Sampler(temperature: 0))?
+    eprint(f"adapter {fs.size(path)?} bytes, reloaded ppl {ppl:.8} {answer.text}")
+    Ok((ppl, eval.perplexity(a.f32_projections(), ids)?))
+}
+fn merged(kind: finetune.Tuning, dir: str, phrase: str) -> Measures ! Error {
+    let path = f"{dir}/{kind}.merged.gguf"
+    let a = llm.open(path, context: 32)?
+    let ids = a.tokenizer.encode(phrase)
+    let ppl = eval.perplexity(a, ids)?
+    eprint(f"merged {fs.size(path)?} bytes, ppl {ppl:.8}")
+    Ok((ppl, eval.perplexity(a.f32_projections(), ids)?))
+}
+fn main() ! Error {
+    let args = env.args()
+    assert args.len() == 2 && (args[1] == "lora" || args[1] == "qlora")
+    let dir = fs.temp_dir()?
+    let kind = if args[1] == "lora" { finetune.Tuning.LoRA } else { finetune.Tuning.QLoRA }
+    let phrase = "The capital of France is Paris."
+    let init = region { train(args[0], kind, dir, phrase, "The capital of Italy is Rome.")? }
+    let second = region { verify(args[0], kind, dir, phrase)? }
+    assert init == second
+    let third = region { merged(kind, dir, phrase)? }
+    assert (init.0.ln() - third.0.ln()).abs() < 0.01
+    print(f"f32 adapter {init.1:.8} merged {third.1:.8}")
+    assert (init.1.ln() - third.1.ln()).abs() < 5e-5
+    fs.remove(dir, all: true)?
+    print(f"{kind} tuned, exported, attached and merged")
+}

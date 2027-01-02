@@ -487,6 +487,10 @@ struct RawEntry { kind: int, size: int, modified: int, name: String }
     }
     let fd = open_read(text, false, doing)?
     let n = sys.file_clone(fd.n)
+    // The returned snapshot owns a separate handle. In particular, if the
+    // volume cannot clone, do not keep the original open across a later
+    // replacement of the same checkpoint on Windows.
+    fd.close()
     if n == -18 || n == -45 { return Ok(None) }
     Ok(Some(opened(n, doing, text)?))
 }
@@ -502,7 +506,7 @@ struct DoorFile {
 }
 
 /// source: a file whose content the new one gets at once, where the disk can do that; then `cloned` is true
-@cold fn fresh(text: str, doing: str, mut cloned: bool, source: int = -1) -> DoorFile ! Error {
+@cold fn fresh(text: str, doing: str, mut cloned: bool, source: int = -1, atomic: bool = false) -> DoorFile ! Error {
     cloned = false
     if way() == Asks {
         mut r = ask(["replace", text], doing, text)?
@@ -526,7 +530,7 @@ struct DoorFile {
         }
         if r == 0 && old.kind != PLAIN {
             // A device or a pipe is written as it is, as every other program does it; nothing can take its place
-            if l.is_open() && old.kind != FOLDER { return Ok(DoorFile(open_write(text, "a", doing)?, doing, text, None, "")) }
+            if !atomic && l.is_open() && old.kind != FOLDER { return Ok(DoorFile(open_write(text, "a", doing)?, doing, text, None, "")) }
             return Err(sys.fault(if old.kind == FOLDER { -21 } else { -1007 }, doing, text))
         }
         let beside = f".rush-{sys.random_name()}"
@@ -538,11 +542,13 @@ struct DoorFile {
         }
         let n = sys.name_open(s.folder.n, beside, sys.WRITE | sys.CREATE | sys.NEW, bits)
         if n >= 0 {
-            if r == 0 { sys.fd_mode(n, bits) }
-            return Ok(DoorFile(SysFd(n), doing, text, Some(s), beside))
+            let f = DoorFile(SysFd(n), doing, text, Some(s), beside)
+            if r == 0 { f.set_mode(bits)? }
+            return Ok(f)
         }
-        // The folder takes no new files, but the file itself may be writable
-        if r == 0 && (n == -13 || n == -1) { return Ok(DoorFile(open_write(text, "w", doing)?, doing, text, None, "")) }
+        // A writable file in a read-only folder can only be updated in place.
+        // A checkpoint must survive a failed attempt to save its successor.
+        if !atomic && r == 0 && (n == -13 || n == -1) { return Ok(DoorFile(open_write(text, "w", doing)?, doing, text, None, "")) }
         return Err(sys.fault(n, doing, text))
     }
     Err(sys.fault(-62, doing, text))
@@ -550,6 +556,15 @@ struct DoorFile {
 
 impl DoorFile {
     @cold fn put(self, data: [u8]) ! Error { sys.done(sys.fd_write(self.file.n, data), self.doing, self.name) }
+
+    // Permission changes are part of replacement. Discard the staged file on failure.
+    @cold fn set_mode(self, bits: int) ! Error {
+        let r = sys.fd_mode(self.file.n, bits)
+        if r < 0 {
+            self.drop()
+            return Err(sys.fault(r, self.doing, self.name))
+        }
+    }
 
     /// The content reaches the disk before the name does, so a power cut leaves the old file or the new one
     @cold fn commit(self) ! Error {
@@ -600,6 +615,7 @@ impl DoorFile {
     }
     let s = spot(held(), "fs.write", text, doing)?
     let r = if is_root(s.path) || s.name.is_empty() || s.name == "." || s.name == ".." { -17 } else { sys.name_make(s.folder.n, s.name, 0o777) }
+    s.folder.close()
     if r == -17 { return Ok(false) }
     sys.done(r, doing, text)?
     true
@@ -609,6 +625,12 @@ impl DoorFile {
 @cold fn remove(text: str, doing: str) ! Error {
     if way() == Asks { ask(["remove", text], doing, text)?; return }
     let s = spot(held(), "fs.write", text, doing)?
+    let result = remove_at(s, text, doing)
+    s.folder.close()
+    result
+}
+
+@cold fn remove_at(s: DoorSpot, text: str, doing: str) ! Error {
     mut i = RawInfo()
     sys.done(sys.name_info(s.folder.n, s.name, mut i), doing, text)?
     same_letters(s, i, doing, text)?
@@ -623,7 +645,9 @@ impl DoorFile {
     if n < 0 { return }
     let fd = SysFd(n)
     mut seen = ""
-    if sys.fd_path(n, mut seen) > 0 && seen != s.path { return l.check("fs.write", seen, doing, text) }
+    let found = sys.fd_path(n, mut seen)
+    fd.close()
+    if found > 0 && seen != s.path { return l.check("fs.write", seen, doing, text) }
 }
 
 /// Gives a file or a folder another name; a file that has it already is replaced in one step
@@ -631,7 +655,17 @@ impl DoorFile {
     if way() == Asks { ask(["rename", from, to], doing, from)?; return }
     let l = held()
     let a = spot(l, "fs.write", from, doing)?
-    let b = spot(l, "fs.write", to, doing)?
+    let b = match spot(l, "fs.write", to, doing) {
+        Ok(b) => b
+        Err(e) => { a.folder.close(); return Err(e) }
+    }
+    let result = rename_at(l, a, b, from, to, doing)
+    b.folder.close()
+    a.folder.close()
+    result
+}
+
+@cold fn rename_at(l: DoorHeld, a: DoorSpot, b: DoorSpot, from: str, to: str, doing: str) ! Error {
     mut i = RawInfo()
     sys.done(sys.name_info(a.folder.n, a.name, mut i), doing, from)?
     same_letters(a, i, doing, from)?
@@ -653,6 +687,16 @@ impl DoorFile {
 
 // ---- variables and programs --------------------------------------------------------------------------------------------------------------
 
+/// A named tool is a right in its own right. Permission to reach its
+/// transport alone never grants it. In a cell the broker checks the call.
+@cold fn require_tool(tool: str) ! Error uses mcp(tool) {
+    if way() == Asks { return Err(sys.refuse(Denied, "call", tool, "use the broker of the cell")) }
+    let l = held()
+    let wish = f"mcp:{tool}"
+    if let Some(i) = l.missing(wish) { return Err(l.denied(i, wish, "call", tool)) }
+    Ok(())
+}
+
 @cold fn variable(name: str) -> [u8] ! Error {
     let doing = "read the variable"
     if name.is_empty() || name.contains("=") || name.contains("\0") { return Err(sys.fault(-22, doing, name)) }
@@ -664,6 +708,19 @@ impl DoorFile {
     let wish = f"env:{name}"
     if let Some(i) = l.missing(wish) { return Err(l.denied(i, wish, doing, name)) }
     sys.env_bytes(name).ok_or(sys.refuse(NotFound, doing, name, "it is not set"))
+}
+
+/// Inherited environment for a local worker. A right to a single
+/// variable must never expose any of the others.
+@cold fn environment(doing: str, name: str) -> List<str> ! Error uses env {
+    if way() == Asks { return Err(sys.refuse(Unsupported, doing, name, "cannot inherit through the sandbox server")) }
+    let l = held()
+    if let Some(i) = l.missing("env") { return Err(l.denied(i, "env", doing, name)) }
+    mut values = List<str>()
+    while let Some(pair) = sys.env_at(values.len()) {
+        values.push(str.from_utf8(pair).map_err(|_| Error("invalid environment text", Format))?)
+    }
+    Ok(values)
 }
 
 /// The path of a program that may be started. A name without `/` is looked for in PATH
@@ -695,7 +752,11 @@ impl DoorFile {
 struct DoorRunning { process: SysProcess, end: SysFd, ended: Mutex<int>, pipes: List<SysFd> }
 
 /// Starts a program. Without pipes it writes where this process writes, and what it reads is empty
-@cold fn start(name: str, args: [str], dir: str, pipes: bool, doing: str, interactive: bool = false) -> DoorRunning ! Error {
+@cold fn start(name: str, args: [str], dir: str, pipes: bool, doing: str, interactive: bool = false,
+               variables: List<str>? = None) -> DoorRunning ! Error {
+    if variables.is_some() && (way() == Asks || pipes || interactive) {
+        return Err(sys.refuse(Unsupported, doing, name, "this process cannot accept a custom environment"))
+    }
     let from = if dir == "." { "" } else { natural(dir, doing)? }
     if args.any(|a| a.contains("\0")) { return Err(sys.refuse(BadName, doing, name, "an argument cannot contain a zero byte")) }
     if way() == Asks {
@@ -720,7 +781,7 @@ struct DoorRunning { process: SysProcess, end: SysFd, ended: Mutex<int>, pipes: 
     }
     if !pipes {
         sys.out_flush()                      // what stands there before the program was started comes first
-        let process = started(sys.proc_start(at, args, None, to, sys.NOTHING, sys.OURS, sys.OURS), doing, name)?
+        let process = started(sys.proc_start(at, args, variables, to, sys.NOTHING, sys.OURS, sys.OURS), doing, name)?
         let end = watched(process, doing, name)?
         return Ok(DoorRunning(process, end, Mutex(-1), []))
     }
@@ -827,7 +888,14 @@ impl DoorRunning {
     }
     mut found = List<RawAddr>()
     let bare = name.strip_prefix("[").and_then(|h| h.strip_suffix("]")) ?? name
-    sys.done(sys.net_lookup(bare, mut found, deadline), doing, place)?
+    if const target.OS == "windows" {
+        // The Windows TCP transport accepts fixed endpoints. No resolver
+        // is needed and the same rights checks apply to every address.
+        let a = addr_read(if bare == "localhost" { "127.0.0.1" } else { bare })
+        found.push(a.ok_or(sys.refuse(Unsupported, doing, place, "use a numeric IP address or localhost on Windows"))?)
+    } else {
+        sys.done(sys.net_lookup(bare, mut found, deadline), doing, place)?
+    }
     for mut a in mut found {
         a.port = port
         if name == "localhost" && !is_own(a) || !home && !rights.ip_public(a.host, 0, if a.family == 4 { 4 } else { 16 }) {
@@ -888,6 +956,9 @@ impl DoorRunning {
 @cold fn connect_tls(host: str, port: int, deadline: int, doing: str) -> SysFd ! Error {
     if way() == Asks { return asked_fd(["tls", host, f"{port}"], doing, f"{host}:{port}", deadline) }
     let found = addresses(host, port, deadline, doing)?
+    if const target.OS == "windows" {
+        return Err(sys.refuse(Unsupported, doing, f"{host}:{port}", "TLS is unavailable on Windows"))
+    }
     opened(sys.tls_open(host, port, found, deadline), doing, f"{host}:{port}")
 }
 

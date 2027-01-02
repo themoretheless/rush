@@ -1,0 +1,10 @@
+//! spec: 5.3 a timeout is unique
+//! error: E0111 at 8:9: only one timeout
+fn main() {
+    let a = Channel<int>(1)
+    select {
+        x = a.recv() => print(x)
+        timeout(Duration.from_secs(1)) => print("A")
+        timeout(Duration.from_secs(2)) => print("B")
+    }
+}

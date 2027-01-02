@@ -85,7 +85,7 @@ fn settled(mut m: Ir, mut o: Opt, v: int) -> int {
 // Uses of v name the values that stand there now
 fn settle(mut m: Ir, mut o: Opt, v: int) {
     if !o.hasty {
-        let n = plain_uses(m, v)
+        let n = m.ops.operands[m.ins.op[v]]
         if n > 3 {
             resolve_uses(m, v)
             return
@@ -200,30 +200,22 @@ fn removable(m: Ir, v: int) -> bool {
     return (a & 3) != 0 && (a & A_TOTAL()) != 0
 }
 
-// The number of operands when they stand in a, b, c (some may be missing, -1), else 4
-fn plain_uses(m: Ir, v: int) -> int {
-    let op = m.ins.op[v]
-    if op == O_LOAD() { return 2 }
-    if op == O_STORE() { return 3 }
-    return m.ops.shape[op]
-}
-
 // Adds `by` to the counts of what v uses
-fn uses_add(m: Ir, mut o: Opt, v: int, by: int) {
-    mut n = plain_uses(m, v)
+fn uses_add(m: Ir, mut counts: Ints, v: int, by: int) {
+    mut n = m.ops.operands[m.ins.op[v]]
     if n > 3 {
-        n = n_uses(m, v)
+        n = m.ins.b[v]
         mut i = 0
         while i < n {
             let u = use_at(m, v, i)
-            if u >= 0 { o.uses.d[u] += by }
+            if u >= 0 { counts.d[u] += by }
             i += 1
         }
         return
     }
-    if n > 0 { if m.ins.a[v] >= 0 { o.uses.d[m.ins.a[v]] += by } }
-    if n > 1 { if m.ins.b[v] >= 0 { o.uses.d[m.ins.b[v]] += by } }
-    if n > 2 { if m.ins.c[v] >= 0 { o.uses.d[m.ins.c[v]] += by } }
+    if n > 0 { if m.ins.a[v] >= 0 { counts.d[m.ins.a[v]] += by } }
+    if n > 1 { if m.ins.b[v] >= 0 { counts.d[m.ins.b[v]] += by } }
+    if n > 2 { if m.ins.c[v] >= 0 { counts.d[m.ins.c[v]] += by } }
 }
 
 // Counts the uses of all values of the function; the number of its instructions
@@ -244,7 +236,7 @@ fn count_uses(mut m: Ir, mut o: Opt) -> int {
     while i < o.g.order.n {
         mut v = m.blk.first[o.g.order.d[i]]
         while v >= 0 {
-            uses_add(m, o, v, 1)
+            uses_add(m, o.uses, v, 1)
             v = m.ins.nx[v]
         }
         i += 1

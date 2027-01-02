@@ -855,10 +855,14 @@ fn sm_icmp(mut m: Ir, mut o: Opt, v: int) -> int {
             m.ins.a[v] = b
             m.ins.b[v] = a
             m.ins.k[v] = cond_swap(cc) + (src << 8)
+            if (m.ins.x[v] & CMP_NAMED()) != 0 { m.ins.x[v] = m.ins.x[v] ^ 1 }
             return AGAIN()
         }
     }
     if ob == O_CONST() { return sm_icmp_const(m, o, v) }
+    // The remaining rewrites replace the operands themselves. A named
+    // assertion needs their values on its failure edge (e.g. x & M == x).
+    if (m.ins.x[v] & CMP_NAMED()) != 0 { return NO() }
     if (oa == O_SEXT() && ob == O_SEXT()) || (oa == O_ZEXT() && ob == O_ZEXT()) {
         let as_unsigned = oa == O_ZEXT() && cc >= C_LT() && cc <= C_GE()
         return sm_set_cmp(m, o, v, if as_unsigned { cc + 4 } else { cc }, T_I32(), m.ins.a[a], m.ins.a[b])
@@ -909,8 +913,12 @@ fn sm_icmp_const(mut m: Ir, mut o: Opt, v: int) -> int {
     if c == 0 && (cc == C_ULT() || cc == C_UGE()) || c == 0 - 1 && (cc == C_UGT() || cc == C_ULE()) { return mk_const(m, o, T_I32(), b2i(cc == C_UGE() || cc == C_ULE())) }
     let form = cond_canon(cc, c)
     if form >= 0 {
+        if (m.ins.x[v] & CMP_NAMED()) != 0 { m.ins.x[v] -= 2 * ((form >> 8) - 1) }
         return sm_set_cmp(m, o, v, form & 255, src, a, mk_const(m, o, src, c + (form >> 8) - 1))
     }
+    // A swap and an adjacent constant can be recovered by site_bound.
+    // Replacing x + k == c with x == c - k would lose the source values.
+    if (m.ins.x[v] & CMP_NAMED()) != 0 { return NO() }
     let r = sm_icmp_bits(m, o, v)
     if r != NO() { return r }
     let oa = m.ins.op[a]

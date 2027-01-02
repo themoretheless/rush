@@ -1,0 +1,14 @@
+//! spec: 3.3, 3.4 a resource passed into an aggregate ends once, with its new owner, even with two exits
+//! expect:
+//! | 6
+struct Envelope { value: crypto.Secret<str>, label: String }
+fn unpack(item: Envelope) -> int ! Error {
+    let entries = [item]
+    if entries[0].label == "" { return Err("no label") }
+    entries[0].value.len()
+}
+fn main() ! Error {
+    let item = Envelope(crypto.Secret.from_text("sample"), "public")
+    let size = unpack(item)?
+    if size > 0 { print(size) }
+}

@@ -524,6 +524,49 @@ fn fd_slow(mut m: Ir, mut w: FieldWork, b: int) -> bool {
     return any
 }
 
+// A loop-invariant factor times one lane of a paired result.
+fn fd_scaled_lane(m: Ir, w: FieldWork, v: int, lane: int) -> int {
+    if m.ins.op[v] != O_FMUL() || m.ins.ty[v] != T_F64() || fd_inside(m, w, m.ins.a[v]) { return 0 - 1 }
+    let x = m.ins.b[v]
+    if m.ins.op[x] != O_VEXT() || m.ins.k[x] != VC_2D() || m.ins.x[x] != lane { return 0 - 1 }
+    return m.ins.a[x]
+}
+
+// Scale both lanes before extracting them. The preheader packs the
+// factors once. The first multiply already sees every input it needs.
+fn fd_scales(mut m: Ir, w: FieldWork) {
+    // fd_loop records the unique incoming block of a self-loop,
+    // even when it leaves the components in scalar registers.
+    if w.pre < 0 || m.ins.op[m.blk.last[w.pre]] != O_JMP() { return }
+    mut x = m.blk.first[w.blk]
+    while x >= 0 {
+        let pair = fd_scaled_lane(m, w, x, 0)
+        if pair >= 0 {
+            mut y = m.ins.nx[x]
+            mut left = 20
+            while y >= 0 && left > 0 {
+                if fd_scaled_lane(m, w, y, 1) == pair {
+                    m.pos = m.ins.pos[x]
+                    let factors = fd_two(m, m.ins.a[x], m.ins.a[y], m.blk.last[w.pre])
+                    let product = put_in(m, x, O_VFMUL(), T_V(), factors, pair, 0, VC_2D())
+                    for lane in irange(0, 2) {
+                        let v = if lane == 0 { x } else { y }
+                        m.ins.op[v] = O_VEXT()
+                        m.ins.a[v] = product
+                        m.ins.b[v] = 0 - 1
+                        m.ins.x[v] = lane
+                        m.ins.k[v] = VC_2D()
+                    }
+                    break
+                }
+                y = m.ins.nx[y]
+                left -= 1
+            }
+        }
+        x = m.ins.nx[x]
+    }
+}
+
 fn opt_fields(mut m: Ir, mut o: Opt, f: int) -> bool {
     lp_table(o.g, m)
     if o.g.w.t.n == 0 { return false }
@@ -536,7 +579,10 @@ fn opt_fields(mut m: Ir, mut o: Opt, f: int) -> bool {
             if r >= 0 {
                 if !lp_has_call(m, o.g, r) {
                     if fd_loop(m, o.fields, f, b) { any = true }
-                    if fd_slow(m, o.fields, b) { any = true }
+                    if fd_slow(m, o.fields, b) {
+                        if m.ops.flags[O_NO_RECORDS()] == 0 { fd_scales(m, o.fields) }
+                        any = true
+                    }
                 }
             }
         }

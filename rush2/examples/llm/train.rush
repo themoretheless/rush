@@ -1,0 +1,12 @@
+//! rush --allow fs.write:tiny.gguf run examples/llm/train.rush tiny.gguf [corpus.txt]
+fn main() ! Error {
+    let args = env.args()
+    if args.len() < 1 || args.len() > 2 { return Err(Error("usage: train.rush output.gguf [corpus.txt]")) }
+    let text = if args.len() == 2 { fs.read_text(args[1])? } else { "red green blue red green blue red green blue red green blue " }
+    let tok = token.Tokenizer.train(text, vocabulary: 300, special: ["<|end|>"])
+    mut net = transformer.new(tok, dim: 32, heads: 2, layers: 1, context: 128, seed: 7)?
+    net.fit(tok.encode(text), steps: 80, on: |i, loss| {
+        if i == 1 || i % 20 == 0 { print(f"step {i:>3}  loss {loss:.4}") }
+    })?
+    net.save(args[0])?
+}

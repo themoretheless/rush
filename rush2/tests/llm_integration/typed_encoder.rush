@@ -1,0 +1,44 @@
+//! Pass nomic-embed-text-v1.5 F16. Check the fused QKV reader, imported
+//! blocks and WordPiece against the encoder used for fine-tuning.
+fn gap(a: [f32], b: [f32]) -> f32 {
+    assert a.len() == 768 && b.len() == 768
+    assert (a.dot(a) - 1).abs() < 1e-5 && (b.dot(b) - 1).abs() < 1e-5
+    mut worst: f32 = 0
+    for i in 0..a.len() {
+        assert a[i].is_finite() && b[i].is_finite()
+        worst = worst.max((a[i] - b[i]).abs())
+    }
+    worst
+}
+
+fn main() ! Error {
+    let w = gguf.decode(fs.mmap(env.args()[0])?)?
+    let source = encoder.model(w, context: 32)?
+    assert source.depth() == 12
+    let job = encoder.load(w, finetune.Config(rank: 4, alpha: 8, context: 32))?
+    mut net = source.typed_encoder<30522, 768, 3072>(packed: true)?
+    assert net.table.is_frozen()
+    assert net.blocks.len() == source.depth()
+    for line in ["Café naïve", "Привет мир!", "a machine learning model", "the weather tomorrow"] {
+        let ids = source.encode(line)
+        assert ids == job.encode(line)
+        if line == "Café naïve" { assert ids == [101, 7668, 15743, 102] }
+        let error = gap(job.embed(line)?, net(ids).flatten())
+        print((line, ids, error))
+        assert error < 0.0001
+    }
+    let left = source.encode("a machine learning model")
+    let right = source.encode("the weather tomorrow")
+    mut count = 0
+    nn.named_parameters(mut net, |_, xs| count += xs.len())
+    assert count == 39936
+    let (v, mut g) = nn.value_and_grad(|m| m.pair_loss(left, right, 0), net)
+    assert v == net.pair_loss(left, right, 0)
+    nn.named_parameters(mut g, |_, xs| assert xs.all(|x| x.is_finite()))
+    mut opt = nn.AdamW(lr: 0.0001)
+    opt.try_step(mut net, g)?
+    let after = net.pair_loss(left, right, 0)
+    print((count, v, after))
+    assert after < v && opt.steps_done() == 1
+    assert safetensors.encode(net).len() < 200000
+}

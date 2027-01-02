@@ -1,0 +1,20 @@
+//! spec: 2.4 a callable local or field can supply a function, with the capture rules of a closure
+//! expect:
+//! | (20, 18)
+//! | [4, 8, 12]
+//! | [3, 6, 9]
+//! | (20, 40)
+struct Gain { v: int }
+impl Gain { fn call(self, x: int) -> int { x * self.v } }
+struct Model { head: Gain }
+fn apply(f: fn(int) -> int, n: int) -> int { f(n) }
+fn main() {
+    mut gain = Gain(4)
+    let model = Model(Gain(3))
+    print((apply(gain, 5), apply(model.head, 6)))
+    print([1, 2, 3].map(gain).collect())
+    print([1, 2, 3].map(model.head).collect())
+    let saved: dyn fn(int) -> int = gain
+    gain.v = 8
+    print((saved(5), gain(5)))
+}

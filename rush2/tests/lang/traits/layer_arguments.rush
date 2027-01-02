@@ -1,0 +1,13 @@
+//! spec: 11.5 a recorded virtual call takes a single input tensor
+//! error: E0350 at 4:1: differentiable trait
+use nn.Vector
+@differentiable trait Loss { fn call(self, v: Vector<2>, shift: f32) -> f32 }
+struct Plus { }
+impl Loss for Plus {
+    fn call(self, v: Vector<2>, shift: f32) -> f32 { v.sum() + shift }
+}
+fn main() {
+    let obj: dyn Loss = Plus()
+    let x = Vector<2>.full([2], 1)
+    print(nn.grad(|v| obj(v, 1), x))
+}

@@ -1,0 +1,12 @@
+//! spec: 5.3 a closed empty channel is ready with None
+//! expect:
+//! | None
+fn main() {
+    let a = Channel<int>(1)
+    a.close()
+    let y = select {
+        x = a.recv() => x
+        timeout(Duration.from_millis(5)) => Some(1)
+    }
+    print(y)
+}

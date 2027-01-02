@@ -1,0 +1,126 @@
+//! Static, bounded and virtual layer calls share one reverse-mode pass.
+use nn.{Layer, Mat, Vector}
+
+struct Gain<n> { weight: Vector<n> }
+struct Shift<n> { bias: Vector<n> }
+impl<n> Layer<[n], [n]> for Gain<n> {
+    fn call(self, signal: Vector<n>) -> Vector<n> { self.weight * signal }
+}
+impl<n> Layer<[n], [n]> for Shift<n> {
+    fn call(self, signal: Vector<n>) -> Vector<n> { self.bias + signal }
+}
+
+struct Block<T: Layer<[2], [2]>> { layer: T, weight: Vector<2> }
+impl<T: Layer<[2], [2]>> Block<T> {
+    fn call(self, x: Vector<2>) -> Vector<2> { self.layer(x * self.weight) }
+}
+
+fn derivative<T: Layer<[2], [2]>>(layer: T, x: Vector<2>) -> T {
+    nn.grad(|m| m(x).sum(), layer)
+}
+
+fn generic_layers(x: Vector<2>, w: Vector<2>) {
+    let one = Gain(w)
+    assert derivative(one, x).weight == x
+    assert derivative(Shift(w), x).bias == Vector<2>.full([2], 1)
+    let model = Block(one, x)
+    let g = nn.grad(|m| m(x).sum(), model)
+    assert g.layer.weight == x * x
+    assert g.weight == x * w
+    assert nn.check_grad(|m| m(x).sum(), model, 0.01) < 0.001
+}
+
+fn variable_layers(x: Vector<2>, w: Vector<2>) {
+    mut model = nn.Sequential<[2]>([Gain(w), Shift(w)])
+    let saved = safetensors.encode(model)
+    let before = model
+    let (loss, g) = nn.value_and_grad(|m| m(x).sum(), model)
+    assert loss == 18
+    assert g.layers[0](x) == x * x
+    assert g.layers[1](x) == x + 1
+    assert nn.check_grad(|m| m(x).sum(), model, 0.01) < 0.001
+    mut paths = List<String>()
+    nn.named_parameters(mut model, |name, _| paths.push(name.to_string()))
+    assert paths == ["layers.0.weight", "layers.1.bias"]
+    mut opt = nn.SGD<nn.Sequential<[2]>>(lr: 0.25)
+    opt.step(mut model, g)
+    assert model(x) == (w - x * 0.25) * x + (w - 0.25)
+    assert before(x) == w * x + w
+    let state = safetensors.decode(saved).unwrap()
+    safetensors.load_into(state, mut model).unwrap()
+    assert model(x) == before(x) && safetensors.encode(model) == saved
+    model.layers[0] = Shift(w)
+    assert model(x) == x + w + w
+    let after = safetensors.encode(model)
+    assert safetensors.load_into(state, mut model).is_err()
+    assert safetensors.encode(model) == after
+    model.push(nn.Residual<[2]>(nn.Identity()))
+    assert nn.grad(|v| model(v).sum(), x) == Vector<2>.full([2], 2)
+}
+
+@differentiable trait Score<s> { fn call(self, data: Tensor<f32, s>) -> f32 }
+struct Dot<n> { weight: Vector<n> }
+struct Energy { offset: f32 }
+impl<n> Score<[n]> for Dot<n> {
+    fn call(self, x: Vector<n>) -> f32 { (self.weight * x).sum() }
+}
+impl Score<[2]> for Energy {
+    fn call(self, x: Vector<2>) -> f32 { (x * x).sum() + self.offset }
+}
+
+fn backward(score: dyn Score<[2]>, x: Vector<2>) -> Vector<2> {
+    assert nn.check_grad(score, x, 0.01) < 0.001
+    let (loss, grad) = nn.value_and_grad(score, x)
+    assert loss == score(x)
+    assert nn.grad(|v| score.call(data: v), x) == grad
+    grad
+}
+
+fn objectives(x: Vector<2>, w: Vector<2>) {
+    let dot: dyn Score<[2]> = Dot(w)
+    assert backward(dot, x) == w
+    assert backward(Energy(2), x) == x * 2
+    let g = nn.grad(|m| m(x), dot)
+    assert g(x) == (x * x).sum()
+    assert nn.check_grad(|m| m(x), dot, 0.01) < 0.001
+}
+
+impl<n> nn.Objective<[n]> for Dot<n> {
+    fn call(self, x: Vector<n>) -> f32 { (self.weight * x).sum() }
+}
+
+fn virtual_loss(x: Vector<2>, w: Vector<2>) {
+    mut f: dyn nn.Objective<[2]> = Dot(w)
+    let (loss, g) = nn.value_and_grad(f, x)
+    assert loss == 11 && g == w
+    let dg = nn.grad(|score| score(x), f)
+    assert dg(x) == (x * x).sum()
+    mut opt = nn.SGD<dyn nn.Objective<[2]>>(lr: 0.1)
+    opt.step(mut f, dg)
+    assert (f(x) - 10.5).abs() < 1e-5
+}
+
+
+fn projections() {
+    let linear = nn.Linear(Mat<2, 3>.full([2, 3], 3))
+    let x = Mat<1, 2>.full([1, 2], 2)
+    let a: Mat<1, 3> = linear(x)
+    let b: Mat<4, 3> = linear(Mat<4, 2>.full([4, 2], 2))
+    assert a == Mat<1, 3>.full([1, 3], 12)
+    assert b == Mat<4, 3>.full([4, 3], 12)
+    let model = nn.chain(linear, nn.ReLU()).then(nn.Linear(Mat<3, 1>.full([3, 1], 0.5)))
+    assert model(x) == Mat<1, 1>.full([1, 1], 18)
+    assert nn.grad(|v| model(v).sum(), x) == Mat<1, 2>.full([1, 2], 4.5)
+    assert nn.check_grad(|m| m(x).sum(), model, 0.01) < 0.001
+}
+
+fn main() {
+    let x = Vector<2>.from([1.0, 2.0], [2])
+    let w = Vector<2>.from([3.0, 4.0], [2])
+    generic_layers(x, w)
+    variable_layers(x, w)
+    objectives(x, w)
+    virtual_loss(x, w)
+    projections()
+    print("typed layers, gradients, updates and checkpoints ok")
+}

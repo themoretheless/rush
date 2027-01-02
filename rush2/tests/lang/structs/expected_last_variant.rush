@@ -1,0 +1,11 @@
+//! spec: 2.4 the final argument of a generic function has an expected enum
+//! expect:
+//! | true
+//! | true
+enum Style { Common, First }
+enum Format { Common, Second }
+fn choose<T>(f: fn(T) -> T, value: T, style: Style) -> bool { style == Style.Common }
+fn main() {
+    print(choose(|v| v, 2, Common))
+    print(choose(|v| v, 2, style: Common))
+}

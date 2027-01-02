@@ -1,0 +1,8 @@
+//! spec: 6.4 no writable alias to the shape of a tensor
+//! error: E0411 at 7:16
+use nn.Mat
+fn change(mut shape: [int; 2]) { shape[0] = 3 }
+fn main() {
+    mut a = Mat.zeros([2, 3])
+    change(mut a.shape)
+}

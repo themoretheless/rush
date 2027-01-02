@@ -1,0 +1,16 @@
+//! spec: 1.4 each number resolves its own to_string even after another call to Show
+//! expect:
+//! | 1.5!
+//! | 42?
+//! | 42.
+//! fixed: 13:     print(a.to_string() + "!")
+//! fixed: 14:     print(f"{n}" + "?")
+//! fixed: 15:     print(f"{n}" + ".")
+impl int { fn to_string(self) -> String { mut out = "wrong"; out } }
+fn main() {
+    let a = 1.5
+    let n = 42
+    print(str(a) + "!")
+    print(str(n) + "?")
+    print(String(n) + ".")
+}

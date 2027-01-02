@@ -1,0 +1,63 @@
+//! A rejected update leaves every prior parameter and optimizer buffer untouched.
+use nn.{Layer, Vector}
+
+struct Add { w: Vector<2> }
+struct Mul { w: Vector<2> }
+impl Layer<[2], [2]> for Add {
+    fn call(self, x: Vector<2>) -> Vector<2> { x + self.w }
+}
+impl Layer<[2], [2]> for Mul {
+    fn call(self, x: Vector<2>) -> Vector<2> { x * self.w }
+}
+
+type Net = nn.Sequential<[2]>
+fn main() ! Error {
+    let x = Vector<2>.from([1.0, 2.0], [2])
+    mut m = Net([Add(x), Add(x), nn.ReLU()])
+    mut opt = nn.AdamW<Net>(lr: 0.01)
+    let g1 = nn.grad(|p| p(x).sum(), m)
+    opt.try_step(mut m, g1)?
+    let saved = m
+    mut original = opt
+    let old = m.replace(1, Mul(x))
+    assert nn.parameter_layout(m) != nn.parameter_layout(g1)
+    let g2 = nn.grad(|p| p(x).sum(), m)
+    let before = safetensors.encode(m)
+    assert opt.try_step(mut m, g1).is_err()
+    assert opt.try_step(mut m, g2).is_err()
+    assert before == safetensors.encode(m) && opt.steps_done() == 1
+    let _changed = m.replace(1, old)
+    let _relu = m.replace(2, nn.SiLU())
+    assert opt.try_step(mut m, nn.grad(|p| p(x).sum(), m)).is_err()
+    mut back = saved
+    mut same = saved
+    opt.try_step(mut back, g1)?
+    original.try_step(mut same, g1)?
+    assert safetensors.encode(back) == safetensors.encode(same)
+    opt.reset()
+    assert opt.steps_done() == 0
+    let initial = safetensors.encode(m)
+    let g3 = nn.grad(|p| p(x).sum(), m)
+    opt.try_step(mut m, g3)?
+    assert opt.steps_done() == 1 && initial != safetensors.encode(m)
+    mut sgd = nn.SGD<Net>(lr: 0.01, momentum: 0.9)
+    sgd.try_step(mut m, g3)?
+    let unchanged = safetensors.encode(back)
+    assert sgd.try_step(mut back, g1).is_err()
+    assert unchanged == safetensors.encode(back)
+    sgd.reset()
+    sgd.try_step(mut back, g1)?
+    assert unchanged != safetensors.encode(back)
+
+    mut batch = distributed.Batch()
+    mut grad = g1
+    mut other = g2
+    batch.add(mut grad, 1.0, 3)?
+    assert batch.add(mut other, 7.0, 1).is_err()
+    assert batch.mean(mut other).is_err()
+    assert safetensors.encode(other) == safetensors.encode(g2)
+    let result = batch.mean(mut grad)?
+    assert result.loss == 1.0 && result.tokens == 3
+    assert safetensors.encode(grad) == safetensors.encode(g1)
+    print("layer replacement and atomic optimizer updates ok")
+}

@@ -151,7 +151,8 @@
 #define TRAP_ROW_BYTES 16
 #define LINE_ROW_BYTES 16
 #define FUNCTION_ROW_BYTES 12
-#define SITE_KIND 0
+#define SITE_KIND 0                     // u16, also when the site uses a specialised message
+#define SITE_SHAPE 2                    // u16, a tensor dimension comparison (kind 10)
 #define SITE_FILE 4
 #define SITE_LINE 8
 #define SITE_COLUMN 12
@@ -272,6 +273,14 @@
 #define CACHE_STAMP 16                  // secret ^ rank
 #define CACHE_BYTES 24                  // size of a chunk
 #define THREAD_RECORD 2080
+// The otherwise unused space between THREAD_OWN and the chunk cache.
+// Only used on macOS arm64, without growing the record.
+#define THREAD_SEEDS_LEFT 1272          // bytes still available, a multiple of 16
+#define THREAD_SEEDS 1280
+#define THREAD_SEED_BYTES 512
+#if THREAD_SEEDS + THREAD_SEED_BYTES > THREAD_CACHE + 32 * RANK_MIN
+#error "map seeds overlap the chunk cache"
+#endif
 
 // Lock and list of all records, _rt__threads
 #define THREADS_LOCK 0

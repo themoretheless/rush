@@ -1,0 +1,45 @@
+; A running maximum supplies the following check in an unrolled loop.
+; The low bytes tested are 37 on the first round and 105 thereafter.
+; The first sweep returns 7 * 31^6 + 153 * (1 + 31 + 31^2 + 31^3 + 31^4).
+; The second must fail on the second round.
+; out: 6358534432
+; trap: 1
+func @sweep(i32) -> (i64) noinline {
+b0:
+  %19 = param.i32 0
+  jmp b1
+b1:
+  %0 = phi.i64 [b0 7] [b1 %17]
+  %1 = phi.i64 [b0 19] [b1 %12]
+  %2 = phi.i32 [b0 0] [b1 %14]
+  %3 = phi.i64 [b0 0] [b1 %4]
+  %4 = add.i64 %3, 1
+  %5 = and.i64 %1, 15
+  %6 = ror.i64 %1, %5
+  %7 = mul.i64 %6, 9
+  %8 = add.i64 %7, %1
+  %9 = and.i64 %8, 255
+  %10 = trunc.i32 %9
+  %11 = icmp.ne.i32 %10, %19
+  chk %11, site 1
+  %12 = umax.i64 %1, 51
+  %13 = trunc.i32 %12
+  %14 = mul.i32 %13, 3
+  %15 = sext.i64 %2
+  %16 = mul.i64 %0, 31
+  %17 = add.i64 %16, %15
+  %18 = icmp.gt.i64 %4, 5
+  br %18, b2, b1
+b2:
+  ret %17
+}
+
+func @main() -> (i64) {
+b0:
+  %2 = const.i32 7
+  %3 = const.i32 105
+  %0 = call.i64 @sweep(%2)
+  callx @rt_test_print(%0)
+  %1 = call.i64 @sweep(%3)
+  ret %1
+}

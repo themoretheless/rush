@@ -1,0 +1,16 @@
+//! spec: 6.4 replacing named input
+//! expect:
+//! | [2, 2]
+//! trap: slice at 9
+//! stderr: tensor dimensions differ
+//! stderr: expected equal sizes for dimension n (x.shape[0] ==
+use nn.Mat
+fn reset<n>(mut x: Mat<n, 2>, extra: int) {
+    x = Mat.zeros([n + extra, 2])
+}
+fn main() {
+    mut x = Mat.zeros([2, 2])
+    reset(mut x, 0)
+    print(x.shape)
+    reset(mut x, 1)
+}

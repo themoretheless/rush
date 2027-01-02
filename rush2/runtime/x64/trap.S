@@ -98,7 +98,7 @@ FUNC rt_trapped
     add r15, rax
     shl rcx, 5                          // SITE_ROW_BYTES
     add r15, rcx
-    mov eax, [r15 + SITE_KIND]
+    movzx eax, word ptr [r15 + SITE_KIND]
     mov [r13 + TRAP_KIND], eax
     mov [r13 + TRAP_SITE], r15
     mov edi, r14d
@@ -268,7 +268,7 @@ FUNC rt_fail
     call rt__thread
     mov rbx, rax
     TRAP_RECORD rdi, rbx
-    mov eax, [r12 + SITE_KIND]
+    movzx eax, word ptr [r12 + SITE_KIND]
     mov [rdi + TRAP_KIND], eax
     mov dword ptr [rdi + TRAP_FORMS], FORM_SIGNED + (FORM_SIGNED << 4)
     cmp dword ptr [r12 + SITE_BLOCK], 1 // not 0: + 1

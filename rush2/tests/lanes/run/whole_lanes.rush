@@ -1,0 +1,77 @@
+// A change to either factor can invalidate an exact partial sum.
+// Save every reference value so its loop cannot retain a previous lane.
+@inline(never) fn changing(mut a: [f32], b: [f32], edits: [f32]) -> u64
+    requires a.len() == b.len()
+{
+    mut h: u64 = 7
+    for r in 0..edits.len() {
+        h = h *% 37 ^ u64(u32.from_bits(a.dot(b)))
+        a[(r * 32 + 5) % a.len()] = edits[r]
+    }
+    h
+}
+
+fn check(input: [f32], b: [f32], edits: [f32]) {
+    mut x = input
+    mut y = input
+    mut seen = List<f32>()
+    for r in 0..edits.len() {
+        seen.push(y.dot(b))
+        y[(r * 32 + 5) % y.len()] = edits[r]
+    }
+    mut h: u64 = 7
+    for v in seen { h = h *% 37 ^ u64(u32.from_bits(v)) }
+    assert changing(mut x, b, edits) == h
+    for i in 0..x.len() { assert u32.from_bits(x[i]) == u32.from_bits(y[i]) }
+}
+
+@inline(never) fn changing64(mut a: [f64], b: [f64], edits: [f64]) -> u64
+    requires a.len() == b.len()
+{
+    mut h: u64 = 7
+    for r in 0..edits.len() {
+        h = h *% 37 ^ u64.from_bits(b.dot(a))
+        a[(r * 32 + 5) % a.len()] = edits[r]
+    }
+    h
+}
+
+fn check64(input: [f64], b: [f64], edits: [f64]) {
+    mut x = input
+    mut y = input
+    mut seen = List<f64>()
+    for r in 0..edits.len() {
+        seen.push(b.dot(y))
+        y[(r * 32 + 5) % y.len()] = edits[r]
+    }
+    mut h: u64 = 7
+    for v in seen { h = h *% 37 ^ u64.from_bits(v) }
+    assert changing64(mut x, b, edits) == h
+    for i in 0..x.len() { assert u64.from_bits(x[i]) == u64.from_bits(y[i]) }
+}
+
+fn main() {
+    let changes = [f32(0), 1, 127, 128, 0, 1, 129, 1.0e20, 0.0, 0.125, -0.0, -8.5]
+    for n in [1, 31, 32, 33, 64, 257, 512, 16383, 16384, 16385] {
+        mut a = (0..n).map(|i| f32(i % 129)).collect()
+        let b = (0..n).map(|i| f32(128 - i % 129)).collect()
+        check(a, b, changes)
+        check(b, a, changes)
+        a[n - 1] = 0.25
+        check(a, b, changes)
+        a[n - 1] = 1.0e20
+        check(b, a, changes)
+    }
+    let a = [f32(128); 16384]
+    check(a, a, changes)
+    let more = [f64(0), 1048576, 2097152, 1, 2097153, 1.0e40, 0, 0.125, -0.0, -8.5]
+    for n in [1, 31, 32, 33, 513, 8191, 8192, 8193, 16384, 16385] {
+        let x = [f64(2097152); 16385]
+        mut b = (0..n).map(|i| f64(i + 1)).collect()
+        check64(x[0..n], b, more)
+        check64(x[0..n], x[0..n], more)
+        b[n - 1] = 1.0e40
+        check64(x[0..n], b, more)
+    }
+    print("ok")
+}

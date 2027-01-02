@@ -147,7 +147,8 @@ fn check_one(p: str, t: str, fold: bool) {
     print("true")
 }
 fn any(p: str) { print(match Regex.new(p) { Ok(r) => f"{r.find_all("ab1 (a)\\né").len() >= 0}", Err(_) => "true" }) }"""
-    let (got, err) = run_prog(f"{head}\nfn main() {{\n    {calls.join(\"\\n    \")}\n}}\n")?
+    let body = calls.join("\n    ")
+    let (got, err) = run_prog(f"{head}\nfn main() {{\n    {body}\n}}\n")?
     mut wrong = (got.len() - calls.len()).abs()
     if wrong > 0 { print(f"regex: {got.len()} of {calls.len()} {err}") }
     for i in 0..got.len().min(calls.len()) {

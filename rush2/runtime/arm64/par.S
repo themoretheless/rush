@@ -256,12 +256,20 @@ LOCAL Lloop
     cmp w10, w9
     csel w10, w10, w9, lo
     sub w22, w9, w10                    // that many are wanted and sleep
-    add w10, w10, #1                    // shares: for them and for us; the other lines begin empty
+    add w10, w10, #1                    // shares for the caller and the workers that are awake
     ldr w9, [x25, #CREW_LIMIT]
     cmp w10, w9
     cset w9, eq
     add w11, w22, #1
     stp w9, w11, [x27, #JOB_DIRECT]
+    // Coarse loops wake the whole team at once. When even a slow core can use its share,
+    // give each helper a range now. Otherwise a late helper must steal a fraction of a
+    // shrinking range, often too small to run. The caller can still take any unclaimed work.
+    mov w9, #SLOW_UNITS
+    mul w9, w24, w9
+    cmp w28, #COARSE_UNITS
+    ccmp w28, w9, #0, ls
+    csel w10, w24, w10, hs
     mov w9, #1
     str w9, [x27, #JOB_DRAWN]           // the first line is ours
     add x11, x27, #JOB_LINES

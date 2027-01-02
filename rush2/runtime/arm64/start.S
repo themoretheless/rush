@@ -13,6 +13,8 @@ ZEROS Largs, 16, 3
 TEXTS
 Loutput_text:
     .asciz "error: standard output could not be written: "
+Lhttp_incomplete:
+    .asciz "error: incomplete or unexpected HTTP transcript at exit\n"
 Lend_text:
     .asciz "\n"
 Lrandom_text:
@@ -70,7 +72,16 @@ FUNC rt_proc_exit
     stp x29, x30, [sp, #-16]!
     mov x29, sp
     bl Loutput_end
-    bl _exit
+    tst w0, #255
+    b.ne 1f
+    bl _rt__http_complete
+    cbnz x0, 2f
+    ADDRESS x0, Lhttp_incomplete
+    bl Lsay
+    mov w0, #1
+1:  bl _exit
+2:  mov w0, #0
+    b 1b
 
 // A file that is opened by the program must not become its standard output by chance: numbers 0 to 2 that are free
 // are taken by a file that has nothing to read, and writing to it is an error as it was before

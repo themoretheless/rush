@@ -1,0 +1,7 @@
+//! spec: 11.5 key/value heads must evenly divide query heads
+//! trap: assertion at 6
+fn main() {
+    let q = Tensor<f32, [4, 3, 2]>.zeros([4, 3, 2])
+    let k = Tensor<f32, [4, 2, 2]>.zeros([4, 2, 2])
+    print(nn.grouped_attention(q, k, k))
+}

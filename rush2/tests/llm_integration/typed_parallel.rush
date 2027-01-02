@@ -1,0 +1,76 @@
+//! Two local ranks on Qwen2.5 0.5B Q5_0. Compare every reduced gradient,
+//! weight and AdamW moment with a serial pass on the same unequal shards.
+//! Build an executable and run it with RUSH_DDP_KEY and a local GGUF path.
+
+type Net = nn.PackedDecoder<151936, 896>
+const TAG = "qwen2-last-projection-v1"
+
+fn shard(job: finetune.FineTuner, rank: int) -> List<int> {
+    let text = if rank == 0 { "The capital of France is Paris." }
+               else { "The capital of Germany is the city of Berlin." }
+    job.encode(text)
+}
+
+fn train(path, dir: str, serial: bool) ! Error {
+    let cfg = finetune.Config(method: QLoRA, context: 32, targets: ["blk.23.attn_output.weight"],
+                              rank: 4, alpha: 8, seed: 57)
+    let job = finetune.open(path, cfg)?
+    mut model = job.adapter_decoder<151936, 896, 4864, 128>()?
+    mut opt = nn.AdamW<Net>(lr: 0.0003)
+    let n0 = shard(job, 0).len() - 1
+    let n1 = shard(job, 1).len() - 1
+    assert n0 > 0 && n1 > n0 && nn.parameter_count(model) == 7168
+    mut team: distributed.Group? = None
+    if !serial { team = Some(distributed.from_env()?) }
+    mut start: f32 = 0
+    for step in 0..2 {
+        let file = f"{dir}/{step}"
+        if let Some(group) = mut team {
+            let rank = group.rank()
+            if step == 1 && rank == 1 {
+                // Exercise a fresh parameter tree and a fresh optimizer on one rank.
+                model = job.adapter_decoder<151936, 896, 4864, 128>()?
+                opt = nn.AdamW<Net>()
+                opt.resume(mut model, f"{dir}/rank-{rank}-0", tag: TAG)?
+                assert opt.steps_done() == 1
+            }
+            let ids = shard(job, rank)
+            let (loss, mut g) = nn.value_and_grad(|m| m.loss(ids), model)
+            let stats = opt.step_distributed(mut group, mut model, mut g, loss, ids.len() - 1, TAG)?
+            assert stats.tokens == n0 + n1 && group.rounds() == step + 1
+            assert fs.read_text(file + ".loss")? == f"{stats.loss}"
+            assert fs.read_bytes(file + ".gradient")? == safetensors.encode(g)
+            let out = f"{dir}/rank-{rank}-{step}"
+            opt.checkpoint(model, out, tag: TAG)?
+            assert fs.read_bytes(out)? == fs.read_bytes(file)?
+        } else {
+            mut batch = distributed.Batch()
+            for i in 0..2 {
+                let ids = shard(job, i)
+                let (loss, mut g) = nn.value_and_grad(|m| m.loss(ids), model)
+                batch.add(mut g, loss, ids.len() - 1)?
+            }
+            mut average = model
+            let stats = batch.mean(mut average)?
+            assert stats.tokens == n0 + n1 && stats.loss.is_finite()
+            if step == 0 { start = stats.loss } else { assert stats.loss < start }
+            fs.write_text(file + ".loss", f"{stats.loss}")?
+            fs.write_bytes(file + ".gradient", safetensors.encode(average))?
+            opt.try_step(mut model, average)?
+            opt.checkpoint(model, file, tag: TAG)?
+            print((n0, n1, stats.loss, fs.read_bytes(file)?.len()))
+        }
+        assert opt.steps_done() == step + 1
+    }
+    if let Some(group) = mut team { group.close() }
+}
+
+fn main() ! Error {
+    let args = env.args()
+    if args.len() == 2 { return train(args[0], args[1], false) }
+    let dir = fs.temp_dir()?
+    train(args[0], dir, true)?
+    distributed.launch(env.program(), [args[0], dir], 2)?
+    fs.remove(dir, all: true)?
+    print("Qwen QLoRA, unequal shards, two reduced gradients and exact AdamW state after restart")
+}

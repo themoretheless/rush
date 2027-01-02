@@ -4,6 +4,7 @@
 // e.each(|x| { body; true }), where the closure is a thing CT_ROUND that knows the loop; `break` leaves all loops of the expansion.
 
 struct Rounds {
+    keys: Ints,                        // activation, key expression and input or traversal and key function
     fill: int, filler: int,             // a reserved list append and its activation (low_fill.r)
     node: Ints, act: Ints,              // the loop, the activation its body belongs to
     out: Ints, next: Ints,              // joins: behind the loop, next round
@@ -20,10 +21,11 @@ struct Rounds {
 
 fn rounds_new() -> Rounds {
     let n = 64
-    return Rounds { fill: 0, filler: 0, node: ints_new(n), act: ints_new(n), out: ints_new(n), next: ints_new(n), dest: ints_new(n), en: ints_new(n), lev: ints_new(n), en2: ints_new(n), lev2: ints_new(n),
+    return Rounds { keys: ints_new(n), fill: 0, filler: 0, node: ints_new(n), act: ints_new(n), out: ints_new(n), next: ints_new(n), dest: ints_new(n), en: ints_new(n), lev: ints_new(n), en2: ints_new(n), lev2: ints_new(n),
                     st: ints_new(n), live: ints_new(n), muts: ints_new(n), cn: ints_new(n), at: ints_new(n), ac: ints_new(n), ac2: ints_new(n) }
 }
 fn rounds_begin(mut g: Low) {
+    g.s.lp.keys.n = 0
     g.s.lp.fill = 0
     g.s.lp.node.n = 0 ; g.s.lp.act.n = 0 ; g.s.lp.out.n = 0 ; g.s.lp.next.n = 0 ; g.s.lp.dest.n = 0 ; g.s.lp.en.n = 0 ; g.s.lp.lev.n = 0
     g.s.lp.ac.n = 0 ; g.s.lp.ac2.n = 0 ; g.s.lp.en2.n = 0 ; g.s.lp.lev2.n = 0 ; g.s.lp.st.n = 0 ; g.s.lp.live.n = 0 ; g.s.lp.muts.n = 0 ; g.s.lp.cn.n = 0 ; g.s.lp.at.n = 0
@@ -59,6 +61,7 @@ fn round_total(mut f: Front, mut g: Low, x: int) { acc_close(f, g, g.s.lp.ac.d[x
 // The body of loop x begins here with round number k, -1 = nobody counts; the answer goes to round_end
 fn round_begin(mut f: Front, mut g: Low, x: int, k: int) -> int {
     let old = g.s.lp.next.d[x]
+    if g.s.ext.tasks.kernel != 0 && f.ast.k.d[g.s.lp.node.d[x]] != N_WHILE() { gpu_vm_round(f, g, g.s.lp.node.d[x]) }
     // What the terms of a round make together lives until behind `next`
     if sums_here(g, x) { acc_round(f, g, g.s.lp.node.d[x], k) }
     g.s.lp.next.d[x] = join_open(g, 0)
@@ -111,7 +114,7 @@ fn vars_push(mut f: Front, mut g: Low, list: int) {
 // Part k of a variable that changes in a loop. One that has no value yet (what a variant does not have) gets one, so that the head can join it
 fn loop_part(mut g: Low, p: int, k: int) -> int {
     let i = part_index(g, p, k)
-    let t = g.l.st.d[g.l.r.at.d[g.s.pl.row.d[p]] + k]
+    let t = lay_part_type(g, g.s.pl.row.d[p], k)
     if g.cur.d[i] == 0 - 1 && t != 0 && g.dead == 0 { cur_set(g, i, undef(g, t)) }
     return i
 }
@@ -162,6 +165,7 @@ fn do_while(mut f: Front, mut g: Low, n: int) {
     let yes = join_open(g, 0)
     cond(f, g, c, yes, no)
     join_close(g, yes)
+    if g.s.ext.tasks.kernel != 0 { gpu_vm_round(f, g, n) }
     if g.dead == 0 { go_branch(f, g, f.ast.c.d[n], 0, vars) }
     round_end(f, g, x, old)
     scope_again(g, s)
@@ -197,6 +201,7 @@ fn do_for(mut f: Front, mut g: Low, n: int) {
     if g.dead == 1 { return }
     if product_loops(f, g, n) { return }
     if shifted_loops(f, g, n) { return }
+    if implicit_rows(f, g, n) { return }
     matrix_for(f, g, n)
 }
 
@@ -563,7 +568,10 @@ fn go_round(mut f: Front, mut g: Low, x: int, q: int, lent: bool, d: int) -> int
     let next = round_begin(f, g, x, 0 - 1)
     let before = g.s.pmut
     g.s.pmut = b2i(lent)
-    if g.dead == 0 { pat_take(f, g, f.ast.a.d[n], q) }
+    if g.dead == 0 {
+        let pair = if g.s.lp.keys.n == 0 { q } else { fill_pair(f, g, n, q) }
+        pat_take(f, g, f.ast.a.d[n], pair)
+    }
     g.s.pmut = 0
     go(f, g, f.ast.c.d[n], 0)
     g.s.pmut = before
@@ -665,11 +673,13 @@ fn ends_run(mut f: Front, mut g: Low, level: int, n: int) {
 fn go_block(mut f: Front, mut g: Low, n: int, d: int) {
     let list = f.ast.a.d[n]
     let last = f.ast.b.d[n]
+    let keys = g.s.lp.keys.n
     let level = g.s.ends.n
     for i in irange(0, list_len(f.ast, list)) {
         if g.dead == 0 {
             let x = list_at(f.ast, list, i)
             if i + 1 < list_len(f.ast, list) && border_bind(f, g, x, list_at(f.ast, list, i + 1), false) { continue }
+            if i + 1 < list_len(f.ast, list) && fill_map(f, g, x, list_at(f.ast, list, i + 1), n, i + 1) { continue }
             st(f, g, x)
         }
     }
@@ -685,4 +695,5 @@ fn go_block(mut f: Front, mut g: Low, n: int, d: int) {
         }
     }
     g.s.ends.n = level
+    g.s.lp.keys.n = keys
 }

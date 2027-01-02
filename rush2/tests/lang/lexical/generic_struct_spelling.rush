@@ -1,0 +1,11 @@
+//! spec: 1.1 an unambiguous lowercase type is repaired including its constructor and pattern
+//! expect:
+//! | pair 5
+//! fixed: 7: struct Pair<T> { x, y: T }
+//! fixed: 9:     let Pair(x:, y: z) = Pair<int>(2, 3)
+//! fixed: 10:     print(f"pair {x + z}")
+struct pair<T> { x, y: T }
+fn main() {
+    let pair(x:, y: z) = pair<int>(2, 3)
+    print(f"pair {x + z}")
+}

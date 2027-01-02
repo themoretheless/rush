@@ -1,0 +1,6 @@
+//! spec: 2.4 a mutable call method needs a changeable receiver
+//! error: E0411 at 5:28
+struct Acc { n: int }
+impl Acc { fn call(mut self) { self.n += 1 } }
+fn read(counters: [Acc]) { counters[0]() }
+fn main() { read([Acc(0)]) }

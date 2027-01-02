@@ -1,0 +1,18 @@
+//! spec: 6.4 the selected variant can have more than one field
+//! expect:
+//! | (2, 2, 2)
+//! trap: slice at 11
+//! stderr: tensor dimensions differ
+//! stderr: expected equal sizes for dimension n (x.shape[0] == heads.pair.1.w.shape[0])
+use nn.Mat
+struct Dense<i, o> { w: Mat<i, o> }
+impl<i, o> Dense<i, o> { fn size(self) -> int { i * 10 + o } }
+enum Heads<T> { empty, single(T), pair(T, T) }
+fn check<n>(heads: Heads<Dense<n, 3>>, x: Mat<n, 3>) -> int { n }
+fn main() {
+    let x = Mat.zeros([2, 3])
+    let a: Dense<_, 3> = Dense(x)
+    let b: Dense<_, 3> = Dense(Mat.zeros([4, 3]))
+    print((check(Heads.empty, x), check(Heads.single(a), x), check(Heads.pair(a, a), x)))
+    print(check(Heads.pair(a, b), x))
+}

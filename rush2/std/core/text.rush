@@ -236,8 +236,8 @@ impl Iter<str> for Split {
 pub struct Lines { s: str, i: int = 0 }
 // Compute the offsets once. visit passes each part directly to its
 // callback. It consumes the line even when the callback stops.
-@inline fn line_bounds(s: str, from: int) -> (int, int) {
-    let at = find_byte(s, '\n', from)
+@inline fn line_bounds(s: str, from: int, skip: int = 0) -> (int, int) {
+    let at = find_byte(s, '\n', from +% skip)
     let to = if at < 0 { s.len() } else { at }
     (if at > from && s.byte_at(at - 1) == '\r' { at -% 1 } else { to }, to +% 1)
 }
@@ -252,20 +252,28 @@ impl Iter<str> for Lines {
     fn visit(mut self, f: fn(str) -> bool) -> bool {
         let p = mem.text_ptr(self.s)
         let n = self.s.len()
-        // Look for either LF or CRLF in two words together. On a
-        // longer line continue with the same search used by next.
+        // One bit per LF, in byte order. Keep pending boundaries across
+        // callbacks, but only advance the iterator past the delivered line.
+        mut base = 0
+        mut mask = u64(0)
         while self.i < n {
             let from = self.i
-            let pos = if from <= n -% 16 {
-                let a = zeros(mem.word(p, from) ^ 0x0a0a_0a0a_0a0a_0a0a)
-                let b = zeros(mem.word(p, from +% 8) ^ 0x0a0a_0a0a_0a0a_0a0a)
-                if a == 0 { 8 +% (b.trailing_zeros() >> 3) } else { a.trailing_zeros() >> 3 }
-            } else { 16 }
-            let (to, next) = if pos == 16 {
-                line_bounds(self.s, from)
+            if mask == 0 && from <= n -% 64 {
+                base = from
+                let q = p.add(base).cast<simd<u8, 16>>()
+                let lf = simd<u8, 16>.splat('\n')
+                let lo = (q.load(0) == lf).bits() | (q.load(1) == lf).bits() << 16
+                let hi = (q.load(2) == lf).bits() | (q.load(3) == lf).bits() << 16
+                mask = lo | hi << 32
+            }
+            let (to, next) = if mask == 0 {
+                // The full block, if present, was already checked. Keep
+                // the real start for a CR in the final byte of that block.
+                line_bounds(self.s, from, if from <= n -% 64 { 64 } else { 0 })
             } else {
-                let at = from +% pos
-                (if pos > 0 && p.load(at -% 1) == '\r' { at -% 1 } else { at }, at +% 1)
+                let at = base +% mask.trailing_zeros()
+                mask &= mask -% 1
+                (if at > from && p.load(at -% 1) == '\r' { at -% 1 } else { at }, at +% 1)
             }
             self.i = next
             if !f(part(self.s, from, to)) { return false }

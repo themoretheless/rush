@@ -301,6 +301,10 @@ FUNC rt_fd_close
     mov w1, #2
     bl _shutdown
 1:  ldr x0, [sp, #16]
+#ifdef __ELF__
+    bl _rt__queue_closing
+    ldr x0, [sp, #16]
+#endif
     bl _close
     CHECKED_ONCE
     cmn x0, #EINTR

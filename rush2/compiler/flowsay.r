@@ -238,7 +238,7 @@ fn flow_say_copies(mut f: Front, t: Mt, w: FlState) {
         }
         mut n = if gev >= 0 { fs_out(f, t, gev) } else { 0 }
         if n == 0 && cev >= 0 { n = fs_out(f, t, cev) }
-        if n == 0 || fs_has_copy_note(f, n) { continue }
+        if n == 0 { continue }
         let is_dyn = ((fl & 2) != 0 && (fl & 8) == 0) || fs_is_dyn_ev(t, gev) || fs_is_dyn_ev(t, cev)
         mut code = 1105
         if is_dyn && kind != FC_SOFT() && kind != FC_COMPLEX() { code = 1104 }
@@ -264,12 +264,20 @@ fn flow_say_copies(mut f: Front, t: Mt, w: FlState) {
             if cev >= 0 { cause_node = fs_out(f, t, cev) }
         }
         let has_cause = cause_node > 0 && cause_node != n
-        let d = err_at(f, code, n)
+        // Rule S (`3.4): the write is the actionable site. Keep both
+        // positions in the structured diagnostic, including the old name.
+        let change = code == 1101 && has_cause
+        let site = if change { cause_node } else { n }
+        if fs_has_copy_note(f, site) { continue }
+        let d = err_at(f, code, site)
         if name != 0 { tell_name(f, name) } else { say(f, "this value") }
         say(f, if in_loop { " is copied in loop" } else { " is copied" })
         if code == 1101 {
             say(f, " because its source changes")
-            if has_cause { say(f, " at line ") ; say_int(f, line_of(f, f.ast.at.d[cause_node])) }
+            if has_cause {
+                say(f, " at line ") ; say_int(f, line_of(f, f.ast.at.d[cause_node]))
+                say(f, " (other name at line ") ; say_int(f, line_of(f, f.ast.at.d[n])) ; say(f, ")")
+            }
             say(f, ": finish reading it before the change, or use `mut` / `split_at` to avoid the copy")
         } else if code == 1102 {
             if later > 0 {
@@ -298,7 +306,11 @@ fn flow_say_copies(mut f: Front, t: Mt, w: FlState) {
         }
         if has_cause {
             why_node(f, d, cause_node)
-            if code == 1101 { say(f, "changed here") }
+            if code == 1101 {
+                say(f, "changed here")
+                why_node(f, d, n)
+                say(f, "other name introduced here")
+            }
             else if code == 1102 { say(f, "used again here") }
             else { say(f, "caused here") }
         }

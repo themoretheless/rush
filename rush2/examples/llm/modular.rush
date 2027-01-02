@@ -1,0 +1,52 @@
+//! Train a tiny next-token decoder, then restart with the same frozen base.
+//! Run with --allow fs.read --allow fs.write. No external model is needed.
+use nn.{Decoder, TransformerBlock, SelfAttention, Linear, Affine, GELU, LayerNorm}
+
+type Model = Decoder<4, 8>
+
+fn make_model() -> Model ! Error {
+    mut rng = Rng(seed: 42)
+    mut model = Model.init<16>(1, 2, mut rng)
+    mut top = TransformerBlock<8>.init<16>(2, mut rng)
+    mut attention = SelfAttention<8>.init(2, mut rng)
+    // Replace one projection with a rank-2 adapter on a fixed NF4 base.
+    attention.query = Linear<8, 8>.init(mut rng).qlora<2>(mut rng, alpha: 4)?
+    top.attention = attention
+    top.before_ffn = LayerNorm<8>.init()
+    top.feed_forward = nn.chain(Affine<8, 12>.init(mut rng), GELU()).then(Linear<12, 8>.init(mut rng))
+    model.blocks.push(top)
+    Ok(model)
+}
+
+fn main() ! Error {
+    let ids = [0, 1, 2, 3, 0, 1, 2, 3, 0]
+    mut net = make_model()?
+    mut opt = nn.AdamW<Model>(lr: 0.02)
+    let first = net.loss(ids)
+    for _ in 0..24 {
+        let (_, mut grad) = nn.value_and_grad_on(|m| m.loss(ids), net, Cpu)?
+        nn.clip_grad_norm(mut grad, 1)
+        opt.try_step(mut net, grad)?
+    }
+    let last = net.loss(ids)
+    let next = net([0, 1, 2])[2].argmax()
+    assert last < first * 0.1 && next == 3
+    print(f"loss {first:.5} -> {last:.5}, next token {next}")
+
+    let folder = fs.temp_dir()?
+    let path = f"{folder}/decoder.safetensors"
+    opt.checkpoint(net, path, tag: "cyclic-v1")?
+    mut twin = make_model()?
+    mut other = nn.AdamW<Model>()
+    other.resume(mut twin, path, tag: "cyclic-v1")?
+    assert other.steps_done() == 24 && twin(ids) == net(ids)
+    mut g = nn.grad(|m| m.loss(ids), net)
+    mut resumed = nn.grad(|m| m.loss(ids), twin)
+    nn.clip_grad_norm(mut g, 1)
+    nn.clip_grad_norm(mut resumed, 1)
+    opt.try_step(mut net, g)?
+    other.try_step(mut twin, resumed)?
+    assert net(ids) == twin(ids)
+    fs.remove(folder, all: true)?
+    print("exact restart after 24 steps")
+}

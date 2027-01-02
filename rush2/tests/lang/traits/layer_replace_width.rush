@@ -1,0 +1,8 @@
+//! spec: 11.5 a replacement must preserve both tensor shapes
+//! error: E0308 at 6:23: Linear<2, 3>
+use nn.{Linear, Mat, Sequential}
+fn main() {
+    mut stack = Sequential<[1, 2]>([nn.Identity()])
+    stack.layers[0] = Linear(Mat<2, 3>.full([2, 3], 1))
+    print(stack(Mat<1, 2>.full([1, 2], 1)))
+}

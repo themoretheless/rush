@@ -1,0 +1,24 @@
+//! A recorded array keeps the generic size and visits each element exactly once.
+use nn.Vector
+struct Layer { v: Vector<2> }
+struct Layers<n> { items: [Layer; n] }
+
+fn gradients<n>(layers: Layers<n>) -> Layers<n> {
+    nn.grad(|net| (net.items[0].v * net.items[256].v).sum(), layers)
+}
+
+fn main() {
+    let a = Vector<2>.from([1.0, 3.0], [2])
+    let b = Vector<2>.from([2.0, 5.0], [2])
+    mut items: [Layer; 257] = [Layer(v: a); 257]
+    items[256] = Layer(v: b)
+    let g = gradients(Layers(items:))
+    assert g.items[0].v == b
+    assert g.items[256].v == a
+    for i in 1..256 { assert g.items[i].v == a * 0 }
+    let short = Layers(items: [Layer(v: b), Layer(v: a)])
+    let two = nn.grad(|m| (m.items[0].v * m.items[1].v).sum(), short)
+    assert two.items[0].v == a
+    assert two.items[1].v == b
+    print("recorded fixed arrays ok")
+}

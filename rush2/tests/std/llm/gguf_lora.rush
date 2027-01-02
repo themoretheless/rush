@@ -1,0 +1,79 @@
+//! Import an adapter without Rush-specific metadata. Exact rank, orientation,
+//! base architecture, tensor set and numeric checks still apply.
+type Matrix = Tensor<f32, [_, _]>
+
+fn meta() -> weights.Weights {
+    mut w = weights.Weights()
+    w.set_metadata("general.architecture", "qwen2")
+    w.set_metadata("general.type", "adapter")
+    w.set_metadata("adapter.type", "lora")
+    w.set_metadata("adapter.lora.alpha", 4)
+    w
+}
+
+fn main() ! Error {
+    let dir = fs.temp_dir()?
+    let path = f"{dir}/adapter"
+    let tok = token.Tokenizer.train("abc", vocabulary: 256)
+    let w = transformer.new(tok, dim: 32, heads: 4, layers: 2, context: 16, seed: 3)?.weights()
+    let q = "blk.0.attn_q.weight"
+    let table = "token_embd.weight"
+    let (a, b) = (f"{q}.lora_a", f"{q}.lora_b")
+    mut f = meta()
+    f.add(a, Matrix.full([2, 32], 0.125).quantize<f16>())
+    f.add(b, Matrix.full([32, 2], 0.5).quantize<bf16>())
+    f.add(f"{table}.lora_a", Matrix.full([256, 2], -0.5))
+    f.add(f"{table}.lora_b", Matrix.full([32, 2], 0.25))
+    fs.write_bytes(path, gguf.encode(f))?
+    let data = gguf.decode(fs.mmap(path)?)?
+    assert finetune.adapter_on(w, path).is_err()
+    assert finetune.import_lora(w, data, max_parameters: 64).is_err()
+    mut job = finetune.import_lora(w, data, lr: 0.003, context: 16)?
+    assert job.config().rank == 2 && job.config().alpha == 4 && job.steps() == 0
+    assert job.plan().parameters == 704 && job.plan().targets.len() == 2
+    let out = job.weights()?
+    for (name, offset) in [(q, f32(0.25)), (table, f32(-0.5))] {
+        let base = w.get(name).unwrap().to_tensor<[_, _]>()?
+        let after = out.get(name).unwrap().to_tensor<[_, _]>()?
+        for (i, v) in base.flatten().enumerate() { assert v + offset == after.flatten()[i] }
+    }
+    let raw = finetune.import_custom_lora(w, data)?
+    assert raw.plan() == job.plan() && gguf.encode(raw.weights()?) == gguf.encode(out)
+    _ = job.step([97, 98, 99, 97])?
+    job.save_adapter(path)?
+    let restored = finetune.adapter_on(w, path)?
+    assert gguf.encode(restored.weights()?) == gguf.encode(job.weights()?)
+    let saved = gguf.decode(fs.read_bytes(path)?)?
+    assert finetune.import_lora(w, saved).is_err()
+    mut bad = saved
+    bad.set_metadata("rush.adapter.sha256", "incorrect")
+    assert finetune.import_lora(w, bad).is_err()
+    fs.write_bytes(path, gguf.encode(bad))?
+    assert finetune.adapter_on(w, path).is_err()
+    bad = f
+    bad.set_metadata("general.architecture", "gemma3")
+    assert finetune.import_lora(w, bad).is_err()
+    bad = f
+    bad.set_metadata("adapter.lora.alpha", 0)
+    assert finetune.import_lora(w, bad).is_err()
+    bad = f
+    bad.add(b, Matrix.full([2, 32], 1))
+    assert finetune.import_lora(w, bad).is_err()
+    bad = f
+    bad.add(a, Matrix.full([3, 32], 1))
+    assert finetune.import_lora(w, bad).is_err()
+    bad = f
+    bad.add(b, Matrix.full([32, 2], f32.NAN))
+    assert finetune.import_lora(w, bad).is_err()
+    bad = f
+    bad.add(b, Matrix.full([32, 2], 1).quantize<i8>())
+    assert finetune.import_lora(w, bad).is_err()
+    bad = f
+    bad.add("extra", Matrix.full([2, 32], 1))
+    assert finetune.import_lora(w, bad).is_err()
+    bad = meta()
+    bad.add(a, Matrix.full([2, 32], 1))
+    assert finetune.import_lora(w, bad).is_err()
+    fs.remove(dir, all: true)?
+    print("external GGUF LoRA f16/bf16, embedding orientation, exact shapes, strict native checksum")
+}

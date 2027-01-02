@@ -1,0 +1,115 @@
+//! Train a typed composition, put every factor back and compare both
+//! inference paths. A custom network may visit its matrices in any order.
+use nn.{LoRA, Mat}
+type Expert = LoRA<3, 4, 2>
+
+fn dense(method: finetune.Tuning, activation: str, selective: bool, dir: str) ! Error {
+    mut w = weights.Weights()
+    mut rng = Rng(seed: 29)
+    w.add("layer.0.weight", Mat.randn([5, 3], mut rng, scale: 0.1))
+    w.add("layer.0.bias", nn.Vector.full([5], 0.25))
+    w.add("layer.1.weight", Mat.randn([2, 5], mut rng, scale: 0.1))
+    w.add("layer.1.bias", nn.Vector.full([2], -0.25))
+    w.set_metadata("rush.graph.activation", activation)
+    mut config = finetune.Config(method:, rank: 2, alpha: 4)
+    if selective { config.targets = ["layer.1.weight"] }
+    let job = finetune.dense(w, config)?
+    assert job.adapter_layer<3, 5>(1).is_err() && job.adapter_layer<5, 2>(2).is_err()
+    if method == Full {
+        assert job.adapter_layer<3, 5>(0).is_err()
+        assert job.with_adapters(nn.Identity()).is_err()
+        return
+    }
+    let hidden = job.adapter_layer<3, 5>(0)?
+    let out = job.adapter_layer<5, 2>(1)?
+    mut net = hidden.then(out)
+    let x = Mat<_, 3>.randn([4, 3], mut rng)
+    let before = net(x)
+    assert before == job.predict(x)?
+    assert nn.parameter_count(net) == job.plan().parameters
+    assert nn.parameter_count(net) == (if selective { 14 } else { 30 })
+    mut opt = nn.AdamW(lr: 0.001)
+    for _ in 0..2 {
+        let (loss, g) = nn.value_and_grad(|m| m(x).mean(), net)
+        opt.try_step(mut net, g)?
+        assert net(x).mean() < loss
+    }
+    let updated = job.with_adapters(net)?
+    assert updated.predict(x)? == net(x) && job.predict(x)? == before
+    let path = f"{dir}/dense.gguf"
+    updated.save_adapter(path)?
+    let restored = finetune.dense_adapter(w, path)?
+    assert restored.predict(x)? == net(x)
+    assert job.with_adapters(hidden).is_err()
+    assert job.with_adapters(net.then(nn.Bias<2>(nn.Vector.zeros([2])))).is_err()
+}
+
+struct Block { last: Expert, first: Expert, middle: Expert? }
+impl Block {
+    fn call(self, x: Mat<_, 3>) -> Mat<_, 4> { self.first(x) + self.middle.unwrap()(x) + self.last(x) }
+}
+
+fn custom(method: finetune.Tuning, dir: str) ! Error {
+    mut rng = Rng(seed: 11)
+    mut w = weights.Weights()
+    w.set_metadata("general.architecture", "unusual-network")
+    w.add("branches", Tensor<f32, [3, 4, 3]>.randn([3, 4, 3], mut rng))
+    let c = finetune.Config(method:, rank: 2, alpha: 5)
+    let job = finetune.custom(w, c)?
+    let first = job.adapter<3, 4, 2>("branches", part: 0)?
+    let middle = job.adapter<3, 4, 2>("branches", part: 1)?
+    let last = job.adapter<3, 4, 2>("branches", part: 2)?
+    let x = Mat<_, 3>.randn([2, 3], mut rng)
+    mut net = Block(last, first, Some(middle))
+    let before = safetensors.encode(net)
+    mut opt = nn.SGD(lr: 0.02)
+    let (loss, g) = nn.value_and_grad(|m| m(x).mean(), net)
+    opt.try_step(mut net, g)?
+    assert net(x).mean() < loss && safetensors.encode(net) != before
+    let trained = job.with_adapters(net)?
+    let path = f"{dir}/custom.gguf"
+    trained.save_adapter(path)?
+    let back = finetune.custom_adapter(w, path)?
+    let rebuilt = Block(back.adapter<3, 4, 2>("branches", part: 2)?, back.adapter<3, 4, 2>("branches")?,
+                        Some(back.adapter<3, 4, 2>("branches", part: 1)?))
+    assert safetensors.encode(net) == safetensors.encode(rebuilt) && net(x) == rebuilt(x)
+    let parts: [Expert; 3] = [last, middle, first]
+    assert job.with_adapters(parts).is_ok()
+    assert job.with_adapters([last, middle, middle]).is_err()
+    assert job.with_adapters(Block(last, first, None)).is_err()
+    assert job.with_adapters([last, first]).is_err()
+    mut broken = first
+    broken.base = middle.base
+    assert job.with_adapters([last, middle, broken]).is_err()
+    assert job.with_adapters([last.update(), middle.update(), first.update()]).is_err()
+    let partial = job.adapter<3, 2, 2>("branches", first: 1)?
+    assert job.with_adapters(partial).is_err()
+    mut other = w
+    other.set_metadata("general.name", "other")
+    let unrelated = finetune.custom(other, c)?
+    assert unrelated.with_adapters(net).is_err()
+    mut twin = unrelated.adapter<3, 4, 2>("branches")?
+    assert twin(x) == first(x) && safetensors.encode(twin) == safetensors.encode(first)
+    assert nn.parameter_layout(twin) != nn.parameter_layout(first)
+    let file = f"{dir}/state"
+    let snapshot = safetensors.encode(twin)
+    mut a = nn.AdamW<Expert>()
+    assert a.try_step(mut twin, g.first).is_err()
+    assert a.steps_done() == 0 && safetensors.encode(twin) == snapshot
+    a.checkpoint(first, file)?
+    assert a.resume(mut twin, file).is_err() && safetensors.encode(twin) == snapshot
+    assert job.steps() == 0 && job.adapter<3, 4, 2>("branches")?(x) == first(x)
+}
+
+fn main() ! Error {
+    let dir = fs.temp_dir()?
+    for method in [finetune.Tuning.LoRA, QLoRA] {
+        custom(method, dir)?
+        for activation in ["linear", "relu", "silu", "gelu", "tanh", "sigmoid"] {
+            for selective in [false, true] { dense(method, activation, selective, dir)? }
+        }
+    }
+    dense(Full, "relu", false, dir)?
+    fs.remove(dir, all: true)?
+    print("typed dense activations, arbitrary GGUF factors and round trips ok")
+}

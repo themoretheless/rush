@@ -241,7 +241,7 @@
   {
    "name": "run",
    "title": "Run code",
-   "description": "Compile and run Rush code; the value of the last expression comes back with its type, an image as a picture. Names stay if you pass `session`. `fn main()` alone is run, and so are tests of the cell. Everything is checked before anything runs: a mistake with one safe repair is repaired and listed in `fixed`, for others take a repair by number (`cell`, `fix`) without sending the code again. A cell that fails leaves the session as it was. The second half of the language:\n{card Options}\n{card Loops}\n{card Text}\n{card As in Rust}\n{card Methods, traits}\n{card Trees and graphs}\n{card Failures}\n{card Parallel}\n{card Library}\n{card Permissions}",
+   "description": "Run a Rush cell. Its last expression returns a value and type. With no top-level statements, `main` runs. Cell tests follow. Reuse `session` for persistent names. A trap rolls back session values. With status=failed the code ran, names stay and a test failed. Check `did` for external effects. To retry a proposed fix, send `cell` and `fix` without `code`.\n{card Options}\n{card Loops}\n{card Text}\n{card As in Rust}\n{card Methods, traits}\n{card Trees and graphs}\n{card Failures}\n{card Parallel}\n{card Library}\n{card Permissions}",
    "inputSchema": {
     "type": "object",
     "properties": {
@@ -447,7 +447,7 @@
   {
    "name": "check",
    "title": "Check without running",
-   "description": "Check the project, or code that is not saved. ok=true means nothing is left to do. With `target` the code belongs to that module or replaces that definition. Write `?name` for a part you do not know: the answer gives its type, the values in scope and functions that fit. `tries` checks up to 16 alternatives for one hole or definition. No file changes.\nForms of other languages (you may want to write | write):\n{card table}",
+   "description": "Check a project or unsaved source without running it. Use a function or `print(expr)` for a draft. With `target` append to a file or replace a definition in memory. Use `?body` for a missing expression. Each checked hole in `holes` has `id`, `at`, `want`, local names with types in `scope` and matching locals in `fits`. Give holes distinct names and set `target` to one such as `?body` when comparing replacements. Other holes still count as errors. To compare up to 16 candidates, send {\"code\":\"fn twice(n: int) -> int { ?body }\",\"tries\":[\"n * 2\",\"true\"]}. Inspect each zero-based `tries[i].ok`. Overall `ok` means at least one candidate fits. Use `open` only for unfinished syntax, then check the complete code without it.\n{card Structures}\nCommon pitfalls (foreign spelling | Rush)\n{card table}",
    "inputSchema": {
     "type": "object",
     "properties": {
@@ -964,6 +964,9 @@
          "type": "string"
         },
         "want": {
+         "type": "string"
+        },
+        "hint": {
          "type": "string"
         },
         "facts": {

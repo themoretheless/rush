@@ -1,0 +1,74 @@
+//! Compare sparse routing with an explicit per-row reference. No ties
+//! in the finite differences. Each numerical test checks every coordinate.
+use nn.{Layer, Stage, Mat, Linear, Mixture}
+type Input = Mat<_, 2>
+
+fn gain(scale: f32) -> Linear<2, 2> {
+    Linear(Mat<2, 2>.from([scale, 0, 0, scale], [2, 2]))
+}
+
+fn check(normalize: bool, used: int, common: bool, gate: bool) ! Error {
+    let x = Input.from([1, 0, 0, 1, 1, 1, 2, -1], [4, 2])
+    let router = Linear<2, 3>(Mat<2, 3>.from([3, 0, -2, -2, 2, 0], [2, 3]))
+    mut m = Mixture<2, 3>(router:, experts: [gain(2), gain(3), gain(-1)], used:, normalize:)
+    if common { m.shared = Some(gain(0.75)) }
+    if gate { m.shared_gate = Some(Linear<2, 1>(Mat<2, 1>.from([0.5, -0.5], [2, 1]))) }
+    let scores = nn.softmax(router(x))
+    let y = m(x)
+    for i in 0..4 {
+        let p = scores[i].flatten()
+        let order = [[0, 1, 2], [1, 2, 0], [1, 0, 2], [0, 1, 2]]
+        let gains: [f32] = [2, 3, -1]
+        mut numerator: f32 = 0
+        mut sum_p: f32 = 0
+        for j in order[i][..used] {
+            sum_p += p[j]
+            numerator += p[j] * gains[j]
+        }
+        mut scale = if normalize { numerator / sum_p } else { numerator }
+        if common { scale += 0.75 * (if gate { ((x[i, 0] - x[i, 1]) * 0.5).sigmoid() } else { 1 }) }
+        for j in 0..2 { assert (y[i, j] - x[i, j] * scale).abs() < 0.000002 }
+    }
+    let v = Input.from([0.3, -0.4, 0.1, 0.7, -0.2, 0.9, 0.55, -0.2], [4, 2])
+    let (loss, g) = nn.value_and_grad(|model| (model(x) * v).mean(), m)
+    assert loss == (y * v).mean()
+    let dx = nn.check_grad(|z| (m(z) * v).mean(), x, 0.002)
+    let dm = nn.check_grad(|model| (model(x) * v).mean(), m, 0.002)
+    print((normalize, used, common, gate, dx, dm))
+    assert dx < 0.001 && dm < 0.001
+    mut opt = nn.SGD(lr: 0.001)
+    opt.try_step(mut m, g)?
+    assert (m(x) * v).mean() < loss
+}
+
+// Equal scores prefer the first, and a skipped expert is never called.
+@differentiable struct One { factor: f32 }
+impl Layer<[_, 2], [_, 2]> for One {
+    fn call(self, x: Input) -> Input {
+        assert x.shape[0] == 1 && self.factor > 0
+        x * self.factor
+    }
+}
+
+fn sparse() {
+    let x = Input.from([1, 2, 3, 4], [2, 2])
+    let scores = Mat<_, 3>.from([0.5, 0.5, 0, 0.1, 0.8, 0.1], [2, 3])
+    let experts: List<Stage<2>> = [One(2), One(3), One(-1)]
+    let expected = Input.from([2, 4, 9, 12], [2, 2])
+    assert nn.route_experts(x, scores, experts, 1) == expected
+    let (v, dx) = nn.value_and_grad(|z| nn.route_experts(z, scores, experts, 1).sum(), x)
+    assert v == 27 && dx.flatten() == [2, 2, 3, 3]
+    let dp = nn.grad(|p| nn.route_experts(x, p, experts, 1, normalize: false).sum(), scores)
+    assert dp.flatten() == [6, 0, 0, 0, 21, 0]
+}
+
+fn main() ! Error {
+    sparse()
+    for normalize in [false, true] {
+        for used in 1..4 {
+            check(normalize, used, false, false)?
+            check(normalize, used, true, false)?
+            check(normalize, used, true, true)?
+        }
+    }
+}

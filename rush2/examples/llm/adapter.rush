@@ -1,0 +1,31 @@
+//! Generate with a separate GGUF adapter. Keeps the base read-only.
+struct Args {
+    base: str
+    adapter: str
+    prompt: str
+    /// Additional files of a split base.
+    part: List<String> = []
+    /// A third-party LoRA without a Rush checksum. Requires a matching base.
+    external: bool = false
+    chat: bool = false
+    tokens: int = 32
+}
+
+fn main() ! Error {
+    let a = cli.parse<Args>()
+    if a.tokens < 1 { return Err(Error("choose a positive number of tokens")) }
+    mut parts: List<str> = [a.base]
+    for path in a.part { parts.push(path) }
+    let base = gguf.open_parts(parts)?
+    let job = if a.external { finetune.import_lora(base, gguf.decode(fs.mmap(a.adapter)?)?, context: 2048)? }
+              else { finetune.adapter_on(base, a.adapter)? }
+    let model = job.model()?
+    let greedy = Sampler(temperature: 0)
+    if a.chat {
+        mut chat = model.chat(sampler: greedy, limits: llm.Limits(max_tokens: a.tokens))
+        print(chat.send(a.prompt)?.text)
+    } else {
+        model.complete(a.prompt, max_tokens: a.tokens, sampler: greedy, on: |x| print(x, end: ""))?
+        print("")
+    }
+}

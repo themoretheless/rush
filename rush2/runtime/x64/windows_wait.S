@@ -13,6 +13,8 @@
 #define PIPE_STATUS 40                  // frame: arguments, struct IO_STATUS_BLOCK, struct FILE_PIPE_LOCAL_INFORMATION
 #define PIPE_FACTS 56
 INNER rt__ready
+    bt rdi, SOCKET_BIT
+    jc rt__sock_ready
     ENTER_5 96
     mov r12d, esi
     mov r13d, edx
@@ -134,6 +136,8 @@ INNER rt__wait_fd
     call rt_block_begin
     xor r14d, r14d                      // looks
     xor r15d, r15d                      // a program: its handle
+    bt rbx, SOCKET_BIT
+    jc 1f
     mov rcx, rbx
     call rt__waitable
     cmovnz r15, rbx
@@ -189,21 +193,31 @@ FUNC rt_io_read
     mov rbx, rdi
     mov r12, rsi
     mov r13, rdx
+    mov r14, rcx
+1:  mov rdi, rbx
     mov esi, READY_READ
-    mov rdx, rcx
+    mov rdx, r14
     call rt__wait_fd
     test rax, rax
     js 9f
     mov rdi, rbx
     mov rsi, r12
     mov rdx, r13
-    call rt_fd_read
+    bt rdi, SOCKET_BIT
+    jnc 2f
+    call rt__sock_read
+    cmp rax, -EAGAIN
+    je 1b
+    jmp 9f
+2:  call rt_fd_read
 9:  LEAVE_5
     ret
 
 // rt_io_recv(fd, to, n) -> bytes read, 0 = the end
 FUNC rt_io_recv
     PROBE
+    bt rdi, SOCKET_BIT
+    jc rt__sock_read
     jmp rt_fd_read
 
 // rt_net_blocking(socket, timeout_ms) -> 0 or minus errno (not supported on Windows x64 yet)
@@ -214,6 +228,8 @@ FUNC rt_net_blocking
 // rt_io_put(fd, from, n) -> bytes there was room for now, or minus an error: EAGAIN when there was none
 FUNC rt_io_put
     PROBE
+    bt rdi, SOCKET_BIT
+    jc rt__sock_write
     ENTER_5 96
     mov r12, rsi
     mov r13, rdx

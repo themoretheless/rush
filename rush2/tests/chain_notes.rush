@@ -1,0 +1,32 @@
+//! Check the values and repairs in the N2 and N3 diagnostics, including a cached check.
+fn message(rush: str, src: str, code: str, expected: str) ! Error {
+    let response = proc.run(rush, ["check", "--json", "-"], input: src)?
+    let notes = json.parse<List<Json>>(response.stdout)?
+    mut found = 0
+    for note in notes {
+        if (note.get("code").and_then(|v| v.as_str()) ?? "") != code { continue }
+        found += 1
+        let text = note.get("msg").and_then(|v| v.as_str()) ?? ""
+        assert text.contains(expected), f"wanted {expected}, got {text}"
+    }
+    assert found == (if expected.is_empty() { 0 } else { 1 }), response.stdout
+}
+
+fn main() ! Error {
+    let rush = path.join(env.current_dir(), "build/rush")
+    let decl = "fn main() { let cells = \"a,b,c\".split(\",\")"
+    let use_cells = " print(cells[1]) }"
+    let program = decl + ";" + use_cells
+    message(rush, program, "N201", "accessed by index")?
+    let fixed = proc.run(rush, ["fix", "--show", "-"], input: program)?.stdout
+    assert fixed.trim() == decl + ".collect();" + use_cells, fixed
+    message(rush, fixed, "N201", "")?
+    message(rush, decl + "; print(cells.len()) }", "N201", "")?
+    message(rush, decl + "; if true { let cells = [5, 6]; print(cells[0]) }; print(cells.count()) }", "N201", "")?
+    let access = "fn item(xs: [int]) -> int { xs[17] }\nfn main() { print(item([1; 18])) }"
+    for _ in 0..2 {
+        message(rush, access, "N301", "Index 17 is out of bounds if the length is 17")?
+    }
+    message(rush, "fn item(xs: [int]) -> int requires xs.len() >= 3 { xs[2] }\nfn main() { print(item([0, 1, 2])) }", "N301", "")?
+    print("chain notes and kept bounds values agree with the source")
+}

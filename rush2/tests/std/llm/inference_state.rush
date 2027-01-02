@@ -1,0 +1,43 @@
+//! Check the same decoder before and after GGUF export. Branch a conversation,
+//! continue it from disk, and compare the next-token scores, not just the text.
+fn main() ! Error {
+    let text = "abcabcabcabc"
+    let tok = token.Tokenizer.train(text, vocabulary: 256)
+    let ids = tok.encode(text)
+    mut net = transformer.new(tok, dim: 16, heads: 2, layers: 2, context: 16, seed: 11)?
+    net.fit(ids, steps: 4, window: 6)?
+    let dir = fs.temp_dir()?
+    let file = path.join(dir, "tiny.gguf")
+    let state = path.join(dir, "session.gguf")
+    net.save(file)?
+    let model = llm.open(file)?
+    let live = llm.load(net.weights())?
+    assert eval.kl_divergence(live, model, ids)? == 0
+    assert eval.agreement(live, model, ["a", "bc"], steps: 5)? == 1
+    let loss = net.evaluate(ids)?.loss
+    assert (eval.perplexity(model, ids)?.ln() - loss).abs() < 0.002
+    let vector = model.embed("abc")?
+    assert vector.shape == [16] && (vector.norm() - 1).abs() < 1e-5
+    assert vector == live.embed("abc")? && model.embed("").is_err()
+
+    mut s = model.session()
+    s.feed(ids[..4])?
+    let mark = s.checkpoint()
+    let prefix = s.save()
+    fs.write_bytes(state, prefix)?
+    mut branch = s.fork()
+    branch.feed(ids[1..3])?
+    assert branch.position() == 6 && s.position() == 4 && s.save() == prefix
+    mut other = llm.Session.load(model, fs.read_bytes(state)?)?
+    assert other.position() == 4 && other.save() == prefix
+    assert s.feed(ids[4..8])? == other.feed(ids[4..8])?
+    assert s.save() == other.save()
+    s.rollback(mark)
+    assert s.save() == prefix
+    s.feed(ids[1..3])?
+    assert s.save() == branch.save()
+    assert llm.Session.load(model, prefix[..prefix.len() / 2]).is_err()
+    assert llm.Session.load(llm.open(file, context: 3)?, prefix).is_err()
+    fs.remove(dir, all: true)?
+    print("GGUF metrics, embeddings and branched session state match")
+}

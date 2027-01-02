@@ -1,0 +1,17 @@
+//! spec: 3.3, 3.4 an inline argument can transfer ownership on just one branch
+//! expect:
+//! | 6
+//! | done
+//! | done
+struct Envelope { value: crypto.Secret<str>, label: String }
+fn unpack(item: Envelope) -> int ! Error {
+    let entries = [item]
+    if entries[0].label == "" { return Err("no label") }
+    entries[0].value.len()
+}
+fn send_item(pass: bool) ! Error {
+    let item = Envelope(crypto.Secret.from_text("sample"), "public")
+    if pass { print(unpack(item)?) }
+    print("done")
+}
+fn main() ! Error { send_item(true)?; send_item(false)? }

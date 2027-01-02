@@ -1,0 +1,12 @@
+//! spec: 6.4 two equal axes of a tensor field are checked upon construction
+//! expect:
+//! | [3, 3]
+//! trap: slice at 10
+use nn.Mat
+struct Square<d> { w: Mat<d, d> }
+fn main() {
+    let n = int.parse("3") ?? 0
+    print(Square(Mat.zeros([n, n])).w.shape)
+    let bad = Square(Mat.zeros([2, n]))
+    print(bad.w.shape)
+}

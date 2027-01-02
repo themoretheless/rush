@@ -1,0 +1,116 @@
+//! The streaming and mapped readers must agree on every part and layout.
+fn compare(paths: [str], data: [[u8]]) ! Error {
+    let w = gguf.join(data)?
+    let d = gguf.directory(paths)?
+    assert d.architecture == w.metadata("general.architecture").and_then(|v| v.as_str())
+    assert d.tensors().len() == w.tensors().len() && d.get("missing").is_none()
+    for (i, t) in d.tensors().enumerate() {
+        let v = w.tensors()[i]
+        assert d.get(t.name) == Some(t) && t.name == v.name
+        assert t.kind == v.kind && t.shape == v.shape && t.bytes == v.data.len()
+        assert data[t.part][t.offset..t.offset + t.bytes] == v.data
+    }
+    for m in [finetune.Tuning.Full, LoRA, QLoRA] {
+        let c = finetune.Config(method: m, rank: 2)
+        assert finetune.directory_plan(d, c)? == finetune.custom_plan(w, c)?
+        let missing = finetune.Config(method: m, targets: ["missing"])
+        assert finetune.directory_plan(d, missing).is_err() && finetune.custom_plan(w, missing).is_err()
+        assert finetune.directory_plan(d, finetune.Config(method: m, max_parameters: 1)).is_err()
+    }
+}
+
+fn strings(mut buf: List<u8>, value: str) {
+    buf.push_le(u64(value.len()))
+    buf.extend(value.bytes())
+}
+
+fn invalid(path: str, data: [u8]) ! Error {
+    fs.write_bytes(path, data)?
+    assert gguf.join([data]).is_err()
+    assert gguf.directory([path]).is_err()
+}
+
+fn pages(path: str) ! Error {
+    // Strings crossing a page boundary, a numeric array that jumps over
+    // several pages, then an architecture key which must still be read.
+    mut data = List.from(b"GGUF")
+    data.push_le(u32(2))
+    data.push_le(u64(1))
+    data.push_le(u64(4))
+    strings(mut data, "description")
+    data.push_le(u32(8))
+    strings(mut data, "Я".repeat(40000))
+    strings(mut data, "array")
+    data.push_le(u32(9))
+    data.push_le(u32(4))
+    data.push_le(u64(40001))
+    data.extend([u8(1); 40001 * 4])
+    strings(mut data, "flag")
+    data.push_le(u32(7))
+    let flag = data.len()
+    data.push(1)
+    strings(mut data, "general.architecture")
+    data.push_le(u32(8))
+    strings(mut data, "unfamiliar")
+    strings(mut data, "веса")
+    data.push_le(u32(2))
+    data.push_le(u64(8))
+    data.push_le(u64(2))
+    data.push_le(u32(0))
+    let offset = data.len()
+    data.push_le(u64(0))
+    while data.len() % 32 != 0 { data.push(0) }
+    let start = data.len()
+    data.extend([u8(0); 64])
+    fs.write_bytes(path, data)?
+    compare([path], [data])?
+    let d = gguf.directory([path])?
+    assert d.architecture == Some("unfamiliar")
+    let v = d.get("веса").unwrap()
+    assert v.part == 0 && v.offset == start && v.shape == [2, 8] && v.bytes == 64
+    for end in [0, 3, 17, 100, 65535, flag, offset + 7, data.len() - 1] { invalid(path, data[..end])? }
+    data[flag] = 2
+    invalid(path, data)?
+    data[flag] = 1
+    data[offset] = 1
+    invalid(path, data)?
+    data[offset] = 0
+    data[65536] = 255
+    invalid(path, data)?
+}
+
+fn parts(a: str, b: str) ! Error {
+    mut first = weights.Weights()
+    first.set_metadata("general.architecture", "test")
+    first.set_metadata("general.alignment", 256)
+    first.set_metadata("split.count", 2)
+    first.set_metadata("split.tensors.count", 2)
+    first.set_metadata("split.no", 0)
+    first.add("a", Tensor<f32, [_, _]>.full([7, 9], 1))
+    mut second = weights.Weights()
+    second.set_metadata("split.count", 2)
+    second.set_metadata("split.no", 1)
+    second.add("b", Tensor<f32, [_, _]>.full([3, 6], 2))
+    let (x, y) = (gguf.encode(first), gguf.encode(second))
+    fs.write_bytes(a, x)?
+    fs.write_bytes(b, y)?
+    compare([a, b], [x, y])?
+    compare([b, a], [x, y])?
+    let d = gguf.directory([b, a])?
+    assert d.get("a").unwrap().part == 0 && d.get("b").unwrap().part == 1
+    assert d.get("a").unwrap().offset % 256 == 0
+    assert gguf.directory([]).is_err() && gguf.directory([a]).is_err()
+    assert gguf.directory([b, b]).is_err() && gguf.directory([a, b, a]).is_err()
+    second.set_metadata("general.architecture", "wrong")
+    fs.write_bytes(b, gguf.encode(second))?
+    assert gguf.directory([a, b]).is_err()
+}
+
+fn main() ! Error {
+    let dir = fs.temp_dir()?
+    let (a, b) = (f"{dir}/first", f"{dir}/second")
+    pages(a)?
+    parts(a, b)?
+    fs.remove(dir, all: true)?
+    print("GGUF directory matches mapped plans, offsets, shard order, UTF-8 and damage checks")
+}

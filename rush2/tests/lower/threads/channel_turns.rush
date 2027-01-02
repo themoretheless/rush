@@ -1,0 +1,156 @@
+// Both loops alternate unconditionally, including when the responder
+// stops at close rather than sharing a trip count.
+fn exchange(n: int, capacity: int) {
+    let a = Channel<int>(capacity)
+    let b = Channel<int>(capacity)
+    let t = spawn {
+        mut count = 0
+        for v in a {
+            b.send(~v)
+            count += 1
+        }
+        b.close()
+        count
+    }
+    for i in 0..n {
+        let v = if i % 2 == 0 { int.MIN + i } else { int.MAX - i }
+        a.send(v)
+        let result = b.recv().unwrap()
+        assert result == ~v
+    }
+    a.close()
+    assert t.join() == n
+}
+
+// Reverse the initiator and leave one reply in flight on early exit.
+// Closing the other side still lets the responder drain its last value.
+fn last_reply(n: int) {
+    let a = Channel<int>(1)
+    let b = Channel<int>(1)
+    let t = spawn {
+        for i in 0..n {
+            b.send(i)
+            if i + 1 == n { break }
+            let answer = a.recv().unwrap()
+            assert answer == -i
+        }
+        b.close()
+        n
+    }
+    mut count = 0
+    for x in b {
+        assert x == count
+        a.send(-x)
+        count += 1
+    }
+    assert t.join() == count && count == n
+}
+
+// A close before the second construction must survive reservation.
+fn closed() {
+    let a = Channel<int>(1)
+    a.close()
+    let b = Channel<int>(1)
+    spawn {
+        for x in a { b.send(x) }
+        b.close()
+    }
+    for i in 0..1 {
+        a.send(i)
+        let y = b.recv().unwrap()
+        assert y == i
+    }
+    a.close()
+}
+
+// Skipping a receive permits consecutive sends. These are ordinary slots.
+fn skipped() {
+    let a = Channel<int>(1)
+    let b = Channel<int>(1)
+    spawn {
+        for x in a {
+            if x % 2 == 0 { continue }
+            b.send(x)
+        }
+    }
+    for i in 0..128 {
+        a.send(i)
+        if i % 2 == 0 { continue }
+        let r = b.recv().unwrap()
+        assert r == i
+    }
+    a.close()
+}
+
+// The blocking iterator must leave its registration on cancellation.
+fn cancelled() {
+    let a = Channel<int>(1)
+    let b = Channel<int>(1)
+    let t = spawn {
+        mut count = 0
+        for x in a {
+            b.send(x)
+            count += 1
+        }
+        count
+    }
+    for i in 0..4 {
+        a.send(i)
+        let y = b.recv().unwrap()
+        assert y == i
+    }
+    task.yield_now()
+    t.cancel()
+    assert t.join() == 4
+}
+
+// A very large channel uses a separate queue and never updates a
+// neighbouring slot. A turn must not be replayed by the small channel.
+fn mixed() {
+    let a = Channel<int>(1)
+    let b = Channel<int>(1 << 32)
+    spawn {
+        for _ in 0..128 {
+            let v = a.recv().unwrap()
+            b.send(v)
+        }
+    }
+    for i in 0..128 {
+        a.send(i)
+        let y = b.recv().unwrap()
+        assert y == i
+    }
+    a.close()
+}
+
+fn reversed() {
+    let a = Channel<int>(1 << 32)
+    let b = Channel<int>(1)
+    spawn {
+        for _ in 0..128 {
+            let v = a.recv().unwrap()
+            b.send(v)
+        }
+    }
+    for i in 0..128 {
+        a.send(i)
+        let y = b.recv().unwrap()
+        assert y == i
+    }
+    a.close()
+}
+
+fn main() {
+    mixed()
+    reversed()
+    for n in [0, 1, 2, 129, 2049] {
+        exchange(n, 0)
+        exchange(n, 1)
+        exchange(n, 100)
+        last_reply(n)
+    }
+    assert (attempt { closed(); 1 }).is_err()
+    skipped()
+    cancelled()
+    print("ok")
+}

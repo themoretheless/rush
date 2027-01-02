@@ -1,0 +1,111 @@
+//! Pass Qwen2.5 0.5B Q5_0 as the first argument. Exercise the whole stack,
+//! then swap in a QLoRA projection, train it, and restore the exact state.
+fn first_block(m: llm.Model) ! Error {
+    let shape = m.block_shape(0)?
+    assert shape == llm.BlockShape(896, 896, 128, 14, 2, 4864, 0)
+    mut rng = Rng(seed: 17)
+    let x = nn.Mat<_, 896>.randn([2, 896], mut rng, scale: 0.2)
+    let a = m.typed_block<896, 4864, 128>(0)?
+    let b = m.typed_block<896, 4864, 128>(0, packed: true)?
+    let diff = (a(x) - b(x)).flatten().map(|v| v.abs()).max().unwrap()
+    let dx = nn.grad(|v| a(v).mean(), x)
+    let dy = nn.grad(|v| b(v).mean(), x)
+    let err = (dx - dy).flatten().map(|v| v.abs()).max().unwrap()
+    assert diff < 0.0001 && err < 0.0001
+    assert dx.flatten().all(|v| v.is_finite()) && dx.flatten().any(|v| v != 0)
+    print((shape, diff, err))
+}
+
+fn logits(m: llm.Model) ! Error {
+    assert m.depth() == 24
+    let ids = m.tokenizer.encode("The capital of France is")
+    assert ids == [785, 6722, 315, 9625, 374]
+    let model = m.packed_decoder<151936, 896, 4864, 128>()?
+    let y = model(ids)
+    assert y.shape == [ids.len(), 151936]
+    mut session = m.f32_projections().session()
+    mut worst: f32 = 0
+    for (i, id) in ids.enumerate() {
+        let logits = session.feed([id])?
+        assert logits.len() == 151936
+        let row = y[i]
+        let top = row.argmax()
+        let other = nn.Vector.from(logits, [logits.len()]).argmax()
+        mut err: f32 = 0
+        for j in 0..logits.len() {
+            assert row[j].is_finite() && logits[j].is_finite()
+            err = err.max((row[j] - logits[j]).abs())
+        }
+        assert top == other && err < 0.0002
+        print((i, top, other, err))
+        worst = worst.max(err)
+    }
+    let top = y[ids.len() - 1].argmax()
+    assert top == 12095 && m.tokenizer.decode([top]) == " Paris"
+    print((worst, m.tokenizer.decode([top])))
+}
+
+type Model = nn.PackedDecoder<151936, 896>
+fn make(w: weights.Weights, base: llm.Model) -> Model ! Error {
+    let n = base.depth() - 1
+    mut net = base.packed_decoder<151936, 896, 4864, 128>()?
+    mut block = base.typed_block<896, 4864, 128>(n, packed: true)?
+    mut attn = base.typed_attention<896, 128>(n, packed: true)?
+    mut rng = Rng(seed: 82)
+    attn.project = gguf.qlora<896, 896, 4>(w, f"blk.{n}.attn_output.weight", mut rng, alpha: 8)?
+    block.attention = attn
+    net.blocks.replace(n, block)
+    Ok(net)
+}
+
+fn train(mut net: Model, ids: [int], file: str) -> f32 ! Error {
+    mut count = 0
+    nn.named_parameters(mut net, |_, xs| count += xs.len())
+    print(count)
+    assert count == 78720
+    mut opt = nn.AdamW<Model>(lr: 0.0001)
+    let before = net.loss(ids)
+    print(before)
+    let (l, mut g) = nn.value_and_grad(|p| p.loss(ids), net)
+    assert l == before
+    mut up = false
+    nn.named_parameters(mut g, |p, xs| {
+        assert xs.all(|x| x.is_finite())
+        if p.ends_with(".project.up") { up = xs.any(|v| v != 0) }
+    })
+    assert up
+    opt.try_step(mut net, g)?
+    let after = net.loss(ids)
+    print(after)
+    assert after < before && opt.steps_done() == 1
+    opt.checkpoint(net, file, tag: "typed-qwen-1")?
+    let size = fs.read_bytes(file)?.len()
+    print(size)
+    assert size < 1200000
+    Ok(after)
+}
+
+fn tune(w: weights.Weights, m: llm.Model) ! Error {
+    let ids = m.tokenizer.encode("The capital of France is Paris.")
+    assert ids == [785, 6722, 315, 9625, 374, 12095, 13]
+    let temp = fs.temp_dir()?
+    let file = f"{temp}/step.safetensors"
+    mut net = make(w, m)?
+    let after = train(mut net, ids, file)?
+    let expected = safetensors.encode(net)
+    mut again = make(w, m)?
+    mut other = nn.AdamW<Model>()
+    other.resume(mut again, file, tag: "typed-qwen-1")?
+    assert other.steps_done() == 1 && again.loss(ids) == after
+    assert safetensors.encode(again) == expected
+    fs.remove(temp, all: true)?
+    print("restored")
+}
+
+fn main() ! Error {
+    let w = gguf.decode(fs.mmap(env.args()[0])?)?
+    let m = llm.load(w, llm.plan(w, context: 32)?)?
+    first_block(m)?
+    logits(m)?
+    tune(w, m)?
+}

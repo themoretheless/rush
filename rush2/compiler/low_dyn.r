@@ -7,7 +7,8 @@
 //   8   copies the data: copy$(to, from, region), 0 = the bytes suffice; once for what the data own, once for all they refer to
 //   24  gives back what the data hold open, 0 = nothing
 //   32  the function; of a trait: the functions a dyn value calls through its table (`by_table`) in the order of their declaration, then those
-//       of its parents. 0 = no dyn value calls it anywhere, so nobody makes it
+//       of its parents. 0 = no dyn value calls it anywhere in a closed program.
+//       A table saved by a cell must also answer calls from future cells.
 //
 // The functions in it get the address of the data first and have a signature that follows from the type alone (low_env.r).
 
@@ -18,12 +19,13 @@ struct DynTabs {
     map: Imap,                          // by function, or by type and trait
     cto: Ints, cm: Ints, cxt: Ints, cslot: Ints,        // what is called through tables: dyn type, function of the trait, types of the call, place
     copied: int,                        // 1 = the program copies such values
+    persist: bool,                      // a later cell can call methods not reached in this one
     routines: int, done: int, seen: int         // tables whose routines are asked for; tables and calls that were brought together
 }
 fn dtabs_new() -> DynTabs {
     return DynTabs { name: ints_new(16), ty: ints_new(16), to: ints_new(16), from: ints_new(16), count: ints_new(16), code: ints_new(64), near: ints_new(16),
                      deep: ints_new(16), map: imap_new(64), cto: ints_new(16), cm: ints_new(16), cxt: ints_new(16), cslot: ints_new(16),
-                     copied: 0, routines: 0, done: 0, seen: 0 }
+                     copied: 0, persist: false, routines: 0, done: 0, seen: 0 }
 }
 fn DT_COPY() -> int { return 8 }
 fn DT_DEEP() -> int { return 16 }
@@ -67,7 +69,8 @@ fn dtab_trait(mut f: Front, mut g: Low, ty: int, to: int) -> int {
     put_int(b, ty)
     put(b, 46)
     put_int(b, to)
-    let t = dtab_new(g, key, ty, to, dtab_slot(f, to, 0, 0), name_of(g.m.names, b.d, 0, b.n))
+    let count = dtab_slot(f, g, to, 0, 0)
+    let t = dtab_new(g, key, ty, to, count, name_of(g.m.names, b.d, 0, b.n))
     return g.s.ext.tabs.name.d[t]
 }
 
@@ -80,7 +83,7 @@ fn trait_types(mut f: Front, me: int, t: int) -> int {
 }
 
 // The place of trait function m with the types xt in the tables of a dyn type, -1 = none. m = 0: how many there are
-fn dtab_slot(mut f: Front, to: int, m: int, xt: int) -> int {
+fn dtab_slot(mut f: Front, mut g: Low, to: int, m: int, xt: int) -> int {
     let base = f.ix.stk.n
     ints_push(f.ix.stk, f.ty.a.d[to])
     parents_all(f, base, to)
@@ -93,6 +96,7 @@ fn dtab_slot(mut f: Front, to: int, m: int, xt: int) -> int {
         for j in irange(0, pool_len(f, list)) {
             let x = pool_at(f, list, j)
             if by_table(f, x) {
+                if m == 0 && g.s.ext.tabs.persist { dtab_called(g, to, x, trait_types(f, to, t), slot) }
                 if hit < 0 && x == m { if trait_types(f, to, t) == xt { hit = slot } }
                 slot += 1
             }
@@ -103,10 +107,20 @@ fn dtab_slot(mut f: Front, to: int, m: int, xt: int) -> int {
 }
 
 // The type of trait function m for the types xt, without its receiver
+// A fn parameter is normally a compile-time value. Across a trait table
+// the caller supplies (entry point, borrowed environment) for this call
+// only. Keep the ordinary signature in the checker and on both sides of
+// the thunk. Neither pointer is a storable dyn fn.
+fn CT_BORROWED() -> int { return 9 }
+fn callback_pair(mut f: Front) -> int { return ty_make(f.ty, K_TUPLE(), tl_two(f.ty, TY_INT(), TY_INT()), 0) }
+
 fn member_type(mut f: Front, m: int, xt: int) -> int {
     let t = ty_head(f.ty, ty_subst(f.ty, fn_type(f, m), fn_pars(f, m), xt))
     let base = f.ix.stk.n
-    for i in irange(1, tl_len(f.ty, f.ty.a.d[t])) { ints_push(f.ix.stk, tl_at(f.ty, f.ty.a.d[t], i)) }
+    for i in irange(1, tl_len(f.ty, f.ty.a.d[t])) {
+        let p = tl_at(f.ty, f.ty.a.d[t], i)
+        ints_push(f.ix.stk, if ty_kind(f, p) == K_FN() { callback_pair(f) } else { p })
+    }
     return ty_make(f.ty, K_FN(), stk_list(f, base), f.ty.b.d[t])
 }
 
@@ -202,6 +216,7 @@ fn fn_kept(mut f: Front, mut g: Low, p: int, to: int, n: int) -> int {
     if !is_thing(p) { ice(f, g, "a function that is not known", n) ; g.dead = 1 ; return 0 }
     let t = thing_row(p)
     let k = g.th.k.d[t]
+    if k == CT_BORROWED() { return callback_kept(f, g, n) }
     if k == CT_DYN() { if g.th.b.d[t] == to { return g.th.a.d[t] } }
     let x = mem_temp(f, g, to, n)
     if k == CT_FN() { return dyn_value(g, dtab_fn(g, address_inst(f, g, g.th.a.d[t], g.th.b.d[t], fty, 0), TY_UNIT()), num(g, 0), x) }
@@ -281,10 +296,46 @@ fn dyn_call(mut f: Front, mut g: Low, n: int, v: int, fty: int, c: int) -> int {
     return dtab_call(f, g, v, 0, ty_make(f.ty, K_FN(), f.ty.a.d[fty], f.ty.b.d[fty]), c, CM_KEPT(), v)
 }
 
+fn callback_kept(mut f: Front, mut g: Low, n: int) -> int {
+    low_err(f, g, 413, n)
+    say(f, "a borrowed callback cannot outlive a dynamic call; take a `dyn fn` to keep it")
+    g.dead = 1
+    return 0
+}
+
+fn callback_value(mut f: Front, mut g: Low, v: int, ty: int, n: int, saved: int) -> int {
+    let p = part(g, v, 0)
+    if is_thing(p) {
+        let t = thing_row(p)
+        let k = g.th.k.d[t]
+        let a = g.th.a.d[t]
+        let b = g.th.b.d[t]
+        if k == CT_BORROWED() { return a }
+        if k == CT_DYN() {
+            let code = put_load(g, T_I64(), real(g, part(g, a, 0)), 0 - 1, DT_CODE(), M_I64() + MF_RO())
+            return val2(g, code, part(g, a, 1))
+        }
+        if k == CT_FN() { return val2(g, inst_addr(g, address_inst(f, g, a, b, ty, 0)), num(g, 0)) }
+        if k == CT_VARIANT() { return val2(g, inst_addr(g, variant_inst(f, g, a, b, ty)), num(g, 0)) }
+        if k == CT_CLOSURE() {
+            let e = env_value(f, g, t, ENV_CALLBACK())
+            let made = body_inst(f, g, a, e, ty)
+            let base = slot_new(g, max2(env_size(f, g, e), 8), 16)
+            let point = env_trace(f, g, e, made, 0 - 1, 0, n)
+            env_fill_at(f, g, e, base, 0 - 1, n, saved, point)
+            return val2(g, inst_addr(g, made), base)
+        }
+    }
+    low_err(f, g, 512, n)
+    say(f, "this callback needs a known function, a closure or a `dyn fn`")
+    g.dead = 1
+    return 0
+}
+
 // Calls trait function m of a dyn value, the first argument of record c
 fn dyn_method(mut f: Front, mut g: Low, n: int, m: int, xt: int, c: int) -> int {
     let to = ty_head(f.ty, tl_at(f.ty, xt, 0))
-    let slot = if by_table(f, m) { dtab_slot(f, to, m, xt) } else { 0 - 1 }
+    let slot = if by_table(f, m) { dtab_slot(f, g, to, m, xt) } else { 0 - 1 }
     if slot < 0 {
         let e = low_err(f, g, 514, n)
         say(f, "`")
@@ -311,7 +362,17 @@ fn dyn_method(mut f: Front, mut g: Low, n: int, m: int, xt: int, c: int) -> int 
     ints_push(g.s.ar, np)
     ints_push(g.s.ar, n)
     for i in irange(0, 4 * np) { let x = g.s.ar.d[c + CL_HEAD() + 4 + i] ; ints_push(g.s.ar, x) }
+    let saved = g.s.w2.n
+    for i in irange(0, np) {
+        let ty = ty_head(f.ty, cl_ty(g, b, i))
+        if cl_kind(g, b, i) != 1 || f.ty.kind.d[ty] != K_FN() { continue }
+        let y = cl_at(g, b, i)
+        let fun = callback_value(f, g, cl_get(g, b, i), ty, y, saved)
+        if g.dead == 1 { g.s.ar.n = c ; g.s.w2.n = saved ; return no_val() }
+        cl_val(f, g, b, i, fun, callback_pair(f), y)
+    }
     let r = dtab_call(f, g, v, slot, member_type(f, m, xt), b, if lent { CM_MUT() } else { CM_READ() }, at)
+    cl_back(f, g, saved)
     g.s.ar.n = c
     return r
 }

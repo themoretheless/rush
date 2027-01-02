@@ -1,0 +1,8 @@
+//! spec: 1.4 a parenthesized key followed by a closure stays a map entry
+//! mode: check
+//! fixed: 6:     let m: Map<int, fn(int) -> int> = {(key): |x| x + 1}
+fn main() {
+    let key = 1
+    let m: Map<int, fn(int) -> int> = {(key): x => x + 1}
+    assert m.contains(key)
+}

@@ -128,6 +128,20 @@ fn place_walk(mut f: Front, mut c: Check, n: int, mode: int) -> bool {
             return false
         }
         if (k == N_FIELD() || k == N_TUPAT()) && rk(r) == RK_FIELD() {
+            // Tensor indices rely on the shape matching the storage.
+            // A copied shape is an ordinary array and can be edited.
+            if k == N_FIELD() && rnum(r) == 1 {
+                mut owner = ty_head(f.ty, f.ast.ty.d[f.ast.a.d[x]])
+                if f.ty.kind.d[owner] == K_MUT() { owner = ty_head(f.ty, f.ty.a.d[owner]) }
+                if is_tensor(f, owner) {
+                    let d = err_at(f, 411, x)
+                    tell_node(f, x)
+                    say(f, " is the read-only shape of a tensor")
+                    why_node(f, d, x)
+                    say(f, "copy the shape into a variable, then use `reshape` to check the number of elements")
+                    return false
+                }
+            }
             if k == N_FIELD() { place_field(f, c, x) }
             x = f.ast.a.d[x]
             continue
@@ -466,6 +480,24 @@ fn tensor_item(mut f: Front, mut c: Check, n: int, e: int) -> int {
     return typed(f, c, n, TY_F32())
 }
 
+// An Image<Rgba8> has two axes. Its third subscript reads a channel of the pixel.
+// Change only the separator so neither the index expressions nor their order change.
+fn pixel_channel(mut f: Front, n: int, e: int, list: int) -> bool {
+    if f.ty.kind.d[e] != K_NOM() || pkg_of(f, f.ty.a.d[e]) != 1 || !name_is(f.nm, f.de.name.d[f.ty.a.d[e]], "Rgba8") { return false }
+    let at = f.ast.to.d[list_at(f.ast, list, 1)]
+    let to = f.ast.at.d[list_at(f.ast, list, 2)]
+    mut comma = at
+    while comma < to && (f.src.text.d[comma] == 32 || f.src.text.d[comma] == 9) { comma += 1 }
+    if comma >= to || f.src.text.d[comma] != 44 { return false }
+    mut end = comma + 1
+    while end < to && (f.src.text.d[end] == 32 || f.src.text.d[end] == 9) { end += 1 }
+    let d = err_at(f, 329, n)
+    say(f, "index the pixel first, then its channel (red, green, blue, alpha)")
+    fix(f, d, at, end, 1)
+    say(f, "][")
+    return true
+}
+
 fn index_tensor(mut f: Front, mut c: Check, n: int, t: int, list: int) -> int {
     let dims = nom_arg(f, t, 1)
     let e = nom_arg(f, t, 0)
@@ -487,6 +519,7 @@ fn index_tensor(mut f: Front, mut c: Check, n: int, t: int, list: int) -> int {
     }
     if rank >= 0 && count > rank {
         f.ix.stk.n = base
+        if rank == 2 && count == 3 && !parts && pixel_channel(f, n, e, list) { return typed(f, c, n, TY_U8()) }
         msg_rank(f, c, n, t, rank, count)
         return typed(f, c, n, e)
     }
@@ -570,13 +603,6 @@ fn index_chain(mut f: Front, mut c: Check, n: int, x: int, t: int, v: int, i: in
     f.ast.b.d[n] = 0
     f.ast.c.d[n] = 0
     return call_method(f, c, n, fld2, call1, t1, want)
-}
-
-// A list with one item
-fn list_one(mut t: Ast, x: int) -> int {
-    let at = ints_push(t.pool, 1)
-    ints_push(t.pool, x)
-    return at
 }
 
 // ---- what a loop runs over ---------------------------------------------------------------------------------------------

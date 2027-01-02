@@ -1,4 +1,4 @@
-//! check_yaml.rush [COUNT] [SEED] — std/yaml.rush against libyaml via /usr/bin/ruby.
+//! check_yaml.rush [COUNT] [SEED] — std/yaml.rush against libyaml via pkg-config or Ruby.
 //! Verifies random YAML documents (including damaged ones) and stringify->parse round trips.
 
 fn quote(s: str) -> String {
@@ -151,20 +151,32 @@ fn main() ! Error {
         calls.push(f"write({quote(v)})")
     }
     let ruby_src = "require 'yaml'; require 'json'; puts JSON.dump(JSON.parse(STDIN.read).map { |t| begin; s = Psych.parse_stream(t); s.children.size > 1 ? 'many' : 'ok'; rescue Exception => e; 'Err'; end })"
-    let rr = proc.run("/usr/bin/ruby", ["-E", "UTF-8", "-e", ruby_src], input: json.stringify(texts), check: false)?
-    let ruby_res: List<String> = if rr.status == 0 { json.parse<List<String>>(rr.stdout)? } else { [] }
+    // Older versions bundled with macOS reject plain URLs in flow sequences.
+    let flags = proc.run("sh", ["-c", "pkg-config --cflags --libs yaml-0.1"], check: false)?
+    let rr = if flags.status == 0 {
+        let exe = path.join(fs.temp_dir()?, "yaml_ref")
+        mut cc: List<str> = ["tests/std/text/yaml_ref.c", "-o", exe]
+        for arg in flags.stdout.split_whitespace() { cc.push(arg) }
+        _ = proc.run("cc", cc)?
+        proc.run(exe, [], input: json.stringify(texts))?
+    } else {
+        proc.run("/usr/bin/ruby", ["-E", "UTF-8", "-e", ruby_src], input: json.stringify(texts))?
+    }
+    let reference = json.parse<List<String>>(rr.stdout)?
+    assert reference.len() == texts.len()
     let head = """
 fn read(t: str) { print(match yaml.parse(t) { Ok(j) => json.stringify(j), Err(e) => f"Err {e.text}" }) }
 fn write(t: str) { print(match yaml.parse(yaml.stringify(json.parse(t).unwrap())) { Ok(j) => json.stringify(j), Err(e) => f"Err {e.text}" }) }"""
-    let (got, err) = run_prog(f"{head}\nfn main() {{\n    {calls.join(\"\\n    \")}\n}}\n")?
+    let body = calls.join("\n    ")
+    let (got, err) = run_prog(f"{head}\nfn main() {{\n    {body}\n}}\n")?
     mut wrong = (got.len() - calls.len()).abs()
     mut read_ok = 0
     if wrong > 0 { print(f"yaml: {got.len()} of {calls.len()} {err}") }
     for i in 0..got.len().min(2 * n) {
         if !got[i].starts_with("Err") {
             read_ok += 1
-            if i < ruby_res.len() && ruby_res[i] == "Err" {
-                if wrong < 7 { print(f"{calls[i]} read {got[i]} but ruby refused") }
+            if reference[i] == "Err" {
+                if wrong < 7 { print(f"{calls[i]} read {got[i]} but libyaml refused") }
                 wrong += 1
             }
         }

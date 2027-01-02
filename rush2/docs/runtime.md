@@ -47,6 +47,11 @@ frame the records of inner loops lie below those of outer ones, then entering ta
 message, because the list would lead into a dead frame.
 Shared values (`Mutex`, `Channel`, `Once`, `static`) have a region of their own inside of the value; bit 0 of `total` marks it: it is linked to no task, and compiled code uses it only while the lock of the value is held.
 
+**Replacing a map entry.** A typed assignment to the entry lets the compiler preserve live copies and views and return unused buffers to the region.
+The native predicate `mem.plain<T>()` normally excludes memory, views and resources. With `allow_memory: true` it still excludes resources anywhere in `T`.
+Entries containing a file, channel or task keep their move and drop operations. The two forms of the predicate share the `plain` builtin.
+An older compiler gives the stricter answer for either form.
+
 **Sizes.** The compiler compares a count once, unsigned, with 2^47 divided by the size of an element, before it multiplies: this covers negative counts and the product. `rt_region_more` refuses sizes above 2^47 (kind 13) all the same.
 Chunks stay warm: a reset or freed chunk goes to the cache of the thread, never back to the system on a hot path (a fresh 16 KiB page costs about 600 ns).
 
@@ -170,7 +175,9 @@ Trap row, 16 bytes, sorted: u32 return address (offset in the code), u32 site + 
 Line row, 16 bytes, sorted: u32 return address, u32 line, u16 column, u16 file, u32 context (0 = none). Checks have one only when their code was expanded.
 Context row, 16 bytes: u32 context of the call that was expanded, u32 its line, u16 column, u16 file, u32 name of the function it called. Its table (count, offset) stands behind that of the strings.
 Function row, 12 bytes, sorted: u32 start, u32 size, u32 name.
-Site row, 32 bytes: u32 kind, file, line, column, text, name of the left operand, name of the right operand, 0. Checks that run
+Each 32-byte site row starts with a u16 kind and a u16 flag (1 for a named tensor dimension comparison, otherwise 0).
+The following u32 fields are file, line, column, text, name of the left operand, name of the right operand and 0.
+The flag changes the message for kind 10 without changing the kind reported to the program. Checks that run
 somewhere else have a block without code, as in the data of a GPU kernel; there the last number is the offset of the row in its block.
 A string is u32 length and its bytes; a string number is its offset from the start of the strings, 0 = the empty string.
 
@@ -189,30 +196,99 @@ A pool of one thread per performance core and one per efficiency core, started a
 | `rt_worker() -> i` | number of the current thread in the loop that runs, 0..rt_threads(), also below `threads`. Two pieces that run at the same time have different numbers: room for one accumulator each. 0 outside of loops |
 | `rt_wait(address, expected, nanoseconds) -> 0, 1, 2` | sleeps while the 32 bits at the address are `expected`. 0 = woken, or the value differs, or nothing at all: look again; 1 = time is over; 2 = the task was asked to end. Less than 0 nanoseconds = no limit. A deadline of the scope counts as well |
 | `rt_wake(address, all)` | one thread that sleeps there, or all of them |
-| `rt_ring_put(ring, value, wait)`, `rt_ring_take(ring, to, wait)` | a value of up to 8 bytes goes into the ring of a channel or out of it. 0 done, 2 full or empty, 10 the same, but somebody who claimed before we asked to be woken is about to change it: sleep for a short time only, 3 closed; + 1: one of the other side has to be woken, + 4: one of the own side. `wait`: 0 the caller does not wait, 1 it will sleep when this fails, 2 it has slept and tries again. On arm64 a first blocking take can pass 3 for a bounded poll with no waiter registration. A ring of capacity one there exchanges its state and its value together. Closing it leaves the last value available. Nobody waits for a task of its own side, so with more tasks than cores none is held up longer than the one whose place it needs |
-| `rt_ring_write128(ring, turn)`, `rt_ring_read128(ring, turn)` | arm64 only. Try to claim 128 successive words. On failure return 0 without touching any cell, position or output word. The caller uses the single operation. On success write the release value at `turn` and return the first payload address. The caller must transfer all 128 words at stride 16 and store the release value with release ordering 8 bytes before the last payload. No checks, calls or exits can intervene |
-| `rt_ring_look(ring, room)` | stays with this ring for 50 microseconds at most, 1: look again, 0: nothing happened, sleep |
+| `rt_ring_put(ring, value, wait)`, `rt_ring_take(ring, to, wait)` | a value of up to 8 bytes goes into the ring of a channel or out of it. 0 done, 2 full or empty, 10 the same, but somebody who claimed before we asked to be woken is about to change it: sleep for a short time only, 3 closed; + 1: one of the other side has to be woken, + 4: one of the own side. `wait`: 0 the caller does not wait, 1 it will sleep when this fails, 2 it has slept and tries again. On arm64 a first blocking put or take can pass 3 for a bounded poll with no waiter registration. A negative put result names an absent page (complement of the absolute page number). The caller supplies the page and retries with the same wait mode. A shared slot there exchanges its state and value together. Closing it leaves the last value available. Nobody waits for a task of its own side, so with more tasks than cores none is held up longer than the one whose place it needs |
+| `rt_ring_write_span(ring, out, min, max)`, `rt_ring_read_span(ring, out, min, max)` | arm64 only. Claim one complete block whose length lies in the inclusive interval. On failure return 0 without changing any cell, position or output word. On success write the release value and word count to `out[0]` and `out[1]` and return the first payload address. The default stride is 8. Narrow transfers use the format below. Store the release value with release ordering 8 bytes before the returned base. No checks, calls or exits can intervene. |
+| `rt_ring_look(ring, room)` | The usual polling limit is 50 microseconds. A shared single slot on arm64 uses 3.125 microseconds. On Darwin arm64 a reserved one-way slot polls for up to 100 microseconds, then yields to the scheduler up to 32 times and checks the slot after each yield. A ring with at least 256 physical places there may poll for up to 200 microseconds once both sides have tried group transfers. Return 1 to retry or 0 to sleep |
 | `rt_ring_leave(ring, room)` | a task that waited for a value (0) or for room (1) was asked to end |
+| `rt_ring_guard(ring, enter)` | arm64, inside the ordinary allocator mutex. With `enter=1` disable moves by group claims. With `enter=0` enable them again. |
+| `rt_ring_reuse(ring, first)`, `rt_ring_page(entry, page)` | arm64, under the channel's directory lock. Return the oldest page, reset for `first`, if fully released, or zero. Publish an initialized page at `entry` with a release store. |
 | `rt_ring_close(ring)`, `rt_ring_len(ring)` | nothing more is put in; values in it at some moment of the call |
 | `rt_yield()`, `rt_spin()` | other work goes first; one round of a loop that waits for a word to change |
 | `rt_block_begin()`, `rt_block_end()` | around calls that may sleep: the pool may start another thread meanwhile |
 | `rt_stalls(on)` | see below |
 
+An arm64 ring with 2 to 31 places uses one block. From 32 to 255 places,
+the first block takes half the capacity rounded down to a multiple of 16.
+The second holds the rest. The two blocks start on separate cache lines.
+Larger rings round the number of places
+up to a power of two and use blocks of 128. The header ends at byte 384.
+The low byte at 296 is the first block size minus one. A zero selects
+interleaved turns and values, as on x86-64 and in the interpreter.
+The interpreter also accepts native IR. Old IR can still ask for the original
+16-byte stride. Those optional claims return 0 and use single operations.
+
+Each block stores the turns first and then the values in the same order.
+The last turn immediately precedes the first value. The word at byte 304
+records how many padding words precede the last block of a short ring.
+A single slot never reads this field. Larger rings already have aligned payloads.
+On short rings, the receiver waits for the release before prefetching
+the payload. Prefetch hints never establish visibility or claim cells.
+
+For capacities above 65,536 through 2^31 on arm64, bit 8 of the word at 296
+selects a directory after the header. Each entry points to 8,192 places
+in whole blocks. Entries start at zero. A missing page stops a scan and
+no claim crosses the page boundary. Only a producer can request a new page.
+It has yet to claim its position. While holding the directory lock, it checks
+that another producer has not already supplied or retired this page.
+
+The allocator runs under the channel mutex. The word at 320 controls
+whether a group can help install a page. Zero leaves the directory with
+the allocator, one allows help, two means a producer is moving a page.
+A group can change one to two, recheck its position and the missing
+entry, and move a released page. It returns the word to one before
+retrying or falling back. This path cannot allocate, wait for the other
+endpoint or call user code. The allocator disables help before touching
+the directory, waiting only for an active move to finish.
+
+The word at 312 holds the absolute start of the oldest live page. Once
+every turn there has been released, the page can supply the next missing
+one. Check the last release of each complete group or all its individual
+turns. The consumer counter alone only proves that values were claimed.
+At an absent page producers cannot wrap and claim the old page while it
+is being checked. Retire the old pointer, initialize the turns for the new
+absolute positions and publish the new pointer. A single release mark
+initializes each recycled block. Clear its interior if it was released
+individually, as some turns may name positions on a later lap. A whole
+block release leaves only older numbers inside. Storage stays in the
+channel's region. A stale scan can still read turns but can never claim
+a stale counter. Acquiring the counter also orders directory changes
+made before earlier claims. An absent logical predecessor has already
+been drained. Wider channels keep using the list queue.
+
+A writer must have both physical space and room under the requested capacity.
+If the ring has spare places after rounding up, a block must also see completed
+reads for the previous logical window. It can span two groups. A single operation
+may rely on a completed group for any of its positions. A physical group alone
+never grants extra logical room. A failed group attempt keeps the scalar path.
+
 On arm64 the compiler may reserve two single-slot rings together when a single spawned
-task captures both local handles. Each ring still supports multiple senders, multiple
-receivers, waits, cancellation and close. A task owns the 464-byte block. Its first base
+task captures both local handles. The reservation alone allows multiple senders and
+receivers. A task owns the 464-byte block. Its first base
 is 64-byte aligned and the second is 48 bytes later. Relative to each base, the state and
-value use bytes 0–15, the VM read counter uses 128–135, and the mask, capacity, waiter
-counts and group flags use 256–295. The VM also uses two turns with values at 384–415.
+value use bytes 0–15, the direction and close word uses 16–23, the VM read counter uses
+128–135, and the mask, capacity,
+waiter counts, group flags and block width use 256–303. The VM also uses two turns with values at 384–415.
 These ranges must stay disjoint between the two bases. Both state pairs are 16-byte aligned.
 
-The private initial value of `Channel.place` can be a negated reservation address.
+For a one-way slot, bit 0 at offset 16 is set before publication. Only the producer
+can close it, by setting bit 62 there. The producer writes the value before publishing a
+full slot at offset 0. The consumer reads it before returning an empty slot. Each transfer
+uses release and acquire ordering. After observing close on an empty slot the consumer
+checks again for a final publication. On each side the only waiter registers before
+rechecking the slot. The other side checks the waiter count after publishing the change.
+Both pairs use a release store followed by an acquire load to prevent a missed wake.
+Cancellation removes the registration as on shared slots.
+
+A proven one-way slot is installed at construction, before either task can
+access it. With a larger or dynamic capacity this requires a proof of
+alternating transfers in both directions (see `docs/ir.md`). An ordinary
+shared reservation starts with a negated address in `Channel.place`.
 The first operation under the creation lock publishes the positive address if the
 effective capacity is still one. Otherwise it allocates an ordinary ring. Zero means
 no reservation. A failed reservation never forces a new chunk. Ordinary rings have
 128-byte alignment.
 
-A group starts at a multiple of 128 on a power-of-two ring. The word at byte 288 records which sides
+A claim starts at the first position of a block. The word at byte 288 records which sides
 have tried a group, bit 0 for sending and bit 1 for receiving. These are hints. Each successful claim
 checks all turns or a group mark and moves the whole counter with a compare and swap. A waiter mark
 on that counter forces the original single operation, as does a close on the sending side.
@@ -221,6 +297,22 @@ The last turn with bit 63 set publishes a whole group. Individual operations sti
 a time. The skipped turns are older than the next turn needed there. The last turn cannot be replaced
 until the corresponding side has claimed through the last position, so it remains valid for the suffix.
 An ordinary last turn gives no such guarantee. Earlier claims may still be in flight.
+
+**Narrow groups on arm64.** A caller that can handle narrow groups supplies `1 << 62`
+as `min`. Older implementations reject this oversized minimum and the caller uses its
+single-message path. For a group of `n` words with base `p`, a narrow writer stores
+unsigned 32-bit values starting `4*n` bytes after `p`. It sets bit 62 of the published
+turn. Full-width groups keep this bit clear. A reader requests both formats and checks
+bit 62 of `out[1]` before interpreting the count. The read release always uses the
+original turn at `p - 8` (byte offsets). A caller that only accepts full words cannot
+claim a narrow group.
+
+The scalar path caches the width with the end of the ready interval. The compare
+and swap still claims just one position. With `r` values remaining, including this
+one, the word is `4*r` bytes beyond its ordinary address. This is inside its own
+slot or a later slot of the same block. A writer must reclaim this position before
+it can reclaim a later one on the next lap. That requires the release after the
+load. No extra storage, counter transitions or changes to logical capacity are needed.
 
 A thread that waits for a task runs others that belong to it meanwhile, never foreign ones: those could wait for something the thread itself holds.
 
@@ -252,8 +344,16 @@ flushes the output, returns the status.
 | `rt_args(count, list)` | what these two say from now on, for programs that the compiler runs in its own process |
 | `rt_proc_exit(status)` | the process ends now, the output is written; does not return |
 | `rt_now() -> ns` monotonic, `rt_wall() -> ns` since 1970, `rt_cycles()` | |
-| `rt_random(address, n)` | from the system; a failure is a trap |
+| `rt_random(address, n)` | from the system, a failure is a trap |
+| `arc4random_buf(address, n)` | native macOS map seeds, 8 bytes on a retry or 16 for a new index |
+| `rt_map_seed(address)` | native macOS arm64, writes 16 fresh bytes for a new map index |
 | `rt_test_print(i64)`, `rt_test_print_f64(f64)`, `rt_test_alloc(bytes) -> address` | used by tests of the IR: a number and a line end; bits of the float in hex |
+
+On macOS arm64 a thread record has room for 32 map seeds. The runtime
+fills the buffer with `arc4random_buf` and clears each pair of words when
+it is taken. In the child of a fork it clears every inherited buffer.
+Without a thread record it asks the system directly. This storage is
+separate from the chunk cache and leaves the record size unchanged.
 
 Symbols of the runtime are listed in the section `__DATA,__rt_syms` (address of the name, address of the routine), so
 that code made in memory can be bound without the dynamic linker: `rt_symbol(name, length) -> address or 0`, the name without the underscore of C.

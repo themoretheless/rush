@@ -205,9 +205,29 @@ fn pixels(line: [u8], h: Head, colors: [Rgba8; 256], clear: [int; 3], count: int
 
 // ---- writing
 
+/// A PNG accepts RGBA pixels or an RGB tensor with three byte channels.
+pub trait PngSource { fn png_pixels(self) -> Image<Rgba8> }
+impl PngSource for Image<Rgba8> { fn png_pixels(self) -> Image<Rgba8> { self } }
+impl PngSource for Tensor<u8, [_, _, 3]> {
+    fn png_pixels(self) -> Image<Rgba8> {
+        // A tensor whose channel count is known only at run time can also reach this implementation.
+        assert self.shape[2] == 3, "an RGB tensor must have exactly three channels"
+        let (h, w) = (self.shape[0], self.shape[1])
+        mut img = Image.new(w, h, Rgba8(0, 0, 0))
+        for (y, x) in (0..h, 0..w) {
+            img[y, x] = Rgba8(self[y, x, 0], self[y, x, 1], self[y, x, 2])
+        }
+        img
+    }
+}
+
 /// The picture as a PNG file, without the fourth channel when nothing is transparent:
 /// ```png.decode(png.encode(Image.new(3, 2, Rgba8(1, 2, 3))))?[1, 2] == Rgba8(1, 2, 3)```
-@alias("write", "encode_png", "to_png") pub fn encode(img: Image<Rgba8>) -> List<u8> requires img.width() > 0 && img.height() > 0 {
+@alias("write", "encode_png", "to_png") pub fn encode<T: PngSource>(img: T) -> List<u8> {
+    encode_pixels(img.png_pixels())
+}
+
+fn encode_pixels(img: Image<Rgba8>) -> List<u8> requires img.width() > 0 && img.height() > 0 {
     let opaque = img.flatten().all(|p| p.a == 255)
     let pixel = if opaque { 3 } else { 4 }
     let rows = filter(img, pixel)

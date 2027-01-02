@@ -23,7 +23,7 @@ struct Near { d: f32, out: Vec3 }
 // ---- bodies ---------------------------------------------------------------------------------------------------------
 
 /// A box; `round` is the radius of all its edges, half of the shortest side at most: ```sdf.box(Vec3(2, 4, 6)).distance(Vec3(3, 0, 0)) == 2```
-@alias("cuboid", "rounded_box") pub fn box(size: Vec3, round: f32 = 0) -> Sdf
+@alias("cuboid") pub fn box(size: Vec3, round: f32 = 0) -> Sdf
     requires size.x > 0 && size.y > 0 && size.z > 0
     requires within: 0 <= round && 2 * round <= size.x.min(size.y).min(size.z) * 1.000001
 {
@@ -37,6 +37,22 @@ pub fn plate(size: Vec3, round: f32) -> Sdf
 {
     let r = round.min(size.x.min(size.z) * 0.5)
     Sdf([Part(Plate, size: size * 0.5 - Vec3(r, 0, r), soft: r)], [])
+}
+/// An extruded rounded rectangle. `corners` is the radius in XZ. `round` also rolls the rim of the two faces.
+/// With just `round` this is the same as `box`. All dimensions are outer dimensions.
+/// ```sdf.rounded_box(Vec3(12, 2, 8), 3).distance(Vec3(6, 1, 0)) == 0```
+pub fn rounded_box(size: Vec3, corners: f32 = 0, round: f32 = 0) -> Sdf
+    requires size.x > 0 && size.y > 0 && size.z > 0
+    requires within: 0 <= corners && 2 * corners <= size.x.min(size.z) * 1.000001
+    requires within: 0 <= round && 2 * round <= size.x.min(size.y).min(size.z) * 1.000001
+    requires corners == 0 || round <= corners
+{
+    if corners == 0 { return box(size, round: round) }
+    if round == 0 { return plate(size, round: corners) }
+    // The offset adds the rim radius to the radius of the underlying XZ profile as well.
+    let c = corners.min(size.x.min(size.z) * 0.5)
+    let r = round.min(c).min(size.y * 0.5)
+    Sdf([Part(Plate, size: size * 0.5 - Vec3(c, r, c), soft: c - r, round: r)], [])
 }
 /// A ball: ```sdf.sphere(1).distance(Vec3(3, 0, 0)) == 2```
 pub fn sphere(radius: f32) -> Sdf

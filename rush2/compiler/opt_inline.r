@@ -456,9 +456,13 @@ fn in_put(mut m: Ir, mut o: Opt, f: int, v: int, g: int, first: int) {
         o.fl.value.d[q] = n
         q = m.blk.nx[q]
     }
+    // All of the callee's slots belong below the caller's, in their
+    // original order. A fresh head on every insertion reverses the
+    // regions that a failed task visits when it unwinds.
+    let before = m.blk.first[m.fun.first[f]]
     q = first
     while q >= 0 {
-        in_copy_block(m, o, f, v, q, base)
+        in_copy_block(m, o, before, v, q, base)
         q = m.blk.nx[q]
     }
     if m.pushes.n > 0 { cp_clones(m, o, g, old_rows) }
@@ -492,7 +496,7 @@ fn in_context(mut m: Ir, mut o: Opt, x: int, base: int) -> int {
     return made
 }
 
-fn in_copy_block(mut m: Ir, mut o: Opt, f: int, call: int, q: int, base: int) {
+fn in_copy_block(mut m: Ir, mut o: Opt, before: int, call: int, q: int, base: int) {
     let n = o.fl.value.d[q]
     mut w = m.blk.first[q]
     while w >= 0 {
@@ -506,7 +510,7 @@ fn in_copy_block(mut m: Ir, mut o: Opt, f: int, call: int, q: int, base: int) {
             if m.ins.pos[c] != 0 { m.ins.pos[c] = pos_within(m.ins.pos[c], in_context(m, o, pos_context(m.ins.pos[c]), base)) }
             if op == O_SLOT() {
                 in_spoil(m, o, call)
-                ins_link_before(m, c, m.blk.first[m.fun.first[f]])
+                ins_link_before(m, c, before)
             } else {
                 ins_link_last(m, c, n)
             }

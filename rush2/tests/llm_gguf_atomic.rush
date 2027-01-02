@@ -1,0 +1,32 @@
+//! Opt-in POSIX regression, as a user subject to ordinary file permissions.
+//! An existing writable file is not enough for atomic replacement. A failed
+//! attempt must preserve the previous model, adapter and optimizer state.
+
+fn attempt(dir: str, paths: [str], custom: finetune.Custom, trainer: transformer.Trainer) ! Error {
+    if fs.write_bytes(f"{dir}/probe", b"").is_ok() {
+        return Err(Error("need a user who cannot create files in a read-only directory"))
+    }
+    let results = [custom.checkpoint(paths[0]), custom.save_adapter(paths[1]), custom.save(paths[2]),
+                   trainer.checkpoint(paths[3]), trainer.save(paths[4])]
+    for (i, outcome) in results.enumerate() {
+        if outcome.is_ok() { return Err(Error(f"updated {paths[i]} without a temporary file")) }
+        if fs.read_bytes(paths[i])? != b"previous" { return Err(Error(f"lost {paths[i]} on a failed write")) }
+    }
+}
+
+fn main() ! Error {
+    let dir = fs.temp_dir()?
+    let paths = ["custom.ckpt", "custom.adapter.gguf", "custom.gguf", "base.ckpt", "base.gguf"]
+            .map(|name| f"{dir}/{name}").collect()
+    for path in paths { fs.write_bytes(path, b"previous")? }
+    mut w = weights.Weights()
+    w.add("layer", Tensor<f32, [_, _]>.zeros([4, 4]))
+    let custom = finetune.custom(w, finetune.Config(method: LoRA, rank: 1))?
+    let trainer = transformer.new(token.Tokenizer.train("abcabc", vocabulary: 256), dim: 8, heads: 2, layers: 2, context: 8)?
+    _ = proc.run("chmod", ["0555", dir])?
+    let result = attempt(dir, paths, custom, trainer)
+    _ = proc.run("chmod", ["0700", dir])?
+    fs.remove(dir, all: true)?
+    result?
+    print("five failed replacements, five previous files intact")
+}

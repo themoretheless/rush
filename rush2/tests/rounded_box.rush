@@ -1,0 +1,32 @@
+//! Corner radius is measured in XZ. A rim radius must also fit the thickness.
+test "a rounded rectangle keeps its full thickness" {
+    let size = Vec3(12, 2, 8)
+    let a = sdf.rounded_box(size, 3)
+    assert a.size() == size
+    for p in [Vec3(6, 1, 0), Vec3(4, 1, 4), Vec3(5, 0, 3), Vec3.ZERO] {
+        assert a.distance(p) == sdf.plate(size, round: 3).distance(p)
+    }
+    let m = a.to_mesh(cell: 0.2)?
+    assert m.is_closed() && m.volume() > 0
+    let exact = (12 * 8 - (4 - PI) * 9) * 2
+    assert (m.volume() - exact).abs() < 0.5
+}
+
+test "round still means all edges" {
+    let size = Vec3(12, 2, 8)
+    let a = sdf.rounded_box(size, round: 0.5)
+    let corner = Vec3(6, 1, 0)
+    assert a.distance(corner) == sdf.box(size, round: 0.5).distance(corner)
+    assert a.distance(corner) > 0
+    assert (attempt { sdf.box(size, 3) }).is_err()
+    assert (attempt { sdf.rounded_box(size, round: 3) }).is_err()
+    assert (attempt { sdf.rounded_box(size, -1) }).is_err()
+    assert (attempt { sdf.rounded_box(size, 4.1) }).is_err()
+    assert (attempt { sdf.rounded_box(Vec3(6, 0, 5), 1) }).is_err()
+    let b = sdf.rounded_box(size, 3, round: 0.5)
+    assert b.size() == size
+    assert b.distance(corner) == a.distance(corner)
+    assert b.distance(Vec3(5, 0, 3)) == sdf.plate(size, round: 3).distance(Vec3(5, 0, 3))
+    assert (attempt { sdf.rounded_box(size, 0.25, round: 0.5) }).is_err()
+    assert (attempt { sdf.rounded_box(size, 3, round: 1.5) }).is_err()
+}

@@ -8,7 +8,7 @@ const DIGITS = "0123456789abcdef"
 
 /// Two small digits for each byte: ```hex.encode(b"\x0f\xa0") == "0fa0"```
 @alias("to_hex") pub fn encode(data: [u8]) -> String notrap {
-    if const target.ARCH == "arm64" {
+    if const target.ENGINE != "interp" && target.ARCH == "arm64" {
         if !mem.computing() {
             mut out: List<u8> = [0; 2 * data.len()]
             rk_hex_encode(mem.ptr(data), data.len(), mem.ptr(out), 0)
@@ -36,7 +36,7 @@ impl [u8] {
 }
 
 fn decoded(text: str) -> List<u8> ! Error {
-    if const target.ARCH == "arm64" {
+    if const target.ENGINE != "interp" && target.ARCH == "arm64" {
         if !mem.computing() && text.len() % 2 == 0 {
             mut out: List<u8> = [0; text.len() / 2]
             if rk_hex_decode(mem.ptr(text.bytes()), text.len(), mem.ptr(out)) >= 0 { return Ok(out) }
@@ -77,7 +77,7 @@ pub fn decode_into(text: str, mut out: [u8]) -> int ! Error {
     if text.len() % 2 != 0 { return Err(Error("hex: an odd number of digits", Format)) }
     let size = text.len() / 2
     if out.len() < size { return Err(Error("hex: output is too short", Format)) }
-    if const target.ARCH == "arm64" {
+    if const target.ENGINE != "interp" && target.ARCH == "arm64" {
         if size > 0 && !mem.computing() {
             let n = rk_hex_decode(mem.ptr(text.bytes()), text.len(), mem.ptr(out))
             mem.touch(mut out)

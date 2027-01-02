@@ -1,0 +1,308 @@
+//! Exercise typed imports against the session implementation, with an
+//! independent head width, nontrivial rotary factors and a sliding mask.
+use nn.{Mat, Vector}
+
+fn source(arch: str, separate: bool, mixed: bool = false) -> weights.Weights {
+    mut w = weights.Weights()
+    let routed = arch.ends_with("moe")
+    mut rng = Rng(seed: 219)
+    if routed {
+        w.set_metadata(f"{arch}.expert_count", 3)
+        w.set_metadata(f"{arch}.expert_used_count", 2)
+        w.set_metadata(f"{arch}.expert_feed_forward_length", 16)
+        if separate { w.set_metadata(f"{arch}.expert_shared_feed_forward_length", 12) }
+    }
+    token.Tokenizer.train("small decoder", vocabulary: 256).to_gguf(mut w)
+    w.set_metadata("general.architecture", arch)
+    for (name, n) in [("block_count", 2), ("context_length", 24), ("embedding_length", 8),
+                      ("feed_forward_length", 16), ("attention.head_count", 3),
+                      ("attention.key_length", 4), ("attention.sliding_window", 3)] {
+        w.set_metadata(f"{arch}.{name}", n)
+    }
+    w.set_metadata(f"{arch}.attention.head_count_kv", if mixed { [1, 3] } else { [1, 1] })
+    w.set_metadata(f"{arch}.rope.scaling.type", "linear")
+    w.set_metadata(f"{arch}.rope.scaling.factor", 1.25)
+    w.set_metadata(f"{arch}.rope.freq_base_swa", 450.0)
+    w.add("rope_freqs.weight", Vector.from([1.5, 2.0], [2]))
+    w.add("token_embd.weight", Mat.randn([256, 8], mut rng, scale: 0.25))
+    if separate { w.add("output.weight", Mat.randn([256, 8], mut rng, scale: 0.25)) }
+    w.add("output_norm.weight", Vector.full([8], 0.85))
+    for i in 0..2 {
+        let p = f"blk.{i}"
+        let kv = if i == 1 && mixed { 12 } else { 4 }
+        for name in ["attn_norm", "ffn_norm"] { w.add(f"{p}.{name}.weight", Vector.full([8], 0.84)) }
+        if arch == "gemma3" {
+            w.add(f"{p}.post_attention_norm.weight", Vector.full([8], 0.7))
+            w.add(f"{p}.post_ffw_norm.weight", Vector.full([8], 0.8))
+        }
+        for (name, n) in [("q", 12), ("k", kv), ("v", kv)] {
+            let key = f"{p}.attn_{name}"
+            w.add(f"{key}.weight", Mat.randn([n, 8], mut rng, scale: 0.22))
+            if arch.starts_with("qwen2") { w.add(f"{key}.bias", Vector.randn([n], mut rng, scale: 0.1)) }
+            if (arch.starts_with("qwen3") || arch == "gemma3") && name != "v" {
+                w.add(f"{key}_norm.weight", Vector.from([0.5, 1.5, 0.7, 1.2], [4]))
+            }
+        }
+        w.add(f"{p}.attn_output.weight", Mat.randn([8, 12], mut rng, scale: 0.2))
+        if routed {
+            w.add(f"{p}.ffn_gate_inp.weight", Mat.randn([3, 8], mut rng, scale: 0.2))
+            for (field, rows, cols) in [("up", 16, 8), ("gate", 16, 8), ("down", 8, 16)] {
+                let name = f"{p}.ffn_{field}"
+                let experts = Tensor<f32, [_, _, _]>.randn([3, rows, cols], mut rng, scale: 0.2)
+                w.add(f"{name}_exps.weight", experts)
+                if separate {
+                    let shape = if field == "down" { [8, 12] } else { [12, 8] }
+                    w.add(f"{name}_shexp.weight", Mat.randn(shape, mut rng, scale: 0.2))
+                }
+            }
+            if separate { w.add(f"{p}.ffn_gate_inp_shexp.weight", Mat.randn([1, 8], mut rng, scale: 0.2)) }
+            continue
+        }
+        w.add(f"{p}.ffn_up.weight", Mat.randn([16, 8], mut rng, scale: 0.2))
+        if arch != "llama" { w.add(f"{p}.ffn_gate.weight", Mat.randn([16, 8], mut rng, scale: 0.2)) }
+        w.add(f"{p}.ffn_down.weight", Mat.randn([8, 16], mut rng, scale: 0.2))
+    }
+    w
+}
+
+fn compare(m: llm.Model, logits: Mat<_, 256>, ids: [int]) -> f32 ! Error {
+    mut session = m.f32_projections().session()
+    assert logits.shape == [ids.len(), 256]
+    mut worst: f32 = 0
+    for (i, id) in ids.enumerate() {
+        let row = session.feed([id])?
+        assert logits[i].argmax() == Vector.from(row, [256]).argmax()
+        for j in 0..256 {
+            assert logits[i, j].is_finite() && row[j].is_finite()
+            worst = worst.max((logits[i, j] - row[j]).abs())
+        }
+    }
+    assert worst < 0.0001
+    Ok(worst)
+}
+
+fn check(arch: str, untied: bool, ids: [int]) ! Error {
+    let w = source(arch, untied)
+    let m = llm.load(w)?
+    assert m.depth() == 2
+    assert m.block_shape(1)? == llm.BlockShape(8, 12, 4, 3, 1, 16, 0)
+    mut full = m.typed_decoder<256, 8, 16, 4, 12>()?
+    mut packed = m.packed_decoder<256, 8, 16, 4, 12>()?
+    assert full.output.is_some() == untied && packed.output.is_some() == untied
+    let a = compare(m, full(ids), ids)?
+    let b = compare(m, packed(ids), ids)?
+    let state = safetensors.encode(full)
+    let small = safetensors.encode(packed)
+    assert small.len() < state.len()
+    let (first, g) = nn.value_and_grad(|v| v.loss(ids), full)
+    let (other, h) = nn.value_and_grad(|v| v.loss(ids), packed)
+    assert first == full.loss(ids) && other == packed.loss(ids)
+    assert (first - other).abs() < 0.00001
+    mut adam = nn.AdamW(lr: 0.0001)
+    mut small_adam = nn.AdamW(lr: 0.0001)
+    adam.try_step(mut full, g)?
+    small_adam.try_step(mut packed, h)?
+    assert full.loss(ids) < first && packed.loss(ids) < other
+    assert safetensors.encode(full) != state && safetensors.encode(packed) != small
+    print((arch, untied, a, b))
+}
+
+fn mixed(ids: [int]) ! Error {
+    let m = llm.load(source("qwen2", false, mixed: true))?
+    assert m.typed_decoder<256, 8, 16, 4, 12>().is_err()
+    assert m.packed_decoder<256, 8, 16, 4, 12>().is_err()
+    assert m.typed_block<8, 12, 4, 12>(0).is_err()
+    assert m.typed_attention<8, 4>(0).is_err()
+    assert m.typed_attention<8, 4, 12>(1).is_err()
+    assert m.typed_ffn<8, 16>(0, expert: 0).is_err()
+    assert m.block_shape(2).is_err() && m.block_shape(-1).is_err()
+    let a = m.typed_block<8, 16, 4, 12>(0, packed: true)?
+    let b = m.typed_block<8, 16, 12, 12>(1, packed: true)?
+    let blocks = nn.Stack<8>([a, b])
+    assert m.decoder_with<255, 8>(blocks).is_err()
+    _ = compare(m, m.decoder_with<256, 8>(blocks)?(ids), ids)?
+    _ = compare(m, m.packed_decoder_with<256, 8>(blocks)?(ids), ids)?
+}
+
+fn adapters(ids: [int], method: finetune.Tuning) ! Error {
+    let w = source("qwen2", true)
+    mut config = finetune.Config(method:, context: 24, rank: 2, alpha: 3)
+    if method != Full {
+        config.targets = ["token_embd", "attn_q", "attn_v", "ffn_up", "ffn_down", "output"]
+    }
+    mut job = finetune.load(w, config)?
+    let initial = job.evaluate(ids)?.loss
+    _ = job.step(ids)?
+    _ = job.step(ids)?
+    let m = job.model()?
+    if method == Full {
+        assert job.adapter_decoder<256, 8, 16, 4, 12>().is_err()
+        assert job.adapter<8, 12, 2>("blk.0.attn_q.weight").is_err()
+        assert m.adapter<8, 12, 2>("blk.0.attn_q.weight").is_err()
+    } else {
+        let a = job.adapter<8, 12, 2>("blk.0.attn_q.weight")?
+        let b = m.adapter<8, 12, 2>("blk.0.attn_q.weight")?
+        assert a.base.is_nf4() == (method == QLoRA)
+        assert a.up == b.up && a.down == b.down && a.up.flatten().any(|v| v != 0)
+        let x = Mat<_, 8>.full([2, 8], -0.25)
+        assert a(x) == b(x)
+        let q = job.linear<8, 12>("blk.0.attn_q.weight")?
+        assert (a(x) - q(x)).flatten().all(|v| v.abs() < 0.000005)
+    }
+    if method == Full {
+        // Full commits the trainable matrix values into a new file-backed model.
+        _ = compare(m, m.typed_decoder<256, 8, 16, 4, 12>(packed: true)?(ids), ids)?
+        _ = compare(m, m.packed_decoder<256, 8, 16, 4, 12>()?(ids), ids)?
+    } else {
+        assert m.typed_decoder<256, 8, 16, 4, 12>(packed: true).is_err()
+        assert m.packed_decoder<256, 8, 16, 4, 12>().is_err()
+    }
+    let snapshot = m.typed_decoder<256, 8, 16, 4, 12>()?
+    let loss = snapshot.loss(ids)
+    let updated = job.evaluate(ids)?.loss
+    assert updated != initial && (updated - f64(loss)).abs() < 0.0001
+    let err = compare(m, snapshot(ids), ids)?
+    _ = job.step(ids)?
+    assert snapshot.loss(ids) == loss
+    print((method, updated, err))
+}
+
+fn routed(arch: str, shared: bool, ids: [int]) ! Error {
+    let m = llm.load(source(arch, shared))?
+    assert m.block_shape(0)? == llm.BlockShape(8, 12, 4, 3, 1, 16, 3)
+    assert m.typed_block<8, 16, 4, 12>(0).is_err()
+    assert m.typed_moe<8, 16, 2, 12>(0).is_err()
+    assert m.typed_ffn<8, 16>(0).is_err() && m.typed_ffn<8, 16>(0, expert: 3).is_err()
+    if shared { assert m.typed_moe<8, 16, 3>(0).is_err() }
+    mut mixture = m.typed_moe<8, 16, 3, 12>(0)?
+    assert mixture.normalize == (arch == "qwen3moe") && mixture.used == 2
+    assert mixture.shared.is_some() == shared && mixture.shared_gate.is_some() == shared
+    mixture.experts[1] = m.typed_ffn<8, 16>(0, expert: 1, packed: true)?
+    let a = m.assemble_block<8>(0, m.typed_attention<8, 4, 12>(0)?, mixture)?
+    let b = m.typed_block<8, 16, 4, 12, 3, 12>(1)?
+    let stack = nn.Stack<8>([a, b])
+    _ = compare(m, m.decoder_with<256, 8>(stack)?(ids), ids)?
+    mut full = m.typed_decoder<256, 8, 16, 4, 12, 3, 12>()?
+    let packed = m.packed_decoder<256, 8, 16, 4, 12, 3, 12>()?
+    let da = compare(m, full(ids), ids)?
+    let db = compare(m, packed(ids), ids)?
+    let (before, mut g) = nn.value_and_grad(|d| d.loss(ids), full)
+    assert before == full.loss(ids) && (before - packed.loss(ids)).abs() < 0.00001
+    mut seen = Set<String>()
+    nn.named_parameters(mut g, |p, xs| {
+        assert xs.all(|v| v.is_finite())
+        if xs.any(|v| v != 0) { seen.insert(p.to_string()) }
+    })
+    for i in 0..2 {
+        assert seen.contains(f"blocks.layers.{i}.feed_forward.router.weight")
+        if shared { assert seen.contains(f"blocks.layers.{i}.feed_forward.shared_gate.weight") }
+    }
+    mut opt = nn.AdamW(lr: 0.0001)
+    opt.try_step(mut full, g)?
+    assert full.loss(ids) < before
+    print((arch, shared, da, db))
+}
+
+fn active(arch: str, untied: bool, method: finetune.Tuning, ids: [int]) ! Error {
+    let w = source(arch, untied)
+    let moe = arch.ends_with("moe")
+    mut targets: List<String> = ["token_embd", "attn_q", "attn_k", "attn_v", "attn_output"]
+    if untied { targets.push("output") }
+    if moe { targets.extend(["ffn_gate_inp", "ffn_up_exps", "ffn_gate_exps", "ffn_down_exps"]) }
+    else { targets.extend(["ffn_up", "ffn_down"]) }
+    let cfg = finetune.Config(method:, context: 20, targets:, rank: 2, alpha: 5, lr: 0.001)
+    mut trainer = finetune.load(w, cfg)?
+    _ = trainer.step(ids)?
+    _ = trainer.step(ids)?
+    let m = trainer.model()?
+    mut net = if moe { m.packed_decoder<256, 8, 16, 4, 12, 3, 12>(adapters: true)? }
+              else { m.packed_decoder<256, 8, 16, 4, 12>(adapters: true)? }
+    assert net.output.is_some() == untied && net.table_update.is_some()
+    let largest = compare(m, net(ids), ids)?
+    let (loss, mut g) = nn.value_and_grad(|v| v.loss(ids), net)
+    let before = trainer.evaluate(ids)?.loss
+    assert loss == net.loss(ids) && (f64(loss) - before).abs() < 0.0001
+    mut table = 0
+    mut out = 0
+    mut query = 0
+    nn.named_parameters(mut g, |name, xs| {
+        assert xs.all(|x| x.is_finite())
+        if xs.any(|x| x != 0) {
+            if name.starts_with("table_update.") { table += xs.len() }
+            if name.starts_with("output.") { out += xs.len() }
+            if name.contains(".query.") { query += xs.len() }
+        }
+    })
+    assert table == 528 && query > 0
+    assert out == (if untied { 528 } else { 0 })
+    mut only = if moe { trainer.adapter_decoder<256, 8, 16, 4, 12, 3, 12>()? }
+               else { trainer.adapter_decoder<256, 8, 16, 4, 12>()? }
+    let parameters = trainer.plan().parameters
+    assert nn.parameter_count(only) == parameters && parameters < nn.parameter_count(net)
+    let (fixed, factors) = nn.value_and_grad(|v| v.loss(ids), only)
+    assert fixed == loss && only(ids) == net(ids)
+    let full = safetensors.decode(safetensors.encode(g))?
+    let grads = safetensors.decode(safetensors.encode(factors))?
+    let initial = safetensors.encode(only)
+    let file = safetensors.decode(initial)?
+    mut size = 0
+    for t in file.tensors() {
+        assert t.name.ends_with(".up") || t.name.ends_with(".down")
+        let a = grads.get(t.name).unwrap()
+        let b = full.get(t.name).unwrap()
+        assert a.shape == t.shape && a.shape == b.shape && a.data == b.data
+        size += t.data.len()
+    }
+    assert size == 4 * parameters && grads.tensors().len() == file.tensors().len()
+    mut adam = nn.AdamW(lr: 0.0001)
+    adam.try_step(mut only, factors)?
+    assert only.loss(ids) < loss
+    assert trainer.with_adapters(net).is_err()
+    let back = trainer.with_adapters(only)?
+    assert back.steps() == 0 && trainer.steps() == 2
+    assert (back.evaluate(ids)?.loss - f64(only.loss(ids))).abs() < 0.0001
+    assert compare(back.model()?, only(ids), ids)? < 0.0001
+    let dir = fs.temp_dir()?
+    let path = f"{dir}/update.gguf"
+    back.save_adapter(path)?
+    let attached = finetune.adapter_on(w, path)?
+    let rebuilt = if moe { attached.adapter_decoder<256, 8, 16, 4, 12, 3, 12>()? }
+                  else { attached.adapter_decoder<256, 8, 16, 4, 12>()? }
+    assert safetensors.encode(rebuilt) == safetensors.encode(only) && rebuilt(ids) == only(ids)
+    assert attached.evaluate(ids)?.loss == back.evaluate(ids)?.loss
+    fs.remove(dir, all: true)?
+    mut broken = only
+    broken.input_scale = 0.5
+    assert trainer.with_adapters(broken).is_err()
+    broken = only
+    nn.named_parameters(mut broken, |_, mut values| values[0] = f32.NAN)
+    assert trainer.with_adapters(broken).is_err()
+    mut other = w
+    other.set_metadata("general.name", "unrelated GGUF with the same shapes")
+    assert finetune.load(other, cfg)?.with_adapters(only).is_err()
+    assert trainer.evaluate(ids)?.loss == before && trainer.steps() == 2
+    safetensors.load_into(file, mut only)?
+    assert safetensors.encode(only) == initial && only(ids) == net(ids)
+    mut opt = nn.AdamW(lr: 0.0001)
+    opt.try_step(mut net, g)?
+    assert net.loss(ids) < loss && trainer.evaluate(ids)?.loss == before
+    print((method, arch, untied, largest, loss, net.loss(ids)))
+}
+
+fn main() ! Error {
+    let ids = [10, 5, 3, 1, 5, 8]
+    for arch in ["llama", "qwen2", "qwen3", "gemma3"] {
+        for untied in [false, true] { check(arch, untied, ids)? }
+    }
+    for arch in ["qwen2moe", "qwen3moe"] {
+        for shared in [false, true] { routed(arch, shared, ids)? }
+    }
+    mixed(ids)?
+    for method in [finetune.Tuning.LoRA, QLoRA, Full] { adapters(ids, method)? }
+    for method in [finetune.Tuning.LoRA, QLoRA] {
+        for arch in ["qwen2", "qwen3moe"] {
+            for untied in [false, true] { active(arch, untied, method, ids)? }
+        }
+    }
+    print("typed snapshots, both heads and mixed widths ok")
+}

@@ -5,7 +5,7 @@ fn tens(v: u8) -> int { (v + 5) / 10 * 10 }
 
 fn what(data: [u8], word: str) -> String {
     match glb.decode(data, max: 20_000_000) {
-        Err(e) => if e.text.contains(word) { f"Err {word}" } else { f"Err but: {e.text}" }
+        Err(e) => if !word.is_empty() && e.text.contains(word) { f"Err {word}" } else { f"Err but: {e.text}" }
         Ok(s) => {
             let m = s.flatten().mesh
             if m.triangles.is_empty() { return "no triangles" }
@@ -54,6 +54,7 @@ fn main() ! Error {
         if got == want { same += 1 } else { wrong += 1; print(f"{name}: {got}, not {want}") }
     }
     print(f"{same} files as expected, {wrong} not")
+    assert same > 0 && wrong == 0
 }
 
 fn damage(data: [u8], first: int) {

@@ -1,0 +1,10 @@
+//! spec: 9.3 user extensions must not take over a library repair
+//! error: E0308 at 6:40
+//! error: E0326 at 9:75
+impl http.Method { fn as_str(self) -> str { "wrong" } }
+fn echo(x: str) -> str { x }
+fn verb(r: http.Request) -> str { echo(r.method) }
+enum Fault { Missing, Storage }
+impl List<int> ! Error { fn map_err(self, f: fn(Error) -> Fault) -> List<int> ! Fault { Ok([1]) } }
+fn read(db: sql.Db) -> int ! Fault { db.query<int>("select x from absent")?.len() }
+fn main() {}

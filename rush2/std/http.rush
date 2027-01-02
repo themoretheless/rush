@@ -19,6 +19,11 @@ fn name_of(m: Method) -> str { METHODS.find(|x| x.1 == m).unwrap().0 }
 
 impl Show for Method { fn show(self, mut w: String) { w += name_of(self) } }
 
+impl Method {
+    /// The word sent over HTTP. ```Method.Delete.as_str() == "DELETE"```
+    pub fn as_str(self) -> str { name_of(self) }
+}
+
 /// A request: one that a server got, where `url` is `/path?query`, or one for `http.send`, where it is the whole address. The names of the
 /// headers are in small letters.
 ///
@@ -218,6 +223,11 @@ fn answer(status: int, kind: str, body: str) -> Response { Response(status, {"co
 /// assert e.kind == Refused
 /// ```
 @cold pub fn send(r: Request, timeout: Duration = Duration.from_secs(30), max: int = 64 * MIB, check: bool = true) -> Response ! Error uses net {
+    send_to(r, timeout, max, check, true)
+}
+
+// A session bound to one endpoint (MCP) must not forward calls to a redirect.
+@cold fn send_to(r: Request, timeout: Duration, max: int, check: bool, redirects: bool) -> Response ! Error uses net {
     let deadline = time.limit(timeout)
     mut (now, u) = (r, Url.parse(r.url)?)
     mut left = REDIRECTS_MOST
@@ -226,8 +236,14 @@ fn answer(status: int, kind: str, body: str) -> Response { Response(status, {"co
         let doing = name_of(now.method)
         if u.scheme != "http" && u.scheme != "https" { return Err(sys.refuse(Unsupported, doing, name, "an address of the web begins with http:// or https://")) }
         let (m, body) = exchange(now, u, doing, name, max, deadline)?
+        // The driver can require an exact transcript for a loopback test.
+        // Every real response counts, including successes and redirects.
+        let expected = sys.http_expecting()
+        if expected && !sys.http_match(f"{doing} {now.url} {m.status}") {
+            return Err(sys.refuse(Status(m.status), doing, name, f"unexpected HTTP response ({m.status})"))
+        }
         let leads = [301, 302, 303, 307, 308].contains(m.status)
-        if leads && let Some(to) = m.headers.get("location") {
+        if redirects && leads && let Some(to) = m.headers.get("location") {
             let next = Url.parse(joined(now.url, to)).context(f"{doing} `{name}`: the answer leads to an address that is damaged")?
             if next.scheme != u.scheme {
                 // Nothing goes from a protected connection to an open one by itself, and nobody asked for the other port
@@ -247,7 +263,7 @@ fn answer(status: int, kind: str, body: str) -> Response { Response(status, {"co
                 continue
             }
         }
-        if check && m.status >= 400 {
+        if check && m.status >= 400 && !expected {
             mut why = f"the answer is {m.status} {wire.words_of(m.status)}"
             let said = str.from_utf8_lossy(body[..body.len().min(400)]).trim()
             if !said.is_empty() && said != wire.words_of(m.status) { why += ": "; sys.put_visible(mut why, said, 200) }

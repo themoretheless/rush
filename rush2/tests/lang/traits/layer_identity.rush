@@ -1,0 +1,29 @@
+//! spec: 7.1, 11.5 two layers with the same local name may do different work
+//! expect:
+//! | (true, true, true)
+//! | (true, true, 0)
+use nn.{Layer, Vector}
+struct ReLU { }
+impl Layer<[2], [2]> for ReLU {
+    fn call(self, x: Vector<2>) -> Vector<2> { x.silu() }
+}
+struct Wrap<T> { f: T }
+fn short<T>(x: T) -> str { T.name }
+fn full<T>(x: T) -> str { T.qualified_name }
+type Net = dyn Layer<[2], [2]>
+
+fn main() {
+    let mine = ReLU()
+    let builtin = nn.ReLU()
+    print((short(mine) == short(builtin), full(builtin) == "std.nn.ReLU",
+           full(Wrap(mine)) != full(Wrap(builtin))))
+    mut model: Net = mine
+    let base: Net = builtin
+    let x = Vector<2>.from([-1.0, 2.0], [2])
+    assert model(x) != base(x)
+    let grad = nn.grad(|p| p(x).mean(), base)
+    mut opt = nn.SGD<Net>()
+    let different = nn.parameter_layout(model) != nn.parameter_layout(base)
+    let rejected = opt.try_step(mut model, grad).is_err()
+    print((different, rejected, opt.steps_done()))
+}

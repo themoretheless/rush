@@ -1,0 +1,42 @@
+//! From rush2/ run build/rush --allow fs.read --allow proc tests/model_checks.rush.
+//! Check the original corpus without cached proofs and independently check the compiler's proposed text.
+fn require_notes(file: str, checked: proc.Output) ! Error {
+    if checked.status != 0 { return Err(Error(f"{file} {checked.stdout}{checked.stderr}")) }
+    let messages = json.parse<List<Json>>(checked.stdout)?
+    for m in messages {
+        let code = m.get("code").and_then(|v| v.as_str()) ?? ""
+        if !code.starts_with("N") { return Err(Error(f"{file} {checked.stdout}")) }
+    }
+}
+
+fn check_one(rush: str, file: str) ! Error {
+    let before = fs.read_bytes(file)?
+    require_notes(file, proc.run(rush, ["check", "--no-proof-cache", "--json", file], check: false)?)?
+    require_notes(f"{file} --paranoid", proc.run(rush, ["check", "--paranoid", "--no-proof-cache", "--json", file], check: false)?)?
+    let fixed = proc.run(rush, ["fix", "--no-proof-cache", "--show", file])?.stdout
+    if fixed.trim().is_empty() { return Err(Error(f"{file} has no program after repair")) }
+    let again = proc.run(rush, ["check", "--no-proof-cache", "--copies", "--json", "-"], input: fixed, check: false)?
+    require_notes(f"{file} after repair", again)?
+    let stable = proc.run(rush, ["fix", "--no-proof-cache", "--show", "-"], input: fixed)?.stdout
+    if stable != fixed { return Err(Error(f"{file} repair was not idempotent")) }
+    if fs.read_bytes(file)? != before { return Err(Error(f"{file} changed on disk")) }
+}
+
+fn main() ! Error {
+    let rush = path.join(env.current_dir(), "build/rush")
+    mut files: List<String> = []
+    for e in fs.read_dir("tests/models")? {
+        if !e.is_dir && e.name.ends_with(".rush") { files.push(e.path) }
+    }
+    files.sort()
+    assert files.len() == 60, f"expected 60 programs, found {files.len()}"
+    mut passed = 0
+    for file in files {
+        match check_one(rush, file) {
+            Ok(_) => { passed += 1 }
+            Err(e) => eprint(f"{file} {e}")
+        }
+    }
+    print(f"models: {passed}/{files.len()} checked normally and with --paranoid, repairs stable, sources unchanged")
+    if passed != files.len() { exit(1) }
+}

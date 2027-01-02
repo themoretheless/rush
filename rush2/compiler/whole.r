@@ -105,14 +105,18 @@ fn whole_check(mut s: Service, list: int, file: int, cell: bool) -> int {
         files_read(s)
         if file >= 0 { now = code_parse(s, name, cell, false) }
     }
-    if s.f.dg.errors.n > 0 { return now }
-    mut o = ob_new(s.f)
-    for d in irange(1, s.f.de.kind.n) {
-        let k2 = s.f.de.kind.d[d]
-        if (k2 == D_FN() || !s.w.testing && (k2 == D_TEST() || k2 == D_BENCH())) && pkg_of(s.f, d) != 1 { prove_body(s.f, o, d) }
-    }
-    say_end(s.f)
+    whole_contracts(s.f, s.w.testing)
     return now
+}
+
+fn whole_contracts(mut f: Front, testing: bool) {
+    if f.dg.errors.n > 0 { return }
+    mut o = ob_new(f)
+    for d in irange(1, f.de.kind.n) {
+        let k2 = f.de.kind.d[d]
+        if (k2 == D_FN() || !testing && (k2 == D_TEST() || k2 == D_BENCH())) && pkg_of(f, d) != 1 { prove_body(f, o, d) }
+    }
+    say_end(f)
 }
 
 fn whole_types(mut s: Service, list: int, file: int, cell: bool) {
@@ -138,12 +142,16 @@ fn whole_types(mut s: Service, list: int, file: int, cell: bool) {
         }
     }
     if file >= 0 { ints_push(s.f.mods, list) ; ints_push(s.f.modfile, file) }
-    collect(s.f)
-    sig_all(s.f, 0)
-    check_program(s.f, false)
-    if s.f.dg.errors.n == 0 { sums_check(s.f) }
-    if s.f.dg.errors.n == 0 { secret_check(s.f) }
-    say_end(s.f)
+    whole_validate(s.f)
+}
+
+fn whole_validate(mut f: Front) {
+    collect(f)
+    sig_all(f, 0)
+    check_program(f, false)
+    if f.dg.errors.n == 0 { sums_check(f) }
+    if f.dg.errors.n == 0 { secret_check(f) }
+    say_end(f)
 }
 
 // The certain repairs of the last check, carried back into the text without our additions. false: there was none
@@ -406,22 +414,216 @@ fn cell_main(s: Service, list: int, mut tests: Ints) -> int {
 // RIR of everything that `start` reaches, or of the tests: false = there is a message, or `why` says what is wrong with the compiler
 // tests: those that are compiled as well; every: all of the project instead
 fn whole_lower(mut s: Service, mut g: Low, start: int, tests: Ints, every: bool, mut why: Bytes) -> bool {
-    mut e = eval_new(s.f)
     for q in irange(0, tests.n) { inst_of(s.f, g, rnum(s.f.ast.rf.d[tests.d[q]]), 0, IK_TEST()) }
     if every {
         g.s.dbg = 1
         for d in irange(1, s.f.de.kind.n) { if s.f.de.kind.d[d] == D_TEST() && pkg_of(s.f, d) == 0 { inst_of(s.f, g, d, 0, IK_TEST()) } }
     }
-    mut good = lower_first(s.f, g, e, start)
+    g.s.ext.tabs.persist = s.w.on && s.w.testing && s.w.kept.n > 0
+    if g.s.ext.tabs.persist { g.s.ext.tabs.copied = 1 }
+    mut traits = ints_new(4)
+    if g.s.ext.tabs.persist { cell_record_traits(s.f, traits) }
+    if traits.n > 0 || record_calls(s.f, s.w.job.lib) { return cell_record_lower(s, g, start, traits, why) }
+    return whole_generate(s.f, g, start, why)
+}
+
+// Constructing a model and differentiating it can happen in two different
+// cells. Its tables need their recorded call slot from the first cell on.
+fn cell_record_traits(f: Front, mut traits: Ints) {
+    for t in irange(1, f.ty.kind.n) {
+        if f.ty.kind.d[t] != K_DYN() { continue }
+        let d = f.ty.a.d[f.ty.a.d[t]]
+        if !rec_opted(f, d) { continue }
+        mut known = false
+        for i in irange(0, traits.n) { if traits.d[i] == d { known = true } }
+        if !known { ints_push(traits, d) }
+    }
+}
+
+// The session keeps its own declarations, source positions and closure types.
+// Run the same recording pass as a file build on a private set of texts. In
+// particular, never add generated slots to the shared library or to s.w.old.
+fn cell_record_files(mut j: Job, mut f: Front, lib: int, traits: Ints) -> bool {
+    j.lib = lib
+    // whole_told may have appended the author's text after the checked files.
+    let count = if f.src.was.n == 0 { f.src.starts.n } else { f.src.was.n }
+    mut name = bytes_new(64)
+    mut text = bytes_new(65536)
+    for i in irange(0, count) {
+        name.n = 0
+        text.n = 0
+        put_name(name, f.nm, f.src.names.d[i])
+        put_slice(text, f.src.text.d, f.src.starts.d[i], file_end(f, i) - f.src.starts.d[i])
+        job_file(j, name, text)
+    }
+    mut r = recs_new(f)
+    for i in irange(0, traits.n) { rec_request(r, traits.d[i]) }
+    return job_record_with(j, f, r)
+}
+
+// A draft can shadow a file. A cell can omit unrelated modules. Reuse
+// exactly the selection that passed whole_types, including the cell parser.
+fn cell_record_parse(mut j: Job, old: Front, mut f: Front, cell: int) {
+    f.va.lenient = 1
+    mut x = lexer_new(f)
+    mut p = parser_new(f)
+    job_read(j, f, x, p, 0, j.lib)
+    collect(f)
+    p.own = j.lib
+    mut text = bytes_new(65536)
+    for i in irange(j.lib, j.nfrom.n) {
+        text.n = 0
+        put_slice(text, j.text.d, j.tfrom.d[i], j.tsize.d[i])
+        file_add(f, name_of(f.nm, j.name.d, j.nfrom.d[i], j.nsize.d[i]), text)
+    }
+    for m in irange(j.lib, old.modfile.n) { lex_file(f, x, old.modfile.d[m]) }
+    for m in irange(j.lib, old.modfile.n) {
+        let i = old.modfile.d[m]
+        let list = if i == cell { parse_cell(f, p, i) } else { parse_file(f, p, i) }
+        ints_push(f.mods, list)
+        ints_push(f.modfile, i)
+    }
+    whole_validate(f)
+}
+
+// The recorder can insert library declarations and methods in the middle
+// of a trait. Corresponding functions and tests still have the same start
+// in the original module, even when several tests have the same name.
+fn cell_record_key(f: Front, d: int, edits: bool) -> int {
+    let at = f.ast.at.d[f.de.node.d[d]]
+    let pos = if edits { place_told(f, at) } else { at }
+    return ((f.de.mod.d[d] + 1) << 32) + pos - f.src.starts.d[file_of(f, pos)]
+}
+fn cell_record_ids(old: Front, f: Front, mut into: Ints, mut back: Ints) {
+    mut index = imap_new(64)
+    upto(into, old.de.kind.n)
+    upto(back, f.de.kind.n)
+    for d in irange(1, old.de.kind.n) {
+        let k = old.de.kind.d[d]
+        if (k == D_FN() || k == D_TEST()) && pkg_of(old, d) != 1 {
+            imap_put(index, cell_record_key(old, d, false), d)
+        }
+    }
+    for d in irange(1, f.de.kind.n) {
+        let k = f.de.kind.d[d]
+        if (k == D_FN() || k == D_TEST()) && pkg_of(f, d) != 1 {
+            let src = imap_get(index, cell_record_key(f, d, true))
+            if src > 0 && old.de.kind.d[src] == k && into.d[src] == 0 {
+                into.d[src] = d
+                back.d[d] = src
+            }
+        }
+    }
+}
+
+// place_told follows edits backwards. Edits made for the cell precede
+// recording, so a stack trace still names a line in the author's text.
+fn cell_record_places(old: Front, mut f: Front) {
+    if old.src.was.n == 0 { return }
+    let rows = f.src.wrows
+    f.src.wrows = ints_new(rows.n + old.src.wrows.n + 1)
+    for i in irange(0, old.src.wrows.n) {
+        let adjust = if i % 3 == 1 { f.src.wedits.n } else { 0 }
+        ints_push(f.src.wrows, old.src.wrows.d[i] + adjust)
+    }
+    for i in irange(0, rows.n) { ints_push(f.src.wrows, rows.d[i]) }
+    for i in irange(0, old.src.wedits.n) { ints_push(f.src.wedits, old.src.wedits.d[i]) }
+    for i in irange(0, old.src.was.n) {
+        let a = old.src.was.d[i]
+        if a == 0 { continue }
+        mut text = bytes_new(256)
+        put_slice(text, old.src.text.d, old.src.starts.d[a], file_end(old, a) - old.src.starts.d[a])
+        f.src.was.d[i] = file_add(f, f.src.names.d[i], text)
+    }
+}
+
+fn cell_record_front(mut j: Job, s: Service, cell: int) -> Front {
+    mut f = front_keyed(s.seed)
+    for turn in irange(0, 4) {
+        cell_record_parse(j, s.f, f, cell)
+        if !lens_more(f) || turn == 3 { break }
+        f = lens_front(f)
+    }
+    whole_contracts(f, s.w.testing)
+    job_told(j, f)
+    return f
+}
+
+// A complete draft must be differentiable before check can accept it.
+// Keep the original front for target ranges, holes, repairs and later tries.
+fn cell_record_check(mut s: Service) {
+    if !s.w.real || s.f.dg.errors.n > 0 || !record_calls(s.f, s.w.job.lib) { return }
+    mut j = job_new()
+    let none = ints_new(4)
+    if !cell_record_files(j, s.f, s.w.job.lib, none) { say_end(s.f) ; return }
+    let f = cell_record_front(j, s, 0 - 1)
+    // Refusals by the recorder are already in s.f. A type or contract
+    // error in a generated copy is reported at the corresponding source.
+    for i in irange(0, f.dg.errors.n) {
+        let d = f.dg.errors.d[i]
+        let file = file_of(f, f.dg.at.d[d])
+        let at = place_told(f, f.dg.at.d[d])
+        let offset = at - f.src.starts.d[file_of(f, at)]
+        let pos = min2(s.f.src.starts.d[file] + offset, file_end(s.f, file))
+        err(s.f, f.dg.code.d[d], pos, pos)
+        put_slice(s.f.dg.text, f.dg.text.d, f.dg.msg.d[d], f.dg.msgn.d[d])
+    }
+    say_end(s.f)
+}
+
+fn cell_record_lower(mut s: Service, mut g: Low, start: int, traits: Ints, mut why: Bytes) -> bool {
+    mut j = job_new()
+    if !cell_record_files(j, s.f, s.w.job.lib, traits) { say_end(s.f) ; return false }
+    let cell = if s.w.on && s.w.testing { s.file } else { 0 - 1 }
+    mut f = cell_record_front(j, s, cell)
+    mut into = ints_new(64)
+    mut back = ints_new(64)
+    if f.dg.errors.n == 0 { cell_record_ids(s.f, f, into, back) }
+    cell_record_places(s.f, f)
+    if f.dg.errors.n == 0 {
+        if cell_record_code(g, f, start, into, back, why) { return true }
+    }
+    if f.dg.errors.n > 0 { s.f = f }
+    return false
+}
+
+fn cell_record_code(mut g: Low, mut f: Front, start: int, into: Ints, back: Ints, mut why: Bytes) -> bool {
+    // All roots requested by the service are concrete, with no type arguments.
+    mut fresh = low_new(f)
+    fresh.s.dbg = g.s.dbg
+    fresh.s.ext.tabs.persist = g.s.ext.tabs.persist
+    fresh.s.ext.tabs.copied = g.s.ext.tabs.copied
+    for x in irange(0, g.s.ist.d.n) {
+        let d = into.d[g.s.ist.d.d[x]]
+        if d == 0 || g.s.ist.args.d[x] != 0 { put_str(why, "missing recorded declaration") ; return false }
+        inst_of(f, fresh, d, 0, g.s.ist.kind.d[x])
+    }
+    if start != 0 && into.d[start] == 0 { put_str(why, "missing recorded entry point") ; return false }
+    if !whole_generate(f, fresh, into.d[start], why) { return false }
+    // The session, bench runner and test selector refer to original declarations.
+    for x in irange(0, fresh.s.ist.d.n) {
+        let d = fresh.s.ist.d.d[x]
+        let orig = if d > 0 && d < back.n { back.d[d] } else { 0 }
+        if orig == 0 && fresh.s.ist.kind.d[x] == IK_TEST() { put_str(why, "missing source test") ; return false }
+        fresh.s.ist.d.d[x] = orig
+    }
+    g.m = fresh.m
+    g.s = fresh.s
+    return true
+}
+
+fn whole_generate(mut f: Front, mut g: Low, start: int, mut why: Bytes) -> bool {
+    mut e = eval_new(f)
+    mut good = lower_first(f, g, e, start)
     if good {
         mut w = flow_make()
         let blind = g.t.lost == 1
         if !blind { flow_solve(g.t, w) }
         if w.er.n > 0 { put_str(why, "the memory analysis cannot read what the lowering tells it") ; return false }
-        good = lower_second(s.f, g, e, b2i(blind))
+        good = lower_second(f, g, e, b2i(blind))
     }
-    say_end(s.f)
-    if s.f.dg.errors.n > 0 { return false }
+    say_end(f)
+    if f.dg.errors.n > 0 { return false }
     if !good { put_str(why, "the lowering stopped without a message") ; return false }
     verify_ir(g.m)
     if g.m.bad != 0 { put_slice(why, g.m.msg.d, 0, g.m.msg.n) ; return false }

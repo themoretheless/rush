@@ -1,0 +1,47 @@
+//! Deadline for subprocesses with and without a stdin pipe, including a write that never finishes.
+fn main() ! Error {
+    let args = env.args()
+    if !args.is_empty() {
+        if args[0] == "early" {
+            print("done", end: "")
+            return
+        }
+        if args[0] == "both" {
+            print("a".repeat(131072), end: "")
+            eprint("b".repeat(131072), end: "")
+            print(term.read_all()?, end: "")
+            return
+        }
+        if args[0] == "echo" {
+            print(term.read_all()?, end: "")
+            return
+        }
+        time.sleep(Duration.from_secs(4))
+        print("late")
+        return
+    }
+
+    let limit = Duration.from_millis(400)
+    let large = "0123456789abcdef".repeat(32768)
+    for payload in ["", "small input", large] {
+        let start = time.now()
+        let got = proc.run(env.program(), ["slow"], input: payload, timeout: limit, check: false)
+        let elapsed = start.elapsed()
+        let status = match got { Err(e) => f"{e.kind}", Ok(o) => f"exit {o.status}" }
+        print(f"input={payload.len()} result={status} elapsed={elapsed}")
+        assert got.err().unwrap().kind == Timeout
+        assert elapsed >= limit && elapsed < Duration.from_secs(4)
+
+        let before = time.now()
+        let ok = proc.run(env.program(), ["echo"], input: payload, timeout: Duration.from_secs(20))?
+        assert ok.status == 0 && ok.stdout == payload && ok.stderr.is_empty()
+        print(f"echo={payload.len()} elapsed={before.elapsed()}")
+    }
+
+    // Both output pipes fill before the child reads from its input pipe.
+    let both = proc.run(env.program(), ["both"], input: large, timeout: Duration.from_secs(20))?
+    assert both.status == 0 && both.stdout == "a".repeat(131072) + large && both.stderr == "b".repeat(131072)
+    let early = proc.run(env.program(), ["early"], input: large, timeout: Duration.from_secs(4))?
+    assert early.status == 0 && early.stdout == "done" && early.stderr.is_empty()
+    print("duplex and early close passed")
+}

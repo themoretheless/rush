@@ -31,8 +31,17 @@ are text, made from the text and the types of the author, at the end of the file
 
 An expression is *touched* when a variable that holds something recorded stands in it, and *recorded* when it is touched and its type is `f32` or holds tensors of `f32`.
 A tensor inside of a copy is always a `Rec`; an `f32` variable is one when something recorded is assigned to it. A function of the program gets one copy for each set of `f32`
-parameters that are recorded. Refused with E0350, at the expression of the author: comparisons, index notation, single elements, texts of recorded values, `mut` parameters with tensors,
-functions of the library without a twin, a recorded number times a tensor, structures with parameters, functions that do not stand in the call themselves. `[2]`: the first of these.
+parameters that are recorded. A generic layer such as `Linear<i, o>` keeps its dimension parameters on the recorded copy. A field pattern binds the corresponding recorded fields. A call such as `net.head(x)` uses the recorded copy of the selected `call` method.
+
+`nn.grad(net.head, x)` captures the head with constant weights and records the input as a leaf. In `nn.grad(|n| n(x), net)` the network supplies the leaves. The compiler chooses fresh recorder, argument and receiver names before emitting source fragments, so names such as `rec_t` in user code keep their bindings. [The structure tests](../tests/std/llm/struct_blocks.rush) compare both forms with analytic derivatives. [The decoder](../examples/llm/blocks.rush) uses a list of blocks and tied input and output weights.
+
+For a trait method the recorder finds the body for the actual receiver and matches arguments by parameter position. In [the trait test](../tests/std/llm/recorded_traits.rush), `x:` in the call binds `data` in the implementation. A file-level helper that records `Score<n>` declares `n` itself. Its free parameters are collected from the actual type, so a repeated dimension is bound once. A dynamic receiver or an abstract bound without a known implementation gives `E0350` before code generation.
+
+The helper maps a fixed-size array with `record.enter_array` in index order. This preserves `[Layer; n]` even before the size is known. [The array test](../tests/std/llm/recorded_arrays.rush) checks two elements and a 257-element array, including the zero gradients between its two used endpoints.
+
+In `nn.check_grad(make_layer(), x)` the compiler binds the receiver at the first argument and passes a pair of closures to `record.check_layer_grad`. This keeps the recorded evaluation and the plain evaluations on identical weights. [The callback tests](../tests/std/llm/recorded_callbacks.rush) use counters to verify evaluation order, including named arguments.
+
+Supported index expressions are lowered in `compiler/record.r`. An unsupported operation on a recorded value, such as a library call without a recorded counterpart, is refused at the source expression with E0350.
 
 `rush fix` does not write the copies. The reference model does the same without copies: `record`, `to_twin`, `recorded_op` in `tests/lang/tools/model/tens.py`.
 

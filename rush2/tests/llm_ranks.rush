@@ -1,0 +1,44 @@
+//! Opt-in end-to-end launcher test. Run the precompiled executable with
+//! a fresh RUSH_DDP_KEY. No GPU is needed to test CUDA ordinal selection.
+fn worker(args: [str]) ! Error {
+    assert args == ["worker", "two words", "a=b", "Пример"]
+    let rank = int.parse(env.get("RANK").unwrap())?
+    assert 0 <= rank < 3 && env.get("LOCAL_RANK") == Some(f"{rank}")
+    assert env.get("WORLD_SIZE") == Some("3")
+    assert env.get("MASTER_ADDR") == Some("127.0.0.1")
+    let devices = ["2", "0", "3"]
+    assert env.get("CUDA_VISIBLE_DEVICES") == Some(devices[rank])
+    mut group = distributed.from_env(timeout: Duration.from_secs(45))?
+    assert group.rank() == rank && group.size() == 3
+    let x = f32(rank + 1)
+    // Cross the 1 MiB boundary. A different final row catches a misplaced
+    // tail even if all the ranks made the same mistake.
+    mut g = Tensor<f32, [_]>.full([262145], x)
+    g[262144] = -x
+    let stat = group.reduce(mut g, x, rank + 1, [7; 32])?
+    let mean: f32 = 14.0 / 6.0
+    assert stat.tokens == 6 && stat.loss == mean
+    assert g.flatten()[..262144].all(|v| v == mean) && g[262144] == -mean
+    group.barrier("checked all gradients")?
+    group.close()
+}
+
+fn narrow_environment(program: str) ! Error uses env("RUSH_DDP_KEY"), listen, proc {
+    distributed.launch(program, ["unexpected"], 2)
+}
+
+fn narrow_program(program: str) ! Error uses env, listen, proc("unrelated-rush-worker.exe") {
+    distributed.launch(program, ["unexpected"], 2)
+}
+
+fn main() ! Error {
+    let args = env.args()
+    if args == ["unexpected"] { return Err(Error("a worker crossed a permission boundary")) }
+    if !args.is_empty() { worker(args)?; return }
+    assert narrow_environment(env.program()).err().unwrap().kind == Denied
+    assert narrow_program(env.program()).err().unwrap().kind == Denied
+    let old = env.get("RANK")
+    distributed.launch(env.program(), ["worker", "two words", "a=b", "Пример"], 3, cuda: [2, 0, 3])?
+    assert env.get("RANK") == old
+    print("launcher, three workers, device ordinals and weighted gradient passed")
+}

@@ -21,6 +21,7 @@ struct Reach { una: Ints, snap: Ints, dead: int }
 struct Adds { quiet: Ints,                  // closures whose effects are mistakes: the values of a lazy text
               added: Ints, filled: Ints, adding: int, // m[k] += v: variable, place, type; for each variable 1 = something else changes it
               refs: Ints, moves: Ints, watch: int, // check_alive.r
+              bodies: Ints,                 // HTTP bodies passed as text: diagnostic, function, parameter
               recv: int }                   // receiver of the method whose arguments are read
 struct Uses { read: Ints, before: Ints, change: Ints, chnode: Ints, copyof: Ints, capof: Ints, value: Ints, log: Ints, seq: int,
               caps: Ints,                   // outer variables that the open closures use
@@ -74,7 +75,7 @@ fn check_empty() -> Check {
         fl: Reach { una: ints_new(16), snap: ints_new(64), dead: 0 },
         us: Uses { read: ints_new(64), before: ints_new(64), change: ints_new(64), chnode: ints_new(64), copyof: ints_new(64), capof: ints_new(64), value: ints_new(64),
                    log: ints_new(64), seq: 0, caps: ints_new(64), insts: ints_new(256), got: ints_new(16), wall: 0, meta: 0, todo: ints_new(256), edges: ints_new(1024), drops: ints_new(64), holds: ints_new(16), hid: ints_new(64), cell: 0, defs0: 0, needless: 0, grow: 0, claim: 0,
-                   num: ints_new(64), asint: ints_new(64), starts: ints_new(16), brk: ints_new(16), mp: Adds { quiet: ints_new(16), added: ints_new(16), filled: ints_new(64), adding: 0, refs: ints_new(16), moves: ints_new(16), watch: 0, recv: 0 }, callee: 0, block: 0, early: 0 },
+                   num: ints_new(64), asint: ints_new(64), starts: ints_new(16), brk: ints_new(16), mp: Adds { quiet: ints_new(16), added: ints_new(16), filled: ints_new(64), adding: 0, refs: ints_new(16), moves: ints_new(16), watch: 0, bodies: ints_new(4), recv: 0 }, callee: 0, block: 0, early: 0 },
         pm: pats_new(), work: ints_new(256), out: ints_new(64), nm: ints_new(128) }
 }
 

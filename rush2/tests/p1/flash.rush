@@ -1,0 +1,47 @@
+// The driver records the actual Metal return status and CPU calls in a
+// private standard library. Compare all three gradients to ordinary attention.
+struct Inputs {
+    q: Tensor<f32, [_, _, _]>
+    k: Tensor<f32, [_, _, _]>
+    v: Tensor<f32, [_, _, _]>
+}
+
+fn error(x: [f32], y: [f32]) -> f32 {
+    assert x.len() == y.len()
+    mut worst: f32 = 0
+    for i in 0..x.len() {
+        let delta = (x[i] - y[i]).abs()
+        assert delta < 1e-4, f"index {i} diff {delta}"
+        worst = worst.max(delta)
+    }
+    worst
+}
+
+fn run(t: int, d: int, causal: bool) {
+    mut rng = Rng(seed: 239)
+    let q = Tensor<f32, [_, _, _]>.randn([t, 2, d], mut rng, scale: 0.5)
+    let k = Tensor<f32, [_, _, _]>.randn([t, 2, d], mut rng, scale: 0.5)
+    let v = Tensor<f32, [_, _, _]>.randn([t, 2, d], mut rng, scale: 0.5)
+    let g = Tensor<f32, [_, _, _]>.randn([t, 2, d], mut rng, scale: 0.5)
+    let input = Inputs(q, k, v)
+    print(f"case {t} {d} {causal}")
+    let cpu = nn.flash_attention_cpu(q, k, v, causal: causal).0
+    let auto = nn.flash_attention(q, k, v, causal: causal)
+    let gpu = nn.flash_attention_gpu(q, k, v, causal: causal)
+    let da = error(cpu.flatten(), auto.flatten())
+    let dg = error(cpu.flatten(), gpu.flatten())
+    let want = nn.grad(|x| (nn.attention(x.q, x.k, x.v, causal: causal) * g).sum(), input)
+    let got = nn.grad(|x| (nn.flash_attention(x.q, x.k, x.v, causal: causal) * g).sum(), input)
+    let dq = error(want.q.flatten(), got.q.flatten())
+    let dk = error(want.k.flatten(), got.k.flatten())
+    let dv = error(want.v.flatten(), got.v.flatten())
+    print(f"diff auto={da:.2e} explicit={dg:.2e} dq={dq:.2e} dk={dk:.2e} dv={dv:.2e}")
+}
+
+fn main() {
+    for t in [319, 320] {
+        for d in [128, 129] {
+            for causal in [false, true] { run(t, d, causal) }
+        }
+    }
+}

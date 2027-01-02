@@ -143,6 +143,16 @@ impl<s> Tensor<f32, s> {
 }
 
 impl<n, k> Tensor<f32, [n, k]> {
+    /// Product with row-major projection weights, without a second matrix for the transpose.
+    pub fn matmul_transposed<m>(self, weight: Tensor<f32, [m, k]>) -> Tensor<f32, [n, m]> {
+        assert self.shape[1] == weight.shape[1], "the input width and projection width differ"
+        if n > 0 && m > 0 && k > 0 {
+            mut out = Tensor<f32, [n, m]>.zeros([n, m])
+            if sys.rk_gemm_f32(n, m, k, self.items, k, weight.items, k, mut out.items, m, 0, 2) == 0 { return out }
+        }
+        self.matmul(weight.transpose())
+    }
+
     /// The product of two matrices; every element is a sum in rising order, whatever computes it:
     /// ```let a = Tensor<f32, [_, _]>.from([1.0, 2.0, 3.0, 4.0], [2, 2]); a.matmul(a).flatten() == [7.0, 10.0, 15.0, 22.0]```
     @alias("mm") pub fn matmul<m>(self, b: Tensor<f32, [k, m]>) -> Tensor<f32, [n, m]> {
@@ -174,7 +184,7 @@ impl<n, k> Tensor<f32, [n, k]> {
         let r[j, i] = self[i, j]
         r
     }
-    /// The nearest numbers of a packed format; k is a multiple of its block: `f16 bf16 i8` 1, `q8_0 q4_0 mxfp4` 32, `q4_k q5_k q6_k` 256:
+    /// The nearest numbers of a packed format; k is a multiple of its block: `f16 bf16 i8` 1, `q8_0 q4_0 q5_0 mxfp4` 32, `q4_k q5_k q6_k` 256:
     /// ```Tensor<f32, [_, _]>.full([2, 32], 127.0).quantize<q8_0>().dequantize()[1, 31] == 127.0```
     @alias("quantized") pub fn quantize<K: Packed>(self) -> Tensor<K, [n, k]> {
         assert k % K.block() == 0, f"rows of {k} elements cannot be cut into blocks of {K.block()}"
@@ -377,6 +387,29 @@ impl Packed for q4_0 {
         q4_0(scale: f16(scale), q: q)
     }
     fn get(self, i: int) -> f32 { f32(self.scale) * f32(int(nibble(self.q, i, 16)) - 8) }
+}
+
+/// 32 numbers of 5 bits with one scale. The fifth bits are stored in index order before the 16 pairs of nibbles.
+@prelude @layout(c) pub struct q5_0 { scale: f16, high: [u8; 4], q: [u8; 16] }
+impl Packed for q5_0 {
+    fn block() -> int { 32 }
+    /// The number farthest from 0 becomes -16: ```Tensor<f32, [_, _]>.full([1, 32], -2.0).quantize<q5_0>()[0, 5] == -2.0```
+    fn pack(xs: [f32]) -> Self {
+        let scale = xs[farthest(xs)] / -16
+        let per = inverse(scale)
+        mut (high, q) = ([u8(0); 4], [u8(0); 16])
+        for i in 0..32 {
+            let code = u8.saturating((xs[i] * per + 16.5).floor()).min(31)
+            high[i / 8] |= code >> 4 << i % 8
+            q[i % 16] |= (code & 15) << i / 16 * 4
+        }
+        q5_0(scale: f16(scale), high: high, q: q)
+    }
+    fn get(self, i: int) -> f32 {
+        let low = self.q[i % 16] >> (i / 16 * 4) & 15
+        let code = low | (self.high[i / 8] >> i % 8 & 1) << 4
+        f32(self.scale) * f32(int(code) - 16)
+    }
 }
 
 /// 32 numbers of 4 bits (a sign, two bits of exponent, one of fraction) with one power of two: x = 2^(e - 127) * v

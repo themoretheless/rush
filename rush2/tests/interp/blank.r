@@ -230,7 +230,7 @@ fn bl_function(mut t: Blank, f: int, v: int, rounds: int, given: bool) {
         } else {
             let tight = if given { named } else { bl_is_exact(t, v) }
             if tight { exact = true }
-            bl_compare(t, f, v, words, tight)
+            bl_compare(t, f, v, words, tight, if given { 0 } else { bl_cases(t.m.ins.op[v]) })
         }
         if t.bad > 20 { return }
         round += 1
@@ -248,7 +248,28 @@ fn bl_try(mut t: Blank, f: int, way: int) -> int {
     return bl_run(t, f)
 }
 
-fn bl_compare(mut t: Blank, f: int, v: int, words: int, tight: bool) {
+// All bits of AND, OR, XOR and BSL are independent. In addition to the
+// random runs, try every assignment of 0 or 1 to the unknown inputs of
+// each output bit. Complementing both operands together misses e.g.
+// (0 | 1) -> (1 | 0). This does not advance the random stream.
+fn bl_cases(op: int) -> int {
+    if op == O_VBSL() { return 8 }
+    if (op >= O_AND() && op <= O_XOR()) || (op >= O_VAND() && op <= O_VXOR()) { return 4 }
+    return 0
+}
+
+fn bl_case(mut t: Blank, f: int, bits: int) -> int {
+    t.vm.args.n = 0
+    for i in irange(0, t.v.n) {
+        let operand = if t.ty.d[i] == T_V() { i >> 1 } else { i }
+        let fill = 0 - ((bits >> operand) & 1)
+        let value = bor(t.v.d[i] & ~t.mask.d[i], fill & t.mask.d[i])
+        ints_push(t.vm.args, bl_as(t.ty.d[i], value))
+    }
+    return bl_run(t, f)
+}
+
+fn bl_compare(mut t: Blank, f: int, v: int, words: int, tight: bool, cases: int) {
     let at = t.v.n + 1 + t.vm.c.place.d[v]          // the first frame holds the arguments and place 0
     for i in irange(0, words) {
         t.r[i] = t.vm.r[at + i]
@@ -256,8 +277,10 @@ fn bl_compare(mut t: Blank, f: int, v: int, words: int, tight: bool) {
         t.r[4 + i] = 0
     }
     mut way = 1
-    while way < (if tight { 40 } else { 12 }) {
-        if bl_try(t, f, way) != 0 {
+    let samples = if tight { 40 } else { 12 }
+    while way < samples + cases {
+        let status = if way < samples { bl_try(t, f, way) } else { bl_case(t, f, way - samples) }
+        if status != 0 {
             bl_wrong(t, f, v, "the function does not run")
             return
         }

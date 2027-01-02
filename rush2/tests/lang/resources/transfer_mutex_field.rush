@@ -1,0 +1,31 @@
+//! spec: 3.3, 3.4 a cell may take an optional list of resources from a field without closing the other field
+//! expect:
+//! | ok
+//! | left
+//! | right
+struct Files { files: List<File>, label: str }
+struct Pair { first: Files?, second: File }
+fn pass(p: Pair) -> Mutex<Files?> ! Error {
+    let m = Mutex(p.first)
+    mut other = p.second
+    other.write("right")
+    other.close()?
+    m
+}
+fn main() ! Error {
+    let d = fs.temp_dir()?
+    let a = path.join(d, "a.txt")
+    let b = path.join(d, "b.txt")
+    let pair = Pair(Files([fs.create(a)?], "ok"), fs.create(b)?)
+    let m = pass(pair)?
+    m.lock(|mut x| {
+        if let Some(item) = mut x {
+            print(item.label)
+            item.files[0].write("left")
+            item.files[0].close()?
+        }
+        Ok(())
+    })?
+    print(fs.read_text(a)?)
+    print(fs.read_text(b)?)
+}

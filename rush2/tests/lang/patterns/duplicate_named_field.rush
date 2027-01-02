@@ -1,0 +1,7 @@
+//! spec: 1.3 the same field cannot be bound twice
+//! error: E0316 at 5:14: q
+struct Block { q, k: int }
+fn main() {
+    let { q, q: other, .. } = Block(1, 2)
+    print(q + other)
+}

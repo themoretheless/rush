@@ -1,0 +1,32 @@
+//! A variable-length record array. Compare *all* fields, including duplicate
+//! rows, to the source. Use the same system message and history as 3a-chat.
+struct Line { text: str, count: int, price: f64 }
+struct Invoice { number: str, lines: List<Line>, total: f64 }
+
+fn main() ! Error {
+    let model = llm.open(env.args()[0], context: 16384, memory: 8 * GIB)?
+    mut chat = model.chat(system: "You answer briefly.")
+    _ = chat.send("What is a fillet?")?
+    let before = chat.messages.len()
+    let apple = Line("apple", 2, 3.0)
+    let tea = Line("tea", 4, 7.0)
+    let bread = Line("bread", 1, 2.0)
+    let cases = [
+        ("Invoice number: 420. One line. Description: apple. Quantity: 2. Price per item: 3. Total: 6.\n",
+         Invoice("420", [apple], 6.0)),
+        ("Invoice number: 555. One line. Description: tea. Quantity: 4. Price per item: 7. Total: 28.\n",
+         Invoice("555", [tea], 28.0)),
+        ("Invoice number: 62. Two lines. Description: tea. Quantity: 4. Price per item: 7. Description: apple. Quantity: 2. Price per item: 3. Total: 34.\n",
+         Invoice("62", [tea, apple], 34.0)),
+        ("Invoice number: 83. Two lines. Description: bread. Quantity: 1. Price per item: 2. Description: bread. Quantity: 1. Price per item: 2. Total: 4.\n",
+         Invoice("83", [bread, bread], 4.0))
+    ]
+    for (scan, expected) in cases {
+        chat.messages.truncate(before)
+        let question = f"Copy the data of this invoice:\n{scan}"
+        let got = chat.ask<Invoice>(question)?
+        assert got == expected, json.stringify(got)
+        assert chat.messages.len() == before + 2 && chat.messages[before].text == question
+        print(json.stringify(got))
+    }
+}

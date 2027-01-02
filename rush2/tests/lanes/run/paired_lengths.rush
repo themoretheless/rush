@@ -35,6 +35,41 @@ fn same(a: P, b: P) {
     assert u64.from_bits(a.z) == u64.from_bits(b.z)
 }
 
+// Scale the two lanes of a paired division separately. Check the
+// effect of preserving lane order through that extra product.
+@inline(never)
+fn scaled(u: P, v: P, scale: f64, other: f64, rounds: int) -> (P, P) {
+    mut a = u
+    mut b = v
+    for _ in 0..rounds {
+        let n = a.norm2()
+        let m = b.norm2()
+        a = a.step(scale * (0.01 / (n * n.sqrt())))
+        b = b.step(other * (0.01 / (m * m.sqrt())))
+    }
+    (a, b)
+}
+
+// A factor from the second lane changes every iteration.
+@inline(never)
+fn varying(u: P, v: P, scale: f64, rounds: int) -> (P, P) {
+    mut a = u
+    mut b = v
+    for _ in 0..rounds {
+        let n = a.norm2()
+        let m = b.norm2()
+        a = a.step(scale * (0.01 / (n * n.sqrt())))
+        b = b.step(b.x * (0.01 / (m * m.sqrt())))
+    }
+    (a, b)
+}
+
+@inline(never)
+fn scalar(p: P, scale: f64) -> P {
+    let n = p.norm2()
+    p.step(scale * (0.01 / (n * n.sqrt())))
+}
+
 fn check(u: P, v: P, rounds: int) {
     let (a, b) = update(u, v, rounds)
     mut x = u
@@ -45,6 +80,27 @@ fn check(u: P, v: P, rounds: int) {
     }
     same(a, x)
     same(b, y)
+    let (c, d) = varying(u, v, 0.25, rounds)
+    x = u
+    y = v
+    for _ in 0..rounds {
+        x = scalar(x, 0.25)
+        y = scalar(y, y.x)
+    }
+    same(c, x)
+    same(d, y)
+    for scale in [0.0, -0.0, -2.25, 0.75] {
+        let other = scale - 0.375
+        let (s, t) = scaled(u, v, scale, other, rounds)
+        x = u
+        y = v
+        for _ in 0..rounds {
+            x = scalar(x, scale)
+            y = scalar(y, other)
+        }
+        same(s, x)
+        same(t, y)
+    }
 }
 
 // Two sums may be packed by one pairwise add. Multiplying by the

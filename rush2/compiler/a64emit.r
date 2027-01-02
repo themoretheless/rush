@@ -193,12 +193,18 @@ fn out_check(mut c: A64, m: Ir, i: int, gap: int) {
             undo = check_undo(c, i, how, d, n, k)
         }
     }
+    if c.p.y[i] == 2 {
+        // A 32-bit ADDS with carry has an exact 33-bit result. Restore
+        // bit 32 only in the cold stub for the conversion diagnostic.
+        left = L_X() + (n << 8)
+        undo = enc_logi(1, 1, logic_code(1 << 32, 1)) + (n << 5) + n
+    }
     let l = stub_new(c, c.q.site.d[q], left, right, undo, m.ins.pos[c.p.v[i]])
     if c.p.y[i] == 1 {
         out_branch(c, c.p.w[i] + d, 0, l)
         return
     }
-    out_plain(c, i, gap)
+    if c.p.y[i] != 2 { out_plain(c, i, gap) }
     out_branch(c, 0, c.p.x[i], l)
 }
 

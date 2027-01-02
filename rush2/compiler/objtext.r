@@ -54,6 +54,21 @@ fn ot_hex(mut r: ObjText, mut b: Bytes) {
 fn read_obj(mut m: Ir, mut o: Obj, text: Bytes) -> int {
     mut r = ObjText { s: bytes_new(text.n), p: 0, entry: 0 - 1 }
     put_slice(r.s, text.d, 0, text.n)
+    // A packed position has only 13 bits for the interned file name.
+    // Reserve those names before thousands of function and relocation names.
+    while r.p < r.s.n {
+        ot_blank(r)
+        if r.p < r.s.n && r.s.d[r.p] == 108 {
+            let tag = ot_word(r, m)
+            if name_is(m.names, tag, "line") {
+                ot_int(r)
+                ot_word(r, m)
+            }
+        }
+        while r.p < r.s.n && r.s.d[r.p] != 10 { r.p += 1 }
+        r.p += 1
+    }
+    r.p = 0
     while r.p < r.s.n && m.bad == 0 {
         ot_line(r, m, o)
         while r.p < r.s.n && r.s.d[r.p] != 10 { r.p += 1 }

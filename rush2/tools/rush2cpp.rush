@@ -10714,6 +10714,7 @@ impl Tr {
 struct StdIndex {
     std_map: Map<String, String>,
     types_map: Map<String, String>,
+    members: Set<(String, String)>,
 }
 
 fn find_root_here() -> (String, String) ! TrErr {
@@ -10769,7 +10770,8 @@ fn build_std_index(root: str) -> StdIndex ! TrErr {
     }
     std_map["decimal"] = path.join(path.join(std_dir, "core"), "decimal.rush")
     mut types_map = Map<String, String>()
-    let re_pub = match Regex.new("^\\s*(?:@\\w+(?:\\([^)]*\\))?\\s+)*pub (?:struct|enum|trait|type) ([A-Z]\\w*)") {
+    mut members = Set<(String, String)>()
+    let decl = match Regex.new("^\\s*(?:@\\w+(?:\\([^)]*\\))?\\s+)*(pub )?(?:extern )?(struct|enum|trait|type|fn|const|static) (\\w+)") {
         Ok(r) => r,
         Err(e) => return Err(io_err(e)),
     }
@@ -10779,13 +10781,16 @@ fn build_std_index(root: str) -> StdIndex ! TrErr {
             Err(e) => return Err(io_err(e)),
         }
         for ln in txt.lines() {
-            if let Some(mt) = re_pub.find(ln) {
-                let tn = (mt.groups[0] ?? "").to_string()
-                if !types_map.contains(tn) { types_map[tn] = m }
+            if let Some(mt) = decl.find(ln) {
+                let kind = mt.groups[1] ?? ""
+                let tn = (mt.groups[2] ?? "").to_string()
+                members.insert((m, tn))
+                if mt.groups[0] != None && ["struct", "enum", "trait", "type"].contains(kind)
+                    && 'A' <= tn.byte_at(0) <= 'Z' && !types_map.contains(tn) { types_map[tn] = m }
             }
         }
     }
-    Ok(StdIndex(std_map: std_map, types_map: types_map))
+    Ok(StdIndex(std_map: std_map, types_map: types_map, members: members))
 }
 
 fn replace_word_boundary(text: str, word: str, repl: str) -> String {
@@ -10856,7 +10861,7 @@ fn apart_mods(mut mods: Map<String, String>) -> Map<String, String> ! TrErr {
 fn needed_mods(idx: StdIndex, text: str, have: Map<String, String>) -> Map<String, String> ! TrErr {
     mut out = have
     mut todo = [text.to_string()]
-    let re_mod = match Regex.new("\\b([a-z][a-z0-9_]*)\\s*\\.\\s*[A-Za-z_]") {
+    let re_mod = match Regex.new("\\b([a-z][a-z0-9_]*)\\s*\\.\\s*([A-Za-z_]\\w*)") {
         Ok(r) => r,
         Err(e) => return Err(io_err(e)),
     }
@@ -10870,7 +10875,9 @@ fn needed_mods(idx: StdIndex, text: str, have: Map<String, String>) -> Map<Strin
         mut words = Set<String>()
         for m in re_mod.find_all(s) {
             let w = (m.groups[0] ?? "").to_string()
-            if idx.std_map.contains(w) { words.insert(w) }
+            // A field or method on a local variable can look like a module
+            // access. Require an actual member before pulling in a dependency.
+            if idx.members.contains((w, (m.groups[1] ?? "").to_string())) { words.insert(w) }
         }
         mut own = Set<String>()
         for (_, nm) in scan_own_decls(s)? { own.insert(nm) }
@@ -10898,6 +10905,18 @@ fn needed_mods(idx: StdIndex, text: str, have: Map<String, String>) -> Map<Strin
         }
     }
     Ok(out)
+}
+
+test "a receiver is only a possible module when the member exists" {
+    let (root, _) = find_root_here().unwrap()
+    let idx = build_std_index(root).unwrap()
+    let locals = needed_mods(idx, "net.positions.len() + weights.enumerate().count()", Map()).unwrap()
+    assert locals.is_empty()
+    let real = needed_mods(idx, "geo.icosphere(1).positions", Map()).unwrap()
+    assert real.contains("geo") && real.contains("geom")
+    let with_names = needed_mods(idx, "sdf.sphere(1).distance(Vec3.ZERO) + Rng(7).f32()", Map()).unwrap()
+    assert with_names.contains("sdf") && with_names.contains("rand")
+    assert !with_names.contains("net") && !with_names.contains("weights")
 }
 
 fn build_cpp(root: str, here: str, text: str, opts: [String], name: str) -> String ! TrErr {

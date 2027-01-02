@@ -1,0 +1,39 @@
+//! A factory can use the index, mutate a captured RNG or fail.
+use nn.{Stack, Linear, Mat, ReLU, Identity}
+type X = Mat<_, 3>
+
+fn main() ! Error {
+    let x = X.from([1, -2, 3, -4, 5, -6], [2, 3])
+    mut rng = Rng(seed: 151)
+    mut calls = 0
+    mut stack = Stack<3>.init(3, |i| {
+        assert calls == i
+        calls += 1
+        if i == 1 { ReLU() } else { Linear<3, 3>.init(mut rng) }
+    })
+    assert calls == 3 && stack.len() == 3
+    let y = stack(x)
+    let layer = stack.remove(1)
+    assert layer(x) == x.relu()
+    stack.insert(1, layer)
+    assert stack(x) == y
+    let frozen = Stack<3>.try_init(3, |i| {
+        if i == 1 { return Ok(ReLU()) }
+        Ok(Linear<3, 3>.init(mut rng).freeze()?)
+    })?
+    let dx = nn.grad(|v| frozen(v).sum(), x)
+    assert dx.flatten().any(|v| v != 0)
+    assert nn.check_grad(|v| frozen(v).mean(), x, 0.001) < 0.001
+    let empty = Stack<3>.init(0, |_| Identity())
+    assert empty(x) == x && empty.len() == 0
+    mut seen = 0
+    assert Stack<3>.try_init(-1, |_| { seen += 1; Ok(Identity()) }).is_err()
+    assert seen == 0
+    let failure = Stack<3>.try_init(5, |i| {
+        seen += 1
+        if i == 2 { return Err(Error("stop")) }
+        Ok(Identity())
+    })
+    assert failure.is_err() && seen == 3
+    print("stack factories ok")
+}

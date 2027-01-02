@@ -1,0 +1,14 @@
+//! spec: 6.4 whole shape matches every axis
+//! expect:
+//! | 8
+//! trap: slice at 8
+//! stderr: tensor dimensions differ
+//! stderr: expected equal sizes for dimension s (a.shape[1] == b.shape[1]
+use nn.Mat
+fn same<s>(a, b: Tensor<f32, s>) -> int { a.shape[0] + b.shape[1] }
+fn main() {
+    let n = int.parse("3") ?? 0
+    let x = Mat.zeros([n, 5])
+    print(same(x, x))
+    print(same(x, Mat.zeros([n, 4])))
+}

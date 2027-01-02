@@ -7488,7 +7488,11 @@ impl Tr {
             self.cur = -1
             mut gens = Set<String>()
             for g in self.ast.nodes[im].items2 { gens.insert(self.ast.nodes[g].name) }
-            let ok = self.match_ty(self.ast.nodes[im].ty, t, mut sub, gens)
+            mut ok = self.match_ty(self.ast.nodes[im].ty, t, mut sub, gens)
+            // Calls can borrow text as bytes, but a generic receiver is invariant.
+            if ok && self.ty_k(t) == "nom" {
+                ok = self.parse_ty_node(self.ast.nodes[im].ty, sub, false).ok() == Some(t)
+            }
             self.mod_name = save_mod
             self.cur = save_cur
             if ok { out.push((im, sub)) }
@@ -8302,6 +8306,15 @@ impl Tr {
 
     fn world(mut self, mod_nm: str, name: str, n: int) -> ExVal ! Error {
         let cargs = self.ast.nodes[n].items
+        if mod_nm == "sys" && name == "random" && cargs.len() == 2 {
+            let dst = self.ast.nodes[cargs[0]].e
+            if self.ast.nodes[dst].k != "mut" { return Err(self.no("sys.random needs a mutable byte list", n)) }
+            let (ty, value) = self.place(self.ast.nodes[dst].place)?
+            if ty != self.ty_wrap("list", TY_U8) { return Err(self.no("sys.random needs a mutable byte list", n)) }
+            let count = self.exw(self.ast.nodes[cargs[1]].e, TY_INT)?
+            let line = self.ast.nodes[n].line
+            return ev_c(TY_UNIT, f"({{ __auto_type dst_ = &({value}); int64_t n_ = {count}; CHECK(15, n_ >= 0, {line}); if (n_) {{ ROOM(*dst_, n_, {line}); arc4random_buf(dst_->p + dst_->n, n_); dst_->n += n_; }} }})")
+        }
         if mod_nm == "fs" && name == "read_bytes" {
             let rt = self.ty_wrap("res", self.ty_wrap("list", TY_U8))
             let crt = self.ct(rt)?

@@ -231,7 +231,8 @@ fn main() ! Error {
     let head = """fn page(a: str, b: str, c: str, d: str) {
     print(json.stringify(html.format(f"<h1 title=\\"{a}\\" class='x {b}'>{c}</h1><a href=\\"{d}\\" onclick='go({a})'>{b}</a><script>let v = [{c}, {d}];</script><p>{a}</p>").text))
 }"""
-    let (got, err) = run_prog(f"{head}\nfn main() {{\n    {calls.join(\"\\n    \")}\n}}\n")?
+    let body = calls.join("\n    ")
+    let (got, err) = run_prog(f"{head}\nfn main() {{\n    {body}\n}}\n")?
     mut wrong = (got.len() - n).abs()
     if wrong > 0 { print(f"html: {got.len()} of {n} {err}") }
     for i in 0..got.len().min(n) {

@@ -43,14 +43,14 @@ const ROUNDS_512: [u64; 80] = [
 // Some processors of x86-64 have none for SHA-256; those for SHA-512 are not used there
 @trusted("runtime/x64/sha.S") extern fn rk_sha256_ready() -> int uses none
 fn blocks_256(mut state: [u32; 8], data: [u8]) noalloc {
-    if const target.ARCH == "arm64" { if !mem.computing() { rk_sha256_blocks(mem.ptr(state), mem.ptr(data), data.len() / 64); return } }
-    if const target.ARCH == "x86_64" {
+    if const target.ENGINE != "interp" && target.ARCH == "arm64" { if !mem.computing() { rk_sha256_blocks(mem.ptr(state), mem.ptr(data), data.len() / 64); return } }
+    if const target.ENGINE != "interp" && target.ARCH == "x86_64" {
         if !mem.computing() && rk_sha256_ready() == 1 { rk_sha256_blocks(mem.ptr(state), mem.ptr(data), data.len() / 64); return }
     }
     plain_256(mut state, data)
 }
 fn blocks_512(mut state: [u64; 8], data: [u8]) noalloc {
-    if const target.ARCH == "arm64" { if !mem.computing() { rk_sha512_blocks(mem.ptr(state), mem.ptr(data), data.len() / 128); return } }
+    if const target.ENGINE != "interp" && target.ARCH == "arm64" { if !mem.computing() { rk_sha512_blocks(mem.ptr(state), mem.ptr(data), data.len() / 128); return } }
     plain_512(mut state, data)
 }
 
@@ -171,7 +171,7 @@ test "messages of every length around the borders of blocks" {
     let data = (0..300).map(|i| u8.wrapping(i * 37 + (i >> 4))).collect()
     for n in 0..200 {
         // The message with its end, written out, by the definition alone
-        mut whole = data[n % 7..n % 7 + n]
+        mut whole: List<u8> = data[n % 7..n % 7 + n]
         whole.push(0x80)
         while whole.len() & 63 != 56 { whole.push(0) }
         whole.extend(u64(8 * n).to_be_bytes())

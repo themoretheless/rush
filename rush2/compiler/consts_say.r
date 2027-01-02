@@ -105,6 +105,7 @@ fn kv_trapped(mut f: Front, mut e: Eval, r: int) {
     kv_title(f, r)
     say(f, " cannot be computed: ")
     if e.vm.msg.n > 0 && kind == 16 { put_slice(f.dg.text, e.vm.msg.d, 0, e.vm.msg.n) }
+    else if site >= 0 && site < e.g.m.sites.kind.n && e.g.m.sites.shape.d[site] != 0 { put_name(f.dg.text, e.g.m.names, e.g.m.sites.text.d[site]) }
     else if site >= 0 && kind_has_text(kind) && e.g.m.sites.text.d[site] != 0 && e.g.m.ins.op[max2(v, 0)] == O_TRAP() { put_name(f.dg.text, e.g.m.names, e.g.m.sites.text.d[site]) }
     else { kv_say_trap(f, e, kind, v) }
     kv_calls_said(f, e, x, v, site)

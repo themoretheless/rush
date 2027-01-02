@@ -1,0 +1,10 @@
+//! spec: 11.5 an expert must return one row per routed input
+//! trap: assertion at 9: an expert must preserve the batch shape
+struct Short {}
+impl nn.Layer<[_, 2], [_, 2]> for Short {
+    fn call(self, x: nn.Mat<_, 2>) -> nn.Mat<_, 2> { nn.Mat<_, 2>.zeros([1, 2]) }
+}
+fn main() {
+    let x = nn.Mat<_, 2>.zeros([3, 2])
+    print(nn.route_experts(x, nn.Mat<_, 1>.full([3, 1], 1), [Short()], 1))
+}

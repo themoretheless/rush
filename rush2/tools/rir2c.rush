@@ -744,17 +744,22 @@ impl Writer {
                 }
             }
         }
+        // The native frame places slots at increasing offsets, in declaration
+        // order. One record keeps this order independent of Clang's allocator.
+        mut slots = false
         for blk in f.blocks {
             for ins in blk.insns {
                 if ins.op == "slot" {
                     if let Some(num) = ins.num {
                         let sz = arg_num(ins.args[0])?
                         let al = arg_num(ins.args[1])?
-                        self.o.push(f"  _Alignas({al}) unsigned char s{num}[{sz.max(1)}];")
+                        if !slots { self.o.push("  struct {"); slots = true }
+                        self.o.push(f"    _Alignas({al}) unsigned char s{num}[{sz.max(1)}];")
                     }
                 }
             }
         }
+        if slots { self.o.push("  } slots;") }
         mut reach = Set<int>()
         reach.insert(f.blocks[0].id)
         mut work = List<int>()
@@ -890,7 +895,7 @@ impl Writer {
         }
         if op == "slot" {
             let num = i.num ?? 0
-            return Ok(f"{r}(int64_t)(uintptr_t)s{num};")
+            return Ok(f"{r}(int64_t)(uintptr_t)slots.s{num};")
         }
         if op == "addr" { return Ok(f"{r}{self.address(arg_sym(a[0])?)};") }
         if op == "icmp" || op == "fcmp" {
@@ -1260,7 +1265,8 @@ const PRELUDE = r"""// made by tools/rir2c.rush
 #include <stdlib.h>
 #include <string.h>
 #define F static inline __attribute__((unused))
-_Noreturn static void trap(int site) { printf("trap site %d\n", site); fflush(stdout); exit(0); }
+_Noreturn static void fail(const char* what, int code);
+_Noreturn static void trap(int site) { fail("site", site); }
 F float f32_of(uint32_t x) { float r; memcpy(&r, &x, 4); return r; }
 F double f64_of(uint64_t x) { double r; memcpy(&r, &x, 8); return r; }
 F uint32_t f32_bits(float x) { uint32_t r; memcpy(&r, &x, 4); return r; }
@@ -1371,8 +1377,15 @@ F int64_t x_rt_test_alloc(int64_t n) { return (int64_t)(uintptr_t)malloc((size_t
 F void x_rt_out(int64_t p, int64_t n) { fwrite((void*)p, 1, (size_t)n, stdout); }
 F void x_rt_flush(void) { fflush(stdout); }
 typedef struct Link { struct Link* older; int64_t a, b, c; } Link;
-typedef struct Entry { int64_t value; struct Entry* older; int64_t fn; struct Region* region; } Entry;
+typedef struct Entry {
+    int64_t value;
+    struct Entry* older;
+    int64_t fn;
+    struct Region* region;
+    struct Entry *next, **back;
+} Entry;
 typedef struct Region { int64_t cur, end; Link* chunk; Entry* fins; int64_t total, first; } Region;
+static Entry* pending;
 static int64_t region_bytes, region_limit = INT64_MAX;
 F void x_rt_memory_limit(int64_t n) { region_limit = n; }
 F void chunk_free(Link* l) { region_bytes -= l->a; free(l); }
@@ -1381,7 +1394,7 @@ F int64_t x_rt_region_more(int64_t region, int64_t size, int64_t align) {
     int64_t n = r->chunk ? r->chunk->a * 2 : 4096;
     if (n > 1 << 20) n = 1 << 20;
     if (size <= 1LL << 47 && n < size + align + 32) n = size + align + 32;
-    if (size > 1LL << 47 || region_bytes + n > region_limit) { printf("trap kind 13\n"); fflush(stdout); exit(0); }
+    if (size > 1LL << 47 || region_bytes + n > region_limit) fail("kind", 13);
     region_bytes += n;
     Link* l = malloc((size_t)n);
     l->older = r->chunk; l->a = n; r->chunk = l; r->total += n;
@@ -1389,8 +1402,19 @@ F int64_t x_rt_region_more(int64_t region, int64_t size, int64_t align) {
     r->cur = p + ((size + 15) & -16); r->end = (int64_t)l + n;
     return p;
 }
-F void entry_link(Entry* e, Region* r) { e->region = r; e->older = r->fins; r->fins = e; }
-F void entry_unlink(Entry* e) { Entry** at = &e->region->fins; while (*at != e) at = &(*at)->older; *at = e->older; }
+F void entry_link(Entry* e, Region* r) {
+    e->region = r; e->older = r->fins; r->fins = e;
+    e->next = pending; e->back = &pending;
+    if (pending) pending->back = &e->next;
+    pending = e;
+}
+F void entry_unlink(Entry* e) {
+    Entry** at = &e->region->fins;
+    while (*at != e) at = &(*at)->older;
+    *at = e->older;
+    *e->back = e->next;
+    if (e->next) e->next->back = e->back;
+}
 F int64_t x_rt_region_close(int64_t region, int64_t fn, int64_t value) {
     Entry* e = malloc(sizeof *e);
     e->value = value; e->fn = fn;
@@ -1407,6 +1431,26 @@ F int64_t x_rt_entry_close(int64_t entry) {
 F void x_rt_entry_end(int64_t entry) { x_rt_entry_close(entry); entry_unlink((Entry*)entry); free((void*)entry); }
 F void x_rt_entry_move(int64_t entry, int64_t region) { entry_unlink((Entry*)entry); entry_link((Entry*)entry, (Region*)region); }
 F void close_resources(Region* r) { while (r->fins) x_rt_entry_end((int64_t)r->fins); }
+// The first failed check owns the diagnostic, even if a closer fails.
+// entry_close clears fn before calling it. Reentry drains the remaining
+// resources, skipping regions that outlive this task (the shared bit).
+_Noreturn static void fail(const char* what, int code) {
+    static const char* first;
+    static int original;
+    if (!first) { first = what; original = code; }
+    for (;;) {
+        Region* inner = NULL;
+        for (Entry* e = pending; e; e = e->next) {
+            if (e->region->total & 1) continue;
+            if (!inner || (uintptr_t)e->region < (uintptr_t)inner) inner = e->region;
+        }
+        if (!inner) break;
+        close_resources(inner);
+    }
+    printf("trap %s %d\n", first, original);
+    fflush(stdout);
+    exit(0);
+}
 F void x_rt_region_free(int64_t region) {
     Region* r = (Region*)region;
     close_resources(r);

@@ -28,10 +28,40 @@ files -> lex, parse -> collect -> check bodies -> effects, memory (flow) -> obli
 | `rush prove [name]`, `rush asm [name]` | outcomes, machine code with source lines |
 | `rush kernel FILE [name] --target metal\|cuda\|rir` | what the loops with `par(gpu)` become (`rush_kernel.r`): fields of the environment, checks that stay, text; `--all`: also the texts for unusual launches. Status 1 when a loop cannot run on a GPU |
 | `rush mcp`, `rush mcp serve FILE` | server for agents; a program with `@tool` functions as a server |
-| `rush search TEXT`, `rush explain CODE`, `rush docs NAME`, `rush card` | the same answers a model gets |
+| `rush card [library \| grammar \| from LANGUAGE]` | bundled language card, library examples, grammar or migration guide for `rust python swift typescript cpp cuda metal` |
+| `rush search TEXT [--json]`, `rush docs NAME [--json]` | find signatures by name, pasted call or type. `docs` requests documentation too |
+| `rush explain E0308` | read the bundled explanation of a common diagnostic |
 | `rush new NAME`, `rush audit` | a project; all `@trusted` places and effects of dependencies |
 
 `--allow EFFECT[:WHAT]`, `--only-allow EFFECT[:WHAT]` (the same, and the program does not get what every program has, `fs.read:./`), `--deny`, `--threads N`, `--no-gpu`, `--time` (milliseconds of each step), `--allocs`, `--json`. Exit status: 0, 1 (errors of the program or of `main`), 2 (wrong use), 101 (trap).
+
+### Looking up types
+
+`rush docs nn.Layer` searches the current project as well as the library. For a library lookup in a large directory, use `rush mcp --no-project docs nn.Layer` or `rush mcp --no-project docs gguf.Network --json`. These commands return one answer and exit. Closing standard input after the last MCP request still allows the server to finish writing its replies.
+
+### Running a program with test inputs
+
+Place these flags before the file name. The [69-program run](../tests/llm_integration/verify_programs.py) uses them to exercise programs in their original form.
+
+| Option | Behaviour |
+| --- | --- |
+| `run --entry NAME` or `build --entry NAME` | Select one top-level function with a body, no parameters, type parameters or preconditions. For example, `build --entry film tests/programs/2-game.rush` selects the off-screen renderer. |
+| `run --replay-window` | Read a JSON object with the window `title` and a nonempty `frames` array of [input records](../std/window.rush) on stdin. A native window presents the images. Each line of stdout gives `frame`, the one-based index, width, height and the SHA-256 of the encoded PNG. Set `RUSH_WINDOW=hidden` on macOS to keep the window off the desktop. |
+| `run --llm-loopback PORT` | Route the default `llm.remote` endpoints to `http://127.0.0.1:PORT/v1/` and omit provider credentials. Explicit URLs keep their normal behaviour. The program still needs the network right for that port. |
+| `run --expect-http 'GET http://127.0.0.1:8080/path 404'` | Repeat once for every response in order. The in-process native driver checks the method, exact loopback URL and status, including missing or extra responses. It grants no network access. Without the option, an HTTP error still ends the ordinary client request with an error. |
+
+### Checking a draft
+
+`rush check --json -e 'fn twice(n: int) -> int { ?body }'` prints a diagnostic array and exits with status 1 for the missing expression. `rush explain E0350` shows a complete example. Use the full compiler for the bundled pages and tools.
+
+```sh
+rush search 'fs.readText(path)?'
+rush search --json '{"query":"Map::get","scope":"std","limit":1}'
+rush mcp --no-project check --json '{"code":"fn twice(n: int) -> int { ?body }"}'
+rush mcp --no-project check --json '{"code":"fn twice(n: int) -> int { ?body }","tries":["n * 2","true"]}'
+```
+
+`rush mcp check --json` prints a tool result object. A successful tool call can report errors in the program, so inspect `ok`, `diags` and the individual `tries`. Supply a JSON object on standard input by omitting the argument after `--json`. Use `--no-project` after `mcp` to skip loading the current project and its grants. Omit the flag for drafts that refer to project definitions. These calls leave project files unchanged.
 
 ## 3. Machines
 

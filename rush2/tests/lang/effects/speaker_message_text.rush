@@ -1,0 +1,27 @@
+//! spec: 11.2 a speaker may put text in Message and use Reply only for the stop reason and token counts
+//! expect:
+//! | 42
+//! | true true true true
+struct Record { value: int }
+struct Answer { text: str, reply: str = "", why: StopReason = End }
+impl Speaker for Answer {
+    fn turn(mut self, messages: [Message], tools: [Tool], how: Sampler, limits: Limits, on: fn(Event)) -> (Message, Reply) ! Error {
+        (Message(role: Assistant, text: self.text), Reply(self.reply, self.why, 8, 9))
+    }
+}
+fn invalid(a: Answer) -> bool {
+    mut c = llm.chat(a)
+    c.ask<Record>("read").is_err()
+}
+fn main() ! Error {
+    let good = "{\"value\":42}"
+    mut c = llm.chat(Answer(good))
+    let r = c.send("send")?
+    assert r.text == good && r.input_tokens == 8 && r.output_tokens == 9 && c.messages[1].text == good
+    print(c.ask<Record>("read")?.value)
+    let bad = invalid(Answer("not JSON"))
+    let wrong = invalid(Answer("{\"value\":\"bad\"}"))
+    let truncated = invalid(Answer(good, why: MaxTokens))
+    let conflict = invalid(Answer(good, reply: "broken"))
+    print(f"{bad} {wrong} {truncated} {conflict}")
+}

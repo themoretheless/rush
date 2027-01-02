@@ -63,6 +63,7 @@ fn main() ! Error {
         files.push("compiler/rush.r")
     }
     mut at = Map<String, String>()
+    mut signatures = Map<String, String>()
     mut all = 0
     mut bad = 0
     for f in files {
@@ -71,12 +72,22 @@ fn main() ! Error {
             match decl_name(l) {
                 Some(n) => {
                     all += 1
+                    // Stage zero substitutes these declarations for the full drivers.
+                    // Check their signatures too, and reject a second stub.
+                    let sig = (l.split('{').first() ?? l).trim()
                     match at.get(n) {
                         Some(prev) => {
+                            if f == "compiler/rush0_stub.r" &&
+                               ((n == "mcp_started" && prev == "compiler/mcpmain.r") ||
+                                (n == "rush_os_sandbox" && prev == "compiler/proc.r")) &&
+                               signatures[n] == sig {
+                                at[n] = f
+                                continue
+                            }
                             print(f"FAILED {n} stands in {prev} and in {f}")
                             bad += 1
                         }
-                        None => { at[n] = f }
+                        None => { at[n] = f; signatures[n] = String.from(sig) }
                     }
                 }
                 None => {}

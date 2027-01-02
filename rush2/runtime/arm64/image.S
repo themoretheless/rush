@@ -17,7 +17,21 @@
 #define ROW_BLOCK 16
 #define ROW_BYTES 24
 
-SHARED_ZEROS _rt__images, IMAGES_ROWS + ROW_BYTES * IMAGES_MAX, 3
+// Keep the first row with the lock and count among the small globals.
+// A standalone program needs no page from the rest of the table.
+SHARED_ZEROS _rt__images, IMAGES_ROWS + ROW_BYTES, 3
+ZEROS Lmore_images, ROW_BYTES * (IMAGES_MAX - 1), 3
+
+// Advance the cursor without dereferencing the next row. The caller
+// checks the row count before reading from it, including in a handler.
+.macro NEXT_IMAGE row, table, tmp
+    sub \tmp, \row, \table
+    cmp \tmp, #IMAGES_ROWS
+    add \row, \row, #ROW_BYTES
+    b.ne 88f
+    ADDRESS \row, Lmore_images
+88:
+.endm
 
 // The number of changes becomes odd before the row changes and even after it
 .macro ROWS_OPEN
@@ -62,7 +76,7 @@ FUNC rt_image_add
     b.hs 2f
     ldr x11, [x23, #ROW_START]
     cbz x11, 3f
-    add x23, x23, #ROW_BYTES
+    NEXT_IMAGE x23, x19, x11
     add w10, w10, #1
     b 1b
 2:  cmp w9, #IMAGES_MAX
@@ -70,10 +84,7 @@ FUNC rt_image_add
 3:  ROWS_OPEN
     stp x21, x22, [x23, #ROW_START]
     str x20, [x23, #ROW_BLOCK]
-    sub x9, x23, x19                    // the row may be a new one at the end
-    add x9, x9, #ROW_BYTES - IMAGES_ROWS
-    mov x10, #ROW_BYTES
-    udiv x9, x9, x10
+    add w9, w10, #1                     // index after the inserted row
     ldr w10, [x19, #IMAGES_USED]
     cmp w9, w10
     csel w9, w9, w10, hi
@@ -107,7 +118,7 @@ FUNC rt_image_remove
     cmp x10, x20
     ccmp x11, #0, #4, eq
     b.ne 2f
-    add x23, x23, #ROW_BYTES
+    NEXT_IMAGE x23, x19, x11
     sub w9, w9, #1
     b 1b
 2:  ROWS_OPEN
@@ -135,9 +146,10 @@ INNER rt__image_find
     sub w12, w12, #1
     cmp x0, x1
     ccmp x0, x2, #2, hi                 // higher than the start: compare with the end, else "higher"
-    add x13, x13, #ROW_BYTES
-    b.hi 2b
-    ldr x14, [x13, #ROW_BLOCK - ROW_BYTES]
+    b.ls 4f
+    NEXT_IMAGE x13, x9, x15
+    b 2b
+4:  ldr x14, [x13, #ROW_BLOCK]
 3:  dmb ishld
     ldr w15, [x10]
     cmp w15, w11

@@ -1,0 +1,47 @@
+// An implicit matrix with non-square shapes and a partially filled last lane.
+fn coefficient(i: int, j: int) -> f64 { 3.0 / f64(5 * i + j * j + 1) }
+
+fn apply(v: [f64], mut out: [f64]) {
+    for i in 0..out.len() {
+        mut s = 0.0
+        for j in 0..v.len() { s += coefficient(j, i) * v[j] }
+        out[i] = s
+    }
+}
+
+@inline(never) fn single(v: [f64], i: int) -> f64 {
+    mut s = 0.0
+    for j in 0..v.len() { s += coefficient(j, i) * v[j] }
+    s
+}
+
+fn check(m: int, n: int) {
+    let v = (0..n).map(|i| f64(i * 23 % 13 - 6) * 0.1).collect()
+    mut out = (0..m).map(|_| -1.0).collect()
+    let saved = out
+    apply(v, mut out)
+    for i in 0..m {
+        assert saved[i] == -1.0
+        assert u64.from_bits(out[i]) == u64.from_bits(single(v, i))
+    }
+}
+
+fn main() {
+    check(0, 7)
+    check(11, 0)
+    check(9, 33)
+    // Just below and at the cost threshold, then a short final piece.
+    check(64, 4095)
+    check(64, 4096)
+    check(129, 2033)
+    check(257, 1021)
+    // Both arguments originate from one list. The write must separate them.
+    let v = (0..513).map(|i| f64(i % 19)).collect()
+    mut out = v
+    apply(v, mut out)
+    for i in 0..v.len() {
+        assert v[i] == f64(i % 19)
+        assert u64.from_bits(out[i]) == u64.from_bits(single(v, i))
+    }
+    print("ok")
+}

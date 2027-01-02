@@ -652,3 +652,507 @@ fn pack_scaled(data: [u8], start: int, mut out: [u8], offset: int, count: int, s
         out[offset + i] = if v.is_nan() { 0 } else { u8.from_bits(i8(v.round().max(-127.0).min(127.0))) }
     }
 }
+
+@trusted("runtime/arm64/packed_quantize.S") @reads(a) @reads(b)
+extern fn rk_io_dot32x(a: Ptr<Span>, start: int, b: Ptr<Span>, offset: int, count: int) -> f64 uses none
+@trusted("runtime/arm64/packed_quantize.S") @reads(data)
+extern fn rk_io_dot32(data: Ptr<Span>, start: int, offset: int, count: int) -> f64 uses none
+
+/// Packed little-endian floats. Match the four ARM accumulators and the double tail.
+pub fn dot32x(a: [u8], start: int, b: [u8], offset: int, count: int) -> f64 {
+    if const target.ARCH == "x86_64" || target.ENGINE == "interp" {
+        if !fits(a.len(), start, 0) || !fits(b.len(), offset, 0) || count < 0 || count > (a.len() - start) / 4 || count > (b.len() - offset) / 4 { return 0.0 }
+        mut lanes: [f32; 16] = [0.0; 16]
+        let stop = count - count % 16
+        strict for i in 0..stop {
+            let x = f32.from_bits(word(a, start + i * 4))
+            let y = f32.from_bits(word(b, offset + i * 4))
+            lanes[i % 16] = fma(x, y, lanes[i % 16])
+        }
+        strict for j in 0..4 { lanes[j] = (lanes[j] + lanes[j + 4]) + (lanes[j + 8] + lanes[j + 12]) }
+        mut sum = f64((lanes[0] + lanes[1]) + (lanes[2] + lanes[3]))
+        strict for i in stop..count {
+            sum += f64(f32.from_bits(word(a, start + i * 4))) * f64(f32.from_bits(word(b, offset + i * 4)))
+        }
+        sum
+    } else {
+        mut x = span(a)
+        mut y = span(b)
+        rk_io_dot32x(Ptr.of(mut x), start, Ptr.of(mut y), offset, count)
+    }
+}
+
+pub fn dot32(data: [u8], start: int, offset: int, count: int) -> f64 {
+    if const target.ARCH == "x86_64" || target.ENGINE == "interp" {
+        dot32x(data, start, data, offset, count)
+    } else {
+        mut x = span(data)
+        rk_io_dot32(Ptr.of(mut x), start, offset, count)
+    }
+}
+
+@trusted("runtime/arm64/packed_quantize.S") @reads(data)
+extern fn rk_io_neumaier(data: Ptr<Span>, start: int, count: int) -> f64 uses none
+pub fn neumaier(data: [f64], start: int, count: int) -> f64 {
+    if const target.ARCH == "x86_64" || target.ENGINE == "interp" {
+        if !fits(data.len(), start, count) { return 0.0 }
+        mut s = 0.0
+        mut c = 0.0
+        strict for i in start..start + count {
+            let x = data[i]
+            let t = s + x
+            c += if s.abs() >= x.abs() { (s - t) + x } else { (x - t) + s }
+            s = t
+        }
+        s + c
+    } else {
+        mut x = span(data)
+        rk_io_neumaier(Ptr.of(mut x), start, count)
+    }
+}
+
+@trusted("runtime/arm64/packed_selection.S") @reads(data) @writes(out)
+extern fn rk_io_mask64(data: Ptr<Span>, start: int, count: int, rhs: int, op: int, out: Ptr<Span>) -> int uses none
+/// Bits 0,1,2 select less, equal and greater. Bit 3 selects binary64 operands.
+pub fn mask64(data: [int], start: int, count: int, rhs: int, op: int, mut out: [int]) -> int {
+    if const target.ARCH == "x86_64" || target.ENGINE == "interp" {
+        if !fits(data.len(), start, count) || out.len() < (count + 63) / 64 || op < 1 || op > 14 || (op & 7) == 0 || (op & 7) == 7 { return -22 }
+        mut hits = 0
+        for i in 0..count {
+            if i % 64 == 0 { out[i / 64] = 0 }
+            let a = data[start + i]
+            let x = f64.from_bits(a)
+            let y = f64.from_bits(rhs)
+            let order = if op < 8 { if a < rhs { 1 } else if a == rhs { 2 } else { 4 } }
+                        else if x < y { 1 } else if x == y { 2 } else if x > y { 4 } else { 0 }
+            if (op & order) != 0 || (order == 0 && op == 13) {
+                out[i / 64] |= 1 << (i % 64)
+                hits += 1
+            }
+        }
+        hits
+    } else {
+        mut a = span(data)
+        mut b = span(out)
+        let n = rk_io_mask64(Ptr.of(mut a), start, count, rhs, op, Ptr.of(mut b))
+        mem.touch(mut out)
+        n
+    }
+}
+
+@trusted("runtime/arm64/packed_selection.S") @reads(data) @reads(bits) @writes(out)
+extern fn rk_io_compact64(data: Ptr<Span>, start: int, count: int, bits: Ptr<Span>, out: Ptr<Span>) -> int uses none
+pub fn compact64(data: [int], start: int, count: int, bits: [int], mut out: [int]) -> int {
+    if const target.ARCH == "x86_64" || target.ENGINE == "interp" {
+        if !fits(data.len(), start, count) || bits.len() < (count + 63) / 64 { return -22 }
+        mut n = 0
+        for j in 0..(count + 63) / 64 {
+            mut mask = bits[j]
+            while mask != 0 {
+                let i = 64 * j + mask.trailing_zeros()
+                if i >= count { break }
+                if n == out.len() { return -34 }
+                out[n] = data[start + i]
+                mask &= mask -% 1
+                n += 1
+            }
+        }
+        n
+    } else {
+        mut a = span(data)
+        mut b = span(bits)
+        mut c = span(out)
+        let n = rk_io_compact64(Ptr.of(mut a), start, count, Ptr.of(mut b), Ptr.of(mut c))
+        mem.touch(mut out)
+        n
+    }
+}
+
+@trusted("runtime/arm64/packed_selection.S") @reads(scores) @reads(valid) @writes(ids) @writes(selected)
+extern fn rk_io_top64(scores: Ptr<Span>, valid: Ptr<Span>, count: int, ids: Ptr<Span>, selected: Ptr<Span>, k: int) -> int uses none
+/// Worst retained candidate first. Earlier rows win ties. NaNs and invalid rows are skipped.
+pub fn top64(scores: [f64], valid: [u8], count: int, mut ids: [int], mut selected: [f64], k: int) -> int {
+    if const target.ARCH == "x86_64" || target.ENGINE == "interp" {
+        if count < 0 || count > scores.len().min(valid.len()) || k < 0 || k > ids.len().min(selected.len()) { return -22 }
+        if k == 0 { return 0 }
+        mut n = 0
+        for i in 0..count {
+            let x = scores[i]
+            if valid[i] == 0 || x.is_nan() { continue }
+            mut at = 0
+            if n < k {
+                at = n
+                n += 1
+                while at > 0 {
+                    let p = (at - 1) / 2
+                    if selected[p] < x { break }
+                    ids[at] = ids[p]
+                    selected[at] = selected[p]
+                    at = p
+                }
+            } else {
+                if x <= selected[0] { continue }
+                while at < n / 2 {
+                    mut p = 2 * at + 1
+                    if p + 1 < n && (selected[p+1] < selected[p] || (selected[p+1] == selected[p] && ids[p+1] > ids[p])) { p += 1 }
+                    if x <= selected[p] { break }
+                    ids[at] = ids[p]
+                    selected[at] = selected[p]
+                    at = p
+                }
+            }
+            ids[at] = i
+            selected[at] = x
+        }
+        n
+    } else {
+        mut a = span(scores)
+        mut b = span(valid)
+        mut c = span(ids)
+        mut d = span(selected)
+        let n = rk_io_top64(Ptr.of(mut a), Ptr.of(mut b), count, Ptr.of(mut c), Ptr.of(mut d), k)
+        mem.touch(mut ids)
+        mem.touch(mut selected)
+        n
+    }
+}
+
+// Binary-compatible view operations. Rush strings use borrowed bytes, not
+// the length-prefixed C string layout used by the compatibility entry points.
+@trusted("runtime/arm64/packed_views.S") @reads(a) @reads(b)
+extern fn rk_simd_vec4_dot(a: Ptr<f64>, b: Ptr<f64>) -> f64 uses none
+pub fn vec4_dot(a: [f64], b: [f64]) -> f64 {
+    assert a.len() >= 4 && b.len() >= 4
+    if const target.ARCH == "x86_64" || target.ENGINE == "interp" {
+        fma(a[2], b[2], a[0] * b[0]) + fma(a[3], b[3], a[1] * b[1])
+    } else { rk_simd_vec4_dot(mem.ptr(a), mem.ptr(b)) }
+}
+
+@trusted("runtime/arm64/packed_views.S") @writes(out) @reads(a) @reads(b)
+extern fn rk_asm_vec4_dot_many(out: Ptr<Span>, a: Ptr<Span>, b: Ptr<Span>, n: int) -> int uses none
+@trusted("runtime/arm64/packed_views.S") @writes(out) @reads(a) @reads(b)
+extern fn rk_asm_vec4_dot4(out: Ptr<Span>, a: Ptr<Span>, b: Ptr<Span>) -> int uses none
+pub fn vec4_dot_many(mut out: [f64], a: [f64], b: [f64], n: int) -> int {
+    if n < 0 || n > out.len() || n > a.len().min(b.len()) / 4 { return 0 }
+    if const target.ARCH == "x86_64" || target.ENGINE == "interp" {
+        for i in 0..n { out[i] = vec4_dot(a[i*4..], b[i*4..]) }
+        1
+    } else {
+        mut x = span(a)
+        mut y = span(b)
+        mut dst = span(out)
+        let result = if n == 4 { rk_asm_vec4_dot4(Ptr.of(mut dst), Ptr.of(mut x), Ptr.of(mut y)) }
+                     else { rk_asm_vec4_dot_many(Ptr.of(mut dst), Ptr.of(mut x), Ptr.of(mut y), n) }
+        mem.touch(mut out)
+        result
+    }
+}
+
+@trusted("runtime/arm64/packed_views.S") @reads(data)
+extern fn rk_simd_f64_sum(data: Ptr<f64>, count: int) -> f64 uses none
+pub fn f64_sum(data: [f64]) -> f64 {
+    if const target.ARCH == "x86_64" || target.ENGINE == "interp" {
+        let stop = data.len() - data.len() % 8
+        mut v: [f64; 8] = [0.0; 8]
+        strict for i in 0..stop { v[i % 8] += data[i] }
+        let even = (v[0] + v[2]) + (v[4] + v[6])
+        let odd = (v[1] + v[3]) + (v[5] + v[7])
+        mut total = even + odd
+        strict for i in stop..data.len() { total += data[i] }
+        total
+    } else { rk_simd_f64_sum(mem.ptr(data), data.len()) }
+}
+
+@trusted("runtime/arm64/packed_views.S") @reads(data)
+extern fn rk_asm_u8_le(data: Ptr<Span>, start: int, width: int) -> int uses none
+pub fn u8_le(data: [u8], start: int, width: int) -> int {
+    if const target.ARCH == "x86_64" || target.ENGINE == "interp" {
+        if (width != 2 && width != 4 && width != 8) || !fits(data.len(), start, width) { return -1 }
+        mut value = 0
+        for i in 0..width { value |= int(data[start + i]) << (8 * i) }
+        value
+    } else {
+        mut x = span(data)
+        rk_asm_u8_le(Ptr.of(mut x), start, width)
+    }
+}
+@trusted("runtime/arm64/packed_views.S") @writes(data)
+extern fn rk_asm_u8_put_le(data: Ptr<Span>, start: int, width: int, value: int) -> int uses none
+pub fn u8_put_le(mut data: [u8], start: int, width: int, value: int) -> int {
+    if const target.ARCH == "x86_64" || target.ENGINE == "interp" {
+        if (width != 2 && width != 4 && width != 8) || !fits(data.len(), start, width) { return -1 }
+        for i in 0..width { data[start + i] = u8((value >> (8 * i)) & 255) }
+        start + width
+    } else {
+        mut x = span(data)
+        let result = rk_asm_u8_put_le(Ptr.of(mut x), start, width, value)
+        mem.touch(mut data)
+        result
+    }
+}
+
+@trusted("runtime/arm64/packed_views.S") @reads(data)
+extern fn rk_asm_u8_find_byte(data: Ptr<Span>, start: int, end: int, byte: int) -> int uses none
+pub fn u8_find_byte(data: [u8], start: int, end: int, byte: int) -> int {
+    if const target.ARCH == "x86_64" || target.ENGINE == "interp" {
+        for i in start.max(0)..end.min(data.len()) { if data[i] == u8(byte & 255) { return i } }
+        -1
+    } else {
+        mut x = span(data)
+        rk_asm_u8_find_byte(Ptr.of(mut x), start, end, byte)
+    }
+}
+pub fn u8_find(data: [u8], start: int, end: int, key: [u8]) -> int {
+    mut i = start.max(0)
+    let stop = end.min(data.len())
+    if i > stop || key.len() > stop - i { return -1 }
+    if key.is_empty() { return i }
+    let last = stop - key.len()
+    while i <= last {
+        let j = u8_find_byte(data, i, last + 1, int(key[0]))
+        if j < 0 { return -1 }
+        if data[j..j + key.len()] == key { return j }
+        i = j + 1
+    }
+    -1
+}
+/// Probe a linear-probing table with at most mask+1 slots, including full tables.
+pub fn u8_ht_lookup(rows: [int], hashes: [int], data: [u8], offsets: [int], lengths: [int], key: [u8], mask: int) -> int {
+    if mask < 0 || mask >= rows.len().min(hashes.len()) || (mask & (mask + 1)) != 0 { return -1 }
+    let h = int.from_bits(crc32_hash(key))
+    mut at = h & mask
+    for _ in 0..mask + 1 {
+        let row = rows[at]
+        if row < 0 { return -1 }
+        if hashes[at] == h && row < offsets.len().min(lengths.len()) && lengths[row] == key.len() {
+            let p = offsets[row]
+            if fits(data.len(), p, key.len()) && data[p..p + key.len()] == key { return row }
+        }
+        at = (at + 1) & mask
+    }
+    -1
+}
+
+// Dense row-major kernels. Validate dimensions before multiplying them.
+
+@trusted("runtime/arm64/packed_matrix.S") @reads(a) @reads(b) @writes(out)
+extern fn rk_asm_f32_matmul(a: Ptr<Span>, b: Ptr<Span>, out: Ptr<Span>, rows: int, inner: int, cols: int) -> int uses none
+pub fn f32_matmul(a: [f32], b: [f32], mut out: [f32], rows: int, inner: int, cols: int) -> int {
+    if rows <= 0 || inner <= 0 || cols <= 0 || rows > a.len() / inner || inner > b.len() / cols || rows > out.len() / cols { return 0 }
+    if const target.ARCH == "x86_64" || target.ENGINE == "interp" {
+        for i in 0..rows {
+            for j in 0..cols {
+                mut total: f32 = 0
+                for k in 0..inner { total += a[i * inner + k] * b[k * cols + j] }
+                out[i * cols + j] = total
+            }
+        }
+        1
+    } else {
+        mut v_a = span(a)
+        mut v_b = span(b)
+        mut v_out = span(out)
+        let status = rk_asm_f32_matmul(Ptr.of(mut v_a), Ptr.of(mut v_b), Ptr.of(mut v_out), rows, inner, cols)
+        mem.touch(mut out)
+        status
+    }
+}
+
+@trusted("runtime/arm64/packed_matrix.S") @reads(a) @reads(b) @writes(out)
+extern fn rk_asm_f64_matmul(a: Ptr<Span>, b: Ptr<Span>, out: Ptr<Span>, rows: int, inner: int, cols: int) -> int uses none
+pub fn f64_matmul(a: [f64], b: [f64], mut out: [f64], rows: int, inner: int, cols: int) -> int {
+    if rows <= 0 || inner <= 0 || cols <= 0 || rows > a.len() / inner || inner > b.len() / cols || rows > out.len() / cols { return 0 }
+    if const target.ARCH == "x86_64" || target.ENGINE == "interp" {
+        for i in 0..rows {
+            for j in 0..cols {
+                mut total: f64 = 0
+                for k in 0..inner { total += a[i * inner + k] * b[k * cols + j] }
+                out[i * cols + j] = total
+            }
+        }
+        1
+    } else {
+        mut v_a = span(a)
+        mut v_b = span(b)
+        mut v_out = span(out)
+        let status = rk_asm_f64_matmul(Ptr.of(mut v_a), Ptr.of(mut v_b), Ptr.of(mut v_out), rows, inner, cols)
+        mem.touch(mut out)
+        status
+    }
+}
+
+@trusted("runtime/arm64/packed_matrix.S") @reads(a) @reads(b)
+extern fn rk_asm_f32_dot(a: Ptr<Span>, b: Ptr<Span>) -> f64 uses none
+pub fn f32_dot(a: [f32], b: [f32]) -> f64 {
+    if const target.ARCH == "x86_64" || target.ENGINE == "interp" {
+        mut total: f32 = 0
+        for i in 0..a.len().min(b.len()) { total += a[i] * b[i] }
+        f64(total)
+    } else {
+        mut v_a = span(a)
+        mut v_b = span(b)
+        let status = rk_asm_f32_dot(Ptr.of(mut v_a), Ptr.of(mut v_b))
+        status
+    }
+}
+
+@trusted("runtime/arm64/packed_matrix.S") @reads(a) @reads(x) @writes(out)
+extern fn rk_asm_f32_matvec(a: Ptr<Span>, x: Ptr<Span>, out: Ptr<Span>, rows: int, cols: int) -> int uses none
+pub fn f32_matvec(a: [f32], x: [f32], mut out: [f32], rows: int, cols: int) -> int {
+    if rows <= 0 || cols <= 0 || rows > a.len() / cols || cols > x.len() || rows > out.len() { return 0 }
+    if const target.ARCH == "x86_64" || target.ENGINE == "interp" {
+        f32_matmul(a, x, mut out, rows, cols, 1)
+    } else {
+        mut v_a = span(a)
+        mut v_x = span(x)
+        mut v_out = span(out)
+        let status = rk_asm_f32_matvec(Ptr.of(mut v_a), Ptr.of(mut v_x), Ptr.of(mut v_out), rows, cols)
+        mem.touch(mut out)
+        status
+    }
+}
+
+@trusted("runtime/arm64/packed_matrix.S") @reads(a) @reads(x) @writes(out)
+extern fn rk_asm_q8_0_matvec(a: Ptr<Span>, x: Ptr<Span>, out: Ptr<Span>, rows: int, cols: int) -> int uses none
+pub fn q8_0_matvec(a: [u8], x: [f32], mut out: [f32], rows: int, cols: int) -> int {
+    if rows <= 0 || cols <= 0 || cols % 32 != 0 || rows > a.len() / 34 / (cols / 32) || cols > x.len() || rows > out.len() { return 0 }
+    if const target.ARCH == "x86_64" || target.ENGINE == "interp" {
+        let blocks = cols / 32
+        for i in 0..rows {
+            mut total: f32 = 0
+            for k in 0..blocks {
+                let at = (i * blocks + k) * 34
+                let scale = f32(f16.from_bits(u16(a[at]) | (u16(a[at + 1]) << 8)))
+                mut dot: f32 = 0
+                for j in 0..32 {
+                    let v = int(i8.from_bits(a[at + 2 + j]))
+                    dot += f32(v) * x[32 * k + j]
+                }
+                total += scale * dot
+            }
+            out[i] = total
+        }
+        1
+    } else {
+        mut v_a = span(a)
+        mut v_x = span(x)
+        mut v_out = span(out)
+        let status = rk_asm_q8_0_matvec(Ptr.of(mut v_a), Ptr.of(mut v_x), Ptr.of(mut v_out), rows, cols)
+        mem.touch(mut out)
+        status
+    }
+}
+
+@trusted("runtime/arm64/packed_matrix.S") @reads(a) @reads(x) @writes(out)
+extern fn rk_asm_q4_0_matvec(a: Ptr<Span>, x: Ptr<Span>, out: Ptr<Span>, rows: int, cols: int) -> int uses none
+pub fn q4_0_matvec(a: [u8], x: [f32], mut out: [f32], rows: int, cols: int) -> int {
+    if rows <= 0 || cols <= 0 || cols % 32 != 0 || rows > a.len() / 18 / (cols / 32) || cols > x.len() || rows > out.len() { return 0 }
+    if const target.ARCH == "x86_64" || target.ENGINE == "interp" {
+        let blocks = cols / 32
+        for i in 0..rows {
+            mut total: f32 = 0
+            for k in 0..blocks {
+                let at = (i * blocks + k) * 18
+                let scale = f32(f16.from_bits(u16(a[at]) | (u16(a[at + 1]) << 8)))
+                mut dot: f32 = 0
+                for j in 0..32 {
+                    let v = (int(a[at + 2 + j % 16]) >> (4 * (j / 16)) & 15) - 8
+                    dot += f32(v) * x[32 * k + j]
+                }
+                total += scale * dot
+            }
+            out[i] = total
+        }
+        1
+    } else {
+        mut v_a = span(a)
+        mut v_x = span(x)
+        mut v_out = span(out)
+        let status = rk_asm_q4_0_matvec(Ptr.of(mut v_a), Ptr.of(mut v_x), Ptr.of(mut v_out), rows, cols)
+        mem.touch(mut out)
+        status
+    }
+}
+
+@trusted("runtime/arm64/packed_matrix.S") @writes(out) @reads(x)
+extern fn rk_asm_f32_axpy(out: Ptr<Span>, x: Ptr<Span>, alpha: int) -> int uses none
+pub fn f32_axpy(mut out: [f32], x: [f32], alpha: f64) -> int {
+    if const target.ARCH == "x86_64" || target.ENGINE == "interp" {
+        for i in 0..out.len().min(x.len()) { out[i] += x[i] * f32(alpha) }
+        1
+    } else {
+        mut v_out = span(out)
+        mut v_x = span(x)
+        let status = rk_asm_f32_axpy(Ptr.of(mut v_out), Ptr.of(mut v_x), int.from_bits(alpha))
+        mem.touch(mut out)
+        status
+    }
+}
+
+@trusted("runtime/arm64/packed_matrix.S") @reads(x) @reads(weights) @writes(out)
+extern fn rk_asm_f32_rms_norm(x: Ptr<Span>, weights: Ptr<Span>, eps: int, out: Ptr<Span>) -> int uses none
+pub fn f32_rms_norm(x: [f32], weights: [f32], eps: f64, mut out: [f32]) -> int {
+    if x.is_empty() || x.len() > weights.len() || x.len() > out.len() { return 0 }
+    if const target.ARCH == "x86_64" || target.ENGINE == "interp" {
+        let scale = f32(1.0 / (f32_dot(x, x) / f64(x.len()) + eps).sqrt())
+        for i in 0..x.len() { out[i] = x[i] * scale * weights[i] }
+        1
+    } else {
+        mut v_x = span(x)
+        mut v_weights = span(weights)
+        mut v_out = span(out)
+        let status = rk_asm_f32_rms_norm(Ptr.of(mut v_x), Ptr.of(mut v_weights), int.from_bits(eps), Ptr.of(mut v_out))
+        mem.touch(mut out)
+        status
+    }
+}
+
+@trusted("runtime/arm64/packed_matrix.S") @reads(x) @writes(out)
+extern fn rk_asm_f32_softmax(x: Ptr<Span>, out: Ptr<Span>) -> int uses none
+pub fn f32_softmax(x: [f32], mut out: [f32]) -> int {
+    if x.is_empty() || x.len() > out.len() { return 0 }
+    if const target.ARCH == "x86_64" || target.ENGINE == "interp" {
+        mut peak = x[0]
+        for v in x { peak = peak.max(v) }
+        mut total: f64 = 0
+        for i in 0..x.len() {
+            out[i] = f32(f64(x[i] - peak).exp())
+            total += f64(out[i])
+        }
+        for i in 0..x.len() { out[i] *= f32(1.0 / total) }
+        1
+    } else {
+        mut v_x = span(x)
+        mut v_out = span(out)
+        let status = rk_asm_f32_softmax(Ptr.of(mut v_x), Ptr.of(mut v_out))
+        mem.touch(mut out)
+        status
+    }
+}
+
+@trusted("runtime/arm64/packed_matrix.S") @writes(out)
+extern fn rk_asm_f32_rope(out: Ptr<Span>, heads: int, width: int, pos: int, base: int, neox: int) -> int uses none
+pub fn f32_rope(mut out: [f32], heads: int, width: int, pos: int, base: f64, neox: int) -> int {
+    if heads <= 0 || width <= 0 || width % 2 != 0 || heads > out.len() / width || !(base > 0.0) { return 0 }
+    if const target.ARCH == "x86_64" || target.ENGINE == "interp" {
+        let step = base.pow(-2.0 / f64(width))
+        for h in 0..heads {
+            mut angle = f64(pos)
+            for i in 0..width / 2 {
+                let l = h * width + (if neox == 0 { 2 * i } else { i })
+                let r = l + (if neox == 0 { 1 } else { width / 2 })
+                let a = f64(out[l])
+                let b = f64(out[r])
+                out[l] = f32(a * angle.cos() - b * angle.sin())
+                out[r] = f32(b * angle.cos() + a * angle.sin())
+                angle *= step
+            }
+        }
+        1
+    } else {
+        mut v_out = span(out)
+        let status = rk_asm_f32_rope(Ptr.of(mut v_out), heads, width, pos, int.from_bits(base), neox)
+        mem.touch(mut out)
+        status
+    }
+}

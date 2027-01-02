@@ -1,0 +1,24 @@
+// Native SQLite exercises error propagation. The compiler tests also check the exact edits.
+enum Fault { Missing, Storage }
+fn read(db: sql.Db) -> int ! Fault {
+    let xs = db.query<int>("select x from absent")?
+    xs.first() ?? 0
+}
+fn write(db: sql.Db) ! Fault {
+    db.exec("insert into absent values (1)")?
+}
+enum Chosen { Storage, Explicit }
+impl From<Error> for Chosen { fn from(e: Error) -> Chosen { Explicit } }
+fn explicit(db: sql.Db) -> int ! Chosen {
+    db.query<int>("select x from absent")?.len()
+}
+fn main() ! Error {
+    let db = sql.open(":memory:")?
+    print(read(db))
+    print(write(db))
+    print(explicit(db))
+    db.execute("create table absent (x int)")?
+    print(write(db))
+    print(read(db))
+    print(explicit(db))
+}

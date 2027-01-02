@@ -136,7 +136,9 @@ fn warm_keys(mut w: Warm, m: Ir) {
     }
 }
 
-// Before the optimiser: what is ready becomes a name outside of the module, and so does what only that has called
+// A reused function has a body in the earlier image. Keep its declaration:
+// direct calls still use the Rush signature and need a valid function index
+// for attributes, result registers and the call's register clobber set.
 fn warm_use(mut w: Warm, mut m: Ir) -> int {
     if w.key.n == 0 { return 0 }
     warm_keys(w, m)
@@ -147,7 +149,6 @@ fn warm_use(mut w: Warm, mut m: Ir) -> int {
             if w.key.d[i] != w.h.d[f] { continue }
             m.fun.first[f] = 0 - 1
             m.fun.last[f] = 0 - 1
-            m.fun_of.d[m.fun.name[f]] = 0
             w.h.d[f] = 0 - 1 - i
             n += 1
             break

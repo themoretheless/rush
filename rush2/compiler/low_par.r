@@ -76,6 +76,7 @@ fn par_inner(f: Front, n: int, v: int) -> bool {
 
 fn PM_ROUNDS() -> int { return 16 }     // added to ENV_PAR in the kind of the record
 fn PM_BLOCKS() -> int { return 32 }
+fn PM_ROWS() -> int { return 64 }       // non-allocating implicit matrix rows
 fn PAR_BLOCK() -> int { return 16384 }
 fn PAR_LIGHT() -> int { return 32768 }  // up to here a loop of light rounds is faster on one thread: 17,000 additions of f32 take 0.6 microseconds there, 1.6 on four
 
@@ -337,7 +338,7 @@ fn par_arg(mut f: Front, mut g: Low, n: int, what: str, other: int) -> int {
 }
 fn par_more(mut g: Low, a: int, b: int) -> int { return choose(g, icmp(g, C_GT(), T_I64(), a, b), a, b) }
 
-// how: 0, PM_ROUNDS or PM_BLOCKS
+// how: 0, PM_ROUNDS, PM_BLOCKS or PM_ROWS
 fn par_start(mut f: Front, mut g: Low, n: int, w: int, dims: int, how: int) {
     let from = g.s.w2.d[w]
     let rounds = par_more(g, iop(g, O_SUB(), T_I64(), g.s.w2.d[w + 1], from), num(g, 0))
@@ -360,6 +361,20 @@ fn par_start(mut f: Front, mut g: Low, n: int, w: int, dims: int, how: int) {
     let k = par_stands(g, x, e)
     let base = slot_new(g, max2(env_size(f, g, e), 8), 16)
     env_fill(f, g, e, base, 0 - 1, n)
+    if how == PM_ROWS() {
+        // implicit_rows admits only bounded arithmetic and disjoint slices.
+        // A piece needs no private regions or partial totals.
+        env_trace(f, g, e, x, 0 - 1, 0, n)
+        let at = g.m.pool.n
+        ints_push(g.m.spawns, g.s.ist.name.d[x])
+        ints_push(g.m.pool, inst_addr(g, x))
+        ints_push(g.m.pool, base)
+        ints_push(g.m.pool, real(g, rounds))
+        ints_push(g.m.pool, real(g, unit))
+        g.m.pos = n
+        emit(g.m, O_CALLX(), T_NONE(), at, 4, 0 - 1, name_of_str(g.m.names, "rt_par"), 0)
+        return
+    }
     let row1 = slot_new(g, PAR_UNITS() * k * REGION_SIZE(), 16)
     let count = iop(g, O_MUL(), T_I64(), units, num(g, k))
     emit(g.m, O_MFILL(), T_NONE(), row1, num(g, 0), real(g, iop(g, O_MUL(), T_I64(), count, num(g, REGION_SIZE()))), 0, 0)
@@ -617,6 +632,15 @@ fn par_piece(mut f: Front, mut g: Low, x: int, e: int, n: int, c: int, ret: int,
     let from = real(g, part(g, cl_get(g, c, 0), 0))
     let to = real(g, part(g, cl_get(g, c, 1), 0))
     g.s.ar.n = c
+    if (g.s.ext.env.how.d[e] & PM_ROWS()) != 0 {
+        // The outer range starts at zero. Keep the original per-row reduction.
+        g.s.ext.tasks.inside = 1
+        g.s.ext.tasks.round = n
+        count_loop(f, g, n, from, to, real(g, iop(g, O_SUB(), T_I64(), to, from)), 0, 0)
+        g.s.ext.tasks.round = 0
+        leave_empty(f, g, ret, n)
+        return
+    }
     let ty = env_type(g, e)
     let q = place_at(g, base, 0 - 1, 0, MF_RO(), row(f, g, ty), ty)
     let dims = par_dims(f, n)
@@ -645,6 +669,7 @@ fn par_piece(mut f: Front, mut g: Low, x: int, e: int, n: int, c: int, ret: int,
     for i in irange(0, max2(2 * dims - 2, 0)) { ints_push(g.s.w2, real(g, place_part(g, part_place(f, g, q, PF_MORE() + i), 0))) }
     g.s.ext.tasks.inside = 1
     g.s.ext.tasks.round = n
+    if (f.va.target & 8) != 0 && loop_rec(f.ast, f.ast.d.d[n], L_PAR()) == 2 { g.s.ext.tasks.kernel = n }
     let count = iop(g, O_SUB(), T_I64(), to, from)
     let how = g.s.ext.env.how.d[e] & (PM_ROUNDS() + PM_BLOCKS())
     g.s.ext.tasks.how = how
@@ -662,6 +687,7 @@ fn par_piece(mut f: Front, mut g: Low, x: int, e: int, n: int, c: int, ret: int,
         count_close(g, b)
     } else if dims == PAR_RUN() { par_part(f, g, n, from, to) } else if dims == 1 { count_loop(f, g, n, g.s.w2.d[w], g.s.w2.d[w + 1], real(g, count), 0, 0) } else { grid_run(f, g, n, w, dims) }
     g.s.w2.n = w
+    if g.s.ext.tasks.kernel != 0 { gpu_vm_end(g) }
     if g.dead == 0 { par_use(g, before) }
     g.s.ext.tasks.round = 0
     leave_empty(f, g, ret, n)

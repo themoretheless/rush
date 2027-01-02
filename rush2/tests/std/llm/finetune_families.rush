@@ -1,0 +1,132 @@
+//! Exercise the actual GGUF graph, including tied embeddings, changes of
+//! attention width and KV groups, both rotary layouts and routed experts.
+type Matrix = Tensor<f32, [_, _]>
+type Vector = Tensor<f32, [_]>
+type Stack = Tensor<f32, [_, _, _]>
+
+fn fixture(arch: str, quant: bool = false) -> weights.Weights {
+    mut w = weights.Weights()
+    let tok = token.Tokenizer.train("geography", vocabulary: 256)
+    tok.to_gguf(mut w)
+    w.set_metadata("general.architecture", arch)
+    let (d, heads, width, n) = (32, 4, 8, 2)
+    for (key, value) in [("embedding_length", d), ("attention.head_count", heads),
+                         ("attention.key_length", width), ("block_count", n),
+                         ("context_length", 32), ("attention.sliding_window", 3),
+                         ("feed_forward_length", 64)] {
+        w.set_metadata(f"{arch}.{key}", value)
+    }
+    w.set_metadata(f"{arch}.attention.head_count_kv", [2, 1])
+    w.set_metadata(f"{arch}.rope.scaling.type", "linear")
+    w.set_metadata(f"{arch}.rope.scaling.factor", 1.2)
+    w.set_metadata(f"{arch}.rope.freq_base_swa", 512.0)
+    w.add("rope_freqs.weight", Vector.from([1.0, 1.25, 1.5, 1.75], [width / 2]))
+    let moe = arch.ends_with("moe")
+    if moe {
+        w.set_metadata(f"{arch}.expert_count", 3)
+        w.set_metadata(f"{arch}.expert_used_count", 2)
+        w.set_metadata(f"{arch}.expert_feed_forward_length", 48)
+        w.set_metadata(f"{arch}.expert_shared_feed_forward_length", 64)
+    }
+    mut rng = Rng(seed: 719)
+    w.add("token_embd.weight", Matrix.randn([tok.len(), d], mut rng, scale: 0.1))
+    w.add("output_norm.weight", Vector.full([d], 0.9))
+    for i in 0..n {
+        let p = f"blk.{i}"
+        let kv = if i == 0 { 16 } else { 8 }
+        for kind in ["attn_norm", "ffn_norm", "post_attention_norm", "post_ffw_norm"] {
+            w.add(f"{p}.{kind}.weight", Vector.full([d], 0.6))
+        }
+        for (kind, rows) in [("q", d), ("k", kv), ("v", kv), ("output", d)] {
+            let name = f"{p}.attn_{kind}"
+            let matrix = Matrix.randn([rows, d], mut rng, scale: 0.1)
+            if quant { w.add(f"{name}.weight", matrix.quantize<q4_0>()) }
+            else { w.add(f"{name}.weight", matrix) }
+            if kind != "output" { w.add(f"{name}.bias", Vector.randn([rows], mut rng, scale: 0.01)) }
+            if kind == "q" || kind == "k" { w.add(f"{name}_norm.weight", Vector.full([width], 0.9)) }
+        }
+        let shared = if moe { "_shexp" } else { "" }
+        for (kind, rows, cols) in [("up", 64, d), ("gate", 64, d), ("down", d, 64)] {
+            let name = f"{p}.ffn_{kind}{shared}.weight"
+            let m = Matrix.randn([rows, cols], mut rng, scale: 0.1)
+            if quant { w.add(name, m.quantize<q4_0>()) }
+            else { w.add(name, m) }
+        }
+        if moe {
+            w.add(f"{p}.ffn_gate_inp_shexp.weight", Matrix.randn([1, d], mut rng, scale: 0.1))
+            w.add(f"{p}.ffn_gate_inp.weight", Matrix.randn([3, d], mut rng, scale: 0.1))
+            for kind in ["up", "gate"] { w.add(f"{p}.ffn_{kind}_exps.weight", Stack.randn([3, 48, d], mut rng, scale: 0.1)) }
+            w.add(f"{p}.ffn_down_exps.weight", Stack.randn([3, d, 48], mut rng, scale: 0.1))
+        }
+    }
+    w
+}
+
+fn verify(arch: str, method: finetune.Tuning, dir: str, quant: bool = false) ! Error {
+    let (file, adapter) = (f"{dir}/base", f"{dir}/adapter")
+    fs.write_bytes(file, gguf.encode(fixture(arch, quant)))?
+    let w = gguf.decode(fs.mmap(file)?)?
+    let ids = [8, 9, 10, 11, 12, 8, 9, 10, 11]
+    // The fast path may quantize the activations as well as the weights.
+    // Compare the training loss to an independent f32-activation session.
+    let standard = eval.perplexity(llm.load(w)?, ids)?
+    let initial = eval.perplexity(llm.load(w)?.f32_projections(), ids)?.ln()
+    mut names: List<String> = []
+    if method != Full {
+        names = ["token_embd", "attn_q", "attn_k", "attn_v", "attn_output"]
+        if arch.ends_with("moe") {
+            names.extend(["ffn_gate_inp", "ffn_gate_inp_shexp", "ffn_up_exps", "ffn_gate_exps", "ffn_down_exps", "ffn_down_shexp"])
+        } else { names.extend(["ffn_up", "ffn_gate", "ffn_down"]) }
+    }
+    let c = finetune.Config(method: method, rank: 2, alpha: 3, lr: 0.001, targets: names)
+    mut job = finetune.open(file, c)?
+    if method == LoRA || quant && method == QLoRA {
+        assert eval.perplexity(job.model()?, ids)? == standard
+    }
+    if quant && method == QLoRA { assert job.plan().nf4_bytes == 0 && job.plan().four_bit_matrices == 14 }
+    let first = job.evaluate(ids)?.loss
+    if method != QLoRA || quant { assert (first - initial).abs() < 0.003, f"{arch} {method} {first} vs initial {initial}" }
+    assert f64(job.step(ids)?) == first
+    _ = job.step(ids)?
+    let updated = job.evaluate(ids)?.loss
+    assert updated != first && updated.is_finite()
+    let direct = eval.perplexity(job.model()?.f32_projections(), ids)?.ln()
+    let accurate = job.model()?.f32_projections()
+    mut session = accurate.session()
+    session.feed(ids[..2])?
+    let state = session.save()
+    assert gguf.decode(state)?.get("keys.0").unwrap().kind == F32
+    mut restored = llm.Session.load(accurate, state)?
+    session.feed(ids[2..])?
+    restored.feed(ids[2..])?
+    assert restored.save() == session.save()
+    assert llm.Session.load(llm.load(w)?, state).is_err()
+    let merged = eval.perplexity(llm.load(job.weights()?)?.f32_projections(), ids)?.ln()
+    assert (updated - direct).abs() < 0.003, f"{arch} {method} training {updated}, inference {direct}"
+    assert (direct - merged).abs() < 0.003, f"{arch} {method} adapter {direct}, merged {merged}"
+    if method != Full {
+        job.save_adapter(adapter)?
+        let a = gguf.decode(fs.read_bytes(adapter)?)?
+        assert a.get("token_embd.weight.lora_a").unwrap().shape == [256, 2]
+        assert a.get("token_embd.weight.lora_b").unwrap().shape == [32, 2]
+        if arch.ends_with("moe") {
+            assert a.get("blk.0.ffn_gate_exps.weight.lora_a").unwrap().shape == [3, 2, 32]
+            assert a.get("blk.0.ffn_gate_exps.weight.lora_b").unwrap().shape == [3, 48, 2]
+        }
+        let attached = finetune.attach(file, adapter)?
+        assert eval.perplexity(attached.f32_projections(), ids)?.ln() == direct
+        assert eval.perplexity(attached, ids)? == eval.perplexity(job.model()?, ids)?
+        assert gguf.encode(finetune.from_adapter(file, adapter)?.weights()?) == gguf.encode(job.weights()?)
+    }
+}
+
+fn main() ! Error {
+    let dir = fs.temp_dir()?
+    for arch in ["llama", "qwen2", "qwen3", "qwen2moe", "qwen3moe", "gemma3"] {
+        for method in [finetune.Tuning.LoRA, QLoRA, Full] { verify(arch, method, dir)? }
+        print(f"{arch} matches inference")
+    }
+    for method in [finetune.Tuning.LoRA, QLoRA, Full] { verify("qwen2", method, dir, quant: true)? }
+    fs.remove(dir, all: true)?
+    print("GGUF graphs: 6 families, 3 methods, native Q4_0, shared embeddings and experts")
+}

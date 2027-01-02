@@ -1,0 +1,36 @@
+; The lowest slot in the innermost frame is unwound first. Within
+; each region the last registered entry is closed first.
+; out: 33
+; out: 12
+; out: 11
+; out: 22
+; trap: 37
+func @close_value(i64) -> (i64) {
+b0:
+  %0 = param.i64 0
+  callx @rt_test_print(%0)
+  ret 0
+}
+
+func @inner() -> () noinline {
+b0:
+  %0 = slot.i64 48 align 16
+  mfill %0, 0, 48
+  %1 = addr.i64 @close_value
+  %2 = callx.i64 @rt_region_close(%0, %1, 33)
+  trap site 37
+}
+
+func @main() -> (i64) {
+b0:
+  %0 = slot.i64 48 align 16
+  %1 = slot.i64 48 align 16
+  mfill %0, 0, 48
+  mfill %1, 0, 48
+  %2 = addr.i64 @close_value
+  %3 = callx.i64 @rt_region_close(%0, %2, 11)
+  %4 = callx.i64 @rt_region_close(%0, %2, 12)
+  %5 = callx.i64 @rt_region_close(%1, %2, 22)
+  call @inner()
+  ret 0
+}

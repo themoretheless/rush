@@ -1,0 +1,138 @@
+//! Fine tune a local GGUF. Use --plan to inspect sizes without training.
+//! A resumed run uses the options stored with the optimizer.
+struct Args {
+    /// Original GGUF model.
+    base: str
+    /// UTF-8 training text.
+    corpus: str
+    /// Output prefix for .ckpt, .adapter.gguf and .gguf files.
+    output: str
+    /// Additional GGUF shards. Include each file exactly once.
+    part: List<String> = []
+    method: finetune.Tuning = LoRA
+    rank: int = 8
+    alpha: f32 = 16
+    lr: f32 = 0.001
+    weight_decay: f32 = 0
+    seed: int = 0
+    /// An exact tensor name or a layer role. May be repeated.
+    target: List<String> = []
+    context: int = 128
+    window: int?
+    steps: int = 10
+    /// Also replace OUTPUT.ckpt every N updates. Zero saves at the end.
+    save_every: int = 0
+    max_parameters: int?
+    /// Read one {"prompt":"...","completion":"..."} pair per line.
+    jsonl: bool = false
+    /// Examples per rank and AdamW step in JSONL mode.
+    batch: int = 1
+    /// Include the tokenizer's end token as a target for each completion.
+    eos: bool = false
+    /// Optional held-out text to score before and after the updates.
+    valid: str?
+    /// Report the parameter and NF4 counts without training.
+    plan: bool = false
+    /// Restore the optimizer, sampler and configuration from OUTPUT.ckpt.
+    resume: bool = false
+    /// Also write a standalone GGUF for a low-rank run.
+    merge: bool = false
+    /// One local device for the current process.
+    device: Device = Cpu
+    /// Use the rank and endpoint set by tools/ranks.rush or a cluster launcher.
+    distributed: bool = false
+    /// Maximum wait for a distributed round, in seconds.
+    timeout: int = 120
+}
+
+fn report(p: finetune.TuningPlan) {
+    print(f"{p.targets.len()} tensors, {p.parameters} trainable parameters, {p.optimizer_bytes} AdamW bytes")
+    print(f"{p.base_bytes} base bytes, {p.four_bit_matrices} four-bit projections, {p.nf4_bytes} NF4 bytes")
+}
+
+struct Pair { prompt: String, completion: String }
+
+fn pairs(job: finetune.FineTuner, file: str, eos: bool) -> List<finetune.Example> ! Error {
+    mut samples: List<finetune.Example> = []
+    let text = fs.read_text(file)?
+    for (i, line) in text.lines().enumerate() {
+        if line.trim().is_empty() { continue }
+        let where = f"{file}, line {i + 1}"
+        let pair = json.parse<Pair>(line, strict: true).context(where)?
+        samples.push(job.example(pair.prompt, pair.completion, eos).context(where)?)
+    }
+    if samples.is_empty() { return Err(Error(f"{file} contains no pairs")) }
+    Ok(samples)
+}
+
+fn evaluate(job: finetune.FineTuner, a: Args) ! Error {
+    if let Some(file) = a.valid {
+        let v = if a.jsonl { job.evaluate_examples(pairs(job, file, a.eos)?)? }
+                else { job.evaluate(job.encode(fs.read_text(file)?))? }
+        print(f"step {job.steps()} validation loss {v.loss:.6} perplexity {v.perplexity:.6} on {v.tokens} predictions")
+    }
+}
+
+fn main() ! Error {
+    let a = cli.parse<Args>()
+    if a.jsonl && a.window.is_some() { return Err(Error("--window cannot split JSONL examples")) }
+    if !a.jsonl && (a.batch != 1 || a.eos) { return Err(Error("--batch and --eos apply to --jsonl")) }
+    let c = finetune.Config(method: a.method, rank: a.rank, alpha: a.alpha, targets: a.target, lr: a.lr, weight_decay: a.weight_decay,
+                            context: a.context, seed: a.seed, max_parameters: a.max_parameters)
+    mut parts: List<str> = [a.base]
+    for path in a.part { parts.push(path) }
+    let base = gguf.open_parts(parts)?
+    if a.plan {
+        if a.resume { return Err(Error("--plan takes a fresh configuration")) }
+        report(finetune.plan(base, c)?)
+        return
+    }
+    if a.steps <= 0 || a.save_every < 0 { return Err(Error("need positive steps and a nonnegative save interval")) }
+    if a.distributed && a.timeout <= 0 { return Err(Error("timeout must be positive")) }
+    let ckpt = f"{a.output}.ckpt"
+    let adapter = f"{a.output}.adapter.gguf"
+    let model = f"{a.output}.gguf"
+    mut sources = parts
+    sources.extend([a.corpus, a.valid ?? a.corpus])
+    for path in [ckpt, adapter, model] {
+        if !fs.exists(path) { continue }
+        if !a.resume { return Err(Error(f"{path} exists, use --resume or a new output prefix")) }
+        for file in sources {
+            if fs.canonicalize(path)? == fs.canonicalize(file)? { return Err(Error("use separate input and output files")) }
+        }
+    }
+    mut job = if a.resume { finetune.resume_on(base, ckpt)? } else { finetune.load(base, c)? }
+    job.use_device(a.device)?
+    let samples = if a.jsonl { pairs(job, a.corpus, a.eos)? } else { List<finetune.Example>() }
+    let ids = if a.jsonl { List<int>() } else { job.encode(fs.read_text(a.corpus)?) }
+    mut team = if a.distributed { Some(distributed.from_env(timeout: Duration.from_secs(a.timeout))?) } else { None }
+    let writer = if let Some(group) = mut team {
+        group.barrier(f"finetune {a.steps} {a.save_every} {a.jsonl}")?
+        print(f"rank {group.rank()} of {group.size()} on {job.device()}")
+        group.rank() == 0
+    } else { true }
+    if writer { report(job.plan()); evaluate(job, a)? }
+    mut remaining = a.steps
+    while remaining > 0 {
+        let n = if a.save_every == 0 { remaining } else { remaining.min(a.save_every) }
+        let start = job.steps()
+        let show = |i: int, v: f32| { if writer { print(f"step {start + i} loss {v:.6}") } }
+        if let Some(group) = mut team {
+            if a.jsonl { _ = job.fit_examples_distributed(mut group, samples, n, batch: a.batch, on: show)? }
+            else { _ = job.fit_distributed(mut group, ids, n, window: a.window, on: show)? }
+        } else if a.jsonl { _ = job.fit_examples(samples, n, batch: a.batch, on: show)? }
+        else { _ = job.fit(ids, n, window: a.window, on: show)? }
+        remaining -= n
+        if writer {
+            job.checkpoint(ckpt)?
+            print(f"{job.config().method} step {job.steps()}, checkpoint {ckpt}")
+        }
+        if let Some(group) = mut team { group.barrier(f"checkpoint {job.steps()}")? }
+    }
+    if writer {
+        evaluate(job, a)?
+        if job.config().method != Full { job.save_adapter(adapter)? }
+        if job.config().method == Full || a.merge { job.save(model)? }
+    }
+    if let Some(group) = mut team { group.barrier("exported")?; group.close() }
+}

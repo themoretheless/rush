@@ -1,0 +1,9 @@
+//! spec: 2.4 explicit type arguments on a field call cannot be discarded
+//! error: E0308 at 8:28
+struct Identity {}
+impl Identity { fn call<T>(self, x: T) -> T { x } }
+struct Model { inner: Identity }
+fn main() {
+    let model = Model(Identity())
+    print(model.inner<int>("wrong"))
+}

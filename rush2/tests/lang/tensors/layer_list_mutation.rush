@@ -1,0 +1,20 @@
+//! spec: 6.4 an indexed lvalue keeps its parent and evaluates the index once
+//! expect:
+//! | (1, [4, 3])
+//! trap: slice at 19
+//! stderr: tensor dimensions differ
+//! stderr: expected equal sizes for dimension n (Stack.first.w.shape[0] == Stack.rest[].w.shape[0])
+use nn.Mat
+struct Dense<i, o> { w: Mat<i, o> }
+impl<i, o> Dense<i, o> { fn size(self) -> int { i * 10 + o } }
+struct Stack<n> { first: Dense<n, 3>, rest: List<Dense<n, 3>> }
+fn at(mut i: int) -> int { i += 1; i - 1 }
+fn main() {
+    let a: Dense<_, 3> = Dense(Mat.zeros([2, 3]))
+    let b: Dense<_, 3> = Dense(Mat.zeros([4, 3]))
+    mut s = Stack(a, [a])
+    mut i = 0
+    (s.first, s.rest[at(mut i)]) = (b, b)
+    print((i, s.rest[0].w.shape))
+    s.rest[0].w = a.w
+}

@@ -1,0 +1,16 @@
+//! spec: 2.3 element equality can allocate temporary storage when comparing lists
+//! expect:
+//! | true
+//! | false
+struct Marker(int)
+impl Eq for Marker {
+    fn eq(self, other: Marker) -> bool {
+        mut copy: List<int> = []
+        for i in 0..self.0 { copy.push(i) }
+        copy.len() == other.0
+    }
+}
+fn main() {
+    print([Marker(2), Marker(2)] == [Marker(2), Marker(2)])
+    print([Marker(3), Marker(3)] == [Marker(3), Marker(4)])
+}

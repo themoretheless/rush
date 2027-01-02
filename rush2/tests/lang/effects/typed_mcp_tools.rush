@@ -1,0 +1,15 @@
+//! spec: 5.1, 8.2, 11.2 a named tool keeps its schema and never grants itself a right
+//! expect:
+//! | get_issue
+//! | true true
+//! | true
+fn main() {
+    let read = tool(mcp.github.get_issue)
+    print(read.name)
+    assert read.input["properties"]["issue_number"]["type"].as_str() == Some("integer")
+    let empty = (read.call)(json.parse("{}").unwrap())
+    let wrong = (read.call)({"issue_number": "x"})
+    print(f"{empty.is_err()} {wrong.is_err()}")
+    let r = mcp.slack.post_message(channel: "ops", text: "sample")
+    print(r.err().unwrap().kind == Denied)
+}

@@ -500,6 +500,9 @@ fn kv_body(mut f: Front, mut g: Low, r: int) {
 
 fn kv_run(mut f: Front, mut e: Eval, r: int) {
     let own = kv_steps(f, r)
+    // Invalid limits are already diagnosed. Do not run the initializer
+    // under the shared billion-step budget or consume it for later constants.
+    if own < 0 { f.va.state.d[r] = 3 ; return }
     // Somebody has used up the steps of all, and was told
     if own == 0 && f.va.left <= 0 { f.va.state.d[r] = 3 ; return }
     kv_data(f, e.g)
@@ -537,7 +540,7 @@ fn kv_again(mut f: Front, r: int) -> bool {
     return false
 }
 
-// The steps that `@steps(n)` gives constant r of the program itself, 0 = it shares those of all
+// The steps that `@steps(n)` gives constant r of the program itself, 0 = shared, -1 = invalid
 fn kv_steps(mut f: Front, r: int) -> int {
     let d = f.va.d.d[r]
     if f.de.kind.d[d] != D_CONST() || pkg_of(f, d) != 0 { return 0 }
@@ -555,5 +558,5 @@ fn kv_steps(mut f: Front, r: int) -> int {
     say(f, "`@steps(n)` gives the number of steps that this constant may take while compiling")
     why(f, x, f.ast.at.d[a])
     say(f, "n is a number above 0, or a constant")
-    return 0
+    return 0 - 1
 }

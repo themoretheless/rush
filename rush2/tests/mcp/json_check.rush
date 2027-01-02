@@ -37,6 +37,7 @@ fn ref_eq(a: RefVal, b: RefVal) -> bool {
 struct RefParser {
     b: [u8],
     at: int = 0,
+    half: bool = false,
 }
 
 fn is_ws(c: u8) -> bool { c == ' ' || c == '\t' || c == '\n' || c == '\r' }
@@ -99,13 +100,17 @@ impl RefParser {
                                     let ch = char(cp)
                                     out.extend(f"{ch}".bytes())
                                 } else {
-                                    return None
+                                    self.at -= 6
+                                    self.half = true
+                                    out.extend("�".bytes())
                                 }
                             } else {
-                                return None
+                                self.half = true
+                                out.extend("�".bytes())
                             }
                         } else if 0xdc00 <= u && u <= 0xdfff {
-                            return None
+                            self.half = true
+                            out.extend("�".bytes())
                         } else {
                             let ch = char(u)
                             out.extend(f"{ch}".bytes())
@@ -147,10 +152,11 @@ impl RefParser {
     }
 
     fn parse_val(mut self, depth: int) -> RefVal? {
-        if depth > 128 { return None }
+        if depth > 129 { return None }
         self.skip_ws()
         if self.at >= self.b.len() { return None }
         let c = self.b[self.at]
+        if depth > 128 && (c == '[' || c == '{') { return None }
         if c == 'n' {
             if self.at + 4 <= self.b.len() && self.b[self.at..self.at + 4] == b"null" {
                 self.at += 4
@@ -232,13 +238,13 @@ impl RefParser {
     }
 }
 
-fn reference(raw: [u8]) -> RefVal? {
+fn reference(raw: [u8]) -> (RefVal, bool)? {
     if str.from_utf8(raw).is_err() { return None }
     mut p = RefParser(b: raw)
     let v = p.parse_val(1)?
     p.skip_ws()
     if p.at != raw.len() { return None }
-    Some(v)
+    Some((v, p.half))
 }
 
 fn rand_words(mut rng: Rng, n: int) -> String {
@@ -402,24 +408,18 @@ fn main() ! Error {
             let mine = !line.starts_with(b"bad: ")
             let half = line.ends_with(b" half")
             if mine && !half { accepted += 1 }
-            if half {
-                if !ok || !contains_bytes(raw, b"\\u") {
-                    bad += 1
-                    print(f"{exe} half {str.from_utf8_lossy(raw)} {str.from_utf8_lossy(line)}")
-                }
-                continue
-            }
             if ok != mine {
                 bad += 1
                 let verb = if mine { "accepts" } else { "refuses" }
                 print(f"{exe} {verb} {str.from_utf8_lossy(raw)} {str.from_utf8_lossy(line)}")
                 continue
             }
-            if let Some(expected) = ref_v {
-                let actual = reference(line)
+            if let Some((expected, expected_half)) = ref_v {
+                if half != expected_half { bad += 1; print(f"{exe} wrong surrogate flag at {i}") }
+                let actual = reference(if half { line[..line.len() - 5] } else { line })
                 match actual {
-                    Some(av) => {
-                        if !ref_eq(av, expected) {
+                    Some((av, invalid)) => {
+                        if invalid || !ref_eq(av, expected) {
                             bad += 1
                             print(f"{exe} differs {str.from_utf8_lossy(raw)} {str.from_utf8_lossy(line)}")
                         }

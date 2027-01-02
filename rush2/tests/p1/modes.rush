@@ -1,0 +1,25 @@
+// The injected EPERM must reach the caller even for a copy made by cloning.
+fn main() ! Error {
+    if env.args().contains("success") {
+        fs.write_bytes("executable", b"new", executable: true)?
+        fs.copy("source", "copied")?
+        fs.write_text("preserve", "new")?
+        return
+    }
+    for name in ["executable", "missing-executable"] {
+        match fs.write_bytes(name, b"new", executable: true) {
+            Err(e) => { assert e.kind == Denied }
+            Ok(_) => { assert false }
+        }
+    }
+    for name in ["copied", "missing-copy"] {
+        match fs.copy("source", name) {
+            Err(e) => { assert e.kind == Denied }
+            Ok(_) => { assert false }
+        }
+    }
+    match fs.write_text("preserve", "new") {
+        Err(e) => { assert e.kind == Denied }
+        Ok(_) => { assert false }
+    }
+}

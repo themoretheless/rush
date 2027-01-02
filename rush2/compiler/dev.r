@@ -384,6 +384,24 @@ fn miss_note(mut sv: Server, msg: Bytes) {
 }
 
 // ---- the command line ----------------------------------------------------------------------------------------------
+// The short forms use the search tool, including its scope, limits and quoting of project text.
+fn cli_search(mut sv: Server, first: int, query: Bytes, docs: bool) -> int {
+    let count = io_argc() - first - 1
+    mut flag = bytes_new(16)
+    if count == 2 { put_str(flag, io_arg(first + 2)) }
+    if query.n == 0 || name_eq(query, "--json") || (count != 1 && !name_eq(flag, "--json")) {
+        return cli_fail(sv, "usage: rush search TEXT [--json] | rush docs NAME [--json] | rush search --json [ARGUMENTS]")
+    }
+    mut name = bytes_new(16)
+    put_str(name, "search")
+    mut args = bytes_new(query.n + 64)
+    j_obj(args)
+    j_kall(args, "query", query)
+    if docs { j_kstr(args, "detail", "doc") }
+    j_end(args)
+    return cli_call(sv, name, args, count == 2)
+}
+
 // rush NAME --json [ARGUMENTS]: the tool with this name; the arguments as JSON, from standard input if they are missing.
 // Exit status: 0 done, 1 the call could not be done
 fn cli_tool(mut sv: Server, first: int) -> int {
@@ -392,6 +410,10 @@ fn cli_tool(mut sv: Server, first: int) -> int {
     put_str(name, io_arg(first))
     if io_argc() > first + 2 { put_str(args, io_arg(first + 2)) } else { fd_all(sv.s, 0, 16777216, args) }
     if args.n == 0 { put_str(args, "{}") }
+    return cli_call(sv, name, args, true)
+}
+
+fn cli_call(mut sv: Server, name: Bytes, args: Bytes, json: bool) -> int {
     mut o = bytes_new(args.n + 64)
     j_obj(o)
     j_kall(o, "name", name)
@@ -400,7 +422,7 @@ fn cli_tool(mut sv: Server, first: int) -> int {
     j_end(o)
     if !json_load(sv.q, o.d, 0, o.n) { return cli_fail(sv, "the arguments are no JSON") }
     st_add(sv.st, sv.net.id, name)
-    sv.op.json = 1
+    sv.op.json = b2i(json)
     sv.op.code = 0
     sv.net.eof = 1
     sv.now = now_ns(sv.s)
@@ -410,7 +432,8 @@ fn cli_tool(mut sv: Server, first: int) -> int {
     return sv.op.code
 }
 
-fn cli_result(mut sv: Server) {
+fn cli_result(mut sv: Server, tool: int) {
+    if sv.op.json == 0 { sv.y.n = 0 ; tell_result(sv.a, tool, sv.y) }
     put(sv.y, 10)
     fd_write_all(sv.s, 1, sv.y.d, 0, sv.y.n)
 }

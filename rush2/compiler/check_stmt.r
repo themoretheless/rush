@@ -163,6 +163,13 @@ fn st_let(mut f: Front, mut c: Check, n: int) {
         t = let_type(f, c, p, v, t)
         if f.ast.k.d[v] == N_INT() && f.ast.k.d[p] == P_BIND() { number_large(f, p, v, t) }
     }
+    if f.ast.k.d[p] == P_BIND() && f.ast.d.d[p] == 2 && t != TY_ERR() {
+        if !is_nom(f, ty_head(f.ty, t), f.lang.d[LANG_CHANNEL()]) {
+            err_at(f, 308, v)
+            say(f, "a select receive needs a Channel")
+            t = TY_ERR()
+        }
+    }
     if other != 0 { let_else(f, c, n, p, other, t) }
     c.patmu = 0
     if f.ast.k.d[v] == N_MUT() {

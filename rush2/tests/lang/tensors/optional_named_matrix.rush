@@ -1,0 +1,16 @@
+//! spec: 6.4 optional named matrix
+//! expect:
+//! | [2, 2]
+//! trap: slice at 9
+//! stderr: tensor dimensions differ
+//! stderr: expected equal sizes for dimension n (x.shape[0] ==
+use nn.Mat
+fn make<n>(x: Mat<n, 2>, extra: int) -> Mat<n, 2>? {
+    let y: Mat<n, 2>? = Mat.zeros([n + extra, 2])
+    y
+}
+fn main() {
+    let x = Mat.zeros([2, 2])
+    print(make(x, 0).unwrap().shape)
+    print(make(x, 1).unwrap().shape)
+}

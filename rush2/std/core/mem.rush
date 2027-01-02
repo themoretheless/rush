@@ -1,8 +1,10 @@
 //! Raw memory: the operations of the machine under the containers of the library. Nothing here is checked; only native packages may use it
 
-// Set together with target.ARCH by the compiler, even when only core
-// is present. Older compilers leave it empty and use portable code.
+// The compiler also sets these for builds with core alone.
+// An older compiler may leave them empty. Keep the portable defaults.
+const OS: str = ""
 const ARCH: str = ""
+const ENGINE: str = ""
 
 impl<T> Ptr<T> {
     /// An address that is not 0 and has no memory: the content of an empty container
@@ -52,8 +54,9 @@ impl<T> Ptr<T> {
 @builtin("cells") pub extern fn cells<T>(n: int)
 /// Has T parts that own memory or resources?
 @builtin("owned") pub extern fn owned<T>() -> bool
-/// Is a value of T nothing but its bits: no memory, no view of any, no file or task?
-@builtin("plain") pub extern fn plain<T>() -> bool
+/// Just bits by default. Allowing memory admits buffers and views,
+/// but never a resource such as a channel, a file or a task.
+@builtin("plain") pub extern fn plain<T>(allow_memory: bool = false) -> bool
 /// Everything x refers to, copied into the region
 @builtin("copy_to") pub extern fn copy_to<T>(x: T, r: Region) -> T
 /// What x owns goes back to the region, its resources are closed
