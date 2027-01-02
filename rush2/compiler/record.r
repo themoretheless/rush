@@ -120,6 +120,13 @@ fn rec_copy(f: Front, mut r: Recs, mut o: Bytes, first: int, a: int, b: int, map
     r.size.n = first
 }
 
+// rec_copy updates the edit list and the output buffer independently.
+fn rec_copy_out(f: Front, mut r: Recs, first: int, a: int, b: int, mapped: bool) {
+    mut out = r.out
+    rec_copy(f, r, out, first, a, b, mapped)
+    r.out = out
+}
+
 fn rec_refuse(mut f: Front, mut r: Recs, n: int, why: str) {
     if r.bad == 1 { return }
     r.bad = 1
@@ -263,11 +270,11 @@ fn put_second(mut o: Bytes, f: Front, d: int) {
     put_record_module(o, f, d)
     put_second_name(o, f, d)
 }
-fn put_enter_call(mut o: Bytes, mut f: Front, mut r: Recs, ty: int) {
+fn put_enter_call(mut o: Bytes, mut f: Front, mut tys: Ints, ty: int) {
     let t = ty_head(f.ty, ty)
     if rec_struct(f, t) { put_record_module(o, f, f.ty.a.d[t]) }
     put_str(o, "enter_recorded_")
-    put_int(o, rec_enter(r, f, t))
+    put_int(o, rec_enter(tys, f, t))
 }
 
 // put_type cuts what stands behind the first 4,000 bytes of its buffer
@@ -329,66 +336,66 @@ fn put_rec_type(mut o: Bytes, mut f: Front, ty: int) {
 }
 
 // The number of the function that brings values of this type onto the tape
-fn rec_enter(mut r: Recs, f: Front, ty: int) -> int {
+fn rec_enter(mut tys: Ints, f: Front, ty: int) -> int {
     let t = ty_head(f.ty, ty)
-    for i in irange(0, r.tys.n) { if r.tys.d[i] == t { return i } }
-    return ints_push(r.tys, t)
+    for i in irange(0, tys.n) { if tys.d[i] == t { return i } }
+    return ints_push(tys, t)
 }
 
 // The value `what` of type ty on the tape, as an expression; depth: names of the closures
-fn put_entered(mut o: Bytes, mut f: Front, mut r: Recs, ty: int, what: Bytes, depth: int) {
+fn put_entered(mut f: Front, mut r: Recs, ty: int, what: Bytes, depth: int) {
     let t = ty_head(f.ty, ty)
-    if rec_class(f, t) != 2 { put_slice(o, what.d, 0, what.n) ; return }
+    if rec_class(f, t) != 2 { put_slice(r.out, what.d, 0, what.n) ; return }
     let k = f.ty.kind.d[t]
     let a = f.ty.a.d[t]
     let b = f.ty.b.d[t]
     if k == K_DYN() || k == K_PAR() {
         let td = f.ty.a.d[rec_dynamic(f, t)]
         rec_request(r, td)
-        put_slice(o, what.d, 0, what.n)
-        put_rec_slot(o, r, td)
-        rec_fragment(o, r.prefix, "($rec_t, $rec_leaf)")
+        put_slice(r.out, what.d, 0, what.n)
+        put_rec_slot(r.out, r, td)
+        rec_fragment(r.out, r.prefix, "($rec_t, $rec_leaf)")
         return
     }
     if is_tensor32(f, t) || rec_struct(f, t) {
-        if is_tensor32(f, t) { rec_fragment(o, r.prefix, "$rec_t.enter(") } else {
-            put_enter_call(o, f, r, t)
-            rec_fragment(o, r.prefix, "($rec_t, ")
+        if is_tensor32(f, t) { rec_fragment(r.out, r.prefix, "$rec_t.enter(") } else {
+            put_enter_call(r.out, f, r.tys, t)
+            rec_fragment(r.out, r.prefix, "($rec_t, ")
         }
-        put_slice(o, what.d, 0, what.n)
-        rec_fragment(o, r.prefix, ", $rec_leaf)")
+        put_slice(r.out, what.d, 0, what.n)
+        rec_fragment(r.out, r.prefix, ", $rec_leaf)")
         return
     }
     mut v = bytes_new(32)
     if k == K_TUPLE() {
-        put(o, 40)
+        put(r.out, 40)
         for i in irange(0, tl_len(f.ty, a)) {
-            if i > 0 { put_str(o, ", ") }
+            if i > 0 { put_str(r.out, ", ") }
             v.n = 0
             put_slice(v, what.d, 0, what.n)
             put(v, 46)
             put_int(v, i)
-            put_entered(o, f, r, tl_at(f.ty, a, i), v, depth)
+            put_entered(f, r, tl_at(f.ty, a, i), v, depth)
         }
-        put(o, 41)
+        put(r.out, 41)
         return
     }
     // Keep an array's length, including a symbolic n. It is not a
     // literal count that we can unroll in this source transformation.
     let inner = if k == K_NOM() { tl_at(f.ty, b, 0) } else { a }
-    if k == K_ARR() { put_str(o, "record.enter_array(") }
-    put_slice(o, what.d, 0, what.n)
-    put_str(o, if k == K_ARR() { ", |v" } else { ".map(|v" })
-    put_int(o, depth)
-    put_str(o, "| ")
+    if k == K_ARR() { put_str(r.out, "record.enter_array(") }
+    put_slice(r.out, what.d, 0, what.n)
+    put_str(r.out, if k == K_ARR() { ", |v" } else { ".map(|v" })
+    put_int(r.out, depth)
+    put_str(r.out, "| ")
     put(v, 118)
     put_int(v, depth)
-    put_entered(o, f, r, inner, v, depth + 1)
-    put(o, 41)
+    put_entered(f, r, inner, v, depth + 1)
+    put(r.out, 41)
     if k != K_ARR() && (k != K_NOM() || a != f.lang.d[LANG_OPTION()]) {
-        put_str(o, ".collect<List<")
-        put_rec_type(o, f, inner)
-        put_str(o, ">>()")
+        put_str(r.out, ".collect<List<")
+        put_rec_type(r.out, f, inner)
+        put_str(r.out, ">>()")
     }
 }
 
@@ -633,7 +640,7 @@ fn rec_lift(mut f: Front, mut r: Recs, n: int) {
     }
     if is_tensor32(f, t) { rec_edit(r, at, at, "$rec_t.lift(") } else {
         rec_open(r, at, at)
-        put_enter_call(r.text, f, r, t)
+        put_enter_call(r.text, f, r.tys, t)
         rec_fragment(r.text, r.prefix, "($rec_t, ")
         rec_close(r)
     }
@@ -1622,10 +1629,10 @@ fn rec_written(mut f: Front, mut r: Recs, y: int, result: int) {
     if k == Y_TUPLE() { for i in irange(0, list_len(f.ast, f.ast.a.d[y])) { rec_written(f, r, list_at(f.ast, f.ast.a.d[y], i), result) } }
 }
 
-fn put_written(mut o: Bytes, mut f: Front, mut r: Recs, y: int, result: int) {
+fn put_written(mut f: Front, mut r: Recs, y: int, result: int) {
     let first = r.at.n
     rec_written(f, r, y, result)
-    rec_copy(f, r, o, first, f.ast.at.d[y], f.ast.to.d[y], false)
+    rec_copy_out(f, r, first, f.ast.at.d[y], f.ast.to.d[y], false)
 }
 
 fn put_rec_gens(mut o: Bytes, f: Front, list: int, mut some: int) -> int {
@@ -1662,7 +1669,8 @@ fn rec_write_fn(mut f: Front, mut r: Recs, c: int) {
     rec_vars(f, r, dec(f.ast, node, R_BODY()))
     put_str(r.out, "pub fn ")
     put_clone_name(r.out, f, r, c)
-    mut some = put_rec_gens(r.out, f, dec(f.ast, node, R_GENS()), 0)
+    mut some = 0
+    some = put_rec_gens(r.out, f, dec(f.ast, node, R_GENS()), some)
     if own != 0 { if f.de.kind.d[own] == D_IMPL() { some = put_rec_gens(r.out, f, dec(f.ast, f.de.node.d[own], R_GENS()), some) } }
     if some == 1 { put(r.out, 62) }
     rec_fragment(r.out, r.prefix, "($rec_t: record.Recorder")
@@ -1681,7 +1689,7 @@ fn rec_write_fn(mut f: Front, mut r: Recs, c: int) {
         put_name(r.out, f.nm, f.ast.a.d[p])
         put_str(r.out, ": ")
         if rec_is(r, lo + i) && rec_class(f, tl_at(f.ty, info(f, d, I_PARAMS()), i)) == 1 { put_str(r.out, "record.Rec<[1]>") ; continue }
-        put_written(r.out, f, r, f.ast.b.d[p], 0)
+        put_written(f, r, f.ast.b.d[p], 0)
         let init = f.ast.c.d[p]
         if init != 0 && !rec_is(r, lo + i) {
             put_str(r.out, " = ")
@@ -1693,7 +1701,7 @@ fn rec_write_fn(mut f: Front, mut r: Recs, c: int) {
     r.want = 0
     if result != 0 {
         put_str(r.out, " -> ")
-        put_written(r.out, f, r, result, 1)
+        put_written(f, r, result, 1)
         r.want = 1
     }
     put(r.out, 32)
@@ -1701,7 +1709,7 @@ fn rec_write_fn(mut f: Front, mut r: Recs, c: int) {
     let first = r.at.n
     rec_node(f, r, body, r.want)
     rec_origin(r, 0, r.out.n, f.ast.at.d[node], f.ast.at.d[body])
-    rec_copy(f, r, r.out, first, f.ast.at.d[body], f.ast.to.d[body], true)
+    rec_copy_out(f, r, first, f.ast.at.d[body], f.ast.to.d[body], true)
     put(r.out, 10)
     rec_keep(r)
 }
@@ -1782,7 +1790,7 @@ fn rec_write_enter(mut f: Front, mut r: Recs, x: int) {
     mut v = bytes_new(32)
     if !rec_struct(f, t) {
         rec_fragment(v, r.prefix, "$rec_x")
-        put_entered(r.out, f, r, t, v, 0)
+        put_entered(f, r, t, v, 0)
         r.outfile = r.home
         put_str(r.out, " }") ; put(r.out, 10)
         rec_keep(r)
@@ -1808,7 +1816,7 @@ fn rec_write_enter(mut f: Front, mut r: Recs, x: int) {
             put_str(r.out, ": ")
             put_name(v, f.nm, f.ast.a.d[p])
         }
-        put_entered(r.out, f, r, field_type(f, owner, d, field_rec(f, d, i)), v, 0)
+        put_entered(f, r, field_type(f, owner, d, field_rec(f, d, i)), v, 0)
     }
     put_str(r.out, ") }") ; put(r.out, 10)
     // Emit the recorded struct definition only once per declaration (supports multiple generic instantiations)
@@ -1827,7 +1835,7 @@ fn rec_write_enter(mut f: Front, mut r: Recs, x: int) {
         if i > 0 { put_str(r.out, ", ") }
         put_str(r.out, "pub ")
         if !bare { put_name(r.out, f.nm, f.ast.a.d[p]) ; put_str(r.out, ": ") }
-        put_written(r.out, f, r, f.ast.b.d[p], 0)
+        put_written(f, r, f.ast.b.d[p], 0)
         let init = f.ast.c.d[p]
         if init != 0 { if rec_class(f, field_type(f, t, d, field_rec(f, d, i))) == 0 || f.ast.k.d[init] == N_NONE() {
             put_str(r.out, " = ")
@@ -1898,7 +1906,7 @@ fn rec_callback(mut f: Front, mut r: Recs, fa: int, fun: int, x: int, compare: b
         put_clone(r.text, f, r, rec_fn(r, target, 0))
         rec_fragment(r.text, r.prefix, "($rec_t, ")
         if lift {
-            put_enter_call(r.text, f, r, t)
+            put_enter_call(r.text, f, r.tys, t)
             rec_fragment(r.text, r.prefix, "($rec_t, ")
         }
         rec_fragment(r.text, r.prefix, "$rec_layer")
@@ -1969,7 +1977,7 @@ fn rec_site(mut f: Front, mut r: Recs, n: int, which: int) {
         put_rec_slot(r.text, r, td)
         rec_fragment(r.text, r.prefix, "($rec_t, true)")
     } else if is_tensor32(f, t) { rec_fragment(r.text, r.prefix, "$rec_t.enter($rec_v, true)") } else {
-        put_enter_call(r.text, f, r, t)
+        put_enter_call(r.text, f, r.tys, t)
         rec_fragment(r.text, r.prefix, "($rec_t, $rec_v, true)")
     }
     if which == 3 && !callback {
@@ -2044,7 +2052,7 @@ fn rec_write_slot(mut f: Front, mut r: Recs, owner: int, td: int, d: int) {
         rec_fragment(r.out, r.prefix, " { let $self_r = ")
         mut v = bytes_new(8)
         put_str(v, "self")
-        put_entered(r.out, f, r, ty, v, 0)
+        put_entered(f, r, ty, v, 0)
         rec_fragment(r.out, r.prefix, "; record.Traced(|$rec_v| { record.check_layer($rec_t, $rec_v); record.layer_result($rec_t, ")
         put_clone(r.out, f, r, rec_fn(r, d, 0))
         rec_fragment(r.out, r.prefix, "($rec_t, $self_r, $rec_v)) }) }")
@@ -2089,7 +2097,8 @@ fn rec_write_params(mut f: Front, mut r: Recs, td: int) {
     r.outfile = file_of(f, f.ast.at.d[node])
     r.out.n = 0
     put_str(r.out, "impl")
-    if put_rec_gens(r.out, f, dec(f.ast, node, R_GENS()), 0) != 0 { put(r.out, 62) }
+    mut written = 0
+    if put_rec_gens(r.out, f, dec(f.ast, node, R_GENS()), written) != 0 { put(r.out, 62) }
     put_str(r.out, " nn.Params for dyn ")
     put_name(r.out, f.nm, f.de.name.d[td])
     put_args(r.out, f, info(f, td, I_GENS()))

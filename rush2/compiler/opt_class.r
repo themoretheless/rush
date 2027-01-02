@@ -129,14 +129,17 @@ fn cl_gains(t: ClassTest) -> bool {
 
 // Are p and q the same class but for one bit, which is 1 in one of them? Then x without the bit is
 // tested once
-fn cl_case(mut m: Ir, mut o: Opt, mut p: ClassTest, q: ClassTest) -> bool {
+fn cl_case(mut m: Ir, mut o: Opt) -> bool {
+    let p = o.cl.one
+    let q = o.cl.two
     let bit = max2(p.lo, q.lo) - min2(p.lo, q.lo)
     let lo = min2(p.lo, q.lo)
     if p.x != q.x || p.n != q.n || p.set != q.set || !is_pow2(bit) || p.n > bit { return false }
     if (lo & bit) != 0 || ((lo + p.n - 1) & bit) != 0 { return false }
     let ty = m.ins.ty[p.x]
-    p.lo = lo
-    p.x = mk2(m, o, O_AND(), ty, p.x, mk_const(m, o, ty, bit ^ (0 - 1)))
+    o.cl.one.lo = lo
+    let x = mk2(m, o, O_AND(), ty, p.x, mk_const(m, o, ty, bit ^ (0 - 1)))
+    o.cl.one.x = x
     return true
 }
 
@@ -188,7 +191,7 @@ fn sm_class(mut m: Ir, mut o: Opt, v: int) -> int {
         mut j = middle
         while j < end && cl_leaf(m, o, o.cl.one, i, opposite) {
             if cl_leaf(m, o, o.cl.two, j, opposite) {
-                if cl_case(m, o, o.cl.one, o.cl.two) || (cl_unite(o.cl.one, o.cl.two) && cl_gains(o.cl.one)) {
+                if cl_case(m, o) || (cl_unite(o.cl.one, o.cl.two) && cl_gains(o.cl.one)) {
                     return cl_join(m, o, v, first, (1 << (i - first)) + (1 << (j - first)), cl_make(m, o, o.cl.one, opposite))
                 }
             }

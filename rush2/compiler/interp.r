@@ -3895,9 +3895,8 @@ fn vm_sys_pointer(mut s: VmRun, mut mem: VmMem, m: Ir, v: int, k: int, i: int) -
     if n == 0 { return 0 }
     let q = vm_writable(s, mem, m, v, p, n)
     if q < 0 { return 0 - 1 }
-    mut b = s.crew.io.scratch
-    b[i] = q
-    b[8 + i] = n
+    s.crew.io.scratch[i] = q
+    s.crew.io.scratch[8 + i] = n
     if k == 112 { return host_addr_i(s.crew.io.piece) }
     return host_addr_i(mem.w) + q
 }
@@ -5288,14 +5287,21 @@ fn vm_unpack(mut s: VmRun, mut r: i64_buf, mut t: Ints) {
     s.cost += 1
 }
 
+// Unpack only pops words. Keep the cursor separate from the state it restores.
+fn vm_unpack_parent(mut s: VmRun, mut r: i64_buf) {
+    mut cursor = Ints { d: s.crew.fib.parents.d, n: s.crew.fib.parents.n }
+    vm_unpack(s, r, cursor)
+    s.crew.fib.parents.n = cursor.n
+}
+
 fn vm_resume(mut s: VmRun, mut r: i64_buf, p: int) -> bool {
     let end = s.crew.fib.saved.n
     mut at = end
     while at > 0 {
         if s.crew.fib.saved.d[at - 2] == p {
-            s.crew.fib.saved.n = at
-            vm_unpack(s, r, s.crew.fib.saved)
-            let to = s.crew.fib.saved.n
+            mut cursor = Ints { d: s.crew.fib.saved.d, n: at }
+            vm_unpack(s, r, cursor)
+            let to = cursor.n
             if at < end { buf_copy(s.crew.fib.saved.d, to, s.crew.fib.saved.d, at, end - at) }
             s.crew.fib.saved.n = to + end - at
             return true
@@ -5372,7 +5378,7 @@ fn vm_park(mut s: VmRun, mem: VmMem, mut r: i64_buf, c: VmCode) -> int {
     let p = s.crew.fib.active
     vm_pack(s, r, c, s.crew.fib.saved)
     vm_crew_state(s, mem, p, VM_T_WAITS())
-    vm_unpack(s, r, s.crew.fib.parents)
+    vm_unpack_parent(s, r)
     return VM_GO()
 }
 
@@ -5391,7 +5397,7 @@ fn vm_fiber_end(mut s: VmRun, mut mem: VmMem, mut r: i64_buf, c: VmCode, m: Ir, 
         let done = vm_crew_drop(s, mem, r, c, m, v, p)
         if done != VM_NEXT() { return done }
     }
-    vm_unpack(s, r, s.crew.fib.parents)
+    vm_unpack_parent(s, r)
     return VM_GO()
 }
 

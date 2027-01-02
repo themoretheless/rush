@@ -1,4 +1,4 @@
-//! self.rush OUT FILE.r...   the files of the compiler as a package of Rush 2: OUT/NAME.rush, the last file becomes main.rush
+//! self.rush OUT FILE.r...   the files of the compiler as a package of Rush 2: OUT/compiler_NAME.rush, the last file becomes main.rush
 //!
 //! The sources are written in the part of the language that both versions read. What differs in the text: a buffer is made by
 //! i64_new(n), u8_new(n) instead of a call of its type, and s[i] of a text is a byte: str_at(s, i). host1.r stands aside for
@@ -778,7 +778,8 @@ fn main() ! Error {
         mut text_fixed = String.with_capacity(buf_fixed.len())
         for ch in chunks { text_fixed += rewrite_texts(ch, texts_set) }
         let final_src = rewrite_late(mark_calls(mixes(text_fixed), changes_map), params_map)
-        let out_name = if k == files.len() - 1 { "main.rush" } else { f"{name[..name.len() - 2]}.rush" }
+        // Source names such as json and record also name standard library modules.
+        let out_name = if k == files.len() - 1 { "main.rush" } else { f"compiler_{name[..name.len() - 2]}.rush" }
         fs.write_text(path.join(out, out_name), final_src)?
     }
     fs.write_text(path.join(out, "rush.toml"), "")?

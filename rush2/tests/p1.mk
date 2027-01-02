@@ -1,5 +1,5 @@
 # Run from rush2. Only clean-smoke builds the compiler.
-.PHONY: clean-smoke smoke ml-mock tc-emit tc-assemble
+.PHONY: clean-smoke smoke ml-mock tc-emit tc-assemble windows-self
 PTXAS ?= ptxas
 TC80 := mma_f16 mma_bf16 mma_tf32 wmma_f16 flash_attn_f16
 TC89 := mma_fp8
@@ -23,6 +23,15 @@ smoke:
 		echo "== $$t =="; exe="build/p1-$${t##*/}"; \
 		./build/rush build "tests/$$t.rush" -o "$$exe"; "$$exe"; \
 	done
+
+# Generate the actual compiler package, including the embedded runtimes.
+# Cross-building it checks the Windows bootstrap without needing Wine.
+windows-self:
+	@set -eu; out=$$(mktemp -d build/p1-windows.XXXXXXXX); \
+	trap 'rm -rf "$$out"' EXIT; \
+	./build/rush --allow fs.read --allow fs.write --allow proc --allow env tools/make.rush self "$$out/self"; \
+	./build/rush build --target windows-x86_64 --std "$$out/self/std" "$$out/self/c" -o "$$out/rush.exe"; \
+	test -s "$$out/rush.exe"
 
 # Exercise the numerical mocks separately. Missing bindings must fail this target.
 ml-mock:
