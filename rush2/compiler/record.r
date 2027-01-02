@@ -1418,7 +1418,8 @@ fn rec_write_enter(mut f: Front, mut r: Recs, x: int) {
     // the structure itself
     put_str(r.out, "pub struct ")
     put_second(r.out, f, d)
-    if put_rec_gens(r.out, f, gens, 0) == 1 { put(r.out, 62) }
+    mut written = 0
+    if put_rec_gens(r.out, f, gens, written) == 1 { put(r.out, 62) }
     put_str(r.out, if bare { "(" } else { " { " })
     for i in irange(0, list_len(f.ast, fields)) {
         let p = list_at(f.ast, fields, i)
