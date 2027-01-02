@@ -226,7 +226,7 @@ fn ve_list(m: Ir, mut g: Cfg, r: int) -> bool {
             if m.ins.op[v] == O_EXTENT() {
                 // It says something about memory and does nothing
             } else if !is_term(m, v) {
-                if !ve_known(m.ins.op[v]) && !(g.w.x.now.scalar && m.ins.op[v] == O_SMULT()) { return ve_no(g, NO_CALL()) }
+                if !ve_known(m.ins.op[v]) && !((g.w.x.now.scalar || g.w.x.thin.n > 0) && m.ins.op[v] == O_SMULT()) { return ve_no(g, NO_CALL()) }
                 ve_enter(g, v, 0)
                 if !lp_is_phi(m, v) || b != h { ints_push(g.w.x.list, v) }
             } else if m.ins.op[v] != O_BR() && m.ins.op[v] != O_JMP() {
@@ -1046,6 +1046,81 @@ fn ve_real(g: Cfg) -> int {
 
 // Lanes of 64 bits have a product where the back end makes it out of products of 32 bits: x86-64, four lanes at a time
 fn ve_wide_products(m: Ir) -> bool { return m.ops.flags[O_NO_RECORDS()] != 0 }
+// Include negative factors in the guard. The largest magnitude whose
+// square still fits in a signed 64-bit result is 3037000499. Guard both
+// endpoints of each affine factor before entering the vector loop.
+// For conversions try a smaller range so ve_plain can prove an exact
+// conversion below 2^52. The original loop handles failed guards.
+fn ve_thin_top(g: Cfg) -> int { return if g.w.x.now.low { 1 << 26 } else { 3037000500 } }
+fn ve_thin_min(g: Cfg) -> int { return if g.w.x.now.low { 0 } else { 0 - 3037000499 } }
+fn ve_thin(m: Ir, mut g: Cfg, r: int) {
+    g.w.x.thin.n = 0
+    g.w.x.now.low = false
+    if !ve_wide_products(m) || g.w.t.pre.d[r] < 0 || g.w.t.latch.d[r] < 0 { return }
+    mut i = 0
+    while i < g.w.t.count.d[r] {
+        mut v = m.blk.first[lp_block(g.w.t, r, i)]
+        while v >= 0 {
+            if m.ins.op[v] == O_SMULT() {
+                if m.ins.ty[v] != T_I64() || !ve_thin_factor(m, g, r, m.ins.a[v]) || !ve_thin_factor(m, g, r, m.ins.b[v]) || g.w.x.thin.n > 8 {
+                    g.w.x.thin.n = 0
+                    return
+                }
+            }
+            v = m.ins.nx[v]
+        }
+        i += 1
+    }
+    if g.w.x.thin.n > 0 { ve_thin_low(m, g, r) }
+    if g.w.x.thin.n > 0 { ve_thin_facts(m, g, r) }
+}
+// Is there a conversion to f64 of a sum with such a product in it, and nothing else in the sum but terms that can be tested?
+fn ve_thin_low(m: Ir, mut g: Cfg, r: int) {
+    let kept = g.w.x.thin.n
+    mut any = false
+    g.w.x.now.low = true
+    mut i = 0
+    while i < g.w.t.count.d[r] && g.w.x.now.low {
+        mut v = m.blk.first[lp_block(g.w.t, r, i)]
+        while v >= 0 {
+            if m.ins.op[v] == O_SITOF() && m.ins.ty[v] == T_F64() && m.ins.k[v] == T_I64() {
+                if ve_thin_term(m, g, r, m.ins.a[v], 0) { any = true } else { g.w.x.now.low = false }
+            }
+            v = m.ins.nx[v]
+        }
+        i += 1
+    }
+    if !any || !g.w.x.now.low || g.w.x.thin.n > 12 {
+        g.w.x.now.low = false
+        g.w.x.thin.n = kept
+    }
+}
+fn ve_thin_term(m: Ir, mut g: Cfg, r: int, v: int, deep: int) -> bool {
+    let op = m.ins.op[v]
+    if op == O_SMULT() && lp_varies(g, m, r, v) { return true }
+    if ve_thin_factor(m, g, r, v) { return true }
+    if deep > 6 || !lp_varies(g, m, r, v) { return false }
+    if op == O_ADD() || op == O_SADDT() { return ve_thin_term(m, g, r, m.ins.a[v], deep + 1) && ve_thin_term(m, g, r, m.ins.b[v], deep + 1) }
+    return (op == O_SHR() || op == O_SAR()) && lp_is_const(m, m.ins.b[v]) && ve_thin_term(m, g, r, m.ins.a[v], deep + 1)
+}
+fn ve_thin_factor(m: Ir, mut g: Cfg, r: int, v: int) -> bool {
+    lp_range(m, g, v, 0)
+    if lp_hi(g, v) < ve_thin_min(g) || lp_lo(g, v) >= ve_thin_top(g) { return false }
+    if lp_is_const(m, v) || lp_has(g.w.x.thin, v) { return true }
+    let row = lp_row(m, g, v, false, 0)
+    if lp_row_step(m, g, r, row) == 0 || g.w.v.step > (1 << 20) || g.w.v.step < 0 - (1 << 20) || lp_row_first_of(m, g, r, row) < 0 { return false }
+    ints_push(g.w.x.thin, v)
+    return true
+}
+// The facts anew, with the limits of the factors. The order of thin is that of the loop, so what is made of a factor comes behind it
+fn ve_thin_facts(m: Ir, mut g: Cfg, r: int) {
+    lp_facts_of(m, g, r)
+    for i in irange(0, g.w.x.thin.n) {
+        lp_range(m, g, g.w.x.thin.d[i], 0)
+        lp_narrow(g, g.w.x.thin.d[i], ve_thin_min(g), ve_thin_top(g) - 1)
+    }
+}
+
 // A constant by which shifts and sums multiply
 fn ve_few_ones(m: Ir, b: int) -> bool { return lp_is_const(m, b) && m.ins.x[b] != 0 && ve_ones(m.ins.x[b]) <= 3 }
 fn ve_ones(x: int) -> int {
@@ -1068,6 +1143,9 @@ fn ve_want(m: Ir, mut g: Cfg, v: int, bits: int) {
     else if k == VK_FLT() { g.w.x.need.d[v] = bits }
     else { g.w.x.need.d[v] = max2(g.w.x.need.d[v], min2(bits, ve_tells(m, g, v))) }
 }
+
+// A factor of a short product stands in lanes of 64 bits although 32 tell it
+fn ve_want_wide(m: Ir, mut g: Cfg, v: int) { if ve_inside(g, v) { if g.w.x.kind.d[v] == VK_INT() { g.w.x.need.d[v] = 64 } } }
 
 // A value used as a condition
 fn ve_want_bit(m: Ir, mut g: Cfg, c: int) { ve_want(m, g, c, 64) }
@@ -1224,12 +1302,17 @@ fn ve_width_int(m: Ir, mut g: Cfg, v: int) -> bool {
     } else if op == O_PHI() {
         return ve_width_phi(m, g, v, w)
     } else if lp_is_checked(op) {
+        if op == O_SMULT() {
+            if !lp_fits(m, g, v) { return false }
+            w = 64
+        }
         if ve_risky(m, g, v) {
             w = ve_type_bits(m.ins.ty[v])
             g.w.x.now.sticky = true
         }
         ve_want(m, g, a, w)
         ve_want(m, g, b, w)
+        if op == O_SMULT() { ve_want_wide(m, g, a) ; ve_want_wide(m, g, b) }
     } else if op == O_FTOSI() || op == O_FTOUI() {
         let from = m.ins.k[v]
         if from == T_F64() && m.ins.ty[v] == T_I32() { return false }
@@ -1508,6 +1591,7 @@ fn vec_plan(mut m: Ir, mut g: Cfg, r: int) -> bool {
 // loops makes sure that it is; the loop itself does the work when it is not.
 fn vec_choose(mut m: Ir, mut g: Cfg, r: int) -> bool {
     g.w.x.fits.n = 0
+    ve_thin(m, g, r)
     let plain = vec_plan(m, g, r)
     let why = g.w.x.now.why
     let bits = if plain { ve_all_bits(m, g) } else { LP_MAX() }
@@ -1516,12 +1600,12 @@ fn vec_choose(mut m: Ir, mut g: Cfg, r: int) -> bool {
     if g.w.x.fits.n == 0 { return plain }
     // The plan points into the facts: from here on both are made anew. Every number found narrows what is made of it
     g.w.x.fits.n = 0
-    lp_facts_of(m, g, r)
+    ve_thin_facts(m, g, r)
     ve_fits(m, g)
     g.w.x.now.why = 0
     if vec_plan(m, g, r) { if ve_all_bits(m, g) < bits { return true } }
     g.w.x.fits.n = 0
-    lp_facts_of(m, g, r)
+    ve_thin_facts(m, g, r)
     g.w.x.now.why = 0
     return vec_plan(m, g, r)
 }
@@ -1586,6 +1670,25 @@ fn vec_fit(mut m: Ir, mut g: Cfg) -> int {
         let lo = g.w.x.fits.d[i + 1]
         ok = lp_both(m, g, ok, lp_cmp(m, g, C_ULE(), lp_addi(m, g, v, 0 - lo), lp_int(m, g, m.ins.ty[v], g.w.x.fits.d[i + 2] - lo)))
         i += 3
+    }
+    return ok
+}
+
+// With |step| <= 2^20 and fewer than 2^32 rounds, the displacement fits in 52 bits.
+fn vec_thin(mut m: Ir, mut g: Cfg, r: int, ok0: int) -> int {
+    mut ok = ok0
+    if g.w.x.thin.n == 0 { return ok }
+    let bias = 0 - ve_thin_min(g)
+    let top = lp_int(m, g, T_I64(), ve_thin_top(g) + bias)
+    let turns = lp_addi(m, g, g.w.x.now.trip, 0 - 1)
+    ok = lp_both(m, g, ok, lp_cmp(m, g, C_ULT(), turns, lp_int(m, g, T_I64(), ve_thin_top(g))))
+    for i in irange(0, g.w.x.thin.n) {
+        let row = lp_row(m, g, g.w.x.thin.d[i], false, 0)
+        lp_row_step(m, g, r, row)
+        let step = g.w.v.step
+        let first = lp_addi(m, g, lp_make(m, g, lp_row_first_of(m, g, r, row)), bias)
+        ok = lp_both(m, g, ok, lp_cmp(m, g, C_ULT(), first, top))
+        if step != 0 { ok = lp_both(m, g, ok, lp_cmp(m, g, C_ULT(), lp_add(m, g, first, lp_muli(m, g, turns, step)), top)) }
     }
     return ok
 }
@@ -1683,6 +1786,10 @@ fn vec_weight(op: int) -> int {
     return 1
 }
 
+// x86-64 has one unit for divisions and roots, and the next one has to wait until it is free: about 4.5 cycles for a single number and little more
+// for 256 bits, which are two of the vectors here
+fn vec_wait(m: Ir, slow: int, single: bool) -> int { return if m.ops.flags[O_NO_RECORDS()] == 0 { 0 } else { slow * if single { 1890 } else { 1092 } } }
+
 // The time one round of the loop itself takes at least
 fn vec_scalar_time(m: Ir, mut g: Cfg, r: int) -> int {
     mut ints = 0
@@ -1690,10 +1797,12 @@ fn vec_scalar_time(m: Ir, mut g: Cfg, r: int) -> int {
     mut loads = 0
     mut stores = 0
     mut products = 0
+    mut slow = 0
     mut i = 0
     while i < g.w.x.list.n {
         let v = g.w.x.list.d[i]
         let op = m.ins.op[v]
+        if vec_weight(op) > 1 && g.w.x.need.d[v] > 0 { slow += 1 }
         if op == O_LOAD() { loads += 1 }
         else if op == O_STORE() { stores += 1 }
         else if op == O_CHK() || op == O_CHKIDX() || lp_is_checked(op) { ints += 2 }
@@ -1722,11 +1831,11 @@ fn vec_scalar_time(m: Ir, mut g: Cfg, r: int) -> int {
     let all = ints + floats + loads + stores + g.w.t.count.d[r]
     // One jump is taken in a cycle; with a condition inside it is the one back and every second time that around the condition
     let jumps = if g.w.t.count.d[r] > 2 { 630 } else { 0 }
-    return max2(max2(max2(max2(floats * 105, ints * 60), max2(loads * 140, stores * 210)), all * 42), max2(jumps, products * 420))
+    return max2(max2(max2(max2(floats * 105, ints * 60), max2(loads * 140, stores * 210)), all * 42), max2(max2(jumps, products * 420), vec_wait(m, slow, true)))
 }
 
 // x86-64 begins one product of whole numbers in a cycle
-fn ve_is_wide_product(m: Ir, g: Cfg, v: int) -> bool { return m.ins.op[v] == O_MUL() && g.w.x.need.d[v] > 0 && g.w.x.wide.d[v] == 64 && ve_wide_products(m) && !ve_few_ones(m, m.ins.b[v]) }
+fn ve_is_wide_product(m: Ir, g: Cfg, v: int) -> bool { return (m.ins.op[v] == O_MUL() || m.ins.op[v] == O_SMULT()) && g.w.x.need.d[v] > 0 && g.w.x.wide.d[v] == 64 && ve_wide_products(m) && !ve_few_ones(m, m.ins.b[v]) }
 
 // What vec_measure counts, places in g.w.p
 fn PM_TIME() -> int { return 0 }
@@ -1736,13 +1845,14 @@ fn PM_OPS() -> int { return 3 }
 fn PM_LOADS() -> int { return 4 }
 fn PM_STORES() -> int { return 5 }
 fn PM_ALIVE() -> int { return 6 }
+fn PM_SLOW() -> int { return 7 }        // divisions and roots
 
 // Instructions of the vector loop that are of use, their time and the registers they need
 fn vec_measure(m: Ir, mut g: Cfg) {
     let head = g.w.x.now.head
     let latch = g.w.x.now.latch
     lp_copies(g, m)
-    ints_fill(g.w.p, 7, 0)
+    ints_fill(g.w.p, 8, 0)
     mut v = m.blk.first[head]
     while lp_is_phi(m, v) {
         if m.ins.ty[v] == T_V() {
@@ -1778,6 +1888,7 @@ fn vec_measure_block(m: Ir, mut g: Cfg, b: int) {
         let used = m.ins.ty[v] == T_V() && lp_known(g, v)
         if used { g.w.p.d[PM_ALIVE()] -= 1 }
         if used || op == O_STORE() || (m.ins.ty[v] != T_V() && (op_flags(m, v) & OF_VEC()) != 0) {
+            if vec_weight(op) > 1 { g.w.p.d[PM_SLOW()] += 1 }
             // Records cost a load or a store and a shuffle for each of their vectors
             if op == O_LOADN() {
                 g.w.p.d[PM_LOADS()] += m.ins.x[v]
@@ -1822,7 +1933,7 @@ fn vec_try(mut m: Ir, mut g: Cfg, r: int) -> int {
     for i in irange(0, g.w.x.list.n) { if ve_is_wide_product(m, g, g.w.x.list.d[i]) { products += 1 } }
     // Wide products count as four operations; they are eight, but two copies become one
     let time = if products > 0 { vec_time((g.w.p.d[PM_OPS()] + 4 * products) / 2, g.w.p.d[PM_LOADS()], g.w.p.d[PM_STORES()]) } else { g.w.p.d[PM_TIME()] }
-    if ops == 0 || time * 10 > vec_scalar_time(m, g, r) * g.w.x.now.rounds * 9 { return 0 }
+    if ops == 0 || max2(time, vec_wait(m, g.w.p.d[PM_SLOW()], false)) * 10 > vec_scalar_time(m, g, r) * g.w.x.now.rounds * 9 { return 0 }
     g.w.x.now.last = vec_last(m, g)
     let fixed = g.w.p.d[PM_FIXED()] - own + if g.w.x.now.last == LV_AHEAD() { g.w.p.d[PM_STORES()] } else { 0 }
     let come = g.w.p.d[PM_MOST()]
@@ -2232,6 +2343,7 @@ fn vec_kernel(mut m: Ir, mut g: Cfg) -> bool {
 fn vec_loop(mut m: Ir, mut g: Cfg, r: int) -> bool {
     g.w.x.now.scalar = false
     if !vec_choose(m, g, r) {
+        g.w.x.thin.n = 0
         let why = g.w.x.now.why
         lp_facts_of(m, g, r)
         g.w.x.now.scalar = true
@@ -2259,6 +2371,7 @@ fn vec_loop(mut m: Ir, mut g: Cfg, r: int) -> bool {
     ok = lp_both(m, g, ok, lp_cmp(m, g, C_UGE(), g.w.x.now.total, lp_int(m, g, T_I64(), rounds)))
     if g.w.x.fits.n > 0 { ok = lp_both(m, g, ok, vec_fit(m, g)) }
     ok = vc_float_fits(m, g, r, ok)
+    ok = vec_thin(m, g, r, ok)
     mut i = 0
     while i < g.w.x.near.n {
         ok = lp_both(m, g, ok, vec_apart(m, g, g.w.x.near.d[i], g.w.x.near.d[i + 1]))

@@ -1,0 +1,50 @@
+// Exercise the unsigned factors of the x64 widening multiply and its scalar fallback.
+@inline(never)
+fn fill(mut out: [int], base: int) {
+    for j in 0..out.len() {
+        let k = j + base
+        out[j] = k * (k + 1)
+    }
+}
+@inline(never)
+fn descending(mut out: [int], base: int) {
+    for j in 0..out.len() {
+        let k = base - j
+        out[j] = k * k
+    }
+}
+@inline(never)
+fn ratios(mut out: [f64], base: int) {
+    for j in 0..out.len() {
+        let k = base + j
+        out[j] = f64(k * (k + 1) / 2 + j)
+    }
+}
+@inline(never)
+fn product(x: int, y: int) -> int { x * y }
+
+fn main() {
+    mut a = [0; 257]
+    mut b = [0.0; 257]
+    for n in [0, 1, 7, 8, 9, 31, 32, 33, 256, 257] {
+        for base in [-3037000499 + n, -2147483648, -513, -1, 0, (1 << 26) - 64, (1 << 31) - 32, 1 << 31, 3037000499 - n] {
+            fill(mut a[..n], base)
+            ratios(mut b[..n], base)
+            for j in 0..n {
+                let p = product(base + j, base + j + 1)
+                assert a[j] == p && b[j] == f64(p / 2 + j)
+            }
+            descending(mut a[..n], base)
+            for j in 0..n { assert a[j] == product(base - j, base - j) }
+        }
+    }
+    descending(mut a, 3037000499)
+    assert a[0] == 9223372030926249001
+    descending(mut a, -3037000499 + 256)
+    assert a[256] == 9223372030926249001
+    assert attempt { mut tmp = [0; 257]; descending(mut tmp, -3037000499 + 255) } is Err(_)
+    assert attempt { mut tmp = [0; 257]; descending(mut tmp, 3037000500) } is Err(_)
+    assert attempt { mut tmp = [0; 257]; fill(mut tmp, 3037000500 - 256) } is Err(_)
+    assert attempt { mut tmp = [0; 257]; fill(mut tmp, int.MAX) } is Err(_)
+    print("ok")
+}

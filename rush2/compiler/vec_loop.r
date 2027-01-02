@@ -772,7 +772,7 @@ fn vc_turn(mut m: Ir, mut g: Cfg, n: int, to: int) {
     while i < g.w.x.ivs.n {
         let p = g.w.x.ivs.d[i + 2]
         let w = g.w.x.ivs.d[i + 1]
-        let next = if w >= VQ_PAIR() { g.w.x.ivs.d[i + 4] } else if w > 64 { vc_float_next(m, g, i, n) } else { vc_op2(m, g, O_VADD(), vc_shape(w), p, vc_same(m, g, n * g.w.x.ivs.d[i + 3], w)) }
+        let next = if w >= VQ_PAIR() { g.w.x.ivs.d[i + 4] } else if w > 64 { vc_pair_next(m, g, i, n) } else { vc_op2(m, g, O_VADD(), vc_shape(w), p, vc_same(m, g, n * g.w.x.ivs.d[i + 3], w)) }
         lp_phi_add(m, p, b, next)
         i += IV_ROW()
     }
