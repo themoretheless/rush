@@ -129,6 +129,9 @@ fn talk(r: DoorRunning, input: [u8], deadline: int, show: bool, mut out: List<u8
                     }
                     left = left[went..]
                     room -= went
+                    // Windows pipes can block on the next write while the child
+                    // waits for us to drain its output. Poll both directions first.
+                    if const target.OS == "windows" { break }
                 }
                 if left.is_empty() {
                     // A Windows queue keeps watching the descriptor number even after close.
