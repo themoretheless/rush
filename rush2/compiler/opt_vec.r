@@ -1471,6 +1471,14 @@ fn vec_plan(mut m: Ir, mut g: Cfg, r: int) -> bool {
     ve_room(g, m)
     if !ve_list(m, g, r) { return false }
     ve_guards(m, g, r)
+    // A speculative search computes even guarded roots for all lanes,
+    // then repeats the matching group in scalar code on x64.
+    if m.ops.flags[O_NO_RECORDS()] != 0 && g.w.x.bad.n > 0 {
+        for i in irange(0, g.w.x.list.n) {
+            let v = g.w.x.list.d[i]
+            if m.ins.op[v] == O_FSQRT() && g.w.x.guard.d[m.ins.blk[v]] >= 0 { return ve_no(g, NO_GAIN()) }
+        }
+    }
     ve_kinds(m, g)
     vl_find(m, g, r)
     vp_find(m, g, r)
@@ -2212,6 +2220,9 @@ fn vk_try_dot(mut m: Ir, mut g: Cfg) -> bool {
 // of the expression and must remain the same as in its scalar tail.
 fn vec_kernel(mut m: Ir, mut g: Cfg) -> bool {
     if g.w.x.now.scalar || g.w.x.now.keep || g.w.x.bad.n != 0 || g.w.x.red.n != 0 { return false }
+    // The x64 runtime implements these helpers with scalar SSE. Keep the
+    // ordinary vector plan so it can use AVX2 and the existing scalar tail.
+    if m.ops.flags[O_NO_RECORDS()] != 0 { return false }
     if vk_try_axpy(m, g) { return true }
     if vk_try_scale(m, g) { return true }
     if vk_try_dot(m, g) { return true }
