@@ -226,7 +226,7 @@ fn ve_list(m: Ir, mut g: Cfg, r: int) -> bool {
             if m.ins.op[v] == O_EXTENT() {
                 // It says something about memory and does nothing
             } else if !is_term(m, v) {
-                if !ve_known(m.ins.op[v]) && !((g.w.x.now.scalar || g.w.x.thin.n > 0) && m.ins.op[v] == O_SMULT()) { return ve_no(g, NO_CALL()) }
+                if !ve_known(m.ins.op[v]) && !((g.w.x.now.scalar || g.w.x.ranges.thin.n > 0) && m.ins.op[v] == O_SMULT()) { return ve_no(g, NO_CALL()) }
                 ve_enter(g, v, 0)
                 if !lp_is_phi(m, v) || b != h { ints_push(g.w.x.list, v) }
             } else if m.ins.op[v] != O_BR() && m.ins.op[v] != O_JMP() {
@@ -1051,19 +1051,19 @@ fn ve_wide_products(m: Ir) -> bool { return m.ops.flags[O_NO_RECORDS()] != 0 }
 // endpoints of each affine factor before entering the vector loop.
 // For conversions try a smaller range so ve_plain can prove an exact
 // conversion below 2^52. The original loop handles failed guards.
-fn ve_thin_top(g: Cfg) -> int { return if g.w.x.now.low { 1 << 26 } else { 3037000500 } }
-fn ve_thin_min(g: Cfg) -> int { return if g.w.x.now.low { 0 } else { 0 - 3037000499 } }
+fn ve_thin_top(g: Cfg) -> int { return if g.w.x.ranges.low { 1 << 26 } else { 3037000500 } }
+fn ve_thin_min(g: Cfg) -> int { return if g.w.x.ranges.low { 0 } else { 0 - 3037000499 } }
 fn ve_thin(m: Ir, mut g: Cfg, r: int) {
-    g.w.x.thin.n = 0
-    g.w.x.now.low = false
+    g.w.x.ranges.thin.n = 0
+    g.w.x.ranges.low = false
     if !ve_wide_products(m) || g.w.t.pre.d[r] < 0 || g.w.t.latch.d[r] < 0 { return }
     mut i = 0
     while i < g.w.t.count.d[r] {
         mut v = m.blk.first[lp_block(g.w.t, r, i)]
         while v >= 0 {
             if m.ins.op[v] == O_SMULT() {
-                if m.ins.ty[v] != T_I64() || !ve_thin_factor(m, g, r, m.ins.a[v]) || !ve_thin_factor(m, g, r, m.ins.b[v]) || g.w.x.thin.n > 8 {
-                    g.w.x.thin.n = 0
+                if m.ins.ty[v] != T_I64() || !ve_thin_factor(m, g, r, m.ins.a[v]) || !ve_thin_factor(m, g, r, m.ins.b[v]) || g.w.x.ranges.thin.n > 8 {
+                    g.w.x.ranges.thin.n = 0
                     return
                 }
             }
@@ -1071,28 +1071,28 @@ fn ve_thin(m: Ir, mut g: Cfg, r: int) {
         }
         i += 1
     }
-    if g.w.x.thin.n > 0 { ve_thin_low(m, g, r) }
-    if g.w.x.thin.n > 0 { ve_thin_facts(m, g, r) }
+    if g.w.x.ranges.thin.n > 0 { ve_thin_low(m, g, r) }
+    if g.w.x.ranges.thin.n > 0 { ve_thin_facts(m, g, r) }
 }
 // Is there a conversion to f64 of a sum with such a product in it, and nothing else in the sum but terms that can be tested?
 fn ve_thin_low(m: Ir, mut g: Cfg, r: int) {
-    let kept = g.w.x.thin.n
+    let kept = g.w.x.ranges.thin.n
     mut any = false
-    g.w.x.now.low = true
+    g.w.x.ranges.low = true
     mut i = 0
-    while i < g.w.t.count.d[r] && g.w.x.now.low {
+    while i < g.w.t.count.d[r] && g.w.x.ranges.low {
         mut v = m.blk.first[lp_block(g.w.t, r, i)]
         while v >= 0 {
             if m.ins.op[v] == O_SITOF() && m.ins.ty[v] == T_F64() && m.ins.k[v] == T_I64() {
-                if ve_thin_term(m, g, r, m.ins.a[v], 0) { any = true } else { g.w.x.now.low = false }
+                if ve_thin_term(m, g, r, m.ins.a[v], 0) { any = true } else { g.w.x.ranges.low = false }
             }
             v = m.ins.nx[v]
         }
         i += 1
     }
-    if !any || !g.w.x.now.low || g.w.x.thin.n > 12 {
-        g.w.x.now.low = false
-        g.w.x.thin.n = kept
+    if !any || !g.w.x.ranges.low || g.w.x.ranges.thin.n > 12 {
+        g.w.x.ranges.low = false
+        g.w.x.ranges.thin.n = kept
     }
 }
 fn ve_thin_term(m: Ir, mut g: Cfg, r: int, v: int, deep: int) -> bool {
@@ -1106,18 +1106,18 @@ fn ve_thin_term(m: Ir, mut g: Cfg, r: int, v: int, deep: int) -> bool {
 fn ve_thin_factor(m: Ir, mut g: Cfg, r: int, v: int) -> bool {
     lp_range(m, g, v, 0)
     if lp_hi(g, v) < ve_thin_min(g) || lp_lo(g, v) >= ve_thin_top(g) { return false }
-    if lp_is_const(m, v) || lp_has(g.w.x.thin, v) { return true }
+    if lp_is_const(m, v) || lp_has(g.w.x.ranges.thin, v) { return true }
     let row = lp_row(m, g, v, false, 0)
     if lp_row_step(m, g, r, row) == 0 || g.w.v.step > (1 << 20) || g.w.v.step < 0 - (1 << 20) || lp_row_first_of(m, g, r, row) < 0 { return false }
-    ints_push(g.w.x.thin, v)
+    ints_push(g.w.x.ranges.thin, v)
     return true
 }
 // The facts anew, with the limits of the factors. The order of thin is that of the loop, so what is made of a factor comes behind it
 fn ve_thin_facts(m: Ir, mut g: Cfg, r: int) {
     lp_facts_of(m, g, r)
-    for i in irange(0, g.w.x.thin.n) {
-        lp_range(m, g, g.w.x.thin.d[i], 0)
-        lp_narrow(g, g.w.x.thin.d[i], ve_thin_min(g), ve_thin_top(g) - 1)
+    for i in irange(0, g.w.x.ranges.thin.n) {
+        lp_range(m, g, g.w.x.ranges.thin.d[i], 0)
+        lp_narrow(g, g.w.x.ranges.thin.d[i], ve_thin_min(g), ve_thin_top(g) - 1)
     }
 }
 
@@ -1590,21 +1590,21 @@ fn vec_plan(mut m: Ir, mut g: Cfg, r: int) -> bool {
 // with narrow ones or added to them. If the lanes get smaller when it is narrow too, a test in front of the vector
 // loops makes sure that it is; the loop itself does the work when it is not.
 fn vec_choose(mut m: Ir, mut g: Cfg, r: int) -> bool {
-    g.w.x.fits.n = 0
+    g.w.x.ranges.fits.n = 0
     ve_thin(m, g, r)
     let plain = vec_plan(m, g, r)
     let why = g.w.x.now.why
     let bits = if plain { ve_all_bits(m, g) } else { LP_MAX() }
     if !plain && why != NO_LANES() && why != NO_CHAIN() && why != NO_WATCH() { return false }
     ve_fits(m, g)
-    if g.w.x.fits.n == 0 { return plain }
+    if g.w.x.ranges.fits.n == 0 { return plain }
     // The plan points into the facts: from here on both are made anew. Every number found narrows what is made of it
-    g.w.x.fits.n = 0
+    g.w.x.ranges.fits.n = 0
     ve_thin_facts(m, g, r)
     ve_fits(m, g)
     g.w.x.now.why = 0
     if vec_plan(m, g, r) { if ve_all_bits(m, g) < bits { return true } }
-    g.w.x.fits.n = 0
+    g.w.x.ranges.fits.n = 0
     ve_thin_facts(m, g, r)
     g.w.x.now.why = 0
     return vec_plan(m, g, r)
@@ -1638,7 +1638,7 @@ fn ve_fits(m: Ir, mut g: Cfg) {
 
 // The number v from outside meets x in operation op
 fn ve_fit(m: Ir, mut g: Cfg, op: int, x: int, v: int) {
-    if ve_inside(g, v) || !ve_inside(g, x) || lp_is_const(m, v) || g.w.x.kind.d[x] == VK_IV() || g.w.x.fits.n >= 24 { return }
+    if ve_inside(g, v) || !ve_inside(g, x) || lp_is_const(m, v) || g.w.x.kind.d[x] == VK_IV() || g.w.x.ranges.fits.n >= 24 { return }
     let w = ve_tells(m, g, x)
     mut lo = 0
     mut hi = 0
@@ -1656,19 +1656,19 @@ fn ve_fit(m: Ir, mut g: Cfg, op: int, x: int, v: int) {
     }
     lp_range(m, g, v, 0)
     if lp_within(g, v, lo, hi) || lp_lo(g, v) > hi || lp_hi(g, v) < lo { return }
-    ints_push(g.w.x.fits, v)
-    ints_push(g.w.x.fits, lo)
-    ints_push(g.w.x.fits, hi)
+    ints_push(g.w.x.ranges.fits, v)
+    ints_push(g.w.x.ranges.fits, lo)
+    ints_push(g.w.x.ranges.fits, hi)
     lp_narrow(g, v, lo, hi)
 }
 
 fn vec_fit(mut m: Ir, mut g: Cfg) -> int {
     mut ok = 0 - 1
     mut i = 0
-    while i < g.w.x.fits.n {
-        let v = g.w.x.fits.d[i]
-        let lo = g.w.x.fits.d[i + 1]
-        ok = lp_both(m, g, ok, lp_cmp(m, g, C_ULE(), lp_addi(m, g, v, 0 - lo), lp_int(m, g, m.ins.ty[v], g.w.x.fits.d[i + 2] - lo)))
+    while i < g.w.x.ranges.fits.n {
+        let v = g.w.x.ranges.fits.d[i]
+        let lo = g.w.x.ranges.fits.d[i + 1]
+        ok = lp_both(m, g, ok, lp_cmp(m, g, C_ULE(), lp_addi(m, g, v, 0 - lo), lp_int(m, g, m.ins.ty[v], g.w.x.ranges.fits.d[i + 2] - lo)))
         i += 3
     }
     return ok
@@ -1677,13 +1677,13 @@ fn vec_fit(mut m: Ir, mut g: Cfg) -> int {
 // With |step| <= 2^20 and fewer than 2^32 rounds, the displacement fits in 52 bits.
 fn vec_thin(mut m: Ir, mut g: Cfg, r: int, ok0: int) -> int {
     mut ok = ok0
-    if g.w.x.thin.n == 0 { return ok }
+    if g.w.x.ranges.thin.n == 0 { return ok }
     let bias = 0 - ve_thin_min(g)
     let top = lp_int(m, g, T_I64(), ve_thin_top(g) + bias)
     let turns = lp_addi(m, g, g.w.x.now.trip, 0 - 1)
     ok = lp_both(m, g, ok, lp_cmp(m, g, C_ULT(), turns, lp_int(m, g, T_I64(), ve_thin_top(g))))
-    for i in irange(0, g.w.x.thin.n) {
-        let row = lp_row(m, g, g.w.x.thin.d[i], false, 0)
+    for i in irange(0, g.w.x.ranges.thin.n) {
+        let row = lp_row(m, g, g.w.x.ranges.thin.d[i], false, 0)
         lp_row_step(m, g, r, row)
         let step = g.w.v.step
         let first = lp_addi(m, g, lp_make(m, g, lp_row_first_of(m, g, r, row)), bias)
@@ -2343,7 +2343,7 @@ fn vec_kernel(mut m: Ir, mut g: Cfg) -> bool {
 fn vec_loop(mut m: Ir, mut g: Cfg, r: int) -> bool {
     g.w.x.now.scalar = false
     if !vec_choose(m, g, r) {
-        g.w.x.thin.n = 0
+        g.w.x.ranges.thin.n = 0
         let why = g.w.x.now.why
         lp_facts_of(m, g, r)
         g.w.x.now.scalar = true
@@ -2369,7 +2369,7 @@ fn vec_loop(mut m: Ir, mut g: Cfg, r: int) -> bool {
     g.w.x.now.total = if g.w.x.now.keep { lp_addi(m, g, g.w.v.trip, 0 - 1) } else { g.w.v.trip }
     mut ok = vec_limits(m, g, r)
     ok = lp_both(m, g, ok, lp_cmp(m, g, C_UGE(), g.w.x.now.total, lp_int(m, g, T_I64(), rounds)))
-    if g.w.x.fits.n > 0 { ok = lp_both(m, g, ok, vec_fit(m, g)) }
+    if g.w.x.ranges.fits.n > 0 { ok = lp_both(m, g, ok, vec_fit(m, g)) }
     ok = vc_float_fits(m, g, r, ok)
     ok = vec_thin(m, g, r, ok)
     mut i = 0

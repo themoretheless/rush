@@ -141,7 +141,7 @@ fn ws_plan(mut m: Ir, mut g: Cfg, r: int) -> bool {
     g.w.x.bad.n = 0
     g.w.x.ring.n = 0
     g.w.x.near.n = 0
-    g.w.x.fits.n = 0
+    g.w.x.ranges.fits.n = 0
     lp_close(m, g, r)
     lp_sync(g, m)
     ve_room(g, m)
