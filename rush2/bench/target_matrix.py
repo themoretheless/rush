@@ -54,13 +54,13 @@ def run(target, wine):
         cmd = ([wine] if wine else []) + [str(Path(target, name + '.exe')), *shlex.split(args)]
         row = dict(target=target, name=name, status=-1, ns=[])
         for i in range(3 if want is None else 1):
-            start = time.monotonic_ns()
+            start = time.perf_counter_ns()
             try:
                 proc = subprocess.run(cmd, capture_output=True, timeout=60)
             except subprocess.TimeoutExpired:
                 row.update(status=-1, err='timeout')
                 break
-            row['ns'].append(time.monotonic_ns() - start)
+            row['ns'].append(time.perf_counter_ns() - start)
             output = proc.stdout.decode().replace('\r\n', '\n')
             if i and output != row['out']:
                 row['unstable'] = True
